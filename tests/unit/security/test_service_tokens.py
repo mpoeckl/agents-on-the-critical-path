@@ -140,6 +140,24 @@ def test_positive_cache_never_outlives_token_expiry() -> None:
         validator.validate(token)
 
 
+def test_adding_cache_entry_removes_all_expired_entries() -> None:
+    clock = ManualClock(datetime(2026, 1, 1, tzinfo=UTC))
+    validator = make_validator(
+        httpx.MockTransport(lambda request: httpx.Response(200, json=token_review())),
+        clock,
+    )
+    first_token = make_token(clock.now() + timedelta(hours=1))
+    validator.validate(first_token)
+    assert len(validator._cache) == 1
+
+    clock.advance(timedelta(minutes=5))
+    second_token = make_token(clock.now() + timedelta(hours=1))
+    validator.validate(second_token)
+
+    assert len(validator._cache) == 1
+    assert first_token not in repr(validator._cache)
+
+
 def test_permission_matrix_allows_listed_operations_and_refuses_others() -> None:
     permissions = PermissionMatrix({"workflow-host": {"register-run", "call-tool-gateway"}})
 

@@ -1,0 +1,101 @@
+"""Check JSON Schema contracts and examples from implementation plan section 15.7."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+ROOT = Path(__file__).parents[2]
+CONTRACTS = ROOT / "contracts"
+SCHEMAS = sorted(CONTRACTS.rglob("*.schema.json"))
+EXAMPLES = sorted(CONTRACTS.rglob("examples/*.json"))
+
+
+def load_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def schemas_and_registry() -> tuple[dict[Path, dict[str, Any]], Registry[Any]]:
+    schemas = {path: load_json(path) for path in SCHEMAS}
+    resources = [(schema["$id"], Resource.from_contents(schema)) for schema in schemas.values()]
+
+    def reject_unregistered_reference(uri: str) -> Resource[Any]:
+        raise ValueError(f"Unregistered schema identifier: {uri}")
+
+    registry = Registry(retrieve=reject_unregistered_reference).with_resources(resources)
+    return schemas, registry
+
+
+def test_schemas_are_valid_with_unique_ids(
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, _ = schemas_and_registry
+    identifiers = [schema["$id"] for schema in schemas.values()]
+
+    assert len(identifiers) == len(set(identifiers))
+    for schema in schemas.values():
+        Draft202012Validator.check_schema(schema)
+
+
+def test_every_example_validates(
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, registry = schemas_and_registry
+
+    for example_path in EXAMPLES:
+        schema_path = example_path.parent.parent / f"{example_path.stem}.schema.json"
+        schema = schemas[schema_path]
+        validator = Draft202012Validator(schema, registry=registry)
+        assert validator.is_valid(load_json(example_path)), example_path
+
+
+def test_envelope_refusals(
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, registry = schemas_and_registry
+    schema = schemas[CONTRACTS / "exchange/envelope.schema.json"]
+    validator = Draft202012Validator(schema, registry=registry)
+    example = load_json(CONTRACTS / "exchange/examples/envelope.json")
+
+    unknown_attribute = {**example, "unexpected": True}
+    wrong_prefix = {**example, "id": "cor-00000000000000000000000000"}
+
+    assert not validator.is_valid(unknown_attribute)
+    assert not validator.is_valid(wrong_prefix)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("content", "must not be included"),
+        ("eventType", "unknown.event"),
+        ("actor", {"type": "person", "ref": "workflow-host"}),
+        ("recordHash", "md5:" + "0" * 32),
+    ],
+)
+def test_audit_record_refusals(
+    field: str,
+    value: Any,
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, registry = schemas_and_registry
+    schema = schemas[CONTRACTS / "decision-log/audit-record.schema.json"]
+    validator = Draft202012Validator(schema, registry=registry)
+    example = load_json(CONTRACTS / "decision-log/examples/audit-record.json")
+
+    assert not validator.is_valid({**example, field: value})
+
+
+def test_evidence_reference_refuses_non_sha256_hash(
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, registry = schemas_and_registry
+    schema = schemas[CONTRACTS / "decision-log/evidence-reference.schema.json"]
+    validator = Draft202012Validator(schema, registry=registry)
+    example = load_json(CONTRACTS / "decision-log/examples/evidence-reference.json")
+
+    assert not validator.is_valid({**example, "hash": "md5:" + "0" * 32})

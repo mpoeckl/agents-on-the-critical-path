@@ -1,0 +1,36 @@
+{
+  "recordId": "ar-00000000000000000000000000",
+  "recordSequence": 1,
+  "chainId": "dec-00000000000000000000000000",
+  "recordedAt": "2026-11-30T09:41:07.412Z",
+  "eventType": "decision.approved",
+  "zone": "local",
+  "correlationId": "cor-00000000000000000000000000",
+  "caseId": "case-00000000000000000000000000",
+  "runId": "run-00000000000000000000000000",
+  "decisionId": "dec-00000000000000000000000000",
+  "version": 2,
+  "actor": {
+    "type": "person",
+    "ref": "per-00000000000000000000000000"
+  },
+  "fromState": "AwaitingDecision",
+  "toState": "Approved",
+  "versions": {
+    "decisionType": "hello-decision@1",
+    "workflow": "hello-request@1",
+    "agent": "hello-explorer@1",
+    "prompt": "hello-explorer-v1",
+    "model": "reasoning:example-model@2026-01",
+    "ruleSets": ["hello-limits@1.2.0"],
+    "schemas": ["proposal:1"],
+    "releaseContract": "partner-request@1"
+  },
+  "evidence": [
+    "sha256:3f1c000000000000000000000000000000000000000000000000000000000000",
+    "sha256:a9e0000000000000000000000000000000000000000000000000000000000000"
+  ],
+  "outcome": "approved",
+  "previousHash": null,
+  "recordHash": "sha256:0c5d000000000000000000000000000000000000000000000000000000000000"
+}

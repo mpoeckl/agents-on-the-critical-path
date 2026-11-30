@@ -7,6 +7,14 @@ non-integration tests with `uv run pytest -m "not integration"`. Run tests that
 need containers with `uv run pytest -m integration` after starting the required
 containers. Integration tests are marked `integration`.
 
+Start the Tier 0 services with `bash scripts/inner-loop.sh up`, then run
+`uv run pytest -m integration`. Tests read settings from the environment or
+`deploy/inner-loop/.env`. To export the settings for another process, run
+`eval "$(bash scripts/inner-loop.sh env)"`. If the services are unavailable,
+integration tests skip unless `INNER_LOOP_REQUIRED=1` is set, in which case
+they fail. Finish with `bash scripts/inner-loop.sh down` to remove containers
+and volumes. The test session creates and drops its own SQL database.
+
 | Folder | Content |
 | --- | --- |
 | `unit/` | Framework core, rule sets, protocol state machine, release check |

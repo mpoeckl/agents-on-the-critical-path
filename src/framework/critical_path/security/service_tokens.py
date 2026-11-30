@@ -71,10 +71,16 @@ class ServiceTokenValidator:
         identity = self._review(token)
         if token_expiry <= self._current_time():
             raise ContentFreeError(_AUTHENTICATION_FAILED)
+        current_time = self._current_time()
         expires_at = min(
-            self._current_time() + timedelta(seconds=self._cache_seconds),
+            current_time + timedelta(seconds=self._cache_seconds),
             token_expiry,
         )
+        self._cache = {
+            cached_hash: cache_entry
+            for cached_hash, cache_entry in self._cache.items()
+            if cache_entry[1] > current_time
+        }
         self._cache[token_hash] = (identity, expires_at)
         return identity
 

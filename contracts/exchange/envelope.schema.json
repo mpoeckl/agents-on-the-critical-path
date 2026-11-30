@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:envelope:1",
+  "title": "CloudEvents structured-mode envelope profile",
+  "type": "object",
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^msg-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+\\.v[0-9]+$"
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^urn:zone:(local|cloud):[a-z][a-z0-9-]*$"
+    },
+    "time": {
+      "$ref": "urn:schema:common:1#/$defs/utcTimestamp"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "type": "string",
+      "pattern": "^urn:schema:[a-z0-9-]+:[0-9]+$"
+    },
+    "dataclass": {
+      "$ref": "urn:schema:common:1#/$defs/dataClass"
+    },
+    "releasecontract": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+@[0-9]+$"
+    },
+    "correlationid": {
+      "type": "string",
+      "pattern": "^cor-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "idempotencykey": {
+      "$ref": "urn:schema:common:1#/$defs/idempotencyKey"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "expiresat": {
+      "$ref": "urn:schema:common:1#/$defs/utcTimestamp"
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "type",
+    "source",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "dataclass",
+    "correlationid",
+    "data"
+  ],
+  "additionalProperties": false
+}

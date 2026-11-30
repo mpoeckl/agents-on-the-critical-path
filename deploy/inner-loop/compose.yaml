@@ -1,0 +1,33 @@
+services:
+  sql:
+    image: mcr.microsoft.com/mssql/server:2025-CU1-ubuntu-22.04
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Run scripts/inner-loop.sh up first}
+    ports:
+      - "127.0.0.1:1433:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q 'SELECT 1' > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+    volumes:
+      - sql-data:/var/opt/mssql
+
+  servicebus:
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:1.1.2
+    environment:
+      ACCEPT_EULA: "Y"
+      SQL_SERVER: sql
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Run scripts/inner-loop.sh up first}
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:5300:5300"
+    volumes:
+      - ./servicebus-config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro
+    depends_on:
+      sql:
+        condition: service_healthy
+
+volumes:
+  sql-data:
