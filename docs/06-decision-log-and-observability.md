@@ -38,6 +38,7 @@ The cloud zone keeps its own records: screening results, extraction model intera
 | `zone` | `local` or `cloud` (origin of the transition). A `cloud` record states what the cloud zone reported; its actor and `occurredAt` are as reported |
 | `correlationId`, `caseId`, `runId`, `decisionId`, `version`, `actionId`, `messageId` | Identifiers that apply to the event |
 | `actor` | Type (`person`, `workload`, `system`) and identifier. A person appears only through a pseudonymous actor reference, recorded only by `decision-service` for the person it has authenticated. Workloads and systems appear through their workload identity; for local records the database takes it from the writing unit. Names are resolved when the record is read, for authorised roles only ([retention of audit records](#retention-of-audit-records)) |
+| `subjectRef` | For `actor-reference.resolved` and `actor-reference.erased`: the actor reference that was resolved or erased |
 | `fromState`, `toState` | For state transitions |
 | `versions` | Versions of the decision type, workflow definition, agent specification, prompt, model, rule sets, schemas and release contract that applied |
 | `evidence` | Hashes of the evidence items the event refers to |

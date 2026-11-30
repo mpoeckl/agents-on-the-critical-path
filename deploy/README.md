@@ -17,7 +17,7 @@ Overlays differ in configuration only; `platform/` and `base/` are the same in e
 
 `inner-loop/compose.yaml` runs SQL Server 2025 and the Service Bus emulator for
 Tier 0. Both bind to localhost; the emulator uses the SQL Server container as
-its backend. The queue in `servicebus-config.json` is for the harness check.
+its backend. The queue in `servicebus-config.json` serves the checks of the integration tests.
 The model container and sample message queues follow in later milestones.
 
 Run `bash scripts/inner-loop.sh up` to create the ignored `.env` file and wait
