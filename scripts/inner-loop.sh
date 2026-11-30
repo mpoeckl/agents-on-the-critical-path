@@ -14,7 +14,10 @@ case "${1:-}" in
       sql_pass="$(python -c 'import secrets; print("Aa1!" + secrets.token_hex(24))')"
       printf 'MSSQL_SA_PASSWORD=%s\n' "$sql_pass" > "$env_file"
     fi
-    "${compose[@]}" up -d
+    if ! "${compose[@]}" up -d; then
+      echo "Inner-loop containers could not start or SQL Server did not become ready." >&2
+      exit 1
+    fi
     for ((attempt=0; attempt<120; attempt++)); do
       sql_id="$("${compose[@]}" ps -q sql)"
       if [ -n "$sql_id" ] &&
@@ -31,6 +34,9 @@ case "${1:-}" in
   down)
     if [ -f "$env_file" ]; then
       "${compose[@]}" down --volumes --remove-orphans
+    else
+      MSSQL_SA_PASSWORD=unused docker compose --project-name critical-path-inner-loop \
+        --env-file /dev/null -f "$directory/compose.yaml" down --volumes --remove-orphans
     fi
     ;;
   env)

@@ -14,6 +14,8 @@ Scripts for deployment, verification and teardown of the reference implementatio
 pulls the inner-loop images when Docker is available. `ci.sh` checks those
 libraries, starts the inner loop and runs required integration tests when Docker
 is available; its exit trap removes the containers and volumes even on failure.
+This also removes any existing local inner-loop data; do not run it while
+another inner-loop session is using the services.
 
 Deployment, verification and teardown scripts follow with the implementation milestones.
 
