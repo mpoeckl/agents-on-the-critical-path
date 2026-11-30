@@ -5,7 +5,9 @@
 # teardown operations are added here, so that the workflow itself stays unchanged.
 set -euo pipefail
 
-line="$(printf '%s' "${1:-}" | head -n 1 | tr -d '\r')"
+input="${1:-}"
+line="${input%%$'\n'*}"
+line="${line//$'\r'/}"
 read -r -a words <<< "$line"
 op="${words[1]:-help}"
 rg="${AZURE_RESOURCE_GROUP:-}"
@@ -22,9 +24,9 @@ case "$op" in
 Commands (read-only):
 
 - `/azure whoami`: state of the subscription and the signed-in identity type
-- `/azure quota <region> [<region> ...]`: vCPU quotas of the relevant VM families and Azure OpenAI quotas
+- `/azure quota <region> [<region> ...]`: vCPU quotas of the relevant VM families and the quotas of small Azure OpenAI models
 - `/azure skus <region> <size> [<size> ...]`: availability and restrictions of VM sizes
-- `/azure models <region>`: Azure OpenAI models available in the region
+- `/azure models <region>`: small Azure OpenAI models (mini, nano) and embedding models available in the region
 - `/azure rg`: resources in the test resource group
 - `/azure deployments`: deployments in the test resource group, with the errors of failed ones
 EOF
@@ -46,16 +48,15 @@ EOF
       echo "| VM family | Used | Limit |"
       echo "| --- | --- | --- |"
       az vm list-usage -l "$r" -o json | jq -r '
-        .[] | select(.limit > 0)
-        | select(.name.value | test("^(cores|standard[DE][A-Z]*v[56]Family|standardB[A-Z0-9]*Family|standardN[A-Z0-9]*Family)$"; "i"))
+        .[] | select(.name.value | test("^(cores|standardDS?v[56]Family|standardDDS?v[56]Family|standardES?v[56]Family|standardEDS?v[56]Family|standardBS?v2Family|standardBasv2Family|standardNC[A-Za-z0-9]*Family|standardNV[A-Za-z0-9]*Family)$"; "i"))
         | "| \(.localName) | \(.currentValue) | \(.limit) |"'
       echo
       echo "| Azure OpenAI quota | Used | Limit |"
       echo "| --- | --- | --- |"
       (az cognitiveservices usage list -l "$r" -o json 2>/dev/null || echo '[]') | jq -r '
-        .[] | select(.limit > 0)
-        | select(.name.value | test("OpenAI\\.(GlobalStandard|DataZoneStandard|Standard)\\."; "i"))
-        | "| \(.name.value) | \(.currentValue) | \(.limit) |"' | head -n 40
+        [.[] | select(.limit > 0)
+         | select(.name.value | test("^OpenAI\\.(GlobalStandard|DataZoneStandard)\\..*(mini|nano|embedding)"; "i"))]
+        | .[0:40][] | "| \(.name.value) | \(.currentValue) | \(.limit) |"'
       echo
     done
     ;;
@@ -77,8 +78,10 @@ EOF
     r="${words[2]:-}"
     region_ok "$r" || { echo "Usage: /azure models <region>"; exit 1; }
     az cognitiveservices model list -l "$r" -o json | jq -r '
-      [.[] | select(.kind == "OpenAI") | .model | "\(.name) \(.version) (\([.skus[]?.name] | join(", ")))"]
-      | unique | .[]' | head -n 100 | sed 's/^/- /'
+      [.[] | select(.kind == "OpenAI") | .model
+       | select(.name | test("mini|nano|embedding"; "i"))
+       | "- \(.name) \(.version) (\([.skus[]?.name] | join(", ")))"]
+      | unique | .[0:100][]'
     ;;
 
   rg)
@@ -97,8 +100,8 @@ EOF
       echo
       echo "Errors of ${d}:"
       az deployment operation group list -g "$rg" -n "$d" \
-        --query "[?properties.provisioningState=='Failed'].properties.statusMessage.error.message" -o tsv \
-        | head -n 20 | sed 's/^/- /'
+        --query "[?properties.provisioningState=='Failed'].properties.statusMessage.error.message | [0:20]" -o tsv \
+        | sed 's/^/- /'
     done
     ;;
 
