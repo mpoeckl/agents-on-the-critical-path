@@ -99,11 +99,14 @@ attributes:
       - injection.detected
       - self-approval.refused
       - actor-reference.resolved
-  cp.outcome: {type: string, pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*(:[a-z][a-z0-9]*(-[a-z0-9]+)*)?$'}
-  cp.model_role: {type: string, pattern: '^[a-z][a-z0-9-]{0,63}$'}
-  cp.model: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$'}
-  cp.rule_set: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$'}
-  cp.prompt: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$'}
+  cp.outcome:
+    type: string
+    values: [source-unavailable, source-refused, not-found, budget-exhausted, invalid-arguments, workflow-version-changed, model-refused, output-truncated, model-rejected]
+  cp.model_role: {type: string, values: [extraction, reasoning, drafting, embedding]}
+  # Register reviewed deployment references before emitting them.
+  cp.model: {type: string, values: []}
+  cp.rule_set: {type: string, values: []}
+  cp.prompt: {type: string, values: []}
   cp.duration: {type: number}
   cp.count: {type: integer}
   cp.size: {type: integer}

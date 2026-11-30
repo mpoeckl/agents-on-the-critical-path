@@ -18,7 +18,6 @@ from opentelemetry.sdk.metrics.view import View
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from critical_path.telemetry.allowlist import Allowlist
 from critical_path.telemetry.correlation import get_correlation
@@ -28,6 +27,7 @@ from critical_path.telemetry.exporters import (
     FilteringMetricExporter,
     FilteringSpanExporter,
 )
+from critical_path.telemetry.propagation import TraceparentPropagator
 
 
 class _SpanCorrelation(SpanProcessor):
@@ -130,7 +130,7 @@ def configure(
             FilteringLogExporter(OTLPLogExporter(endpoint=f"{base}/v1/logs"), filtering)
         )
     )
-    propagate.set_global_textmap(TraceContextTextMapPropagator())
+    propagate.set_global_textmap(TraceparentPropagator())
     trace.set_tracer_provider(tracer_provider)
     metrics.set_meter_provider(meter_provider)
     _logs.set_logger_provider(logger_provider)

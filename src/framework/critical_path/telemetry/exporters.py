@@ -86,7 +86,7 @@ class FilteringSpanExporter(SpanExporter):
             events = []
             for event in span.events:
                 if event.name not in self.filter.allowlist.event_names:
-                    self.filter.drop()
+                    self.filter.drop(1 + len(event.attributes or {}))
                     continue
                 attrs = (
                     self.filter.exception_attributes(event.attributes)
@@ -209,10 +209,14 @@ class FilteringMetricExporter(MetricExporter):
                     points = []
                     for point in metric.data.data_points:
                         self.filter.drop(len(point.exemplars))
+                        attrs = self.filter.attributes(point.attributes)
+                        if len(attrs) != len(point.attributes or {}):
+                            self.filter.drop()
+                            continue
                         points.append(
                             replace(
                                 point,
-                                attributes=self.filter.attributes(point.attributes),
+                                attributes=attrs,
                                 exemplars=[],
                             )
                         )

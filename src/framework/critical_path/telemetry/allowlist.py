@@ -65,10 +65,8 @@ class Allowlist:
                         re.compile(pattern)
                     except re.error:
                         raise ValueError("Invalid string pattern") from None
-                elif (
-                    not isinstance(rule["values"], list)
-                    or not rule["values"]
-                    or any(not isinstance(value, str) for value in rule["values"])
+                elif not isinstance(rule["values"], list) or any(
+                    not isinstance(value, str) for value in rule["values"]
                 ):
                     raise ValueError("Invalid string values")
             elif set(rule) - {"type", "minimum", "maximum"} or any(
@@ -95,8 +93,11 @@ class Allowlist:
             return value in rule["values"]
         if type(value) not in ((int,) if kind == "integer" else (int, float)):
             return False
-        return (
-            math.isfinite(value)  # type: ignore[arg-type]
-            and value >= rule.get("minimum", 0)
-            and value <= rule.get("maximum", float("inf"))
-        )
+        try:
+            return (
+                math.isfinite(value)  # type: ignore[arg-type]
+                and value >= rule.get("minimum", 0)
+                and value <= rule.get("maximum", float("inf"))
+            )
+        except OverflowError:
+            return False

@@ -3,7 +3,13 @@ from pathlib import Path
 import pytest
 from critical_path.core.ids import IdPrefix, is_generated_id, new_id
 from critical_path.telemetry.allowlist import Allowlist
-from critical_path.telemetry.correlation import get_correlation, reset_correlation, set_correlation
+from critical_path.telemetry.correlation import (
+    accept_correlation,
+    get_correlation,
+    inject_correlation,
+    reset_correlation,
+    set_correlation,
+)
 from critical_path.telemetry.exporters import (
     Filter,
     FilteringLogExporter,
@@ -53,6 +59,10 @@ def test_allowlist_formats_and_catalogue() -> None:
     assert allowlist.allows("http.response.status_code", 200)
     assert not allowlist.allows("http.response.status_code", True)
     assert not allowlist.allows("cp.cost", float("nan"))
+    assert not allowlist.allows("cp.count", 10**400)
+    assert not allowlist.allows("cp.outcome", "sensitive-private-content")
+    assert not allowlist.allows("cp.model", "https://example.test/private")
+    assert not allowlist.allows("cp.prompt", "sensitive-private-content")
 
 
 def test_filtered_spans_and_logs(filtering: tuple[Filter, InMemoryMetricReader]) -> None:
@@ -136,6 +146,7 @@ def test_metric_export_filter(filtering: tuple[Filter, InMemoryMetricReader]) ->
     meter.create_counter("cp.count", description=CANARY, unit=CANARY).add(
         1, {"cp.zone": "local", "http.route": f"/?{CANARY}", "unknown": CANARY}
     )
+    meter.create_counter("cp.count", description=CANARY, unit=CANARY).add(2, {"cp.zone": "local"})
     meter.create_counter("canary.unlisted").add(1)
     data = reader.get_metrics_data()
     assert data is not None
@@ -146,6 +157,25 @@ def test_metric_export_filter(filtering: tuple[Filter, InMemoryMetricReader]) ->
     result = sink.data.resource_metrics[0].scope_metrics[0].metrics
     assert len(result) == 1
     assert result[0].data.data_points[0].attributes == {"cp.zone": "local"}
+    assert result[0].data.data_points[0].value == 2
+    assert len(result[0].data.data_points) == 1
+
+
+def test_correlation_header_is_validated() -> None:
+    correlation = new_id(IdPrefix.CORRELATION)
+    token = accept_correlation({"x-correlation-id": correlation})
+    try:
+        carrier: dict[str, str] = {}
+        inject_correlation(carrier)
+        assert carrier == {"x-correlation-id": correlation}
+    finally:
+        reset_correlation(token)
+    token = accept_correlation({"x-correlation-id": CANARY})
+    try:
+        assert is_generated_id(get_correlation(), IdPrefix.CORRELATION)
+        assert get_correlation() != CANARY
+    finally:
+        reset_correlation(token)
 
 
 @pytest.mark.parametrize(
@@ -180,6 +210,16 @@ def test_setup_does_not_propagate_baggage() -> None:
         assert "baggage" not in carrier
         extracted = propagate.extract({"baggage": f"private={CANARY}"})
         assert not baggage.get_all(extracted)
+        extracted = propagate.extract(
+            {
+                "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+                "tracestate": "private=sensitive-content",
+            }
+        )
+        carrier = {}
+        propagate.inject(carrier, context=extracted)
+        assert "traceparent" in carrier
+        assert "tracestate" not in carrier
     finally:
         configured.tracer_provider.shutdown()
         configured.logger_provider.shutdown()
