@@ -13,17 +13,17 @@ Models are retired and replaced on a cycle of months. Data that must stay under 
 ## Decision
 
 - Every model is reached through an **OpenAI-compatible** HTTP interface. Chat Completions is the common denominator; features that only some servers support are not used in the local zone.
-- Code refers to **model roles**, not to models. Configuration maps each role to an endpoint, a deployment or model name, an authentication mode and limits.
+- Code refers to **model roles**, not to models. Configuration maps each role to an endpoint, a deployment or model name, an authentication mode, limits and a client profile.
 - **Cloud zone:** Azure OpenAI in Microsoft Foundry, with a deployment type whose data processing boundary meets the requirements, for example a Data Zone deployment in the EU.
-- **Local zone:** open-weight models with approved licences, served on the operator's GPUs. The baseline is **Foundry Local on Azure Local**; its general availability was announced in November 2026 while parts of the documentation still listed it as preview. The generally available fallback is vLLM on Azure Local virtual machines with GPU passthrough, which keeps the same models and interface.
-- A model change is a configuration change that requires the evaluation to be repeated on the same cases before it goes live ([evaluation and governance](../14-evaluation-and-governance.md)).
+- **Local zone:** open-weight models with approved licences, served on the operator's GPUs. The baseline is **Foundry Local on Azure Local**, generally available for inference since November 2026. vLLM on Azure Local virtual machines with GPU passthrough is an optional fallback profile operated by the operator; it is required where the selected GPU is in preview for GPU node pools. Each profile is qualified for a model role through the evaluation gate ([model serving profiles](../08-azure-architecture.md#model-serving-profiles)).
+- A model change, including a new version behind an unchanged deployment, is a configuration change that passes the evaluation gate on the same cases before it goes live ([evaluation and governance](../14-evaluation-and-governance.md#145-release-gate)). Deployments are pinned to a model version where the platform allows it.
 
 ## Consequences
 
-- A model or its host changes without code changes.
+- A model or its serving profile changes without code changes, once it passes the client profile tests of its role and the evaluation gate on that profile.
 - Smaller models suffice for many steps because calculations and rule checks are deterministic.
 - Local model quality must be evaluated per role and language before go-live.
-- A model register tracks each model with source, licence, version, evaluation results and retirement date.
+- A model register tracks each model with source, licence, pinned version, evaluation results and retirement date.
 
 ## Alternatives considered
 

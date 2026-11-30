@@ -14,7 +14,7 @@ Building blocks such as the workflow host, the rules service and the intake can 
 
 - All services are Linux containers built once and used in both zones.
 - The **local zone** runs them on **AKS enabled by Azure Arc** on Azure Local, deployed by GitOps (Flux).
-- The **cloud zone** runs them on **Azure Container Apps** in a workload profiles environment with private networking, internal ingress and zone redundancy.
+- The **cloud zone** runs them on **Azure Container Apps** in an internal workload profiles environment without a public endpoint, with zone redundancy. Apps called by API Management accept calls from the virtual network; other apps accept calls only from the environment, or none ([Azure architecture](../08-azure-architecture.md#83-cloud-zone)).
 - Configuration (endpoints, identities, model roles, feature switches) differs between the zones; code does not.
 - Services depend only on portable interfaces: HTTP, AMQP, SQL, OpenTelemetry and an OpenAI-compatible model API.
 
