@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:evidence-reference:1",
+  "title": "Evidence reference",
+  "type": "object",
+  "properties": {
+    "hash": {
+      "$ref": "urn:schema:common:1#/$defs/digest"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "input-snapshot",
+        "tool-result",
+        "model-interaction",
+        "cited-excerpt",
+        "rule-evaluation",
+        "handoff-record",
+        "readback"
+      ]
+    },
+    "dataClass": {
+      "$ref": "urn:schema:common:1#/$defs/dataClass"
+    }
+  },
+  "required": ["hash", "kind", "dataClass"],
+  "additionalProperties": false
+}

@@ -1,6 +1,8 @@
 # Contracts
 
-Machine-readable contracts of the reference implementation. They are planned for the implementation phase; the guidance describes their content.
+Machine-readable contracts of the reference implementation. Schema identifiers use
+`urn:schema:<name>:<major>`. They are identifiers for local contract references and are never
+resolved over the network.
 
 | Folder | Content | Guidance |
 | --- | --- | --- |
@@ -10,7 +12,15 @@ Machine-readable contracts of the reference implementation. They are planned for
 | `decision-log/` | Audit record and evidence reference | [Decision log and observability](../docs/06-decision-log-and-observability.md) |
 | `agents/` | Output schemas of the hello-world agents | [Agent and rules framework](../docs/04-agent-and-rules-framework.md) |
 
-All schemas use JSON Schema Draft 2020-12, refuse unknown properties and carry a version in their identifier. Agent output schemas also stay within the JSON Schema subset of the client profile of their model role.
+`common.schema.json` contains definitions shared by the contracts. Every schema uses JSON Schema
+Draft 2020-12, refuses unknown properties and carries its major version in its identifier. The
+`data` member of the envelope is validated against the schema of its message type (section 7.4 of
+the zone exchange guidance). Examples live under each contract folder's `examples/` directory.
+
+The shared definitions, exchange envelope and decision-log contracts are implemented in milestone
+M1. Decision objects and the Decision API follow in M2. Agent output schemas follow in M4, and
+exchange message type schemas and the partner API follow in M5. Agent output schemas also stay
+within the JSON Schema subset of the client profile of their model role.
 
 ---
 
