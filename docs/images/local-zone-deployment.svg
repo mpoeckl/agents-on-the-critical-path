@@ -29,7 +29,7 @@
 <rect x="68.0" y="394.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="156.0" y="415.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Gateway API ingress</text>
 <rect x="68.0" y="436.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
-<text x="156.0" y="457.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">signature admission</text>
+<text x="156.0" y="457.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Ratify or Kyverno admission</text>
 <rect x="68.0" y="478.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="156.0" y="499.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">OTel collector</text>
 <rect x="264.0" y="194.0" width="196.0" height="336.0" rx="8" fill="#E6F4EE" stroke="#0B6E4F" stroke-width="1.1"/>
@@ -129,6 +129,6 @@
 <text x="1226.0" y="819.4" font-size="12" fill="#B42318" text-anchor="middle" font-weight="bold">Not permitted</text>
 <text x="1226.0" y="837.1" font-size="10.5" fill="#52606D" text-anchor="middle">inbound connections from Azure; Kubernetes API access through Azure; run command and</text>
 <text x="1226.0" y="850.7" font-size="10.5" fill="#52606D" text-anchor="middle">script extensions</text>
-<polyline points="270.0,724.0 270.0,796.0" fill="none" stroke="#0F62AE" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ah0F62AE)"/>
+<polyline points="420.0,724.0 420.0,796.0" fill="none" stroke="#0F62AE" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ah0F62AE)"/>
 <polyline points="748.0,724.0 748.0,796.0" fill="none" stroke="#5B3E96" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#ah5B3E96)"/>
 </g></svg>
