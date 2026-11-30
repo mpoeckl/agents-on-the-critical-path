@@ -11,10 +11,11 @@ The runner records each file name, version and SHA-256 digest in
 `dbo.schema_migration` in the same transaction as the migration. It refuses to run a
 file whose recorded content has changed. Split SQL Server batches with a line
 containing only `GO`.
+The repository `.gitattributes` keeps SQL migration and shell-script line endings at
+LF, so migration digests are consistent across platforms.
 
-Ledger tables are append-only for audit records. Updatable ledger tables may be
-extended only with nullable columns. Do not remove or change columns in an applied
-migration; the previous release must continue to work against the migrated database.
+Ledger tables, append-only and updatable, are extended only with nullable columns;
+their columns are never dropped or changed.
 
 ---
 

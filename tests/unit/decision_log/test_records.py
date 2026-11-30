@@ -41,6 +41,7 @@ def test_record_hash_changes_for_each_hashed_field() -> None:
         {"chain_id": "unit:workflow-host"},
         {"event_type": "decision.closed"},
         {"zone": "cloud"},
+        {"subject_ref": "per-11111111111111111111111111"},
         {"correlation_id": "cor-11111111111111111111111111"},
         {"decision_id": "dec-11111111111111111111111111"},
         {"actor": {"type": "system", "ref": "workflow-host"}},

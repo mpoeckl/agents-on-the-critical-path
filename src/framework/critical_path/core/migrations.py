@@ -41,6 +41,8 @@ def _batches(script: str) -> list[str]:
 
 def apply_migrations(connection: _Connection, directory: Path) -> list[str]:
     """Apply ordered, immutable SQL scripts transactionally under section 15.4."""
+    if getattr(connection, "autocommit", False):
+        raise ValueError("Migrations require a non-autocommit connection")
     scripts: list[tuple[int, str, Path, str]] = []
     for path in directory.glob("*.sql"):
         match = _MIGRATION_NAME.fullmatch(path.name)

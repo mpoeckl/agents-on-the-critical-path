@@ -9,6 +9,7 @@ from critical_path.core.migrations import apply_migrations
 
 class FakeConnection:
     def __init__(self) -> None:
+        self.autocommit = False
         self.migrations: dict[int, tuple[str, str]] = {}
         self.statements: list[str] = []
         self.commits = 0
@@ -63,3 +64,11 @@ def test_apply_migrations_orders_splits_and_refuses_changed_files(tmp_path: Path
     with pytest.raises(ValueError, match="Recorded migration has changed"):
         apply_migrations(connection, tmp_path)
     assert connection.migrations[1] == ("first", original_checksum)
+
+
+def test_apply_migrations_requires_non_autocommit_connection(tmp_path: Path) -> None:
+    connection = FakeConnection()
+    connection.autocommit = True
+
+    with pytest.raises(ValueError, match="non-autocommit"):
+        apply_migrations(connection, tmp_path)

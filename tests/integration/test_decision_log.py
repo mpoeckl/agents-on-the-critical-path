@@ -1,10 +1,12 @@
 """Verify transactional audit appends, permissions and ledger identity."""
 
+from __future__ import annotations
+
 import json
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import mssql_python
 import pytest
@@ -37,6 +39,7 @@ def new_record(
     chain_id: str | None = None,
     actor: dict[str, str] | None = None,
     zone: str = "local",
+    subject_ref: str | None = None,
 ) -> AuditRecord:
     actual_decision_id = decision_id or new_id("dec")
     return AuditRecord(
@@ -45,6 +48,7 @@ def new_record(
         zone=zone,
         correlation_id=new_id("cor"),
         decision_id=actual_decision_id,
+        subject_ref=subject_ref,
         actor=actor or {"type": "system", "ref": "decision-service"},
         versions={},
         evidence=(),
@@ -68,6 +72,7 @@ def append_parameters(record: AuditRecord) -> tuple[object, ...]:
         record.version,
         record.action_id,
         record.message_id,
+        record.subject_ref,
         canonical_json(record.actor).decode("utf-8"),
         record.from_state,
         record.to_state,
@@ -204,6 +209,7 @@ def test_state_change_and_audit_append_commit_or_rollback_together(
 
 def test_append_rights_chain_rules_and_direct_table_access_are_refused(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
 ) -> None:
     workflow_connection = unit_sql_connections["workflow-host"]()
     with pytest.raises(ContentFreeError, match="refused:event-type"):
@@ -231,9 +237,20 @@ def test_append_rights_chain_rules_and_direct_table_access_are_refused(
         make_writer().append(workflow_connection.cursor(), other_unit)
     workflow_connection.rollback()
 
+    with pytest.raises(ContentFreeError, match="refused:workload-actor"):
+        make_writer().append(
+            workflow_connection.cursor(),
+            new_record(
+                event_type="case.opened",
+                actor={"type": "workload", "ref": "tool-gateway"},
+            ),
+        )
+    workflow_connection.rollback()
+
     for actor in (
         {"type": "person", "ref": "person@example.invalid"},
         {"type": "system", "ref": "decision-service", "email": "person@example.invalid"},
+        {"type": "workload", "ref": "x" * 5000},
     ):
         with pytest.raises(ContentFreeError, match="refused:invalid-record") as error:
             make_writer().append(
@@ -242,6 +259,21 @@ def test_append_rights_chain_rules_and_direct_table_access_are_refused(
             )
         assert "person@example.invalid" not in str(error.value)
         decision_connection.rollback()
+
+    with pytest.raises(ContentFreeError, match="refused:invalid-record"):
+        make_writer().append(
+            decision_connection.cursor(),
+            new_record(
+                event_type="decision.approved",
+                subject_ref="per-00000000000000000000000000",
+            ),
+        )
+    decision_connection.rollback()
+
+    unmapped_connection = sql_connections()
+    with pytest.raises(ContentFreeError, match="refused:unmapped-login"):
+        make_writer().append(unmapped_connection.cursor(), new_record())
+    unmapped_connection.rollback()
 
     record = make_writer().append(
         decision_connection.cursor(),
@@ -266,6 +298,7 @@ def test_append_rights_chain_rules_and_direct_table_access_are_refused(
 
 def test_second_successor_is_refused_then_writer_retries_on_new_head(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
 ) -> None:
     connection = unit_sql_connections["decision-service"]()
     decision_id = new_id("dec")
@@ -275,30 +308,89 @@ def test_second_successor_is_refused_then_writer_retries_on_new_head(
     )
     connection.commit()
 
-    stale = new_record(event_type="decision.approved", decision_id=decision_id)
-    stale = replace_record_for_stale_head(stale, first)
-    with pytest.raises(mssql_python.Error):
-        connection.cursor().execute(
-            "EXEC log.append_audit_record " + ", ".join("?" for _ in range(23)),
-            *append_parameters(stale),
+    second = audit_writer.append(
+        connection.cursor(),
+        new_record(event_type="decision.approved", decision_id=decision_id),
+    )
+    connection.commit()
+
+    class StaleHeadCursor:
+        def __init__(self, cursor: Any) -> None:
+            self.cursor = cursor
+            self.stale = False
+
+        def execute(self, operation: str, *parameters: object) -> StaleHeadCursor:
+            if "log.chain_head" in operation:
+                self.stale = True
+                return self
+            self.stale = False
+            self.cursor.execute(operation, *parameters)
+            return self
+
+        def fetchone(self) -> tuple[object, ...] | None:
+            return (first.record_hash,) if self.stale else self.cursor.fetchone()
+
+    with pytest.raises(ContentFreeError, match="chain-conflict"):
+        audit_writer.append(
+            StaleHeadCursor(connection.cursor()),
+            new_record(event_type="decision.closed", decision_id=decision_id),
         )
     connection.rollback()
 
     retried = audit_writer.append(
-        connection.cursor(), new_record(event_type="decision.approved", decision_id=decision_id)
+        connection.cursor(), new_record(event_type="decision.closed", decision_id=decision_id)
     )
     connection.commit()
-    assert retried.previous_hash == first.record_hash
+    assert retried.previous_hash == second.record_hash
+
+    duplicate = append_parameters(second)
+    duplicate = (new_id("ar"), *duplicate[1:])
+    direct_insert = sql_connections()
+    with pytest.raises(mssql_python.Error):
+        direct_insert.cursor().execute(
+            "INSERT INTO log.audit_record (record_id, chain_id, recorded_at, occurred_at, "
+            "late_entry, event_type, zone, correlation_id, case_id, run_id, decision_id, "
+            "version, action_id, message_id, subject_ref, actor, from_state, to_state, "
+            "versions, evidence, outcome, report_sequence, previous_hash, record_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            *duplicate,
+        )
+    direct_insert.rollback()
 
 
-def replace_record_for_stale_head(draft: AuditRecord, previous: AuditRecord) -> AuditRecord:
-    stale = replace(
-        draft,
-        record_id=new_id("ar"),
-        recorded_at="2026-11-30T09:41:07.412Z",
-        previous_hash=previous.previous_hash,
+def test_subject_reference_events_and_cloud_report_validate(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    validator = contract_validator()
+    decision_connection = unit_sql_connections["decision-service"]()
+    erased = make_writer().append(
+        decision_connection.cursor(),
+        new_record(
+            event_type="actor-reference.erased",
+            subject_ref=new_id("per"),
+            actor={"type": "system", "ref": "decision-service"},
+            outcome="erased:person-reference-period",
+        ),
     )
-    return replace(stale, record_hash=record_hash(stale))
+    decision_connection.commit()
+    assert validator.is_valid(erased.to_contract())
+
+    boundary_connection = unit_sql_connections["boundary-gateway"]()
+    cloud_report = make_writer().append(
+        boundary_connection.cursor(),
+        AuditRecord(
+            chain_id="unit:boundary-gateway",
+            event_type="injection.detected",
+            zone="cloud",
+            correlation_id=new_id("cor"),
+            actor={"type": "workload", "ref": "workflow-host"},
+            versions={},
+            evidence=(),
+            outcome="detected",
+        ),
+    )
+    boundary_connection.commit()
+    assert validator.is_valid(cloud_report.to_contract())
 
 
 def test_catalogue_assignments_match_database_and_ledger_records_name_writer(
@@ -316,3 +408,7 @@ def test_catalogue_assignments_match_database_and_ledger_records_name_writer(
     assert database_assignments == {
         event_type: set(units) for event_type, units in EVENT_TYPE_WRITERS.items()
     }
+
+
+def test_catalogue_contains_empty_writer_set_for_cloud_only_event() -> None:
+    assert EVENT_TYPE_WRITERS["injection.detected"] == frozenset()

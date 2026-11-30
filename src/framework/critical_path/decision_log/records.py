@@ -29,6 +29,7 @@ class AuditRecord:
     version: int | None = None
     action_id: str | None = None
     message_id: str | None = None
+    subject_ref: str | None = None
     from_state: str | None = None
     to_state: str | None = None
     report_sequence: int | None = None
@@ -60,6 +61,7 @@ class AuditRecord:
             "version": self.version,
             "actionId": self.action_id,
             "messageId": self.message_id,
+            "subjectRef": self.subject_ref,
             "fromState": self.from_state,
             "toState": self.to_state,
             "reportSequence": self.report_sequence,

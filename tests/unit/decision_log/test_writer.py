@@ -11,7 +11,7 @@ from critical_path.decision_log.writer import AuditWriter
 
 
 class FakeCursor:
-    def __init__(self, *, failure: str | None = None) -> None:
+    def __init__(self, *, failure: Exception | None = None) -> None:
         self.failure = failure
         self.operation = ""
         self.parameters: tuple[object, ...] = ()
@@ -20,7 +20,7 @@ class FakeCursor:
         self.operation = operation
         self.parameters = parameters
         if "append_audit_record" in operation and self.failure is not None:
-            raise RuntimeError(self.failure)
+            raise self.failure
         return self
 
     def fetchone(self) -> tuple[object, ...] | None:
@@ -61,11 +61,11 @@ def test_writer_uses_chain_head_and_returns_database_sequence() -> None:
 @pytest.mark.parametrize(
     ("failure", "code"),
     [
-        ("SQL error 51008 chain conflict with sensitive details", "chain-conflict"),
-        ("SQL error 51002 event type with sensitive details", "refused:event-type"),
+        (RuntimeError("SQL error 51008 chain conflict with sensitive details"), "chain-conflict"),
+        (RuntimeError("SQL error 51002 event type with sensitive details"), "refused:event-type"),
     ],
 )
-def test_writer_returns_only_fixed_refusal_codes(failure: str, code: str) -> None:
+def test_writer_returns_only_fixed_refusal_codes(failure: Exception, code: str) -> None:
     writer = AuditWriter(ManualClock(datetime(2026, 11, 30, tzinfo=UTC)))
 
     with pytest.raises(ContentFreeError) as error:
@@ -73,3 +73,13 @@ def test_writer_returns_only_fixed_refusal_codes(failure: str, code: str) -> Non
 
     assert error.value.code == code
     assert "sensitive details" not in str(error.value)
+
+
+def test_writer_propagates_unknown_database_errors() -> None:
+    failure = RuntimeError("deadlock")
+    writer = AuditWriter(ManualClock(datetime(2026, 11, 30, tzinfo=UTC)))
+
+    with pytest.raises(RuntimeError) as error:
+        writer.append(FakeCursor(failure=failure), draft())
+
+    assert error.value is failure

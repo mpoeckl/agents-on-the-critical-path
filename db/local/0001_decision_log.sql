@@ -21,6 +21,7 @@ BEGIN
         version int NULL,
         action_id nvarchar(36) NULL,
         message_id nvarchar(36) NULL,
+        subject_ref nvarchar(30) NULL,
         actor nvarchar(max) NOT NULL,
         from_state nvarchar(max) NULL,
         to_state nvarchar(max) NULL,
@@ -123,11 +124,11 @@ FROM (VALUES
     (N'action.converted', N'action-executor'),
     (N'exchange.sent', N'boundary-gateway'),
     (N'exchange.received', N'boundary-gateway'),
-    (N'exchange.received', N'workflow-host'),
     (N'exchange.refused', N'boundary-gateway'),
     (N'exchange.duplicate', N'boundary-gateway'),
     (N'exchange.expired', N'boundary-gateway'),
     (N'exchange.dead-lettered', N'boundary-gateway'),
+    (N'exchange.dead-lettered', N'workflow-host'),
     (N'config.released', N'decision-service'),
     (N'config.switched', N'decision-service'),
     (N'model.changed', N'workflow-host'),
@@ -140,7 +141,6 @@ FROM (VALUES
     (N'release.refused', N'boundary-gateway'),
     (N'release.refused', N'decision-service'),
     (N'release.refused', N'workflow-host'),
-    (N'injection.detected', N'decision-service'),
     (N'self-approval.refused', N'decision-service'),
     (N'actor-reference.resolved', N'decision-service')
 ) AS source(event_type, unit)
@@ -196,6 +196,7 @@ CREATE OR ALTER PROCEDURE log.append_audit_record
     @version int,
     @action_id nvarchar(36),
     @message_id nvarchar(36),
+    @subject_ref nvarchar(30),
     @actor nvarchar(max),
     @from_state nvarchar(max),
     @to_state nvarchar(max),
@@ -211,7 +212,7 @@ BEGIN
     DECLARE @unit nvarchar(63);
     DECLARE @current_head nvarchar(71);
     DECLARE @actor_type nvarchar(16);
-    DECLARE @actor_ref nvarchar(4000);
+    DECLARE @actor_ref nvarchar(max);
     SELECT @unit = unit
     FROM log.unit_principal
     WHERE login_name = ORIGINAL_LOGIN();
@@ -243,9 +244,11 @@ BEGIN
        OR (SELECT COUNT(*) FROM OPENJSON(@actor)
            WHERE [key] = N'ref' AND [type] = 1) <> 1
         THROW 51007, 'refused:invalid-record', 1;
-    SELECT @actor_type = JSON_VALUE(@actor, N'$.type'),
-           @actor_ref = JSON_VALUE(@actor, N'$.ref');
-    IF @actor_type NOT IN (N'person', N'workload', N'system')
+    SELECT @actor_type = MAX(CASE WHEN [key] = N'type' THEN [value] END),
+           @actor_ref = MAX(CASE WHEN [key] = N'ref' THEN CONVERT(nvarchar(max), [value]) END)
+    FROM OPENJSON(@actor);
+    IF @actor_type IS NULL OR @actor_ref IS NULL
+       OR @actor_type NOT IN (N'person', N'workload', N'system')
         THROW 51007, 'refused:invalid-record', 1;
     IF @actor_type = N'person'
        AND (
@@ -271,6 +274,18 @@ BEGIN
        AND @zone = N'local'
        AND @actor_ref <> @unit
         THROW 51006, 'refused:workload-actor', 1;
+    IF @event_type IN (N'actor-reference.resolved', N'actor-reference.erased')
+       AND (
+           @subject_ref IS NULL
+           OR DATALENGTH(@subject_ref) <> 60
+           OR @subject_ref COLLATE Latin1_General_100_BIN2 NOT LIKE
+              (N'per-' + REPLICATE(N'[0-9A-HJKMNP-TV-Z]', 26))
+              COLLATE Latin1_General_100_BIN2
+       )
+        THROW 51007, 'refused:invalid-record', 1;
+    IF @event_type NOT IN (N'actor-reference.resolved', N'actor-reference.erased')
+       AND @subject_ref IS NOT NULL
+        THROW 51007, 'refused:invalid-record', 1;
 
     SELECT TOP (1) @current_head = record_hash
     FROM log.audit_record WITH (
@@ -300,6 +315,7 @@ BEGIN
         version,
         action_id,
         message_id,
+        subject_ref,
         actor,
         from_state,
         to_state,
@@ -325,6 +341,7 @@ BEGIN
         @version,
         @action_id,
         @message_id,
+        @subject_ref,
         @actor,
         @from_state,
         @to_state,

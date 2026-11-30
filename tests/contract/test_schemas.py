@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from critical_path.decision_log.catalogue import EVENT_TYPE_WRITERS
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
@@ -41,6 +42,15 @@ def test_schemas_are_valid_with_unique_ids(
         Draft202012Validator.check_schema(schema)
 
 
+def test_audit_event_catalogue_matches_contract_enum(
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, _ = schemas_and_registry
+    schema = schemas[CONTRACTS / "decision-log/audit-record.schema.json"]
+
+    assert set(schema["properties"]["eventType"]["enum"]) == set(EVENT_TYPE_WRITERS)
+
+
 def test_every_example_validates(
     schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
 ) -> None:
@@ -48,6 +58,8 @@ def test_every_example_validates(
 
     for example_path in EXAMPLES:
         schema_path = example_path.parent.parent / f"{example_path.stem}.schema.json"
+        if not schema_path.exists() and example_path.parent.parent.name == "decision-log":
+            schema_path = example_path.parent.parent / "audit-record.schema.json"
         schema = schemas[schema_path]
         validator = Draft202012Validator(schema, registry=registry)
         assert validator.is_valid(load_json(example_path)), example_path
@@ -88,6 +100,33 @@ def test_audit_record_refusals(
     example = load_json(CONTRACTS / "decision-log/examples/audit-record.json")
 
     assert not validator.is_valid({**example, field: value})
+
+
+@pytest.mark.parametrize(
+    ("event_type", "subject_ref", "valid"),
+    [
+        ("actor-reference.erased", None, False),
+        ("actor-reference.resolved", None, False),
+        ("decision.approved", "per-00000000000000000000000000", False),
+    ],
+)
+def test_subject_reference_event_requirements(
+    event_type: str,
+    subject_ref: str | None,
+    valid: bool,
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, registry = schemas_and_registry
+    validator = Draft202012Validator(
+        schemas[CONTRACTS / "decision-log/audit-record.schema.json"],
+        registry=registry,
+    )
+    example = load_json(CONTRACTS / "decision-log/examples/audit-record.json")
+    record = {**example, "eventType": event_type}
+    if subject_ref is not None:
+        record["subjectRef"] = subject_ref
+
+    assert validator.is_valid(record) is valid
 
 
 def test_evidence_reference_refuses_non_sha256_hash(

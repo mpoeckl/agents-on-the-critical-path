@@ -36,7 +36,7 @@ def _json(value: object) -> str:
     return canonical_json(value).decode("utf-8")
 
 
-def _refusal(error: Exception) -> ContentFreeError:
+def _refusal(error: Exception) -> ContentFreeError | None:
     message = str(error)
     match = _SQL_ERROR.search(message)
     native_error = getattr(error, "native_error", None)
@@ -46,14 +46,18 @@ def _refusal(error: Exception) -> ContentFreeError:
         error_code = match.group(1)
     else:
         error_code = ""
-    if not error_code:
-        reason = "database-refusal"
-    elif error_code in {"2601", "2627"}:
-        reason = (
-            "chain-conflict" if "UX_audit_record_chain_previous" in message else "duplicate-record"
-        )
+    if error_code in {"2601", "2627"}:
+        if "UX_audit_record_chain_previous" in message:
+            reason = "chain-conflict"
+        elif "UX_audit_record_id" in message:
+            reason = "duplicate-record"
+        else:
+            return None
     else:
-        reason = _REFUSALS.get(error_code, "database-refusal")
+        mapped_reason = _REFUSALS.get(error_code)
+        if mapped_reason is None:
+            return None
+        reason = mapped_reason
     code = "chain-conflict" if reason == "chain-conflict" else f"refused:{reason}"
     return ContentFreeError(code)
 
@@ -69,7 +73,10 @@ class AuditWriter:
         try:
             head = cursor.execute("EXEC log.chain_head @chain_id = ?", draft.chain_id).fetchone()
         except Exception as error:
-            raise _refusal(error) from None
+            refusal = _refusal(error)
+            if refusal is None:
+                raise
+            raise refusal from None
         previous_hash = str(head[0]) if head is not None and head[0] is not None else None
         record = replace(
             draft,
@@ -95,6 +102,7 @@ class AuditWriter:
             record.version,
             record.action_id,
             record.message_id,
+            record.subject_ref,
             _json(record.actor),
             record.from_state,
             record.to_state,
@@ -111,7 +119,10 @@ class AuditWriter:
                 f"EXEC log.append_audit_record {placeholders}", *parameters
             ).fetchone()
         except Exception as error:
-            raise _refusal(error) from None
+            refusal = _refusal(error)
+            if refusal is None:
+                raise
+            raise refusal from None
         if sequence is None or not sequence or not isinstance(sequence[0], int):
             raise ContentFreeError("refused:database-refusal")
         return replace(record, record_sequence=sequence[0])
