@@ -4,10 +4,11 @@
 | --- | --- |
 | Access scope | The data a run may read: the rights of the requesting person, or, for an event-triggered run, the attributes of the eligible approvers of the decision it prepares |
 | Action executor | The deployment unit that performs non-binding actions under the only identity that can call action interfaces |
-| Approver | The named person who decides on a proposal version; the approver role is set per decision type |
+| Actor reference | The pseudonymous identifier of a person in audit records; the mapping to the person is held outside the ledger and can be erased |
 | Agent | A model-driven step inside a workflow that chooses tools and arguments within a manifest, nominates candidates and drafts explanations |
 | Approval | The decision of an accountable person on one proposal version, bound to its version and content hash |
-| Audit record | An append-only record of one transition, with identifiers, actor, states, versions and evidence hashes |
+| Approver | The named person who decides on a proposal version; the approver role is set per decision type |
+| Audit record | An append-only record of one transition, with identifiers, an actor reference, states, versions and evidence hashes |
 | Binding change | An entry in a system of record that commits the organisation, for example a stock movement, an order, a plan change or a signed quality record |
 | Boundary gateway | The only path between the zones in the local zone; it opens every connection and applies schema validation and the release check |
 | Candidate event | An unvalidated interpretation of a signal, for example the facts extracted from a partner message |

@@ -5,10 +5,10 @@ Shared Python packages that implement the mechanisms of the reference architectu
 | Package | Responsibility |
 | --- | --- |
 | `core` | Identifiers, canonical JSON and hashing, clock abstraction, outcome codes, errors without content |
-| `decision_log` | Audit records in the same transaction as state changes, hash chains, evidence store with salted hashes and retention, verification, export |
+| `decision_log` | Audit records in the same transaction as state changes, hash chains, pseudonymous actor references, evidence store with salted hashes and retention, verification, export |
 | `telemetry` | OpenTelemetry setup with an attribute allowlist |
 | `exchange` | Envelope, outbox and inbox, Service Bus adapter, schema validation, release check |
-| `rules` | Rule set interface, result model, capability contracts, ranking |
+| `rules` | Rule set interface, result model, generic building blocks, capability contracts, ranking |
 | `agents` | Agent specifications, tool manifests, tool gateway client with run tokens, budgets, output validation, citation check, prompt assembly |
 | `decisions` | Decision protocol, routing, version binding, supersession, expiry, re-check, hand-off, reconciliation |
 | `actions` | Non-binding action protocol with idempotency keys and status queries |

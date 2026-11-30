@@ -74,10 +74,10 @@ agents-on-the-critical-path/
 | Package | Responsibility |
 | --- | --- |
 | `core` | Identifiers, canonical JSON and hashing, clock abstraction, outcome codes, errors without content |
-| `decision_log` | Audit record writer in the same transaction as the state change, hash chains, evidence store with salted hashes and retention, verification, export |
+| `decision_log` | Audit record writer in the same transaction as the state change, hash chains, pseudonymous actor references and their erasure, evidence store with salted hashes and retention, verification, export |
 | `telemetry` | OpenTelemetry setup, attribute allowlist, correlation propagation |
 | `exchange` | CloudEvents envelope, outbox dispatcher, inbox, Service Bus adapter, schema validation, release check |
-| `rules` | Rule set interface, result model (`pass`, `warning`, `fail`, `not_assessed`), capability contracts, ranking |
+| `rules` | Rule set interface, result model (`pass`, `warning`, `fail`, `not_assessed`), generic building blocks (threshold, date window, date order, required evidence, allowed values, input freshness), capability contracts, ranking |
 | `agents` | Agent specification loader, tool manifest, tool gateway client with run tokens, budgets, structured output validation, citation check, prompt assembly with delimited data |
 | `decisions` | Decision protocol state machine, routing, version binding, supersession, expiry, re-check, hand-off, reconciliation |
 | `actions` | Non-binding action protocol: idempotency keys, outcome unknown, status queries, cancellation |
@@ -142,9 +142,9 @@ sequenceDiagram
 
 | Area | Tests |
 | --- | --- |
-| Framework core | Canonical hashing; audit record chain; ledger append in the same transaction as a state change |
+| Framework core | Canonical hashing; audit record chain; ledger append in the same transaction as a state change; erasure of an actor reference leaves the chain verifiable |
 | Agents | Run token verification; manifest refusal; scope cannot be widened; budget stop; invalid output stops the run; citation check |
-| Rules | Golden cases of `hello-limits`, including `not_assessed` |
+| Rules | Golden cases of each generic building block and of `hello-limits`, including `not_assessed` |
 | Protocol | Version binding; self-approval refused; supersession; expiry; each reconciliation outcome |
 | Actions | Status query after a lost response; cancellation after rejection |
 | Exchange | Schema refusal; release refusal; duplicate discarded; outbox survives a link failure |
@@ -168,8 +168,9 @@ sequenceDiagram
 | --- | --- |
 | Licence of the repository | MIT License (decided) |
 | Languages | Python only (decided); a .NET variant is out of scope |
-| Kubernetes packaging | Kustomize with overlays; Helm only if a consumer requires it |
-| Rule sets | Code behind a fixed interface, with parameters in configuration (decided); decision tables only for simple parameterised rules |
+| Kubernetes packaging | Kustomize with overlays for the services of the reference (decided); third-party components through Flux Helm releases; a Helm chart of the framework only if adopters require it |
+| Rule sets | Code behind a fixed interface, with parameters in configuration, composed from generic building blocks (decided); decision tables only for simple parameterised rules |
+| Retention of audit records | One decision log database; persons appear in audit records only through pseudonymous actor references whose mapping can be erased (decided, [ADR-0009](adr/ADR-0009-decision-log.md)) |
 | Sample system of record | A table-backed sample connector instead of a separate service |
 | Azure Local templates | Provided as parameterised Bicep for an existing Azure Local instance; not deployed in continuous integration |
 | Local model serving manifests | Foundry Local and vLLM as optional overlays; the test site uses a CPU model |

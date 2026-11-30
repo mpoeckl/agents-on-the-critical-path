@@ -66,7 +66,7 @@ The release pipeline refuses an agent whose manifest contains a tool category ab
 ## 11.5 Adding a rule set
 
 1. Write the capability contract: inputs with sources, method and owner, outputs, behaviour when not assessable, golden tests ([rule sets](04-agent-and-rules-framework.md#47-rule-sets)).
-2. Implement the rule set behind the fixed interface: evaluate a list of options against facts and parameters, and return one result per rule and option (`pass`, `warning`, `fail`, `not_assessed`) with reason codes and the facts used.
+2. Implement the rule set behind the fixed interface: evaluate a list of options against facts and parameters, and return one result per rule and option (`pass`, `warning`, `fail`, `not_assessed`) with reason codes and the facts used. Compose it from the [generic building blocks](04-agent-and-rules-framework.md#generic-building-blocks) where they fit.
 3. Keep thresholds and limits as parameters in configuration, released with the rule set.
 4. Write golden tests for representative and boundary cases, including every not-assessable path.
 5. Classify the rule set. If it supports a safety-relevant function, deploy it in its own unit and follow the operator's qualification process.
