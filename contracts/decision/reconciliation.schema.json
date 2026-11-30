@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:reconciliation:1",
+  "title": "Hand-off reconciliation",
+  "type": "object",
+  "properties": {
+    "handoffId": {"$ref": "#/$defs/handoffId"},
+    "outcome": {"enum": ["committed-as-approved", "committed-with-deviation", "conflict", "outcome-unknown"]},
+    "candidates": {"type": "array", "items": {"$ref": "urn:schema:committed-change:1"}},
+    "committerReason": {"type": "string", "minLength": 1},
+    "disposition": {"$ref": "#/$defs/dispositionRequest"}
+  },
+  "required": ["handoffId", "outcome", "candidates"],
+  "additionalProperties": false,
+  "$defs": {
+    "handoffId": {"type": "string", "pattern": "^ho-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "reasonRequest": {
+      "type": "object",
+      "properties": {"handoffId": {"$ref": "#/$defs/handoffId"}, "reason": {"type": "string", "minLength": 1}},
+      "required": ["handoffId", "reason"],
+      "additionalProperties": false
+    },
+    "dispositionRequest": {
+      "type": "object",
+      "properties": {
+        "handoffId": {"$ref": "#/$defs/handoffId"},
+        "outcome": {"enum": ["accepted", "correction", "closed", "not-verified"]},
+        "reason": {"type": "string", "minLength": 1},
+        "requestNewRun": {"type": "boolean"}
+      },
+      "required": ["handoffId", "outcome"],
+      "allOf": [
+        {"if": {"properties": {"outcome": {"enum": ["accepted", "not-verified"]}}, "required": ["outcome"]}, "then": {"required": ["reason"]}},
+        {"if": {"required": ["requestNewRun"]}, "then": {"properties": {"outcome": {"const": "closed"}}}}
+      ],
+      "additionalProperties": false
+    },
+    "confirmationRequest": {
+      "type": "object",
+      "properties": {
+        "handoffId": {"$ref": "#/$defs/handoffId"},
+        "outcome": {"enum": ["committed", "nothing-committed"]},
+        "recordRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["handoffId", "outcome"],
+      "allOf": [
+        {"if": {"properties": {"outcome": {"const": "committed"}}, "required": ["outcome"]},
+         "then": {"required": ["recordRef"]},
+         "else": {"not": {"required": ["recordRef"]}}}
+      ],
+      "additionalProperties": false
+    }
+  }
+}

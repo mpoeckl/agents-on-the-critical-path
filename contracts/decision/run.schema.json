@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:run:1",
+  "title": "Run",
+  "type": "object",
+  "properties": {
+    "runId": {"type": "string", "pattern": "^run-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "caseId": {"type": "string", "pattern": "^case-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "workflow": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+    "agent": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+    "outcome": {"$ref": "urn:schema:common:1#/$defs/outcomeCode"},
+    "inputSnapshotHash": {"$ref": "urn:schema:common:1#/$defs/digest"},
+    "startedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+    "endedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"}
+  },
+  "required": ["runId", "caseId", "workflow", "inputSnapshotHash", "startedAt"],
+  "dependentRequired": {"outcome": ["endedAt"], "endedAt": ["outcome"]},
+  "additionalProperties": false
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:decision-event:1",
+  "title": "Decision API stream event",
+  "type": "object",
+  "properties": {
+    "specversion": {"const": "1.0"},
+    "id": {"type": "string", "minLength": 1},
+    "source": {"type": "string", "format": "uri-reference", "minLength": 1},
+    "type": {"enum": ["case.opened", "case.updated", "case.escalated", "case.closed", "proposal.versioned", "proposal.superseded", "decision.queued", "decision.approved", "decision.consented", "decision.rejected", "decision.rechecked", "decision.expired", "decision.escalated", "decision.closed", "handoff.issued", "handoff.invalidated", "readback.observed", "reconciliation.recorded", "reconciliation.reason-recorded", "reconciliation.confirmed", "deviation.disposed", "action.requested", "action.accepted", "action.refused", "action.unknown", "action.status-queried", "action.cancel-requested", "action.cancelled", "action.expired", "action.converted"]},
+    "time": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+    "datacontenttype": {"const": "application/json"},
+    "data": {
+      "type": "object",
+      "properties": {
+        "caseId": {"type": "string", "pattern": "^case-[0-9A-HJKMNP-TV-Z]{26}$"},
+        "decisionId": {"type": "string", "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"},
+        "handoffId": {"type": "string", "pattern": "^ho-[0-9A-HJKMNP-TV-Z]{26}$"},
+        "actionId": {"type": "string", "pattern": "^act-[0-9A-HJKMNP-TV-Z]{26}$"},
+        "runId": {"type": "string", "pattern": "^run-[0-9A-HJKMNP-TV-Z]{26}$"},
+        "version": {"type": "integer", "minimum": 1},
+        "state": {"enum": ["Open", "Closed", "Escalated", "Proposed", "AwaitingDecision", "Approved", "HandedOff", "CommittedAsApproved", "CommittedWithDeviation", "Conflict", "OutcomeUnknown", "Rejected", "Expired", "Requested", "Accepted", "Refused", "CancellationPending", "Cancelled", "Converted"]},
+        "stateSequence": {"type": "integer", "minimum": 1}
+      },
+      "minProperties": 1,
+      "dependentRequired": {"decisionId": ["stateSequence"]},
+      "additionalProperties": false
+    }
+  },
+  "required": ["specversion", "id", "source", "type", "time", "datacontenttype", "data"],
+  "allOf": [
+    {"if": {"properties": {"type": {"pattern": "^decision\\."}}, "required": ["type"]},
+     "then": {"properties": {"data": {"required": ["decisionId", "stateSequence"]}}}}
+  ],
+  "additionalProperties": false
+}

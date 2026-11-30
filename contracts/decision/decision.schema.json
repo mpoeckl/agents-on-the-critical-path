@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:decision:1",
+  "title": "Decision",
+  "type": "object",
+  "properties": {
+    "decisionId": {"type": "string", "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "caseId": {"type": "string", "pattern": "^case-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "decisionType": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+    "state": {"$ref": "#/$defs/state"},
+    "stateSequence": {"type": "integer", "minimum": 1},
+    "currentVersion": {"type": "integer", "minimum": 1},
+    "contentHash": {"$ref": "urn:schema:common:1#/$defs/digest"},
+    "deadline": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+    "requiredApprovals": {"type": "array", "items": {"$ref": "#/$defs/requirement"}},
+    "requiredConsents": {"type": "array", "items": {"$ref": "#/$defs/requirement"}},
+    "approvals": {"type": "array", "items": {"$ref": "#/$defs/recordedApproval"}},
+    "consents": {"type": "array", "items": {"$ref": "#/$defs/recordedConsent"}}
+  },
+  "required": ["decisionId", "caseId", "decisionType", "state", "stateSequence", "currentVersion", "contentHash", "deadline", "requiredApprovals", "requiredConsents", "approvals", "consents"],
+  "additionalProperties": false,
+  "$defs": {
+    "state": {"enum": ["Proposed", "AwaitingDecision", "Approved", "HandedOff", "CommittedAsApproved", "CommittedWithDeviation", "Conflict", "OutcomeUnknown", "Closed", "Rejected", "Expired", "Escalated"]},
+    "requirement": {
+      "type": "object",
+      "properties": {
+        "optionId": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "scope": {"type": "string", "minLength": 1}
+      },
+      "required": ["optionId", "role", "scope"],
+      "additionalProperties": false
+    },
+    "recordedApproval": {
+      "allOf": [{"$ref": "#/$defs/recorded"}, {"properties": {"kind": {"const": "approval"}}}]
+    },
+    "recordedConsent": {
+      "allOf": [{"$ref": "#/$defs/recorded"}, {"properties": {"kind": {"const": "consent"}}}]
+    },
+    "recorded": {
+      "type": "object",
+      "properties": {
+        "approvalId": {"type": "string", "pattern": "^apr-[0-9A-HJKMNP-TV-Z]{26}$"},
+        "version": {"type": "integer", "minimum": 1},
+        "contentHash": {"$ref": "urn:schema:common:1#/$defs/digest"},
+        "selectedOption": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["approval", "consent"]},
+        "recordedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+        "validUntil": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+        "actorRef": {"type": "string", "pattern": "^per-[0-9A-HJKMNP-TV-Z]{26}$"}
+      },
+      "required": ["approvalId", "version", "contentHash", "selectedOption", "kind", "recordedAt", "validUntil", "actorRef"],
+      "additionalProperties": false
+    }
+  }
+}

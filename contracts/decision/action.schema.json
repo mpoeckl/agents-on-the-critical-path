@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:action:1",
+  "title": "Non-binding action",
+  "type": "object",
+  "properties": {
+    "actionId": {"type": "string", "pattern": "^act-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "caseId": {"type": "string", "pattern": "^case-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "runId": {"type": "string", "pattern": "^run-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "decisionId": {"type": "string", "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "version": {"type": "integer", "minimum": 1},
+    "optionId": {"type": "string", "minLength": 1},
+    "actionType": {"type": "string", "minLength": 1},
+    "idempotencyKey": {"$ref": "urn:schema:common:1#/$defs/idempotencyKey"},
+    "expiresAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+    "state": {"$ref": "#/$defs/state"},
+    "parameters": {
+      "description": "Omitted when the caller is not authorised to read action parameters.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"name": {"type": "string", "minLength": 1}, "value": {}},
+        "required": ["name", "value"],
+        "additionalProperties": false
+      }
+    },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "state": {"$ref": "#/$defs/state"},
+          "time": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+          "outcome": {"$ref": "urn:schema:common:1#/$defs/outcomeCode"}
+        },
+        "required": ["state", "time", "outcome"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["actionId", "caseId", "runId", "optionId", "actionType", "idempotencyKey", "expiresAt", "state", "transitions"],
+  "dependentRequired": {"decisionId": ["version"], "version": ["decisionId"]},
+  "additionalProperties": false,
+  "$defs": {"state": {"enum": ["Requested", "Accepted", "Refused", "OutcomeUnknown", "CancellationPending", "Cancelled", "Expired", "Converted"]}}
+}

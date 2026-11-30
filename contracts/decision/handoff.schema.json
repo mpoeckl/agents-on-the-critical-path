@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:handoff:1",
+  "title": "Hand-off",
+  "type": "object",
+  "properties": {
+    "handoffId": {"type": "string", "pattern": "^ho-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "decisionId": {"type": "string", "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "version": {"type": "integer", "minimum": 1},
+    "contentHash": {"$ref": "urn:schema:common:1#/$defs/digest"},
+    "optionId": {"type": "string", "minLength": 1},
+    "recipient": {
+      "type": "object",
+      "properties": {"role": {"type": "string", "minLength": 1}, "scope": {"type": "string", "minLength": 1}},
+      "required": ["role", "scope"],
+      "additionalProperties": false
+    },
+    "change": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "field": {"type": "string", "minLength": 1}, "value": {},
+          "unit": {"type": "string", "minLength": 1}, "source": {"type": "string", "minLength": 1}
+        },
+        "required": ["field", "value", "source"],
+        "additionalProperties": false
+      }
+    },
+    "baseVersions": {"type": "array", "items": {"$ref": "urn:schema:common:1#/$defs/objectVersion"}},
+    "conditions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "acknowledgements": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "referenceField": {"type": "string", "minLength": 1},
+    "validUntil": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+    "invalidatedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+    "invalidationReason": {"$ref": "urn:schema:common:1#/$defs/outcomeCode"}
+  },
+  "required": ["handoffId", "decisionId", "version", "contentHash", "optionId", "recipient", "change", "baseVersions", "conditions", "validUntil"],
+  "dependentRequired": {"invalidatedAt": ["invalidationReason"], "invalidationReason": ["invalidatedAt"]},
+  "additionalProperties": false
+}

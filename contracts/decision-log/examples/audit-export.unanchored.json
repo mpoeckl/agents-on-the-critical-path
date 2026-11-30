@@ -1,0 +1,63 @@
+{
+  "scope": {
+    "caseId": "case-00000000000000000000000000"
+  },
+  "asOf": "2026-11-30T10:00:00.000Z",
+  "records": [
+    {
+      "chainId": "case-00000000000000000000000000",
+      "eventType": "case.opened",
+      "zone": "local",
+      "correlationId": "cor-00000000000000000000000000",
+      "actor": {
+        "ref": "workflow-host",
+        "type": "system"
+      },
+      "versions": {
+        "workflow": "hello@1"
+      },
+      "evidence": [
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      ],
+      "outcome": "accepted",
+      "previousHash": null,
+      "recordId": "ar-00000000000000000000000000",
+      "recordSequence": 1,
+      "recordedAt": "2026-11-30T09:41:07.412Z",
+      "caseId": "case-00000000000000000000000000",
+      "recordHash": "sha256:17348170de2cdcf52ccc35c923265076dcc630e0c8e79f185ea853401e5091ae"
+    }
+  ],
+  "chains": [
+    {
+      "chainId": "case-00000000000000000000000000",
+      "firstRecord": "ar-00000000000000000000000000",
+      "lastRecord": "ar-00000000000000000000000000",
+      "count": 1,
+      "headHash": "sha256:17348170de2cdcf52ccc35c923265076dcc630e0c8e79f185ea853401e5091ae"
+    }
+  ],
+  "ledgerAnchor": {
+    "databaseName": "test-database",
+    "blockId": null,
+    "digest": null,
+    "location": null,
+    "notYetCovered": [
+      "ar-00000000000000000000000000"
+    ]
+  },
+  "verification": {
+    "passed": false,
+    "recordCount": 1,
+    "chainCount": 1,
+    "failureCodes": [
+      "invalid-writer"
+    ],
+    "failedChains": [
+      "case-00000000000000000000000000"
+    ],
+    "verifiedAt": "2026-11-30T09:41:07.412Z"
+  },
+  "keyId": "inner-loop-key",
+  "signature": "aLz8TOoP3T2R07xR2U4JJ67sBwkXLltu5gIgO/1C0I/mtNlTQ5MwShMnPDUDxRBfzLKtoWXiFN0FG5KGae4RCg=="
+}

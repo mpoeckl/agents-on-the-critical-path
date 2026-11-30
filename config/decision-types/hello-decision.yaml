@@ -1,0 +1,38 @@
+id: hello-decision
+version: 1
+appliesTo: new-proposals
+maximumDecisionRight: R3
+approverMapping:
+  role: HelloApprover
+  attributes: [unit, clearance]
+  consentsPerOption: []
+committerRole: HelloCommitter
+segregationOfDuties:
+  excludeCaseOpener: true
+  excludeTriggerSupplier: true
+deadlineSeconds: 86400
+approvalValiditySeconds: 3600
+handoffValiditySeconds: 3600
+handoffTemplate:
+  - field: plannedEffort
+    source: decision-record
+readBack:
+  matchingRule: reference-field
+  referenceField: handoffId
+  pollingIntervalSeconds: 60
+  deadlineSeconds: 7200
+r3:
+  allowed: true
+  limitsRuleSet: hello-limits@1.2.0
+  limits:
+    - kind: number
+      scope: case
+      maximum: 1
+escalationOwner: HelloOwner
+rulesOnlyFallback: true
+switches:
+  agentStep: true
+  r3: true
+  intake: true
+  suspended: false
+retentionClass: standard

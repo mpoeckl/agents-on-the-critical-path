@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:decision-type:1",
+  "title": "Decision type configuration",
+  "type": "object",
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"},
+    "version": {"type": "integer", "minimum": 1},
+    "appliesTo": {"enum": ["new-proposals", "open-decisions"]},
+    "maximumDecisionRight": {"enum": ["R0", "R1", "R2", "R3"]},
+    "approverMapping": {
+      "type": "object",
+      "properties": {
+        "role": {"type": "string", "minLength": 1},
+        "attributes": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "consentsPerOption": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"condition": {"type": "string", "minLength": 1}, "roles": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}},
+            "required": ["condition", "roles"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["role", "attributes", "consentsPerOption"],
+      "additionalProperties": false
+    },
+    "committerRole": {"type": "string", "minLength": 1},
+    "segregationOfDuties": {
+      "type": "object",
+      "properties": {"excludeCaseOpener": {"type": "boolean"}, "excludeTriggerSupplier": {"type": "boolean"}},
+      "required": ["excludeCaseOpener", "excludeTriggerSupplier"],
+      "additionalProperties": false
+    },
+    "deadlineSeconds": {"type": "integer", "minimum": 1},
+    "approvalValiditySeconds": {"type": "integer", "minimum": 1},
+    "handoffValiditySeconds": {"type": "integer", "minimum": 1},
+    "handoffTemplate": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"field": {"type": "string", "minLength": 1}, "source": {"type": "string", "minLength": 1}},
+        "required": ["field", "source"],
+        "additionalProperties": false
+      }
+    },
+    "readBack": {
+      "type": "object",
+      "properties": {
+        "matchingRule": {"enum": ["reference-field", "object-user-time-window"]},
+        "referenceField": {"type": "string", "minLength": 1},
+        "pollingIntervalSeconds": {"type": "integer", "minimum": 1},
+        "deadlineSeconds": {"type": "integer", "minimum": 1}
+      },
+      "required": ["matchingRule", "pollingIntervalSeconds", "deadlineSeconds"],
+      "allOf": [
+        {"if": {"properties": {"matchingRule": {"const": "reference-field"}}, "required": ["matchingRule"]}, "then": {"required": ["referenceField"]}, "else": {"not": {"required": ["referenceField"]}}}
+      ],
+      "additionalProperties": false
+    },
+    "r3": {
+      "type": "object",
+      "properties": {
+        "allowed": {"type": "boolean"},
+        "limitsRuleSet": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+        "limits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {"enum": ["number", "quantity", "duration"]},
+              "scope": {"enum": ["case", "decision-type", "counterparty"]},
+              "maximum": {"type": "number", "exclusiveMinimum": 0}
+            },
+            "required": ["kind", "scope", "maximum"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["allowed", "limitsRuleSet", "limits"],
+      "additionalProperties": false
+    },
+    "escalationOwner": {"type": "string", "minLength": 1},
+    "rulesOnlyFallback": {"type": "boolean"},
+    "switches": {"$ref": "#/$defs/switches"},
+    "retentionClass": {"type": "string", "minLength": 1}
+  },
+  "required": ["id", "version", "appliesTo", "maximumDecisionRight", "approverMapping", "committerRole", "segregationOfDuties", "deadlineSeconds", "approvalValiditySeconds", "handoffValiditySeconds", "handoffTemplate", "readBack", "r3", "escalationOwner", "rulesOnlyFallback", "switches", "retentionClass"],
+  "additionalProperties": false,
+  "$defs": {
+    "switches": {
+      "type": "object",
+      "properties": {
+        "agentStep": {"type": "boolean"}, "r3": {"type": "boolean"},
+        "intake": {"type": "boolean"}, "suspended": {"type": "boolean"}
+      },
+      "required": ["agentStep", "r3", "intake", "suspended"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -34,6 +34,15 @@
     "dataClass": {
       "type": "string",
       "enum": ["DC1", "DC2", "DC3", "DC4"]
+    },
+    "objectVersion": {
+      "type": "object",
+      "properties": {
+        "object": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1}
+      },
+      "required": ["object", "version"],
+      "additionalProperties": false
     }
   }
 }

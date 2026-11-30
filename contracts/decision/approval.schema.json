@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:approval:1",
+  "title": "Approval and consent request",
+  "$ref": "#/$defs/approvalRequest",
+  "$defs": {
+    "approvalRequest": {
+      "type": "object",
+      "properties": {
+        "version": {"type": "integer", "minimum": 1},
+        "contentHash": {"$ref": "urn:schema:common:1#/$defs/digest"},
+        "selectedOption": {"type": "string", "minLength": 1},
+        "acknowledgements": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["version", "contentHash", "selectedOption", "acknowledgements", "reason"],
+      "additionalProperties": false
+    },
+    "rejectionRequest": {
+      "type": "object",
+      "properties": {
+        "version": {"type": "integer", "minimum": 1},
+        "contentHash": {"$ref": "urn:schema:common:1#/$defs/digest"},
+        "outcome": {"enum": ["rejected", "no-change-needed"]},
+        "reason": {"type": "string", "minLength": 1},
+        "requestNewRun": {"type": "boolean"}
+      },
+      "required": ["version", "contentHash", "outcome", "reason"],
+      "additionalProperties": false
+    }
+  }
+}

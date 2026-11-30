@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:audit-export:1",
+  "title": "Signed audit export",
+  "type": "object",
+  "properties": {
+    "scope": {
+      "type": "object",
+      "properties": {
+        "caseId": {"$ref": "urn:schema:audit-record:1#/properties/caseId"},
+        "decisionId": {"$ref": "urn:schema:audit-record:1#/properties/decisionId"},
+        "actionId": {"$ref": "urn:schema:audit-record:1#/properties/actionId"},
+        "correlationId": {"$ref": "urn:schema:audit-record:1#/properties/correlationId"}
+      },
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false
+    },
+    "asOf": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+    "records": {
+      "type": "array",
+      "items": {"$ref": "urn:schema:audit-record:1"}
+    },
+    "chains": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/chain"}
+    },
+    "ledgerAnchor": {"$ref": "#/$defs/ledgerAnchor"},
+    "verification": {"$ref": "#/$defs/verification"},
+    "keyId": {"type": "string", "minLength": 1},
+    "signature": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+      "minLength": 4
+    }
+  },
+  "required": [
+    "scope", "asOf", "records", "chains", "ledgerAnchor", "verification", "keyId", "signature"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "chain": {
+      "type": "object",
+      "properties": {
+        "chainId": {"$ref": "urn:schema:audit-record:1#/properties/chainId"},
+        "firstRecord": {"$ref": "urn:schema:audit-record:1#/properties/recordId"},
+        "lastRecord": {"$ref": "urn:schema:audit-record:1#/properties/recordId"},
+        "count": {"type": "integer", "minimum": 1},
+        "headHash": {"$ref": "urn:schema:common:1#/$defs/digest"}
+      },
+      "required": ["chainId", "firstRecord", "lastRecord", "count", "headHash"],
+      "additionalProperties": false
+    },
+    "ledgerAnchor": {
+      "type": "object",
+      "properties": {
+        "databaseName": {"type": "string"},
+        "blockId": {"type": ["integer", "null"]},
+        "digest": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "properties": {
+                "database_name": {"type": "string"},
+                "block_id": {
+                  "oneOf": [
+                    {"type": "integer"},
+                    {"type": "string"}
+                  ]
+                },
+                "hash": {"type": "string"},
+                "last_transaction_commit_time": {"type": "string"},
+                "digest_time": {"type": "string"}
+              },
+              "required": ["database_name", "block_id"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "location": {"type": ["string", "null"]},
+        "notYetCovered": {
+          "type": "array",
+          "items": {"$ref": "urn:schema:audit-record:1#/properties/recordId"}
+        }
+      },
+      "required": ["databaseName", "blockId", "digest", "location", "notYetCovered"],
+      "additionalProperties": false
+    },
+    "verification": {
+      "type": "object",
+      "properties": {
+        "passed": {"type": "boolean"},
+        "recordCount": {"type": "integer", "minimum": 0},
+        "chainCount": {"type": "integer", "minimum": 0},
+        "failureCodes": {
+          "type": "array",
+          "items": {"$ref": "urn:schema:common:1#/$defs/outcomeCode"}
+        },
+        "failedChains": {
+          "type": "array",
+          "items": {"$ref": "urn:schema:audit-record:1#/properties/chainId"}
+        },
+        "verifiedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"}
+      },
+      "required": ["passed", "recordCount", "chainCount", "failureCodes", "failedChains", "verifiedAt"],
+      "additionalProperties": false
+    }
+  }
+}

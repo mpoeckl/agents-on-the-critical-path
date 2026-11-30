@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:committed-change:1",
+  "title": "Committed change",
+  "type": "object",
+  "properties": {
+    "committedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
+    "author": {"type": "string", "minLength": 1},
+    "changedFields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"object": {"type": "string", "minLength": 1}, "field": {"type": "string", "minLength": 1}, "value": {}},
+        "required": ["object", "field", "value"],
+        "additionalProperties": false
+      }
+    },
+    "versionsBefore": {"type": "array", "items": {"$ref": "urn:schema:common:1#/$defs/objectVersion"}},
+    "versionsAfter": {"type": "array", "items": {"$ref": "urn:schema:common:1#/$defs/objectVersion"}},
+    "referenceField": {"type": "string", "minLength": 1}
+  },
+  "required": ["committedAt", "author", "changedFields", "versionsBefore", "versionsAfter"],
+  "additionalProperties": false
+}

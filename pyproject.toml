@@ -36,6 +36,7 @@ dev = [
     "jsonschema>=4.26.0",
     "mssql-python>=1.19.0",
     "mypy>=2.4.1",
+    "openapi-spec-validator>=0.9.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]

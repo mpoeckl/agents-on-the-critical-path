@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:case:1",
+  "title": "Case",
+  "type": "object",
+  "properties": {
+    "caseId": {"type": "string", "pattern": "^case-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "state": {"type": "string", "enum": ["Open", "Closed", "Escalated"]},
+    "decisionType": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+    "correlationId": {"type": "string", "pattern": "^cor-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "decisions": {"type": "array", "items": {"type": "string", "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"}},
+    "actions": {"type": "array", "items": {"type": "string", "pattern": "^act-[0-9A-HJKMNP-TV-Z]{26}$"}}
+  },
+  "required": ["caseId", "state", "decisionType", "correlationId", "decisions", "actions"],
+  "additionalProperties": false
+}
