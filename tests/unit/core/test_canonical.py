@@ -24,6 +24,25 @@ def test_rfc8785_sorts_properties_by_utf16_code_units() -> None:
     assert canonical_json(value) == b'{"":0,"a":1,"aa":2,"ab":3}'
 
 
+def test_rfc8785_sorts_non_ascii_properties_by_utf16_code_units() -> None:
+    value = {
+        "\u20ac": "Euro Sign",
+        "\r": "Carriage Return",
+        "\ufb33": "Hebrew Letter Dalet With Dagesh",
+        "1": "One",
+        "\U0001f600": "Emoji: Grinning Face",
+        "\u0080": "Control",
+        "\u00f6": "Latin Small Letter O With Diaeresis",
+    }
+
+    assert canonical_json(value) == (
+        b'{"\\r":"Carriage Return","1":"One","\xc2\x80":"Control",'
+        b'"\xc3\xb6":"Latin Small Letter O With Diaeresis",'
+        b'"\xe2\x82\xac":"Euro Sign","\xf0\x9f\x98\x80":"Emoji: Grinning Face",'
+        b'"\xef\xac\xb3":"Hebrew Letter Dalet With Dagesh"}'
+    )
+
+
 def test_content_hash_is_independent_of_mapping_order() -> None:
     assert content_hash({"a": 1, "b": 2}) == content_hash({"b": 2, "a": 1})
 
