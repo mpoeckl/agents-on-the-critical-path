@@ -247,11 +247,21 @@ def test_append_rights_chain_rules_and_direct_table_access_are_refused(
             ),
         )
     workflow_connection.rollback()
+    with pytest.raises(ContentFreeError, match="refused:workload-actor"):
+        make_writer().append(
+            workflow_connection.cursor(),
+            new_record(
+                event_type="case.opened",
+                actor={"type": "system", "ref": "decision-service"},
+            ),
+        )
+    workflow_connection.rollback()
 
     for actor in (
         {"type": "person", "ref": "person@example.invalid"},
         {"type": "system", "ref": "decision-service", "email": "person@example.invalid"},
         {"type": "workload", "ref": "x" * 5000},
+        {"type": "person ", "ref": new_id("per")},
     ):
         with pytest.raises(ContentFreeError, match="refused:invalid-record") as error:
             make_writer().append(
@@ -260,6 +270,14 @@ def test_append_rights_chain_rules_and_direct_table_access_are_refused(
             )
         assert "person@example.invalid" not in str(error.value)
         decision_connection.rollback()
+
+    decision_id = new_id("dec")
+    with pytest.raises(ContentFreeError, match="refused:invalid-record"):
+        make_writer().append(
+            decision_connection.cursor(),
+            new_record(decision_id=decision_id, chain_id=f"{decision_id} "),
+        )
+    decision_connection.rollback()
 
     with pytest.raises(ContentFreeError, match="refused:invalid-record"):
         make_writer().append(
@@ -347,7 +365,7 @@ def test_second_successor_is_refused_then_writer_retries_on_new_head(
     duplicate = append_parameters(second)
     duplicate = (new_id("ar"), *duplicate[1:])
     direct_insert = sql_connections()
-    with pytest.raises(mssql_python.Error):
+    with pytest.raises(mssql_python.Error) as error:
         direct_insert.cursor().execute(
             "INSERT INTO log.audit_record (record_id, chain_id, recorded_at, occurred_at, "
             "late_entry, event_type, zone, correlation_id, case_id, run_id, decision_id, "
@@ -356,6 +374,7 @@ def test_second_successor_is_refused_then_writer_retries_on_new_head(
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             *duplicate,
         )
+    assert "UX_audit_record_chain_previous" in str(error.value)
     direct_insert.rollback()
 
 

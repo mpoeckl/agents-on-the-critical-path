@@ -16,6 +16,9 @@ resolved over the network.
 Draft 2020-12, refuses unknown properties and carries its major version in its identifier. The
 `data` member of the envelope is validated against the schema of its message type (section 7.4 of
 the zone exchange guidance). Examples live under each contract folder's `examples/` directory.
+An example is validated against the schema named by the part of its filename before the first
+dot; for example, `audit-record.json` and `audit-record.<variant>.json` use
+`audit-record.schema.json`.
 
 The shared definitions, exchange envelope and decision-log contracts are implemented in milestone
 M1. Decision objects and the Decision API follow in M2. Agent output schemas follow in M4, and

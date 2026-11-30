@@ -57,9 +57,8 @@ def test_every_example_validates(
     schemas, registry = schemas_and_registry
 
     for example_path in EXAMPLES:
-        schema_path = example_path.parent.parent / f"{example_path.stem}.schema.json"
-        if not schema_path.exists() and example_path.parent.parent.name == "decision-log":
-            schema_path = example_path.parent.parent / "audit-record.schema.json"
+        schema_name = example_path.name.split(".", 1)[0]
+        schema_path = example_path.parent.parent / f"{schema_name}.schema.json"
         schema = schemas[schema_path]
         validator = Draft202012Validator(schema, registry=registry)
         assert validator.is_valid(load_json(example_path)), example_path

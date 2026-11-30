@@ -211,7 +211,7 @@ BEGIN
     SET NOCOUNT ON;
     DECLARE @unit nvarchar(63);
     DECLARE @current_head nvarchar(71);
-    DECLARE @actor_type nvarchar(16);
+    DECLARE @actor_type nvarchar(max);
     DECLARE @actor_ref nvarchar(max);
     SELECT @unit = unit
     FROM log.unit_principal
@@ -223,6 +223,13 @@ BEGIN
         THROW 51007, 'refused:invalid-record', 1;
     IF @event_type IS NULL OR @record_id IS NULL OR @recorded_at IS NULL
        OR @correlation_id IS NULL OR @outcome IS NULL OR @record_hash IS NULL
+        THROW 51007, 'refused:invalid-record', 1;
+    IF DATALENGTH(@event_type) <> 2 * LEN(@event_type)
+       OR DATALENGTH(@zone) <> 2 * LEN(@zone)
+       OR DATALENGTH(@chain_id) <> 2 * LEN(@chain_id)
+       OR (@case_id IS NOT NULL AND DATALENGTH(@case_id) <> 2 * LEN(@case_id))
+       OR (@decision_id IS NOT NULL AND DATALENGTH(@decision_id) <> 2 * LEN(@decision_id))
+       OR (@action_id IS NOT NULL AND DATALENGTH(@action_id) <> 2 * LEN(@action_id))
         THROW 51007, 'refused:invalid-record', 1;
     IF @zone = N'local' AND NOT EXISTS (
         SELECT 1 FROM log.event_type_writer
@@ -253,6 +260,8 @@ BEGIN
     IF @actor_type IS NULL OR @actor_ref IS NULL
        OR @actor_type NOT IN (N'person', N'workload', N'system')
         THROW 51007, 'refused:invalid-record', 1;
+    IF DATALENGTH(@actor_type) <> 2 * LEN(@actor_type)
+        THROW 51007, 'refused:invalid-record', 1;
     IF @actor_type = N'person'
        AND (
            DATALENGTH(@actor_ref) <> 60
@@ -273,7 +282,7 @@ BEGIN
     IF @actor_type = N'person'
        AND (@unit <> N'decision-service' OR @zone <> N'local')
         THROW 51005, 'refused:person-actor', 1;
-    IF @actor_type = N'workload'
+    IF @actor_type IN (N'workload', N'system')
        AND @zone = N'local'
        AND @actor_ref <> @unit
         THROW 51006, 'refused:workload-actor', 1;
