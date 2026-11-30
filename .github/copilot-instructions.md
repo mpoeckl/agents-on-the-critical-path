@@ -37,7 +37,7 @@ This repository holds the reference architecture "Agents on the critical path" a
 ## Checks
 
 - Before you finish, run `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src/framework` and `uv run pytest -m "not integration"`. Tests that need containers carry the marker `integration`.
-- Keep pull request checks fast and few. Do not add workflows, scheduled workflows, matrix builds or larger runners unless the issue asks for them. Never give a workflow Azure access on a pull request.
+- Keep pull request checks fast and few. Never add or change files in `.github/workflows`: the workflows are stable, and their logic lives in `scripts/ci.sh` (pull request checks), `scripts/dev-setup.sh` (agent environment) and `scripts/azure-ops.sh` (Azure operations). Add checks or tools there. No scheduled jobs, matrix builds or larger runners, and never Azure access on a pull request.
 
 ## When the code and the documents disagree
 
