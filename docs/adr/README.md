@@ -19,6 +19,7 @@ Each record states the context, the decision, its consequences and the alternati
 | [ADR-0013](ADR-0013-local-workload-identity.md) | Workload authentication in the local zone |
 | [ADR-0014](ADR-0014-gitops-signed-images.md) | Signed images delivered by GitOps pull |
 | [ADR-0015](ADR-0015-tiered-test-environment.md) | Tiered test environment for the local zone |
+| [ADR-0016](ADR-0016-site-adapters.md) | One deployment model with site adapters for the local zone |
 
 New records use the same structure: context, decision, consequences, alternatives considered.
 

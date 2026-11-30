@@ -1,6 +1,6 @@
 # Local zone infrastructure
 
-Parameterised templates for an existing Azure Local instance: the AKS enabled by Azure Arc workload cluster with system, application and GPU node pools and workload identity enabled at creation; the Flux, Azure Policy and monitoring extensions; optional Foundry Local; and the Azure side of SQL Server enabled by Azure Arc. They are not deployed in continuous integration, because Azure Local requires validated hardware. Planned for the implementation phase ([Azure architecture](../../docs/08-azure-architecture.md#84-local-zone-on-azure-local)).
+The cluster configuration that every local-zone site receives, whichever site adapter created the cluster: the Flux, Azure Policy and Azure Monitor extensions, the Flux configurations that pull the signed platform source (cluster-scoped) and the workload releases (namespace-scoped), and policy assignments, all scoped to the Arc-connected cluster. It also defines the site contract as a typed parameter set that the site adapters fill. Planned for the implementation phase ([site adapters](../../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone)).
 
 ---
 

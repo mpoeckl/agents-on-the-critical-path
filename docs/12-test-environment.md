@@ -24,11 +24,11 @@ The workload, not the platform, changes with every commit. The everyday test env
 | The same images run with configuration-only differences | AKS enabled by Azure Arc lifecycle: creation, upgrade, node pools |
 | Delivery by GitOps (Flux) and admission by Azure Policy | Azure Local VMs, logical networks, the Arc resource bridge |
 | Service account tokens, the gateway's certificate credential and secrets | GPU passthrough and GPU node pools; Foundry Local as an extension |
-| The OpenAI-compatible model contract, including tool calling and structured output | SQL Server on Azure Local VMs or SQL Managed Instance enabled by Azure Arc |
+| The OpenAI-compatible model contract, including tool calling and structured output | SQL Server on Azure Local VMs |
 | SQL features: ledger tables, vector data type, full-text search | Performance, capacity and availability |
 | Zone exchange over private endpoints with outbound-only networking | Disconnected operation |
 | Behaviour when the link fails, and recovery afterwards | Azure Local updates and their effect on the workload |
-| The security boundaries of [section 9.10](09-security.md#910-security-tests-in-the-reference-implementation) | |
+| The security boundaries of [section 9.10](09-security.md#910-security-tests-in-the-reference-implementation) | Cold start from the registry mirror with the Azure registry unreachable |
 
 ## 12.3 Options
 
@@ -45,12 +45,12 @@ The workload, not the platform, changes with every commit. The everyday test env
 | Tier | Cadence | Environment | Verifies | Indicative cost (USD) |
 | --- | --- | --- | --- | --- |
 | 0 Inner loop | Every change on a developer machine | Containers: the [Service Bus emulator](https://learn.microsoft.com/en-us/azure/service-bus-messaging/overview-emulator), a [SQL Server 2025 container](https://mcr.microsoft.com/en-us/artifact/mar/mssql/server/about), a small model on CPU | Application logic, rules, protocol, decision log; not identity or networking (the emulator has no Entra ID or network integration) | None beyond the workstation |
-| A Test site (default) | Every pull request or nightly | K3s on Azure VMs in an isolated site network, connected to Azure Arc, with the cloud zone in a test resource group ([section 12.5](#125-tier-a-design)) | The workload contract, identity, GitOps, policy, the model contract, the zone exchange over private endpoints, outbound-only networking, link failures, the security tests | About 0.5 per hour for a lean run (one node, NAT gateway, private endpoints); more for multi-node and firewall runs; Service Bus Premium in the persistent platform group is billed per day (about 22 per messaging unit and day) |
-| A+ GPU | Weekly or on a model change | Tier A plus a GPU node (for example a T4 at about 0.53 per hour, or an A100 at about 3.67 per hour in East US), or Arc-connected AKS with Foundry Local for operator validation | The GPU serving path (vLLM, Foundry Local), latency of the target model family | On demand; subject to GPU quota |
-| B Nested Azure Local | Monthly, per Azure Local release, before pilot milestones | LocalBox or the virtual deployment | AKS enabled by Azure Arc lifecycle, Azure Local VMs, logical networks, Arc resource bridge, SQL on Azure Local, platform updates | About 29 to 40 per run of eight to ten hours (host VM only) |
+| A Test site (default) | Every pull request | The `cloud` site adapter ([ADR-0016](adr/ADR-0016-site-adapters.md)): K3s on Azure VMs in an isolated site network, connected to Azure Arc, with the cloud zone in a test resource group ([section 12.5](#125-tier-a-design)) | The workload contract, identity, GitOps, policy, the model contract, the zone exchange over private endpoints, outbound-only networking, link failures, the security tests | About 0.5 per hour for a `lean` run (one D8s_v6 node at about 0.40 and a NAT gateway); `fidelity` runs cost more (several nodes, Azure Firewall, VPN gateways). The platform group is a separate monthly cost ([section 12.8](#128-risks-and-limits)) |
+| A+ GPU | Per release, monthly and on a model change | Tier A plus a GPU node (for example a T4 at about 0.53 per hour, or an A100 at about 3.67 per hour in East US), or Arc-connected AKS with Foundry Local for operator validation | The GPU serving path (vLLM, Foundry Local), latency of the target model family | On demand; subject to GPU quota |
+| B Nested Azure Local | Per release of the reference implementation and per Azure Local release, at least monthly; before pilot milestones | LocalBox or the virtual deployment, with the `azure-local` site adapter deployed on it | The `azure-local` adapter; AKS enabled by Azure Arc lifecycle, Azure Local VMs, logical networks, Arc resource bridge, SQL on Azure Local, platform updates | About 29 to 40 per run of eight to ten hours (host VM only) |
 | C Validated hardware | Pilot and pre-production | Azure Local on validated machines with GPUs, ExpressRoute private peering | Performance, GPU capacity, availability, recovery, disconnected operation, supportability | Hardware and Azure Local subscription |
 
-Tier A is the environment that the reference implementation will automate. Tier B uses the Jumpstart automation or the Microsoft documentation as they are. Tier C belongs to each adopting organisation.
+The reference implementation automates Tier A with the `cloud` site adapter and deploys the `azure-local` adapter in Tier B for each of its releases. In Tier B, LocalBox or the documented virtual deployment only provides a nested Azure Local instance; the `azure-local` adapter then deploys the local zone on it, so that the code that deploys production is exercised. Tier C belongs to each adopting organisation.
 
 ## 12.5 Tier A design
 
@@ -58,48 +58,66 @@ Tier A is the environment that the reference implementation will automate. Tier 
 
 | Resource group | Lifetime | Content |
 | --- | --- | --- |
-| Platform | Persistent | Service Bus Premium and Key Vault with private endpoints; private DNS zones and the DNS Private Resolver; the Arc gateway; Log Analytics; optionally Azure Firewall with explicit proxy and a VPN gateway pair for network-fidelity runs |
-| Cloud zone (test) | Persistent or per run | Container Apps environment, Azure SQL Database with a private endpoint, Azure OpenAI deployments, Content Safety |
+| Platform | Persistent | Service Bus Premium with a private endpoint; Container Registry Premium with a private endpoint and the self-hosted build runner; Key Vault with a private endpoint for test credentials, standing in for the operator's PKI and secret store; private DNS zones and the DNS Private Resolver, whose inbound endpoint is the DNS server of the site networks; Log Analytics; optionally Azure Firewall with explicit proxy and a VPN gateway pair for `fidelity` runs |
+| Cloud zone (test) | Persistent or per run | Container Apps environment in the cloud test network, Azure SQL Database with a private endpoint, Azure OpenAI deployments, Content Safety, Application Gateway WAF_v2 and API Management for the partner path; the cloud test network is peered with the platform network |
 | Site | Per run | Site virtual network, network security group, route table, K3s virtual machines without public addresses |
 
 Rules for the test site:
 
-- **Same manifests.** The test site uses the production base manifests with a `test-site` overlay that differs in configuration only.
-- **Same extensions and credentials.** Flux, Azure Policy and Azure Monitor are installed on the Arc-connected K3s cluster, and the boundary gateway uses the same certificate credential as in production. Workload identity and the Secret Store extension are generally available for Arc-enabled Kubernetes but not yet usable on AKS enabled by Azure Arc; a separate overlay can enable them to test the future path ([ADR-0013](adr/ADR-0013-local-workload-identity.md)).
+- **Same manifests and cluster configuration.** The test site uses the same base manifests, overlays and cluster-configuration module as Azure Local; site values come from the site contract ([site adapters](13-deployment-and-operations.md#site-adapters-for-the-local-zone)).
+- **Same extensions and credentials.** Flux, Azure Policy and Azure Monitor are installed on the Arc-connected K3s cluster, and the boundary gateway uses the same certificate credential as in production. Workload identity and the Secret Store extension are generally available for Arc-enabled Kubernetes but in preview on AKS enabled by Azure Arc; a switch of the `cloud` adapter can enable them to test the future path, while the shared layers do not use them ([ADR-0013](adr/ADR-0013-local-workload-identity.md)).
 - **Same network policy engine and ingress.** K3s is installed without its default ingress controller and network policy implementation; the test site uses the same network policy engine (for example Calico) and the same Gateway API implementation as the production cluster.
 - **No hidden Azure identity.** Pods cannot reach the instance metadata endpoint of the virtual machines, so that no component silently uses an Azure managed identity that the local zone would not have.
-- **Same data features.** SQL Server 2025 Developer edition in a container image that includes the full-text search package (the standard image does not) provides ledger tables, the vector data type and full-text search. SQL Managed Instance enabled by Azure Arc is not supported on K3s and is validated in Tier B or C.
-- **Same model contract.** A small open-weight model runs on CPU with [vLLM](https://docs.vllm.ai/en/latest/getting_started/installation/cpu/) behind the same service name, path, token check and client as production. [Ollama](https://docs.ollama.com/api/openai-compatibility) has no token authentication and suits only the inner loop (Tier 0).
+- **Same data features.** SQL Server 2025 on Linux in a container, in the developer edition that matches the production edition (Standard or Enterprise) and with the full-text search package (the standard image does not include it), provides ledger tables, the vector data type and full-text search. It does not show the limits of the production edition, the production operating system or performance: the `fidelity` profile runs SQL Server on an Azure VM with the production operating system, and pre-production uses the production SQL Server profile.
+- **Same model contract.** A small open-weight model runs on CPU with [vLLM](https://docs.vllm.ai/en/latest/getting_started/installation/cpu/) behind the same service name, path, token audience and client as production; an authenticating proxy checks the tokens as in the vLLM fallback profile ([model serving profiles](08-azure-architecture.md#model-serving-profiles)). [Ollama](https://docs.ollama.com/api/openai-compatibility) has no token authentication and suits only the inner loop (Tier 0).
+
+### Profiles of the cloud site
+
+| Profile | Content | Use |
+| --- | --- | --- |
+| `lean` | One node, NAT gateway, SQL Server container, small model on CPU | Every pull request; development |
+| `fidelity` | Several nodes, Azure Firewall with explicit proxy, VPN instead of peering, SQL Server on an Azure VM with the production operating system and the developer edition that matches the production edition | Network-fidelity runs per release and at least monthly |
+| `gpu` | `lean` plus a GPU node with vLLM | Model-serving path (Tier A+) |
+
+Adopters can deploy the cloud site into their own subscription to develop and test the local zone before Azure Local is available. Moving to Azure Local changes the site adapter and its parameter file, not the manifests or the cluster configuration.
+
+### Isolation and cleanup of runs
+
+- **Bootstrap inside the site.** At first boot, each machine installs K3s, connects the cluster to Azure Arc and creates the gateway's certificate secret from the platform Key Vault. It uses a managed identity created for the run, limited to the run's resource group and the test credentials; pods cannot use it, because they cannot reach the instance metadata endpoint. The machines have no public address and accept no inbound management connection.
+- **Proxy settings.** In the `fidelity` profile, the proxy and its bypass list apply to the nodes, the Arc agents and the workloads that call Azure. The bypass list holds the cluster, service and site address ranges, `.svc` and `.cluster.local`, the private endpoint names and the SQL Server endpoint. The `lean` profile uses the NAT gateway without a proxy. The Arc gateway is off by default, as for AKS on Azure Local; a switch of the adapter can enable it.
+- **Tests inside the site.** Tests that call the Decision API run as a Kubernetes job of the `cloud` overlay and report their result outbound, for example to Log Analytics.
+- **One run, one set of resources.** Every resource of a run carries the run ID in its name and tags: the site resource group, the Arc resource with its Flux configurations, the queues, peerings and role assignments. Runs share only the persistent resource groups, which deployment stacks with deny settings protect; there, the pipeline identity can create and delete only the run's queues, peerings and role assignments.
+- **Cleanup.** A cleanup step runs after every run, also after a failure, a cancellation or a timeout. It deletes the Arc resource, the run's resources in the persistent groups and the site resource group. A scheduled sweep deletes what remains of runs older than one day.
 
 ### Pipeline of a Tier A run
 
-1. Deploy the site with Bicep and connect it to the platform network (peering or VPN).
-2. Connect the cluster to Azure Arc from inside the site network, through the proxy settings and the Arc gateway.
-3. Enable the extensions and point the Flux configuration at the `test-site` overlay.
+1. Deploy the site with the `cloud` site adapter and connect it to the platform network (peering or VPN) and to the cloud test network (peering).
+2. Connect the cluster to Azure Arc from inside the site at first boot, through the explicit proxy in the `fidelity` profile.
+3. Apply the shared cluster configuration (extensions and the Flux configurations of the `cloud` overlay).
 4. Run the tests: hello-world end to end across both zones, the security tests, the link-failure test and the ledger verification.
-5. Remove the Arc connection with the Azure CLI, then delete the site resource group.
+5. Clean up ([isolation and cleanup of runs](#isolation-and-cleanup-of-runs)), also after a failure, a cancellation or a timeout.
 
 ## 12.6 Emulating the zone boundary
 
 | Concern | Production | Test site |
 | --- | --- | --- |
-| Private connectivity | ExpressRoute private peering | VNet peering for continuous integration; a VNet-to-VNet VPN for network-fidelity runs |
-| Outbound only | Data-centre firewall | Network security group that denies all inbound traffic, explicitly also from the cloud test network. Peering is bidirectional at the network layer, so the security group, not the peering, enforces the direction |
+| Private connectivity | ExpressRoute private peering | VNet peering for continuous integration; a VNet-to-VNet VPN for `fidelity` runs |
+| Outbound only | Data-centre firewall | Network security group that denies inbound traffic from outside the site's address space, explicitly also from the platform and cloud test networks; traffic between the site's machines is allowed. Peering is bidirectional at the network layer, so the security group, not the peering, enforces the direction. The test site emulates the boundary to Azure, not the access of the operator network to the ingress |
 | Egress | Operator proxy and firewall; for Azure Local optionally the [private path](https://learn.microsoft.com/en-us/azure/azure-local/concepts/private-path-network-overview?view=azloc-2611) with Arc gateway and Azure Firewall explicit proxy | Azure Firewall with [explicit proxy](https://learn.microsoft.com/en-us/azure/firewall/explicit-proxy) for fidelity runs; a NAT gateway for lean runs |
-| Arc traffic | Arc gateway and proxy | [Arc gateway for Arc-enabled Kubernetes](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/arc-gateway-simplify-networking) and proxy settings |
-| Access to Service Bus and Key Vault | Private endpoints over ExpressRoute | Private endpoints in the platform network; DNS through the resolver |
+| Arc traffic | Arc gateway for the Azure Local infrastructure; operator proxy for AKS clusters | NAT gateway (`lean`) or the explicit proxy (`fidelity`); no Arc gateway for cluster traffic, as for AKS on Azure Local |
+| Access to Service Bus and Container Registry | Private endpoints over ExpressRoute; the operator's DNS forwards the service zones to the resolver | Private endpoints in the platform network; the site's DNS server is the resolver's inbound endpoint. Key Vault holds test credentials only |
 
-**Negative tests.** A connection attempt from the cloud test network to the site must fail. Access to the [Service Bus public endpoint](https://learn.microsoft.com/en-us/azure/service-bus-messaging/private-link-service) must be refused at the protocol level, not only at the network level, because disabled public access is enforced by the service.
+**Negative tests.** A connection attempt from the cloud test network to the site must fail at the site's network security group. The two networks are peered, so the test shows that the security group refuses the attempt, not that a route is missing. Access to the [Service Bus public endpoint](https://learn.microsoft.com/en-us/azure/service-bus-messaging/private-link-service) must be refused at the protocol level, not only at the network level, because disabled public access is enforced by the service.
 
-**Outages.** A pre-created deny rule in the site's security group (a kill switch) simulates the loss of the link. Azure Chaos Studio offers [faults](https://learn.microsoft.com/en-us/azure/chaos-studio/chaos-studio-fault-library) for timed network outages, latency and packet loss. The tests check that the outbox holds messages, that local work continues and that delivery resumes without duplicates.
+**Link loss.** A pre-created outbound deny rule for the exchange's private endpoints in the site's security group (a kill switch) blocks new connections. Established connections survive a rule change, so the test also closes the boundary gateway's connections, for example by restarting the gateway. While the kill switch is on, no message may be delivered (the outbox age grows and no `exchange.sent` record appears) and local work continues; a delivery during the fault interval fails the test. After the switch is off, delivery resumes without duplicates. Loss of Microsoft Entra ID is approximated with short token lifetimes; outages of DNS, of the Arc connection or of all egress are not part of the reference tests.
 
-**Long disconnections** cannot run in continuous integration. They are approximated in Tier A with short time-to-live values and token-expiry tests, observed in a soak test in Tier B, and tested for real only on validated hardware (Tier C). Design for the documented limits: AKS on Azure Local can run [semi-connected for up to 30 days](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/connectivity-modes), and an Arc-enabled Kubernetes cluster must reconnect within the [90-day validity of its certificate](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/faq).
+**Long disconnections** cannot run in continuous integration. They are approximated in Tier A with short time-to-live values and token-expiry tests, observed in a soak test in Tier B, and tested for real only on validated hardware (Tier C). Design for the documented limits ([section 8.6](08-azure-architecture.md#86-connected-and-disconnected-operation)): 30 days for Azure Local and for AKS on Azure Local, which can run [semi-connected for up to 30 days](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/connectivity-modes), and the [90-day certificate validity](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/faq) of other Arc-enabled clusters such as the cloud site. After a reconnection, Tiers B and C check that certificates were renewed, not only that agents report a heartbeat.
 
 ## 12.7 Model serving in test environments
 
 | Purpose | Recommended setup | What it does not verify |
 | --- | --- | --- |
-| Every continuous integration run | A small instruct model with tool calling on CPU inside the cluster (vLLM or Ollama) | GPU scheduling, real latency, target model quality |
+| Every continuous integration run | A small instruct model with tool calling on CPU inside the cluster (vLLM) | GPU scheduling, real latency, target model quality |
 | Quality evaluation with synthetic data | The same client pointed at a hosted open-weight model of the target family in Microsoft Foundry, by configuration only | Local serving behaviour; it crosses the zone boundary, so synthetic data only |
 | GPU serving path | A GPU node on demand (Tier A+) with vLLM | Foundry Local as an Azure Local extension |
 | Foundry Local operator | Arc-connected AKS in Azure with GPU nodes, as documented for evaluation | AKS on Azure Local specifics |
@@ -111,11 +129,28 @@ Use Chat Completions with tool calling as the common interface and keep model-se
 | Risk | Treatment |
 | --- | --- |
 | Jumpstart is in maintenance mode, and LocalBox depends on hosted images (an image-hosting issue was [open](https://github.com/microsoft/azure_arc/issues/3580) at the time of writing) | Fall back to the documented virtual deployment or MSLab for Tier B |
-| No support statement for Arc-enabled Kubernetes on Azure VMs | Use it as a test pattern only; production runs on Azure Local |
-| Preview features differ between generic Arc-enabled Kubernetes and AKS enabled by Azure Arc (for example workload identity) | The workload depends only on generally available behaviour; differences stay in overlays |
+| Arc-enabled Kubernetes supports CNCF-conformant clusters and lists K3s among its [validated distributions](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/validation-program); Arc-enabled servers, and with them SQL Server enabled by Azure Arc, run on Azure VMs [for evaluation only](https://learn.microsoft.com/en-us/azure/azure-arc/servers/plan-evaluate-on-azure-virtual-machine) | The cloud site uses Arc-enabled Kubernetes only; SQL Server enabled by Azure Arc is validated in Tiers B and C; production runs on Azure Local |
+| Preview features differ between generic Arc-enabled Kubernetes and AKS enabled by Azure Arc (for example workload identity) | The shared layers depend only on generally available behaviour; differences stay in the site adapter behind a switch ([ADR-0016](adr/ADR-0016-site-adapters.md)) |
 | GPU quota and capacity | Request quota early; prefer small GPUs or spot capacity for Tier A+ |
-| Cost of always-on platform resources (Service Bus Premium is billed per day; Azure Firewall per hour) | Keep one shared platform group; deploy firewall and VPN only for scheduled fidelity runs; budget alerts |
-| Tier A cannot reproduce ExpressRoute specifics, Azure Local updates or disconnected operation | Tiers B and C |
+| Monthly cost of the persistent platform group, independent of the number of runs: Service Bus Premium (about 0.93 per messaging unit and hour, about 680 per month), DNS Private Resolver endpoints, private endpoints, Container Registry Premium, the build runner, Log Analytics ingestion, retained cloud zone test resources (Application Gateway and API Management are charged per hour while deployed), and Flux on the K3s cluster (charged per vCPU beyond a free allowance per subscription) | One shared platform group; Azure Firewall and VPN gateways (charged per hour while deployed) only for scheduled `fidelity` runs; a dated monthly estimate for the chosen region with the pricing calculator; budget alerts |
+| Tier A cannot reproduce ExpressRoute specifics, Azure Local updates or disconnected operation | Tiers B and C; assumptions register below |
+
+### Assumptions register
+
+The cloud site cannot prove everything that production depends on. The register lists what the `azure-local` adapter and the production design assume, the source of each assumption and the tier that proves it. Each entry is maintained with its source version and date, and is reviewed with every Azure Local release.
+
+| Assumption | Source | Proven in | Status |
+| --- | --- | --- | --- |
+| AKS clusters with system, application and GPU node pools deploy on a custom location and logical network from the adapter's templates | [Bicep for AKS on Azure Local](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/create-clusters-bicep) | Tier B without GPU; Tier C | Open |
+| SQL Server 2025 runs on an Azure Local VM enabled by Azure Arc, with an availability group across the instances | SQL Server enabled by Azure Arc and Azure Local VM documentation | Tier B for a single instance; Tier C | Open |
+| Storage and load-balancer classes of AKS on Azure Local behave as the manifests expect | AKS on Azure Local documentation | Tier B | Open |
+| Arc gateway carries AKS cluster traffic | [Preview for AKS on Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-azure-arc-gateway-overview?view=azloc-2611); operator proxy until generally available | Tier C after general availability | Open |
+| Workload identity on AKS on Azure Local | Preview; certificate credential until generally available ([ADR-0013](adr/ADR-0013-local-workload-identity.md)) | Tier B after general availability | Open |
+| Foundry Local, or the optional vLLM fallback, serves the target models on the operator's GPUs | Foundry Local documentation; model register | Tier C | Open |
+| The local zone keeps working across Azure Local updates | Azure Local release notes | Tier B per release; Tier C | Open |
+| Disconnected and semi-connected operation, HSM integration and ExpressRoute behave as designed | Azure Local, AKS and SQL Server documentation | Tier C | Open |
+| Flux verifies the signature of the release source (OCI artifact or Git commit) before it applies a release, through the Flux configuration of Azure Arc or a verified source object that the configuration delivers | [Flux configuration parameters](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/gitops-flux2-parameters) | Tier A; Tier B | Open |
+| Kubernetes audit events of AKS on Azure Local reach security tooling through the AKS Arc monitoring extension; the `cloud` site uses the audit policy of the K3s API server | [Monitor Kubernetes audit events](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/kubernetes-monitor-audit-events) | Tier B | Open |
 
 ---
 
