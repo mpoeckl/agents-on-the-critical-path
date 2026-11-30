@@ -7,9 +7,9 @@ d.text(24, 60, "Queued, allowlisted message types; the local zone opens every co
 
 # Local zone
 d.zone(24, 84, 600, 712, "Local zone", P["local"], P["local_bg"], sub="Operator data centres")
-d.box(44, 140, 260, 84, "Workflows and decision service", "check schema and release before commit; write state change, audit record and message together", color=P["local"], title_size=12)
+d.box(44, 140, 260, 84, "Workflows and decision service", "check schema and release before commit; write state change, audit record, released references and message together", color=P["local"], title_size=12)
 d.box(44, 244, 260, 64, "Outbox", "pending outbound messages", color=P["data"], fill=P["data_bg"], title_size=12)
-d.box(44, 640, 260, 64, "Inbox", "receipts and processed message IDs; duplicates discarded", color=P["data"], fill=P["data_bg"], title_size=12)
+d.box(44, 640, 260, 64, "Inbox", "receipts with processing status; duplicates discarded", color=P["data"], fill=P["data_bg"], title_size=12)
 d.box(44, 720, 260, 60, "Workflow validation", "untrusted candidate checked against the system of record", color=P["local"], title_size=11.5)
 d.line([(174, 224), (174, 244)], color=P["local"], sw=1.4)
 
@@ -18,7 +18,7 @@ d.rect(330, 120, 274, 660, fill="#FFFFFF", stroke=P["integ"], sw=1.6, rx=10)
 d.text(344, 144, "Boundary gateway", size=13, bold=True, color=P["integ"])
 d.text(344, 161, "the only local identity for the exchange", size=10.5, color=P["muted"])
 out_steps = [("Dispatch", "one active dispatcher; order per session"), ("Schema validation", "checked again: type, structure, size"),
-             ("Release check", "checked again: fields, values, recipients"), ("Send", "message ID for duplicate detection; session if ordered")]
+             ("Release check", "checked again: fields, values, references, recipients"), ("Send", "message ID for duplicate detection; session if ordered")]
 y = 178
 for t, b in out_steps:
     d.box(344, y, 246, 56, t, b, color=P["integ"], title_size=11.5, body_size=10)

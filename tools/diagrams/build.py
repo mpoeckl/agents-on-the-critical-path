@@ -1,5 +1,6 @@
-"""Regenerate every diagram in docs/images."""
+"""Regenerate every diagram in docs/images; with --check, report drift without writing."""
 import importlib
+import os
 import sys
 from pathlib import Path
 
@@ -11,6 +12,14 @@ MODULES = [
 ]
 
 if __name__ == "__main__":
+    if "--check" in sys.argv:
+        os.environ["DIAGRAM_CHECK"] = "1"
     for name in MODULES:
         importlib.import_module(name)
-        print(f"generated {name}")
+    import dlib
+    if os.environ.get("DIAGRAM_CHECK"):
+        if dlib.DRIFT:
+            sys.exit("Out of date: " + ", ".join(dlib.DRIFT))
+        print("All diagrams match their sources.")
+    else:
+        print(f"Generated {len(MODULES)} diagrams.")

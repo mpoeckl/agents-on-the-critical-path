@@ -18,7 +18,7 @@ d.zone(24, 180, 186, 560, "People", P["people"], P["people_bg"], sub="Accountabl
 d.box(38, 240, 158, 80, "Approvers", "decide on one proposal version through a client application", color=P["people"])
 d.box(38, 338, 158, 92, "Use-case owners", "own decision types, ranking objectives, limits and approver mapping", color=P["people"])
 d.box(38, 448, 158, 80, "Operators", "platform, security and model operations", color=P["people"])
-d.box(38, 640, 158, 80, "Committers", "enter the approved change in the system of record", color=P["people"])
+d.box(38, 640, 158, 80, "Committers", "receive the hand-off and enter the approved change in the system of record", color=P["people"])
 
 # Local zone
 d.zone(226, 180, 740, 560, "Local zone (protected)", P["local"], P["local_bg"], sub="Operator data centres; all data classes; opens every connection to the cloud zone")

@@ -1,13 +1,14 @@
 """Small SVG diagram toolkit with an optional PNG preview renderer (Pillow).
 
-Layout is explicit (coordinates). Text is measured with Liberation Sans, which is metric
-compatible with Arial, so the SVG (font-family Arial first) renders with the same widths.
+Layout is explicit (coordinates). Text is measured with Liberation Sans and the Raqm layout
+engine; Liberation Sans is metric compatible with Arial, so the SVG (font-family Arial first)
+renders with the same widths.
 """
 from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from xml.sax.saxutils import escape
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
 
 import os
 from pathlib import Path
@@ -20,13 +21,21 @@ FONT_ITAL = os.path.join(FONT_DIR, "LiberationSans-Italic.ttf")
 IMAGES = Path(__file__).resolve().parents[2] / "docs" / "images"
 FAMILY = "Arial, 'Liberation Sans', Helvetica, sans-serif"
 
+# Text widths depend on the layout engine; the committed SVG files were generated with Raqm.
+if not features.check("raqm"):
+    raise SystemExit("Pillow has no Raqm layout engine (libraqm); text widths would differ from the committed diagrams.")
+for _f in (FONT_REG, FONT_BOLD, FONT_ITAL):
+    if not os.path.exists(_f):
+        raise SystemExit(f"Font not found: {_f}. Set DIAGRAM_FONT_DIR to the folder with Liberation Sans.")
+DRIFT: list[str] = []
+
 _font_cache: dict = {}
 
 def font(size: float, bold=False, italic=False, scale=1.0):
     key = (round(size * scale, 2), bold, italic)
     if key not in _font_cache:
         path = FONT_BOLD if bold else (FONT_ITAL if italic else FONT_REG)
-        _font_cache[key] = ImageFont.truetype(path, int(round(size * scale * 4)) )  # 4x for precision
+        _font_cache[key] = ImageFont.truetype(path, int(round(size * scale * 4)), layout_engine=ImageFont.Layout.RAQM)  # 4x for precision
     return _font_cache[key]
 
 def text_width(s: str, size: float, bold=False, italic=False) -> float:
@@ -55,11 +64,11 @@ P = {
     "cloud": "#0F62AE", "cloud_bg": "#E8F1FB", "cloud_box": "#FFFFFF",
     "mgmt": "#5B3E96", "mgmt_bg": "#F1ECF9",
     "ext": "#52606D", "ext_bg": "#F5F7FA",
-    "people": "#B4540A", "people_bg": "#FDF0E3",
+    "people": "#A84E09", "people_bg": "#FDF0E3",
     "agent": "#6B3FA0", "agent_bg": "#F3EDFB",
     "det": "#0F4C81", "det_bg": "#E7EEF6",
     "data": "#3E4C59", "data_bg": "#EEF0F2",
-    "integ": "#0E7C86", "integ_bg": "#E4F4F5",
+    "integ": "#0C727B", "integ_bg": "#E4F4F5",
     "warn": "#B42318", "warn_bg": "#FDECEA",
     "ok": "#1B7F3B", "amber": "#B7791F", "amber_bg": "#FEF6E4",
 }
@@ -91,11 +100,11 @@ class Diagram:
         self.items.append(Item("circle", dict(cx=cx, cy=cy, r=r, fill=fill, stroke=stroke or fill, sw=sw)))
 
     # ---------- composites ----------
-    def zone(self, x, y, w, h, label, color, bg, sub=None, dash=None, label_size=14):
+    def zone(self, x, y, w, h, label, color, bg, sub=None, dash=None, label_size=14, label_dx=14):
         self.rect(x, y, w, h, fill=bg, stroke=color, sw=1.6, rx=10, dash=dash)
-        self.text(x + 14, y + 22, label, size=label_size, color=color, bold=True)
+        self.text(x + label_dx, y + 22, label, size=label_size, color=color, bold=True)
         if sub:
-            self.text(x + 14, y + 39, sub, size=11, color=P["muted"])
+            self.text(x + label_dx, y + 39, sub, size=11, color=P["muted"])
 
     def box(self, x, y, w, h, title, body=None, color=None, fill="#fff", title_size=12.5, body_size=10.5,
             align="center", dash=None, badge=None, badge_color=None, sw=1.2, title_color=None, valign="middle"):
@@ -235,9 +244,17 @@ class Diagram:
         img.save(path)
 
     def save(self, name):
-        """Write docs/images/<name>.svg; write a PNG preview when DIAGRAM_PREVIEW_DIR is set."""
+        """Write docs/images/<name>.svg, or only compare with it when DIAGRAM_CHECK is set.
+
+        Writes a PNG preview when DIAGRAM_PREVIEW_DIR is set.
+        """
         target = IMAGES / f"{name}.svg"
-        target.write_text(self.svg(), encoding="utf-8")
+        content = self.svg()
+        if os.environ.get("DIAGRAM_CHECK"):
+            if not target.exists() or target.read_text(encoding="utf-8") != content:
+                DRIFT.append(name)
+            return target
+        target.write_text(content, encoding="utf-8", newline="\n")
         preview = os.environ.get("DIAGRAM_PREVIEW_DIR")
         if preview:
             self.png(os.path.join(preview, f"{name}.png"))

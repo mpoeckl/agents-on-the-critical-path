@@ -1,7 +1,7 @@
 from dlib import Diagram, P, text_width
 
 W, H = 1500, 860
-d = Diagram(W, H, title="Building blocks by layer",
+d = Diagram(W, H, title="Building blocks by layer and hosting zone",
             desc="Building blocks of the reference architecture in six layers, with their hosting zone, and the trust and operations capabilities that span all layers.")
 d.text(24, 38, "Building blocks by layer and hosting zone", size=19, bold=True)
 d.text(24, 60, "Each block runs in the zone its most sensitive data allows. Blocks marked Both run as separate instances of the same image in each zone.", size=12, color=P["muted"])
@@ -27,7 +27,7 @@ layers = [
     ("Data", [("Operational store", "events, cases, runs, input snapshots, action states", "Local"),
               ("Decision log", "append-only audit records; evidence content with retention", "Local"),
               ("Exchange store", "partner data, outbox, message archive", "Cloud"),
-              ("Configuration", "rule sets, decision types, prompts, model roles, schemas, release contracts", "Both")]),
+              ("Configuration", "workflow definitions, rule sets, decision types, prompts, model roles, schemas, release contracts", "Both")]),
     ("Integration", [("System-of-record connectors", "read, change feeds, read-back", "Local"),
                      ("Action executor", "non-binding actions by idempotency key; optional cloud instance", "Local"),
                      ("Boundary gateway", "schema validation and release check; opens every connection", "Local"),

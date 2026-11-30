@@ -1,15 +1,15 @@
 from dlib import Diagram, P
 
 d = Diagram(1500, 900, title="Anatomy of a bounded agent",
-            desc="A deterministic workflow owns the sequence. The agent step proposes tool calls to the model; the workflow executes them through the tool gateway, which enforces the manifest, argument schemas, access scope, budgets and data class and records every call. The rules service evaluates nominated options, the workflow ranks them, validates the output and submits a proposal version to the decision service.")
+            desc="A deterministic workflow owns the sequence. The decision service opens the run and issues a signed run token. In the agent step, the model proposes which tool to call next and with which arguments; the workflow executes each call through the tool gateway, which checks the run token, the manifest, the argument schema, the access scope, the budgets and the data class, and records every call. The agent nominates candidate options. The rules service evaluates every candidate and ranks the feasible options by the owner's objective. With R3 only, the workflow requests a non-binding action from the action executor after the rules check. The model drafts the explanation; the workflow validates the output and submits a proposal version to the decision service, which routes it to the accountable approver. Every step writes its audit records to the decision log.")
 d.text(24, 38, "Anatomy of a bounded agent", size=19, bold=True)
 d.text(24, 60, "The workflow owns the sequence; the model chooses tools and arguments; the tool gateway enforces; deterministic services decide feasibility and rank", size=12, color=P["muted"])
 
 # Workflow host
 d.zone(24, 84, 560, 796, "Workflow host", P["local"], P["local_bg"], sub="Deterministic workflow with checkpoints in the operational store")
 steps = [
-    ("1  Open the run", "decision service creates the run record and the signed run token; input snapshot"),
-    ("2  Gather context", "deterministic reads through the tool gateway"),
+    ("1  Open the run", "decision service creates the run record and the signed run token"),
+    ("2  Gather context", "deterministic reads through the tool gateway; input snapshot"),
     ("3  Agent step", None),
     ("4  Evaluate and rank", "rules service evaluates every candidate and ranks feasible options by the owner's objective"),
     ("5  Act within limits (R3 only)", "non-binding action requested after the rules check"),
@@ -50,8 +50,8 @@ checks = [
     ("Run token and manifest", "verified token from the decision service; tool in the agent's manifest?"),
     ("Arguments", "do they validate against the strict tool schema?"),
     ("Access scope", "taken from the run token; the model cannot widen it"),
-    ("Budget and data class", "calls, time and tokens left; may the result reach this model?"),
-    ("Record", "call, arguments, result hash, sources, duration, outcome code"),
+    ("Budget and data class", "tool calls and time left; may the result reach this model?"),
+    ("Record", "call, arguments hash, result hash, sources, duration, outcome code"),
 ]
 cy = gy + 52
 for t, b in checks:
