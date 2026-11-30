@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1500" height="900" viewBox="0 0 1500 900" role="img" aria-labelledby="t d">
 <title id="t">Local zone on Azure Local</title>
-<desc id="d">One Azure Local instance per data centre: an AKS enabled by Azure Arc workload cluster with system, application and GPU node pools, model serving with Foundry Local or vLLM fallback, SQL Server 2025 on Azure Local VMs with an availability group, the Arc resource bridge, and the operator's PKI, HSM, backup and write-once storage. All connections to Azure are outbound.</desc>
+<desc id="d">One Azure Local instance per data centre: an AKS enabled by Azure Arc workload cluster with system, application and GPU node pools, model serving with Foundry Local and an optional vLLM fallback, SQL Server 2025 on Azure Local VMs with an availability group, the Arc resource bridge, and the operator's PKI, HSM, backup and write-once storage. An optional second data centre holds a warm standby and the secondary replica; a quorum witness in a third location, outside both data centres, arbitrates the availability group. All connections to Azure are outbound.</desc>
 <defs>
 <marker id="ah0F62AE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0F62AE"/></marker>
 <marker id="ah3E4C59" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3E4C59"/></marker>
@@ -15,7 +15,7 @@
 <text x="38.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Validated machines with GPUs; mirrored storage; management, compute and storage networks separated</text>
 <rect x="44.0" y="140.0" width="640.0" height="404.0" rx="10" fill="#FFFFFF" stroke="#0B6E4F" stroke-width="1.4"/>
 <text x="58.0" y="162.0" font-size="12.5" fill="#0B6E4F" text-anchor="start" font-weight="bold">AKS enabled by Azure Arc: workload cluster</text>
-<text x="58.0" y="179.0" font-size="10.5" fill="#52606D" text-anchor="start">workload identity enabled at creation; network policies; pod security admission; resource quotas</text>
+<text x="58.0" y="179.0" font-size="10.5" fill="#52606D" text-anchor="start">network policies; pod security admission; resource quotas</text>
 <rect x="58.0" y="194.0" width="196.0" height="336.0" rx="8" fill="#E6F4EE" stroke="#0B6E4F" stroke-width="1.1"/>
 <text x="156.0" y="214.0" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">System node pool</text>
 <rect x="68.0" y="226.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
@@ -70,10 +70,9 @@
 <text x="844.0" y="252.9" font-size="10.5" fill="#52606D" text-anchor="middle">index, decision log; availability group primary;</text>
 <text x="844.0" y="266.6" font-size="10.5" fill="#52606D" text-anchor="middle">TDE keys in the HSM through EKM</text>
 <rect x="718.0" y="314.0" width="252.0" height="110.0" rx="7" fill="#F3EDFB" stroke="#6B3FA0" stroke-width="1.2" stroke-dasharray="5,3"/>
-<text x="844.0" y="350.6" font-size="12" fill="#6B3FA0" text-anchor="middle" font-weight="bold">vLLM GPU VMs (fallback)</text>
-<text x="844.0" y="368.3" font-size="10.5" fill="#52606D" text-anchor="middle">GPU passthrough; same models and</text>
-<text x="844.0" y="381.9" font-size="10.5" fill="#52606D" text-anchor="middle">OpenAI-compatible API; activated as an operating</text>
-<text x="844.0" y="395.6" font-size="10.5" fill="#52606D" text-anchor="middle">profile</text>
+<text x="844.0" y="357.4" font-size="12" fill="#6B3FA0" text-anchor="middle" font-weight="bold">vLLM GPU VMs (optional fallback)</text>
+<text x="844.0" y="375.1" font-size="10.5" fill="#52606D" text-anchor="middle">GPU passthrough; same model in vLLM format;</text>
+<text x="844.0" y="388.7" font-size="10.5" fill="#52606D" text-anchor="middle">token check through the cluster</text>
 <rect x="718.0" y="438.0" width="252.0" height="92.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
 <text x="844.0" y="472.4" font-size="12" fill="#5B3E96" text-anchor="middle" font-weight="bold">Arc resource bridge</text>
 <text x="844.0" y="490.1" font-size="10.5" fill="#52606D" text-anchor="middle">custom location; lifecycle of VMs and AKS</text>
@@ -96,12 +95,12 @@
 <text x="886.0" y="624.9" font-size="10" fill="#52606D" text-anchor="middle">images and model packages of the</text>
 <text x="886.0" y="637.9" font-size="10" fill="#52606D" text-anchor="middle">release</text>
 <text x="44.0" y="690.0" font-size="11" fill="#0B6E4F" text-anchor="start" font-style="italic">Users reach the ingress over the operator network; connectors reach the systems of record; there is no route to control networks.</text>
-<rect x="1024.0" y="84.0" width="452.0" height="640.0" rx="10" fill="#F3F9F6" stroke="#0B6E4F" stroke-width="1.6" stroke-dasharray="6,4"/>
+<rect x="1024.0" y="84.0" width="452.0" height="500.0" rx="10" fill="#F3F9F6" stroke="#0B6E4F" stroke-width="1.6" stroke-dasharray="6,4"/>
 <text x="1038.0" y="106.0" font-size="14" fill="#0B6E4F" text-anchor="start" font-weight="bold">Data centre B (optional standby)</text>
 <text x="1038.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Same release, kept in sync by GitOps</text>
 <rect x="1044.0" y="150.0" width="412.0" height="92.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="1250.0" y="191.3" font-size="12" fill="#0B6E4F" text-anchor="middle" font-weight="bold">AKS workload cluster (warm standby)</text>
-<text x="1250.0" y="208.9" font-size="10.5" fill="#52606D" text-anchor="middle">same images and configuration; models loaded on the GPU node pool</text>
+<text x="1250.0" y="208.9" font-size="10.5" fill="#52606D" text-anchor="middle">same images and configuration; deployment units at zero replicas until promotion</text>
 <rect x="1044.0" y="258.0" width="412.0" height="92.0" rx="7" fill="#EEF0F2" stroke="#3E4C59" stroke-width="1.2"/>
 <text x="1250.0" y="299.3" font-size="12" fill="#3E4C59" text-anchor="middle" font-weight="bold">SQL Server 2025 secondary replica</text>
 <text x="1250.0" y="316.9" font-size="10.5" fill="#52606D" text-anchor="middle">synchronous availability group replica; backups copied between the data centres</text>
@@ -110,8 +109,15 @@
 <text x="1250.0" y="418.1" font-size="10.5" fill="#52606D" text-anchor="middle">own identities and namespaces; no action identity; stopped on failover to free</text>
 <text x="1250.0" y="431.7" font-size="10.5" fill="#52606D" text-anchor="middle">capacity</text>
 <rect x="1044.0" y="474.0" width="412.0" height="92.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
-<text x="1250.0" y="515.3" font-size="12" fill="#52606D" text-anchor="middle" font-weight="bold">Witness and DNS failover</text>
-<text x="1250.0" y="532.9" font-size="10.5" fill="#52606D" text-anchor="middle">quorum witness in a third location; one DNS name for the active ingress</text>
+<text x="1250.0" y="508.4" font-size="12" fill="#52606D" text-anchor="middle" font-weight="bold">Operator services</text>
+<text x="1250.0" y="526.1" font-size="10.5" fill="#52606D" text-anchor="middle">own HSM key access, registry mirror and backup; one DNS name for the active</text>
+<text x="1250.0" y="539.7" font-size="10.5" fill="#52606D" text-anchor="middle">ingress, served by the operator DNS of both data centres</text>
+<rect x="1024.0" y="604.0" width="452.0" height="120.0" rx="10" fill="#F5F7FA" stroke="#52606D" stroke-width="1.6" stroke-dasharray="6,4"/>
+<text x="1038.0" y="626.0" font-size="14" fill="#52606D" text-anchor="start" font-weight="bold">Third location</text>
+<rect x="1044.0" y="640.0" width="412.0" height="66.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="1250.0" y="668.3" font-size="12" fill="#52606D" text-anchor="middle" font-weight="bold">Quorum witness</text>
+<text x="1250.0" y="685.9" font-size="10.5" fill="#52606D" text-anchor="middle">for the availability group across data centres A and B</text>
+<polyline points="1044.0,673.0 1014.0,673.0 1014.0,273.0" fill="none" stroke="#3E4C59" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4,3"/>
 <polyline points="984.0,240.0 1044.0,304.0" fill="none" stroke="#3E4C59" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah3E4C59)"/>
 <rect x="1000.1" y="251.5" width="19.7" height="15.5" rx="3" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0"/>
 <text x="1010.0" y="263.0" font-size="9.5" fill="#3E4C59" text-anchor="middle">AG</text>
@@ -119,7 +125,7 @@
 <text x="38.0" y="766.0" font-size="14" fill="#0F62AE" text-anchor="start" font-weight="bold">Outbound connections opened by the local zone</text>
 <rect x="44.0" y="796.0" width="456.0" height="70.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
 <text x="272.0" y="819.4" font-size="12" fill="#0F62AE" text-anchor="middle" font-weight="bold">ExpressRoute private peering</text>
-<text x="272.0" y="837.1" font-size="10.5" fill="#52606D" text-anchor="middle">boundary gateway to the Service Bus private endpoint; image pulls from the Container</text>
+<text x="272.0" y="837.1" font-size="10.5" fill="#52606D" text-anchor="middle">boundary gateway to the Service Bus private endpoint; registry mirrors pull from the Container</text>
 <text x="272.0" y="850.7" font-size="10.5" fill="#52606D" text-anchor="middle">Registry private endpoint</text>
 <rect x="520.0" y="796.0" width="456.0" height="70.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
 <text x="748.0" y="819.4" font-size="12" fill="#5B3E96" text-anchor="middle" font-weight="bold">Arc gateway and operator proxy</text>

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1500" height="860" viewBox="0 0 1500 860" role="img" aria-labelledby="t d">
-<title id="t">Building blocks by layer</title>
+<title id="t">Building blocks by layer and hosting zone</title>
 <desc id="d">Building blocks of the reference architecture in six layers, with their hosting zone, and the trust and operations capabilities that span all layers.</desc>
 <defs>
 </defs>
@@ -99,8 +99,8 @@
 <text x="954.8" y="616.0" font-size="9" fill="#FFFFFF" text-anchor="middle" font-weight="bold">Cloud</text>
 <rect x="993.5" y="612.0" width="268.5" height="86.0" rx="7" fill="#FFFFFF" stroke="#4A5568" stroke-width="1.2"/>
 <text x="1127.8" y="643.4" font-size="12" fill="#4A5568" text-anchor="middle" font-weight="bold">Configuration</text>
-<text x="1127.8" y="661.1" font-size="10.5" fill="#52606D" text-anchor="middle">rule sets, decision types, prompts, model roles,</text>
-<text x="1127.8" y="674.7" font-size="10.5" fill="#52606D" text-anchor="middle">schemas, release contracts</text>
+<text x="1127.8" y="661.1" font-size="10.5" fill="#52606D" text-anchor="middle">workflow definitions, rule sets, decision types,</text>
+<text x="1127.8" y="674.7" font-size="10.5" fill="#52606D" text-anchor="middle">prompts, model roles, schemas, release contracts</text>
 <rect x="1221.5" y="604.0" width="32.5" height="16.0" rx="8" fill="#4A5568" stroke="#4A5568" stroke-width="1.0"/>
 <text x="1237.8" y="616.0" font-size="9" fill="#FFFFFF" text-anchor="middle" font-weight="bold">Both</text>
 <rect x="24.0" y="720.0" width="1250.0" height="112.0" rx="8" fill="#FFFFFF" stroke="#D9E2EC" stroke-width="1"/>
