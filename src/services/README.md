@@ -1,6 +1,7 @@
 # Services
 
 One folder per deployment unit. All services are built from the same container recipe and run in the zone their data allows ([logical architecture](../../docs/03-logical-architecture.md#35-deployment-units)).
+Build a member with `docker build -f src/services/Dockerfile --build-arg SERVICE=decision-service .` from the repository root.
 
 | Service | Zone | Purpose |
 | --- | --- | --- |

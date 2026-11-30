@@ -1,0 +1,10 @@
+**
+!pyproject.toml
+!uv.lock
+!src/
+!src/**
+!config/
+!config/telemetry/
+!config/telemetry/allowlist.yaml
+**/__pycache__/
+**/.venv/

@@ -1,7 +1,7 @@
 # Framework packages
 
 The `critical-path-framework` distribution provides the `critical_path` import package.
-The initial skeleton contains `core`, `decision_log`, `telemetry` and `security`.
+The initial skeleton contains `core`, `decision_log`, `telemetry`, `security` and `service`.
 Their responsibilities and the packages planned for later milestones are listed in
 [section 15.4](../../docs/15-implementation-plan.md#154-framework-packages).
 
