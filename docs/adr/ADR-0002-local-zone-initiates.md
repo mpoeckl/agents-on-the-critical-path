@@ -8,7 +8,7 @@
 
 ## Context
 
-The zones must exchange messages in both directions: partner messages and action reports flow from the cloud zone to the local zone; released reference data, requests to partners and decision outcomes flow from the local zone to the cloud zone. Security guidance for critical facilities expects essential connections to be established from the zone with the higher security level. A link between the zones can fail for hours.
+The zones must exchange messages in both directions: partner messages and action reports flow from the cloud zone to the local zone; released reference data, requests to partners and decision outcomes flow from the local zone to the cloud zone. The local zone holds the most sensitive data and must not accept connections from a zone with a lower security level. A link between the zones can fail for hours.
 
 ## Decision
 
@@ -29,7 +29,7 @@ The zones must exchange messages in both directions: partner messages and action
 
 | Alternative | Reason not selected |
 | --- | --- |
-| Synchronous API calls from the cloud zone to the local zone | Creates an inbound path into the protected zone |
+| Synchronous API calls from the cloud zone to the local zone | Creates an inbound path into the local zone |
 | Synchronous API calls from the local zone to cloud APIs | Possible for some reads, but couples the zones in time and needs its own retry and reconciliation logic |
 | Azure Event Hubs or Azure Event Grid | Service Bus queues combine duplicate detection, sessions for ordering, peek-lock settlement and dead-letter queues, which the exchange relies on. Event Hubs is a partitioned stream without per-message settlement; Event Grid is designed for event distribution rather than durable command and report queues |
 | Service Bus Standard | No private endpoints |

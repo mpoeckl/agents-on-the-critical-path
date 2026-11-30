@@ -8,7 +8,7 @@
 
 ## Context
 
-The solution reads data of different classes. Some classes may be processed in a public cloud region with suitable controls; others must be processed, stored and logged only in the operator's own data centres. The exchange with external partners (suppliers, contractors, service providers) benefits from managed internet-facing services. Agents and the language models behind them are useful only if they can read the sensitive classes.
+The solution reads data of different classes. Some classes may be processed in a public cloud region with suitable controls; others must be processed, stored and logged only in the operator's own data centres. The exchange with external partners, for example suppliers and service providers, benefits from managed internet-facing services. Agents and the language models behind them are useful only if they can read the sensitive classes.
 
 ## Decision
 

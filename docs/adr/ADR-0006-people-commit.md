@@ -13,14 +13,14 @@ Binding changes in systems of record commit the organisation. Law, licences, con
 ## Decision
 
 - No component of the solution holds credentials that can commit a binding change. Connector identities can read; the action executor can only perform qualified non-binding actions ([ADR-0007](ADR-0007-non-binding-actions.md)).
-- After approval and a re-check, the decision service hands the approved change to the accountable person as a hand-off record: decision ID, approved values, the base versions they were calculated on, conditions and validity. Every value comes from the decision record or a system of record, never from model text.
+- After approval and a re-check, the decision service hands the approved change to the committer (the accountable person named by the decision type) as a hand-off record: decision ID, approved values, the base versions they were calculated on, conditions and validity. Every value comes from the decision record or a system of record, never from model text.
 - The person commits the change in the system of record's own interface and, where the system offers one, puts the decision ID into a reference field.
 - A connector reads the committed change back. The decision service reconciles it with the approval and records one of four outcomes: committed as approved, committed with deviation, conflict, or outcome unknown. Only "committed as approved" closes the decision directly.
-- Tests prove that no workload identity can call a commit interface.
+- Tests check that no workload identity can call a known commit interface.
 
 ## Consequences
 
-- A compromised or mistaken agent can produce a wrong proposal, not a wrong record.
+- A compromised or mistaken agent cannot write a record; a wrong proposal still needs a person's approval and commit, and the read-back exposes deviations.
 - The read-back does not assume that people are reliable either: a deviation surfaces with the approved and the committed value side by side.
 - The manual entry costs minutes per decision.
 - Each decision type needs a matching rule for the read-back (reference field, or object, values, user and time window).

@@ -13,8 +13,8 @@ Software reaches the local zone from outside: container images, model packages a
 ## Decision
 
 - Images are built once in the pipeline, scanned, signed and stored in Azure Container Registry, reached from the local zone through a private endpoint.
-- The local zone **pulls** its releases with Flux (GitOps extension of Azure Arc) from a release repository. No pipeline pushes into the local zone.
-- Admission control in the local cluster admits only signed images from approved registries.
+- The local zone **pulls** its releases with Flux (GitOps extension of Azure Arc): the release is a signed OCI artifact in Azure Container Registry, or a Git release repository in the operator network. No pipeline pushes into the local zone.
+- Admission control in the local cluster admits only signed images from approved registries; an open-source admission controller (for example Ratify or Kyverno) verifies the signatures.
 - Model packages are pulled from an approved registry with verified hashes and approved licences.
 - The images and model packages of the current release are kept available locally (pre-loaded or mirrored), so that restarts and failover do not depend on the registry.
 - The cloud zone deploys the same image digests through its pipeline with workload identity federation to Azure.

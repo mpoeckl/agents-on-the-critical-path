@@ -12,18 +12,18 @@ Data leaving the local zone must be limited to values released for the cloud zon
 
 ## Decision
 
-- Only allow-listed message types cross the boundary, each with a JSON schema and, for outbound types, a **release contract**.
-- Two separate controls apply to every message:
+- Only allowlisted message types cross the boundary, each with a JSON schema and, for outbound types, a **release contract**.
+- Two separately coded and tested controls apply to every outbound message, first in the producing service before it commits and again in the boundary gateway before it sends:
   - **Schema validation** checks the message type, structure, data types and size.
   - The **release check** applies the release contract: which fields may cross, with which values (released code lists and opaque references instead of internal identifiers) and combinations, to which recipients, and with which resulting data class.
-- Outbound messages carry no free text. A documented exception (for example a short reason field) is limited in length and screened.
+- Outbound messages carry no free text. Released references are random, and volume limits per message type and recipient restrict what a recipient can infer from many messages together.
 - Inbound messages are untrusted input. They become events only after validation against a system of record in the local zone.
 - Every transfer and every refusal is recorded in the decision log; a refusal raises a security event.
 - The data owner approves each release contract; the configuration pipeline releases it.
 
 ## Consequences
 
-- Leakage requires a defect in two independent controls and in the contract review.
+- Leakage through the zone exchange would require a defect in both controls and in the contract review.
 - Every new outbound message type needs a release contract and its approval.
 - Refusals are visible to security operations.
 

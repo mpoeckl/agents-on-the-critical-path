@@ -8,7 +8,7 @@
 
 ## Context
 
-The solution needs transactional operational data, retrieval over approved documents (vector and full-text search with access filters) and a tamper-evident decision log. A state change and its log entry should commit in one local transaction. The local zone runs on Azure Local, where many cloud data services are not available.
+The solution needs transactional operational data, retrieval over approved documents (vector and full-text search with access filters) and a tamper-evident decision log. A state change and its log entry must commit in one local transaction. The local zone runs on Azure Local, where many cloud data services are not available.
 
 ## Decision
 
