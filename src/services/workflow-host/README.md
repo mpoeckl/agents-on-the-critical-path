@@ -5,7 +5,7 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 | Item | Value |
 | --- | --- |
 | Zone | Local and cloud |
-| May call | Tool gateway; Model endpoints of its zone; Its own tables, the inbox, the outbox and the action request table; Run registration of decision-service; Released references (read) |
+| May call | Tool gateway; Model endpoints of its zone; Its own tables, the inbox, the outbox and the action request table; Run registration of decision-service; Released references |
 | Must not call | Systems of record; Action interfaces; Exchange queues |
 | Guidance | [Agent and rules framework](../../../docs/04-agent-and-rules-framework.md) |
 

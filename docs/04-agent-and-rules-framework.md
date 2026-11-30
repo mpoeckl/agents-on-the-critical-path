@@ -172,7 +172,7 @@ evaluation_set: hello-v1
 | Callers | With a run token: the workflow host for context reads and agent tool calls, and the evaluation runner for its runs. Under their own identity: the workflow host for the validation tool of its workflow definition, limited to the objects that the candidate references; the decision service for re-checks ([trust model of the run](#trust-model-of-the-run)); and, in the cloud zone, the intake workflow for rule checks ([intake in the cloud zone](#intake-in-the-cloud-zone)) |
 | Manifest | The tool must be in the manifest of the agent and version that the run token names |
 | Arguments | Validated against the tool schema before any call |
-| Access scope | Taken from the run token and applied by the tool implementation, for example as a filter before retrieval |
+| Access scope | Taken from the run token for the calls of a run and from the proposal version for a re-check, never from the request, and applied by the tool implementation, for example as a filter before retrieval. A validation call has no access scope: it checks the objects that the candidate references and returns only the validation result, never record content |
 | Budget | Tool calls and time are counted against the run's budget; an exhausted budget refuses further calls. Rounds and model tokens are counted by the workflow host, because model calls do not pass through the gateway; model endpoints enforce quotas per caller as a backstop |
 | Data class | A result may reach a model only if its data class is permitted for the model endpoint of the zone |
 | Record | Each call is logged: run, agent, tool, arguments hash, result hash, sources with their data class and access attributes, duration and outcome code; the result content is stored as evidence |
@@ -188,6 +188,7 @@ The workflow host processes untrusted content and model output, so the policy th
 - A run token cannot be widened or reused for another run; a refused token is recorded as `tool.refused` and raises a security event.
 - A run that resumes after its token has expired receives a new token for the same run. Budget use stays with the run, so a new token never restores a budget.
 - A re-check uses no run token: the decision service calls the connector host and the tool gateway under its own identity. They permit it only reads and rule evaluation for the inputs, cited sources and rule sets recorded in the proposal version, within the access scope of the run that produced it, and do not count these calls against the run's budgets.
+- A validation call uses no run token either: the tool gateway permits the workflow host only the validation tool of its workflow definition, for the objects that the candidate references, and returns only the validation result, never record content.
 - Each environment signs run tokens with its own key, so that a token of an evaluation environment is refused in production.
 
 ### Intake in the cloud zone

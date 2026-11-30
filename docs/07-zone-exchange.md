@@ -159,7 +159,7 @@ review_by: 2027-06-30
 
 ## 7.8 Message type catalogue
 
-The reference implementation will ship one sample type per direction. A real deployment defines its own catalogue with the same structure.
+The reference implementation will ship the sample types of the [hello-world sample](../samples/hello-world/README.md). A real deployment defines its own catalogue with the same structure.
 
 | Direction | Typical message types | Typical class |
 | --- | --- | --- |
