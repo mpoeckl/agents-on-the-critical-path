@@ -17,7 +17,7 @@
 <text x="38.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Deterministic workflow with checkpoints in the operational store</text>
 <rect x="44.0" y="140.0" width="520.0" height="62.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="53.0" y="166.3" font-size="12" fill="#0B6E4F" text-anchor="start" font-weight="bold">1 Open the run</text>
-<text x="53.0" y="183.9" font-size="10.5" fill="#52606D" text-anchor="start">validated event, case, access scope, input snapshot with source versions</text>
+<text x="53.0" y="183.9" font-size="10.5" fill="#52606D" text-anchor="start">decision service creates the run record and the signed run token; input snapshot</text>
 <rect x="44.0" y="216.0" width="520.0" height="62.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="53.0" y="242.3" font-size="12" fill="#0B6E4F" text-anchor="start" font-weight="bold">2 Gather context</text>
 <text x="53.0" y="259.9" font-size="10.5" fill="#52606D" text-anchor="start">deterministic reads through the tool gateway</text>
@@ -37,11 +37,11 @@
 <text x="304.0" y="447.9" font-size="10.5" fill="#52606D" text-anchor="middle">structured output: candidate options with the sources they rely on; a second round only on defined</text>
 <text x="304.0" y="461.6" font-size="10.5" fill="#52606D" text-anchor="middle">triggers</text>
 <rect x="44.0" y="496.0" width="520.0" height="62.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
-<text x="53.0" y="522.3" font-size="12" fill="#0B6E4F" text-anchor="start" font-weight="bold">4 Evaluate nominated options</text>
-<text x="53.0" y="539.9" font-size="10.5" fill="#52606D" text-anchor="start">authoritative rule evaluation of every candidate</text>
+<text x="53.0" y="522.3" font-size="12" fill="#0B6E4F" text-anchor="start" font-weight="bold">4 Evaluate and rank</text>
+<text x="53.0" y="539.9" font-size="10.5" fill="#52606D" text-anchor="start">rules service evaluates every candidate and ranks feasible options by the owner's objective</text>
 <rect x="44.0" y="572.0" width="520.0" height="62.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
-<text x="53.0" y="598.3" font-size="12" fill="#0B6E4F" text-anchor="start" font-weight="bold">5 Rank feasible options</text>
-<text x="53.0" y="615.9" font-size="10.5" fill="#52606D" text-anchor="start">objective set by the use-case owner; the agent cannot change it</text>
+<text x="53.0" y="598.3" font-size="12" fill="#0B6E4F" text-anchor="start" font-weight="bold">5 Act within limits (R3 only)</text>
+<text x="53.0" y="615.9" font-size="10.5" fill="#52606D" text-anchor="start">non-binding action requested after the rules check</text>
 <rect x="44.0" y="648.0" width="520.0" height="62.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="53.0" y="674.3" font-size="12" fill="#0B6E4F" text-anchor="start" font-weight="bold">6 Explain and draft</text>
 <text x="53.0" y="691.9" font-size="10.5" fill="#52606D" text-anchor="start">rationale and texts that cite option IDs and sources</text>
@@ -66,14 +66,14 @@
 <text x="664.0" y="262.0" font-size="14" fill="#0F4C81" text-anchor="start" font-weight="bold">Tool gateway</text>
 <text x="664.0" y="279.0" font-size="11" fill="#52606D" text-anchor="start">Policy enforcement point outside the agent runtime</text>
 <rect x="664.0" y="292.0" width="372.0" height="46.0" rx="7" fill="#fff" stroke="#0F4C81" stroke-width="1.2"/>
-<text x="673.0" y="310.4" font-size="11.5" fill="#0F4C81" text-anchor="start" font-weight="bold">Manifest</text>
-<text x="673.0" y="327.4" font-size="10" fill="#52606D" text-anchor="start">is the tool in the manifest of this agent's decision right?</text>
+<text x="673.0" y="310.4" font-size="11.5" fill="#0F4C81" text-anchor="start" font-weight="bold">Run token and manifest</text>
+<text x="673.0" y="327.4" font-size="10" fill="#52606D" text-anchor="start">verified token from the decision service; tool in the agent's manifest?</text>
 <rect x="664.0" y="344.0" width="372.0" height="46.0" rx="7" fill="#fff" stroke="#0F4C81" stroke-width="1.2"/>
 <text x="673.0" y="362.4" font-size="11.5" fill="#0F4C81" text-anchor="start" font-weight="bold">Arguments</text>
 <text x="673.0" y="379.4" font-size="10" fill="#52606D" text-anchor="start">do they validate against the strict tool schema?</text>
 <rect x="664.0" y="396.0" width="372.0" height="46.0" rx="7" fill="#fff" stroke="#0F4C81" stroke-width="1.2"/>
 <text x="673.0" y="414.4" font-size="11.5" fill="#0F4C81" text-anchor="start" font-weight="bold">Access scope</text>
-<text x="673.0" y="431.4" font-size="10" fill="#52606D" text-anchor="start">injects the scope of the run; the model cannot widen it</text>
+<text x="673.0" y="431.4" font-size="10" fill="#52606D" text-anchor="start">taken from the run token; the model cannot widen it</text>
 <rect x="664.0" y="448.0" width="372.0" height="46.0" rx="7" fill="#fff" stroke="#0F4C81" stroke-width="1.2"/>
 <text x="673.0" y="466.4" font-size="11.5" fill="#0F4C81" text-anchor="start" font-weight="bold">Budget and data class</text>
 <text x="673.0" y="483.4" font-size="10" fill="#52606D" text-anchor="start">calls, time and tokens left; may the result reach this model?</text>
@@ -81,8 +81,9 @@
 <text x="673.0" y="518.4" font-size="11.5" fill="#0F4C81" text-anchor="start" font-weight="bold">Record</text>
 <text x="673.0" y="535.4" font-size="10" fill="#52606D" text-anchor="start">call, arguments, result hash, sources, duration, outcome code</text>
 <rect x="650.0" y="578.0" width="400.0" height="70.0" rx="7" fill="#E7EEF6" stroke="#0F4C81" stroke-width="1.2"/>
-<text x="850.0" y="608.4" font-size="12.5" fill="#0F4C81" text-anchor="middle" font-weight="bold">Rules service</text>
-<text x="850.0" y="626.1" font-size="10.5" fill="#52606D" text-anchor="middle">versioned rule sets: pass, warning, fail or not assessed; unknown is never feasible</text>
+<text x="850.0" y="601.6" font-size="12.5" fill="#0F4C81" text-anchor="middle" font-weight="bold">Rules service</text>
+<text x="850.0" y="619.2" font-size="10.5" fill="#52606D" text-anchor="middle">versioned rule sets: pass, warning, fail or not assessed; ranking by the owner's</text>
+<text x="850.0" y="632.9" font-size="10.5" fill="#52606D" text-anchor="middle">objective</text>
 <rect x="650.0" y="664.0" width="400.0" height="70.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2" stroke-dasharray="5,3"/>
 <text x="850.0" y="694.4" font-size="12.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Action executor</text>
 <text x="850.0" y="712.1" font-size="10.5" fill="#52606D" text-anchor="middle">non-binding action, requested by the workflow after the rules check (R3 only)</text>
@@ -91,7 +92,7 @@
 <text x="850.0" y="798.1" font-size="10.5" fill="#52606D" text-anchor="middle">routes the version to the accountable approver</text>
 <rect x="1110.0" y="84.0" width="366.0" height="474.0" rx="10" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.6"/>
 <text x="1124.0" y="106.0" font-size="14" fill="#0E7C86" text-anchor="start" font-weight="bold">Tools</text>
-<text x="1124.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Typed, read-only by default, scoped to the run</text>
+<text x="1124.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Typed, categorised, scoped to the run; no writes to systems of record</text>
 <rect x="1124.0" y="140.0" width="338.0" height="90.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
 <text x="1293.0" y="180.3" font-size="12" fill="#0E7C86" text-anchor="middle" font-weight="bold">Read tools</text>
 <text x="1293.0" y="197.9" font-size="10.5" fill="#52606D" text-anchor="middle">system-of-record reads through connectors</text>

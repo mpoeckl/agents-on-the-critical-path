@@ -111,8 +111,9 @@
 <rect x="320.9" y="726.0" width="35.5" height="16.0" rx="8" fill="#0B6E4F" stroke="#0B6E4F" stroke-width="1.0"/>
 <text x="338.6" y="738.0" font-size="9" fill="#FFFFFF" text-anchor="middle" font-weight="bold">Local</text>
 <rect x="376.4" y="734.0" width="212.4" height="86.0" rx="7" fill="#FFFFFF" stroke="#0B6E4F" stroke-width="1.2"/>
-<text x="482.6" y="772.3" font-size="12" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Action executor</text>
-<text x="482.6" y="789.9" font-size="10.5" fill="#52606D" text-anchor="middle">non-binding actions by idempotency key</text>
+<text x="482.6" y="765.4" font-size="12" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Action executor</text>
+<text x="482.6" y="783.1" font-size="10.5" fill="#52606D" text-anchor="middle">non-binding actions by idempotency key;</text>
+<text x="482.6" y="796.7" font-size="10.5" fill="#52606D" text-anchor="middle">optional cloud instance</text>
 <rect x="545.3" y="726.0" width="35.5" height="16.0" rx="8" fill="#0B6E4F" stroke="#0B6E4F" stroke-width="1.0"/>
 <text x="563.0" y="738.0" font-size="9" fill="#FFFFFF" text-anchor="middle" font-weight="bold">Local</text>
 <rect x="600.8" y="734.0" width="212.4" height="86.0" rx="7" fill="#FFFFFF" stroke="#0B6E4F" stroke-width="1.2"/>
