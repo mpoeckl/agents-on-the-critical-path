@@ -3,7 +3,7 @@
 <desc id="d">The boundary gateway in the local zone opens every connection to Azure Service Bus over private connectivity. Outbound messages pass schema validation and a separate release check before they are sent to local-to-cloud queues. Inbound messages are received from cloud-to-local queues, validated, de-duplicated and handled as untrusted input. The exchange relay in the cloud zone works the same way with the exchange store.</desc>
 <defs>
 <marker id="ah0B6E4F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0B6E4F"/></marker>
-<marker id="ah0E7C86" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0E7C86"/></marker>
+<marker id="ah0C727B" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0C727B"/></marker>
 <marker id="ah0F62AE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0F62AE"/></marker>
 <marker id="ah3E4C59" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3E4C59"/></marker>
 <marker id="ahB42318" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#B42318"/></marker>
@@ -16,58 +16,60 @@
 <text x="38.0" y="106.0" font-size="14" fill="#0B6E4F" text-anchor="start" font-weight="bold">Local zone</text>
 <text x="38.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Operator data centres</text>
 <rect x="44.0" y="140.0" width="260.0" height="84.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
-<text x="174.0" y="170.4" font-size="12" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Workflows and decision service</text>
-<text x="174.0" y="188.1" font-size="10.5" fill="#52606D" text-anchor="middle">check schema and release before commit; write</text>
-<text x="174.0" y="201.7" font-size="10.5" fill="#52606D" text-anchor="middle">state change, audit record and message together</text>
+<text x="174.0" y="163.6" font-size="12" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Workflows and decision service</text>
+<text x="174.0" y="181.3" font-size="10.5" fill="#52606D" text-anchor="middle">check schema and release before commit; write</text>
+<text x="174.0" y="194.9" font-size="10.5" fill="#52606D" text-anchor="middle">state change, audit record, released references and</text>
+<text x="174.0" y="208.6" font-size="10.5" fill="#52606D" text-anchor="middle">message together</text>
 <rect x="44.0" y="244.0" width="260.0" height="64.0" rx="7" fill="#EEF0F2" stroke="#3E4C59" stroke-width="1.2"/>
 <text x="174.0" y="271.3" font-size="12" fill="#3E4C59" text-anchor="middle" font-weight="bold">Outbox</text>
 <text x="174.0" y="288.9" font-size="10.5" fill="#52606D" text-anchor="middle">pending outbound messages</text>
 <rect x="44.0" y="640.0" width="260.0" height="64.0" rx="7" fill="#EEF0F2" stroke="#3E4C59" stroke-width="1.2"/>
 <text x="174.0" y="660.4" font-size="12" fill="#3E4C59" text-anchor="middle" font-weight="bold">Inbox</text>
-<text x="174.0" y="678.1" font-size="10.5" fill="#52606D" text-anchor="middle">receipts and processed message IDs; duplicates</text>
+<text x="174.0" y="678.1" font-size="10.5" fill="#52606D" text-anchor="middle">receipts with processing status; duplicates</text>
 <text x="174.0" y="691.7" font-size="10.5" fill="#52606D" text-anchor="middle">discarded</text>
 <rect x="44.0" y="720.0" width="260.0" height="60.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="174.0" y="738.3" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Workflow validation</text>
 <text x="174.0" y="755.9" font-size="10.5" fill="#52606D" text-anchor="middle">untrusted candidate checked against the system of</text>
 <text x="174.0" y="769.6" font-size="10.5" fill="#52606D" text-anchor="middle">record</text>
 <polyline points="174.0,224.0 174.0,244.0" fill="none" stroke="#0B6E4F" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#ah0B6E4F)"/>
-<rect x="330.0" y="120.0" width="274.0" height="660.0" rx="10" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.6"/>
-<text x="344.0" y="144.0" font-size="13" fill="#0E7C86" text-anchor="start" font-weight="bold">Boundary gateway</text>
+<rect x="330.0" y="120.0" width="274.0" height="660.0" rx="10" fill="#FFFFFF" stroke="#0C727B" stroke-width="1.6"/>
+<text x="344.0" y="144.0" font-size="13" fill="#0C727B" text-anchor="start" font-weight="bold">Boundary gateway</text>
 <text x="344.0" y="161.0" font-size="10.5" fill="#52606D" text-anchor="start">the only local identity for the exchange</text>
-<rect x="344.0" y="178.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="467.0" y="201.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Dispatch</text>
+<rect x="344.0" y="178.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="467.0" y="201.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">Dispatch</text>
 <text x="467.0" y="218.4" font-size="10" fill="#52606D" text-anchor="middle">one active dispatcher; order per session</text>
-<rect x="344.0" y="244.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="467.0" y="267.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Schema validation</text>
+<rect x="344.0" y="244.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="467.0" y="267.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">Schema validation</text>
 <text x="467.0" y="284.4" font-size="10" fill="#52606D" text-anchor="middle">checked again: type, structure, size</text>
-<rect x="344.0" y="310.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="467.0" y="333.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Release check</text>
-<text x="467.0" y="350.4" font-size="10" fill="#52606D" text-anchor="middle">checked again: fields, values, recipients</text>
-<rect x="344.0" y="376.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="467.0" y="392.9" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Send</text>
+<rect x="344.0" y="310.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="467.0" y="326.9" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">Release check</text>
+<text x="467.0" y="343.9" font-size="10" fill="#52606D" text-anchor="middle">checked again: fields, values, references,</text>
+<text x="467.0" y="356.9" font-size="10" fill="#52606D" text-anchor="middle">recipients</text>
+<rect x="344.0" y="376.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="467.0" y="392.9" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">Send</text>
 <text x="467.0" y="409.9" font-size="10" fill="#52606D" text-anchor="middle">message ID for duplicate detection; session if</text>
 <text x="467.0" y="422.9" font-size="10" fill="#52606D" text-anchor="middle">ordered</text>
-<polyline points="467.0,234.0 467.0,244.0" fill="none" stroke="#0E7C86" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0E7C86)"/>
-<polyline points="467.0,300.0 467.0,310.0" fill="none" stroke="#0E7C86" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0E7C86)"/>
-<polyline points="467.0,366.0 467.0,376.0" fill="none" stroke="#0E7C86" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0E7C86)"/>
-<rect x="344.0" y="486.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="467.0" y="509.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Receive</text>
+<polyline points="467.0,234.0 467.0,244.0" fill="none" stroke="#0C727B" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0C727B)"/>
+<polyline points="467.0,300.0 467.0,310.0" fill="none" stroke="#0C727B" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0C727B)"/>
+<polyline points="467.0,366.0 467.0,376.0" fill="none" stroke="#0C727B" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0C727B)"/>
+<rect x="344.0" y="486.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="467.0" y="509.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">Receive</text>
 <text x="467.0" y="526.4" font-size="10" fill="#52606D" text-anchor="middle">peek-lock</text>
-<rect x="344.0" y="552.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="467.0" y="575.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Envelope and schema</text>
+<rect x="344.0" y="552.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="467.0" y="575.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">Envelope and schema</text>
 <text x="467.0" y="592.4" font-size="10" fill="#52606D" text-anchor="middle">unknown type or version refused</text>
-<rect x="344.0" y="618.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="467.0" y="641.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Commit the receipt</text>
+<rect x="344.0" y="618.0" width="246.0" height="56.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="467.0" y="641.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">Commit the receipt</text>
 <text x="467.0" y="658.4" font-size="10" fill="#52606D" text-anchor="middle">inbox, evidence, audit record; then complete</text>
-<polyline points="467.0,542.0 467.0,552.0" fill="none" stroke="#0E7C86" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0E7C86)"/>
-<polyline points="467.0,608.0 467.0,618.0" fill="none" stroke="#0E7C86" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0E7C86)"/>
+<polyline points="467.0,542.0 467.0,552.0" fill="none" stroke="#0C727B" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0C727B)"/>
+<polyline points="467.0,608.0 467.0,618.0" fill="none" stroke="#0C727B" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0C727B)"/>
 <polyline points="304.0,276.0 322.0,276.0 322.0,206.0 344.0,206.0" fill="none" stroke="#3E4C59" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah3E4C59)"/>
 <rect x="44.0" y="420.0" width="260.0" height="80.0" rx="7" fill="#FDECEA" stroke="#B42318" stroke-width="1.2"/>
 <text x="174.0" y="448.4" font-size="12" fill="#B42318" text-anchor="middle" font-weight="bold">Refusal</text>
 <text x="174.0" y="466.1" font-size="10.5" fill="#52606D" text-anchor="middle">security event and audit record; nothing leaves the</text>
 <text x="174.0" y="479.7" font-size="10.5" fill="#52606D" text-anchor="middle">zone</text>
 <polyline points="344.0,338.0 320.0,338.0 320.0,460.0 304.0,460.0" fill="none" stroke="#B42318" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ahB42318)"/>
-<polyline points="344.0,646.0 324.0,646.0 324.0,672.0 304.0,672.0" fill="none" stroke="#0E7C86" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0E7C86)"/>
+<polyline points="344.0,646.0 324.0,646.0 324.0,672.0 304.0,672.0" fill="none" stroke="#0C727B" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0C727B)"/>
 <polyline points="174.0,704.0 174.0,720.0" fill="none" stroke="#0B6E4F" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0B6E4F)"/>
 <rect x="652.0" y="84.0" width="196.0" height="712.0" rx="10" fill="#F5F7FA" stroke="#52606D" stroke-width="1.6"/>
 <text x="666.0" y="106.0" font-size="14" fill="#52606D" text-anchor="start" font-weight="bold">Private connectivity</text>
@@ -85,20 +87,20 @@
 <rect x="896.0" y="140.0" width="300.0" height="460.0" rx="10" fill="#FFFFFF" stroke="#0F62AE" stroke-width="1.4"/>
 <text x="910.0" y="164.0" font-size="12.5" fill="#0F62AE" text-anchor="start" font-weight="bold">Azure Service Bus Premium</text>
 <text x="910.0" y="181.0" font-size="10.5" fill="#52606D" text-anchor="start">one queue per message type and direction</text>
-<rect x="910.0" y="196.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="1046.0" y="219.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">l2c-reference-data</text>
+<rect x="910.0" y="196.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0C727B" stroke-width="1.2"/>
+<text x="1046.0" y="219.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">l2c-reference-data</text>
 <text x="1046.0" y="236.4" font-size="10" fill="#52606D" text-anchor="middle">local to cloud</text>
-<rect x="910.0" y="262.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="1046.0" y="285.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">l2c-partner-request</text>
+<rect x="910.0" y="262.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0C727B" stroke-width="1.2"/>
+<text x="1046.0" y="285.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">l2c-partner-request</text>
 <text x="1046.0" y="302.4" font-size="10" fill="#52606D" text-anchor="middle">local to cloud</text>
-<rect x="910.0" y="328.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="1046.0" y="351.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">l2c-decision-outcome</text>
+<rect x="910.0" y="328.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0C727B" stroke-width="1.2"/>
+<text x="1046.0" y="351.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">l2c-decision-outcome</text>
 <text x="1046.0" y="368.4" font-size="10" fill="#52606D" text-anchor="middle">local to cloud</text>
-<rect x="910.0" y="394.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="1046.0" y="417.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">c2l-candidate-event</text>
+<rect x="910.0" y="394.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0C727B" stroke-width="1.2"/>
+<text x="1046.0" y="417.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">c2l-candidate-event</text>
 <text x="1046.0" y="434.4" font-size="10" fill="#52606D" text-anchor="middle">cloud to local</text>
-<rect x="910.0" y="460.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="1046.0" y="483.4" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">c2l-partner-report</text>
+<rect x="910.0" y="460.0" width="272.0" height="56.0" rx="7" fill="#E4F4F5" stroke="#0C727B" stroke-width="1.2"/>
+<text x="1046.0" y="483.4" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">c2l-partner-report</text>
 <text x="1046.0" y="500.4" font-size="10" fill="#52606D" text-anchor="middle">cloud to local</text>
 <rect x="910.0" y="526.0" width="272.0" height="56.0" rx="7" fill="#FDECEA" stroke="#B42318" stroke-width="1.2"/>
 <text x="1046.0" y="549.4" font-size="11.5" fill="#B42318" text-anchor="middle" font-weight="bold">Dead-letter queues</text>

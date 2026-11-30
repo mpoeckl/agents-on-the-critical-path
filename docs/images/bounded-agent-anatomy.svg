@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1500" height="900" viewBox="0 0 1500 900" role="img" aria-labelledby="t d">
 <title id="t">Anatomy of a bounded agent</title>
-<desc id="d">A deterministic workflow owns the sequence. The agent step proposes tool calls to the model; the workflow executes them through the tool gateway, which enforces the manifest, argument schemas, access scope, budgets and data class and records every call. The rules service evaluates nominated options, the workflow ranks them, validates the output and submits a proposal version to the decision service.</desc>
+<desc id="d">A deterministic workflow owns the sequence. The decision service opens the run and issues a signed run token. In the agent step, the model proposes which tool to call next and with which arguments; the workflow executes each call through the tool gateway, which checks the run token, the manifest, the argument schema, the access scope, the budgets and the data class, and records every call. The agent nominates candidate options. The rules service evaluates every candidate and ranks the feasible options by the owner's objective. With R3 only, the workflow requests a non-binding action from the action executor after the rules check. The model drafts the explanation; the workflow validates the output and submits a proposal version to the decision service, which routes it to the accountable approver. Every step writes its audit records to the decision log.</desc>
 <defs>
 <marker id="ah0B6E4F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0B6E4F"/></marker>
-<marker id="ah0E7C86" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0E7C86"/></marker>
+<marker id="ah0C727B" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0C727B"/></marker>
 <marker id="ah0F4C81" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0F4C81"/></marker>
 <marker id="ah3E4C59" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3E4C59"/></marker>
 <marker id="ah6B3FA0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6B3FA0"/></marker>
@@ -17,10 +17,10 @@
 <text x="38.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Deterministic workflow with checkpoints in the operational store</text>
 <rect x="44.0" y="140.0" width="520.0" height="62.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="53.0" y="166.3" font-size="12" fill="#0B6E4F" text-anchor="start" font-weight="bold">1 Open the run</text>
-<text x="53.0" y="183.9" font-size="10.5" fill="#52606D" text-anchor="start">decision service creates the run record and the signed run token; input snapshot</text>
+<text x="53.0" y="183.9" font-size="10.5" fill="#52606D" text-anchor="start">decision service creates the run record and the signed run token</text>
 <rect x="44.0" y="216.0" width="520.0" height="62.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="53.0" y="242.3" font-size="12" fill="#0B6E4F" text-anchor="start" font-weight="bold">2 Gather context</text>
-<text x="53.0" y="259.9" font-size="10.5" fill="#52606D" text-anchor="start">deterministic reads through the tool gateway</text>
+<text x="53.0" y="259.9" font-size="10.5" fill="#52606D" text-anchor="start">deterministic reads through the tool gateway; input snapshot</text>
 <rect x="44.0" y="292.0" width="520.0" height="190.0" rx="8" fill="#F3EDFB" stroke="#6B3FA0" stroke-width="1.6"/>
 <text x="58.0" y="314.0" font-size="13" fill="#6B3FA0" text-anchor="start" font-weight="bold">3  Agent step</text>
 <text x="58.0" y="332.0" font-size="10.5" fill="#52606D" text-anchor="start">bounded by budgets: tool calls, rounds, wall clock, tokens</text>
@@ -76,34 +76,34 @@
 <text x="673.0" y="431.4" font-size="10" fill="#52606D" text-anchor="start">taken from the run token; the model cannot widen it</text>
 <rect x="664.0" y="448.0" width="372.0" height="46.0" rx="7" fill="#fff" stroke="#0F4C81" stroke-width="1.2"/>
 <text x="673.0" y="466.4" font-size="11.5" fill="#0F4C81" text-anchor="start" font-weight="bold">Budget and data class</text>
-<text x="673.0" y="483.4" font-size="10" fill="#52606D" text-anchor="start">calls, time and tokens left; may the result reach this model?</text>
+<text x="673.0" y="483.4" font-size="10" fill="#52606D" text-anchor="start">tool calls and time left; may the result reach this model?</text>
 <rect x="664.0" y="500.0" width="372.0" height="46.0" rx="7" fill="#fff" stroke="#0F4C81" stroke-width="1.2"/>
 <text x="673.0" y="518.4" font-size="11.5" fill="#0F4C81" text-anchor="start" font-weight="bold">Record</text>
-<text x="673.0" y="535.4" font-size="10" fill="#52606D" text-anchor="start">call, arguments, result hash, sources, duration, outcome code</text>
+<text x="673.0" y="535.4" font-size="10" fill="#52606D" text-anchor="start">call, arguments hash, result hash, sources, duration, outcome code</text>
 <rect x="650.0" y="578.0" width="400.0" height="70.0" rx="7" fill="#E7EEF6" stroke="#0F4C81" stroke-width="1.2"/>
 <text x="850.0" y="601.6" font-size="12.5" fill="#0F4C81" text-anchor="middle" font-weight="bold">Rules service</text>
 <text x="850.0" y="619.2" font-size="10.5" fill="#52606D" text-anchor="middle">versioned rule sets: pass, warning, fail or not assessed; ranking by the owner's</text>
 <text x="850.0" y="632.9" font-size="10.5" fill="#52606D" text-anchor="middle">objective</text>
-<rect x="650.0" y="664.0" width="400.0" height="70.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2" stroke-dasharray="5,3"/>
-<text x="850.0" y="694.4" font-size="12.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Action executor</text>
+<rect x="650.0" y="664.0" width="400.0" height="70.0" rx="7" fill="#E4F4F5" stroke="#0C727B" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="850.0" y="694.4" font-size="12.5" fill="#0C727B" text-anchor="middle" font-weight="bold">Action executor</text>
 <text x="850.0" y="712.1" font-size="10.5" fill="#52606D" text-anchor="middle">non-binding action, requested by the workflow after the rules check (R3 only)</text>
 <rect x="650.0" y="750.0" width="400.0" height="70.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="850.0" y="780.4" font-size="12.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Decision service</text>
 <text x="850.0" y="798.1" font-size="10.5" fill="#52606D" text-anchor="middle">routes the version to the accountable approver</text>
-<rect x="1110.0" y="84.0" width="366.0" height="474.0" rx="10" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.6"/>
-<text x="1124.0" y="106.0" font-size="14" fill="#0E7C86" text-anchor="start" font-weight="bold">Tools</text>
+<rect x="1110.0" y="84.0" width="366.0" height="474.0" rx="10" fill="#E4F4F5" stroke="#0C727B" stroke-width="1.6"/>
+<text x="1124.0" y="106.0" font-size="14" fill="#0C727B" text-anchor="start" font-weight="bold">Tools</text>
 <text x="1124.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Typed, categorised, scoped to the run; no writes to systems of record</text>
-<rect x="1124.0" y="140.0" width="338.0" height="90.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="1293.0" y="180.3" font-size="12" fill="#0E7C86" text-anchor="middle" font-weight="bold">Read tools</text>
+<rect x="1124.0" y="140.0" width="338.0" height="90.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="1293.0" y="180.3" font-size="12" fill="#0C727B" text-anchor="middle" font-weight="bold">Read tools</text>
 <text x="1293.0" y="197.9" font-size="10.5" fill="#52606D" text-anchor="middle">system-of-record reads through connectors</text>
-<rect x="1124.0" y="242.0" width="338.0" height="90.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="1293.0" y="282.3" font-size="12" fill="#0E7C86" text-anchor="middle" font-weight="bold">Retrieval</text>
+<rect x="1124.0" y="242.0" width="338.0" height="90.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="1293.0" y="282.3" font-size="12" fill="#0C727B" text-anchor="middle" font-weight="bold">Retrieval</text>
 <text x="1293.0" y="299.9" font-size="10.5" fill="#52606D" text-anchor="middle">approved sources; access filter before the search</text>
-<rect x="1124.0" y="344.0" width="338.0" height="90.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="1293.0" y="384.3" font-size="12" fill="#0E7C86" text-anchor="middle" font-weight="bold">Calculations</text>
+<rect x="1124.0" y="344.0" width="338.0" height="90.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="1293.0" y="384.3" font-size="12" fill="#0C727B" text-anchor="middle" font-weight="bold">Calculations</text>
 <text x="1293.0" y="401.9" font-size="10.5" fill="#52606D" text-anchor="middle">domain engines on scenario copies</text>
-<rect x="1124.0" y="446.0" width="338.0" height="90.0" rx="7" fill="#fff" stroke="#0E7C86" stroke-width="1.2"/>
-<text x="1293.0" y="486.3" font-size="12" fill="#0E7C86" text-anchor="middle" font-weight="bold">Rule pre-check</text>
+<rect x="1124.0" y="446.0" width="338.0" height="90.0" rx="7" fill="#fff" stroke="#0C727B" stroke-width="1.2"/>
+<text x="1293.0" y="486.3" font-size="12" fill="#0C727B" text-anchor="middle" font-weight="bold">Rule pre-check</text>
 <text x="1293.0" y="503.9" font-size="10.5" fill="#52606D" text-anchor="middle">optional during exploration; the workflow evaluates again</text>
 <rect x="1110.0" y="700.0" width="366.0" height="120.0" rx="7" fill="#EEF0F2" stroke="#3E4C59" stroke-width="1.2"/>
 <text x="1293.0" y="748.6" font-size="12.5" fill="#3E4C59" text-anchor="middle" font-weight="bold">Decision log</text>
@@ -118,9 +118,9 @@
 <polyline points="564.0,256.0 590.0,256.0 590.0,268.0 650.0,268.0" fill="none" stroke="#0F4C81" stroke-width="1.3" stroke-linejoin="round" marker-end="url(#ah0F4C81)"/>
 <polyline points="1050.0,400.0 1110.0,400.0" fill="none" stroke="#0F4C81" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ah0F4C81)"/>
 <polyline points="564.0,527.0 620.0,527.0 620.0,613.0 650.0,613.0" fill="none" stroke="#0F4C81" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah0F4C81)"/>
-<polyline points="564.0,612.0 606.0,612.0 606.0,699.0 650.0,699.0" fill="none" stroke="#0E7C86" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="5,3" marker-end="url(#ah0E7C86)"/>
+<polyline points="564.0,612.0 606.0,612.0 606.0,699.0 650.0,699.0" fill="none" stroke="#0C727B" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="5,3" marker-end="url(#ah0C727B)"/>
 <rect x="587.2" y="639.5" width="37.7" height="15.5" rx="3" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0"/>
-<text x="606.0" y="651.0" font-size="9.5" fill="#0E7C86" text-anchor="middle">request</text>
+<text x="606.0" y="651.0" font-size="9.5" fill="#0C727B" text-anchor="middle">request</text>
 <polyline points="564.0,831.0 630.0,831.0 630.0,785.0 650.0,785.0" fill="none" stroke="#0B6E4F" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ah0B6E4F)"/>
 <polyline points="1050.0,785.0 1110.0,785.0" fill="none" stroke="#3E4C59" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#ah3E4C59)"/>
 <polyline points="1050.0,523.0 1080.0,523.0 1080.0,730.0 1110.0,730.0" fill="none" stroke="#3E4C59" stroke-width="1.2" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#ah3E4C59)"/>
