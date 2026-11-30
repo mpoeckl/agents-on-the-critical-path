@@ -1,0 +1,116 @@
+span_names:
+  - cp.operation
+  - cp.http.request
+  - cp.db.operation
+  - cp.model.call
+  - cp.tool.call
+  - cp.telemetry.unlisted
+log_bodies:
+  - cp.event
+  - cp.error
+  - cp.telemetry.unlisted
+event_names:
+  - exception
+  - cp.event
+metric_names:
+  - cp.telemetry.dropped
+  - cp.duration
+  - cp.count
+  - cp.size
+  - cp.tokens
+  - cp.cost
+attributes:
+  service.name: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}$'}
+  deployment.environment.name: {type: string, pattern: '^[a-z][a-z0-9-]{0,31}$'}
+  cp.zone: {type: string, values: [local, cloud]}
+  cp.correlation_id: {type: string, pattern: '^cor-[0-9A-HJKMNP-TV-Z]{26}$'}
+  cp.case_id: {type: string, pattern: '^case-[0-9A-HJKMNP-TV-Z]{26}$'}
+  cp.run_id: {type: string, pattern: '^run-[0-9A-HJKMNP-TV-Z]{26}$'}
+  cp.decision_id: {type: string, pattern: '^dec-[0-9A-HJKMNP-TV-Z]{26}$'}
+  cp.action_id: {type: string, pattern: '^act-[0-9A-HJKMNP-TV-Z]{26}$'}
+  cp.message_id: {type: string, pattern: '^msg-[0-9A-HJKMNP-TV-Z]{26}$'}
+  cp.event_type:
+    type: string
+    values:
+      - signal.received
+      - screening.completed
+      - candidate.created
+      - candidate.validated
+      - candidate.rejected
+      - case.opened
+      - case.updated
+      - case.escalated
+      - case.closed
+      - run.started
+      - run.completed
+      - run.stopped
+      - run.fallback
+      - model.called
+      - tool.called
+      - tool.refused
+      - budget.exhausted
+      - output.invalid
+      - citations.failed
+      - rules.evaluated
+      - calculation.completed
+      - calculation.not-assessed
+      - proposal.versioned
+      - proposal.superseded
+      - decision.queued
+      - decision.approved
+      - decision.consented
+      - decision.rejected
+      - decision.rechecked
+      - decision.expired
+      - decision.escalated
+      - decision.closed
+      - handoff.issued
+      - handoff.invalidated
+      - readback.observed
+      - reconciliation.recorded
+      - reconciliation.reason-recorded
+      - reconciliation.confirmed
+      - deviation.disposed
+      - action.requested
+      - action.accepted
+      - action.refused
+      - action.unknown
+      - action.status-queried
+      - action.cancel-requested
+      - action.cancelled
+      - action.expired
+      - action.converted
+      - exchange.sent
+      - exchange.received
+      - exchange.refused
+      - exchange.duplicate
+      - exchange.expired
+      - exchange.dead-lettered
+      - config.released
+      - config.switched
+      - model.changed
+      - fallback.switched
+      - evidence.deleted
+      - legal-hold.set
+      - legal-hold.released
+      - actor-reference.erased
+      - access.denied
+      - release.refused
+      - injection.detected
+      - self-approval.refused
+      - actor-reference.resolved
+  cp.outcome: {type: string, pattern: '^[a-z][a-z0-9]*(-[a-z0-9]+)*(:[a-z][a-z0-9]*(-[a-z0-9]+)*)?$'}
+  cp.model_role: {type: string, pattern: '^[a-z][a-z0-9-]{0,63}$'}
+  cp.model: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$'}
+  cp.rule_set: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$'}
+  cp.prompt: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$'}
+  cp.duration: {type: number}
+  cp.count: {type: integer}
+  cp.size: {type: integer}
+  cp.tokens: {type: integer}
+  cp.cost: {type: number}
+  http.route: {type: string, values: [/healthz, /readyz]}
+  http.request.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
+  http.response.status_code: {type: integer, minimum: 100, maximum: 599}
+  error.type: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
+  db.operation.name: {type: string, values: [SELECT, INSERT, UPDATE, DELETE, EXECUTE]}
