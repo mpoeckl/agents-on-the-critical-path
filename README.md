@@ -37,7 +37,7 @@ The reference architecture contains no use-case logic, no simulators and no end-
 | Rules are computed | Deterministic services calculate every number, rule result and ranking. Models read, search, nominate and draft. |
 | Agents run inside workflows | Workflows fix the sequence of steps. Agents choose tools and arguments within a manifest that follows from their decision right, within fixed budgets. |
 | Evidence by design | Every proposal carries its sources and versions. Every transition is logged append-only. Telemetry carries identifiers, never content. |
-| Beat the rules-only baseline | The deterministic flow is built first and kept as comparator and fallback. If a model is unavailable, the rules-only flow and existing procedures remain available. |
+| Beat the rules-only baseline | The deterministic flow is built first and kept as comparator and fallback. If a model is unavailable, the rules-only flow takes over where the decision type enables it, and existing procedures remain available. |
 
 The full set of principles and the architecture decisions are in [Principles and decisions](docs/02-principles-and-decisions.md).
 

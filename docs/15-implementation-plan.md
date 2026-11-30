@@ -8,7 +8,7 @@ This document describes the scope and structure of the deployable reference impl
 | --- | --- |
 | Framework packages for the mechanisms of documents 04 to 07 | Use-case logic, domain rule content, domain prompts |
 | The deployment units of both zones with minimal behaviour | Simulators of systems of record or partners |
-| Hello-world agents, a sample rule set, a sample connector backed by a table, a sample action adapter and one sample message type per direction | An end-user application; the Decision API and its event stream are the interface |
+| Hello-world agents, a sample rule set, a sample connector backed by a table, a sample action adapter and the sample message types of both directions | An end-user application; the Decision API and its event stream are the interface |
 | Templates and placeholders for every extension point | Production sizing, high availability and disaster recovery automation |
 | Contracts: OpenAPI for the Decision API and the partner API; JSON schemas for the envelope, message types, audit records and agent outputs | Evaluation tooling beyond the evaluation runner, the evaluation gate and the evaluation report |
 | Bicep for the cloud zone, the platform group, the shared cluster configuration and both site adapters of the local zone (`cloud` deployed in continuous integration, `azure-local` validated on nested Azure Local); Kustomize manifests and Flux configuration | Extensive test suites |

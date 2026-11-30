@@ -83,7 +83,7 @@ The release pipeline refuses an agent whose manifest contains a tool category ab
 | Category | Read, retrieval, calculation, rule pre-check or drafting; checked against the decision right of every agent that uses the tool |
 | Argument schema | Strict JSON schema; no free-form paths, URLs, queries, methods or identities |
 | Result schema | Records with `source`, `sourceId`, `sourceVersion` and `retrievedAt`; data class of the result |
-| Scope | The tool applies the access scope that the gateway resolves from the run; it never accepts a scope from the arguments |
+| Scope | The tool applies the access scope that the gateway resolves from the run; it never accepts a scope from the arguments. A validation tool returns only the validation result, never record content |
 | Errors | Outcome codes only: `source-unavailable`, `source-refused`, `not-found`, `budget-exhausted`, `invalid-arguments` |
 | Limits | Timeout and maximum result size |
 | Implementation | In `tool-gateway`; system-of-record reads go through `connector-host` |
