@@ -1,0 +1,50 @@
+name: Supervisor notification
+
+# Tells the build supervisor that something it waits for has happened: a pull request
+# became ready for review or a review was requested, or a check or Azure run finished.
+# Runs from the default branch, never checks out pull request code and sends only
+# event names, numbers and run conclusions. Does nothing until the two secrets exist.
+
+on:
+  pull_request_target:
+    types: [ready_for_review, review_requested]
+  workflow_run:
+    workflows: ["CI", "Azure operations"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion != 'skipped' &&
+       github.event.workflow_run.conclusion != 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Notify the supervisor
+        env:
+          WEBHOOK_URL: ${{ secrets.SUPERVISOR_WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.SUPERVISOR_WEBHOOK_SECRET }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ] || [ -z "$WEBHOOK_SECRET" ]; then
+            echo "Supervisor webhook not configured; nothing sent."
+            exit 0
+          fi
+          payload=$(jq -n \
+            --arg event "$EVENT" --arg action "$ACTION" --arg pr "$PR_NUMBER" \
+            --arg workflow "$WORKFLOW" --arg conclusion "$CONCLUSION" --arg run "$RUN_ID" \
+            '{event: $event, action: $action, pullRequest: $pr, workflow: $workflow, conclusion: $conclusion, runId: $run}')
+          curl --silent --show-error --fail --max-time 20 \
+            -H "Content-Type: application/json" \
+            -H "X-Trigger-Secret: $WEBHOOK_SECRET" \
+            -d "$payload" "$WEBHOOK_URL" > /dev/null
+          echo "Supervisor notified."
