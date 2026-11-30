@@ -1,0 +1,44 @@
+"""Access scopes and label checks from section 4.13."""
+
+from dataclasses import dataclass
+from typing import Iterable
+
+from critical_path.security.labels import DataClass, Label
+
+
+@dataclass(frozen=True)
+class AccessScope:
+    """A caller's organisational units, clearance and restrictions."""
+
+    organisational_units: frozenset[str]
+    clearance: DataClass
+    held_restrictions: frozenset[str]
+
+    def __post_init__(self) -> None:
+        """Keep scope attributes immutable from section 4.13."""
+        object.__setattr__(self, "organisational_units", frozenset(self.organisational_units))
+        object.__setattr__(self, "held_restrictions", frozenset(self.held_restrictions))
+
+
+def can_see(scope: AccessScope, label: Label) -> bool:
+    """Check clearance and every required restriction from section 4.13."""
+    return (
+        scope.clearance >= label.data_class
+        and label.restrictions <= scope.held_restrictions
+    )
+
+
+def event_run_scope(eligible_approver_scopes: Iterable[AccessScope]) -> AccessScope:
+    """Intersect eligible approver attributes for an event run under section 4.13."""
+    scopes = tuple(eligible_approver_scopes)
+    if not scopes:
+        raise ValueError("At least one eligible approver scope is required")
+    return AccessScope(
+        organisational_units=frozenset.intersection(
+            *(scope.organisational_units for scope in scopes)
+        ),
+        clearance=min(scope.clearance for scope in scopes),
+        held_restrictions=frozenset.intersection(
+            *(scope.held_restrictions for scope in scopes)
+        ),
+    )
