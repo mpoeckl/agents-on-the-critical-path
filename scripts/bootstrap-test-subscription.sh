@@ -69,12 +69,24 @@ CLIENT_ID=$(az identity show --name "$IDENTITY" --resource-group "$RESOURCE_GROU
 PRINCIPAL_ID=$(az identity show --name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --query principalId -o tsv)
 
 echo "Trusting workflows on the main branch of $REPO"
-if ! az identity federated-credential show --name github-main --identity-name "$IDENTITY" \
-  --resource-group "$RESOURCE_GROUP" --output none 2>/dev/null; then
-  az identity federated-credential create --name github-main --identity-name "$IDENTITY" \
-    --resource-group "$RESOURCE_GROUP" --issuer https://token.actions.githubusercontent.com \
-    --subject "repo:${REPO}:ref:refs/heads/main" --audiences api://AzureADTokenExchange --output none
-fi
+# GitHub issues the subject either with names only or, for newer repositories, with the
+# immutable owner and repository IDs; trust both forms for the main branch only.
+REPO_JSON=$(curl --silent --fail "https://api.github.com/repos/${REPO}")
+REPO_ID=$(printf '%s' "$REPO_JSON" | jq -r .id)
+OWNER_ID=$(printf '%s' "$REPO_JSON" | jq -r .owner.id)
+OWNER_NAME=${REPO%%/*}
+REPO_NAME=${REPO#*/}
+trust() {
+  local name="$1" subject="$2"
+  if ! az identity federated-credential show --name "$name" --identity-name "$IDENTITY" \
+    --resource-group "$RESOURCE_GROUP" --output none 2>/dev/null; then
+    az identity federated-credential create --name "$name" --identity-name "$IDENTITY" \
+      --resource-group "$RESOURCE_GROUP" --issuer https://token.actions.githubusercontent.com \
+      --subject "$subject" --audiences api://AzureADTokenExchange --output none
+  fi
+}
+trust github-main "repo:${REPO}:ref:refs/heads/main"
+trust github-main-ids "repo:${OWNER_NAME}@${OWNER_ID}/${REPO_NAME}@${REPO_ID}:ref:refs/heads/main"
 
 echo "Granting roles"
 OWNER_ID=$(az role definition list --name "Owner" --query "[0].name" -o tsv)
