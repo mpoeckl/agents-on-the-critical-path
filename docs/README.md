@@ -1,5 +1,8 @@
 # Documentation overview
 
+> [!NOTE]
+> An independent, personal project. Not an official Microsoft reference architecture. See the [disclaimer](../README.md#disclaimer).
+
 The guidance describes a reference architecture for bounded AI agents that support time-critical coordination in regulated operations. It separates what must stay under the operator's control from what can run in a public cloud region, and it keeps every binding change with an accountable person.
 
 ## Documents

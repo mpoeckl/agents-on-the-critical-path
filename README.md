@@ -2,6 +2,9 @@
 
 A reference architecture for bounded AI agents in regulated operations, with a protected local zone on Azure Local and a cloud zone in an Azure region.
 
+> [!NOTE]
+> An independent, personal project. Not an official Microsoft reference architecture, and not endorsed or supported by Microsoft. See the [disclaimer](#disclaimer).
+
 ![Reference architecture at a glance](docs/images/architecture-overview.svg)
 
 ## Why this reference architecture
@@ -28,7 +31,7 @@ The reference architecture contains no use-case logic, no simulators and no end-
 
 | Principle | Design rule |
 | --- | --- |
-| Agents propose, people commit | No component holds credentials that can commit a binding change. Approved changes are handed off to the accountable person, who commits them in the system's own interface; the system reads the result back and reconciles it. |
+| Agents propose, people commit | No component holds credentials that can commit a binding change. Approved changes are handed off to the accountable person, who commits them in the system's own interface; the solution reads the result back and reconciles it. |
 | Data stays where its class allows | Two hosting zones by data class. Sensitive data, local models, decision state and logs stay in the local zone. |
 | The local zone initiates | The local zone opens every connection to the cloud zone. Only allowlisted message types with released values cross the boundary. |
 | Rules are computed | Deterministic services calculate every number, rule result and ranking. Models read, search, nominate and draft. |
@@ -77,7 +80,8 @@ agents-on-the-critical-path/
 ├── deploy/               Kubernetes manifests and GitOps configuration for the local zone (planned)
 ├── tests/                Basic tests of the framework (planned)
 ├── scripts/              Deployment and verification scripts (planned)
-└── tools/diagrams/       Scripts that generate the diagrams in docs/images
+├── tools/diagrams/       Scripts that generate the diagrams in docs/images
+└── LICENSE               MIT License
 ```
 
 Each folder listed above holds a README that describes its intended content.
@@ -87,6 +91,18 @@ Each folder listed above holds a README that describes its intended content.
 - The reference architecture is guidance and a starting point, not a product. Each organisation validates it against its own obligations, risk appetite and platform standards.
 - Statements about laws and regulations are design inputs, not legal advice.
 - Service names, features and release status reflect Microsoft documentation as of November 2026. Check the current status before use; preview features are marked and have a generally available fallback.
+
+## Licence
+
+Licensed under the [MIT License](LICENSE).
+
+## Disclaimer
+
+This repository is an independent, personal project. It is not an official Microsoft reference architecture, product or publication, and it is not endorsed, maintained or supported by Microsoft. The content reflects the personal view of the author, not a position of Microsoft.
+
+The guidance and any code are provided as is, without warranty of any kind and without support, as set out in the [MIT License](LICENSE).
+
+Microsoft, Azure and related product names are trademarks of the Microsoft group of companies. Other names may be trademarks of their respective owners.
 
 ---
 

@@ -65,7 +65,8 @@ agents-on-the-critical-path/
 │   └── flux/                      Flux sources and kustomizations
 ├── tests/                         Basic tests (section 15.7)
 ├── scripts/                       Deployment, verification and teardown scripts
-└── tools/diagrams/                Scripts that generate the diagrams in docs/images
+├── tools/diagrams/                Scripts that generate the diagrams in docs/images
+└── LICENSE                        MIT License
 ```
 
 ## 15.4 Framework packages
@@ -163,12 +164,12 @@ sequenceDiagram
 
 ## 15.9 Open decisions
 
-| Topic | Proposal |
+| Topic | Proposal or decision |
 | --- | --- |
-| Licence of the repository | To be chosen before the first code is published (for example MIT) |
-| Languages | Python only; a .NET variant is out of scope |
+| Licence of the repository | MIT License (decided) |
+| Languages | Python only (decided); a .NET variant is out of scope |
 | Kubernetes packaging | Kustomize with overlays; Helm only if a consumer requires it |
-| Rule sets | Code behind a fixed interface, with parameters in configuration; decision tables only for simple parameterised rules |
+| Rule sets | Code behind a fixed interface, with parameters in configuration (decided); decision tables only for simple parameterised rules |
 | Sample system of record | A table-backed sample connector instead of a separate service |
 | Azure Local templates | Provided as parameterised Bicep for an existing Azure Local instance; not deployed in continuous integration |
 | Local model serving manifests | Foundry Local and vLLM as optional overlays; the test site uses a CPU model |
