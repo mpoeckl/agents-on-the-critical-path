@@ -28,7 +28,7 @@ The reference architecture contains no use-case logic, no simulators and no end-
 
 | Principle | Design rule |
 | --- | --- |
-| Agents propose, people commit | No component holds credentials that can commit a binding change. Approved changes are handed off to the accountable person, who commits them in the system's own interface; the solution reads the result back and reconciles it. |
+| Agents propose, people commit | No component holds credentials that can commit a binding change. Approved changes are handed off to the accountable person, who commits them in the system's own interface; the system reads the result back and reconciles it. |
 | Data stays where its class allows | Two hosting zones by data class. Sensitive data, local models, decision state and logs stay in the local zone. |
 | The local zone initiates | The local zone opens every connection to the cloud zone. Only allowlisted message types with released values cross the boundary. |
 | Rules are computed | Deterministic services calculate every number, rule result and ranking. Models read, search, nominate and draft. |
