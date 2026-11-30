@@ -267,6 +267,40 @@ def test_export_stops_at_first_record_after_as_of_for_each_chain() -> None:
     assert verify_bundle(bundle, private_key.public_key()) == []
 
 
+def test_export_omits_chain_when_first_record_is_after_as_of() -> None:
+    first, second = make_chain()
+    first = replace(
+        first,
+        recorded_at="2026-11-30T09:45:00.000Z",
+        record_hash=None,
+    )
+    first = replace(first, record_hash=record_hash(first))
+    second = replace(
+        second,
+        previous_hash=first.record_hash,
+        recorded_at="2026-11-30T09:40:00.000Z",
+        record_hash=None,
+    )
+    second = replace(second, record_hash=record_hash(second))
+    cursor = FakeExportCursor(
+        [row_from_record(first), row_from_record(second)],
+        first.chain_id,
+    )
+    private_key = Ed25519PrivateKey.generate()
+    bundle = export_bundle(
+        cursor,
+        {"caseId": second.case_id or ""},
+        datetime.fromisoformat("2026-11-30T09:42:00+00:00"),
+        Ed25519Signer("inner-loop-key", private_key),
+        FakeDigestStore([]),
+        VerificationResult(True, 2, 1, (), (), "2026-11-30T09:41:07.412Z"),
+    )
+
+    assert bundle["records"] == []
+    assert bundle["chains"] == []
+    assert verify_bundle(bundle, private_key.public_key()) == []
+
+
 def test_export_rejects_a_scope_value_with_the_wrong_identifier_prefix() -> None:
     private_key = Ed25519PrivateKey.generate()
 

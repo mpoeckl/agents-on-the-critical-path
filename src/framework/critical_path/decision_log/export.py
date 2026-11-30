@@ -165,10 +165,10 @@ def export_bundle(
     for record, row in zip(all_records, rows, strict=True):
         if record.chain_id in stopped_chains:
             continue
-        chain_records = records_by_chain[record.chain_id]
         if record.recorded_at is not None and record.recorded_at > as_of_text:
             stopped_chains.add(record.chain_id)
             continue
+        chain_records = records_by_chain[record.chain_id]
         chain_records.append(record)
         records.append(record)
         record_rows.append(row)

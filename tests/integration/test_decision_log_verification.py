@@ -9,8 +9,10 @@ from typing import Any
 
 import mssql_python
 import pytest
+from critical_path.core.canonical import canonical_json
 from critical_path.core.clock import ManualClock
 from critical_path.core.ids import new_id
+from critical_path.decision_log import evidence, holds
 from critical_path.decision_log.digests import FileDigestStore, generate_digest
 from critical_path.decision_log.export import Ed25519Signer, export_bundle, verify_bundle
 from critical_path.decision_log.records import AuditRecord
@@ -168,6 +170,83 @@ def test_case_export_contains_all_chains_anchor_and_verification(
     assert bundle["ledgerAnchor"]["location"]
     assert bundle["verification"]["passed"]
     assert verify_bundle(bundle, private_key.public_key()) == []
+
+
+def test_verification_covers_legal_holds_and_evidence_retention(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    verifier_sql_connection: mssql_python.Connection,
+    decision_log_writers: dict[str, tuple[str, str]],
+    tmp_path: Path,
+) -> None:
+    case_id = new_id("case")
+    clock = ManualClock(datetime(2026, 11, 30, tzinfo=UTC))
+    writer = AuditWriter(clock)
+    decision = unit_sql_connections["decision-service"]()
+    cursor = decision.cursor()
+    hold_id, hold_record = holds.set_hold(
+        cursor,
+        writer,
+        "case",
+        case_id,
+        {"type": "system", "ref": "decision-service"},
+        new_id("cor"),
+    )
+    release_record = holds.release_hold(
+        cursor,
+        writer,
+        hold_id,
+        {"type": "system", "ref": "decision-service"},
+        new_id("cor"),
+    )
+    evidence_hash = evidence.put(
+        cursor,
+        content={"message": "synthetic retention test"},
+        kind="tool-result",
+        data_class="DC2",
+        access_attributes={"unit": "decision-service"},
+        case_id=case_id,
+        decision_type="verification-test",
+        retention_rule="verification-test",
+        retain_until=datetime(2026, 11, 29, tzinfo=UTC),
+    )
+    decision.commit()
+
+    retention = unit_sql_connections["retention-job"]()
+    assert evidence.delete_due(retention, writer, clock.now(), 100) == 1
+
+    digest_store = _store_latest_digest(sql_connections, tmp_path / "digests")
+    verification = verify(verifier_sql_connection.cursor(), digest_store, clock)
+
+    assert verification.passed
+    assert hold_record.event_type == "legal-hold.set"
+    assert release_record.event_type == "legal-hold.released"
+    admin = sql_connections()
+    written_events = (
+        admin.cursor()
+        .execute(
+            "SELECT a.event_type, t.principal_name, up.unit "
+            "FROM log.audit_record AS a "
+            "JOIN sys.database_ledger_transactions AS t "
+            "ON t.transaction_id = a.ledger_start_transaction_id "
+            "JOIN log.unit_principal AS up ON up.login_name = t.principal_name "
+            "WHERE a.subject_ref = ? OR (a.event_type = 'evidence.deleted' AND a.evidence = ?)",
+            hold_id,
+            canonical_json([evidence_hash]).decode("utf-8"),
+        )
+        .fetchall()
+    )
+    assert len(written_events) == 3
+    assert {row[0] for row in written_events} == {
+        "legal-hold.set",
+        "legal-hold.released",
+        "evidence.deleted",
+    }
+    assert all(
+        row[2] == ("retention-job" if row[0] == "evidence.deleted" else "decision-service")
+        for row in written_events
+    )
+    assert decision_log_writers["decision-service"][0] != decision_log_writers["retention-job"][0]
 
 
 def test_verification_reports_snapshot_isolation_off(
