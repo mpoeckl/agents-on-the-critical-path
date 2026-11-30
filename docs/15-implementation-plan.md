@@ -53,6 +53,9 @@ agents-on-the-critical-path/
 ├── src/
 │   ├── framework/                 Shared packages (section 15.4)
 │   └── services/                  One folder per deployment unit (section 15.5)
+├── db/
+│   ├── local/                     Forward-only SQL migrations of the local zone database: operational store and decision log
+│   └── cloud/                     Forward-only SQL migrations of the exchange store
 ├── templates/                     Copy-and-adapt templates for every extension point
 ├── samples/hello-world/           Hello-world agents and workflow, rule set, connector, message types, evaluation set
 ├── infra/
@@ -64,6 +67,7 @@ agents-on-the-critical-path/
 │       ├── azure-local/           Site adapter: AKS, logical network references and VMs on Azure Local
 │       └── cloud/                 Site adapter: K3s on Azure VMs with Arc; profiles lean, fidelity, gpu
 ├── deploy/
+│   ├── inner-loop/                Tier 0 containers: SQL Server 2025 and the Service Bus emulator (Docker Compose)
 │   ├── platform/                  Platform source: namespaces, roles, network and admission policies
 │   ├── base/                      Kustomize base of the local zone
 │   ├── overlays/                  cloud, pre-production, production
@@ -79,7 +83,7 @@ agents-on-the-critical-path/
 
 | Package | Responsibility |
 | --- | --- |
-| `core` | Identifiers, canonical JSON and hashing, clock abstraction, outcome codes, errors without content, idempotency keys stored with the change they cause |
+| `core` | Identifiers, canonical JSON and hashing, clock abstraction, outcome codes, errors without content, idempotency keys stored with the change they cause, runner of the forward-only SQL migrations |
 | `decision_log` | Audit record writer in the same transaction as the state change, append rights per unit, hash chains, pseudonymous actor references and their erasure, evidence store with salted hashes and retention, verification, export with scope, as-of time, chain heads and ledger anchor |
 | `telemetry` | OpenTelemetry setup, allowlist of fields and value formats, correlation propagation |
 | `exchange` | CloudEvents envelope, outbox dispatcher, inbox with processing status, Service Bus adapter, schema validation, release check against released references, expiry of requests |
@@ -101,7 +105,7 @@ Coding-level notes that the guidance leaves to the implementation:
 | Event stream | Positions assigned in commit order; the SSE `id` is the position; browser clients read the stream with a streaming `fetch`, because `EventSource` cannot send the `Authorization` header |
 | Limits at dispatch | One counter row per limit scope, updated in the claim transaction of the action executor |
 | Model client | `max_retries=0` in the OpenAI Python library; timeouts from the remaining budget; parallel tool calls off where the client profile requires it |
-| Audit append rights | One insert procedure per unit login checks event type, chain and actor; unique index on (`chainId`, `previousHash`), filtered index for the first record of a chain; verification compares `principal_name` of `sys.database_ledger_transactions` (`ORIGINAL_LOGIN()`) with the catalogue |
+| Audit append rights | One insert procedure maps the login (`ORIGINAL_LOGIN()`) to its unit and checks event type, chain and actor; a second procedure returns the head of a chain under an update lock, which serialises the writers of that chain until their transaction ends; units hold `EXECUTE` on the two procedures and no rights on the tables; a unique index on (`chainId`, `previousHash`) admits one successor per record and, because SQL Server treats nulls as equal in a unique index, one first record per chain; verification compares `principal_name` of `sys.database_ledger_transactions` (`ORIGINAL_LOGIN()`) with the catalogue |
 | Inbox | Columns `source`, `id`, `hash`, `sessionId`, `status`, `attempts`, `nextAttemptAt`; the update `WHERE status = 'received'` is the fence; one lease row per session key |
 | Released references | Table of reference, local object, recipient partition, message type and issue time, unique on the reference; written by the producing units `decision-service` and `workflow-host`, read by `boundary-gateway` and `workflow-host` |
 | Audit export | Canonical JSON (RFC 8785); digest from the ledger digests on write-once storage; database identity and digest block named in the anchor |
