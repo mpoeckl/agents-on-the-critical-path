@@ -1,15 +1,17 @@
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
-
 from critical_path.core.errors import ContentFreeError
 from critical_path.security.user_tokens import (
+    TenantJwksKeySource,
     UserTokenClaims,
     UserTokenValidator,
 )
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 ISSUER = "https://login.example.test/tenant/v2.0"
 AUDIENCE = "api://critical-path"
@@ -74,6 +76,33 @@ def test_valid_token_returns_identity_roles_and_scope_attributes(key_pair: tuple
     assert identity.scope_attributes == {"organisational_units": ("unit-a", "unit-b")}
 
 
+def test_tenant_keys_are_fetched_and_cached(key_pair: tuple[Any, Any]) -> None:
+    private_key, public_key = key_pair
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(public_key))
+    jwk.update({"kid": KEY_ID, "use": "sig", "alg": "RS256"})
+    requests = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(200, json={"keys": [jwk]})
+
+    key_source = TenantJwksKeySource(
+        "tenant-id",
+        client=httpx.Client(transport=httpx.MockTransport(respond)),
+    )
+    token_validator = UserTokenValidator(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        key_source=key_source,
+    )
+    token = make_token(private_key)
+
+    assert token_validator.validate(token).object_id == "object-123"
+    assert token_validator.validate(token).object_id == "object-123"
+    assert requests == 1
+
+
 @pytest.mark.parametrize(
     "token_kwargs",
     [
@@ -90,18 +119,17 @@ def test_invalid_time_audience_and_issuer_are_refused(
     private_key, public_key = key_pair
 
     with pytest.raises(ContentFreeError) as error:
-        validator(public_key).validate(make_token(private_key, **token_kwargs))
+        token = make_token(private_key, **token_kwargs)
+        validator(public_key).validate(token)
 
     assert error.value.code == "authentication-failed"
+    assert token not in str(error.value)
+    assert token not in repr(error.value)
 
 
 def test_wrong_signature_and_unknown_key_are_refused(key_pair: tuple[Any, Any]) -> None:
     private_key, public_key = key_pair
-    other_private, other_public = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=2048,
-    ), None
-    other_public = other_private.public_key()
+    other_private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
     with pytest.raises(ContentFreeError):
         validator(public_key).validate(make_token(other_private))
@@ -111,4 +139,3 @@ def test_wrong_signature_and_unknown_key_are_refused(key_pair: tuple[Any, Any]) 
             audience=AUDIENCE,
             key_source=StaticKeySource({}),
         ).validate(make_token(private_key))
-    assert other_public is not None

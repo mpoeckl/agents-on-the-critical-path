@@ -1,7 +1,6 @@
 """Kubernetes service-token validation and permission checks from sections 9.2 and 9.3."""
 
 import hashlib
-import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -20,7 +19,7 @@ _MAX_CACHE_SECONDS = 300
 
 @dataclass(frozen=True)
 class ServiceIdentity:
-    """A TokenReview-validated service account mapped to a deployment unit."""
+    """A TokenReview-validated service account mapped to a unit under section 9.2."""
 
     unit: str
     namespace: str

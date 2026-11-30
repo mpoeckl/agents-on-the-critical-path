@@ -1,8 +1,8 @@
 """Data class labels and propagation rules from section 4.13."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Iterable
 
 
 class DataClass(IntEnum):
@@ -29,6 +29,10 @@ class Label:
 
     def __post_init__(self) -> None:
         """Keep label restrictions immutable from section 4.13."""
+        if not isinstance(self.data_class, DataClass):
+            raise TypeError("Data class must be a DataClass")
+        if not all(isinstance(item, str) and item for item in self.restrictions):
+            raise ValueError("Label restrictions must be non-empty strings")
         object.__setattr__(self, "restrictions", frozenset(self.restrictions))
 
 

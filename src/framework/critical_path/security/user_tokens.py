@@ -3,6 +3,7 @@
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from threading import Lock
 from types import MappingProxyType
 from typing import Any, Protocol
 
@@ -16,14 +17,14 @@ _AUTHENTICATION_FAILED = "authentication-failed"
 
 
 class SigningKeySource(Protocol):
-    """Provide trusted signing keys for a token's key identifier."""
+    """Provide tenant-trusted signing keys under section 9.2."""
 
     def get_key(self, key_id: str) -> PyJWK | str | bytes | None:
         """Return a signing key without exposing token content."""
 
 
 class TenantJwksKeySource:
-    """Fetch and cache signing keys from a configured Entra tenant."""
+    """Fetch and cache Entra signing keys from the tenant under section 9.2."""
 
     def __init__(
         self,
@@ -42,12 +43,18 @@ class TenantJwksKeySource:
         self._client = client or httpx.Client(timeout=5, follow_redirects=False)
         self._keys: dict[str, PyJWK] = {}
         self._expires_at = 0.0
+        self._last_refresh = 0.0
+        self._refresh_lock = Lock()
 
     def get_key(self, key_id: str) -> PyJWK | None:
         """Return a cached tenant key, refreshing unknown or expired keys."""
-        if time.monotonic() >= self._expires_at or key_id not in self._keys:
-            self._refresh()
-        return self._keys.get(key_id)
+        with self._refresh_lock:
+            now = time.monotonic()
+            expired = now >= self._expires_at
+            unknown_and_due = key_id not in self._keys and now - self._last_refresh >= 60
+            if expired or unknown_and_due:
+                self._refresh()
+            return self._keys.get(key_id)
 
     def _refresh(self) -> None:
         try:
@@ -64,12 +71,13 @@ class TenantJwksKeySource:
         except (httpx.HTTPError, ValueError, TypeError, KeyError):
             raise ContentFreeError(_AUTHENTICATION_FAILED) from None
         self._keys = keys
-        self._expires_at = time.monotonic() + self._cache_seconds
+        self._last_refresh = time.monotonic()
+        self._expires_at = self._last_refresh + self._cache_seconds
 
 
 @dataclass(frozen=True)
 class UserTokenClaims:
-    """Configurable Entra claim names for caller identity and scope."""
+    """Configurable Entra identity and scope claim names from section 10.1."""
 
     object_id: str = "oid"
     app_roles: str = "roles"
@@ -86,7 +94,7 @@ class UserTokenClaims:
 
 @dataclass(frozen=True)
 class UserIdentity:
-    """Validated Entra identity and its configured scope attributes."""
+    """Validated Entra identity and scope attributes from section 10.1."""
 
     object_id: str
     app_roles: frozenset[str]
@@ -106,7 +114,7 @@ class UserTokenValidator:
         leeway_seconds: int = 30,
     ) -> None:
         """Configure signature and claim checks from sections 9.2 and 10.1."""
-        if not issuer or not audience or leeway_seconds < 0:
+        if not issuer or not audience or not 0 <= leeway_seconds <= 60:
             raise ValueError("Invalid token validation configuration")
         self._issuer = issuer
         self._audience = audience
@@ -146,9 +154,7 @@ class UserTokenValidator:
         roles = payload.get(self._claims.app_roles, [])
         if not isinstance(object_id, str) or not object_id:
             raise ValueError
-        if not isinstance(roles, list) or not all(
-            isinstance(role, str) and role for role in roles
-        ):
+        if not isinstance(roles, list) or not all(isinstance(role, str) and role for role in roles):
             raise ValueError
 
         attributes: dict[str, str | tuple[str, ...]] = {}

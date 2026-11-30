@@ -1,7 +1,6 @@
 from dataclasses import FrozenInstanceError
 
 import pytest
-
 from critical_path.security.labels import DC1, DC2, DC3, DC4, Label, combine
 from critical_path.security.scope import AccessScope, can_see, event_run_scope
 
@@ -21,6 +20,8 @@ def test_data_classes_are_ordered_and_label_combination_never_lowers() -> None:
         combined.data_class = DC1  # type: ignore[misc]
     with pytest.raises(ValueError, match="At least one label"):
         combine([])
+    with pytest.raises(TypeError, match="Data class"):
+        Label(1, frozenset())  # type: ignore[arg-type]
 
 
 def test_can_see_requires_clearance_and_every_restriction() -> None:
@@ -28,7 +29,7 @@ def test_can_see_requires_clearance_and_every_restriction() -> None:
     scope = AccessScope(
         organisational_units={"unit-a"},
         clearance=DC2,
-        held_restrictions={"unit-a", "need-to-know"},
+        held_restrictions={"need-to-know"},
     )
 
     assert can_see(scope, label)

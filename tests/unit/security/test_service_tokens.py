@@ -1,24 +1,22 @@
 import json
 from datetime import UTC, datetime, timedelta
+from secrets import token_bytes
 
 import httpx
 import jwt
 import pytest
-
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
-from critical_path.security.service_tokens import (
-    PermissionMatrix,
-    ServiceTokenValidator,
-)
+from critical_path.security.service_tokens import PermissionMatrix, ServiceTokenValidator
 
 AUDIENCE = "critical-path-tool-gateway"
+REVIEW_ENDPOINT = "https://kubernetes.test/apis/authentication.k8s.io/v1/tokenreviews"
 USERNAME = "system:serviceaccount:workflow:workflow-host"
 UNIT_MAP = {USERNAME: "workflow-host"}
 
 
 def make_token(expiry: datetime) -> str:
-    return jwt.encode({"exp": expiry.timestamp()}, "test-only-signing-key", algorithm="HS256")
+    return jwt.encode({"exp": expiry.timestamp()}, token_bytes(32), algorithm="HS256")
 
 
 def make_validator(
@@ -28,7 +26,7 @@ def make_validator(
     cache_seconds: int = 300,
 ) -> ServiceTokenValidator:
     return ServiceTokenValidator(
-        token_review_url="https://kubernetes.test/apis/authentication.k8s.io/v1/tokenreviews",
+        token_review_url=REVIEW_ENDPOINT,
         audience=AUDIENCE,
         service_account_units=UNIT_MAP,
         client=httpx.Client(transport=transport),
@@ -84,17 +82,20 @@ def test_unvalidated_or_wrong_audience_token_is_refused(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, json=review))
     )
     validator = ServiceTokenValidator(
-        token_review_url="https://kubernetes.test/tokenreviews",
+        token_review_url=REVIEW_ENDPOINT,
         audience=AUDIENCE,
         service_account_units=UNIT_MAP,
         client=client,
         now=clock.now,
     )
 
+    token = make_token(clock.now() + timedelta(hours=1))
     with pytest.raises(ContentFreeError) as error:
-        validator.validate(make_token(clock.now() + timedelta(hours=1)))
+        validator.validate(token)
 
     assert error.value.code == "authentication-failed"
+    assert token not in str(error.value)
+    assert token not in repr(error.value)
 
 
 def test_positive_result_is_cached_by_hash_until_five_minute_expiry() -> None:
@@ -140,9 +141,7 @@ def test_positive_cache_never_outlives_token_expiry() -> None:
 
 
 def test_permission_matrix_allows_listed_operations_and_refuses_others() -> None:
-    permissions = PermissionMatrix(
-        {"workflow-host": {"register-run", "call-tool-gateway"}}
-    )
+    permissions = PermissionMatrix({"workflow-host": {"register-run", "call-tool-gateway"}})
 
     permissions.authorise("workflow-host", "register-run")
     with pytest.raises(ContentFreeError) as error:
