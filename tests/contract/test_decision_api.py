@@ -263,6 +263,17 @@ def test_resource_response_schema_refs(api: dict[str, Any]) -> None:
         )
 
 
+def test_export_acceptance_identifies_pollable_resource(api: dict[str, Any]) -> None:
+    response = api["paths"]["/log/exports"]["post"]["responses"]["202"]
+    response = dereference_local(response["$ref"], api)
+    location = dereference_local(response["headers"]["Location"]["$ref"], api)
+    assert location["required"]
+    validator = Draft202012Validator(location["schema"])
+    assert validator.is_valid("/api/v1/log/exports/exp-123")
+    assert not validator.is_valid("/api/v1/log/exports")
+    assert "/log/exports/{exportId}" in api["paths"]
+
+
 def test_paging_and_event_stream(api: dict[str, Any]) -> None:
     for path in (
         "/cases",

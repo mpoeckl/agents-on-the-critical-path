@@ -28,6 +28,12 @@ r3:
     - kind: number
       scope: case
       maximum: 1
+    - kind: quantity
+      scope: case
+      maximum: 1
+    - kind: duration
+      scope: case
+      maximum: 3600
 escalationOwner: HelloOwner
 rulesOnlyFallback: true
 switches:

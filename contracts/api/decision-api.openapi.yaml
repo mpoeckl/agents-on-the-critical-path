@@ -245,7 +245,7 @@ paths:
       parameters: [ { $ref: '#/components/parameters/IdempotencyKey' } ]
       requestBody: { $ref: '#/components/requestBodies/ExportRequest' }
       responses:
-        '202': { $ref: '#/components/responses/AuditExport' }
+        '202': { $ref: '#/components/responses/AuditExportAccepted' }
         <<: *common-errors
   /log/exports/{exportId}:
     parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/ExportId' } ]
@@ -446,6 +446,13 @@ components:
       schema:
         type: string
         pattern: '^"[0-9]+:sha256:[0-9a-f]{64}:[0-9]+"$'
+    ExportLocation:
+      required: true
+      description: URI of the export resource to poll with GET.
+      schema:
+        type: string
+        format: uri-reference
+        pattern: '(^|/)log/exports/[^/?#]+$'
   schemas:
     Case: { $ref: '../decision/case.schema.json' }
     Run: { $ref: '../decision/run.schema.json' }
@@ -657,6 +664,18 @@ components:
               status: { type: string }
               bundle: { $ref: '#/components/schemas/AuditExport' }
               download: { type: string, format: uri-reference }
+    AuditExportAccepted:
+      description: Export accepted; poll the resource identified by Location.
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+        Location: { $ref: '#/components/headers/ExportLocation' }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status: { type: string }
     DecisionType:
       description: Released decision type and current switches.
       headers: *correlation-header

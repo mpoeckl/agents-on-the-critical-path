@@ -29,7 +29,7 @@
     "committerRole": {"type": "string", "minLength": 1},
     "segregationOfDuties": {
       "type": "object",
-      "properties": {"excludeCaseOpener": {"type": "boolean"}, "excludeTriggerSupplier": {"type": "boolean"}},
+      "properties": {"excludeCaseOpener": {"const": true}, "excludeTriggerSupplier": {"const": true}},
       "required": ["excludeCaseOpener", "excludeTriggerSupplier"],
       "additionalProperties": false
     },
@@ -46,6 +46,7 @@
       }
     },
     "readBack": {
+      "description": "Release validation must enforce deadlineSeconds greater than handoffValiditySeconds, including the time the system of record needs to show a commit; JSON Schema cannot compare these fields.",
       "type": "object",
       "properties": {
         "matchingRule": {"enum": ["reference-field", "object-user-time-window"]},
@@ -79,6 +80,16 @@
         }
       },
       "required": ["allowed", "limitsRuleSet", "limits"],
+      "allOf": [
+        {
+          "if": {"properties": {"allowed": {"const": true}}, "required": ["allowed"]},
+          "then": {"properties": {"limits": {"allOf": [
+            {"contains": {"properties": {"kind": {"const": "number"}}, "required": ["kind"]}},
+            {"contains": {"properties": {"kind": {"const": "quantity"}}, "required": ["kind"]}},
+            {"contains": {"properties": {"kind": {"const": "duration"}}, "required": ["kind"]}}
+          ]}}}
+        }
+      ],
       "additionalProperties": false
     },
     "escalationOwner": {"type": "string", "minLength": 1},

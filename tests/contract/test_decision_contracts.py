@@ -59,7 +59,12 @@ def test_config_matches_example_and_schema(registry: Registry[Any]) -> None:
     )
     assert config == load_json(DECISION / "examples/decision-type.json")
     assert validator("decision-type", registry).is_valid(config)
-    assert config["r3"]["limits"][0]["scope"] == "case"
+    assert {limit["kind"] for limit in config["r3"]["limits"]} == {
+        "number",
+        "quantity",
+        "duration",
+    }
+    assert all(limit["scope"] == "case" for limit in config["r3"]["limits"])
 
 
 def test_proposal_hash_matches_example() -> None:
@@ -120,6 +125,53 @@ def test_decision_event_requires_sequence(registry: Registry[Any]) -> None:
     event = load_json(DECISION / "examples/decision-event.json")
     del event["data"]["stateSequence"]
     assert not validator("decision-event", registry).is_valid(event)
+
+
+@pytest.mark.parametrize(
+    ("event_type", "field", "identifier"),
+    [
+        ("case.opened", "caseId", "case-00000000000000000000000001"),
+        ("action.requested", "actionId", "act-00000000000000000000000001"),
+        ("proposal.versioned", "decisionId", "dec-00000000000000000000000001"),
+        ("decision.queued", "decisionId", "dec-00000000000000000000000001"),
+        ("handoff.issued", "handoffId", "ho-00000000000000000000000001"),
+        ("readback.observed", "handoffId", "ho-00000000000000000000000001"),
+        ("reconciliation.recorded", "handoffId", "ho-00000000000000000000000001"),
+        ("deviation.disposed", "handoffId", "ho-00000000000000000000000001"),
+    ],
+)
+def test_event_requires_group_identifier(
+    event_type: str, field: str, identifier: str, registry: Registry[Any]
+) -> None:
+    event = load_json(DECISION / "examples/decision-event.json")
+    event["type"] = event_type
+    event["data"] = {field: identifier}
+    if field == "decisionId":
+        event["data"]["stateSequence"] = 1
+    check = validator("decision-event", registry)
+    assert check.is_valid(event)
+    del event["data"][field]
+    event["data"]["caseId" if field != "caseId" else "actionId"] = (
+        "case-00000000000000000000000001" if field != "caseId" else "act-00000000000000000000000001"
+    )
+    assert not check.is_valid(event)
+
+
+@pytest.mark.parametrize("excluded", ["excludeCaseOpener", "excludeTriggerSupplier"])
+def test_self_approval_exclusions_are_mandatory(excluded: str, registry: Registry[Any]) -> None:
+    config = load_json(DECISION / "examples/decision-type.json")
+    config["segregationOfDuties"][excluded] = False
+    assert not validator("decision-type", registry).is_valid(config)
+
+
+@pytest.mark.parametrize("kind", ["number", "quantity", "duration"])
+def test_each_r3_limit_is_mandatory_when_allowed(kind: str, registry: Registry[Any]) -> None:
+    config = load_json(DECISION / "examples/decision-type.json")
+    config["r3"]["limits"] = [limit for limit in config["r3"]["limits"] if limit["kind"] != kind]
+    check = validator("decision-type", registry)
+    assert not check.is_valid(config)
+    config["r3"]["allowed"] = False
+    assert check.is_valid(config)
 
 
 @pytest.mark.parametrize(

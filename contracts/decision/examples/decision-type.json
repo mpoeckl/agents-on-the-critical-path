@@ -11,7 +11,7 @@
   "handoffValiditySeconds": 3600,
   "handoffTemplate": [{"field": "plannedEffort", "source": "decision-record"}],
   "readBack": {"matchingRule": "reference-field", "referenceField": "handoffId", "pollingIntervalSeconds": 60, "deadlineSeconds": 7200},
-  "r3": {"allowed": true, "limitsRuleSet": "hello-limits@1.2.0", "limits": [{"kind": "number", "scope": "case", "maximum": 1}]},
+  "r3": {"allowed": true, "limitsRuleSet": "hello-limits@1.2.0", "limits": [{"kind": "number", "scope": "case", "maximum": 1}, {"kind": "quantity", "scope": "case", "maximum": 1}, {"kind": "duration", "scope": "case", "maximum": 3600}]},
   "escalationOwner": "HelloOwner",
   "rulesOnlyFallback": true,
   "switches": {"agentStep": true, "r3": true, "intake": true, "suspended": false},

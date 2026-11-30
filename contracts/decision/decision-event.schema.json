@@ -29,8 +29,14 @@
   },
   "required": ["specversion", "id", "source", "type", "time", "datacontenttype", "data"],
   "allOf": [
-    {"if": {"properties": {"type": {"pattern": "^decision\\."}}, "required": ["type"]},
-     "then": {"properties": {"data": {"required": ["decisionId", "stateSequence"]}}}}
+    {"if": {"properties": {"type": {"pattern": "^case\\."}}, "required": ["type"]},
+     "then": {"properties": {"data": {"required": ["caseId"]}}}},
+    {"if": {"properties": {"type": {"pattern": "^action\\."}}, "required": ["type"]},
+     "then": {"properties": {"data": {"required": ["actionId"]}}}},
+    {"if": {"properties": {"type": {"pattern": "^(decision|proposal)\\."}}, "required": ["type"]},
+     "then": {"properties": {"data": {"required": ["decisionId", "stateSequence"]}}}},
+    {"if": {"properties": {"type": {"pattern": "^(handoff|readback|reconciliation|deviation)\\."}}, "required": ["type"]},
+     "then": {"properties": {"data": {"required": ["handoffId"]}}}}
   ],
   "additionalProperties": false
 }
