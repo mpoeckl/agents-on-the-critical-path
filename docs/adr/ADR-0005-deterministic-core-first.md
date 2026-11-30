@@ -14,9 +14,9 @@ Numbers shown to an accountable person (dates, quantities, limits, costs) and fe
 
 - Deterministic services compute every number, every rule result and every ranking. Values shown to people come from tool results and are labelled as calculated; model text is never the source of a number.
 - Rule sets are versioned, owned by a named business function, tested with golden cases and released through the configuration pipeline.
-- Each deterministic capability has a contract: inputs, method and owner, output, and the behaviour when a result cannot be assessed. A result that cannot be assessed is shown as **not assessed**, never as passed.
-- The ranking of feasible options follows an objective that the use-case owner defines. Agents explain the ranking but cannot change it.
-- For every workflow, the **rules-only flow** is built first: the same workflow with deterministic candidate generation instead of the agent step. It is the comparator in evaluations, the fallback when a model fails and the core that agents use.
+- Each deterministic capability has a contract: inputs with their accepted sources, method and owner, output, the behaviour when a result cannot be assessed, and golden tests. A result that cannot be assessed is shown as **not assessed**, never as passed.
+- The ranking of feasible options follows an objective that the use-case owner defines, ending with a stable tie-breaker. Agents explain the ranking but cannot change it.
+- For every workflow, the **rules-only flow** is built first: the same workflow with the candidates of a deterministic candidate provider instead of the agent step. It is the comparator in evaluations, the fallback when a model fails and the core that agents use.
 
 ## Consequences
 

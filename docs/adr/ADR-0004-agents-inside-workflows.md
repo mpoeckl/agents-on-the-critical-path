@@ -12,12 +12,12 @@ Agents are valuable where inputs vary and the next step depends on what was foun
 
 ## Decision
 
-- Every agent runs as a step inside a deterministic workflow. The workflow fixes the sequence: intake, validation, context, agent step, rules evaluation, ranking, output validation, proposal.
+- Every agent runs as a step inside a deterministic workflow. The workflow fixes the sequence: intake, validation, context, agent step, rules evaluation, ranking, output validation, proposal. A use case binds this standard workflow through a released workflow definition and adds no workflow code.
 - The agent runtime is **Microsoft Agent Framework**, self-hosted in the workflow host container in both zones.
 - The model proposes tool calls; the **workflow executes them** through the tool gateway, which enforces the tool manifest of the agent's decision right, the access scope of the run and the budgets, and logs every call. Tool implementations in the agent runtime are thin clients of the gateway without credentials of their own, and the workflow drives the tool loop, so that budgets, rounds and stop conditions are enforced in one place.
 - Agents return structured output that is validated against a JSON schema before any further step.
 - Agents do not converse with each other. Composition happens in the workflow.
-- Each workflow checkpoints its state in the operational store, so that a restart resumes a step instead of repeating it.
+- Each workflow checkpoints its state in the operational store, so that a restart resumes a step instead of repeating it, and only with the workflow version that wrote the checkpoint.
 
 ## Consequences
 

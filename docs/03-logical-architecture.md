@@ -38,7 +38,7 @@ The reference architecture uses four generic data classes. Each adopting organis
 
 Content that must never be processed (for example classified information or control system data) has no interface into the solution.
 
-Generated content (proposals, drafts, summaries, cached results) carries the highest data class and the access restrictions of the sources it cites.
+Generated content (proposals, drafts, summaries, cached results) carries a label derived from every input of its run; citations never lower it ([access scope](04-agent-and-rules-framework.md#413-access-scope)).
 
 ## 3.4 Building blocks
 
@@ -48,7 +48,7 @@ Generated content (proposals, drafts, summaries, cached results) carries the hig
 | --- | --- | --- |
 | Decision API and events | Interface for client applications: cases, proposals, decisions, hand-offs, evidence, decision-log queries, event stream | Local |
 | Notification service | Tells a person that a decision waits, with a link and no content, through chat or e-mail | Cloud |
-| Decision service | Proposal versions, approver resolution, version-bound approvals, supersession, expiry, re-check, hand-off and reconciliation ([protocol](05-decision-and-action-protocol.md)) | Local |
+| Decision service | Run registration with signed run tokens, proposal versions, approver resolution, version-bound approvals, supersession, expiry, re-check, hand-off and reconciliation ([protocol](05-decision-and-action-protocol.md)) | Local |
 | Workflow host | Deterministic workflows with checkpoints; hosts the bounded agents | Both |
 | Signal intake | Turns change feeds of systems of record and partner messages into candidate events; validates candidates in the local zone | Both |
 | Bounded agents | Choose tools and arguments within a manifest; nominate candidates; explain and draft ([framework](04-agent-and-rules-framework.md)) | Both |
@@ -60,7 +60,7 @@ Generated content (proposals, drafts, summaries, cached results) carries the hig
 | Operational store | Working state: events, cases, runs with input snapshots, proposal status, action states | Local |
 | Decision log | Append-only audit records and evidence content with its own retention ([decision log](06-decision-log-and-observability.md)) | Local |
 | Exchange store | Partner data, the cloud outbox and inbox, the message archive | Cloud |
-| Configuration | Rule sets, decision types, approver mapping, prompts, model roles, message schemas, release contracts; source control with a runtime copy in each zone | Both |
+| Configuration | Workflow definitions, rule sets, decision types, approver mapping, prompts, model roles, message schemas, release contracts; source control with a runtime copy in each zone | Both |
 | System-of-record connectors | Read interfaces, change feeds and read-back of committed changes; no commit credentials | Local |
 | Action executor | Non-binding actions (request, cancel, status) under its own identity with idempotency keys | Local; optional instance in the cloud zone for partner-side actions |
 | Boundary gateway | The only path between the zones: opens every connection, applies schema validation and the release check | Local |
@@ -76,13 +76,13 @@ Building blocks are grouped into deployment units. A block gets its own unit whe
 | --- | --- | --- | --- |
 | `decision-service` | Decision API and events, decision service | Local | Serves users and holds the decision state |
 | `workflow-host` | Workflow host, signal intake, bounded agents, runtime guardrails | Both | Processes untrusted content and model output; holds no credentials for systems of record or actions |
-| `tool-gateway` | Tool gateway, rules service, calculation adapters, retrieval | Both | Enforces manifests and access filters outside the agent runtime; rule sets are released on their own. Rule sets for safety-relevant functions can move to their own unit so that they can be qualified independently |
+| `tool-gateway` | Tool gateway, rules service, calculation adapters, retrieval | Both | Enforces manifests and access filters outside the agent runtime; rule sets are released on their own. Rule sets for safety-relevant functions run in their own unit so that they can be qualified independently |
 | `connector-host` | System-of-record connectors | Local | Holds the read credentials of the systems of record |
 | `action-executor` | Action executor | Local (cloud optional) | Holds the only identity that can call action interfaces |
 | `boundary-gateway` | Boundary gateway | Local | Holds the only local identity for the exchange queues |
 | `exchange-relay` | Exchange relay | Cloud | Dispatches the cloud outbox; applies inbound messages to the exchange store |
 | `partner-exchange` | Partner exchange backend and mailbox intake | Cloud | Internet-facing through the partner gateway; partitioned per partner |
-| `notification-service` | Notification service | Cloud | Own permissions for chat and e-mail |
+| `notification-service` | Notification service | Cloud | Own permissions for Teams activity feed notifications and e-mail, with a link only |
 | `evaluation-runner` | Evaluation part of guardrails and evaluation | Local | Batch workload; runs without action tools and without hand-offs |
 | Platform services | Model serving, databases, queues, registry, monitoring | Both | Operated by the platform team with their own lifecycle |
 
@@ -92,6 +92,8 @@ Systems of record stay authoritative for operational data. The solution owns eve
 
 ```mermaid
 erDiagram
+    accTitle: Information model of the solution
+    accDescr: A signal is interpreted as at most one candidate event, which is validated as at most one validated event. Validated events open or update a case. A case has runs and holds actions. A run evaluates options and produces at most one proposal version. Proposal versions belong to a decision, which requires approvals. Each proposal version is handed off as at most one hand-off, which is reconciled by reconciliation records. Audit records reference evidence items by hash.
     SIGNAL ||--o| CANDIDATE_EVENT : "interpreted as"
     CANDIDATE_EVENT ||--o| VALIDATED_EVENT : "validated as"
     VALIDATED_EVENT }o--|| CASE : "opens or updates"
@@ -100,7 +102,7 @@ erDiagram
     RUN ||--o| PROPOSAL_VERSION : "produces"
     PROPOSAL_VERSION }o--|| DECISION : "belongs to"
     DECISION ||--o{ APPROVAL : "requires"
-    DECISION ||--o| HANDOFF : "is handed off as"
+    PROPOSAL_VERSION ||--o| HANDOFF : "is handed off as"
     HANDOFF ||--o{ RECONCILIATION : "is reconciled by"
     CASE ||--o{ ACTION : "holds"
     AUDIT_RECORD }o--o{ EVIDENCE_ITEM : "references by hash"
@@ -122,10 +124,12 @@ erDiagram
 
 ## 3.7 End-to-end flow
 
-The flow below follows a partner message from the cloud zone to a reconciled commit. A change detected through the change feed of a system of record enters at step 7 and follows the same path, without the cloud zone.
+The two diagrams below follow a partner message from the cloud zone to a reconciled commit; step numbers continue from the first to the second. A change detected through the change feed of a system of record enters at step 7 and follows the same path, without the cloud zone.
 
 ```mermaid
 sequenceDiagram
+    accTitle: End-to-end flow, part 1, from a partner message to a proposal version
+    accDescr: In the cloud zone, intake screens a partner message, extracts a candidate event as data and writes it to the outbox for the exchange queues. The boundary gateway in the local zone opens the connection, receives the candidate and commits the receipt in the inbox. The workflow takes the candidate as untrusted input, checks its references and sender against the system of record, runs the agent step through the tool gateway, has the options evaluated and ranked, and submits a proposal version with evidence and hash to the decision service.
     autonumber
     participant PA as Partner
     participant CI as Cloud intake
@@ -134,28 +138,36 @@ sequenceDiagram
     participant WF as Workflow and agent
     participant TG as Tool gateway and rules
     participant DS as Decision service
-    participant AP as Approver
-    participant CM as Committer
-    participant CH as Read connector
-    participant SR as System of record
     PA->>CI: Message or API call
     CI->>CI: Screen, extract candidate event as data
     CI->>Q: Candidate event (outbox)
     BG->>Q: Receive (local zone opens the connection)
     BG->>BG: Envelope and schema, receipt in the inbox
     WF->>BG: Take the candidate from the inbox (untrusted input)
-    WF->>TG: Validate candidate against the system of record
+    WF->>TG: Check references and sender against the system of record
     WF->>TG: Agent step: tool calls within the manifest
     WF->>TG: Evaluate nominated options and rank them
     WF->>DS: Proposal version with evidence and hash
+```
+
+```mermaid
+sequenceDiagram
+    accTitle: End-to-end flow, part 2, from the proposal version to a reconciled commit
+    accDescr: The decision service queues the proposal version to the accountable approver, whose approval is bound to the version and hash. It re-checks sources and rules and hands the approved values with the hand-off ID to the committer, who commits in the system's own interface. The decision service reads the change back by hand-off ID through the read connector, receives it with time, author and versions, and reconciles it with the approval.
+    autonumber 11
+    participant DS as Decision service
+    participant AP as Approver
+    participant CM as Committer
+    participant CH as Read connector
+    participant SR as System of record
     DS->>AP: Queued to the accountable approver
     AP->>DS: Approval bound to version and hash
     DS->>DS: Re-check sources and rules
-    DS->>CM: Hand-off with approved values and decision ID
+    DS->>CM: Hand-off with approved values and its ID
     CM->>SR: Commit in the system's own interface
-    DS->>CH: Read back by decision ID
+    DS->>CH: Read back by hand-off ID
     CH->>SR: Read the committed change
-    CH-->>DS: Committed values with versions
+    CH-->>DS: Committed change with time, author and versions
     DS->>DS: Reconcile with the approval
 ```
 
@@ -163,13 +175,13 @@ sequenceDiagram
 | --- | --- | --- |
 | 1 to 3 | Cloud | The partner exchange receives the message. Intake screens it before a model reads it, passes it to the extraction model as delimited data and writes a candidate event to the outbox. The relay sends it to its queue. |
 | 4 and 5 | Local | The boundary gateway receives the candidate, validates envelope and schema and commits the receipt in the inbox before it completes the message. Content from the cloud zone is untrusted. |
-| 6 and 7 | Local | The workflow takes the candidate from the inbox and validates it against the system of record in its own transaction, outside any queue lock. Only a validated event opens or updates a case. |
+| 6 and 7 | Local | The workflow takes the candidate from the inbox and, before any run is opened, checks its references and sender against the system of record through the validation tool of its workflow definition, in its own transaction and outside any queue lock. Only a validated event opens or updates a case; the facts it reports stay reports of the sender until a system of record shows them. |
 | 8 and 9 | Local | The agent step explores within its manifest and nominates candidates. The rules service evaluates them and ranks the feasible options by the objective of the use-case owner. |
 | 10 to 12 | Local | The decision service registers the proposal version, resolves the approver and queues the decision. The approval is bound to the version and its hash. |
 | 13 and 14 | Local | The decision service re-checks sources and rules and hands the approved change to the committer. |
 | 15 to 19 | Local | The committer commits in the system of record. The decision service reads the change back through a read connector, at the interval set for the decision type, and reconciles it with the approval. |
 
-Every step writes audit records to the decision log in the same local transaction as its state change ([decision log](06-decision-log-and-observability.md)).
+Steps in the local zone write their audit records in the same local transaction as their state change ([decision log](06-decision-log-and-observability.md)). Steps 1 to 3 are recorded in the cloud zone and reach the decision log later through the zone exchange, with their original time stamps ([records in the cloud zone](06-decision-log-and-observability.md#records-in-the-cloud-zone)). The commit in step 15 happens in the system of record; the decision log records the hand-off and the read-back, not the commit itself.
 
 ## 3.8 Mapping a use case to the building blocks
 
@@ -177,10 +189,12 @@ The framework stays generic; a use case is expressed in configuration and a smal
 
 | Item | Question to answer | Realised in |
 | --- | --- | --- |
-| Trigger and signals | Which changes start the work, from which source? | Signal intake, connector change feeds, partner message types |
+| Purpose and applicability | What is the capability for, who is affected and how could it be misused? Which laws and rules apply, in which version, and in which role does the organisation act under each? | Applicability record, reviewed before the first release ([evaluation and governance](14-evaluation-and-governance.md#148-regulatory-considerations)) |
+| Trigger and signals | Which changes start the work, from which source? | Workflow definition (trigger); signal intake, connector change feeds, partner message types |
 | Validation | Against which system of record is a candidate validated? | Validation step of the workflow, read connector |
 | Data classes and zone | Which classes does each step read; where must it run? | Placement rule, deployment configuration |
 | Calculations | Which numbers are needed, from which engine? | Calculation adapters |
+| Candidate options | Which options exist without an agent, from which catalogue or query? | Candidate provider of the workflow definition |
 | Rule sets | Which checks decide feasibility; who owns them? | Rules service |
 | Ranking objective | In which order are feasible options preferred? | Rules service |
 | Agent role and decision right | What may the agent explore, nominate or draft? Up to which right (R0 to R3)? | Agent specification and tool manifest |
