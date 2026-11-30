@@ -39,7 +39,7 @@ The matrix below is the default for the deployment units. Every row is tested ([
 
 | Identity | May call | Must not call |
 | --- | --- | --- |
-| `workflow-host` (local) | Tool gateway, with a run token or, for the validation tool of its workflow definition, under its own identity; model endpoints of its zone; its own tables, the inbox, the outbox and the action request table in the operational store; the run registration interface of `decision-service`; read access to the released references | Systems of record, action interfaces, exchange queues, any commit interface |
+| `workflow-host` (local) | Tool gateway, with a run token or, for the validation tool of its workflow definition, under its own identity; model endpoints of its zone; its own tables, the inbox, the outbox and the action request table in the operational store; the run registration interface of `decision-service`; the released references | Systems of record, action interfaces, exchange queues, any commit interface |
 | `tool-gateway` (local) | Read APIs of `connector-host`; retrieval index; the embedding model endpoint for retrieval; calculation adapters on scenario copies; rule sets; the run registration interface of `decision-service`, for withdrawn sources | Action interfaces, commit interfaces, exchange queues, language model endpoints |
 | `connector-host` | Read interfaces, change feeds and read-back of the systems of record; its inbox table for change feeds | Any write or commit interface of a system of record |
 | `action-executor` | Its action request table in the operational store; request, cancel and status interfaces of qualified non-binding actions | Commit interfaces; any other write to a system of record |

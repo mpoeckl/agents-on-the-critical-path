@@ -21,7 +21,7 @@ Numbers shown to an accountable person (dates, quantities, limits, costs) and fe
 ## Consequences
 
 - The value of an agent is measured against a real baseline, not against manual work alone.
-- Losing the model degrades the solution to the rules-only flow instead of stopping it.
+- Losing the model does not stop the solution: the rules-only flow takes over where the decision type enables the fallback; otherwise new cases are escalated.
 - Use-case owners must state their rules and ranking objective explicitly, which takes effort but makes decisions explainable.
 
 ## Alternatives considered

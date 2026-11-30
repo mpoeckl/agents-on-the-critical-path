@@ -25,7 +25,7 @@ A decision holds one current proposal version at a time. When a version is super
 ```mermaid
 stateDiagram-v2
     accTitle: Decision lifecycle
-    accDescr: State diagram of a decision. From Proposed it awaits a decision or is escalated. From Awaiting decision it is approved, rejected, closed without change or expired, or returns to Proposed when its version is superseded. An approved decision is handed off after the re-check. The read-back leads to committed as approved, committed with deviation, conflict or outcome unknown, handled as in the tables of sections 5.2 and 5.4. Closed, rejected, expired and escalated are final.
+    accDescr: State diagram of a decision. From Proposed it awaits a decision or is escalated. From Awaiting decision it is approved, rejected, closed without change or expired. An approved decision is handed off after the re-check, or returns to Proposed when the re-check fails. The read-back leads to committed as approved, committed with deviation, conflict or outcome unknown, handled as in the table of section 5.4. A superseded version returns the decision to Proposed, as stated below the diagram. Closed, rejected, expired and escalated are final.
     state "Proposed" as Proposed
     state "Awaiting decision" as Awaiting
     state "Approved" as Approved
@@ -40,34 +40,32 @@ stateDiagram-v2
     state "Escalated" as Escalated
     [*] --> Proposed
     Proposed --> Awaiting : approver resolved
-    Proposed --> Escalated : no supported option after recalculation
-    Awaiting --> Approved : approvals for one option of the version
-    Awaiting --> Proposed : version superseded
+    Proposed --> Escalated : no supported option
+    Awaiting --> Approved : one option approved
     Awaiting --> Rejected : all options rejected
     Awaiting --> Closed : no change needed
     Awaiting --> Expired : deadline passed
     Approved --> HandedOff : re-check passed
-    Approved --> Proposed : version superseded, or re-check failed
+    Approved --> Proposed : re-check failed
     Approved --> Expired : approval validity passed
     HandedOff --> AsApproved : read-back matches
     HandedOff --> Deviation : read-back differs
-    HandedOff --> Conflict : base versions changed, or committed after the validity
-    HandedOff --> Unknown : no candidate by the read-back deadline, several, or incomplete evidence
-    HandedOff --> Proposed : version superseded before the commit
+    HandedOff --> Conflict : base changed or late commit
+    HandedOff --> Unknown : no candidate, several, or incomplete evidence
     AsApproved --> Closed
-    Deviation --> Closed : reason and disposition
-    Deviation --> Proposed : correction requested, version superseded
-    Conflict --> Closed : re-assessed, new run if needed
-    Unknown --> HandedOff : record named or found, read back again
-    Unknown --> Expired : nothing was committed
-    Unknown --> Closed : closed as not verified by the escalation owner
+    Deviation --> Closed : disposition recorded
+    Deviation --> Proposed : correction requested
+    Conflict --> Closed : re-assessed
+    Unknown --> HandedOff : record named or found
+    Unknown --> Expired : committer confirms no commit
+    Unknown --> Closed : not verified, by the escalation owner
     Closed --> [*]
     Rejected --> [*]
     Expired --> [*]
     Escalated --> [*]
 ```
 
-Not shown: closing a case as handled outside the solution closes its open decisions from any state ([section 5.6](#56-case-level-outcomes)).
+Not shown: a superseded version returns the decision to Proposed from Awaiting decision, Approved or Handed off (before the commit); closing a case as handled outside the solution closes its open decisions from any state ([section 5.6](#56-case-level-outcomes)).
 
 | Stage | Rule |
 | --- | --- |
@@ -179,7 +177,7 @@ An operation qualifies for R3 only if all of the following apply. A low value al
 ```mermaid
 stateDiagram-v2
     accTitle: States of a non-binding action
-    accDescr: State diagram of a non-binding action with the states requested, accepted, refused, outcome unknown, cancellation pending, cancelled, expired and converted by a person. A status query under the same key resolves an unknown outcome. The rules below describe every transition. Refused, cancelled, expired and converted are final.
+    accDescr: State diagram of a non-binding action with the states requested, accepted, refused, outcome unknown, cancellation pending, cancelled, expired and converted by a person. A status query under the same key resolves an unknown outcome or a pending cancellation to the state that the counterparty reports, as stated below the diagram. Refused, cancelled, expired and converted are final.
     state "Requested" as Requested
     state "Accepted" as Accepted
     state "Refused" as Refused
@@ -190,21 +188,15 @@ stateDiagram-v2
     state "Converted by a person" as Converted
     [*] --> Requested : rules passed, key assigned
     Requested --> Accepted : confirmed
-    Requested --> Refused : refused, or a check at dispatch failed
+    Requested --> Refused : refused, or check at dispatch failed
     Requested --> Unknown : no response
     Unknown --> Accepted : status query
-    Unknown --> Refused : status query
-    Unknown --> Cancelled : status query
-    Unknown --> Expired : status query
-    Unknown --> Converted : status query
     Unknown --> Requested : not found, resent with the same key
     Requested --> Cancelling : no longer needed
     Unknown --> Cancelling : no longer needed
     Accepted --> Cancelling : no longer needed
     Cancelling --> Cancelled : confirmed, or never sent
     Cancelling --> Expired : expiry time passed or reported
-    Cancelling --> Converted : status query
-    Cancelling --> Refused : status query
     Accepted --> Expired : expiry time reached
     Accepted --> Converted : binding commit by a person
     Refused --> [*]
@@ -212,6 +204,8 @@ stateDiagram-v2
     Expired --> [*]
     Converted --> [*]
 ```
+
+Not shown: a status query under the same key can also resolve Outcome unknown to Refused, Cancelled, Expired or Converted by a person, and Cancellation pending to Refused or Converted by a person, as the counterparty reports.
 
 Client applications and records use the codes `Requested`, `Accepted`, `Refused`, `OutcomeUnknown`, `CancellationPending`, `Cancelled`, `Expired` and `Converted`.
 
@@ -234,7 +228,7 @@ Client applications and records use the codes `Requested`, `Accepted`, `Refused`
 | Closed, reconciled | A decision was committed as approved, or a deviation was accepted | Case closes when no other decision is open |
 | Closed, no action (`no-change`) | The approver decided that no change is needed, for example to accept a delay | Reason recorded; no hand-off |
 | Closed, not verified (`not-verified`) | The read-back could not establish the outcome of a hand-off, and the escalation owner closed the decision with a reason | Recorded as not verified; never counted as reconciled |
-| Escalated | No supported option, or a decision ended as rejected or expired and no new run was requested | Routed to the escalation owner of the decision type; non-binding actions are cancelled |
+| Escalated | No supported option; a new case while the agent step cannot run and the fallback is not enabled ([section 5.8](#58-decision-type-configuration)); or a decision ended as rejected or expired and no new run was requested | Routed to the escalation owner of the decision type; non-binding actions are cancelled |
 | Handled outside the solution (`handled-outside`) | The escalation owner decides to continue with existing procedures | Reason recorded; open decisions close, their hand-offs become invalid and open actions are cancelled |
 
 ## 5.7 Recovery rules
@@ -268,7 +262,7 @@ Each decision type is declared in configuration and released like code; each rel
 | Read-back | Required for every decision type with a hand-off: matching rule (reference field, or object, user and time window), polling interval and read-back deadline ([section 5.4](#54-read-back-and-reconciliation)) |
 | R3 switch and limits | Whether non-binding actions are allowed; the limits rule set, with the scope of each limit (per case, per decision type or per counterparty) |
 | Escalation owner | Who receives escalated cases ([section 5.6](#56-case-level-outcomes)), decisions whose outcome stays unknown and partner-side items that the reconciliation between the zones cannot match |
-| Rules-only fallback | Whether the rules-only flow replaces the agent step when the agent step is switched off, a model endpoint is unavailable or a run is stopped ([rules-only flow](04-agent-and-rules-framework.md#49-the-rules-only-flow)); otherwise the case is escalated |
+| Rules-only fallback | Whether the rules-only flow replaces the agent step when the agent step is switched off, a model endpoint is unavailable or a run is stopped ([rules-only flow](04-agent-and-rules-framework.md#49-the-rules-only-flow)); otherwise new cases are escalated |
 | Switches | Agent step, R3 and intake on or off, and suspension of the decision type; changed through the Decision API for an emergency stop ([deployment and operations](13-deployment-and-operations.md#134-configuration-management)) |
 | Retention class | Retention of evidence content for this decision type |
 
