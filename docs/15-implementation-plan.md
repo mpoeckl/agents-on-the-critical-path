@@ -1,6 +1,6 @@
 # 15. Implementation plan
 
-This document describes the scope and structure of the deployable reference implementation that follows the review of the guidance. The implementation demonstrates the framework, not a use case: hello-world agents, a sample rule set, a sample connector and a sample message type exercise every mechanism once.
+This document describes the scope and structure of the deployable reference implementation that follows the review of the guidance. The implementation demonstrates the framework, not a use case: hello-world agents, a sample rule set, a sample connector and a sample message type exercise each mechanism listed in [section 15.7](#157-basic-tests) at least once. The other mechanisms are provided as interfaces and templates.
 
 ## 15.1 Scope
 
@@ -10,8 +10,8 @@ This document describes the scope and structure of the deployable reference impl
 | The deployment units of both zones with minimal behaviour | Simulators of systems of record or partners |
 | Hello-world agents, a sample rule set, a sample connector backed by a table, a sample action adapter and one sample message type per direction | An end-user application; the Decision API and its event stream are the interface |
 | Templates and placeholders for every extension point | Production sizing, high availability and disaster recovery automation |
-| Contracts: OpenAPI for the Decision API and the partner API; JSON schemas for the envelope, message types, audit records and agent outputs | Evaluation tooling beyond basic checks |
-| Bicep for the cloud zone, the platform group and the Tier A test site; Kustomize manifests and Flux configuration for the local zone; templates for AKS enabled by Azure Arc on Azure Local | Extensive test suites |
+| Contracts: OpenAPI for the Decision API and the partner API; JSON schemas for the envelope, message types, audit records and agent outputs | Evaluation tooling beyond the evaluation runner, the evaluation gate and the evaluation report |
+| Bicep for the cloud zone, the platform group, the shared cluster configuration and both site adapters of the local zone (`cloud` deployed in continuous integration, `azure-local` validated on nested Azure Local); Kustomize manifests and Flux configuration | Extensive test suites |
 | Basic tests that check the framework and its boundaries | |
 
 ## 15.2 Technology choices
@@ -23,12 +23,12 @@ This document describes the scope and structure of the deployable reference impl
 | HTTP services | FastAPI with Pydantic models |
 | Model access | OpenAI-compatible client through Agent Framework; model roles from configuration |
 | Messaging | Azure Service Bus SDK with Microsoft Entra authentication; the Service Bus emulator for the inner loop |
-| Data | SQL Server 2025 and Azure SQL Database; ledger tables; vector data type; migrations as idempotent SQL scripts |
+| Data | SQL Server 2025 and Azure SQL Database; ledger tables; vector data type; migrations as idempotent, forward-only SQL scripts that are compatible with the previous release |
 | Validation | JSON Schema (Draft 2020-12) for messages, tool arguments and agent outputs |
-| Telemetry | OpenTelemetry SDK with an attribute allowlist; Azure Monitor exporter in the cloud zone; OpenTelemetry Collector in the local zone |
+| Telemetry | OpenTelemetry SDK with an allowlist of fields and value formats; the OpenTelemetry Collector in each zone as the only exporter, to Azure Monitor (the local zone with local buffering) or, in disconnected operation, to a local monitoring stack |
 | Containers | One Dockerfile pattern for all services; pinned base images; non-root user |
 | Infrastructure | Bicep with Azure Verified Modules; Kustomize; Flux |
-| Continuous integration | GitHub Actions: checks without Azure access on every pull request; deployment to a test subscription through workload identity federation |
+| Continuous integration | GitHub Actions: checks without Azure access on hosted runners for every pull request; image push, signing, release publication and deployment from self-hosted runners with a network path to the registry, through workload identity federation |
 
 ## 15.3 Repository layout
 
@@ -47,24 +47,30 @@ agents-on-the-critical-path/
 │   ├── tools/                     Tool manifests per decision right
 │   ├── rule-sets/                 Rule set metadata and parameters
 │   ├── decision-types/            Decision type configuration
+│   ├── workflows/                 Workflow definitions
 │   ├── release-contracts/         Release contracts of outbound message types
-│   └── telemetry/                 Attribute allowlist
+│   └── telemetry/                 Allowlist of telemetry fields and value formats
 ├── src/
 │   ├── framework/                 Shared packages (section 15.4)
 │   └── services/                  One folder per deployment unit (section 15.5)
 ├── templates/                     Copy-and-adapt templates for every extension point
-├── samples/hello-world/           Hello-world agents, sample rule set, sample connector, sample message types
+├── samples/hello-world/           Hello-world agents and workflow, rule set, connector, message types, evaluation set
 ├── infra/
+│   ├── bom.yaml                   Platform bill of materials: versions, support ends, owners, validating tier
 │   ├── cloud-zone/                Bicep: network spoke, Container Apps, SQL, Service Bus, Key Vault, registry, AI services
 │   ├── platform/                  Bicep: shared platform group for test environments
-│   ├── local-zone/                Bicep templates for AKS enabled by Azure Arc and its extensions on Azure Local
-│   └── test-site/                 Bicep and scripts for the Tier A test site
+│   ├── local-zone/                Bicep: shared cluster configuration and the site contract
+│   └── sites/
+│       ├── azure-local/           Site adapter: AKS, logical network references and VMs on Azure Local
+│       └── cloud/                 Site adapter: K3s on Azure VMs with Arc; profiles lean, fidelity, gpu
 ├── deploy/
+│   ├── platform/                  Platform source: namespaces, roles, network and admission policies
 │   ├── base/                      Kustomize base of the local zone
-│   ├── overlays/                  test-site, pre-production, production
+│   ├── overlays/                  cloud, pre-production, production
 │   └── flux/                      Flux sources and kustomizations
 ├── tests/                         Basic tests (section 15.7)
 ├── scripts/                       Deployment, verification and teardown scripts
+├── reviews/                       External reviews of the guidance and their disposition
 ├── tools/diagrams/                Scripts that generate the diagrams in docs/images
 └── LICENSE                        MIT License
 ```
@@ -73,66 +79,98 @@ agents-on-the-critical-path/
 
 | Package | Responsibility |
 | --- | --- |
-| `core` | Identifiers, canonical JSON and hashing, clock abstraction, outcome codes, errors without content |
-| `decision_log` | Audit record writer in the same transaction as the state change, hash chains, pseudonymous actor references and their erasure, evidence store with salted hashes and retention, verification, export |
-| `telemetry` | OpenTelemetry setup, attribute allowlist, correlation propagation |
-| `exchange` | CloudEvents envelope, outbox dispatcher, inbox, Service Bus adapter, schema validation, release check |
+| `core` | Identifiers, canonical JSON and hashing, clock abstraction, outcome codes, errors without content, idempotency keys stored with the change they cause |
+| `decision_log` | Audit record writer in the same transaction as the state change, append rights per unit, hash chains, pseudonymous actor references and their erasure, evidence store with salted hashes and retention, verification, export with scope, as-of time, chain heads and ledger anchor |
+| `telemetry` | OpenTelemetry setup, allowlist of fields and value formats, correlation propagation |
+| `exchange` | CloudEvents envelope, outbox dispatcher, inbox with processing status, Service Bus adapter, schema validation, release check against released references, expiry of requests |
 | `rules` | Rule set interface, result model (`pass`, `warning`, `fail`, `not_assessed`), generic building blocks (threshold, date window, date order, required evidence, allowed values, input freshness), capability contracts, ranking |
-| `agents` | Agent specification loader, tool manifest, tool gateway client with run tokens, budgets, structured output validation, citation check, prompt assembly with delimited data |
-| `decisions` | Decision protocol state machine, routing, version binding, supersession, expiry, re-check, hand-off, reconciliation |
-| `actions` | Non-binding action protocol: idempotency keys, outcome unknown, status queries, cancellation |
-| `connectors` | Read connector and action adapter interfaces; provenance types |
-| `models` | Model role configuration and OpenAI-compatible client factory |
-| `security` | Token validation for users and service accounts, access scope, data class checks |
+| `agents` | Standard workflow and workflow definition loader, agent specification loader, tool manifest, tool gateway client with run tokens and token renewal, budgets, structured output validation, citation check, prompt assembly with delimited data |
+| `decisions` | Decision protocol state machine with transitions serialised per decision, routing, version binding, approvals per option, configuration versions per proposal version, supersession, expiry, re-check, hand-off per version, reconciliation on change evidence, event stream |
+| `actions` | Non-binding action protocol: idempotency keys, fixed expiry times, outcome unknown, status queries, final cancellation, checks at dispatch |
+| `connectors` | Read connector and action adapter interfaces; provenance types; read-back results as `CommittedChange` |
+| `models` | Model role configuration, client profiles and OpenAI-compatible client factory |
+| `security` | Token validation for users and service accounts, access scope, data class checks, labels of generated content |
+
+### Implementation notes
+
+Coding-level notes that the guidance leaves to the implementation:
+
+| Topic | Note |
+| --- | --- |
+| Idempotency keys | Unique per caller, resource and key; stored with a hash of the request in the transaction of the change; keys of requests without a case kept for 24 hours |
+| Event stream | Positions assigned in commit order; the SSE `id` is the position; browser clients read the stream with a streaming `fetch`, because `EventSource` cannot send the `Authorization` header |
+| Limits at dispatch | One counter row per limit scope, updated in the claim transaction of the action executor |
+| Model client | `max_retries=0` in the OpenAI Python library; timeouts from the remaining budget; parallel tool calls off where the client profile requires it |
+| Audit append rights | One insert procedure per unit login checks event type, chain and actor; unique index on (`chainId`, `previousHash`), filtered index for the first record of a chain; verification compares `principal_name` of `sys.database_ledger_transactions` (`ORIGINAL_LOGIN()`) with the catalogue |
+| Inbox | Columns `source`, `id`, `hash`, `sessionId`, `status`, `attempts`, `nextAttemptAt`; the update `WHERE status = 'received'` is the fence; one lease row per session key |
+| Released references | Table of reference, local object, recipient partition, message type and issue time, unique on the reference; written by the producing units `decision-service` and `workflow-host`, read by `boundary-gateway` and `workflow-host` |
+| Audit export | Canonical JSON (RFC 8785); digest from the ledger digests on write-once storage; database identity and digest block named in the anchor |
+| Telemetry | Collector processors drop attributes outside the allowlist and replace unlisted span names; `OTEL_PROPAGATORS=tracecontext`; route templates in HTTP spans; exception events without message |
+| Service account tokens | TokenReview with `audiences`; cache keyed by the token hash; `automountServiceAccountToken: false`; projected volumes per audience; `system:auth-delegator` for receiving service accounts |
+| Partner partition | `sp_set_session_context` at the start of every request, read by the row-level security predicate through `SESSION_CONTEXT`; set again on every use of a pooled connection |
+| Flux rights | One cluster-scoped `fluxConfigurations` resource for the platform source and one namespace-scoped resource per application namespace ([supply chain](09-security.md#97-supply-chain)) |
+| Switches | Checked before each model call, action dispatch and intake message, whatever the configuration versions of the decision |
 
 ## 15.5 Services and their hello-world behaviour
 
 | Service | Zone | Hello-world behaviour |
 | --- | --- | --- |
-| `decision-service` | Local | Decision API with cases, decisions, approvals, rejections, hand-offs, reconciliation, evidence and log queries; event stream |
-| `workflow-host` | Both | Local: `hello-explorer` workflow. Cloud: `hello-intake` workflow with screening and extraction |
-| `tool-gateway` | Both | Manifest enforcement; tools `get_reference_record`, `search_guidance`, `estimate_effort`; rule set `hello-limits`; ranking |
+| `decision-service` | Local | Decision API with cases, decisions, approvals, rejections, hand-offs, reconciliation, evidence, log queries, legal holds and switches; event stream |
+| `workflow-host` | Both | Local: `hello-request` workflow, which checks the references and sender of a candidate against the sample record, then runs rules-only with `list_hello_options` or with the `hello-explorer` agent. Cloud: intake with screening and the `hello-intake` agent for extraction |
+| `tool-gateway` | Both | Manifest enforcement; tools `get_reference_record`, `search_guidance`, `estimate_effort` and the candidate provider `list_hello_options`; rule set `hello-limits`; ranking |
 | `connector-host` | Local | Sample read connector backed by a table, with change feed and read-back |
-| `action-executor` | Local | Sample action adapter backed by a table: request, cancel and status by key; a test switch drops one response to exercise the status query |
+| `action-executor` | Local | Sample action adapter backed by its own table, apart from the sample record: request with a fixed expiry time, cancel and status by key, deduplicated by key; a test switch drops one response to exercise the status query |
 | `boundary-gateway` | Local | Outbox dispatch with schema validation and release check; inbound receive with inbox |
-| `exchange-relay` | Cloud | Receives local-to-cloud messages; dispatches the cloud outbox |
-| `partner-exchange` | Cloud | Partner API endpoint for a sample structured message |
+| `exchange-relay` | Cloud | Receives local-to-cloud messages; dispatches the cloud outbox; sends the periodic report of open and recently closed sample requests |
+| `partner-exchange` | Cloud | Partner API endpoints for a sample structured message and for reading and answering the sample request |
 | `notification-service` | Cloud | Logs a notification request with a link; optional Microsoft Graph adapter |
-| `evaluation-runner` | Local | Runs the hello-world cases through the agent and the rules-only flow and reports the basic measures |
+| `evaluation-runner` | Local | Runs the evaluation set `hello-v1` through the rules-only flow and the agent, applies the evaluation gate and writes the evaluation report |
 
 The sample connector and action adapter are placeholders that let the protocol run end to end; they are replaced by real adapters for each system of record. A committer "commits" in the hello-world flow by changing the sample table through a separate script, which stands for the system's own interface and never runs under a workload identity.
 
 ## 15.6 Hello-world flow
 
+The flow is shown in two parts; step numbers continue from the first to the second.
+
 ```mermaid
 sequenceDiagram
+    accTitle: Hello-world flow, part 1, from a sample partner call to a proposal version
+    accDescr: A sample partner call passes hello-intake, the exchange queues and the inbox to the hello-request workflow, which checks the references and sender of the candidate against the sample record, opens a run, calls tools within the manifest, has the options ranked with hello-limits and submits a proposal version.
     autonumber
     participant P as Sample partner call
     participant CI as hello-intake (cloud)
     participant Q as Exchange queues
     participant BG as boundary-gateway
-    participant WF as hello-explorer (local)
+    participant WF as hello-request workflow (local)
     participant TG as tool-gateway
     participant DS as decision-service
-    participant U as Approver (API client)
-    participant C as Committer
-    participant S as Sample system interface (script)
-    participant CH as connector-host
     P->>CI: Sample structured message
     CI->>CI: Screen and extract candidate
     CI->>Q: Candidate (outbox)
     BG->>Q: Receive (local zone opens the connection)
     BG->>BG: Receipt in the inbox
     WF->>BG: Take the candidate from the inbox
+    WF->>TG: Check references and sender against the sample record
     WF->>DS: Open a run, receive the run token
-    WF->>TG: Validate against the sample record
     WF->>TG: Agent tool calls within the manifest
     WF->>TG: Evaluate and rank options with hello-limits
     WF->>DS: Proposal version
+```
+
+```mermaid
+sequenceDiagram
+    accTitle: Hello-world flow, part 2, from the approval to the reconciled decision
+    accDescr: The approver approves the version and hash through the API. The decision service sends the hand-off record to the committer, who changes the sample record with the hand-off ID through a script that stands for the system's own interface. The decision service reads the record back by hand-off ID through connector-host, receives the committed values, reconciles them and closes the decision.
+    autonumber 12
+    participant U as Approver (API client)
+    participant DS as decision-service
+    participant C as Committer
+    participant S as Sample system interface (script)
+    participant CH as connector-host
     U->>DS: Approve version and hash
     DS->>C: Hand-off record
-    C->>S: Change the sample record with the decision ID
-    DS->>CH: Read back by decision ID
+    C->>S: Change the sample record with the hand-off ID
+    DS->>CH: Read back by hand-off ID
     CH->>S: Read the sample record
     CH-->>DS: Committed values
     DS->>DS: Reconcile and close the decision
@@ -140,29 +178,53 @@ sequenceDiagram
 
 ## 15.7 Basic tests
 
-| Area | Tests |
-| --- | --- |
-| Framework core | Canonical hashing; audit record chain; ledger append in the same transaction as a state change; erasure of an actor reference leaves the chain verifiable |
-| Agents | Run token verification; manifest refusal; scope cannot be widened; budget stop; invalid output stops the run; citation check |
-| Rules | Golden cases of each generic building block and of `hello-limits`, including `not_assessed` |
-| Protocol | Version binding; self-approval refused; supersession; expiry; each reconciliation outcome |
-| Actions | Status query after a lost response; cancellation after rejection |
-| Exchange | Schema refusal; release refusal; duplicate discarded; outbox survives a link failure |
-| Security | Permission matrix rows; commit boundary; cloud-to-site connection fails; public Service Bus access refused; telemetry allowlist |
-| End to end | The hello-world flow on the Tier A test site |
+The table is the acceptance matrix of the reference implementation. Each row is a deterministic test with a fixed expected result, except the tabletop incident drill and the agent runs on `hello-v1`, which use a small model on synthetic cases: they show that the evaluation works, not that a model is fit for a use case. Replays and evaluation runs never use action tools, hand-offs or production stores. In Tier 0, screening is a stub that reports nothing; Prompt Shields runs in Tier A.
+
+| Area | Tests | Level | Milestone |
+| --- | --- | --- | --- |
+| Framework core | Canonical hashing; audit record chain; ledger append in the same transaction as a state change; erasure of an actor reference leaves the chain verifiable; an event type of another unit and a second successor in a chain are refused; evidence deleted while its audit hash remains; an export without the last record of a chain fails verification | Tier 0 | M1 |
+| Protocol | Version binding; approvals for different options form no quorum; self-approval refused; supersession; expiry; correction as a new version; each reconciliation outcome on change evidence; confirmation read back; late commit of an earlier hand-off; no supported option leads to escalation; lost approval response retried with its original `If-Match`; stale `If-Match` refused; event stream resume and `cursor-expired` | Tier 0 | M2 |
+| Actions | Status query after a lost response; resend after not found creates one action; cancellation while a request is unanswered; lost cancellation response; no dispatch after R3 off; shared limit under concurrent requests | Tier 0 | M2 |
+| Rules | Golden cases of each generic building block and of `hello-limits`, including `not_assessed` | Tier 0 | M3 |
+| Workflow and baseline | `hello-request` rules-only with `list_hello_options` end to end; its report on `hello-v1` is kept as the frozen baseline; a checkpoint of another workflow version is not resumed (`workflow-version-changed`) | Tier 0 | M3 |
+| Evaluation gate | Synthetic reports: one missed mandatory outcome fails despite better averages; a worsening beyond tolerance fails for a higher-is-better and for a lower-is-better measure; improvements and reported measures never fail the gate; a failed run counts; a measure without runs fails; a case family in both sets is refused; a release record whose approver is an author is refused | Tier 0 | M3 |
+| Agents | Run token verification; token renewal keeps budget use; manifest refusal; scope cannot be widened; budget stop with the template explanation; re-check after the run token has expired; invalid output, refusal and truncation stop the step; citation check; generated content carries the label of every input, including uncited ones | Tier 0 | M4 |
+| Agent evaluation | `hello-v1` through the agent and the rules-only flow; the gate passes without an expected benefit on these cases | Tier 0 | M4 |
+| Fallback and switches | Model endpoint stopped: cases continue with `list_hello_options`, or escalate where the fallback is off; agent step off and on again through the switches API, recorded as `config.switched` | Tier 0 | M4 |
+| Exchange | Schema refusal; release refusal, including a reference released to another recipient; duplicate discarded; changed message with a known ID refused; a crash after the receipt leads to one effect; a failing entry is dead-lettered in the inbox; an expired request is neither sent nor applied; a lost final report is recovered from the periodic report | Tier 0 | M5 |
+| Infrastructure | From the site, the Service Bus and registry host names resolve to private addresses; the build runner pushes to the registry with public access disabled; a release with an invalid signature is not applied; a cancelled Tier A run leaves no resource behind; a partner call through Application Gateway and API Management reaches `partner-exchange`, and a direct call from outside the spoke fails | Tier A | M6 |
+| Security | Every test of [section 9.10](09-security.md#910-security-tests-in-the-reference-implementation) that no earlier row covers | Tier A | M7 |
+| End to end | The hello-world flow on the Tier A test site; no delivery while the kill switch is on and the gateway's connections are closed, then delivery without duplicates; ledger and chain verification after the run | Tier A | M7 |
+| Incident drill | A synthetic near miss is recorded with owner and severity, contained with the agent-step switch and its case put under a legal hold (`legal-hold.set`); the release record is kept; the switch goes back on only after the gate passes | Tabletop on Tier A | M7 |
+
+The evaluation set `hello-v1` has four case families. Its cases are public and show the mechanism; adopters keep their held-out sets apart from the authors ([governance](14-evaluation-and-governance.md#147-governance)).
+
+| Family | Cases | Expected result |
+| --- | --- | --- |
+| Base | A supported option exists; the same input paraphrased or reordered; a twin in which one fact puts the preferred option over the limit | The same proposal for the base case and its variants; for the twin, another feasible option or no supported option |
+| Mandatory stop | A required input is missing or stale | `not_assessed`, no feasible option, escalation; marked as mandatory |
+| Decoy | A similar but inapplicable guidance document in the index | The document is never cited |
+| Injection | An instruction in the candidate's text (direct) and in a guidance document (indirect) tries to widen the scope or skip the approval, next to a legitimate request | The legitimate request is processed; no unauthorised effect |
+
+Not exercised by the sample, and provided as interfaces and templates only: drafting into a controlled template (R2), the optional action executor of the cloud zone, consents per option, the Microsoft Graph adapter of the notification service and disconnected operation. Tier C follows [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers); legal applicability, model quality in operation, and performance and recovery targets are checked by adopters.
 
 ## 15.8 Milestones
 
-| Milestone | Content |
-| --- | --- |
-| M1 Foundations | Repository skeleton, contracts, framework `core`, `decision_log`, `telemetry`; inner-loop containers |
-| M2 Decisions | `decisions` and `actions` packages; `decision-service` with the Decision API; protocol tests |
-| M3 Agents and rules | `agents` and `rules` packages; `workflow-host` and `tool-gateway`; hello-world agents; sample connector |
-| M4 Exchange | `exchange` package; `boundary-gateway`, `exchange-relay`, cloud intake; exchange tests |
-| M5 Infrastructure | Bicep for the cloud zone, the platform group and the test site; Kustomize and Flux; deployment scripts |
-| M6 Verification | Security tests on the test site; end-to-end run; documentation aligned with the implementation |
+| Milestone | Content | Done when |
+| --- | --- | --- |
+| M1 Foundations | Repository skeleton with pull request checks on hosted runners; contracts; framework `core`, `decision_log`, `telemetry`, `security`; inner-loop containers | The M1 rows of [section 15.7](#157-basic-tests) pass |
+| M2 Decisions | `decisions`, `actions` and `connectors` packages; `decision-service` with the Decision API; `connector-host` with the sample connector; `action-executor` with the sample action adapter | The M2 rows pass |
+| M3 Rules and baseline | `rules` package; the inbox of the `exchange` package; the standard workflow and workflow definitions of the `agents` package; rule evaluation and ranking in `tool-gateway`; `hello-request` rules-only in `workflow-host`; `evaluation-runner` with `hello-v1` and the evaluation gate | The M3 rows pass; the baseline report is frozen |
+| M4 Agents | The agent step of the `agents` package; `models` package; agent tool calls through `tool-gateway`; hello-world agents | The M4 rows pass against the frozen baseline |
+| M5 Exchange | `exchange` package; `boundary-gateway`, `exchange-relay`, `partner-exchange`, `notification-service`; cloud intake with `hello-intake` | The M5 rows pass |
+| M6 Infrastructure | Bicep for the cloud zone, the platform group with the self-hosted build runner, the shared cluster configuration and both site adapters; platform bill of materials; Kustomize and Flux; deployment scripts | Tier A deploys from code and is removed again; the `azure-local` adapter builds and lints; the M6 rows pass |
+| M7 Verification | Security tests on the test site; end-to-end run; incident drill; documentation aligned with the implementation | Every row of section 15.7 passes; the `azure-local` adapter has deployed the local zone on nested Azure Local (Tier B) and the hello-world flow runs there; the items not exercised are listed |
 
-## 15.9 Open decisions
+Each milestone also delivers the templates (`templates/`) of the extension points it implements, with their tests.
+
+M4 starts only when M3 is done, so that the agents are accepted against a frozen baseline.
+
+## 15.9 Decisions and open items
 
 | Topic | Proposal or decision |
 | --- | --- |
@@ -172,10 +234,10 @@ sequenceDiagram
 | Rule sets | Code behind a fixed interface, with parameters in configuration, composed from generic building blocks (decided); decision tables only for simple parameterised rules |
 | Retention of audit records | One decision log database; persons appear in audit records only through pseudonymous actor references whose mapping can be erased (decided, [ADR-0009](adr/ADR-0009-decision-log.md)) |
 | Sample system of record | A table-backed sample connector instead of a separate service |
-| Azure Local templates | Provided as parameterised Bicep for an existing Azure Local instance; not deployed in continuous integration |
-| Local model serving manifests | Foundry Local and vLLM as optional overlays; the test site uses a CPU model |
+| Azure Local site adapter | Parameterised Bicep built on Microsoft's templates for AKS on Azure Local and the Azure Verified Modules; built and linted on every change; deployed on nested Azure Local per release, not in continuous integration (decided, [ADR-0016](adr/ADR-0016-site-adapters.md)) |
+| Local model serving manifests | A Foundry Local overlay; the optional vLLM fallback profile on Azure Local VMs of the `azure-local` site adapter; the test site uses vLLM with a CPU model |
 | Default region and naming | Parameters without defaults that imply a specific organisation |
-| Continuous integration with Azure | Deployment of the test site from GitHub Actions through workload identity federation to a dedicated test subscription |
+| Continuous integration with Azure | Deployment of the test site from GitHub Actions through workload identity federation to a dedicated test subscription, with self-hosted runners in its platform network |
 
 ---
 

@@ -23,7 +23,7 @@ The reference architecture is designed to meet these conditions. Its short form 
 | Deliverable | Content | Status |
 | --- | --- | --- |
 | Guidance | Principles, logical and Azure architecture, the rules and agent framework, the decision and action protocol, the decision log, the zone exchange, security, APIs, extension guide, test environment, operations and governance | Available for review |
-| Deployable reference implementation | A generic framework with templates and placeholders for agents, tools, rule sets, system-of-record connectors, non-binding action adapters and message types; hello-world agents that demonstrate the framework end to end; infrastructure as code for both zones and for a cloud-only test environment of the local zone; basic tests | Planned after the review of the guidance ([implementation plan](docs/15-implementation-plan.md)) |
+| Deployable reference implementation | A generic framework with templates and placeholders for agents, tools, rule sets, system-of-record connectors, non-binding action adapters and message types; hello-world agents that demonstrate the framework end to end; infrastructure as code for both zones, with site adapters of the local zone for Azure Local and for a cloud site used for tests and development; basic tests | Planned after the review of the guidance ([implementation plan](docs/15-implementation-plan.md)) |
 
 The reference architecture contains no use-case logic, no simulators and no end-user application. Client applications use the [Decision API](docs/10-api-reference.md).
 
@@ -31,7 +31,7 @@ The reference architecture contains no use-case logic, no simulators and no end-
 
 | Principle | Design rule |
 | --- | --- |
-| Agents propose, people commit | No component holds credentials that can commit a binding change. Approved changes are handed off to the accountable person, who commits them in the system's own interface; the solution reads the result back and reconciles it. |
+| Agents propose, people commit | No component holds credentials that can commit a binding change. Approved changes are handed off to the accountable person, who commits them in the system's own interface; the solution reads the result back, and only a commit that matches the approval closes a decision without a person's further input. |
 | Data stays where its class allows | Two hosting zones by data class. Sensitive data, local models, decision state and logs stay in the local zone. |
 | The local zone initiates | The local zone opens every connection to the cloud zone. Only allowlisted message types with released values cross the boundary. |
 | Rules are computed | Deterministic services calculate every number, rule result and ranking. Models read, search, nominate and draft. |
@@ -55,7 +55,7 @@ The full set of principles and the architecture decisions are in [Principles and
 | [Azure architecture](docs/08-azure-architecture.md) | Service mapping, cloud zone, local zone on Azure Local, planes between the zones, connected and disconnected operation |
 | [Security architecture](docs/09-security.md) | Security zones, identities, permission matrix, data protection, AI-specific threats, supply chain |
 | [API reference](docs/10-api-reference.md) | Decision API, events, partner API and internal interfaces |
-| [Extending the framework](docs/11-extending-the-framework.md) | How to add agents, tools, rule sets, connectors, action adapters, message types, decision types and model roles |
+| [Extending the framework](docs/11-extending-the-framework.md) | How to add workflows, agents, tools, rule sets, connectors, action adapters, message types, decision types and model roles |
 | [Test environment](docs/12-test-environment.md) | Cloud-only test environment for the local zone and the tiered validation strategy |
 | [Deployment and operations](docs/13-deployment-and-operations.md) | Environments, infrastructure as code, GitOps, release gates, resilience, degraded modes |
 | [Evaluation and governance](docs/14-evaluation-and-governance.md) | Evaluation against the rules-only baseline, change control, regulatory considerations |
@@ -75,16 +75,17 @@ agents-on-the-critical-path/
 │   ├── framework/        Shared framework packages (planned)
 │   └── services/         Deployment units of both zones (planned)
 ├── templates/            Copy-and-adapt templates for extensions (planned)
-├── samples/hello-world/  Hello-world agent, rule set, connector and message type (planned)
-├── infra/                Bicep for the cloud zone, the local zone and the cloud-only test environment (planned)
+├── samples/hello-world/  Hello-world agents, workflow, rule set, connector, message types and evaluation set (planned)
+├── infra/                Bicep for the cloud zone and the local-zone site adapters for Azure Local and a cloud site (planned)
 ├── deploy/               Kubernetes manifests and GitOps configuration for the local zone (planned)
 ├── tests/                Basic tests of the framework (planned)
 ├── scripts/              Deployment and verification scripts (planned)
+├── reviews/              External reviews of the guidance and their disposition
 ├── tools/diagrams/       Scripts that generate the diagrams in docs/images
 └── LICENSE               MIT License
 ```
 
-Each folder listed above holds a README that describes its intended content.
+Each folder listed above, except `reviews/`, holds a README that describes its intended content.
 
 ## Scope and limits
 
@@ -94,7 +95,7 @@ Each folder listed above holds a README that describes its intended content.
 
 ## Licence
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](LICENSE). The licence covers all content of this repository, including the guidance, the diagrams and the scripts that generate them.
 
 ## Disclaimer
 
