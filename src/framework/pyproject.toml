@@ -3,6 +3,7 @@ name = "critical-path-framework"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "cryptography>=50.0.2",
     "httpx>=0.28.1",
     "opentelemetry-api>=1.45.2",
     "opentelemetry-exporter-otlp-proto-http>=1.45.2",

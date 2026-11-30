@@ -1,0 +1,169 @@
+"""Verify decision-log digests, writer identities and audit exports."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import mssql_python
+import pytest
+from critical_path.core.clock import ManualClock
+from critical_path.core.ids import new_id
+from critical_path.decision_log.digests import FileDigestStore, generate_digest
+from critical_path.decision_log.export import Ed25519Signer, export_bundle, verify_bundle
+from critical_path.decision_log.records import AuditRecord
+from critical_path.decision_log.verification import verify
+from critical_path.decision_log.writer import AuditWriter
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+pytestmark = pytest.mark.integration
+
+
+def _append(
+    cursor: Any,
+    writer: AuditWriter,
+    *,
+    unit: str,
+    event_type: str,
+    case_id: str,
+    action_id: str | None = None,
+    decision_id: str | None = None,
+) -> AuditRecord:
+    return writer.append(
+        cursor,
+        AuditRecord(
+            chain_id=action_id or decision_id or case_id,
+            event_type=event_type,
+            zone="local",
+            correlation_id=new_id("cor"),
+            case_id=case_id,
+            action_id=action_id,
+            decision_id=decision_id,
+            actor={"type": "system", "ref": unit},
+            versions={},
+            evidence=(),
+            outcome="accepted",
+        ),
+    )
+
+
+def _store_latest_digest(
+    sql_connections: Callable[[], mssql_python.Connection], directory: Path
+) -> FileDigestStore:
+    connection = sql_connections()
+    store = FileDigestStore(directory)
+    store.put(generate_digest(connection.cursor()))
+    return store
+
+
+def test_digest_and_verifier_check_chains_and_writer_rights(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_log_writers: dict[str, tuple[str, str]],
+    verifier_sql_connection: mssql_python.Connection,
+    tmp_path: Path,
+) -> None:
+    case_id = new_id("case")
+    clock = ManualClock(datetime(2026, 11, 30, tzinfo=UTC))
+    writer = AuditWriter(clock)
+    workflow = unit_sql_connections["workflow-host"]()
+    _append(
+        workflow.cursor(),
+        writer,
+        unit="workflow-host",
+        event_type="case.opened",
+        case_id=case_id,
+    )
+    workflow.commit()
+    decision = unit_sql_connections["decision-service"]()
+    decision_id = new_id("dec")
+    decision_record = _append(
+        decision.cursor(),
+        writer,
+        unit="decision-service",
+        event_type="decision.queued",
+        case_id=case_id,
+        decision_id=decision_id,
+    )
+    decision.commit()
+
+    digest_store = _store_latest_digest(sql_connections, tmp_path / "digests")
+    digest = digest_store.all()[0]
+    with pytest.raises(FileExistsError):
+        digest_store.put({key: value for key, value in digest.items() if key != "location"})
+    verification = verify(verifier_sql_connection.cursor(), digest_store)
+    assert verification.passed
+    assert verification.record_count >= 2
+    assert verification.chain_count >= 1
+
+    login = decision_log_writers["decision-service"][0]
+    admin = sql_connections()
+    admin.cursor().execute(
+        "UPDATE log.unit_principal SET unit = ? WHERE login_name = ?",
+        "workflow-host",
+        login,
+    )
+    admin.commit()
+    try:
+        failed = verify(verifier_sql_connection.cursor(), digest_store)
+        assert not failed.passed
+        assert "invalid-writer" in failed.failure_codes
+        assert decision_record.chain_id in failed.failed_chains
+    finally:
+        admin.cursor().execute(
+            "UPDATE log.unit_principal SET unit = ? WHERE login_name = ?",
+            "decision-service",
+            login,
+        )
+        admin.commit()
+
+
+def test_case_export_contains_all_chains_anchor_and_verification(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    verifier_sql_connection: mssql_python.Connection,
+    tmp_path: Path,
+) -> None:
+    case_id = new_id("case")
+    clock = ManualClock(datetime(2026, 11, 30, tzinfo=UTC))
+    writer = AuditWriter(clock)
+    workflow = unit_sql_connections["workflow-host"]()
+    _append(
+        workflow.cursor(),
+        writer,
+        unit="workflow-host",
+        event_type="case.opened",
+        case_id=case_id,
+    )
+    workflow.commit()
+    action_id = new_id("act")
+    action = unit_sql_connections["action-executor"]()
+    _append(
+        action.cursor(),
+        writer,
+        unit="action-executor",
+        event_type="action.requested",
+        case_id=case_id,
+        action_id=action_id,
+    )
+    action.commit()
+
+    digest_store = _store_latest_digest(sql_connections, tmp_path / "digests")
+    verification = verify(verifier_sql_connection.cursor(), digest_store)
+    private_key = Ed25519PrivateKey.generate()
+    signer = Ed25519Signer("inner-loop-key", private_key)
+    bundle = export_bundle(
+        sql_connections().cursor(),
+        {"caseId": case_id},
+        datetime(2026, 12, 1, tzinfo=UTC),
+        signer,
+        digest_store,
+        verification,
+    )
+
+    assert {chain["chainId"] for chain in bundle["chains"]} == {case_id, action_id}
+    assert bundle["ledgerAnchor"]["location"]
+    assert bundle["verification"]["passed"]
+    assert verify_bundle(bundle, private_key.public_key()) == []
