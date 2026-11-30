@@ -13,21 +13,23 @@ Every decision and action must be verifiable later: what was proposed, on which 
 ## Decision
 
 - The **decision log** has two parts in the local zone database:
-  - **Audit records** in append-only ledger tables: one record per transition, with identifiers, an actor reference, states, versions, the hash of each referenced evidence item and the hash of the previous record of the same decision, action or case. Records are never updated or deleted. Database digests are stored on write-once storage.
+  - **Audit records** in append-only ledger tables: one record per transition, with identifiers, an actor reference, states, versions, the hash of each referenced evidence item and the hash of the previous record of the same decision, action or case. Records are never updated or deleted. Database digests are stored on write-once storage. Each deployment unit can append only the event types assigned to it; the ledger records the writing login, and verification checks it.
   - **Evidence content** in ordinary tables: input snapshots, tool results, model interactions and cited excerpts, each addressed by a salted hash of its canonical form, with its own retention period. Deletion runs as a logged job that appends a deletion record.
 - **Pseudonymous actor references.** Persons appear in audit records only through a random actor reference. The mapping to the directory identity is held outside the ledger, is resolved only for authorised roles, and is erased when the retention rule for person references ends. The decision log stays in one database.
 - A **run trace** in the operational store records the steps, timings and outcome codes of each workflow run for diagnosis.
-- **Telemetry** (OpenTelemetry metrics, traces and logs) carries identifiers and operational measures only. A logging library enforces an allowlist of attributes, and tests check it.
+- **Telemetry** (OpenTelemetry metrics, traces and logs) carries identifiers and operational measures only. The services and the collector of each zone apply an allowlist of fields and value formats to every signal, and tests check it with canary values.
 - The cloud zone keeps its own exchange records and reports transitions to the local zone, where they are appended to the decision log once, by key.
 
 ## Consequences
 
-- History stays verifiable after evidence content has expired: the audit records still show what was decided, on which evidence hash, and when and why the content was removed.
+- History stays verifiable after evidence content has expired: the audit records still show which decision and outcome were recorded, by which actor, when, under which versions and with which evidence hashes, and when and why content was removed. The deleted values and texts are no longer available.
+- Ledger tables show that recorded history is unchanged, not that a record is true; the append rights per unit limit who can add records.
 - Content is filtered out before telemetry leaves the zone that processed it.
 - Investigations use the decision log for content and the monitoring platform for metadata.
 - Ledger tables keep every row version, so content with a retention limit must not be stored in them.
 - Erasing an actor mapping removes the link to the person without touching the ledger; the hash chains stay verifiable.
-- Every read path that shows names resolves actor references and logs resolutions by auditors and investigators.
+- Actor references remain pseudonymous personal data while a person can still be identified; the records of processing and the data protection impact assessment cover them.
+- Every read path that shows names resolves actor references and logs resolutions by auditors.
 
 ## Alternatives considered
 

@@ -15,15 +15,15 @@ Data leaving the local zone must be limited to values released for the cloud zon
 - Only allowlisted message types cross the boundary, each with a JSON schema and, for outbound types, a **release contract**.
 - Two separately coded and tested controls apply to every outbound message, first in the producing service before it commits and again in the boundary gateway before it sends:
   - **Schema validation** checks the message type, structure, data types and size.
-  - The **release check** applies the release contract: which fields may cross, with which values (released code lists and opaque references instead of internal identifiers) and combinations, to which recipients, and with which resulting data class.
+  - The **release check** applies the release contract: which fields may cross, with which values (released code lists and opaque references instead of internal identifiers) and combinations, to which recipients, and with which resulting data class. Recipients and released references are checked against local records, never taken from the message, and, by default, the producing service takes each field only from the source that the contract names.
 - Outbound messages carry no free text. Released references are random, and volume limits per message type and recipient restrict what a recipient can infer from many messages together.
-- Inbound messages are untrusted input. They become events only after validation against a system of record in the local zone.
+- Inbound messages are untrusted input. They become events only after their references and sender are checked against a system of record in the local zone. Each queue accepts only its message type, and references in inbound messages resolve only to what was released to the reporting partner.
 - Every transfer and every refusal is recorded in the decision log; a refusal raises a security event.
 - The data owner approves each release contract; the configuration pipeline releases it.
 
 ## Consequences
 
-- Leakage through the zone exchange would require a defect in both controls and in the contract review.
+- The two controls guard against a defect in either implementation. They share the contract, so a contract that releases too much passes both; the data owner's review of fields, sources, combinations and volume limits addresses that risk.
 - Every new outbound message type needs a release contract and its approval.
 - Refusals are visible to security operations.
 

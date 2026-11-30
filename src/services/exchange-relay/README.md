@@ -11,9 +11,9 @@ Cloud side of the zone exchange.
 
 ## Responsibilities
 
-- Receive local-to-cloud messages and apply them to the exchange store
+- Receive local-to-cloud messages and apply them to the exchange store; expired requests are not applied
 - Dispatch the cloud outbox to cloud-to-local queues
-- Periodic reports of open partner-side items
+- Periodic reports of partner-side items, open or recently closed, with their transitions
 
 Planned for the implementation phase; the hello-world behaviour is described in the [implementation plan](../../../docs/15-implementation-plan.md#155-services-and-their-hello-world-behaviour).
 
