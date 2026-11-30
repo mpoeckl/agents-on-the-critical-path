@@ -3,6 +3,7 @@
 import os
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
+from http import HTTPStatus
 from threading import Lock
 
 from fastapi import APIRouter, FastAPI, Request
@@ -11,6 +12,7 @@ from fastapi.responses import JSONResponse
 from opentelemetry import trace
 from opentelemetry._logs import SeverityNumber
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -118,6 +120,23 @@ def create_app(
     @app.exception_handler(RequestValidationError)
     async def validation_handler(request: Request, error: RequestValidationError) -> JSONResponse:
         return _content_free(ContentFreeError(ProblemType.VALIDATION))
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error_handler(request: Request, error: StarletteHTTPException) -> JSONResponse:
+        try:
+            title = HTTPStatus(error.status_code).phrase
+        except ValueError:
+            title = "HTTP error"
+        response = _problem(f"http-{error.status_code}", title, error.status_code)
+        if error.status_code == 405 and error.headers:
+            allowed = error.headers.get("Allow", "")
+            methods = [method.strip() for method in allowed.split(",")]
+            if methods and all(
+                method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+                for method in methods
+            ):
+                response.headers["Allow"] = ", ".join(methods)
+        return response
 
     @app.get("/healthz")
     def health() -> dict[str, str]:

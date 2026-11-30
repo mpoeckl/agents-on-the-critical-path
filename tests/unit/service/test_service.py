@@ -13,7 +13,7 @@ from critical_path.security.service_tokens import (
 from critical_path.security.user_tokens import UserIdentity, UserTokenValidator
 from critical_path.service import create_app, require_roles, require_service
 from critical_path.telemetry.correlation import get_correlation
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -53,6 +53,10 @@ def client() -> TestClient:
     @router.get("/unexpected")
     def unexpected() -> None:
         raise RuntimeError("private canary")
+
+    @router.get("/http-error")
+    def http_error() -> None:
+        raise HTTPException(status_code=404, detail="private canary")
 
     @router.get("/reader")
     def reader(user: Annotated[UserIdentity, Depends(require_roles("reader"))]) -> str:
@@ -96,6 +100,8 @@ def test_correlation(client: TestClient) -> None:
         ("GET", "/api/v1/error", None, 412, "state-conflict"),
         ("POST", "/api/v1/validation", {"count": "private canary"}, 400, "validation"),
         ("GET", "/api/v1/unexpected", None, 500, "internal-error"),
+        ("GET", "/api/v1/http-error", None, 404, "http-404"),
+        ("GET", "/api/v1/missing", None, 404, "http-404"),
     ],
 )
 def test_errors_are_content_free(
@@ -127,6 +133,10 @@ def test_authentication_and_authorisation(client: TestClient) -> None:
 def test_health_and_readiness(client: TestClient) -> None:
     assert client.get("/healthz").status_code == 200
     assert client.get("/readyz").status_code == 503
+    response = client.post("/healthz")
+    assert response.status_code == 405
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.headers["allow"] == "GET"
 
 
 def test_telemetry_configured_once(monkeypatch: pytest.MonkeyPatch) -> None:
