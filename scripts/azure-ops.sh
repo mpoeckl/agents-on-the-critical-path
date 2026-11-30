@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Allowlisted Azure operations for the build supervisor, called by the
-# "Azure operations" workflow. The only input is the first line of an owner comment;
-# anything outside the allowlist is refused. All operations are read-only.
+# Allowlisted Azure operations of the build, called by the "Azure operations" workflow.
+# The only input is the first line of a comment of the repository owner; anything outside
+# the allowlist is refused. The current operations are read-only; deployment, test and
+# teardown operations are added here, so that the workflow itself stays unchanged.
 set -euo pipefail
 
 line="$(printf '%s' "${1:-}" | head -n 1 | tr -d '\r')"
@@ -20,7 +21,7 @@ case "$op" in
     cat <<'EOF'
 Commands (read-only):
 
-- `/azure whoami`: subscription name and state
+- `/azure whoami`: state of the subscription and the signed-in identity type
 - `/azure quota <region> [<region> ...]`: vCPU quotas of the relevant VM families and Azure OpenAI quotas
 - `/azure skus <region> <size> [<size> ...]`: availability and restrictions of VM sizes
 - `/azure models <region>`: Azure OpenAI models available in the region
@@ -31,7 +32,7 @@ EOF
 
   whoami)
     echo '```text'
-    az account show --query "{subscription:name, state:state}" -o table
+    az account show --query "{state:state, user:user.type}" -o table
     echo "Resource group: ${rg:-not set}"
     echo '```'
     ;;

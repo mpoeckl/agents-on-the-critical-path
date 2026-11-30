@@ -1,9 +1,9 @@
 name: Supervisor notification
 
-# Tells the build supervisor that something it waits for has happened: a pull request
-# became ready for review or a review was requested, or a check or Azure run finished.
-# Runs from the default branch, never checks out pull request code and sends only
-# event names, numbers and run conclusions. Does nothing until the two secrets exist.
+# Tells the build supervisor that a pull request needs a review or that a check or an
+# Azure operation has finished. Runs from the default branch, never checks out pull
+# request code and sends only event names, numbers and conclusions. Does nothing until
+# the two repository secrets exist.
 
 on:
   pull_request_target:
@@ -17,9 +17,8 @@ permissions: {}
 jobs:
   notify:
     if: >-
-      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.conclusion != 'skipped' &&
+      github.event_name == 'pull_request_target' ||
+      (github.event.workflow_run.conclusion != 'skipped' &&
        github.event.workflow_run.conclusion != 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 2

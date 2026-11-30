@@ -4,7 +4,9 @@ Scripts for deployment, verification and teardown of the reference implementatio
 
 | Script | Purpose |
 | --- | --- |
-| `bootstrap-test-subscription.sh` | One-time setup of a test subscription by its owner: resource providers, one resource group for all test resources, and a managed identity that only workflows on the main branch can use, with rights limited to that resource group (plus Reader on the subscription for quota checks) |
+| `bootstrap-test-subscription.sh` | One-time setup of a test subscription by its owner: resource providers, one resource group for all test resources, and a managed identity that only workflows on the main branch can use, with rights limited to that resource group (plus Reader on the subscription for quota checks); installs the workflows staged in `setup/workflows` |
+| `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
+| `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner |
 
 Deployment, verification and teardown scripts follow with the implementation milestones.

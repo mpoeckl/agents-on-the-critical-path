@@ -1,22 +1,16 @@
 name: CI
 
 # Pull request checks without Azure access (docs/15-implementation-plan.md, section 15.2).
-# Runs only when code, contracts or configuration change, and only on pull requests
-# that are ready for review, so that work in progress does not start runs.
+# The checks themselves live in scripts/ci.sh. Runs only for pull requests that are
+# ready for review and change more than documentation.
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "contracts/**"
-      - "config/**"
-      - "samples/**"
-      - "templates/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - ".github/workflows/ci.yml"
+    paths-ignore:
+      - "docs/**"
+      - "reviews/**"
+      - "**/*.md"
 
 permissions:
   contents: read
@@ -26,54 +20,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  python:
-    name: Python checks
+  checks:
+    name: Checks
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check for the Python workspace
-        id: workspace
-        run: |
-          if [ -f pyproject.toml ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "No Python workspace yet; nothing to check."
-          fi
-
       - uses: actions/setup-python@v5
-        if: steps.workspace.outputs.present == 'true'
         with:
           python-version: "3.12"
 
-      - name: Install uv
-        if: steps.workspace.outputs.present == 'true'
-        run: python -m pip install --disable-pip-version-check --quiet uv
-
-      - name: Cache uv downloads
-        if: steps.workspace.outputs.present == 'true'
+      - name: Cache downloads
         uses: actions/cache@v4
         with:
           path: ~/.cache/uv
-          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          key: ci-${{ runner.os }}-${{ hashFiles('uv.lock') }}
 
-      - name: Install dependencies
-        if: steps.workspace.outputs.present == 'true'
-        run: uv sync --locked
-
-      - name: Lint and format
-        if: steps.workspace.outputs.present == 'true'
-        run: |
-          uv run ruff check .
-          uv run ruff format --check .
-
-      - name: Type check
-        if: steps.workspace.outputs.present == 'true'
-        run: uv run mypy src/framework
-
-      - name: Tests without containers
-        if: steps.workspace.outputs.present == 'true'
-        run: uv run pytest -m "not integration" -q
+      - name: Run the checks
+        run: bash scripts/ci.sh

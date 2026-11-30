@@ -105,7 +105,11 @@ assign "Reader" "/subscriptions/$SUBSCRIPTION"
 
 echo "Storing the identifiers in GitHub"
 if command -v gh > /dev/null 2>&1; then
-  gh auth status > /dev/null 2>&1 || gh auth login --hostname github.com --git-protocol https --web --scopes workflow
+  if gh auth status > /dev/null 2>&1; then
+    gh auth refresh --hostname github.com --scopes workflow
+  else
+    gh auth login --hostname github.com --git-protocol https --web --scopes workflow
+  fi
   gh variable set AZURE_CLIENT_ID --repo "$REPO" --body "$CLIENT_ID"
   gh variable set AZURE_TENANT_ID --repo "$REPO" --body "$TENANT"
   gh variable set AZURE_SUBSCRIPTION_ID --repo "$REPO" --body "$SUBSCRIPTION"

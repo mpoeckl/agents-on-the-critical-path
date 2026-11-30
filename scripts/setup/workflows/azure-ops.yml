@@ -1,10 +1,10 @@
 name: Azure operations
 
-# Allowlisted Azure operations for the build supervisor: quotas, sizes, models, and the
-# state of the test resource group and its deployments. Runs only for comments of the
-# repository owner on the issue titled "Azure operations", from the default branch, with
-# the workload identity of the test environment. Results are posted back to the issue
-# with the subscription and tenant identifiers replaced.
+# Allowlisted Azure operations of the build: checks of quotas, sizes and models, the state
+# of the test resource group, and the deployment, test and teardown commands that
+# scripts/azure-ops.sh offers. Runs only for comments of the repository owner on the issue
+# titled "Azure operations", from the default branch, with the workload identity of the
+# test environment. Results are posted back to the issue with identifiers replaced.
 
 on:
   issue_comment:
@@ -27,11 +27,13 @@ jobs:
       github.event.comment.user.login == github.repository_owner &&
       startsWith(github.event.comment.body, '/azure ')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 120
     env:
       AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      AZURE_LOCATION: ${{ vars.AZURE_LOCATION }}
     steps:
       - uses: actions/checkout@v4
 
@@ -39,6 +41,7 @@ jobs:
         run: |
           echo "::add-mask::$AZURE_SUBSCRIPTION_ID"
           echo "::add-mask::$AZURE_TENANT_ID"
+          echo "::add-mask::$AZURE_CLIENT_ID"
 
       - uses: azure/login@v2
         with:
@@ -64,7 +67,7 @@ jobs:
           script: |
             const fs = require('fs');
             let body = fs.existsSync('result.md') ? fs.readFileSync('result.md', 'utf8') : 'No result.';
-            for (const id of [process.env.AZURE_SUBSCRIPTION_ID, process.env.AZURE_TENANT_ID]) {
+            for (const id of [process.env.AZURE_SUBSCRIPTION_ID, process.env.AZURE_TENANT_ID, process.env.AZURE_CLIENT_ID]) {
               if (id) { body = body.split(id).join('<redacted>'); }
             }
             if (body.length > 60000) { body = body.slice(0, 60000) + '\n\n(truncated)'; }
