@@ -244,9 +244,12 @@ BEGIN
        OR (SELECT COUNT(*) FROM OPENJSON(@actor)
            WHERE [key] = N'ref' AND [type] = 1) <> 1
         THROW 51007, 'refused:invalid-record', 1;
-    SELECT @actor_type = MAX(CASE WHEN [key] = N'type' THEN [value] END),
-           @actor_ref = MAX(CASE WHEN [key] = N'ref' THEN CONVERT(nvarchar(max), [value]) END)
-    FROM OPENJSON(@actor);
+    SELECT @actor_type = [value]
+    FROM OPENJSON(@actor)
+    WHERE [key] = N'type';
+    SELECT @actor_ref = CONVERT(nvarchar(max), [value])
+    FROM OPENJSON(@actor)
+    WHERE [key] = N'ref';
     IF @actor_type IS NULL OR @actor_ref IS NULL
        OR @actor_type NOT IN (N'person', N'workload', N'system')
         THROW 51007, 'refused:invalid-record', 1;

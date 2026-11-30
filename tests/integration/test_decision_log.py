@@ -40,6 +40,7 @@ def new_record(
     actor: dict[str, str] | None = None,
     zone: str = "local",
     subject_ref: str | None = None,
+    outcome: str = "approved",
 ) -> AuditRecord:
     actual_decision_id = decision_id or new_id("dec")
     return AuditRecord(
@@ -52,7 +53,7 @@ def new_record(
         actor=actor or {"type": "system", "ref": "decision-service"},
         versions={},
         evidence=(),
-        outcome="approved",
+        outcome=outcome,
     )
 
 
@@ -360,6 +361,7 @@ def test_second_successor_is_refused_then_writer_retries_on_new_head(
 
 def test_subject_reference_events_and_cloud_report_validate(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
 ) -> None:
     validator = contract_validator()
     decision_connection = unit_sql_connections["decision-service"]()
@@ -391,6 +393,21 @@ def test_subject_reference_events_and_cloud_report_validate(
     )
     boundary_connection.commit()
     assert validator.is_valid(cloud_report.to_contract())
+    stored = (
+        sql_connections()
+        .cursor()
+        .execute(
+            "SELECT record_sequence, record_hash, chain_id, subject_ref "
+            "FROM log.audit_record WHERE record_id = ?",
+            cloud_report.record_id,
+        )
+        .fetchone()
+    )
+    assert stored is not None
+    assert stored[0] == cloud_report.record_sequence
+    assert stored[1] == cloud_report.record_hash
+    assert stored[2] == "unit:boundary-gateway"
+    assert stored[3] is None
 
 
 def test_catalogue_assignments_match_database_and_ledger_records_name_writer(
