@@ -74,6 +74,28 @@ retention deadline with that time and does not independently read a clock.
 Known database refusals 51010 to 51015 become content-free errors; other database
 errors propagate unchanged and must not be logged with their messages.
 
+`digests.generate_digest(cursor)` returns a database ledger digest. Store each
+digest outside the database through the `DigestStore` interface: `FileDigestStore`
+writes each digest once to a file named by its block ID and serves the inner loop
+and tests, while deployed environments use write-once storage (section 6.3).
+`verification.verify(cursor, digest_store, clock)` verifies the ledger against the
+stored digests, checks every chain and compares the login that wrote each record
+with the units assigned to its event type. It returns a content-free
+`VerificationResult` whose failure codes include `chain-gap`, `invalid-writer` and
+`snapshot-isolation-off`. Run it on an autocommit connection of a principal in the
+`log-verifier` role: SQL Server cannot verify the ledger inside a user transaction
+and requires snapshot isolation ([database README](../../db/README.md)).
+
+`export.export_bundle(cursor, scope, as_of, signer, digest_store, verification)`
+exports one scope, identified by `caseId`, `decisionId`, `actionId` or
+`correlationId`, as of a stated time (section 6.8). Each chain in the bundle is a
+complete prefix up to that time; the ledger anchor names the latest stored digest
+and lists the records it does not yet cover. The bundle is signed through the
+`Signer` interface: `Ed25519Signer` holds a local key for the inner loop and tests,
+and deployed environments provide a signer whose key only the export function can
+use. `export.verify_bundle(bundle, public_key)` checks the signature and the chains
+and returns failure codes.
+
 ---
 
 Reviewed and curated with the help of AI.
