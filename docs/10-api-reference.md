@@ -93,7 +93,7 @@ classDiagram
 | Use-case owner | Owns decision types; requests new runs; operates the switches of the decision type |
 | Auditor | Reads audit records and evidence, and exports the decision log |
 | Operator | Reads run traces and health without evidence content |
-| Records manager | Manages legal holds and retention reports |
+| Records manager | Manages legal holds, retention reports and the erasure of actor references |
 
 ### Cases and runs
 
@@ -137,6 +137,8 @@ classDiagram
 | `POST /log/exports` | Start an audit export of a scope; returns an export resource | Auditor |
 | `GET /log/exports/{exportId}` | Status and download of a signed export bundle | Auditor |
 | `GET /log/verifications/latest` | Result of the latest ledger and chain verification | Auditor, operator |
+| `GET /log/actor-references/{actorRef}` | Resolve an actor reference to the person; each call is recorded as `actor-reference.resolved` | Auditor |
+| `DELETE /log/actor-references/{actorRef}` | Erase the mapping of an actor reference; refused under a legal hold; appends `actor-reference.erased` | Records manager |
 
 ### Configuration and health
 

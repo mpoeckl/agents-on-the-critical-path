@@ -247,12 +247,27 @@ Each rule returns one of four results for an option:
 | --- | --- |
 | Identifier and version | Semantic version; the version is recorded with every evaluation |
 | Owner | Business function that approves changes |
-| Implementation | Code module with a fixed interface; simple parameterised rules may use a decision table |
+| Implementation | Code module with a fixed interface, composed from the generic building blocks where they fit; simple parameterised rules may use a decision table |
 | Parameters | Thresholds and limits, held in configuration and released with the rule set |
 | Inputs and outputs | Facts with sources; results per rule and option |
 | Not-assessable behaviour | Per input: missing, stale, contradictory |
 | Golden tests | Expected results for representative and boundary cases |
 | Classification | Whether the rule set supports a safety-relevant function; if so, it runs in its own deployment unit and follows the operator's qualification process |
+
+### Generic building blocks
+
+The framework provides parameterised building blocks for checks that recur across use cases. A rule set composes them with its own parameters and adds rules of its own behind the same interface where no block fits. Each block returns the result model above, names the facts it used and returns `not_assessed` when an input is missing, stale or contradictory.
+
+| Building block | Checks | Parameters | Typical results |
+| --- | --- | --- | --- |
+| Threshold | A value against a lower limit, an upper limit or both | Limits, optional warning band, unit | `fail` outside the limits; `warning` inside the warning band |
+| Date window | A date against a validity period or a deadline | Start and end, or the reference dates; tolerance | `fail` outside the window; `warning` within the tolerance |
+| Date order | One date before another, with a minimum gap | Minimum gap; optional working calendar | `fail` if the order or the gap is violated |
+| Required evidence | Evidence items of the required kinds are present and valid on the relevant date | Required kinds, validity rule | `fail` if an item is missing or not valid |
+| Allowed values | A value or code against an allowed list or a deny list | Reference to the list and its version | `fail` for a value outside the allowed list or on the deny list |
+| Input freshness | The age of each input against a maximum age per source | Maximum age per source | `not_assessed` if an input is older than allowed |
+
+Building blocks are versioned with the framework; their parameters are versioned with the rule set that uses them. Each block has its own golden tests, and a rule set adds golden cases for its parameters. The sample rule set `hello-limits` combines the threshold and input freshness blocks.
 
 ### Ranking objective
 

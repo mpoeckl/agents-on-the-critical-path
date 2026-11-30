@@ -6,7 +6,7 @@ This document defines the logging framework: which records the solution keeps ab
 
 | Record | Purpose | Content | Store | Integrity | Retention |
 | --- | --- | --- | --- | --- | --- |
-| Audit records | Verifiable history of every decision, action and boundary transfer | Identifiers, actor, event type, states, versions, evidence hashes, outcome codes | Local zone database, ledger tables (append-only) | Ledger with digests on write-once storage; hash chain per decision, action or case | Records policy of the decision type ([section 6.3](#retention-of-audit-records)) |
+| Audit records | Verifiable history of every decision, action and boundary transfer | Identifiers, actor reference, event type, states, versions, evidence hashes, outcome codes | Local zone database, ledger tables (append-only) | Ledger with digests on write-once storage; hash chain per decision, action or case | Records policy of the decision type ([section 6.3](#retention-of-audit-records)) |
 | Evidence content | What the decision was based on, as it was shown | Input snapshots, tool results, model interactions, cited excerpts, hand-off and read-back records | Local zone database, ordinary tables | Addressed by a salted hash of its canonical form; the hash is in the audit records | Per kind and decision type; deleted by a logged job |
 | Run trace | Diagnosis of workflow runs | Steps, timings, budgets used, outcome codes, references to evidence | Operational store | Ordinary tables | Shorter, for example the life of the case plus a few months |
 | Telemetry | Operations, performance, cost, alerting | Identifiers, event types, outcome codes, durations, counts, token usage | Azure Monitor, or local monitoring in disconnected operation | Platform controls | Platform retention |
@@ -37,7 +37,7 @@ The cloud zone keeps its own records in the exchange store: screening results, e
 | `eventType` | From the event catalogue ([section 6.4](#64-event-catalogue)) |
 | `zone` | `local` or `cloud` (origin of the transition) |
 | `correlationId`, `caseId`, `runId`, `decisionId`, `version`, `actionId`, `messageId` | Identifiers that apply to the event |
-| `actor` | Type (`person`, `workload`, `system`) and a stable identifier: the directory object ID of a person or the identity of a workload; names are resolved when the record is read |
+| `actor` | Type (`person`, `workload`, `system`) and identifier. A person appears only through a pseudonymous actor reference; workloads and systems through their workload identity. Names are resolved when the record is read, for authorised roles only ([retention of audit records](#retention-of-audit-records)) |
 | `fromState`, `toState` | For state transitions |
 | `versions` | Versions of the agent specification, prompt, model, rule sets, schemas and release contract that applied |
 | `evidence` | Hashes of the evidence items the event refers to |
@@ -57,7 +57,7 @@ The cloud zone keeps its own records in the exchange store: screening results, e
   "caseId": "case-5F1C",
   "decisionId": "dec-9A04",
   "version": 2,
-  "actor": { "type": "person", "id": "00000000-0000-0000-0000-000000000000" },
+  "actor": { "type": "person", "ref": "per-3K8W2QX7" },
   "fromState": "AwaitingDecision",
   "toState": "Approved",
   "versions": { "agent": "hello-explorer@1", "prompt": "hello-explorer-v1", "model": "reasoning:example-model@2026-01", "ruleSets": ["hello-limits@1.2.0"] },
@@ -77,9 +77,14 @@ The cloud zone keeps its own records in the exchange store: screening results, e
 
 ### Retention of audit records
 
-Audit records carry identifiers, versions and hashes, not content, and are normally kept for the full records period of the decision type. Ledger tables do not allow rows to be updated or deleted, and a dropped ledger table keeps its data in the database. Where a records policy requires audit records to be removed after a period, plan a database per retention period (with the operational state in the same database, so that the single transaction is preserved) that is retired as a whole, and check the design against the ledger limitations before adoption.
+Audit records carry identifiers, versions and hashes, not content, and are kept for the full records period of the decision type in one decision log database. Ledger tables do not allow rows to be updated or deleted, and a dropped ledger table keeps its data in the database. The design therefore keeps personal data out of the ledger instead of deleting it there ([ADR-0009](adr/ADR-0009-decision-log.md)):
 
-Actor identifiers of persons are personal data. They are kept for the records period, and the data protection impact assessment covers this.
+- **Pseudonymous actor references.** A person appears in audit records only through an actor reference: a random identifier issued when the person first acts, not derived from the directory identity, one per person. The actor mapping (reference, directory object ID, issue date) is held in an ordinary table of the decision log database, outside the ledger, and is written in the same transaction as the first audit record that uses the reference. Workload and system identities are not personal data and are recorded directly.
+- **Resolution.** The Decision API resolves actor references to names only for roles that may see them: approvers and committers for their own decisions, auditors and investigators. Every resolution by an auditor or investigator is recorded as `actor-reference.resolved`.
+- **Erasure.** When the retention rule for person references ends, or an erasure obligation applies and no legal hold prevents it, a records manager erases the mapping entry, and an `actor-reference.erased` record with the reference and the rule is appended. The audit records and their hash chains stay complete and verifiable, but the solution can no longer attribute the actions to the person. Database backups keep the entry until they expire under their own retention.
+- **Residual identifiability.** Systems of record keep their own audit trails, in which a commit carries the decision ID and the committing user. The data protection impact assessment covers re-identification through such records and their retention.
+
+Where a records policy requires the physical deletion of audit records, a database per retention period that is retired as a whole remains an option; it must be checked against the ledger limitations before adoption.
 
 ## 6.4 Event catalogue
 
@@ -96,8 +101,8 @@ The catalogue fixes the event types. Use cases add details to the evidence, not 
 | Non-binding actions | `action.requested`, `action.accepted`, `action.refused`, `action.unknown`, `action.status-queried`, `action.cancel-requested`, `action.cancelled`, `action.expired`, `action.converted` |
 | Zone exchange | `exchange.sent`, `exchange.received`, `exchange.refused`, `exchange.duplicate`, `exchange.dead-lettered` |
 | Configuration and models | `config.released`, `config.switched`, `model.changed`, `fallback.switched` |
-| Retention | `evidence.deleted`, `legal-hold.set`, `legal-hold.released` |
-| Security | `access.denied`, `release.refused`, `injection.detected`, `self-approval.refused` |
+| Retention | `evidence.deleted`, `legal-hold.set`, `legal-hold.released`, `actor-reference.erased` |
+| Security | `access.denied`, `release.refused`, `injection.detected`, `self-approval.refused`, `actor-reference.resolved` |
 
 Every model call produces a `model.called` record with the model role, model and version, token counts and the hash of the model interaction stored as evidence. Every tool call produces a `tool.called` or `tool.refused` record.
 
@@ -160,10 +165,10 @@ Alerts follow from the service level objectives and from the security signals; s
 
 | Role | Access |
 | --- | --- |
-| Approver | Audit records and evidence of the decisions routed to them, subject to source access checks |
+| Approver | Audit records and evidence of the decisions routed to them, subject to source access checks; names of the actors in these decisions |
 | Use-case owner | Aggregated statistics per decision type; no statistics per person |
-| Auditor and investigator | Audit records and evidence content, read-only, with every access logged |
-| Records manager | Legal holds and retention reports |
+| Auditor and investigator | Audit records and evidence content, read-only, with every access logged; resolution of actor references, each one logged |
+| Records manager | Legal holds, retention reports and the erasure of actor references |
 | Platform operator | Telemetry and run traces; no evidence content |
 
 The Decision API offers read-only queries by correlation, case, decision or action, and an **audit export**: the audit records of a scope, the hash chain, the evidence hashes and the verification result as one signed bundle ([API reference](10-api-reference.md)).
@@ -179,7 +184,8 @@ erDiagram
         datetime recordedAt
         string eventType
         string correlationId
-        string actor
+        string actorType
+        string actorRef
         string fromState
         string toState
         string outcome
@@ -202,6 +208,11 @@ erDiagram
         int durationMs
         string outcome
     }
+    ACTOR_MAPPING {
+        string actorRef
+        string directoryObjectId
+        datetime issuedAt
+    }
     LEDGER_DIGEST {
         long blockId
         string digest
@@ -211,6 +222,7 @@ erDiagram
     AUDIT_RECORD }o--o{ EVIDENCE_ITEM : "references by hash"
     RUN_TRACE_STEP }o--o{ EVIDENCE_ITEM : "references by hash"
     AUDIT_RECORD }o--|| LEDGER_DIGEST : "covered by"
+    AUDIT_RECORD }o--o| ACTOR_MAPPING : "resolved through"
 ```
 
 ---

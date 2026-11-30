@@ -68,7 +68,7 @@ The matrix below is the default for the deployment units. Every row is tested ([
 - **Encryption at rest.** Customer-managed keys in Key Vault for cloud zone services where the data class requires them; BitLocker on Azure Local; transparent data encryption of SQL Server with keys in the operator's HSM through extensible key management.
 - **Encryption in transit.** TLS 1.2 or later everywhere; mutual TLS for partner systems; TLS inside the local cluster for model endpoints and services.
 - **Partitioning.** Row-level security per partner in the exchange store; access attributes on every retrieval segment in the local zone.
-- **Minimisation.** Roles and references instead of personal data where possible; no special categories of personal data unless an approved extension requires them.
+- **Minimisation.** Roles and references instead of personal data where possible; persons appear in the decision log only through pseudonymous actor references whose mapping can be erased ([decision log](06-decision-log-and-observability.md#retention-of-audit-records)); no special categories of personal data unless an approved extension requires them.
 - **Generated content** carries the highest data class and the access restrictions of the sources it cites ([logical architecture](03-logical-architecture.md#33-data-classes-and-placement)).
 - **Partner channels.** A partner mailbox is protected by mail-flow and data-loss-prevention rules that divert unexpected content (classification markings, internal identifiers, unexpected attachment types) to a restricted mailbox before intake reads it. The mail platform has received such content by then; that residual exposure needs an explicit acceptance, or partners use structured portal fields instead of e-mail.
 
