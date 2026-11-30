@@ -15,10 +15,10 @@ uv run mypy src/framework
 uv run pytest -m "not integration"
 ```
 
-Alternatively, run `bash scripts/ci.sh` for the same checks. The existing diagram
-generation scripts and guidance are excluded from Ruff checks. Service directories
-are placeholders without project metadata; add the service member glob when those
-directories become workspace projects.
+Alternatively, run `bash scripts/ci.sh` for the same checks. The diagram generation
+scripts in `tools/diagrams` are excluded from Ruff checks. Workspace members are listed
+explicitly in the root `pyproject.toml`: the work package that creates a deployment unit
+in `src/services` adds its folder to `members`.
 
 ---
 

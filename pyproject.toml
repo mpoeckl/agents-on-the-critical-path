@@ -27,7 +27,7 @@ strict = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--strict-markers"
+addopts = "--strict-markers --import-mode=importlib"
 markers = ["integration: tests that need containers"]
 
 [dependency-groups]

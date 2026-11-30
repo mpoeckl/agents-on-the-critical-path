@@ -11,7 +11,7 @@ This repository holds the reference architecture "Agents on the critical path" a
 
 ## Technology
 
-- Python 3.12 in one uv workspace: the framework in `src/framework` (import package `critical_path`) and one workspace member per deployment unit in `src/services/<unit>`.
+- Python 3.12 in one uv workspace: the framework in `src/framework` (import package `critical_path`) and one workspace member per deployment unit in `src/services/<unit>`. Members are listed explicitly in the root `pyproject.toml`; the work package that creates a deployment unit adds its folder. Never edit `uv.lock` by hand: when it conflicts with the default branch, merge the default branch and run `uv lock`.
 - FastAPI with Pydantic v2 for HTTP services; Microsoft Agent Framework for agents and workflows; the Azure Service Bus SDK with Microsoft Entra authentication; SQL Server 2025 or Azure SQL Database with idempotent, forward-only SQL migration scripts; JSON Schema Draft 2020-12; OpenTelemetry.
 - Infrastructure: Bicep with Azure Verified Modules where a suitable module exists; Kustomize; Flux. No Helm charts for the services of this repository and no Terraform.
 - Bicep modules are scoped to a resource group, and resource group names are parameters. The test environment deploys every layer into the one resource group named by the repository variable `AZURE_RESOURCE_GROUP`; nothing may create or change resources outside it.
