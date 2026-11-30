@@ -9,7 +9,7 @@ The reference architecture contains no end-user application. Client applications
 | Resource-oriented HTTP API | JSON over HTTPS; OpenAPI 3.1 description; base path `/api/v1` |
 | Authentication | Microsoft Entra ID bearer tokens (OAuth 2.0); the audience is the Decision API application |
 | Authorisation on the server | App roles plus attributes (organisational scope, clearance) checked for every request; client applications only hide what the server refuses anyway |
-| Version binding | Decisions are made on a specific proposal version: requests carry `version` and `contentHash`, and the `ETag` of a decision is `"<version>:<contentHash>"` for use with `If-Match` |
+| Version binding and concurrency | Decisions are made on a specific proposal version: requests carry `version` and `contentHash`. The `ETag` of a decision is `"<version>:<contentHash>:<stateSequence>"`, where the state sequence increases with every recorded approval, consent or state change; a request with an outdated `If-Match` is refused with `state-conflict`, so that two approvers cannot select different options unnoticed |
 | Idempotency | `POST` requests accept an `Idempotency-Key` header; a repeated request with the same key returns the original result |
 | Correlation | `X-Correlation-Id` is accepted or generated and returned; it appears in every log entry |
 | Errors | RFC 9457 problem details (`application/problem+json`) with stable `type` values; errors never echo content |
@@ -77,27 +77,39 @@ classDiagram
     Decision "1" --> "*" ProposalVersion
     Decision "1" --> "*" Approval
     Decision "1" --> "0..1" Handoff
-    Handoff "1" --> "0..1" Reconciliation
+    Handoff "1" --> "*" Reconciliation
     ProposalVersion "*" --> "*" EvidenceItem : cites
 ```
 
 ## 10.3 Decision API
 
+### Roles
+
+| Role | Scope |
+| --- | --- |
+| Reader | Views cases, decisions and runs within the caller's organisational scope; every other role includes it |
+| Approver | Decides and consents on decisions routed to the caller |
+| Committer | Receives hand-offs, records reasons for deviations and confirms commits |
+| Use-case owner | Owns decision types; requests new runs; operates the switches of the decision type |
+| Auditor | Reads audit records and evidence, and exports the decision log |
+| Operator | Reads run traces and health without evidence content |
+| Records manager | Manages legal holds and retention reports |
+
 ### Cases and runs
 
 | Method and path | Purpose | Roles |
 | --- | --- | --- |
-| `GET /cases` | List cases in the caller's scope; filters for state, decision type and time | Reader and above |
-| `GET /cases/{caseId}` | Case with its decisions, actions and current state | Reader and above |
+| `GET /cases` | List cases in the caller's scope; filters for state, decision type and time | Any role |
+| `GET /cases/{caseId}` | Case with its decisions, actions and current state | Any role |
 | `POST /cases/{caseId}/runs` | Request a new run, for example a new search with a changed constraint permitted by the decision type | Approver, use-case owner |
-| `GET /runs/{runId}` | Status and outcome of a run | Reader and above |
+| `GET /runs/{runId}` | Status and outcome of a run | Any role |
 | `GET /runs/{runId}/trace` | Steps, timings and outcome codes; evidence references the caller may open | Approver, auditor, operator (without evidence) |
 
 ### Decisions
 
 | Method and path | Purpose | Roles |
 | --- | --- | --- |
-| `GET /decisions` | Decision queue; `assignedTo=me`, state and deadline filters | Approver and above |
+| `GET /decisions` | Decision queue; `assignedTo=me`, state and deadline filters | Approver, committer, use-case owner, auditor |
 | `GET /decisions/{decisionId}` | Current state, current version, deadline, required approvals and consents | Approver, committer, auditor |
 | `GET /decisions/{decisionId}/versions/{version}` | Proposal version: options, rule results, ranking, rejected options with reasons, citations, origin labels | Approver, auditor |
 | `POST /decisions/{decisionId}/approvals` | Approve one option of a version | Eligible approver |
@@ -130,7 +142,8 @@ classDiagram
 
 | Method and path | Purpose | Roles |
 | --- | --- | --- |
-| `GET /decision-types` and `GET /decision-types/{id}` | Released decision types with their versions | Reader and above |
+| `GET /decision-types` and `GET /decision-types/{id}` | Released decision types with their versions and the current switches | Any role |
+| `PUT /decision-types/{id}/switches` | Emergency stop: switch the agent step, non-binding actions or intake off and on; takes effect immediately and is recorded as `config.switched` | Use-case owner; security operations |
 | `GET /agents` and `GET /rule-sets` | Released agent specifications and rule sets with versions | Use-case owner, auditor |
 | `GET /healthz`, `GET /readyz` | Liveness and readiness | Platform |
 
@@ -140,16 +153,17 @@ classDiagram
 | --- | --- | --- |
 | `superseded` | 409 | The version is no longer current |
 | `expired` | 409 | The decision or approval has expired |
-| `hash-mismatch` | 412 | `contentHash` or `If-Match` does not match the version |
+| `hash-mismatch` | 412 | `contentHash` does not match the version |
+| `state-conflict` | 409 | The decision changed since the caller read it (`If-Match` is outdated); read it again |
 | `not-eligible` | 403 | The caller may not decide or consent on this decision |
-| `self-approval` | 403 | The requester of a proposal tried to approve it |
+| `self-approval` | 403 | The person who opened the case or supplied its triggering input tried to approve it |
 | `evidence-not-visible` | 403 | The caller may not see a cited source |
 | `rules-failed` | 422 | A deviation cannot be accepted because the committed values fail the rules |
 | `validation` | 400 | The request does not match the schema |
 
 ## 10.4 Examples
 
-Proposal version (abbreviated):
+Decision with its current proposal version (abbreviated):
 
 ```json
 {
@@ -158,6 +172,7 @@ Proposal version (abbreviated):
   "contentHash": "sha256:5b8e...",
   "decisionType": "hello-decision@1",
   "state": "AwaitingDecision",
+  "stateSequence": 7,
   "deadline": "2026-11-30T14:00:00Z",
   "options": [
     {
@@ -186,7 +201,7 @@ Approval request:
 ```http
 POST /api/v1/decisions/dec-9A04/approvals
 Authorization: Bearer <token>
-If-Match: "2:sha256:5b8e..."
+If-Match: "2:sha256:5b8e...:7"
 Idempotency-Key: 6f1d1c1e-7a4b-4f0e-9c55-2c1f0d9f8a10
 Content-Type: application/json
 
@@ -218,11 +233,11 @@ Hand-off record:
 
 ## 10.5 Events
 
-Client applications receive changes without polling through an event stream of the Decision API:
+Client applications receive changes through an event stream of the Decision API instead of polling:
 
 | Interface | Content |
 | --- | --- |
-| `GET /events` (Server-Sent Events) | Events in the caller's scope, as CloudEvents in JSON: `decision.queued`, `decision.superseded`, `decision.expired`, `handoff.issued`, `handoff.invalidated`, `reconciliation.recorded`, `action.*`, `case.escalated` |
+| `GET /events` (Server-Sent Events) | Events in the caller's scope, as CloudEvents in JSON. The stream carries the client-relevant subset of the [event catalogue](06-decision-log-and-observability.md#64-event-catalogue): `case.*`, `proposal.versioned`, `proposal.superseded`, `decision.*`, `handoff.*`, `readback.observed`, `reconciliation.*`, `deviation.disposed`, `action.*` |
 | Webhook subscriptions (optional) | The same events, signed, to endpoints inside the operator network that an administrator registers |
 
 Events carry identifiers and states, never content; the client reads the resource it needs with the caller's token. Notifications outside the operator network (chat, e-mail) are sent by the notification service of the cloud zone and contain a link only.
@@ -238,7 +253,7 @@ Partners use a separate API in the cloud zone behind the Application Gateway and
 | `GET /partner/v1/requests` | Requests addressed to the partner, from released message types |
 | `POST /partner/v1/requests/{requestRef}/responses` | Respond to a request |
 
-Partner systems authenticate with a client credential (certificate) and mutual TLS; API Management validates issuer, audience, app role and the binding to the client certificate, applies quotas and validates requests against the API schema.
+Partner systems authenticate with a client credential (certificate) and mutual TLS; The Application Gateway verifies the client certificate and forwards it to API Management, which validates issuer, audience and app role of the token, checks that the token's client application matches the certificate, applies quotas and validates requests against the API schema.
 
 ## 10.7 Internal interfaces
 
@@ -246,10 +261,11 @@ These interfaces are not offered to client applications. Extensions implement or
 
 | Interface | Provider | Consumer | Operations |
 | --- | --- | --- | --- |
-| Tool invocation | `tool-gateway` | `workflow-host` | Invoke a tool by name with arguments and a run ID; returns a result with provenance or an outcome code |
+| Run registration | `decision-service` | `workflow-host` | Open a run for a case and decision type; returns the run ID and a signed run token |
+| Tool invocation | `tool-gateway` | `workflow-host`; `decision-service` and `evaluation-runner` for reads and rule evaluation | Invoke a tool by name with arguments and the run token; returns a result with provenance or an outcome code |
 | Rule evaluation | `tool-gateway` | `workflow-host`, `decision-service` | Evaluate rule sets for a list of options; rank feasible options |
 | Read connector | `connector-host` | `tool-gateway`, `decision-service` | Read by query; change feed since a position; read-back by decision ID or matching rule |
-| Action adapter | `action-executor` | `workflow-host` and `decision-service` through a command queue inside the local zone | Request with key, cancel by key, status by key |
+| Action requests | `action-executor` | `workflow-host` and `decision-service` write action requests to a table in the operational store, in the same transaction as their state change; the executor reads them | Request with key, cancel by key, status by key |
 | Exchange envelope | `boundary-gateway`, `exchange-relay` | Both zones | CloudEvents envelope over Service Bus ([zone exchange](07-zone-exchange.md)) |
 
 ---

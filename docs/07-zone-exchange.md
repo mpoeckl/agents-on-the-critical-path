@@ -5,7 +5,7 @@ This document defines the communication between the local zone and the cloud zon
 ## 7.1 Rules
 
 - The local zone opens every connection. No component of the cloud zone has a network path or credentials to open a connection into the local zone.
-- Only allow-listed message types cross the boundary. Each type has a JSON schema and a direction; each outbound type also has a release contract.
+- Only allowlisted message types cross the boundary. Each type has a JSON schema and a direction; each outbound type also has a release contract.
 - Outbound messages carry only released values: opaque references, released codes, dates, quantities and enumerations. No free text, no internal identifiers of protected objects, no document references.
 - Inbound messages are untrusted input. They become events only after validation against a system of record in the local zone.
 - Each zone commits locally. No transaction spans the zones. Delivery is asynchronous and at least once; receivers are idempotent.
@@ -31,13 +31,13 @@ One queue per message type and direction. Queue names start with the direction:
 - `l2c-<message-type>`: local to cloud. The boundary gateway sends; the exchange relay receives.
 - `c2l-<message-type>`: cloud to local. The exchange relay sends; the boundary gateway receives.
 
-| Setting | Recommendation |
+| Setting | Configuration |
 | --- | --- |
-| Duplicate detection | On; the message ID is the idempotency key of the message; detection window long enough to cover the longest expected outage of the link and the retry period |
+| Duplicate detection | On; the message ID is the idempotency key of the message. Service Bus keeps the detection window to at most 7 days; duplicates after longer outages are discarded by the receiver's inbox |
 | Sessions | On for message types whose order matters within a case or partner; the session ID is the case or partner partition |
 | Maximum delivery count | Small (for example 5 to 10); then the message moves to the dead-letter queue |
 | Time to live | Per message type, shorter than the business validity of the content; expired messages are dead-lettered |
-| Lock duration | Longer than the processing time of one message, including the local transaction |
+| Lock duration | Service Bus allows at most 5 minutes; the receipt transaction is short, because validation and processing run after the receipt has been committed |
 | Authorisation | Microsoft Entra ID only; shared access keys disabled. Data Sender and Data Receiver roles assigned per queue, not per namespace |
 | Encryption | Customer-managed keys where the data class requires them |
 
@@ -76,9 +76,9 @@ Messages use the structured mode of the CloudEvents 1.0 specification, so that t
   "data": {
     "requestRef": "req-4K9P",
     "partner": "partner-017",
-    "category": "C-12",
-    "quantity": 2,
-    "neededBy": "2026-12-04"
+    "code": "C-12",
+    "value": 2,
+    "dueDate": "2026-12-04"
   }
 }
 ```
@@ -89,27 +89,30 @@ The envelope is limited in size, and receivers refuse unknown types, unknown ver
 
 | Step | Control |
 | --- | --- |
-| 1 Write | The state change, its audit record and the outgoing message are written in one local transaction to the outbox |
-| 2 Dispatch | The boundary gateway reads the outbox in order |
-| 3 Schema validation | Type, version, structure, data types and size against the JSON schema of the type |
-| 4 Release check | The release contract: released fields, permitted values and code lists, permitted combinations, recipients, resulting data class. A message can be valid against its schema and still be refused |
-| 5 Send | To the `l2c` queue of the type, with message ID and, where ordered, the session ID |
-| 6 Record | `exchange.sent`, or `exchange.refused` with a security event; a refused message never leaves the zone |
+| 1 Check before commit | The producing service runs schema validation and the release check on the outgoing message. A refused message is never written; the producing state change is refused or moves to a defined refusal state |
+| 2 Write | The state change, its audit record and the outgoing message are written in one local transaction to the outbox |
+| 3 Dispatch | The boundary gateway reads the outbox. Order applies per session key: messages of one session are sent in order, and a message that fails blocks only its own session |
+| 4 Schema validation | Type, version, structure, data types and size against the JSON schema of the type, checked again by the gateway |
+| 5 Release check | The release contract, checked again by the gateway: released fields, permitted values and code lists, permitted combinations, recipients, resulting data class. A message can be valid against its schema and still be refused |
+| 6 Send | To the `l2c` queue of the type, with message ID and, where ordered, the session ID |
+| 7 Record | `exchange.sent`, or `exchange.refused` with a security event; a refused message never leaves the zone |
 
-Schema validation and the release check are separate controls with separate code and separate tests ([ADR-0012](adr/ADR-0012-release-contract.md)).
+Schema validation and the release check are separately coded and tested controls ([ADR-0012](adr/ADR-0012-release-contract.md)). The producer's check prevents state that cannot be sent; the gateway's check is the boundary control.
+
+The dispatcher runs as a single active instance per zone, with leader election through a lease in the database; on a standby cluster it runs with zero replicas. The outbox keeps a message until Service Bus has accepted it, and sent entries are kept for a replay window.
 
 ## 7.6 Inbound path (cloud to local)
 
 | Step | Control |
 | --- | --- |
-| 1 Receive | Peek-lock from the `c2l` queue; the lock is held until the local transaction commits |
+| 1 Receive | Peek-lock from the `c2l` queue |
 | 2 Envelope and schema | Unknown type, version or attribute is refused and recorded with the hash of the message, not its content |
 | 3 Duplicate check | The inbox records processed message IDs; a duplicate is completed without effect |
-| 4 Untrusted input | The message is stored as evidence and passed to the workflow as data |
-| 5 Validation | The workflow validates the candidate against the system of record; only a validated event starts or updates a case |
-| 6 Commit and complete | The receipt, its audit record and any resulting state change commit in one local transaction; the message is completed on the queue only afterwards |
+| 4 Commit the receipt | The boundary gateway writes the inbox entry, the message as an evidence item and the `exchange.received` audit record in one transaction, then completes the message on the queue |
+| 5 Hand-over | The workflow host takes new entries from the inbox as untrusted input, passed to models only as data |
+| 6 Validation | The workflow validates the candidate against the system of record in its own transaction, never under a queue lock; only a validated event starts or updates a case |
 
-Reports of transitions that happened in the cloud zone (for example the state of a partner-side hold) are appended to the decision log once, keyed by idempotency key and sequence number, with their original time stamps.
+Reports of transitions that happened in the cloud zone (for example the state of a partner-side hold) are appended to the decision log once, keyed by idempotency key and report sequence number, with their original time stamps.
 
 ## 7.7 Release contract
 
@@ -124,6 +127,9 @@ The release contract states what may leave the local zone for each outbound mess
 | Recipients | Partner partitions or cloud components that may receive the message |
 | Resulting data class | The class of the message content in the cloud zone |
 | Approvers and validity | Who approved the contract; review date |
+| Volume limits | Maximum number of messages per type and recipient and period |
+
+Released references are random, so that they reveal nothing about internal objects. Volume limits and a periodic review of what has been released limit what a recipient can infer from many messages together.
 
 ```yaml
 # Illustrative release contract for the sample message type of the reference implementation
@@ -136,28 +142,29 @@ recipients: partner partition named in the message
 fields:
   requestRef: { kind: opaque-reference }
   partner:    { kind: code, code_list: released-partners }
-  category:   { kind: code, code_list: released-categories }
-  quantity:   { kind: integer, minimum: 1, maximum: 100 }
-  neededBy:   { kind: date, window_days: 30 }
+  code:       { kind: code, code_list: released-codes }
+  value:      { kind: integer, minimum: 1, maximum: 100 }
+  dueDate:    { kind: date, window_days: 30 }
 forbidden: [free-text, internal-identifiers, document-references, attachments]
+volume_limit: { per_recipient_per_day: 200 }
 approved_by: [data owner, export control]
 review_by: 2027-06-30
 ```
 
 ## 7.8 Message type catalogue
 
-The reference implementation ships one sample type per direction. A real deployment defines its own catalogue with the same structure.
+The reference implementation will ship one sample type per direction. A real deployment defines its own catalogue with the same structure.
 
 | Direction | Typical message types | Typical class |
 | --- | --- | --- |
-| Local to cloud | Reference data (released code lists, partner directory, sender domains); requests to partners; decision outcomes for partner-side items; notification requests (recipient, decision ID, deadline, link) | DC1 or DC2 |
+| Local to cloud | Reference data (released code lists, partner directory, sender domains); requests to partners; decision outcomes for partner-side items; status notices for partner messages (received, accepted, rejected) without internal detail; notification requests (recipient, decision ID, deadline, link) | DC1 or DC2 |
 | Cloud to local | Candidate events extracted from partner messages; intake status notices without content; partner reports and action reports; periodic state of open partner-side items | DC1 or DC2, untrusted |
 
 ## 7.9 Delivery guarantees and ordering
 
-- **At least once.** The outbox and the queue retain a message until the receiver has committed its effect. A message can arrive more than once; the inbox discards duplicates.
-- **Ordering.** Where order matters, messages of one case or partner travel in one session. Every event carries its source version or time stamp; an event older than the last applied version of the same object is recorded but not applied.
-- **Reconciliation between the zones.** The cloud zone periodically reports the state of its open items. The local zone compares the report with the decision log and records missing transitions as late entries. Items whose state differs or remains unknown go to the owner as outcome unknown.
+- **At least once.** The outbox keeps a message until Service Bus has accepted it; Service Bus keeps it until the receiver has committed the receipt and completed it. A message can arrive more than once; the inbox discards duplicates.
+- **Ordering.** Where order matters, messages of one case or partner travel in one session, and order applies per session only. Every event carries its source version or time stamp; an event older than the last applied version of the same object is recorded but not applied.
+- **Reconciliation between the zones.** The cloud zone periodically reports the state of its open items. The local zone compares the report with the decision log and records missing transitions as late entries. Items whose state differs or remains unknown go to the escalation owner of the decision type as outcome unknown.
 
 ## 7.10 Failure handling
 
@@ -165,7 +172,7 @@ The reference implementation ships one sample type per direction. A real deploym
 | --- | --- |
 | Link or private endpoint unavailable | Outbound messages wait in the outbox; partner-facing functions pause; local decisions continue. The gateway retries with back-off and reports outbox age as a metric |
 | Service Bus unavailable or throttled | As above; the cloud zone keeps messages in its own outbox |
-| Schema or release refusal | Message stays in the local zone; security event; the producing workflow gets a refusal state |
+| Schema or release refusal | Refused by the producer: the state change is refused or moves to a defined refusal state. Refused by the gateway: the message stays in the outbox, blocks only its session and raises a security event |
 | Poison message inbound | After the maximum delivery count it moves to the dead-letter queue; platform operations resubmit or close it with a reason |
 | Unknown type or version | Refused and recorded by hash; no content is logged |
 | Token of the gateway identity expired and Entra ID unreachable | Exchange pauses; the local zone continues; messages resume when a token can be obtained |
@@ -184,7 +191,7 @@ The reference implementation ships one sample type per direction. A real deploym
 | Authentication, local zone | Microsoft Entra application with a certificate from the operator's PKI; workload identity federation once generally available on AKS enabled by Azure Arc ([ADR-0013](adr/ADR-0013-local-workload-identity.md)) |
 | Authentication, cloud zone | Managed identity of the exchange relay |
 | Authorisation | Azure Service Bus Data Sender or Data Receiver per queue; the gateway can send only to `l2c` queues and receive only from `c2l` queues |
-| Network | Private endpoint; public network access disabled; the local firewall allows only the endpoint's address and ports |
+| Network | Private endpoint; public network access disabled; the local firewall allows the endpoint's address and ports, and the Microsoft Entra ID token endpoint through the proxy for the gateway's credential |
 | Keys | Shared access keys disabled on the namespace |
 | Negative tests | A connection attempt from the cloud zone to the local zone fails; access to the public endpoint is refused at the protocol level, not only at the network level |
 
