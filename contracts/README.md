@@ -10,7 +10,7 @@ Machine-readable contracts of the reference implementation. They are planned for
 | `decision-log/` | Audit record and evidence reference | [Decision log and observability](../docs/06-decision-log-and-observability.md) |
 | `agents/` | Output schemas of the hello-world agents | [Agent and rules framework](../docs/04-agent-and-rules-framework.md) |
 
-All schemas use JSON Schema Draft 2020-12, refuse unknown properties and carry a version in their identifier.
+All schemas use JSON Schema Draft 2020-12, refuse unknown properties and carry a version in their identifier. Agent output schemas also stay within the JSON Schema subset of the client profile of their model role.
 
 ---
 

@@ -11,9 +11,10 @@ Performs qualified non-binding actions under the only identity that may call act
 
 ## Responsibilities
 
-- Request, cancel and status by idempotency key
-- Resolution of outcome unknown by status query
-- Cancellation of actions that are no longer needed
+- Request, cancel and status by idempotency key, with a fixed expiry time
+- Checks of the R3 switch, cancellations, the expiry time and the limits at dispatch
+- Resolution of outcome unknown by status query; a resend only with the same key
+- Final cancellation of actions that are no longer needed
 
 Planned for the implementation phase; the hello-world behaviour is described in the [implementation plan](../../../docs/15-implementation-plan.md#155-services-and-their-hello-world-behaviour).
 

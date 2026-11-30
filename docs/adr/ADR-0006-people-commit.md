@@ -13,9 +13,11 @@ Binding changes in systems of record commit the organisation. Law, licences, con
 ## Decision
 
 - No component of the solution holds credentials that can commit a binding change. Connector identities can read; the action executor can only perform qualified non-binding actions ([ADR-0007](ADR-0007-non-binding-actions.md)).
-- After approval and a re-check, the decision service hands the approved change to the committer (the accountable person named by the decision type) as a hand-off record: decision ID, approved values, the base versions they were calculated on, conditions and validity. Every value comes from the decision record or a system of record, never from model text.
-- The person commits the change in the system of record's own interface and, where the system offers one, puts the decision ID into a reference field.
-- A connector reads the committed change back. The decision service reconciles it with the approval and records one of four outcomes: committed as approved, committed with deviation, conflict, or outcome unknown. Only "committed as approved" closes the decision directly.
+- After approval and a re-check, the decision service hands the approved change to the committer (the accountable person named by the decision type) as a hand-off record: hand-off ID, decision ID and version, approved values, the base versions they were calculated on, conditions and validity. Each approved version has its own hand-off. Every value comes from the decision record or a system of record, never from model text.
+- The person commits the change in the system of record's own interface and, where the system offers one, puts the hand-off ID into a reference field.
+- A connector reads the committed change back with its commit time, author and versions. The decision service reconciles it with the approval and records one of four outcomes: committed as approved, committed with deviation, conflict, or outcome unknown. Only "committed as approved" closes the decision directly.
+- When the outcome is unknown, the committer names the record that holds the commit, which is read back, or confirms that nothing was committed. If the outcome stays unknown, the escalation owner can close the decision as not verified, which never counts as reconciled.
+- Every decision type with a hand-off has a read-back.
 - Tests check that no workload identity can call a known commit interface.
 
 ## Consequences
@@ -23,7 +25,7 @@ Binding changes in systems of record commit the organisation. Law, licences, con
 - A compromised or mistaken agent cannot write a record; a wrong proposal still needs a person's approval and commit, and the read-back exposes deviations.
 - The read-back does not assume that people are reliable either: a deviation surfaces with the approved and the committed value side by side.
 - The manual entry costs minutes per decision.
-- Each decision type needs a matching rule for the read-back (reference field, or object, values, user and time window).
+- Each decision type needs a matching rule for the read-back (reference field, or object, user and time window) and a system of record that shows the commit time, author and versions of a change.
 
 ## Alternatives considered
 
