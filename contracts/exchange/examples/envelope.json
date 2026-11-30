@@ -1,0 +1,22 @@
+{
+  "specversion": "1.0",
+  "id": "msg-00000000000000000000000000",
+  "type": "org.example.exchange.partner-request.v1",
+  "source": "urn:zone:local:boundary-gateway",
+  "time": "2026-11-30T10:02:11.123456Z",
+  "datacontenttype": "application/json",
+  "dataschema": "urn:schema:partner-request:1",
+  "dataclass": "DC2",
+  "releasecontract": "partner-request@1",
+  "correlationid": "cor-00000000000000000000000000",
+  "idempotencykey": "request-0001",
+  "sequence": 0,
+  "expiresat": "2026-12-01T10:00:00Z",
+  "data": {
+    "requestRef": "req-4K9P",
+    "partner": "partner-017",
+    "code": "C-12",
+    "value": 2,
+    "dueDate": "2026-12-04"
+  }
+}

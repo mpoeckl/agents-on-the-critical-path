@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:audit-record:1",
+  "title": "Audit record",
+  "type": "object",
+  "properties": {
+    "recordId": {
+      "type": "string",
+      "pattern": "^ar-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "recordSequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "chainId": {
+      "type": "string",
+      "pattern": "^(?:(?:dec|act|case)-[0-9A-HJKMNP-TV-Z]{26}|unit:[a-z][a-z0-9-]{1,62})$"
+    },
+    "recordedAt": {
+      "$ref": "urn:schema:common:1#/$defs/utcTimestamp"
+    },
+    "occurredAt": {
+      "$ref": "urn:schema:common:1#/$defs/utcTimestamp"
+    },
+    "lateEntry": {
+      "type": "boolean"
+    },
+    "eventType": {
+      "type": "string",
+      "enum": [
+        "signal.received",
+        "screening.completed",
+        "candidate.created",
+        "candidate.validated",
+        "candidate.rejected",
+        "case.opened",
+        "case.updated",
+        "case.escalated",
+        "case.closed",
+        "run.started",
+        "run.completed",
+        "run.stopped",
+        "run.fallback",
+        "model.called",
+        "tool.called",
+        "tool.refused",
+        "budget.exhausted",
+        "output.invalid",
+        "citations.failed",
+        "rules.evaluated",
+        "calculation.completed",
+        "calculation.not-assessed",
+        "proposal.versioned",
+        "proposal.superseded",
+        "decision.queued",
+        "decision.approved",
+        "decision.consented",
+        "decision.rejected",
+        "decision.rechecked",
+        "decision.expired",
+        "decision.escalated",
+        "decision.closed",
+        "handoff.issued",
+        "handoff.invalidated",
+        "readback.observed",
+        "reconciliation.recorded",
+        "reconciliation.reason-recorded",
+        "reconciliation.confirmed",
+        "deviation.disposed",
+        "action.requested",
+        "action.accepted",
+        "action.refused",
+        "action.unknown",
+        "action.status-queried",
+        "action.cancel-requested",
+        "action.cancelled",
+        "action.expired",
+        "action.converted",
+        "exchange.sent",
+        "exchange.received",
+        "exchange.refused",
+        "exchange.duplicate",
+        "exchange.expired",
+        "exchange.dead-lettered",
+        "config.released",
+        "config.switched",
+        "model.changed",
+        "fallback.switched",
+        "evidence.deleted",
+        "legal-hold.set",
+        "legal-hold.released",
+        "actor-reference.erased",
+        "access.denied",
+        "release.refused",
+        "injection.detected",
+        "self-approval.refused",
+        "actor-reference.resolved"
+      ]
+    },
+    "zone": {
+      "type": "string",
+      "enum": ["local", "cloud"]
+    },
+    "correlationId": {
+      "type": "string",
+      "pattern": "^cor-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "caseId": {
+      "type": "string",
+      "pattern": "^case-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "runId": {
+      "type": "string",
+      "pattern": "^run-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "decisionId": {
+      "type": "string",
+      "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "actionId": {
+      "type": "string",
+      "pattern": "^act-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "messageId": {
+      "type": "string",
+      "pattern": "^msg-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["person", "workload", "system"]
+        },
+        "ref": {
+          "type": "string"
+        }
+      },
+      "required": ["type", "ref"],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "type": {
+            "const": "person"
+          }
+        },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "ref": {
+            "type": "string",
+            "pattern": "^per-[0-9A-HJKMNP-TV-Z]{26}$"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "ref": {
+            "$ref": "urn:schema:common:1#/$defs/unitName"
+          }
+        }
+      }
+    },
+    "fromState": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Za-z]*$"
+    },
+    "toState": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Za-z]*$"
+    },
+    "versions": {
+      "type": "object",
+      "properties": {
+        "decisionType": {
+          "$ref": "urn:schema:common:1#/$defs/versionRef"
+        },
+        "workflow": {
+          "$ref": "urn:schema:common:1#/$defs/versionRef"
+        },
+        "agent": {
+          "$ref": "urn:schema:common:1#/$defs/versionRef"
+        },
+        "prompt": {
+          "$ref": "urn:schema:common:1#/$defs/versionRef"
+        },
+        "model": {
+          "$ref": "urn:schema:common:1#/$defs/versionRef"
+        },
+        "releaseContract": {
+          "$ref": "urn:schema:common:1#/$defs/versionRef"
+        },
+        "ruleSets": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:schema:common:1#/$defs/versionRef"
+          }
+        },
+        "schemas": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:schema:common:1#/$defs/versionRef"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "urn:schema:common:1#/$defs/digest"
+      }
+    },
+    "outcome": {
+      "$ref": "urn:schema:common:1#/$defs/outcomeCode"
+    },
+    "reportSequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "previousHash": {
+      "oneOf": [
+        {
+          "$ref": "urn:schema:common:1#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "recordHash": {
+      "$ref": "urn:schema:common:1#/$defs/digest"
+    }
+  },
+  "required": [
+    "recordId",
+    "recordSequence",
+    "chainId",
+    "recordedAt",
+    "eventType",
+    "zone",
+    "correlationId",
+    "actor",
+    "versions",
+    "evidence",
+    "outcome",
+    "previousHash",
+    "recordHash"
+  ],
+  "additionalProperties": false
+}
