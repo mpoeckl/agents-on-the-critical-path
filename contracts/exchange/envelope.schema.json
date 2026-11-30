@@ -41,7 +41,7 @@
       "pattern": "^cor-[0-9A-HJKMNP-TV-Z]{26}$"
     },
     "idempotencykey": {
-      "type": "string"
+      "$ref": "urn:schema:common:1#/$defs/idempotencyKey"
     },
     "sequence": {
       "type": "integer",

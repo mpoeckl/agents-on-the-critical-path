@@ -13,8 +13,9 @@ resolved over the network.
 | `agents/` | Output schemas of the hello-world agents | [Agent and rules framework](../docs/04-agent-and-rules-framework.md) |
 
 `common.schema.json` contains definitions shared by the contracts. Every schema uses JSON Schema
-Draft 2020-12, has a unique identifier, and declares whether unknown properties are accepted.
-Examples live under each contract folder's `examples/` directory.
+Draft 2020-12, refuses unknown properties and carries its major version in its identifier. The
+`data` member of the envelope is validated against the schema of its message type (section 7.4 of
+the zone exchange guidance). Examples live under each contract folder's `examples/` directory.
 
 The shared definitions, exchange envelope and decision-log contracts are implemented in milestone
 M1. Decision objects and the Decision API follow in M2. Agent output schemas follow in M4, and
