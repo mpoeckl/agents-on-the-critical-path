@@ -8,6 +8,7 @@ from threading import Lock
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from opentelemetry import trace
 from opentelemetry._logs import SeverityNumber
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -66,6 +67,9 @@ class _RequestBoundary(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         token = correlation.accept_correlation(request.headers)
         try:
+            trace.get_current_span().set_attribute(
+                "cp.correlation_id", correlation.get_correlation() or ""
+            )
             try:
                 response = await call_next(request)
             except Exception as error:
