@@ -5,7 +5,7 @@ Policy enforcement point for agent tools and home of the deterministic services.
 | Item | Value |
 | --- | --- |
 | Zone | Local and cloud |
-| May call | Connector host read APIs; Retrieval index; Calculation engines on scenario copies |
+| May call | Connector host read APIs; Retrieval index; Embedding model endpoint for retrieval; Calculation engines on scenario copies |
 | Must not call | Action and commit interfaces; Exchange queues |
 | Guidance | [Tools and the tool gateway](../../../docs/04-agent-and-rules-framework.md#46-tools-and-the-tool-gateway) |
 

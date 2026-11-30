@@ -5,7 +5,7 @@ Holds the authoritative state of every decision and offers the Decision API and 
 | Item | Value |
 | --- | --- |
 | Zone | Local |
-| May call | Operational store and decision log; Outbox |
+| May call | Operational store and decision log; outbox and action request table; read APIs of connector-host and rule evaluation of tool-gateway for the re-check and the read-back |
 | Must not call | Systems of record; Exchange queues; Model endpoints |
 | Guidance | [Decision and action protocol](../../../docs/05-decision-and-action-protocol.md) |
 

@@ -18,4 +18,3 @@ One folder per deployment unit. All services are built from the same container r
 ---
 
 Reviewed and curated with the help of AI.
-

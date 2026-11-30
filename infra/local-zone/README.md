@@ -5,4 +5,3 @@ Parameterised templates for an existing Azure Local instance: the AKS enabled by
 ---
 
 Reviewed and curated with the help of AI.
-

@@ -5,7 +5,7 @@ Performs qualified non-binding actions under the only identity that may call act
 | Item | Value |
 | --- | --- |
 | Zone | Local; optional instance in the cloud zone |
-| May call | Action interfaces of qualified systems |
+| May call | Its action request table in the operational store; Action interfaces of qualified systems |
 | Must not call | Commit interfaces; Any other write |
 | Guidance | [Non-binding actions](../../../docs/05-decision-and-action-protocol.md#55-non-binding-actions) |
 

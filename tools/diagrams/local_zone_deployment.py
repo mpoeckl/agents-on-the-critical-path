@@ -12,7 +12,7 @@ d.rect(44, 140, 640, 404, fill="#FFFFFF", stroke=P["local"], sw=1.4, rx=10)
 d.text(58, 162, "AKS enabled by Azure Arc: workload cluster", size=12.5, bold=True, color=P["local"])
 d.text(58, 179, "workload identity enabled at creation; network policies; pod security admission; resource quotas", size=10.5, color=P["muted"])
 # node pools
-pools = [("System node pool", ["Flux GitOps", "Azure Policy", "monitoring agent", "cert-manager", "Gateway API ingress", "signature admission", "OTel collector"]),
+pools = [("System node pool", ["Flux GitOps", "Azure Policy", "monitoring agent", "cert-manager", "Gateway API ingress", "Ratify or Kyverno admission", "OTel collector"]),
          ("Application node pool", ["decision-service", "workflow-host", "tool-gateway", "connector-host", "action-executor", "boundary-gateway", "evaluation-runner (low priority)"]),
          ("GPU node pool", ["Foundry Local inference operator", "language model deployments", "embedding model deployment", "OpenAI-compatible endpoints", "service account token authentication"])]
 px = 58
@@ -57,7 +57,7 @@ d.zone(24, 744, 1452, 140, "Outbound connections opened by the local zone", P["c
 d.box(44, 796, 456, 70, "ExpressRoute private peering", "boundary gateway to the Service Bus private endpoint; image pulls from the Container Registry private endpoint", color=P["cloud"], title_size=12)
 d.box(520, 796, 456, 70, "Arc gateway and operator proxy", "Arc agents and cluster extensions to Azure management endpoints: administration in, telemetry out", color=P["mgmt"], title_size=12)
 d.box(996, 796, 460, 70, "Not permitted", "inbound connections from Azure; Kubernetes API access through Azure; run command and script extensions", color=P["warn"], fill=P["warn_bg"], title_size=12)
-d.line([(270, 724), (270, 796)], color=P["cloud"], sw=1.8)
+d.line([(420, 724), (420, 796)], color=P["cloud"], sw=1.8)
 d.line([(748, 724), (748, 796)], color=P["mgmt"], sw=1.6, dash="4,3")
 
 d.save("local-zone-deployment")

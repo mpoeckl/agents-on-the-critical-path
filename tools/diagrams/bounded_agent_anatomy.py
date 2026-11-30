@@ -8,11 +8,11 @@ d.text(24, 60, "The workflow owns the sequence; the model chooses tools and argu
 # Workflow host
 d.zone(24, 84, 560, 796, "Workflow host", P["local"], P["local_bg"], sub="Deterministic workflow with checkpoints in the operational store")
 steps = [
-    ("1  Open the run", "validated event, case, access scope, input snapshot with source versions"),
+    ("1  Open the run", "decision service creates the run record and the signed run token; input snapshot"),
     ("2  Gather context", "deterministic reads through the tool gateway"),
     ("3  Agent step", None),
-    ("4  Evaluate nominated options", "authoritative rule evaluation of every candidate"),
-    ("5  Rank feasible options", "objective set by the use-case owner; the agent cannot change it"),
+    ("4  Evaluate and rank", "rules service evaluates every candidate and ranks feasible options by the owner's objective"),
+    ("5  Act within limits (R3 only)", "non-binding action requested after the rules check"),
     ("6  Explain and draft", "rationale and texts that cite option IDs and sources"),
     ("7  Validate the output", "JSON schema, citations retrieved in this run, numbers from tools, labels"),
     ("8  Submit the proposal version", "content hash; the decision service takes over"),
@@ -47,9 +47,9 @@ d.box(mx, 140, mw, 84, "Model endpoint", "OpenAI-compatible; model role from con
 gy = 240
 d.zone(mx, gy, mw, 318, "Tool gateway", P["det"], P["det_bg"], sub="Policy enforcement point outside the agent runtime")
 checks = [
-    ("Manifest", "is the tool in the manifest of this agent's decision right?"),
+    ("Run token and manifest", "verified token from the decision service; tool in the agent's manifest?"),
     ("Arguments", "do they validate against the strict tool schema?"),
-    ("Access scope", "injects the scope of the run; the model cannot widen it"),
+    ("Access scope", "taken from the run token; the model cannot widen it"),
     ("Budget and data class", "calls, time and tokens left; may the result reach this model?"),
     ("Record", "call, arguments, result hash, sources, duration, outcome code"),
 ]
@@ -57,13 +57,13 @@ cy = gy + 52
 for t, b in checks:
     d.box(mx + 14, cy, mw - 28, 46, t, b, color=P["det"], title_size=11.5, body_size=10, align="left")
     cy += 52
-d.box(mx, 578, mw, 70, "Rules service", "versioned rule sets: pass, warning, fail or not assessed; unknown is never feasible", color=P["det"], fill=P["det_bg"])
+d.box(mx, 578, mw, 70, "Rules service", "versioned rule sets: pass, warning, fail or not assessed; ranking by the owner's objective", color=P["det"], fill=P["det_bg"])
 d.box(mx, 664, mw, 70, "Action executor", "non-binding action, requested by the workflow after the rules check (R3 only)", color=P["integ"], fill=P["integ_bg"], dash="5,3")
 d.box(mx, 750, mw, 70, "Decision service", "routes the version to the accountable approver", color=P["local"])
 
 # Right column
 rx, rw = 1110, 366
-d.zone(rx, 84, rw, 474, "Tools", P["integ"], P["integ_bg"], sub="Typed, read-only by default, scoped to the run")
+d.zone(rx, 84, rw, 474, "Tools", P["integ"], P["integ_bg"], sub="Typed, categorised, scoped to the run; no writes to systems of record")
 tools = [("Read tools", "system-of-record reads through connectors"), ("Retrieval", "approved sources; access filter before the search"),
          ("Calculations", "domain engines on scenario copies"), ("Rule pre-check", "optional during exploration; the workflow evaluates again")]
 ty = 140
@@ -81,9 +81,9 @@ d.label(612, y3 + 106, "execute", size=9.5, color=P["det"], bg=P["white"])
 y2, h2 = ys["2  Gather context"]
 d.line([(564, y2 + 40), (590, y2 + 40), (590, 268), (650, 268)], color=P["det"], sw=1.3)
 d.line([(1050, 400), (1110, 400)], color=P["det"], sw=1.8)
-y4, h4 = ys["4  Evaluate nominated options"]
+y4, h4 = ys["4  Evaluate and rank"]
 d.line([(564, y4 + 31), (620, y4 + 31), (620, 613), (650, 613)], color=P["det"], sw=1.6)
-y5, h5 = ys["5  Rank feasible options"]
+y5, h5 = ys["5  Act within limits (R3 only)"]
 d.line([(564, y5 + 40), (606, y5 + 40), (606, 699), (650, 699)], color=P["integ"], sw=1.2, dash="5,3")
 d.label(606, 650, "request", size=9.5, color=P["integ"], bg=P["white"])
 y8, h8 = ys["8  Submit the proposal version"]

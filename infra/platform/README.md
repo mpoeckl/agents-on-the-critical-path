@@ -5,4 +5,3 @@ Persistent resources shared by test runs: Service Bus Premium and Key Vault with
 ---
 
 Reviewed and curated with the help of AI.
-

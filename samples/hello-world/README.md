@@ -1,6 +1,6 @@
 # Hello-world sample
 
-The hello-world sample proves that the framework works end to end. It contains no use-case logic. Planned for the implementation phase ([implementation plan](../../docs/15-implementation-plan.md#156-hello-world-flow)).
+The hello-world sample demonstrates the framework end to end. It contains no use-case logic. Planned for the implementation phase ([implementation plan](../../docs/15-implementation-plan.md#156-hello-world-flow)).
 
 | Element | Purpose |
 | --- | --- |
@@ -17,4 +17,3 @@ A script stands for the system of record's own interface when a person commits t
 ---
 
 Reviewed and curated with the help of AI.
-

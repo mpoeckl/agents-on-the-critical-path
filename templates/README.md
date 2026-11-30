@@ -9,7 +9,7 @@ Copy-and-adapt templates for every extension point of the framework. Each templa
 | `tool/` | Tool definition with argument and result schemas, implementation stub, tests |
 | `rule-set/` | Capability contract, rule set implementation stub, parameters, golden tests |
 | `calculation-adapter/` | Adapter stub for a domain engine on scenario copies, with not-assessable handling |
-| `connector/` | Read connector stub with read, change feed and read-back, read-only proof test |
+| `connector/` | Read connector stub with read, change feed and read-back, and a read-only check |
 | `action-adapter/` | Non-binding action stub with request, cancel and status by key; qualification checklist |
 | `message-type/` | Payload schema, release contract, queue settings, refusal tests |
 | `decision-type/` | Decision type configuration, hand-off template, read-back matching rule, protocol tests |
@@ -19,4 +19,3 @@ Copy-and-adapt templates for every extension point of the framework. Each templa
 ---
 
 Reviewed and curated with the help of AI.
-

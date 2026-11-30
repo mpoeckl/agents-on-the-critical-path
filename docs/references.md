@@ -43,7 +43,9 @@ Microsoft documentation and other sources used by this guidance, checked in Nove
 | [Container Apps networking](https://learn.microsoft.com/en-us/azure/container-apps/networking) and [reliability](https://learn.microsoft.com/en-us/azure/reliability/reliability-container-apps) | Cloud runtime |
 | [API Management virtual network concepts](https://learn.microsoft.com/en-us/azure/api-management/virtual-network-concepts), [v2 tiers](https://learn.microsoft.com/en-us/azure/api-management/v2-service-tiers-overview) and [integration with Application Gateway](https://learn.microsoft.com/en-us/azure/api-management/api-management-howto-integrate-internal-vnet-appgateway) | Partner edge |
 | [WAF policy for Application Gateway](https://learn.microsoft.com/en-us/azure/web-application-firewall/ag/upgrade-ag-waf-policy) | Web application firewall |
-| [Deployment types for Foundry Models](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types), [data privacy for Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy) and [model retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) | Cloud models |
+| [Rewrite HTTP headers with Application Gateway](https://learn.microsoft.com/en-us/azure/application-gateway/rewrite-http-headers-url) | Mutual authentication server variables for forwarding the verified client certificate |
+| [Teams activity feed notifications](https://learn.microsoft.com/en-us/graph/teams-send-activityfeednotifications) | Notifications with a link only |
+| [Deployment types for Foundry Models](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types), [data privacy for Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/openai/data-privacy), [abuse monitoring](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/abuse-monitoring) and [model retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) | Cloud models |
 | [Foundry Models endpoints](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/endpoints) | OpenAI-compatible endpoints |
 | [Prompt Shields](https://learn.microsoft.com/en-us/azure/ai-services/content-safety/concepts/jailbreak-detection) and [Content Safety overview](https://learn.microsoft.com/en-us/azure/ai-services/content-safety/overview) | Screening; container retirement |
 | [Service Bus private endpoints](https://learn.microsoft.com/en-us/azure/service-bus-messaging/private-link-service), [duplicate detection](https://learn.microsoft.com/en-us/azure/service-bus-messaging/duplicate-detection), [dead-letter queues](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-dead-letter-queues) and [emulator](https://learn.microsoft.com/en-us/azure/service-bus-messaging/overview-emulator) | Zone exchange |
@@ -85,12 +87,12 @@ Microsoft documentation and other sources used by this guidance, checked in Nove
 
 | Source | Used for |
 | --- | --- |
-| [Deploy a virtual Azure Local system](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-virtual?view=azloc-2611) and [nested virtualization](https://learn.microsoft.com/en-us/azure/azure-local/manage/enable-nested-virtualization?view=azloc-2607) | Support position of virtual deployments |
+| [Deploy a virtual Azure Local system](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-virtual?view=azloc-2611) and [nested virtualisation](https://learn.microsoft.com/en-us/azure/azure-local/manage/enable-nested-virtualization?view=azloc-2607) | Support position of virtual deployments |
 | [Jumpstart FAQ](https://jumpstart.azure.com/faq), [LocalBox](https://jumpstart.azure.com/azure_jumpstart_localbox/getting_started) and [ArcBox DevOps](https://jumpstart.azure.com/azure_jumpstart_arcbox/DevOps) | Nested Azure Local and Arc-enabled K3s patterns |
 | [LocalBox image hosting issue](https://github.com/microsoft/azure_arc/issues/3580) | Availability risk of Tier B |
 | [MSLab](https://github.com/microsoft/MSLab) | Alternative virtual lab |
 | [Agents and tools with Foundry Local on Arc-connected AKS](https://learn.microsoft.com/en-us/azure/azure-arc/agents-tools-foundry-local/quickstart-edge-rag) | Cloud evaluation path for Foundry Local |
-| [NC A100 v4 series](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series) | No nested virtualization on GPU sizes |
+| [NC A100 v4 series](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series) | No nested virtualisation on GPU sizes |
 | [AKS Edge Essentials requirements](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/edge-essentials/aks-edge-system-requirements) | Alternative test runtime |
 | [SQL Server container images](https://mcr.microsoft.com/en-us/artifact/mar/mssql/server/about) | Test site database |
 | [Azure pricing calculator](https://azure.microsoft.com/en-us/pricing/calculator/), [Service Bus pricing](https://azure.microsoft.com/en-us/pricing/details/service-bus/), [Azure Firewall pricing](https://azure.microsoft.com/en-us/pricing/details/azure-firewall/), [NAT gateway pricing](https://azure.microsoft.com/en-us/pricing/details/azure-nat-gateway/), [VPN gateway pricing](https://azure.microsoft.com/en-us/pricing/details/vpn-gateway/) | Indicative costs |
@@ -104,6 +106,7 @@ Microsoft documentation and other sources used by this guidance, checked in Nove
 | [NIS2 Directive](https://eur-lex.europa.eu/eli/dir/2022/2555/oj) | Security risk management and incident reporting |
 | [CloudEvents specification](https://github.com/cloudevents/spec) | Message envelope |
 | [RFC 9457 Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457.html) | API error model |
+| [RFC 8785 JSON Canonicalization Scheme](https://www.rfc-editor.org/rfc/rfc8785) | Canonical form for evidence hashes |
 
 ---
 

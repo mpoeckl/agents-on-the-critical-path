@@ -1,6 +1,6 @@
 # Tests
 
-Basic tests that prove the framework and its boundaries; extensive test suites are out of scope. Planned for the implementation phase ([implementation plan](../docs/15-implementation-plan.md#157-basic-tests)).
+Basic tests that check the framework and its boundaries; extensive test suites are out of scope. Planned for the implementation phase ([implementation plan](../docs/15-implementation-plan.md#157-basic-tests)).
 
 | Folder | Content |
 | --- | --- |
@@ -12,4 +12,3 @@ Basic tests that prove the framework and its boundaries; extensive test suites a
 ---
 
 Reviewed and curated with the help of AI.
-

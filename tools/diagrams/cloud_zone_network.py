@@ -3,7 +3,7 @@ from dlib import Diagram, P
 d = Diagram(1500, 830, title="Cloud zone network",
             desc="Hub and spoke network in the Azure region. The hub holds Azure Firewall, the ExpressRoute gateway, the DNS Private Resolver and the private DNS zones. The spoke holds subnets for Application Gateway, API Management, the Container Apps environment and private endpoints. The local zone reaches only the private endpoints of Service Bus and Container Registry over ExpressRoute.")
 d.text(24, 38, "Cloud zone network", size=19, bold=True)
-d.text(24, 60, "Hub and spoke; one public listener; private endpoints for every service; the local zone reaches only two private endpoints", size=12, color=P["muted"])
+d.text(24, 60, "Hub and spoke; one public listener; private endpoints for every service; the local zone reaches only the Service Bus and Container Registry endpoints", size=12, color=P["muted"])
 
 # Operator data centres
 d.zone(24, 90, 300, 520, "Operator data centres", P["local"], P["local_bg"], sub="Local zone")
@@ -11,7 +11,7 @@ d.box(44, 150, 260, 70, "Boundary gateway", "AMQP over TLS to the Service Bus pr
 d.box(44, 236, 260, 70, "AKS nodes", "image pulls from the registry private endpoint", color=P["local"], title_size=12)
 d.box(44, 322, 260, 70, "Operator DNS", "forwards the private link zones to the resolver's inbound endpoint", color=P["local"], title_size=12)
 d.box(44, 408, 260, 70, "Arc agents and proxy", "management endpoints through the Arc gateway (separate path)", color=P["mgmt"], title_size=12)
-d.box(44, 494, 260, 96, "Data-centre firewall", "allows only the two private endpoint addresses and the management endpoints; no inbound from Azure", color=P["warn"], fill=P["warn_bg"], title_size=12)
+d.box(44, 494, 260, 96, "Data-centre firewall", "allows the Service Bus and registry endpoints, and Entra ID and management endpoints through the proxy; no inbound from Azure", color=P["warn"], fill=P["warn_bg"], title_size=12)
 
 # ExpressRoute
 d.box(360, 250, 150, 120, "ExpressRoute circuit", "private peering; a VPN is an alternative", color=P["ext"], title_size=12)
@@ -49,14 +49,14 @@ d.zone(24, 640, 922, 170, "Internet and Microsoft 365", P["ext"], P["ext_bg"])
 d.box(44, 700, 280, 90, "Partner systems and staff", "HTTPS to the public listener; mutual TLS for systems", color=P["ext"], title_size=12)
 d.box(344, 700, 280, 90, "Microsoft Graph and Entra ID", "mailbox, notifications and tokens through the firewall", color=P["ext"], title_size=12)
 d.box(644, 700, 282, 90, "No other inbound path", "no public endpoint on any other service", color=P["warn"], fill=P["warn_bg"], title_size=12)
-d.line([(184, 700), (184, 625), (964, 625), (964, 206), (1002, 206)], color=P["ext"], sw=1.6)
-d.label(560, 618, "HTTPS 443", size=9.5, color=P["ext"], bg=P["white"])
+d.line([(300, 700), (300, 625), (964, 625), (964, 206), (1002, 206)], color=P["ext"], sw=1.6)
+d.label(420, 618, "HTTPS 443", size=9.5, color=P["ext"], bg=P["white"])
 d.line([(566, 290), (556, 290), (556, 680), (484, 680), (484, 700)], color=P["ext"], sw=1.3, dash="4,3")
 d.label(556, 520, "egress", size=9.5, color=P["ext"], bg=P["cloud_bg"])
 
 # legend note
-d.text(982, 722, "Private endpoint traffic from the local zone: Service Bus (5671 or 443)", size=11, color=P["local"])
-d.text(982, 739, "and Container Registry (443) only.", size=11, color=P["local"])
+d.text(982, 722, "Private endpoints used by the local zone: Service Bus (5671 or 443)", size=11, color=P["local"])
+d.text(982, 739, "and Container Registry with its data endpoint (443).", size=11, color=P["local"])
 d.text(982, 765, "All other services are reachable only from the spoke.", size=11, color=P["muted"])
 
 d.save("cloud-zone-network")

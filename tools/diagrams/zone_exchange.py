@@ -3,30 +3,30 @@ from dlib import Diagram, P
 d = Diagram(1500, 820, title="Zone exchange",
             desc="The boundary gateway in the local zone opens every connection to Azure Service Bus over private connectivity. Outbound messages pass schema validation and a separate release check before they are sent to local-to-cloud queues. Inbound messages are received from cloud-to-local queues, validated, de-duplicated and handled as untrusted input. The exchange relay in the cloud zone works the same way with the exchange store.")
 d.text(24, 38, "Zone exchange", size=19, bold=True)
-d.text(24, 60, "Queued, allow-listed message types; the local zone opens every connection; two independent controls on the way out", size=12, color=P["muted"])
+d.text(24, 60, "Queued, allowlisted message types; the local zone opens every connection; two separately coded checks on the way out", size=12, color=P["muted"])
 
 # Local zone
 d.zone(24, 84, 600, 712, "Local zone", P["local"], P["local_bg"], sub="Operator data centres")
-d.box(44, 140, 260, 84, "Workflows and decision service", "write state change, audit record and outgoing message in one transaction", color=P["local"], title_size=12)
+d.box(44, 140, 260, 84, "Workflows and decision service", "check schema and release before commit; write state change, audit record and message together", color=P["local"], title_size=12)
 d.box(44, 244, 260, 64, "Outbox", "pending outbound messages", color=P["data"], fill=P["data_bg"], title_size=12)
-d.box(44, 640, 260, 64, "Inbox", "processed message IDs; duplicates discarded", color=P["data"], fill=P["data_bg"], title_size=12)
-d.box(44, 720, 260, 60, "Workflow validation", "candidate checked against the system of record", color=P["local"], title_size=11.5)
+d.box(44, 640, 260, 64, "Inbox", "receipts and processed message IDs; duplicates discarded", color=P["data"], fill=P["data_bg"], title_size=12)
+d.box(44, 720, 260, 60, "Workflow validation", "untrusted candidate checked against the system of record", color=P["local"], title_size=11.5)
 d.line([(174, 224), (174, 244)], color=P["local"], sw=1.4)
 
 # Boundary gateway
 d.rect(330, 120, 274, 660, fill="#FFFFFF", stroke=P["integ"], sw=1.6, rx=10)
 d.text(344, 144, "Boundary gateway", size=13, bold=True, color=P["integ"])
 d.text(344, 161, "the only local identity for the exchange", size=10.5, color=P["muted"])
-out_steps = [("Dispatch", "reads the outbox in order"), ("Schema validation", "type, structure, data types, size"),
-             ("Release check", "released fields, values, combinations, recipients"), ("Send", "message ID for duplicate detection; session if ordered")]
+out_steps = [("Dispatch", "one active dispatcher; order per session"), ("Schema validation", "checked again: type, structure, size"),
+             ("Release check", "checked again: fields, values, recipients"), ("Send", "message ID for duplicate detection; session if ordered")]
 y = 178
 for t, b in out_steps:
     d.box(344, y, 246, 56, t, b, color=P["integ"], title_size=11.5, body_size=10)
     y += 66
 for i in range(3):
     d.line([(467, 178 + i * 66 + 56), (467, 178 + (i + 1) * 66)], color=P["integ"], sw=1.3)
-in_steps = [("Receive", "peek-lock; complete only after commit"), ("Envelope and schema", "unknown type or version refused"),
-            ("Untrusted input", "recorded; passed on as data only")]
+in_steps = [("Receive", "peek-lock"), ("Envelope and schema", "unknown type or version refused"),
+            ("Commit the receipt", "inbox, evidence, audit record; then complete")]
 y = 486
 for t, b in in_steps:
     d.box(344, y, 246, 56, t, b, color=P["integ"], title_size=11.5, body_size=10)

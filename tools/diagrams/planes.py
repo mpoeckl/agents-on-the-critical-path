@@ -13,7 +13,7 @@ d.box(44, 415, 430, 60, "Collector", "telemetry filtered to identifiers and meas
 d.box(44, 490, 430, 60, "Release admission", "signed images and verified model packages only", color=P["integ"], fill=P["integ_bg"], title_size=12)
 
 d.zone(900, 90, 476, 520, "Azure", P["cloud"], P["cloud_bg"], sub="Region of the cloud zone and the management plane")
-d.box(920, 150, 436, 90, "1  Cloud zone: Service Bus queues", "allow-listed message types with released values", color=P["integ"], fill=P["integ_bg"], title_size=12.5)
+d.box(920, 150, 436, 90, "1  Cloud zone: Service Bus queues", "allowlisted message types with released values", color=P["integ"], fill=P["integ_bg"], title_size=12.5)
 d.box(920, 260, 436, 110, "2  Azure Resource Manager and Azure Arc", "lifecycle of VMs and clusters, extensions, GitOps configuration, policy, updates, remote support with consent", color=P["mgmt"], fill="#FFFFFF", title_size=12.5)
 d.box(920, 390, 436, 90, "3  Azure Monitor, Defender for Cloud, Microsoft Sentinel", "metrics, health, security alerts, inventory; no content", color=P["mgmt"], fill="#FFFFFF", title_size=12.5)
 d.box(920, 500, 436, 90, "Software supply: Container Registry and model packages", "signed images and hash-verified models, pulled", color=P["integ"], fill=P["integ_bg"], title_size=12.5)

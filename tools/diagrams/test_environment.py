@@ -10,10 +10,10 @@ d.zone(24, 90, 640, 640, "Site virtual network (ephemeral, per run)", P["local"]
 d.rect(44, 150, 600, 360, fill="#FFFFFF", stroke=P["local"], sw=1.4, rx=10)
 d.text(58, 172, "K3s on Azure virtual machines, connected to Azure Arc", size=12.5, bold=True, color=P["local"])
 d.text(58, 189, "same base manifests as production; a test-site overlay that differs in configuration only", size=10.5, color=P["muted"])
-items = [("Arc agents and extensions", "Flux, Azure Policy, Azure Monitor, workload identity, Secret Store"),
-         ("Deployment units", "decision-service, workflow-host, tool-gateway, connector-host, action-executor, boundary-gateway"),
-         ("SQL Server 2025 container", "Developer edition: ledger tables, vector data type, full-text search"),
-         ("Model endpoint on CPU", "small open-weight model with vLLM or Ollama; same service name, path and client"),
+items = [("Arc agents and extensions", "Flux, Azure Policy, Azure Monitor; gateway certificate credential as in production"),
+         ("Deployment units", "decision-service, workflow-host, tool-gateway, connector-host, action-executor, boundary-gateway, evaluation-runner"),
+         ("SQL Server 2025 container", "Developer edition with the full-text package: ledger, vector, full-text"),
+         ("Model endpoint on CPU", "small open-weight model with vLLM; same path, token check and client"),
          ("Sample system of record", "table-backed sample connector for the hello-world flow"),
          ("Collector", "same telemetry allowlist as production")]
 for i, (t, b) in enumerate(items):
@@ -41,7 +41,7 @@ d.line([(840, 370), (866, 370)], color=P["local"], sw=2.2)
 
 # Cloud zone test
 d.zone(866, 410, 610, 320, "Cloud zone resource group (test)", P["cloud"], P["cloud_bg"])
-cz = [("Container Apps environment", "partner-exchange, workflow-host, exchange-relay, notification-service"),
+cz = [("Container Apps environment", "partner-exchange, workflow-host, tool-gateway, exchange-relay, notification-service"),
       ("Azure SQL Database", "exchange store; private endpoint"),
       ("Azure OpenAI deployments", "cloud model roles; optional open-weight stand-in for quality runs with synthetic data"),
       ("Content Safety", "Prompt Shields for sample partner messages")]

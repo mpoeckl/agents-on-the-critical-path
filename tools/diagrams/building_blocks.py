@@ -29,7 +29,7 @@ layers = [
               ("Exchange store", "partner data, outbox, message archive", "Cloud"),
               ("Configuration", "rule sets, decision types, prompts, model roles, schemas, release contracts", "Both")]),
     ("Integration", [("System-of-record connectors", "read, change feeds, read-back", "Local"),
-                     ("Action executor", "non-binding actions by idempotency key", "Local"),
+                     ("Action executor", "non-binding actions by idempotency key; optional cloud instance", "Local"),
                      ("Boundary gateway", "schema validation and release check; opens every connection", "Local"),
                      ("Exchange queues and relay", "queues per message type and direction; cloud outbox and inbox", "Cloud"),
                      ("Partner exchange", "partner APIs, portal and mailbox intake", "Cloud")]),
