@@ -8,22 +8,22 @@ Product status, prices and limits in this document were checked in November 2026
 
 Only for evaluation, and without support:
 
-- Microsoft documents a [virtual deployment of Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-virtual?view=azloc-2611) for educational and demonstration purposes only; Microsoft Support does not support virtual deployments. [Nested virtualization is not supported in production](https://learn.microsoft.com/en-us/azure/azure-local/manage/enable-nested-virtualization?view=azloc-2607); production requires validated physical hardware.
+- Microsoft documents a [virtual deployment of Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-virtual?view=azloc-2611) for educational and demonstration purposes only; Microsoft Support does not support virtual deployments. [Nested virtualisation is not supported in production](https://learn.microsoft.com/en-us/azure/azure-local/manage/enable-nested-virtualization?view=azloc-2607); production requires validated physical hardware.
 - The Azure Arc Jumpstart scenario [LocalBox](https://jumpstart.azure.com/azure_jumpstart_localbox/getting_started) deploys a nested two-node Azure Local instance into one Azure virtual machine (Standard_E32s_v6, 32 vCPUs of quota). It includes the Arc resource bridge, Azure Local VMs, logical networks, a custom location and an AKS enabled by Azure Arc cluster, and optionally SQL Managed Instance enabled by Azure Arc. Jumpstart scenarios are [intended for evaluation, training and demonstration, not for production](https://jumpstart.azure.com/faq), and Jumpstart was in maintenance mode at the time of writing.
-- A nested deployment has **no GPU**: Azure GPU virtual machine sizes do not support nested virtualization (for example the [NC A100 v4 series](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series)). It also gives no performance fidelity and takes several hours to deploy, so it does not suit continuous integration.
+- A nested deployment has **no GPU**: Azure GPU virtual machine sizes do not support nested virtualisation (for example the [NC A100 v4 series](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/gpu-accelerated/nca100v4-series)). It also gives no performance fidelity and takes several hours to deploy, so it does not suit continuous integration.
 - No official Azure Local or AKS Arc simulator was found.
 
-The assumption that Azure Local cannot be deployed to Azure therefore holds for anything supported. A nested deployment is useful for periodic platform validation, not as the everyday test environment.
+Azure Local therefore cannot run in Azure in any supported configuration. A nested deployment is useful for periodic platform validation, not as the everyday test environment.
 
-## 12.2 What the test environment has to prove
+## 12.2 What the test environment has to verify
 
-The workload, not the platform, changes with every commit. The everyday test environment must therefore prove the contract between the workload and its platform:
+The workload, not the platform, changes with every commit. The everyday test environment must therefore verify the contract between the workload and its platform:
 
-| Must be proven continuously | Can be proven less often, on Azure Local |
+| Verified continuously | Verified less often, on Azure Local |
 | --- | --- |
 | The same images run with configuration-only differences | AKS enabled by Azure Arc lifecycle: creation, upgrade, node pools |
 | Delivery by GitOps (Flux) and admission by Azure Policy | Azure Local VMs, logical networks, the Arc resource bridge |
-| Workload identity, secrets and service account tokens | GPU passthrough and GPU node pools; Foundry Local as an extension |
+| Service account tokens, the gateway's certificate credential and secrets | GPU passthrough and GPU node pools; Foundry Local as an extension |
 | The OpenAI-compatible model contract, including tool calling and structured output | SQL Server on Azure Local VMs or SQL Managed Instance enabled by Azure Arc |
 | SQL features: ledger tables, vector data type, full-text search | Performance, capacity and availability |
 | Zone exchange over private endpoints with outbound-only networking | Disconnected operation |
@@ -36,13 +36,13 @@ The workload, not the platform, changes with every commit. The everyday test env
 | --- | --- | --- | --- | --- | --- |
 | Nested Azure Local (LocalBox, the virtual deployment or [MSLab](https://github.com/microsoft/MSLab)) | Highest available in Azure for the platform; no GPU, no performance | About 3.6 to 4.0 per hour for the host VM with Windows licence (East US to West Europe), plus disks | 5 to 6 hours | No | Evaluation only |
 | K3s on Azure VMs in an isolated site network, [connected to Azure Arc](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/quickstart-connect-cluster) (the pattern of [ArcBox DevOps](https://jumpstart.azure.com/azure_jumpstart_arcbox/DevOps)) | Medium to high for the workload and the Arc extension contract; none for the Azure Local platform | About 0.40 per hour per D8s_v6 node, plus network | Tens of minutes | Yes | Arc supports [CNCF-conformant clusters including K3s](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/validation-program); no explicit statement on clusters in Azure VMs; treat as a test pattern |
-| AKS Edge Essentials on a Windows VM, connected to Arc | Medium; Microsoft distribution; workload identity limited | Windows VM with nested virtualization | About an hour | Possible | [In support](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/edge-essentials/aks-edge-system-requirements) |
+| AKS Edge Essentials on a Windows VM, connected to Arc | Medium; Microsoft distribution; workload identity limited | Windows VM with nested virtualisation | About an hour | Possible | [In support](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/edge-essentials/aks-edge-system-requirements) |
 | AKS in Azure, connected to Arc | Medium; managed control plane and Azure-native identity can hide gaps in the local identity design | About 0.40 per hour per CPU node; GPU pools extra | Minutes | Yes | Generally available; the documented cloud path for evaluating [Foundry Local agents and tools](https://learn.microsoft.com/en-us/azure/azure-arc/agents-tools-foundry-local/quickstart-edge-rag) |
 | Azure Container Apps | Low: no Kubernetes API and no Arc extension contract | Consumption based | Minutes | Yes | Generally available; right for the cloud zone, not as a stand-in for the local zone |
 
 ## 12.4 Recommended strategy: test tiers
 
-| Tier | Cadence | Environment | Proves | Indicative cost (USD) |
+| Tier | Cadence | Environment | Verifies | Indicative cost (USD) |
 | --- | --- | --- | --- | --- |
 | 0 Inner loop | Every change on a developer machine | Containers: the [Service Bus emulator](https://learn.microsoft.com/en-us/azure/service-bus-messaging/overview-emulator), a [SQL Server 2025 container](https://mcr.microsoft.com/en-us/artifact/mar/mssql/server/about), a small model on CPU | Application logic, rules, protocol, decision log; not identity or networking (the emulator has no Entra ID or network integration) | None beyond the workstation |
 | A Test site (default) | Every pull request or nightly | K3s on Azure VMs in an isolated site network, connected to Azure Arc, with the cloud zone in a test resource group ([section 12.5](#125-tier-a-design)) | The workload contract, identity, GitOps, policy, the model contract, the zone exchange over private endpoints, outbound-only networking, link failures, the security tests | About 0.5 per hour for a lean run (one node, NAT gateway, private endpoints); more for multi-node and firewall runs; Service Bus Premium in the persistent platform group is billed per day (about 22 per messaging unit and day) |
@@ -50,7 +50,7 @@ The workload, not the platform, changes with every commit. The everyday test env
 | B Nested Azure Local | Monthly, per Azure Local release, before pilot milestones | LocalBox or the virtual deployment | AKS enabled by Azure Arc lifecycle, Azure Local VMs, logical networks, Arc resource bridge, SQL on Azure Local, platform updates | About 29 to 40 per run of eight to ten hours (host VM only) |
 | C Validated hardware | Pilot and pre-production | Azure Local on validated machines with GPUs, ExpressRoute private peering | Performance, GPU capacity, availability, recovery, disconnected operation, supportability | Hardware and Azure Local subscription |
 
-Tier A is the environment that the reference implementation automates. Tier B uses the Jumpstart automation or the Microsoft documentation as they are. Tier C belongs to each adopting organisation.
+Tier A is the environment that the reference implementation will automate. Tier B uses the Jumpstart automation or the Microsoft documentation as they are. Tier C belongs to each adopting organisation.
 
 ## 12.5 Tier A design
 
@@ -65,10 +65,11 @@ Tier A is the environment that the reference implementation automates. Tier B us
 Rules for the test site:
 
 - **Same manifests.** The test site uses the production base manifests with a `test-site` overlay that differs in configuration only.
-- **Same extensions.** Flux, Azure Policy, Azure Monitor, workload identity and the Secret Store extension are installed on the Arc-connected K3s cluster. Workload identity is generally available for Arc-enabled Kubernetes, while it is in preview on AKS enabled by Azure Arc; the workload must not depend on the difference ([ADR-0013](adr/ADR-0013-local-workload-identity.md)).
+- **Same extensions and credentials.** Flux, Azure Policy and Azure Monitor are installed on the Arc-connected K3s cluster, and the boundary gateway uses the same certificate credential as in production. Workload identity and the Secret Store extension are generally available for Arc-enabled Kubernetes but not yet usable on AKS enabled by Azure Arc; a separate overlay can enable them to test the future path ([ADR-0013](adr/ADR-0013-local-workload-identity.md)).
+- **Same network policy engine and ingress.** K3s is installed without its default ingress controller and network policy implementation; the test site uses the same network policy engine (for example Calico) and the same Gateway API implementation as the production cluster.
 - **No hidden Azure identity.** Pods cannot reach the instance metadata endpoint of the virtual machines, so that no component silently uses an Azure managed identity that the local zone would not have.
-- **Same data features.** SQL Server 2025 Developer edition in a container provides ledger tables, the vector data type and full-text search. SQL Managed Instance enabled by Azure Arc is not supported on K3s and is validated in Tier B or C.
-- **Same model contract.** A small open-weight model runs on CPU with [vLLM](https://docs.vllm.ai/en/latest/getting_started/installation/cpu/) or [Ollama](https://docs.ollama.com/api/openai-compatibility) behind the same service name, path and client as production.
+- **Same data features.** SQL Server 2025 Developer edition in a container image that includes the full-text search package (the standard image does not) provides ledger tables, the vector data type and full-text search. SQL Managed Instance enabled by Azure Arc is not supported on K3s and is validated in Tier B or C.
+- **Same model contract.** A small open-weight model runs on CPU with [vLLM](https://docs.vllm.ai/en/latest/getting_started/installation/cpu/) behind the same service name, path, token check and client as production. [Ollama](https://docs.ollama.com/api/openai-compatibility) has no token authentication and suits only the inner loop (Tier 0).
 
 ### Pipeline of a Tier A run
 
@@ -96,7 +97,7 @@ Rules for the test site:
 
 ## 12.7 Model serving in test environments
 
-| Purpose | Recommended setup | What it does not prove |
+| Purpose | Recommended setup | What it does not verify |
 | --- | --- | --- |
 | Every continuous integration run | A small instruct model with tool calling on CPU inside the cluster (vLLM or Ollama) | GPU scheduling, real latency, target model quality |
 | Quality evaluation with synthetic data | The same client pointed at a hosted open-weight model of the target family in Microsoft Foundry, by configuration only | Local serving behaviour; it crosses the zone boundary, so synthetic data only |

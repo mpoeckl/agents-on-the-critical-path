@@ -11,7 +11,7 @@ The framework stays generic. A use case is built by adding extensions at defined
 | Tool | A typed read, retrieval or calculation capability for agents | `templates/tool/` | Strict argument schema; scope enforcement; provenance; outcome codes | Design authority |
 | Rule set | Deterministic checks with a capability contract | `templates/rule-set/` | Golden cases including not-assessable inputs | Owning business function |
 | Calculation adapter | Access to a domain engine on scenario copies | `templates/calculation-adapter/` | Base-version handling; not-assessable on engine failure | Owning business function |
-| Read connector | Reads, change feed and read-back of a system of record | `templates/connector/` | Read-only proof; matching rule; stale versions | System owner |
+| Read connector | Reads, change feed and read-back of a system of record | `templates/connector/` | Read-only check; matching rule; stale versions | System owner |
 | Action adapter | A qualified non-binding action | `templates/action-adapter/` | Status query after a lost response; cancellation; expiry | Use-case owner and system owner |
 | Message type | Schema and, for outbound types, a release contract | `templates/message-type/` | Schema validation; release refusals; duplicates | Data owner |
 | Decision type | Routing, validity, hand-off and read-back configuration | `templates/decision-type/` | Routing; segregation of duties; expiry; reconciliation outcomes | Use-case owner |
@@ -54,7 +54,8 @@ The release pipeline refuses an agent whose manifest contains a tool category ab
 
 | Element | Rule |
 | --- | --- |
-| Name and description | The description tells the model what the tool returns and what it does not prove (for example "availability is not feasibility") |
+| Name and description | The description tells the model what the tool returns and what its result does not establish (for example "availability is not feasibility") |
+| Category | Read, retrieval, calculation, rule pre-check or drafting; checked against the decision right of every agent that uses the tool |
 | Argument schema | Strict JSON schema; no free-form paths, URLs, queries, methods or identities |
 | Result schema | Records with `source`, `sourceId`, `sourceVersion` and `retrievedAt`; data class of the result |
 | Scope | The tool applies the access scope that the gateway resolves from the run; it never accepts a scope from the arguments |
@@ -93,7 +94,7 @@ class ReadConnector(Protocol):
 
 Rules:
 
-- The connector's credentials are read-only. A test calls every write and commit interface of the system with them and expects a refusal.
+- The connector's credentials are read-only. A test calls each known write and commit interface of the system with them and expects a refusal.
 - Connectors never transform values into business conclusions; rule sets do that.
 - A source version that is older than the last applied version of the same object is reported, not applied.
 

@@ -1,6 +1,6 @@
 # 15. Implementation plan
 
-This document describes the scope and structure of the deployable reference implementation that follows the review of the guidance. The implementation proves the framework, not a use case: hello-world agents, a sample rule set, a sample connector and a sample message type exercise every mechanism once.
+This document describes the scope and structure of the deployable reference implementation that follows the review of the guidance. The implementation demonstrates the framework, not a use case: hello-world agents, a sample rule set, a sample connector and a sample message type exercise every mechanism once.
 
 ## 15.1 Scope
 
@@ -12,7 +12,7 @@ This document describes the scope and structure of the deployable reference impl
 | Templates and placeholders for every extension point | Production sizing, high availability and disaster recovery automation |
 | Contracts: OpenAPI for the Decision API and the partner API; JSON schemas for the envelope, message types, audit records and agent outputs | Evaluation tooling beyond basic checks |
 | Bicep for the cloud zone, the platform group and the Tier A test site; Kustomize manifests and Flux configuration for the local zone; templates for AKS enabled by Azure Arc on Azure Local | Extensive test suites |
-| Basic tests that prove the framework and its boundaries | |
+| Basic tests that check the framework and its boundaries | |
 
 ## 15.2 Technology choices
 
@@ -37,9 +37,9 @@ agents-on-the-critical-path/
 ├── docs/                          Guidance, diagrams, architecture decision records
 ├── contracts/
 │   ├── api/                       OpenAPI: Decision API, partner API
-│   ├── exchange/                  Envelope and message type schemas, release contracts
+│   ├── exchange/                  CloudEvents envelope profile and message type schemas
 │   ├── decision/                  Proposal version, decision, hand-off, reconciliation, action
-│   ├── ledger/                    Audit record and evidence reference
+│   ├── decision-log/              Audit record and evidence reference
 │   └── agents/                    Output schemas of the hello-world agents
 ├── config/
 │   ├── models/                    Model roles per zone and environment
@@ -64,7 +64,8 @@ agents-on-the-critical-path/
 │   ├── overlays/                  test-site, pre-production, production
 │   └── flux/                      Flux sources and kustomizations
 ├── tests/                         Basic tests (section 15.7)
-└── scripts/                       Deployment, verification and teardown scripts
+├── scripts/                       Deployment, verification and teardown scripts
+└── tools/diagrams/                Scripts that generate the diagrams in docs/images
 ```
 
 ## 15.4 Framework packages
@@ -72,11 +73,11 @@ agents-on-the-critical-path/
 | Package | Responsibility |
 | --- | --- |
 | `core` | Identifiers, canonical JSON and hashing, clock abstraction, outcome codes, errors without content |
-| `ledger` | Audit record writer in the same transaction as the state change, hash chain, evidence store with retention, verification, export |
+| `decision_log` | Audit record writer in the same transaction as the state change, hash chains, evidence store with salted hashes and retention, verification, export |
 | `telemetry` | OpenTelemetry setup, attribute allowlist, correlation propagation |
 | `exchange` | CloudEvents envelope, outbox dispatcher, inbox, Service Bus adapter, schema validation, release check |
 | `rules` | Rule set interface, result model (`pass`, `warning`, `fail`, `not_assessed`), capability contracts, ranking |
-| `agents` | Agent specification loader, tool manifest, tool gateway client, budgets, structured output validation, citation check, prompt assembly with delimited data |
+| `agents` | Agent specification loader, tool manifest, tool gateway client with run tokens, budgets, structured output validation, citation check, prompt assembly with delimited data |
 | `decisions` | Decision protocol state machine, routing, version binding, supersession, expiry, re-check, hand-off, reconciliation |
 | `actions` | Non-binding action protocol: idempotency keys, outcome unknown, status queries, cancellation |
 | `connectors` | Read connector and action adapter interfaces; provenance types |
@@ -107,26 +108,33 @@ sequenceDiagram
     autonumber
     participant P as Sample partner call
     participant CI as hello-intake (cloud)
+    participant Q as Exchange queues
     participant BG as boundary-gateway
     participant WF as hello-explorer (local)
     participant TG as tool-gateway
     participant DS as decision-service
     participant U as Approver (API client)
+    participant C as Committer
     participant S as Sample system interface (script)
     participant CH as connector-host
     P->>CI: Sample structured message
     CI->>CI: Screen and extract candidate
-    CI->>BG: Candidate through the exchange
-    BG->>WF: Validated envelope
-    WF->>CH: Validate against the sample record
+    CI->>Q: Candidate (outbox)
+    BG->>Q: Receive (local zone opens the connection)
+    BG->>BG: Receipt in the inbox
+    WF->>BG: Take the candidate from the inbox
+    WF->>DS: Open a run, receive the run token
+    WF->>TG: Validate against the sample record
     WF->>TG: Agent tool calls within the manifest
-    WF->>TG: Evaluate options with hello-limits
+    WF->>TG: Evaluate and rank options with hello-limits
     WF->>DS: Proposal version
     U->>DS: Approve version and hash
-    DS->>U: Hand-off record
-    S->>S: Change the sample record with the decision ID
-    CH->>DS: Read-back
-    DS->>DS: Reconciled, decision closed
+    DS->>C: Hand-off record
+    C->>S: Change the sample record with the decision ID
+    DS->>CH: Read back by decision ID
+    CH->>S: Read the sample record
+    CH-->>DS: Committed values
+    DS->>DS: Reconcile and close the decision
 ```
 
 ## 15.7 Basic tests
@@ -134,7 +142,7 @@ sequenceDiagram
 | Area | Tests |
 | --- | --- |
 | Framework core | Canonical hashing; audit record chain; ledger append in the same transaction as a state change |
-| Agents | Manifest refusal; scope cannot be widened; budget stop; invalid output stops the run; citation check |
+| Agents | Run token verification; manifest refusal; scope cannot be widened; budget stop; invalid output stops the run; citation check |
 | Rules | Golden cases of `hello-limits`, including `not_assessed` |
 | Protocol | Version binding; self-approval refused; supersession; expiry; each reconciliation outcome |
 | Actions | Status query after a lost response; cancellation after rejection |
@@ -146,14 +154,14 @@ sequenceDiagram
 
 | Milestone | Content |
 | --- | --- |
-| M1 Foundations | Repository skeleton, contracts, framework `core`, `ledger`, `telemetry`; inner-loop containers |
+| M1 Foundations | Repository skeleton, contracts, framework `core`, `decision_log`, `telemetry`; inner-loop containers |
 | M2 Decisions | `decisions` and `actions` packages; `decision-service` with the Decision API; protocol tests |
 | M3 Agents and rules | `agents` and `rules` packages; `workflow-host` and `tool-gateway`; hello-world agents; sample connector |
 | M4 Exchange | `exchange` package; `boundary-gateway`, `exchange-relay`, cloud intake; exchange tests |
 | M5 Infrastructure | Bicep for the cloud zone, the platform group and the test site; Kustomize and Flux; deployment scripts |
 | M6 Verification | Security tests on the test site; end-to-end run; documentation aligned with the implementation |
 
-## 15.9 Decisions for the review
+## 15.9 Open decisions
 
 | Topic | Proposal |
 | --- | --- |

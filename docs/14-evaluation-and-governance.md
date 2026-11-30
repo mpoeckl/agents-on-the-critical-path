@@ -84,7 +84,7 @@ Statistics are aggregated per decision type and organisational unit, never per p
 
 **Model register.** Each model is recorded with its source, licence, version, deployments, roles, evaluation results, retirement date and planned replacement. A model version is replaced before its retirement date through the evaluation gate.
 
-**Documentation.** The decision log, the configuration history, the evaluation reports and this guidance together form the technical documentation that regulators and auditors may request.
+**Documentation.** The decision log, the configuration history, the evaluation reports and this guidance contribute to the technical documentation that regulators and auditors may request.
 
 ## 14.8 Regulatory considerations
 
