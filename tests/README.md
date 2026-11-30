@@ -1,6 +1,11 @@
 # Tests
 
-Basic tests that check the framework and its boundaries; extensive test suites are out of scope. Planned for the implementation phase; the acceptance matrix is in the [implementation plan](../docs/15-implementation-plan.md#157-basic-tests).
+Basic tests that check the framework and its boundaries; extensive test suites are out of scope. The acceptance matrix is in the [implementation plan](../docs/15-implementation-plan.md#157-basic-tests).
+
+From the repository root, run unit tests with `uv run pytest tests/unit` or all
+non-integration tests with `uv run pytest -m "not integration"`. Run tests that
+need containers with `uv run pytest -m integration` after starting the required
+containers. Integration tests are marked `integration`.
 
 | Folder | Content |
 | --- | --- |
