@@ -22,11 +22,11 @@ BEGIN
         action_id nvarchar(36) NULL,
         message_id nvarchar(36) NULL,
         actor nvarchar(max) NOT NULL,
-        from_state nvarchar(100) NULL,
-        to_state nvarchar(100) NULL,
+        from_state nvarchar(max) NULL,
+        to_state nvarchar(max) NULL,
         versions nvarchar(max) NOT NULL,
         evidence nvarchar(max) NOT NULL,
-        outcome nvarchar(128) NOT NULL,
+        outcome nvarchar(max) NOT NULL,
         report_sequence bigint NULL,
         previous_hash nvarchar(71) NULL,
         record_hash nvarchar(71) NOT NULL
@@ -57,7 +57,10 @@ BEGIN
         event_type nvarchar(100) NOT NULL,
         unit nvarchar(63) NOT NULL,
         CONSTRAINT PK_event_type_writer PRIMARY KEY (event_type, unit)
-    ) WITH (LEDGER = ON);
+    ) WITH (
+        SYSTEM_VERSIONING = ON (HISTORY_TABLE = log.event_type_writer_history),
+        LEDGER = ON
+    );
 END
 GO
 
@@ -153,7 +156,10 @@ BEGIN
         login_name sysname NOT NULL
             CONSTRAINT PK_unit_principal PRIMARY KEY,
         unit nvarchar(63) NOT NULL
-    ) WITH (LEDGER = ON);
+    ) WITH (
+        SYSTEM_VERSIONING = ON (HISTORY_TABLE = log.unit_principal_history),
+        LEDGER = ON
+    );
 END
 GO
 
@@ -191,11 +197,11 @@ CREATE OR ALTER PROCEDURE log.append_audit_record
     @action_id nvarchar(36),
     @message_id nvarchar(36),
     @actor nvarchar(max),
-    @from_state nvarchar(100),
-    @to_state nvarchar(100),
+    @from_state nvarchar(max),
+    @to_state nvarchar(max),
     @versions nvarchar(max),
     @evidence nvarchar(max),
-    @outcome nvarchar(128),
+    @outcome nvarchar(max),
     @report_sequence bigint,
     @previous_hash nvarchar(71),
     @record_hash nvarchar(71)
@@ -203,13 +209,19 @@ AS
 BEGIN
     SET NOCOUNT ON;
     DECLARE @unit nvarchar(63);
+    DECLARE @current_head nvarchar(71);
+    DECLARE @actor_type nvarchar(16);
+    DECLARE @actor_ref nvarchar(4000);
     SELECT @unit = unit
     FROM log.unit_principal
     WHERE login_name = ORIGINAL_LOGIN();
 
     IF @unit IS NULL
         THROW 51001, 'refused:unmapped-login', 1;
-    IF @zone NOT IN (N'local', N'cloud')
+    IF @zone IS NULL OR @zone NOT IN (N'local', N'cloud')
+        THROW 51007, 'refused:invalid-record', 1;
+    IF @event_type IS NULL OR @record_id IS NULL OR @recorded_at IS NULL
+       OR @correlation_id IS NULL OR @outcome IS NULL OR @record_hash IS NULL
         THROW 51007, 'refused:invalid-record', 1;
     IF @zone = N'local' AND NOT EXISTS (
         SELECT 1 FROM log.event_type_writer
@@ -218,18 +230,60 @@ BEGIN
         THROW 51002, 'refused:event-type', 1;
     IF @zone = N'cloud' AND @unit <> N'boundary-gateway'
         THROW 51003, 'refused:cloud-writer', 1;
-    IF @chain_id <> COALESCE(@action_id, @decision_id, @case_id, CONCAT(N'unit:', @unit))
+    IF @chain_id IS NULL
+       OR @chain_id <> COALESCE(@action_id, @decision_id, @case_id, CONCAT(N'unit:', @unit))
         THROW 51004, 'refused:chain-id', 1;
-    IF ISJSON(@actor) <> 1 OR ISJSON(@versions) <> 1 OR ISJSON(@evidence) <> 1
+    IF ISNULL(ISJSON(@actor, OBJECT), 0) <> 1
+       OR ISNULL(ISJSON(@versions, OBJECT), 0) <> 1
+       OR ISNULL(ISJSON(@evidence, ARRAY), 0) <> 1
+        THROW 51007, 'refused:invalid-record', 1;
+    IF (SELECT COUNT(*) FROM OPENJSON(@actor)) <> 2
+       OR (SELECT COUNT(*) FROM OPENJSON(@actor)
+           WHERE [key] = N'type' AND [type] = 1) <> 1
+       OR (SELECT COUNT(*) FROM OPENJSON(@actor)
+           WHERE [key] = N'ref' AND [type] = 1) <> 1
+        THROW 51007, 'refused:invalid-record', 1;
+    SELECT @actor_type = JSON_VALUE(@actor, N'$.type'),
+           @actor_ref = JSON_VALUE(@actor, N'$.ref');
+    IF @actor_type NOT IN (N'person', N'workload', N'system')
+        THROW 51007, 'refused:invalid-record', 1;
+    IF @actor_type = N'person'
+       AND (
+           DATALENGTH(@actor_ref) <> 60
+           OR @actor_ref COLLATE Latin1_General_100_BIN2 NOT LIKE
+              (N'per-' + REPLICATE(N'[0-9A-HJKMNP-TV-Z]', 26))
+              COLLATE Latin1_General_100_BIN2
+       )
+        THROW 51007, 'refused:invalid-record', 1;
+    IF @actor_type <> N'person'
+       AND (
+           DATALENGTH(@actor_ref) NOT BETWEEN 4 AND 126
+           OR LEN(@actor_ref) <> DATALENGTH(@actor_ref) / 2
+           OR @actor_ref COLLATE Latin1_General_100_BIN2 NOT LIKE N'[a-z]%'
+           OR @actor_ref COLLATE Latin1_General_100_BIN2 LIKE N'%[^a-z0-9-]%'
+       )
         THROW 51007, 'refused:invalid-record', 1;
 
-    IF JSON_VALUE(@actor, N'$.type') = N'person'
+    IF @actor_type = N'person'
        AND (@unit <> N'decision-service' OR @zone <> N'local')
         THROW 51005, 'refused:person-actor', 1;
-    IF JSON_VALUE(@actor, N'$.type') = N'workload'
+    IF @actor_type = N'workload'
        AND @zone = N'local'
-       AND JSON_VALUE(@actor, N'$.ref') <> @unit
+       AND @actor_ref <> @unit
         THROW 51006, 'refused:workload-actor', 1;
+
+    SELECT TOP (1) @current_head = record_hash
+    FROM log.audit_record WITH (
+        UPDLOCK,
+        HOLDLOCK,
+        INDEX(UX_audit_record_chain_previous)
+    )
+    WHERE chain_id = @chain_id
+    ORDER BY record_sequence DESC;
+    IF (@current_head IS NULL AND @previous_hash IS NOT NULL)
+       OR (@current_head IS NOT NULL
+           AND (@previous_hash IS NULL OR @current_head <> @previous_hash))
+        THROW 51008, 'chain-conflict', 1;
 
     INSERT INTO log.audit_record (
         record_id,
@@ -256,7 +310,6 @@ BEGIN
         previous_hash,
         record_hash
     )
-    OUTPUT INSERTED.record_sequence
     VALUES (
         @record_id,
         @chain_id,
@@ -282,6 +335,7 @@ BEGIN
         @previous_hash,
         @record_hash
     );
+    SELECT CONVERT(bigint, SCOPE_IDENTITY()) AS record_sequence;
 END;
 GO
 

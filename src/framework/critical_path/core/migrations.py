@@ -81,12 +81,12 @@ def apply_migrations(connection: _Connection, directory: Path) -> list[str]:
                 version,
             )
             recorded = cursor.fetchall()
+            connection.commit()
             if recorded:
                 if recorded[0] != (name, checksum):
                     raise ValueError("Recorded migration has changed")
                 continue
 
-            cursor.execute("BEGIN TRANSACTION")
             for batch in _batches(path.read_text(encoding="utf-8")):
                 cursor.execute(batch)
             cursor.execute(

@@ -42,6 +42,7 @@ def test_record_hash_changes_for_each_hashed_field() -> None:
         {"event_type": "decision.closed"},
         {"zone": "cloud"},
         {"correlation_id": "cor-11111111111111111111111111"},
+        {"decision_id": "dec-11111111111111111111111111"},
         {"actor": {"type": "system", "ref": "workflow-host"}},
         {"versions": {"workflow": "hello-workflow@2"}},
         {"evidence": ("sha256:" + "1" * 64,)},
@@ -49,8 +50,17 @@ def test_record_hash_changes_for_each_hashed_field() -> None:
         {"previous_hash": "sha256:" + "2" * 64},
         {"record_id": "ar-11111111111111111111111111"},
         {"recorded_at": "2026-11-30T09:41:08.412Z"},
+        {"occurred_at": "2026-11-30T09:41:08.412Z"},
+        {"late_entry": True},
+        {"case_id": "case-11111111111111111111111111"},
+        {"run_id": "run-11111111111111111111111111"},
+        {"version": 2},
+        {"action_id": "act-11111111111111111111111111"},
+        {"message_id": "msg-11111111111111111111111111"},
+        {"from_state": "Pending"},
+        {"to_state": "Approved"},
+        {"report_sequence": 1},
     )
 
     for change in changes:
         assert record_hash(replace(record, **change)) != record_hash(record)
-

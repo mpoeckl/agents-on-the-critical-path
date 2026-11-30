@@ -1,5 +1,7 @@
 """Transactional audit writer for sections 6.2, 6.3 and 15.4."""
 
+from __future__ import annotations
+
 import re
 from dataclasses import replace
 from typing import Protocol
@@ -11,7 +13,7 @@ from critical_path.core.ids import IdPrefix, new_id
 
 from .records import AuditRecord, record_hash
 
-_SQL_ERROR = re.compile(r"\b(5100[1-7]|2601|2627)\b")
+_SQL_ERROR = re.compile(r"\b(5100[1-8]|2601|2627)\b")
 _REFUSALS = {
     "51001": "unmapped-login",
     "51002": "event-type",
@@ -20,13 +22,12 @@ _REFUSALS = {
     "51005": "person-actor",
     "51006": "workload-actor",
     "51007": "invalid-record",
-    "2601": "chain-conflict",
-    "2627": "chain-conflict",
+    "51008": "chain-conflict",
 }
 
 
 class _Cursor(Protocol):
-    def execute(self, operation: str, *parameters: object) -> object: ...
+    def execute(self, operation: str, *parameters: object) -> _Cursor: ...
 
     def fetchone(self) -> tuple[object, ...] | None: ...
 
@@ -36,8 +37,23 @@ def _json(value: object) -> str:
 
 
 def _refusal(error: Exception) -> ContentFreeError:
-    match = _SQL_ERROR.search(str(error))
-    reason = _REFUSALS.get(match.group(1), "database-refusal") if match else "database-refusal"
+    message = str(error)
+    match = _SQL_ERROR.search(message)
+    native_error = getattr(error, "native_error", None)
+    if isinstance(native_error, int) and str(native_error) in _REFUSALS:
+        error_code = str(native_error)
+    elif match is not None:
+        error_code = match.group(1)
+    else:
+        error_code = ""
+    if not error_code:
+        reason = "database-refusal"
+    elif error_code in {"2601", "2627"}:
+        reason = (
+            "chain-conflict" if "UX_audit_record_chain_previous" in message else "duplicate-record"
+        )
+    else:
+        reason = _REFUSALS.get(error_code, "database-refusal")
     code = "chain-conflict" if reason == "chain-conflict" else f"refused:{reason}"
     return ContentFreeError(code)
 
@@ -50,8 +66,11 @@ class AuditWriter:
 
     def append(self, cursor: _Cursor, draft: AuditRecord) -> AuditRecord:
         """Append a record under the database checks in sections 6.2 and 15.4."""
-        head = cursor.execute("EXEC log.chain_head @chain_id = ?", draft.chain_id).fetchone()
-        previous_hash = head[0] if head is not None else None
+        try:
+            head = cursor.execute("EXEC log.chain_head @chain_id = ?", draft.chain_id).fetchone()
+        except Exception as error:
+            raise _refusal(error) from None
+        previous_hash = str(head[0]) if head is not None and head[0] is not None else None
         record = replace(
             draft,
             record_id=new_id(IdPrefix.AUDIT_RECORD),
@@ -93,6 +112,6 @@ class AuditWriter:
             ).fetchone()
         except Exception as error:
             raise _refusal(error) from None
-        if sequence is None:
+        if sequence is None or not sequence or not isinstance(sequence[0], int):
             raise ContentFreeError("refused:database-refusal")
-        return replace(record, record_sequence=int(sequence[0]))
+        return replace(record, record_sequence=sequence[0])
