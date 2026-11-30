@@ -6,11 +6,10 @@ import json
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from critical_path.core.canonical import canonical_json
-from critical_path.core.clock import utc_timestamp
+from critical_path.core.clock import Clock, utc_timestamp
 from critical_path.decision_log.digests import DigestStore
 from critical_path.decision_log.records import AuditRecord, record_hash
 
@@ -21,6 +20,8 @@ class _Cursor(Protocol):
     def execute(self, operation: str, *parameters: object) -> _Cursor: ...
 
     def fetchall(self) -> list[tuple[object, ...]]: ...
+
+    def fetchone(self) -> tuple[object, ...] | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +159,7 @@ ORDER BY a.record_sequence
 """
 
 
-def verify(cursor: _Cursor, digest_store: DigestStore) -> VerificationResult:
+def verify(cursor: _Cursor, digest_store: DigestStore, clock: Clock) -> VerificationResult:
     """Verify ledger digests, chains and writers for sections 6.3 and 15.4.
 
     The database must allow snapshot isolation, and the cursor must use an autocommit
@@ -166,22 +167,30 @@ def verify(cursor: _Cursor, digest_store: DigestStore) -> VerificationResult:
     """
     failure_codes: list[str] = []
     failed_chains: set[str] = set()
+    snapshot_row = cursor.execute(
+        "SELECT snapshot_isolation_state FROM sys.databases WHERE database_id = DB_ID()"
+    ).fetchone()
+    snapshot_isolation_enabled = snapshot_row is not None and snapshot_row[0] == 1
+    if not snapshot_isolation_enabled:
+        failure_codes.append("snapshot-isolation-off")
+
     digests = digest_store.all()
     ledger_digests = [
         {key: value for key, value in digest.items() if key != "location"} for digest in digests
     ]
-    if not ledger_digests:
-        failure_codes.append("ledger-digests-missing")
-    else:
-        try:
-            cursor.execute(
-                "DECLARE @ledger_digests nvarchar(max) = "
-                "CONVERT(nvarchar(max), ?); "
-                "EXEC sys.sp_verify_database_ledger @digests = @ledger_digests",
-                canonical_json(ledger_digests).decode("utf-8"),
-            )
-        except Exception:
-            failure_codes.append("ledger-verification-failed")
+    if snapshot_isolation_enabled:
+        if not ledger_digests:
+            failure_codes.append("ledger-digests-missing")
+        else:
+            try:
+                cursor.execute(
+                    "DECLARE @ledger_digests nvarchar(max) = "
+                    "CONVERT(nvarchar(max), ?); "
+                    "EXEC sys.sp_verify_database_ledger @digests = @ledger_digests",
+                    canonical_json(ledger_digests).decode("utf-8"),
+                )
+            except Exception:
+                failure_codes.append("ledger-verification-failed")
 
     rows = cursor.execute(_VERIFICATION_QUERY).fetchall()
     try:
@@ -223,5 +232,5 @@ def verify(cursor: _Cursor, digest_store: DigestStore) -> VerificationResult:
         chain_count=len(chains),
         failure_codes=tuple(dict.fromkeys(failure_codes)),
         failed_chains=tuple(sorted(failed_chains)),
-        verified_at=utc_timestamp(datetime.now(UTC)),
+        verified_at=utc_timestamp(clock.now()),
     )

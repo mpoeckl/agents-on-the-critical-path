@@ -245,6 +245,37 @@ def verifier_sql_connection(
 
 
 @pytest.fixture
+def verifier_connection_without_snapshot(
+    inner_loop_settings: dict[str, str],
+    decision_log_verifier: tuple[str, str],
+) -> Iterator[mssql_python.Connection]:
+    """Provide a migrated database without snapshot isolation for verification tests."""
+    name = f"inner_loop_no_snapshot_{uuid4().hex}"
+    login, password = decision_log_verifier
+    server = connect_sql(inner_loop_settings, "master", autocommit=True)
+    server.cursor().execute(f"CREATE DATABASE [{name}]")
+    try:
+        migration = connect_sql(inner_loop_settings, name)
+        try:
+            apply_migrations(migration, MIGRATION_DIRECTORY)
+        finally:
+            migration.close()
+        database = connect_sql(inner_loop_settings, name, autocommit=True)
+        database.cursor().execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
+        database.cursor().execute(f"ALTER ROLE [log-verifier] ADD MEMBER [{login}]")
+        database.close()
+        verifier = connect_sql(inner_loop_settings, name, True, login, password)
+        try:
+            yield verifier
+        finally:
+            verifier.close()
+    finally:
+        server.cursor().execute(f"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
+        server.cursor().execute(f"DROP DATABASE [{name}]")
+        server.close()
+
+
+@pytest.fixture
 def unit_sql_connections(
     inner_loop_settings: dict[str, str],
     inner_loop_database: str,

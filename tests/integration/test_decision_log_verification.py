@@ -93,8 +93,9 @@ def test_digest_and_verifier_check_chains_and_writer_rights(
     digest = digest_store.all()[0]
     with pytest.raises(FileExistsError):
         digest_store.put({key: value for key, value in digest.items() if key != "location"})
-    verification = verify(verifier_sql_connection.cursor(), digest_store)
+    verification = verify(verifier_sql_connection.cursor(), digest_store, clock)
     assert verification.passed
+    assert verification.verified_at == "2026-11-30T00:00:00.000Z"
     assert verification.record_count >= 2
     assert verification.chain_count >= 1
 
@@ -107,7 +108,7 @@ def test_digest_and_verifier_check_chains_and_writer_rights(
     )
     admin.commit()
     try:
-        failed = verify(verifier_sql_connection.cursor(), digest_store)
+        failed = verify(verifier_sql_connection.cursor(), digest_store, clock)
         assert not failed.passed
         assert "invalid-writer" in failed.failure_codes
         assert decision_record.chain_id in failed.failed_chains
@@ -151,7 +152,7 @@ def test_case_export_contains_all_chains_anchor_and_verification(
     action.commit()
 
     digest_store = _store_latest_digest(sql_connections, tmp_path / "digests")
-    verification = verify(verifier_sql_connection.cursor(), digest_store)
+    verification = verify(verifier_sql_connection.cursor(), digest_store, clock)
     private_key = Ed25519PrivateKey.generate()
     signer = Ed25519Signer("inner-loop-key", private_key)
     bundle = export_bundle(
@@ -167,3 +168,18 @@ def test_case_export_contains_all_chains_anchor_and_verification(
     assert bundle["ledgerAnchor"]["location"]
     assert bundle["verification"]["passed"]
     assert verify_bundle(bundle, private_key.public_key()) == []
+
+
+def test_verification_reports_snapshot_isolation_off(
+    verifier_connection_without_snapshot: mssql_python.Connection,
+    tmp_path: Path,
+) -> None:
+    result = verify(
+        verifier_connection_without_snapshot.cursor(),
+        FileDigestStore(tmp_path / "empty-digests"),
+        ManualClock(datetime(2026, 11, 30, tzinfo=UTC)),
+    )
+    assert not result.passed
+    assert "snapshot-isolation-off" in result.failure_codes
+    assert "ledger-verification-failed" not in result.failure_codes
+    assert "ledger-digests-missing" not in result.failure_codes

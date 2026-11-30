@@ -228,3 +228,54 @@ def test_export_bundle_and_verification_detect_chain_truncation_and_mutation() -
     changed = dict(bundle)
     changed["asOf"] = "2026-11-30T09:55:00.000Z"
     assert "invalid-signature" in verify_bundle(changed, private_key.public_key())
+
+
+def test_export_stops_at_first_record_after_as_of_for_each_chain() -> None:
+    first, second = make_chain()
+    later_second = replace(
+        second,
+        recorded_at="2026-11-30T09:45:00.000Z",
+        record_hash=None,
+    )
+    later_second = replace(later_second, record_hash=record_hash(later_second))
+    third = make_record(record_sequence=3, previous_hash=later_second.record_hash)
+    chain = [first, later_second, third]
+    cursor = FakeExportCursor([row_from_record(record) for record in chain], first.chain_id)
+    private_key = Ed25519PrivateKey.generate()
+    signer = Ed25519Signer("inner-loop-key", private_key)
+
+    bundle = export_bundle(
+        cursor,
+        {"caseId": first.case_id or ""},
+        datetime.fromisoformat("2026-11-30T09:42:00+00:00"),
+        signer,
+        FakeDigestStore(
+            [
+                {
+                    "database_name": "test-database",
+                    "block_id": 1,
+                    "hash": "a" * 64,
+                    "location": "file:///digests/1.json",
+                }
+            ]
+        ),
+        VerificationResult(True, 3, 1, (), (), "2026-11-30T09:41:07.412Z"),
+    )
+
+    assert [record["recordSequence"] for record in bundle["records"]] == [1]
+    assert bundle["chains"][0]["count"] == 1
+    assert verify_bundle(bundle, private_key.public_key()) == []
+
+
+def test_export_rejects_a_scope_value_with_the_wrong_identifier_prefix() -> None:
+    private_key = Ed25519PrivateKey.generate()
+
+    with pytest.raises(ValueError, match="matching prefix"):
+        export_bundle(
+            FakeExportCursor([], "case-00000000000000000000000000"),
+            {"caseId": "dec-00000000000000000000000000"},
+            datetime.fromisoformat("2026-11-30T09:42:00+00:00"),
+            Ed25519Signer("inner-loop-key", private_key),
+            FakeDigestStore([]),
+            VerificationResult(True, 0, 0, (), (), "2026-11-30T09:41:07.412Z"),
+        )

@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from critical_path.core.canonical import canonical_json
 from critical_path.core.clock import utc_timestamp
 from critical_path.core.errors import ContentFreeError
+from critical_path.core.ids import IdPrefix, is_generated_id
 from critical_path.decision_log.digests import DigestStore
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.verification import (
@@ -63,6 +64,13 @@ _SCOPE_COLUMNS = {
     "decisionId": "decision_id",
     "actionId": "action_id",
     "correlationId": "correlation_id",
+}
+
+_SCOPE_PREFIXES = {
+    "caseId": IdPrefix.CASE,
+    "decisionId": IdPrefix.DECISION,
+    "actionId": IdPrefix.ACTION,
+    "correlationId": IdPrefix.CORRELATION,
 }
 
 _EXPORT_COLUMNS = """
@@ -124,8 +132,8 @@ def export_bundle(
     if len(scope) != 1 or next(iter(scope), None) not in _SCOPE_COLUMNS:
         raise ValueError("Scope must contain exactly one supported identifier")
     scope_name, scope_value = next(iter(scope.items()))
-    if not scope_value:
-        raise ValueError("Scope identifier must not be empty")
+    if not is_generated_id(scope_value, _SCOPE_PREFIXES[scope_name]):
+        raise ValueError("Scope identifier must be a generated ID with the matching prefix")
     as_of_text = utc_timestamp(as_of)
     scope_column = _SCOPE_COLUMNS[scope_name]
     # Identifiers come from this allowlist; values remain bound SQL parameters.
@@ -145,15 +153,25 @@ def export_bundle(
             "FROM log.audit_record AS a "
             "LEFT JOIN sys.database_ledger_transactions AS t "
             "ON t.transaction_id = a.ledger_start_transaction_id "
-            f"WHERE a.chain_id IN ({placeholders}) AND a.recorded_at <= ? "
+            f"WHERE a.chain_id IN ({placeholders}) "
             "ORDER BY a.record_sequence",
             *chain_ids,
-            as_of_text,
         ).fetchall()
-    records = records_from_rows(rows)
+    all_records = records_from_rows(rows)
     records_by_chain: dict[str, list[AuditRecord]] = defaultdict(list)
-    for record in records:
-        records_by_chain[record.chain_id].append(record)
+    stopped_chains: set[str] = set()
+    records: list[AuditRecord] = []
+    record_rows: list[tuple[object, ...]] = []
+    for record, row in zip(all_records, rows, strict=True):
+        if record.chain_id in stopped_chains:
+            continue
+        chain_records = records_by_chain[record.chain_id]
+        if record.recorded_at is not None and record.recorded_at > as_of_text:
+            stopped_chains.add(record.chain_id)
+            continue
+        chain_records.append(record)
+        records.append(record)
+        record_rows.append(row)
 
     chains = []
     for chain_id in sorted(records_by_chain):
@@ -188,7 +206,7 @@ def export_bundle(
             "location": latest_digest.get("location"),
             "notYetCovered": [
                 record.record_id
-                for record, row in zip(records, rows, strict=True)
+                for record, row in zip(records, record_rows, strict=True)
                 if row[25] is None or _as_integer(row[25]) > anchor_block_id
             ],
         }
