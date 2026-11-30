@@ -32,6 +32,8 @@ markers = ["integration: tests that need containers"]
 
 [dependency-groups]
 dev = [
+    "azure-servicebus>=7.15.0",
+    "mssql-python>=1.19.0",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
