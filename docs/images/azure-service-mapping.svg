@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="t d">
+<title id="t">Azure service mapping</title>
+<desc id="d">Local zone on Azure Local with AKS enabled by Azure Arc, Foundry Local or vLLM for model serving and SQL Server 2025. Cloud zone in an Azure region with Application Gateway, API Management, Azure Container Apps, Azure OpenAI in Microsoft Foundry, Content Safety, Azure SQL Database, Service Bus Premium, Key Vault, Container Registry and private endpoints. Shared services: Microsoft Entra ID, Azure Arc, Azure Monitor, Defender for Cloud, Microsoft Sentinel and Azure Policy.</desc>
+<defs>
+<marker id="ah0B6E4F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0B6E4F"/></marker>
+<marker id="ah0E7C86" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0E7C86"/></marker>
+<marker id="ah0F62AE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0F62AE"/></marker>
+<marker id="ah52606D" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#52606D"/></marker>
+<marker id="ahB4540A" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#B4540A"/></marker>
+</defs>
+<rect x="0" y="0" width="1600" height="1000" fill="#FFFFFF"/>
+<g font-family="Arial, 'Liberation Sans', Helvetica, sans-serif">
+<text x="24.0" y="38.0" font-size="19" fill="#1F2933" text-anchor="start" font-weight="bold">Azure service mapping</text>
+<text x="24.0" y="60.0" font-size="12" fill="#52606D" text-anchor="start">Services per zone; the local zone opens every connection to the cloud zone and to the management plane</text>
+<rect x="24.0" y="84.0" width="1552.0" height="92.0" rx="10" fill="#F1ECF9" stroke="#5B3E96" stroke-width="1.6"/>
+<text x="38.0" y="106.0" font-size="14" fill="#5B3E96" text-anchor="start" font-weight="bold">Shared Azure services (management plane)</text>
+<rect x="330.0" y="102.0" width="196.0" height="58.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="428.0" y="126.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Microsoft Entra ID</text>
+<text x="428.0" y="143.4" font-size="10" fill="#52606D" text-anchor="middle">users, partners, workloads</text>
+<rect x="536.0" y="102.0" width="196.0" height="58.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="634.0" y="126.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Azure Arc</text>
+<text x="634.0" y="143.4" font-size="10" fill="#52606D" text-anchor="middle">hybrid management</text>
+<rect x="742.0" y="102.0" width="196.0" height="58.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="840.0" y="126.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Azure Monitor</text>
+<text x="840.0" y="143.4" font-size="10" fill="#52606D" text-anchor="middle">metrics, logs, traces</text>
+<rect x="948.0" y="102.0" width="196.0" height="58.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1046.0" y="126.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Defender for Cloud</text>
+<text x="1046.0" y="143.4" font-size="10" fill="#52606D" text-anchor="middle">posture, threat protection</text>
+<rect x="1154.0" y="102.0" width="196.0" height="58.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1252.0" y="126.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Microsoft Sentinel</text>
+<text x="1252.0" y="143.4" font-size="10" fill="#52606D" text-anchor="middle">SIEM in the Defender portal</text>
+<rect x="1360.0" y="102.0" width="196.0" height="58.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1458.0" y="126.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Azure Policy</text>
+<text x="1458.0" y="143.4" font-size="10" fill="#52606D" text-anchor="middle">guardrails, admission</text>
+<rect x="24.0" y="200.0" width="760.0" height="640.0" rx="10" fill="#E6F4EE" stroke="#0B6E4F" stroke-width="1.6"/>
+<text x="38.0" y="222.0" font-size="14" fill="#0B6E4F" text-anchor="start" font-weight="bold">Local zone: Azure Local in the operator's data centres</text>
+<text x="38.0" y="239.0" font-size="11" fill="#52606D" text-anchor="start">All data classes; one or more Azure Local instances on validated hardware</text>
+<rect x="44.0" y="256.0" width="720.0" height="260.0" rx="10" fill="#FFFFFF" stroke="#0B6E4F" stroke-width="1.4"/>
+<text x="58.0" y="278.0" font-size="12.5" fill="#0B6E4F" text-anchor="start" font-weight="bold">AKS enabled by Azure Arc: workload cluster</text>
+<text x="58.0" y="295.0" font-size="10.5" fill="#52606D" text-anchor="start">system, application and GPU node pools; namespaces per deployment unit; network policies</text>
+<rect x="58.0" y="308.0" width="164.0" height="40.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="140.0" y="331.7" font-size="11" fill="#0B6E4F" text-anchor="middle" font-weight="bold">decision-service</text>
+<rect x="232.0" y="308.0" width="164.0" height="40.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="314.0" y="331.7" font-size="11" fill="#0B6E4F" text-anchor="middle" font-weight="bold">workflow-host</text>
+<rect x="406.0" y="308.0" width="164.0" height="40.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="488.0" y="331.7" font-size="11" fill="#0B6E4F" text-anchor="middle" font-weight="bold">tool-gateway</text>
+<rect x="580.0" y="308.0" width="164.0" height="40.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="662.0" y="331.7" font-size="11" fill="#0B6E4F" text-anchor="middle" font-weight="bold">connector-host</text>
+<rect x="58.0" y="358.0" width="164.0" height="40.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="140.0" y="381.7" font-size="11" fill="#0B6E4F" text-anchor="middle" font-weight="bold">action-executor</text>
+<rect x="232.0" y="358.0" width="164.0" height="40.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="314.0" y="381.7" font-size="11" fill="#0B6E4F" text-anchor="middle" font-weight="bold">boundary-gateway</text>
+<rect x="406.0" y="358.0" width="164.0" height="40.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="488.0" y="381.7" font-size="11" fill="#0B6E4F" text-anchor="middle" font-weight="bold">evaluation-runner</text>
+<rect x="580.0" y="358.0" width="168.0" height="40.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="664.0" y="381.7" font-size="11" fill="#5B3E96" text-anchor="middle" font-weight="bold">OTel collector</text>
+<text x="58.0" y="432.0" font-size="11" fill="#0B6E4F" text-anchor="start" font-weight="bold">Platform extensions and components</text>
+<rect x="58.0" y="442.0" width="222.0" height="28.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="169.0" y="459.6" font-size="10.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Flux GitOps</text>
+<rect x="290.0" y="442.0" width="222.0" height="28.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="401.0" y="459.6" font-size="10.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Azure Policy</text>
+<rect x="522.0" y="442.0" width="222.0" height="28.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="633.0" y="459.6" font-size="10.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Container insights</text>
+<rect x="58.0" y="476.0" width="222.0" height="28.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="169.0" y="493.6" font-size="10.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">cert-manager and PKI</text>
+<rect x="290.0" y="476.0" width="222.0" height="28.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="401.0" y="493.6" font-size="10.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Gateway API ingress</text>
+<rect x="522.0" y="476.0" width="222.0" height="28.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="633.0" y="493.6" font-size="10.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Signature admission</text>
+<rect x="44.0" y="532.0" width="352.0" height="100.0" rx="7" fill="#F3EDFB" stroke="#6B3FA0" stroke-width="1.2"/>
+<text x="220.0" y="563.6" font-size="12" fill="#6B3FA0" text-anchor="middle" font-weight="bold">Model serving on GPUs</text>
+<text x="220.0" y="581.3" font-size="10.5" fill="#52606D" text-anchor="middle">Foundry Local (inference operator on the GPU node pool); fallback:</text>
+<text x="220.0" y="594.9" font-size="10.5" fill="#52606D" text-anchor="middle">vLLM on Azure Local VMs with GPU passthrough; OpenAI-compatible</text>
+<text x="220.0" y="608.6" font-size="10.5" fill="#52606D" text-anchor="middle">endpoints</text>
+<rect x="412.0" y="532.0" width="352.0" height="100.0" rx="7" fill="#EEF0F2" stroke="#3E4C59" stroke-width="1.2"/>
+<text x="588.0" y="570.4" font-size="12" fill="#3E4C59" text-anchor="middle" font-weight="bold">SQL Server 2025 on Azure Local VMs</text>
+<text x="588.0" y="588.1" font-size="10.5" fill="#52606D" text-anchor="middle">enabled by Azure Arc; operational store, retrieval index, decision log in</text>
+<text x="588.0" y="601.7" font-size="10.5" fill="#52606D" text-anchor="middle">ledger tables; availability group</text>
+<rect x="44.0" y="648.0" width="232.0" height="84.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="160.0" y="678.3" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">Operator PKI and HSM</text>
+<text x="160.0" y="695.9" font-size="10.5" fill="#52606D" text-anchor="middle">certificates; database encryption keys through</text>
+<text x="160.0" y="709.6" font-size="10.5" fill="#52606D" text-anchor="middle">EKM</text>
+<rect x="288.0" y="648.0" width="232.0" height="84.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="404.0" y="685.1" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">Write-once storage and backup</text>
+<text x="404.0" y="702.7" font-size="10.5" fill="#52606D" text-anchor="middle">ledger digests; native database backups</text>
+<rect x="532.0" y="648.0" width="232.0" height="84.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="648.0" y="685.1" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Arc resource bridge</text>
+<text x="648.0" y="702.7" font-size="10.5" fill="#52606D" text-anchor="middle">lifecycle of VMs and AKS clusters from Azure</text>
+<rect x="44.0" y="748.0" width="720.0" height="76.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="404.0" y="774.4" font-size="12" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Outbound only</text>
+<text x="404.0" y="792.1" font-size="10.5" fill="#52606D" text-anchor="middle">ExpressRoute private peering to the private endpoints of Service Bus and Container Registry; Arc gateway and operator proxy to Azure management</text>
+<text x="404.0" y="805.7" font-size="10.5" fill="#52606D" text-anchor="middle">endpoints; no inbound path from Azure</text>
+<rect x="816.0" y="200.0" width="760.0" height="640.0" rx="10" fill="#E8F1FB" stroke="#0F62AE" stroke-width="1.6"/>
+<text x="830.0" y="222.0" font-size="14" fill="#0F62AE" text-anchor="start" font-weight="bold">Cloud zone: Azure region</text>
+<text x="830.0" y="239.0" font-size="11" fill="#52606D" text-anchor="start">Released data classes; hub and spoke network; private endpoints for every service</text>
+<rect x="836.0" y="256.0" width="720.0" height="84.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="1196.0" y="286.4" font-size="12" fill="#0F62AE" text-anchor="middle" font-weight="bold">Network</text>
+<text x="1196.0" y="304.1" font-size="10.5" fill="#52606D" text-anchor="middle">hub: Azure Firewall for egress, ExpressRoute gateway, DNS Private Resolver, private DNS zones. Spoke: subnets for Application Gateway, API</text>
+<text x="1196.0" y="317.7" font-size="10.5" fill="#52606D" text-anchor="middle">Management, the Container Apps environment and private endpoints; default route to the firewall; public network access disabled on every service</text>
+<rect x="836.0" y="356.0" width="230.0" height="84.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="951.0" y="386.3" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Service Bus Premium</text>
+<text x="951.0" y="403.9" font-size="10.5" fill="#52606D" text-anchor="middle">exchange queues per type and direction;</text>
+<text x="951.0" y="417.6" font-size="10.5" fill="#52606D" text-anchor="middle">private endpoint</text>
+<rect x="1082.0" y="356.0" width="230.0" height="84.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="1197.0" y="386.3" font-size="11.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Container Registry</text>
+<text x="1197.0" y="403.9" font-size="10.5" fill="#52606D" text-anchor="middle">signed images for both zones; private</text>
+<text x="1197.0" y="417.6" font-size="10.5" fill="#52606D" text-anchor="middle">endpoint</text>
+<rect x="1328.0" y="356.0" width="228.0" height="84.0" rx="7" fill="#EEF0F2" stroke="#3E4C59" stroke-width="1.2"/>
+<text x="1442.0" y="393.1" font-size="11.5" fill="#3E4C59" text-anchor="middle" font-weight="bold">Key Vault and Blob Storage</text>
+<text x="1442.0" y="410.7" font-size="10.5" fill="#52606D" text-anchor="middle">keys and certificates; message archive</text>
+<rect x="836.0" y="456.0" width="230.0" height="84.0" rx="7" fill="#F3EDFB" stroke="#6B3FA0" stroke-width="1.2"/>
+<text x="951.0" y="486.3" font-size="11.5" fill="#6B3FA0" text-anchor="middle" font-weight="bold">Azure OpenAI in Microsoft Foundry</text>
+<text x="951.0" y="503.9" font-size="10.5" fill="#52606D" text-anchor="middle">deployment type that meets the data</text>
+<text x="951.0" y="517.6" font-size="10.5" fill="#52606D" text-anchor="middle">boundary, for example Data Zone</text>
+<rect x="1082.0" y="456.0" width="230.0" height="84.0" rx="7" fill="#F3EDFB" stroke="#6B3FA0" stroke-width="1.2"/>
+<text x="1197.0" y="486.3" font-size="11.5" fill="#6B3FA0" text-anchor="middle" font-weight="bold">Azure AI Content Safety</text>
+<text x="1197.0" y="503.9" font-size="10.5" fill="#52606D" text-anchor="middle">Prompt Shields on every partner message</text>
+<text x="1197.0" y="517.6" font-size="10.5" fill="#52606D" text-anchor="middle">before a model reads it</text>
+<rect x="1328.0" y="456.0" width="228.0" height="84.0" rx="7" fill="#EEF0F2" stroke="#3E4C59" stroke-width="1.2"/>
+<text x="1442.0" y="486.3" font-size="11.5" fill="#3E4C59" text-anchor="middle" font-weight="bold">Azure SQL Database</text>
+<text x="1442.0" y="503.9" font-size="10.5" fill="#52606D" text-anchor="middle">exchange store, outbox and inbox; row-level</text>
+<text x="1442.0" y="517.6" font-size="10.5" fill="#52606D" text-anchor="middle">security per partner</text>
+<rect x="836.0" y="556.0" width="720.0" height="120.0" rx="10" fill="#FFFFFF" stroke="#0F62AE" stroke-width="1.4"/>
+<text x="850.0" y="578.0" font-size="12" fill="#0F62AE" text-anchor="start" font-weight="bold">Azure Container Apps: workload profiles environment, internal ingress, zone redundant</text>
+<rect x="850.0" y="590.0" width="224.0" height="34.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="962.0" y="610.7" font-size="11" fill="#0F62AE" text-anchor="middle" font-weight="bold">partner-exchange</text>
+<rect x="1084.0" y="590.0" width="224.0" height="34.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="1196.0" y="610.7" font-size="11" fill="#0F62AE" text-anchor="middle" font-weight="bold">workflow-host</text>
+<rect x="1318.0" y="590.0" width="224.0" height="34.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="1430.0" y="610.7" font-size="11" fill="#0F62AE" text-anchor="middle" font-weight="bold">exchange-relay</text>
+<rect x="850.0" y="632.0" width="224.0" height="34.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="962.0" y="652.7" font-size="11" fill="#0F62AE" text-anchor="middle" font-weight="bold">notification-service</text>
+<rect x="1084.0" y="632.0" width="224.0" height="34.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="1196.0" y="652.7" font-size="11" fill="#0F62AE" text-anchor="middle" font-weight="bold">tool-gateway</text>
+<rect x="1318.0" y="632.0" width="224.0" height="34.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="1430.0" y="652.7" font-size="11" fill="#0F62AE" text-anchor="middle" font-weight="bold">action-executor</text>
+<rect x="836.0" y="692.0" width="230.0" height="84.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="951.0" y="722.3" font-size="11.5" fill="#0F62AE" text-anchor="middle" font-weight="bold">Application Gateway WAF_v2</text>
+<text x="951.0" y="739.9" font-size="10.5" fill="#52606D" text-anchor="middle">public listener, WAF policy, mutual TLS for</text>
+<text x="951.0" y="753.6" font-size="10.5" fill="#52606D" text-anchor="middle">partner systems</text>
+<rect x="1082.0" y="692.0" width="230.0" height="84.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="1197.0" y="722.3" font-size="11.5" fill="#0F62AE" text-anchor="middle" font-weight="bold">API Management (v2 tier)</text>
+<text x="1197.0" y="739.9" font-size="10.5" fill="#52606D" text-anchor="middle">private inbound; token and certificate checks;</text>
+<text x="1197.0" y="753.6" font-size="10.5" fill="#52606D" text-anchor="middle">quotas</text>
+<rect x="1328.0" y="692.0" width="228.0" height="84.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="1442.0" y="722.3" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">Microsoft Graph</text>
+<text x="1442.0" y="739.9" font-size="10.5" fill="#52606D" text-anchor="middle">partner mailbox and chat notifications in</text>
+<text x="1442.0" y="753.6" font-size="10.5" fill="#52606D" text-anchor="middle">Microsoft 365</text>
+<text x="1082.0" y="806.0" font-size="10.5" fill="#0F62AE" text-anchor="start" font-style="italic">The Application Gateway listener is the only public endpoint of the cloud zone.</text>
+<text x="1082.0" y="822.0" font-size="10.5" fill="#B42318" text-anchor="start" font-style="italic">The cloud zone holds no route or credentials into the local zone.</text>
+<rect x="24.0" y="860.0" width="760.0" height="120.0" rx="10" fill="#F5F7FA" stroke="#52606D" stroke-width="1.6"/>
+<text x="38.0" y="882.0" font-size="14" fill="#52606D" text-anchor="start" font-weight="bold">Operator network and systems of record</text>
+<rect x="44.0" y="900.0" width="230.0" height="64.0" rx="7" fill="#fff" stroke="#B4540A" stroke-width="1.2"/>
+<text x="159.0" y="927.1" font-size="11.5" fill="#B4540A" text-anchor="middle" font-weight="bold">Users and client applications</text>
+<text x="159.0" y="944.7" font-size="10.5" fill="#52606D" text-anchor="middle">HTTPS to the ingress</text>
+<rect x="290.0" y="900.0" width="474.0" height="64.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="527.0" y="927.1" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">Systems of record</text>
+<text x="527.0" y="944.7" font-size="10.5" fill="#52606D" text-anchor="middle">read, change feeds and read-back; non-binding actions through the executor</text>
+<rect x="816.0" y="860.0" width="760.0" height="120.0" rx="10" fill="#F5F7FA" stroke="#52606D" stroke-width="1.6"/>
+<text x="830.0" y="882.0" font-size="14" fill="#52606D" text-anchor="start" font-weight="bold">External partners</text>
+<rect x="836.0" y="900.0" width="340.0" height="64.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="1006.0" y="927.1" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">Partner systems and staff</text>
+<text x="1006.0" y="944.7" font-size="10.5" fill="#52606D" text-anchor="middle">HTTPS with mutual TLS; portal; e-mail</text>
+<rect x="1196.0" y="900.0" width="360.0" height="64.0" rx="7" fill="#FDECEA" stroke="#B42318" stroke-width="1.2"/>
+<text x="1376.0" y="927.1" font-size="11.5" fill="#B42318" text-anchor="middle" font-weight="bold">No connection to control systems</text>
+<text x="1376.0" y="944.7" font-size="10.5" fill="#52606D" text-anchor="middle">operational technology networks are out of reach</text>
+<polyline points="764.0,398.0 836.0,398.0" fill="none" stroke="#0B6E4F" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#ah0B6E4F)"/>
+<rect x="765.1" y="379.5" width="69.9" height="15.5" rx="3" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0"/>
+<text x="800.0" y="391.0" font-size="9.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">ExpressRoute</text>
+<polyline points="951.0,900.0 951.0,776.0" fill="none" stroke="#52606D" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah52606D)"/>
+<polyline points="1066.0,734.0 1082.0,734.0" fill="none" stroke="#0F62AE" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#ah0F62AE)"/>
+<polyline points="159.0,900.0 159.0,840.0" fill="none" stroke="#B4540A" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#ahB4540A)"/>
+<polyline points="527.0,900.0 527.0,840.0" fill="none" stroke="#0E7C86" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#ah0E7C86)" marker-start="url(#ah0E7C86)"/>
+</g></svg>

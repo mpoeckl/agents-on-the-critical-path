@@ -1,0 +1,196 @@
+# 8. Azure architecture
+
+This document realises the logical architecture with Azure services: the local zone on Azure Local, the cloud zone in an Azure region, and the shared management plane. It also describes the planes between the local zone and Azure, connected and disconnected operation, landing zones and the status of the services used.
+
+## 8.1 Overview
+
+![Azure service mapping](images/azure-service-mapping.svg)
+
+- The **local zone** runs on Azure Local in the operator's data centres: AKS enabled by Azure Arc for all services, Foundry Local or vLLM for model serving, and SQL Server 2025 for the operational store, retrieval and the decision log.
+- The **cloud zone** uses managed services in an Azure region: Application Gateway, API Management, Azure Container Apps, Azure OpenAI in Microsoft Foundry, Azure AI Content Safety, Azure SQL Database, Service Bus Premium, Key Vault, Blob Storage and Container Registry, all behind private endpoints.
+- The **management plane** (Microsoft Entra ID, Azure Arc, Azure Monitor, Microsoft Defender for Cloud, Microsoft Sentinel, Azure Policy) serves both zones. For the local zone it is an administrative channel and a destination for telemetry without content.
+
+## 8.2 Building blocks and Azure services
+
+| Building block | Cloud zone | Local zone |
+| --- | --- | --- |
+| Decision API and events | n/a | `decision-service` on AKS enabled by Azure Arc; Kubernetes Gateway API ingress |
+| Notification service | `notification-service` on Container Apps; Microsoft Graph for chat and e-mail | n/a |
+| Decision service | n/a | `decision-service` on AKS; SQL Server 2025 |
+| Workflow host and bounded agents | `workflow-host` on Container Apps with Microsoft Agent Framework | `workflow-host` on AKS with Microsoft Agent Framework |
+| Signal intake | Partner exchange and intake workflows; Azure AI Content Safety Prompt Shields | Validation in `workflow-host`; change feeds through `connector-host` |
+| Retrieval and evidence | n/a | `tool-gateway` with SQL Server 2025: vector data type, exact vector search after filtering, full-text search |
+| Model endpoints | Azure OpenAI in Microsoft Foundry, with a deployment type that meets the data boundary | Foundry Local on Azure Local; fallback vLLM on Azure Local VMs with GPU passthrough |
+| Tool gateway, rules service, calculation adapters | `tool-gateway` on Container Apps (rules for cloud-side checks) | `tool-gateway` on AKS |
+| Operational store | n/a | SQL Server 2025 on Azure Local VMs, enabled by Azure Arc |
+| Decision log | Exchange records forwarded to the local zone | SQL Server 2025 ledger tables (audit records) and ordinary tables (evidence content) |
+| Exchange store | Azure SQL Database with row-level security per partner; Blob Storage for the message archive | n/a |
+| Configuration | Source control and pipelines; runtime copy in Azure SQL Database or app configuration | Flux GitOps; runtime copy in SQL Server |
+| System-of-record connectors | n/a | `connector-host` on AKS |
+| Action executor | Optional `action-executor` on Container Apps for partner-side actions | `action-executor` on AKS |
+| Boundary gateway and exchange | Service Bus Premium queues; `exchange-relay` on Container Apps | `boundary-gateway` on AKS |
+| Partner exchange | Application Gateway WAF_v2, API Management, `partner-exchange` on Container Apps, Microsoft Entra B2B for portal users | n/a |
+| Guardrails and evaluation | Prompt Shields; evaluation of cloud-side agents | `evaluation-runner` on AKS |
+| Identity and access | Entra ID app roles, managed identities, API Management policies | Kubernetes service accounts, network policies, Entra ID app roles for users |
+| Observability | Application Insights, Log Analytics through a private link scope | OpenTelemetry collector; Container insights; Azure Monitor for Azure Local |
+| Security monitoring | Defender for Cloud, Microsoft Sentinel | Defender for Cloud for servers and SQL; Defender for Containers; Sentinel |
+
+## 8.3 Cloud zone
+
+### Services and configuration
+
+| Service | Configuration |
+| --- | --- |
+| Azure Container Apps | Workload profiles environment in the spoke, internal ingress only, zone redundant, at least two replicas per app. Scale rules on queue length. Managed identity per app |
+| Application Gateway WAF_v2 | The only public listener; WAF policy with managed rule sets; mutual TLS for partner systems; zone redundant |
+| API Management (v2 tier) | One product per partner; validation of issuer, audience and app role of every token and of the client certificate presented at the gateway; request validation against the API schema; rate limits and quotas; logging without payloads. Standard v2 offers inbound private endpoints and outbound virtual network integration; Premium v2 adds virtual network injection. Check regional availability |
+| Azure OpenAI in Microsoft Foundry | Deployment type chosen for the required processing boundary, for example a Data Zone deployment in the EU. Calls are stateless; no stored responses, threads, files or vector stores. Content filters on. Model versions replaced before their retirement date |
+| Azure AI Content Safety | Prompt Shields on every partner message before any model reads it |
+| Azure SQL Database | Exchange store with outbox and inbox; row-level security per partner; zone redundant; customer-managed keys where required; private endpoint only |
+| Azure Service Bus Premium | Exchange queues ([zone exchange](07-zone-exchange.md)); private endpoint; shared access keys disabled; customer-managed keys where required |
+| Azure Blob Storage | Archive of original partner messages with a retention policy; private endpoint |
+| Azure Key Vault | Keys and certificates of the cloud zone; purge protection; private endpoint |
+| Azure Container Registry | Signed images for both zones; private endpoint reachable from the local zone over ExpressRoute |
+| Microsoft Graph | Partner mailbox access limited to that mailbox by application role-based access control in Exchange Online; notifications to approvers with a link only |
+| Azure Monitor | Application Insights and Log Analytics through an Azure Monitor private link scope |
+
+### Network
+
+![Cloud zone network](images/cloud-zone-network.svg)
+
+| Subnet | Content | Inbound | Outbound |
+| --- | --- | --- | --- |
+| Application Gateway | Application Gateway WAF_v2 | Internet, HTTPS 443 | API Management private endpoint |
+| API Management | Outbound integration of API Management | n/a | Container Apps environment |
+| Container Apps | Workload profiles environment | From API Management and the Application Gateway only | Private endpoints; Microsoft Graph and Entra ID through the firewall |
+| Private endpoints | Service Bus, SQL Database, Blob Storage, Key Vault, Container Registry, Azure OpenAI, Content Safety, API Management inbound, Azure Monitor | From the spoke; Service Bus and Container Registry also from the local zone over ExpressRoute | n/a |
+
+- The default route of the spoke points to Azure Firewall in the hub; there is no default outbound access.
+- Private DNS zones are linked to the hub and the spoke. The operator's DNS forwards the private link zones to the inbound endpoint of the DNS Private Resolver, so that the local zone resolves the two private endpoints it uses.
+- Azure Policy denies public network access on every service; the Application Gateway listener is the only public endpoint.
+
+## 8.4 Local zone on Azure Local
+
+![Local zone on Azure Local](images/local-zone-deployment.svg)
+
+| Element | Configuration |
+| --- | --- |
+| Azure Local instances | Validated machines with GPUs where local models serve production load. One instance per data centre where the recovery objectives require a second site; the second instance runs as warm standby |
+| AKS enabled by Azure Arc | One workload cluster per instance with a system node pool (platform extensions), an application node pool (deployment units) and a GPU node pool (model serving). Namespaces per deployment unit, network policies, pod security admission and resource quotas. Workload identity enabled when the cluster is created, so that it is available once generally available on Azure Local |
+| Ingress | Kubernetes Gateway API implementation for the Decision API, reachable only from the operator network |
+| Certificates | cert-manager with an issuer of the operator's PKI; no local key material in Azure |
+| GitOps | Flux extension; the cluster pulls its releases from a release repository ([deployment and operations](13-deployment-and-operations.md)) |
+| Policy | Azure Policy extension for admission rules: approved registries, signed images, no privileged containers, required labels |
+| Model serving | Foundry Local as an Azure Arc extension on the GPU node pool: its inference operator manages model deployments and exposes OpenAI-compatible endpoints inside the cluster, authenticated with Kubernetes service account tokens. Fallback: vLLM on Azure Local VMs with GPU passthrough, with the same models, the same API and an ingress gateway that validates the same tokens |
+| SQL Server 2025 | On Azure Local VMs, enabled by Azure Arc for inventory, patching and Defender. Operational store and decision log in one database (separate schemas); retrieval index in the same instance. Availability group across the instances where a second site exists. Transparent data encryption with keys in the operator's HSM through extensible key management. Native backups to backup servers in each data centre |
+| Arc resource bridge | Lifecycle of Azure Local VMs and AKS clusters requested through Azure Resource Manager |
+| Management connectivity | Arc gateway for the Azure Local infrastructure and Azure Local VMs. AKS clusters reach their required endpoints through the operator's proxy unless the Arc gateway is confirmed for the AKS release in use |
+| Registry mirror | Images and model packages of the current release kept locally, so that restarts and failover do not depend on the registry in Azure |
+
+### Sizing guidance
+
+The reference architecture does not prescribe a size. The main drivers are:
+
+- **GPU capacity** for the peak hour of model calls, with headroom for the loss of one node and for upgrades of the GPU node pool, which need a free GPU. Deterministic computation of all numbers and smaller models for extraction and drafting reduce the need.
+- **Database** size and throughput for the decision log, which grows with every transition, and for evidence content within its retention.
+- **Separation of pre-production** from production, either by a separate cluster on the standby instance or by separate hardware, with its own identities and without an action identity.
+
+A load test of the machine path (from a validated event to a proposal) and a restore test of the database belong to the acceptance of every deployment ([deployment and operations](13-deployment-and-operations.md)).
+
+## 8.5 Planes between the local zone and Azure
+
+![Planes between the local zone and Azure](images/planes.svg)
+
+In connected operation, customer data stays in the local zone, while Azure Resource Manager and Azure Arc act as an administrative channel that can change configuration and run privileged operations. Three planes are kept apart, and software is pulled separately. Every connection is opened from the local zone; administrative commands arrive over the connections that the Arc agents establish.
+
+| Plane | Direction of content | Content | Controls |
+| --- | --- | --- | --- |
+| 1 Application data | Both directions | Released message types ([zone exchange](07-zone-exchange.md)) | Boundary gateway with schema validation and release check; Service Bus with a private endpoint over ExpressRoute |
+| 2 Administration | Azure to the local zone | Lifecycle of VMs and clusters, node pools and upgrades, extensions, GitOps configuration, policy assignments, updates, remote support sessions | Permitted operations below; Activity Log of every operation to the SIEM |
+| 3 Telemetry | Local zone to Azure | Resource metadata, metrics, health, security alerts, inventory, update and backup status; identifiers only | Content-free logging; collector filter |
+| Software supply | Pulled by the local zone | Images, model packages, platform updates | Signed and scanned; admission of signed images only |
+
+### Permitted administrative operations
+
+| Operation | Path | Who | Control |
+| --- | --- | --- | --- |
+| Lifecycle of VMs and clusters | Azure Resource Manager and the Arc resource bridge | Platform operators | Eligible roles activated through Privileged Identity Management with approval and a change record |
+| Extensions on clusters and machines | Azure Resource Manager | Release pipeline only | Approved extension types; on Arc-enabled machines a local extension allowlist and disabled remote connections |
+| Run command, custom scripts, SSH through Arc | Not permitted | No one | Custom roles exclude these permissions; disabled locally on the machines |
+| Releases and model deployments | Flux from the release repository | Release pipeline | Signed releases approved by the design authority |
+| Policy assignments and updates | Azure Policy, Azure Update Manager | Platform operators | Maintenance windows agreed with the operation |
+| Remote support by Microsoft | Remote support for Azure Local after a support request | Microsoft support with the operator's consent | Consent per incident with access level and duration; revocable; diagnostics level by default; any session that could show protected data needs the data owner's approval |
+| Kubernetes API | Privileged access workstations on the management network | Platform operators | No Kubernetes API access through Azure (cluster connect is not used) |
+
+The connected mode leaves residual trust in the provider of the management plane and in every identity with write access to the local zone's resources in Azure. The controls limit and record this access; they cannot remove it. Each adopting organisation decides whether the residual trust is acceptable for its data classes, or whether the local zone must run in disconnected operation.
+
+## 8.6 Connected and disconnected operation
+
+| Aspect | Connected operation | Disconnected operation |
+| --- | --- | --- |
+| Control plane | Azure Resource Manager and Azure Arc in Azure | Local control plane of Azure Local disconnected operations on a dedicated management cluster |
+| Identity for administration | Microsoft Entra ID with Privileged Identity Management | Local identity provider and local role-based access control |
+| Policy | Azure Policy | The policy subset supported by disconnected operations |
+| Security monitoring | Defender for Cloud and Microsoft Sentinel | Local security tooling and SIEM |
+| Telemetry | Azure Monitor | Local monitoring stack |
+| Software supply | Container Registry in Azure through a private endpoint | Local registry and local release repository |
+| Zone exchange | Unchanged: the boundary gateway still opens the connection to the cloud zone, if the organisation keeps a cloud zone | Unchanged |
+
+Connectivity limits apply in connected operation and should be part of the operational design:
+
+- An Azure Local instance must synchronise with Azure at least once every 30 consecutive days.
+- AKS on Azure Local can run semi-connected for up to 30 days; during that time clusters cannot be created, updated or deleted, and Container insights is not available.
+- Arc-enabled Kubernetes clusters must reconnect within the validity of their managed identity certificate (90 days) or be onboarded again.
+
+Disconnected operation requires eligible agreements, supported hardware and a dedicated management cluster, and it can be tested only on such hardware ([test environment](12-test-environment.md)).
+
+## 8.7 Landing zones and environments
+
+| Scope | Placement | Content |
+| --- | --- | --- |
+| Platform subscriptions (existing) | Platform management group | Identity, management (Log Analytics, Sentinel), connectivity (hub, ExpressRoute, firewall, DNS) |
+| Cloud zone, production | Application landing zone (Corp or Online, depending on the organisation's rules for internet-facing workloads) | Cloud zone resources of production |
+| Cloud zone, non-production | Application landing zone | Development, test and pre-production of the cloud zone |
+| Local zone resources | Dedicated management group for private cloud resources | Azure Local instances, AKS clusters, Arc-enabled servers and SQL Server; resource metadata only |
+
+| Environment | Cloud zone | Local zone | Data |
+| --- | --- | --- | --- |
+| Development | Non-production subscription | Test site in Azure ([test environment](12-test-environment.md)) | Synthetic data only |
+| Test | Non-production subscription | Test site in Azure, periodically nested Azure Local | Synthetic data only |
+| Pre-production | Non-production subscription | Pre-production cluster on Azure Local | Copies of production data only in the local zone; no action identity; replays without action tools |
+| Production | Production subscription | Production cluster on Azure Local | Production |
+
+## 8.8 Service selection and status
+
+Services are selected by the following rules:
+
+- Generally available services offered in the chosen region or on Azure Local are the default.
+- A preview feature is used only where no generally available alternative meets the requirement, and only with a generally available fallback.
+- Services that are retired, retiring or announced for deprecation are not used.
+- Third-party components are open source, run in both zones, and are used only where Azure has a gap.
+
+| Service or feature | Status as of November 2026 | Use in the reference architecture |
+| --- | --- | --- |
+| Azure Local (release 2611) | Generally available | Local zone platform |
+| AKS enabled by Azure Arc on Azure Local | Generally available | Local zone runtime |
+| Foundry Local on Azure Local | General availability announced in November 2026; parts of the documentation still listed it as preview | Baseline for local model serving; treated as preview until the documentation is aligned; fallback vLLM on VMs |
+| GPU passthrough for Azure Local VMs | Generally available | Fallback model serving |
+| SQL Server 2025 on Azure Local | Generally available; vector data type generally available; approximate vector index in preview | Local data platform; exact vector search only |
+| Flux GitOps, Azure Policy and Container insights extensions | Generally available | Delivery, admission and monitoring |
+| Azure Key Vault Secret Store extension | Generally available | Synchronisation of secrets that protect cloud resources |
+| Workload identity on AKS enabled by Azure Arc | Preview; must be enabled at cluster creation | Enabled at creation; not used until generally available |
+| Arc gateway | Generally available for Azure Local and for Arc-enabled Kubernetes; coverage of AKS cluster traffic to be confirmed per release | Azure Local infrastructure; proxy for AKS clusters |
+| KAITO on AKS enabled by Azure Arc | Preview | Not used |
+| Defender for Containers on Arc-enabled clusters | Plan generally available; runtime threat detection for Arc clusters in preview | Posture and admission; runtime detection as preview |
+| Key Vault Secrets Provider extension for Arc-enabled Kubernetes | Retiring on 9 October 2027 | Not used |
+| Microsoft Agent Framework 1.x | Generally available (.NET and Python) | Agent and workflow runtime in both zones |
+| Azure Container Apps, Service Bus Premium, Azure SQL Database, Application Gateway WAF_v2, API Management v2 tiers | Generally available (regional availability varies) | Cloud zone |
+| Azure OpenAI in Microsoft Foundry; Azure AI Content Safety Prompt Shields | Generally available | Cloud models and screening |
+| Azure AI Content Safety containers | Retiring on 30 April 2027 | Not used; architectural controls in the local zone |
+| Microsoft Sentinel in the Azure portal | Experience ends after 31 March 2027 | Sentinel in the Defender portal |
+
+Check the status of each item against current Microsoft documentation before adoption; the [references](references.md) list the sources.
+
+---
+
+Reviewed and curated with the help of AI.

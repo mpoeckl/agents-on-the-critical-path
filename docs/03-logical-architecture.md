@@ -1,0 +1,190 @@
+# 3. Logical architecture
+
+This document describes the solution independently of products: its context, the two hosting zones, the data classes and their placement, the building blocks and their deployment units, the information model and an end-to-end flow. The realisation with Azure services follows in [Azure architecture](08-azure-architecture.md).
+
+## 3.1 System context
+
+![Reference architecture at a glance](images/architecture-overview.svg)
+
+- The solution sits between the people who coordinate the work and the systems of record. It reads from the systems of record, proposes, routes decisions and reconciles commits. People commit binding changes.
+- External partners reach only the cloud zone: partner systems through APIs, partner staff through a portal or a dedicated mailbox.
+- The solution has no connection to control, protection or safety systems of physical plants. Information about them reaches the solution only through business systems of record.
+- A shared management plane provides identity, hybrid management, monitoring, security operations and policy for both zones. For the local zone, it is an administrative channel and a destination for telemetry without content ([Azure architecture](08-azure-architecture.md#85-planes-between-the-local-zone-and-azure)).
+
+## 3.2 Hosting zones
+
+| Zone | Location | Data classes | Hosts | Connected parties |
+| --- | --- | --- | --- | --- |
+| Local zone (protected) | Operator data centres, on Azure Local | All classes that the solution processes | Every building block that processes data which must stay under the operator's control | Internal users over the operator network; systems of record |
+| Cloud zone (exchange) | Azure region chosen for the required data boundary | Only classes released for the cloud | Partner exchange, intake and screening, cloud model endpoints for released data, exchange store and queues, notifications | Partners over the internet; e-mail and chat platform |
+
+Four rules govern the zones:
+
+- **Placement rule.** A building block runs in the cloud zone only if every data item it processes is released for the cloud. Otherwise it runs in the local zone. Blocks that run in both zones are separate instances of the same image.
+- **Connection rule.** The local zone opens every connection to the cloud zone. No component of the cloud zone can open a connection into the local zone.
+- **Exchange rule.** Only allow-listed message types cross the boundary. Messages from the local zone carry only values released for the cloud zone, and no free text ([zone exchange](07-zone-exchange.md)).
+- **Management rule.** Both zones are administered from one management plane. It sends administrative commands to the local zone and receives telemetry without content; its use is restricted and audited.
+
+## 3.3 Data classes and placement
+
+The reference architecture uses four generic data classes. Each adopting organisation maps them to its own classification scheme.
+
+| Class | Typical content | Local zone | Cloud zone | Key controls |
+| --- | --- | --- | --- | --- |
+| DC1 Internal | Schedules, progress, status of resources, general guidance | Yes | Yes | Role-based access |
+| DC2 Confidential | Contracts, prices, partner availability and messages, names and roles of staff | Yes | Yes, with partitioning per partner and customer-managed keys | Partitioning, minimisation, encryption with customer-managed keys |
+| DC3 Protected | Technical data that must stay under the operator's control, for example detailed procedures, design data, export-controlled information | Yes | No | Access attributes, access filter before retrieval, release contract at the boundary, keys in the operator's HSMs |
+| DC4 Special category | Health data and other special categories of personal data | Not processed unless an extension is approved | No | Data protection impact assessment, eligibility status instead of the data itself |
+
+Content that must never be processed (for example classified information or control system data) has no interface into the solution.
+
+Generated content (proposals, drafts, summaries, cached results) carries the highest data class and the access restrictions of the sources it cites.
+
+## 3.4 Building blocks
+
+![Building blocks by layer and hosting zone](images/building-blocks.svg)
+
+| Building block | Responsibility | Zone |
+| --- | --- | --- |
+| Decision API and events | Interface for client applications: cases, proposals, decisions, hand-offs, evidence, decision-log queries, event stream | Local |
+| Notification service | Tells a person that a decision waits, with a link and no content, through chat or e-mail | Cloud |
+| Decision service | Proposal versions, approver resolution, version-bound approvals, supersession, expiry, re-check, hand-off and reconciliation ([protocol](05-decision-and-action-protocol.md)) | Local |
+| Workflow host | Deterministic workflows with checkpoints; hosts the bounded agents | Both |
+| Signal intake | Turns change feeds of systems of record and partner messages into candidate events; validates candidates in the local zone | Both |
+| Bounded agents | Choose tools and arguments within a manifest; nominate candidates; explain and draft ([framework](04-agent-and-rules-framework.md)) | Both |
+| Retrieval and evidence | Index of approved documents with versions and access attributes; access filter before the search; citations | Local |
+| Model endpoints | Language and embedding models behind one OpenAI-compatible interface per zone | Both |
+| Tool gateway | Enforces the tool manifest of each agent, the access scope of the run and the budgets; logs every tool call | Both |
+| Rules service | Versioned rule sets with owners; results pass, warning, fail or not assessed | Both |
+| Calculation adapters | Calls to domain engines (for example a scheduling engine) on scenario copies; dates, quantities and costs | Local |
+| Operational store | Working state: events, cases, runs with input snapshots, proposal status, action states | Local |
+| Decision log | Append-only audit records and evidence content with its own retention ([decision log](06-decision-log-and-observability.md)) | Local |
+| Exchange store | Partner data, the cloud outbox and inbox, the message archive | Cloud |
+| Configuration | Rule sets, decision types, approver mapping, prompts, model roles, message schemas, release contracts; source control with a runtime copy in each zone | Both |
+| System-of-record connectors | Read interfaces, change feeds and read-back of committed changes; no commit credentials | Local |
+| Action executor | Non-binding actions (request, cancel, status) under its own identity with idempotency keys | Local; optional instance in the cloud zone for partner-side holds |
+| Boundary gateway | The only path between the zones: opens every connection, applies schema validation and the release check | Local |
+| Exchange queues and relay | Queues per message type and direction; the relay dispatches the cloud outbox and applies inbound messages to the exchange store | Cloud |
+| Partner exchange | Partner APIs, portal and mailbox intake, partitioned per partner | Cloud |
+| Guardrails and evaluation | Input screening, output schema and citation checks, evaluation runner | Both |
+
+## 3.5 Deployment units
+
+Building blocks are grouped into deployment units. A block gets its own unit where a trust boundary, a different scaling pattern or an independent lifecycle requires it.
+
+| Deployment unit | Building blocks | Zone | Reason for a separate unit |
+| --- | --- | --- | --- |
+| `decision-service` | Decision API and events, decision service | Local | Serves users and holds the decision state |
+| `workflow-host` | Workflow host, signal intake, bounded agents, runtime guardrails | Both | Processes untrusted content and model output; holds no credentials for systems of record or actions |
+| `tool-gateway` | Tool gateway, rules service, calculation adapters, retrieval | Both | Enforces manifests and access filters outside the agent runtime; rule sets are released on their own. Rule sets for safety-relevant functions can move to their own unit so that they can be qualified independently |
+| `connector-host` | System-of-record connectors | Local | Holds the read credentials of the systems of record |
+| `action-executor` | Action executor | Local (cloud optional) | Holds the only identity that can call action interfaces |
+| `boundary-gateway` | Boundary gateway | Local | Holds the only local identity for the exchange queues |
+| `exchange-relay` | Exchange relay | Cloud | Dispatches the cloud outbox; applies inbound messages to the exchange store |
+| `partner-exchange` | Partner exchange backend and mailbox intake | Cloud | Internet-facing through the partner gateway; partitioned per partner |
+| `notification-service` | Notification service | Cloud | Own permissions for chat and e-mail |
+| `evaluation-runner` | Evaluation part of guardrails and evaluation | Local | Batch workload; runs without action tools and without hand-offs |
+| Platform services | Model serving, databases, queues, registry, monitoring | Both | Operated by the platform team with their own lifecycle |
+
+## 3.6 Information model
+
+Systems of record stay authoritative for operational data. The solution owns events, cases, runs, proposals, decisions and actions, and it keeps input snapshots and cited excerpts only as evidence.
+
+```mermaid
+erDiagram
+    SIGNAL ||--o| CANDIDATE_EVENT : "interpreted as"
+    CANDIDATE_EVENT ||--o| VALIDATED_EVENT : "validated as"
+    VALIDATED_EVENT }o--|| CASE : "opens or updates"
+    CASE ||--o{ RUN : "has"
+    RUN ||--o{ OPTION : "evaluates"
+    RUN ||--o| PROPOSAL_VERSION : "produces"
+    PROPOSAL_VERSION }o--|| DECISION : "belongs to"
+    DECISION ||--o{ APPROVAL : "requires"
+    DECISION ||--o| HANDOFF : "is handed off as"
+    HANDOFF ||--o| RECONCILIATION : "is reconciled by"
+    CASE ||--o{ ACTION : "holds"
+    AUDIT_RECORD }o--o{ EVIDENCE_ITEM : "references by hash"
+```
+
+| Object | Authoritative owner | Held in the solution | Changes |
+| --- | --- | --- | --- |
+| Plans, orders, resources, work orders, contracts, documents | Their systems of record | References with versions; values used by a run in its input snapshot | Changed by people in the system of record; non-binding actions are the only writes of the solution |
+| Signal, candidate event, validated event | The solution (signal intake) | Operational store; original partner messages in the cloud message archive | Signal and candidate are immutable; only a validated event starts a workflow |
+| Case | The solution (workflow host) | Operational store | Status changes; one case per issue |
+| Run and input snapshot | The solution | Operational store; hash in the decision log | Immutable |
+| Option and rule results | The solution | Operational store and decision log | Immutable per run |
+| Proposal version | The solution (decision service) | Each version in the decision log; current status in the operational store | Versions are immutable; the current proposal is the latest version that is not superseded |
+| Decision, approval, hand-off, reconciliation | The accountable person; recorded by the decision service | Decision log | Immutable |
+| Non-binding action | The solution and the counterparty | State in the store of the executing zone; every transition in the decision log | One idempotency key per action |
+| Evidence item | The owner of the source; the excerpt as shown is kept by the solution | Evidence content of the decision log, addressed by hash | Immutable; deleted when its retention ends, with a deletion record |
+
+**Concurrent cases.** Several cases can affect the same objects. Each proposal records the base versions of the objects it would change. When a decision on those objects is committed and reconciled, every open proposal that relies on an older version is superseded and recalculated; proposals on other objects continue.
+
+## 3.7 End-to-end flow
+
+The flow below follows a partner message from the cloud zone to a reconciled commit. A change feed of a system of record follows the same path from step 5 onwards, without the cloud zone.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant PA as Partner
+    participant CI as Cloud intake
+    participant Q as Exchange queues
+    participant BG as Boundary gateway
+    participant WF as Workflow and agent
+    participant TG as Tool gateway and rules
+    participant DS as Decision service
+    participant AP as Approver
+    participant CM as Committer
+    participant SR as System of record
+    PA->>CI: Message or API call
+    CI->>CI: Screen, extract candidate event as data
+    CI->>Q: Candidate event (outbox)
+    BG->>Q: Receive (local zone opens the connection)
+    BG->>WF: Schema validation, untrusted input
+    WF->>TG: Validate candidate against system of record
+    WF->>TG: Agent step: tool calls within the manifest
+    WF->>TG: Rules evaluate nominated options; ranking
+    WF->>DS: Proposal version with evidence and hash
+    DS->>AP: Queued to the accountable approver
+    AP->>DS: Approval bound to version and hash
+    DS->>DS: Re-check sources and rules
+    DS->>CM: Hand-off with approved values and decision ID
+    CM->>SR: Commit in the system's own interface
+    DS->>SR: Read back through a connector; reconcile
+```
+
+| Step | Zone | What happens |
+| --- | --- | --- |
+| 1 to 3 | Cloud | The partner exchange receives the message. Intake screens it before a model reads it, passes it to the extraction model as delimited data and writes a candidate event to the outbox. The relay sends it to its queue. |
+| 4 and 5 | Local | The boundary gateway receives the candidate, validates envelope and schema and records the receipt. Content from the cloud zone is untrusted. |
+| 6 | Local | The workflow validates the candidate against the system of record. Only a validated event opens or updates a case. |
+| 7 and 8 | Local | The agent step explores within its manifest and nominates candidates. The rules service evaluates them; the workflow ranks feasible options by the objective of the use-case owner. |
+| 9 to 11 | Local | The decision service registers the proposal version, resolves the approver and queues the decision. The approval is bound to the version and its hash. |
+| 12 and 13 | Local | The decision service re-checks sources and rules and hands the approved change to the accountable person. |
+| 14 and 15 | Local | The person commits in the system of record. A connector reads the change back, and the decision service reconciles it with the approval. |
+
+Every step writes audit records to the decision log in the same local transaction as its state change ([decision log](06-decision-log-and-observability.md)).
+
+## 3.8 Mapping a use case to the building blocks
+
+The framework stays generic; a use case is expressed in configuration and a small amount of adapter code. The canvas below lists what each use case must define. The [extension guide](11-extending-the-framework.md) explains each item, and the templates folder provides a file for each.
+
+| Item | Question to answer | Realised in |
+| --- | --- | --- |
+| Trigger and signals | Which changes start the work, from which source? | Signal intake, connector change feeds, partner message types |
+| Validation | Against which system of record is a candidate validated? | Validation step of the workflow, read connector |
+| Data classes and zone | Which classes does each step read; where must it run? | Placement rule, deployment configuration |
+| Calculations | Which numbers are needed, from which engine? | Calculation adapters |
+| Rule sets | Which checks decide feasibility; who owns them? | Rules service |
+| Ranking objective | In which order are feasible options preferred? | Rules service |
+| Agent role and decision right | What may the agent explore, nominate or draft? Up to which right (R0 to R3)? | Agent specification and tool manifest |
+| Decision type | Who approves, who consents, how long is an approval valid? | Decision service configuration |
+| Hand-off and read-back | Who commits where; how is the commit matched? | Hand-off template, read-back connector, matching rule |
+| Non-binding actions | Is an action qualified for R3; with which limits? | Action adapter and limits rule set |
+| Partner exchange | Which message types cross the boundary; what is released? | Message schemas and release contracts |
+| Evaluation | Which cases, twins and failure cases prove that the agent beats the rules-only flow? | Evaluation sets |
+
+---
+
+Reviewed and curated with the help of AI.

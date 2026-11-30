@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="860" viewBox="0 0 1500 860" role="img" aria-labelledby="t d">
+<title id="t">Cloud-only test site for the local zone</title>
+<desc id="d">Tier A test environment in Azure. A site virtual network emulates the operator data centre: K3s on Azure virtual machines without public addresses, connected to Azure Arc with the same extensions as production, a SQL Server 2025 container and a small CPU model behind an OpenAI-compatible endpoint. The network security group denies all inbound traffic, including from the cloud test network. Egress goes through Azure Firewall or a NAT gateway. VNet peering or a VPN stands in for ExpressRoute; Service Bus and Key Vault are reached through private endpoints.</desc>
+<defs>
+<marker id="ah0B6E4F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0B6E4F"/></marker>
+</defs>
+<rect x="0" y="0" width="1500" height="860" fill="#FFFFFF"/>
+<g font-family="Arial, 'Liberation Sans', Helvetica, sans-serif">
+<text x="24.0" y="38.0" font-size="19" fill="#1F2933" text-anchor="start" font-weight="bold">Cloud-only test site for the local zone (Tier A)</text>
+<text x="24.0" y="60.0" font-size="12" fill="#52606D" text-anchor="start">Same images, same Arc extensions, same model interface and the same outbound-only network rules as the local zone; no Azure Local hardware</text>
+<rect x="24.0" y="90.0" width="640.0" height="640.0" rx="10" fill="#E6F4EE" stroke="#0B6E4F" stroke-width="1.6"/>
+<text x="38.0" y="112.0" font-size="14" fill="#0B6E4F" text-anchor="start" font-weight="bold">Site virtual network (ephemeral, per run)</text>
+<text x="38.0" y="129.0" font-size="11" fill="#52606D" text-anchor="start">Stands in for the operator data centre; no public addresses</text>
+<rect x="44.0" y="150.0" width="600.0" height="360.0" rx="10" fill="#FFFFFF" stroke="#0B6E4F" stroke-width="1.4"/>
+<text x="58.0" y="172.0" font-size="12.5" fill="#0B6E4F" text-anchor="start" font-weight="bold">K3s on Azure virtual machines, connected to Azure Arc</text>
+<text x="58.0" y="189.0" font-size="10.5" fill="#52606D" text-anchor="start">same base manifests as production; a test-site overlay that differs in configuration only</text>
+<rect x="58.0" y="202.0" width="280.0" height="88.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="198.0" y="234.9" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Arc agents and extensions</text>
+<text x="198.0" y="251.9" font-size="10" fill="#52606D" text-anchor="middle">Flux, Azure Policy, Azure Monitor, workload identity, Secret</text>
+<text x="198.0" y="264.9" font-size="10" fill="#52606D" text-anchor="middle">Store</text>
+<rect x="350.0" y="202.0" width="280.0" height="88.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="490.0" y="234.9" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Deployment units</text>
+<text x="490.0" y="251.9" font-size="10" fill="#52606D" text-anchor="middle">decision-service, workflow-host, tool-gateway,</text>
+<text x="490.0" y="264.9" font-size="10" fill="#52606D" text-anchor="middle">connector-host, action-executor, boundary-gateway</text>
+<rect x="58.0" y="302.0" width="280.0" height="88.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="198.0" y="334.9" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">SQL Server 2025 container</text>
+<text x="198.0" y="351.9" font-size="10" fill="#52606D" text-anchor="middle">Developer edition: ledger tables, vector data type, full-text</text>
+<text x="198.0" y="364.9" font-size="10" fill="#52606D" text-anchor="middle">search</text>
+<rect x="350.0" y="302.0" width="280.0" height="88.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="490.0" y="334.9" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Model endpoint on CPU</text>
+<text x="490.0" y="351.9" font-size="10" fill="#52606D" text-anchor="middle">small open-weight model with vLLM or Ollama; same</text>
+<text x="490.0" y="364.9" font-size="10" fill="#52606D" text-anchor="middle">service name, path and client</text>
+<rect x="58.0" y="402.0" width="280.0" height="88.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="198.0" y="441.4" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Sample system of record</text>
+<text x="198.0" y="458.4" font-size="10" fill="#52606D" text-anchor="middle">table-backed sample connector for the hello-world flow</text>
+<rect x="350.0" y="402.0" width="280.0" height="88.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="490.0" y="441.4" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Collector</text>
+<text x="490.0" y="458.4" font-size="10" fill="#52606D" text-anchor="middle">same telemetry allowlist as production</text>
+<rect x="44.0" y="530.0" width="600.0" height="80.0" rx="7" fill="#FDECEA" stroke="#B42318" stroke-width="1.2"/>
+<text x="344.0" y="558.4" font-size="12" fill="#B42318" text-anchor="middle" font-weight="bold">Network security group</text>
+<text x="344.0" y="576.1" font-size="10.5" fill="#52606D" text-anchor="middle">deny all inbound, explicitly also from the cloud test network; allow traffic inside the subnet; instance metadata endpoint</text>
+<text x="344.0" y="589.7" font-size="10.5" fill="#52606D" text-anchor="middle">blocked for pods</text>
+<rect x="44.0" y="626.0" width="600.0" height="84.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="344.0" y="656.4" font-size="12" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Egress</text>
+<text x="344.0" y="674.1" font-size="10.5" fill="#52606D" text-anchor="middle">default route to Azure Firewall with explicit proxy (fidelity runs) or a NAT gateway (lean runs); allowlist of management</text>
+<text x="344.0" y="687.7" font-size="10.5" fill="#52606D" text-anchor="middle">endpoints; Arc gateway for Arc traffic</text>
+<rect x="690.0" y="300.0" width="150.0" height="140.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="765.0" y="351.6" font-size="12" fill="#52606D" text-anchor="middle" font-weight="bold">ExpressRoute stand-in</text>
+<text x="765.0" y="369.3" font-size="10.5" fill="#52606D" text-anchor="middle">VNet peering for continuous</text>
+<text x="765.0" y="382.9" font-size="10.5" fill="#52606D" text-anchor="middle">integration, or a</text>
+<text x="765.0" y="396.6" font-size="10.5" fill="#52606D" text-anchor="middle">VNet-to-VNet VPN</text>
+<polyline points="644.0,370.0 690.0,370.0" fill="none" stroke="#0B6E4F" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ah0B6E4F)"/>
+<rect x="650.0" y="351.5" width="34.0" height="15.5" rx="3" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0"/>
+<text x="667.0" y="363.0" font-size="9.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">opens</text>
+<rect x="866.0" y="90.0" width="610.0" height="300.0" rx="10" fill="#F1ECF9" stroke="#5B3E96" stroke-width="1.6"/>
+<text x="880.0" y="112.0" font-size="14" fill="#5B3E96" text-anchor="start" font-weight="bold">Platform resource group (persistent)</text>
+<rect x="886.0" y="140.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1026.0" y="168.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Service Bus Premium</text>
+<text x="1026.0" y="185.4" font-size="10" fill="#52606D" text-anchor="middle">private endpoint; one namespace, queues per run</text>
+<rect x="1176.0" y="140.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1316.0" y="168.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Key Vault</text>
+<text x="1316.0" y="185.4" font-size="10" fill="#52606D" text-anchor="middle">private endpoint</text>
+<rect x="886.0" y="218.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1026.0" y="246.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Private DNS and resolver</text>
+<text x="1026.0" y="263.4" font-size="10" fill="#52606D" text-anchor="middle">private link zones; inbound endpoint</text>
+<rect x="1176.0" y="218.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1316.0" y="246.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Arc gateway</text>
+<text x="1316.0" y="263.4" font-size="10" fill="#52606D" text-anchor="middle">kept, because it takes time to create</text>
+<rect x="886.0" y="296.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1026.0" y="324.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Azure Firewall (optional)</text>
+<text x="1026.0" y="341.4" font-size="10" fill="#52606D" text-anchor="middle">explicit proxy for network-fidelity runs</text>
+<rect x="1176.0" y="296.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1316.0" y="324.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Log Analytics</text>
+<text x="1316.0" y="341.4" font-size="10" fill="#52606D" text-anchor="middle">telemetry of the test runs</text>
+<polyline points="840.0,370.0 866.0,370.0" fill="none" stroke="#0B6E4F" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ah0B6E4F)"/>
+<rect x="866.0" y="410.0" width="610.0" height="320.0" rx="10" fill="#E8F1FB" stroke="#0F62AE" stroke-width="1.6"/>
+<text x="880.0" y="432.0" font-size="14" fill="#0F62AE" text-anchor="start" font-weight="bold">Cloud zone resource group (test)</text>
+<rect x="886.0" y="460.0" width="280.0" height="104.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="1026.0" y="500.9" font-size="11.5" fill="#0F62AE" text-anchor="middle" font-weight="bold">Container Apps environment</text>
+<text x="1026.0" y="517.9" font-size="10" fill="#52606D" text-anchor="middle">partner-exchange, workflow-host, exchange-relay,</text>
+<text x="1026.0" y="530.9" font-size="10" fill="#52606D" text-anchor="middle">notification-service</text>
+<rect x="1176.0" y="460.0" width="280.0" height="104.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="1316.0" y="507.4" font-size="11.5" fill="#0F62AE" text-anchor="middle" font-weight="bold">Azure SQL Database</text>
+<text x="1316.0" y="524.4" font-size="10" fill="#52606D" text-anchor="middle">exchange store; private endpoint</text>
+<rect x="886.0" y="580.0" width="280.0" height="104.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="1026.0" y="620.9" font-size="11.5" fill="#0F62AE" text-anchor="middle" font-weight="bold">Azure OpenAI deployments</text>
+<text x="1026.0" y="637.9" font-size="10" fill="#52606D" text-anchor="middle">cloud model roles; optional open-weight stand-in for quality</text>
+<text x="1026.0" y="650.9" font-size="10" fill="#52606D" text-anchor="middle">runs with synthetic data</text>
+<rect x="1176.0" y="580.0" width="280.0" height="104.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="1316.0" y="627.4" font-size="11.5" fill="#0F62AE" text-anchor="middle" font-weight="bold">Content Safety</text>
+<text x="1316.0" y="644.4" font-size="10" fill="#52606D" text-anchor="middle">Prompt Shields for sample partner messages</text>
+<rect x="24.0" y="750.0" width="1452.0" height="96.0" rx="10" fill="#F5F7FA" stroke="#52606D" stroke-width="1.6"/>
+<text x="38.0" y="772.0" font-size="14" fill="#52606D" text-anchor="start" font-weight="bold">Tests that run against the test site</text>
+<rect x="44.0" y="792.0" width="228.0" height="42.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="158.0" y="816.6" font-size="10.5" fill="#52606D" text-anchor="middle" font-weight="bold">Hello-world end to end across both zones</text>
+<rect x="282.0" y="792.0" width="228.0" height="42.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="396.0" y="816.6" font-size="10.5" fill="#52606D" text-anchor="middle" font-weight="bold">Permission matrix and commit boundary</text>
+<rect x="520.0" y="792.0" width="228.0" height="42.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="634.0" y="816.6" font-size="10.5" fill="#52606D" text-anchor="middle" font-weight="bold">Cloud to site connection fails</text>
+<rect x="758.0" y="792.0" width="228.0" height="42.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="872.0" y="816.6" font-size="10.5" fill="#52606D" text-anchor="middle" font-weight="bold">Service Bus public endpoint refused</text>
+<rect x="996.0" y="792.0" width="228.0" height="42.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="1110.0" y="816.6" font-size="10.5" fill="#52606D" text-anchor="middle" font-weight="bold">Link down: outbox waits, work continues</text>
+<rect x="1234.0" y="792.0" width="228.0" height="42.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="1348.0" y="816.6" font-size="10.5" fill="#52606D" text-anchor="middle" font-weight="bold">Ledger and chain verification</text>
+</g></svg>

@@ -1,0 +1,38 @@
+# ADR-0014: Signed images delivered by GitOps pull
+
+| Item | Value |
+| --- | --- |
+| Status | Proposed |
+| Date | 30 November 2026 |
+| Principles | P03, P11, P13 |
+
+## Context
+
+Software reaches the local zone from outside: container images, model packages and configuration. Pushing deployments into the local zone from a cloud pipeline would require an inbound path and broad credentials. Tampered images or models are a supply-chain risk.
+
+## Decision
+
+- Images are built once in the pipeline, scanned, signed and stored in Azure Container Registry, reached from the local zone through a private endpoint.
+- The local zone **pulls** its releases with Flux (GitOps extension of Azure Arc) from a release repository. No pipeline pushes into the local zone.
+- Admission control in the local cluster admits only signed images from approved registries.
+- Model packages are pulled from an approved registry with verified hashes and approved licences.
+- The images and model packages of the current release are kept available locally (pre-loaded or mirrored), so that restarts and failover do not depend on the registry.
+- The cloud zone deploys the same image digests through its pipeline with workload identity federation to Azure.
+- A software bill of materials is produced for every release.
+
+## Consequences
+
+- The local zone controls when it takes a release.
+- Signing keys and the verification policy become critical assets.
+- A local mirror or pre-loading adds storage and operations effort.
+
+## Alternatives considered
+
+| Alternative | Reason not selected |
+| --- | --- |
+| Push deployment from a cloud pipeline | Requires an inbound path and cluster credentials outside the local zone |
+| Kubernetes API access through Azure (cluster connect) | Opens an administrative path into the local zone; not needed for releases |
+
+---
+
+Reviewed and curated with the help of AI.

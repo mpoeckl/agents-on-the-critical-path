@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="640" viewBox="0 0 1400 640" role="img" aria-labelledby="t d">
+<title id="t">Planes between the local zone and Azure</title>
+<desc id="d">Three planes connect the local zone with Azure: application data through the zone exchange, administration through Azure Resource Manager and Azure Arc, and telemetry without content. Software is pulled separately. The local zone opens every connection; administrative commands arrive over connections that the Arc agents open.</desc>
+<defs>
+<marker id="ah0B6E4F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0B6E4F"/></marker>
+<marker id="ah0E7C86" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0E7C86"/></marker>
+<marker id="ah5B3E96" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5B3E96"/></marker>
+</defs>
+<rect x="0" y="0" width="1400" height="640" fill="#FFFFFF"/>
+<g font-family="Arial, 'Liberation Sans', Helvetica, sans-serif">
+<text x="24.0" y="38.0" font-size="19" fill="#1F2933" text-anchor="start" font-weight="bold">Planes between the local zone and Azure</text>
+<text x="24.0" y="60.0" font-size="12" fill="#52606D" text-anchor="start">Kept apart, each with its own controls; every connection is opened from the local zone</text>
+<rect x="24.0" y="90.0" width="470.0" height="520.0" rx="10" fill="#E6F4EE" stroke="#0B6E4F" stroke-width="1.6"/>
+<text x="38.0" y="112.0" font-size="14" fill="#0B6E4F" text-anchor="start" font-weight="bold">Local zone</text>
+<text x="38.0" y="129.0" font-size="11" fill="#52606D" text-anchor="start">Azure Local in the operator's data centres</text>
+<rect x="44.0" y="150.0" width="430.0" height="80.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="259.0" y="185.6" font-size="13" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Workloads and data</text>
+<text x="259.0" y="203.2" font-size="10.5" fill="#52606D" text-anchor="middle">AKS workloads, SQL Server, model serving; all content stays here</text>
+<rect x="44.0" y="245.0" width="430.0" height="60.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="259.0" y="270.3" font-size="12" fill="#0E7C86" text-anchor="middle" font-weight="bold">Boundary gateway</text>
+<text x="259.0" y="287.9" font-size="10.5" fill="#52606D" text-anchor="middle">opens the exchange connection</text>
+<rect x="44.0" y="320.0" width="430.0" height="80.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="259.0" y="355.6" font-size="13" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Platform</text>
+<text x="259.0" y="373.2" font-size="10.5" fill="#52606D" text-anchor="middle">Azure Local machines, Arc agents and resource bridge, cluster extensions, guest VMs</text>
+<rect x="44.0" y="415.0" width="430.0" height="60.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="259.0" y="440.3" font-size="12" fill="#5B3E96" text-anchor="middle" font-weight="bold">Collector</text>
+<text x="259.0" y="457.9" font-size="10.5" fill="#52606D" text-anchor="middle">telemetry filtered to identifiers and measures</text>
+<rect x="44.0" y="490.0" width="430.0" height="60.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="259.0" y="515.3" font-size="12" fill="#0E7C86" text-anchor="middle" font-weight="bold">Release admission</text>
+<text x="259.0" y="532.9" font-size="10.5" fill="#52606D" text-anchor="middle">signed images and verified model packages only</text>
+<rect x="900.0" y="90.0" width="476.0" height="520.0" rx="10" fill="#E8F1FB" stroke="#0F62AE" stroke-width="1.6"/>
+<text x="914.0" y="112.0" font-size="14" fill="#0F62AE" text-anchor="start" font-weight="bold">Azure</text>
+<text x="914.0" y="129.0" font-size="11" fill="#52606D" text-anchor="start">Region of the cloud zone and the management plane</text>
+<rect x="920.0" y="150.0" width="436.0" height="90.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="1138.0" y="190.4" font-size="12.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">1 Cloud zone: Service Bus queues</text>
+<text x="1138.0" y="208.1" font-size="10.5" fill="#52606D" text-anchor="middle">allow-listed message types with released values</text>
+<rect x="920.0" y="260.0" width="436.0" height="110.0" rx="7" fill="#FFFFFF" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1138.0" y="303.6" font-size="12.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">2 Azure Resource Manager and Azure Arc</text>
+<text x="1138.0" y="321.2" font-size="10.5" fill="#52606D" text-anchor="middle">lifecycle of VMs and clusters, extensions, GitOps configuration, policy, updates, remote</text>
+<text x="1138.0" y="334.9" font-size="10.5" fill="#52606D" text-anchor="middle">support with consent</text>
+<rect x="920.0" y="390.0" width="436.0" height="90.0" rx="7" fill="#FFFFFF" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="1138.0" y="430.4" font-size="12.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">3 Azure Monitor, Defender for Cloud, Microsoft Sentinel</text>
+<text x="1138.0" y="448.1" font-size="10.5" fill="#52606D" text-anchor="middle">metrics, health, security alerts, inventory; no content</text>
+<rect x="920.0" y="500.0" width="436.0" height="90.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.2"/>
+<text x="1138.0" y="540.4" font-size="12.5" fill="#0E7C86" text-anchor="middle" font-weight="bold">Software supply: Container Registry and model packages</text>
+<text x="1138.0" y="558.1" font-size="10.5" fill="#52606D" text-anchor="middle">signed images and hash-verified models, pulled</text>
+<polyline points="474.0,275.0 700.0,275.0 700.0,195.0 920.0,195.0" fill="none" stroke="#0B6E4F" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ah0B6E4F)" marker-start="url(#ah0B6E4F)"/>
+<rect x="725.9" y="176.0" width="168.3" height="16.0" rx="3" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0"/>
+<text x="810.0" y="188.0" font-size="10" fill="#0B6E4F" text-anchor="middle" font-weight="bold">1 application data, both directions</text>
+<polyline points="920.0,315.0 720.0,315.0 720.0,360.0 474.0,360.0" fill="none" stroke="#5B3E96" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6,3" marker-end="url(#ah5B3E96)"/>
+<rect x="504.9" y="341.0" width="182.2" height="16.0" rx="3" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0"/>
+<text x="596.0" y="353.0" font-size="10" fill="#5B3E96" text-anchor="middle" font-weight="bold">2 commands over agent connections</text>
+<polyline points="474.0,445.0 740.0,445.0 740.0,435.0 920.0,435.0" fill="none" stroke="#5B3E96" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="2,3" marker-end="url(#ah5B3E96)"/>
+<rect x="791.4" y="416.0" width="77.1" height="16.0" rx="3" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0"/>
+<text x="830.0" y="428.0" font-size="10" fill="#5B3E96" text-anchor="middle" font-weight="bold">3 telemetry out</text>
+<polyline points="920.0,545.0 760.0,545.0 760.0,520.0 474.0,520.0" fill="none" stroke="#0E7C86" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ah0E7C86)"/>
+<rect x="800.3" y="526.0" width="79.4" height="16.0" rx="3" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0"/>
+<text x="840.0" y="538.0" font-size="10" fill="#0E7C86" text-anchor="middle" font-weight="bold">software pulled</text>
+</g></svg>

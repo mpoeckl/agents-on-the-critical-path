@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="900" viewBox="0 0 1500 900" role="img" aria-labelledby="t d">
+<title id="t">Local zone on Azure Local</title>
+<desc id="d">One Azure Local instance per data centre: an AKS enabled by Azure Arc workload cluster with system, application and GPU node pools, model serving with Foundry Local or vLLM fallback, SQL Server 2025 on Azure Local VMs with an availability group, the Arc resource bridge, and the operator's PKI, HSM, backup and write-once storage. All connections to Azure are outbound.</desc>
+<defs>
+<marker id="ah0F62AE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0F62AE"/></marker>
+<marker id="ah3E4C59" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3E4C59"/></marker>
+<marker id="ah5B3E96" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5B3E96"/></marker>
+</defs>
+<rect x="0" y="0" width="1500" height="900" fill="#FFFFFF"/>
+<g font-family="Arial, 'Liberation Sans', Helvetica, sans-serif">
+<text x="24.0" y="38.0" font-size="19" fill="#1F2933" text-anchor="start" font-weight="bold">Local zone on Azure Local</text>
+<text x="24.0" y="60.0" font-size="12" fill="#52606D" text-anchor="start">Active instance with an optional warm standby in a second data centre; releases pulled by GitOps; all connections to Azure outbound</text>
+<rect x="24.0" y="84.0" width="980.0" height="640.0" rx="10" fill="#E6F4EE" stroke="#0B6E4F" stroke-width="1.6"/>
+<text x="38.0" y="106.0" font-size="14" fill="#0B6E4F" text-anchor="start" font-weight="bold">Data centre A: Azure Local instance (active)</text>
+<text x="38.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Validated machines with GPUs; mirrored storage; management, compute and storage networks separated</text>
+<rect x="44.0" y="140.0" width="640.0" height="404.0" rx="10" fill="#FFFFFF" stroke="#0B6E4F" stroke-width="1.4"/>
+<text x="58.0" y="162.0" font-size="12.5" fill="#0B6E4F" text-anchor="start" font-weight="bold">AKS enabled by Azure Arc: workload cluster</text>
+<text x="58.0" y="179.0" font-size="10.5" fill="#52606D" text-anchor="start">workload identity enabled at creation; network policies; pod security admission; resource quotas</text>
+<rect x="58.0" y="194.0" width="196.0" height="336.0" rx="8" fill="#E6F4EE" stroke="#0B6E4F" stroke-width="1.1"/>
+<text x="156.0" y="214.0" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">System node pool</text>
+<rect x="68.0" y="226.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="156.0" y="247.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Flux GitOps</text>
+<rect x="68.0" y="268.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="156.0" y="289.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Azure Policy</text>
+<rect x="68.0" y="310.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="156.0" y="331.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">monitoring agent</text>
+<rect x="68.0" y="352.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="156.0" y="373.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">cert-manager</text>
+<rect x="68.0" y="394.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="156.0" y="415.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Gateway API ingress</text>
+<rect x="68.0" y="436.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="156.0" y="457.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">signature admission</text>
+<rect x="68.0" y="478.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="156.0" y="499.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">OTel collector</text>
+<rect x="264.0" y="194.0" width="196.0" height="336.0" rx="8" fill="#E6F4EE" stroke="#0B6E4F" stroke-width="1.1"/>
+<text x="362.0" y="214.0" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Application node pool</text>
+<rect x="274.0" y="226.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="362.0" y="247.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">decision-service</text>
+<rect x="274.0" y="268.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="362.0" y="289.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">workflow-host</text>
+<rect x="274.0" y="310.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="362.0" y="331.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">tool-gateway</text>
+<rect x="274.0" y="352.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="362.0" y="373.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">connector-host</text>
+<rect x="274.0" y="394.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="362.0" y="415.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">action-executor</text>
+<rect x="274.0" y="436.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="362.0" y="457.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">boundary-gateway</text>
+<rect x="274.0" y="478.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="362.0" y="499.5" font-size="10.2" fill="#0B6E4F" text-anchor="middle" font-weight="bold">evaluation-runner (low priority)</text>
+<rect x="470.0" y="194.0" width="196.0" height="336.0" rx="8" fill="#F3EDFB" stroke="#6B3FA0" stroke-width="1.1"/>
+<text x="568.0" y="214.0" font-size="11.5" fill="#6B3FA0" text-anchor="middle" font-weight="bold">GPU node pool</text>
+<rect x="480.0" y="226.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#6B3FA0" stroke-width="1.2"/>
+<text x="568.0" y="241.2" font-size="10.2" fill="#6B3FA0" text-anchor="middle" font-weight="bold">Foundry Local inference</text>
+<text x="568.0" y="253.7" font-size="10.2" fill="#6B3FA0" text-anchor="middle" font-weight="bold">operator</text>
+<rect x="480.0" y="268.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#6B3FA0" stroke-width="1.2"/>
+<text x="568.0" y="289.5" font-size="10.2" fill="#6B3FA0" text-anchor="middle" font-weight="bold">language model deployments</text>
+<rect x="480.0" y="310.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#6B3FA0" stroke-width="1.2"/>
+<text x="568.0" y="331.5" font-size="10.2" fill="#6B3FA0" text-anchor="middle" font-weight="bold">embedding model deployment</text>
+<rect x="480.0" y="352.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#6B3FA0" stroke-width="1.2"/>
+<text x="568.0" y="373.5" font-size="10.2" fill="#6B3FA0" text-anchor="middle" font-weight="bold">OpenAI-compatible endpoints</text>
+<rect x="480.0" y="394.0" width="176.0" height="36.0" rx="7" fill="#fff" stroke="#6B3FA0" stroke-width="1.2"/>
+<text x="568.0" y="409.2" font-size="10.2" fill="#6B3FA0" text-anchor="middle" font-weight="bold">service account token</text>
+<text x="568.0" y="421.7" font-size="10.2" fill="#6B3FA0" text-anchor="middle" font-weight="bold">authentication</text>
+<rect x="704.0" y="140.0" width="280.0" height="404.0" rx="10" fill="#FFFFFF" stroke="#3E4C59" stroke-width="1.4"/>
+<text x="718.0" y="162.0" font-size="12.5" fill="#3E4C59" text-anchor="start" font-weight="bold">Azure Local VMs</text>
+<rect x="718.0" y="180.0" width="252.0" height="120.0" rx="7" fill="#EEF0F2" stroke="#3E4C59" stroke-width="1.2"/>
+<text x="844.0" y="221.6" font-size="12" fill="#3E4C59" text-anchor="middle" font-weight="bold">SQL Server 2025</text>
+<text x="844.0" y="239.3" font-size="10.5" fill="#52606D" text-anchor="middle">enabled by Azure Arc; operational store, retrieval</text>
+<text x="844.0" y="252.9" font-size="10.5" fill="#52606D" text-anchor="middle">index, decision log; availability group primary;</text>
+<text x="844.0" y="266.6" font-size="10.5" fill="#52606D" text-anchor="middle">TDE keys in the HSM through EKM</text>
+<rect x="718.0" y="314.0" width="252.0" height="110.0" rx="7" fill="#F3EDFB" stroke="#6B3FA0" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="844.0" y="350.6" font-size="12" fill="#6B3FA0" text-anchor="middle" font-weight="bold">vLLM GPU VMs (fallback)</text>
+<text x="844.0" y="368.3" font-size="10.5" fill="#52606D" text-anchor="middle">GPU passthrough; same models and</text>
+<text x="844.0" y="381.9" font-size="10.5" fill="#52606D" text-anchor="middle">OpenAI-compatible API; activated as an operating</text>
+<text x="844.0" y="395.6" font-size="10.5" fill="#52606D" text-anchor="middle">profile</text>
+<rect x="718.0" y="438.0" width="252.0" height="92.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="844.0" y="472.4" font-size="12" fill="#5B3E96" text-anchor="middle" font-weight="bold">Arc resource bridge</text>
+<text x="844.0" y="490.1" font-size="10.5" fill="#52606D" text-anchor="middle">custom location; lifecycle of VMs and AKS</text>
+<text x="844.0" y="503.7" font-size="10.5" fill="#52606D" text-anchor="middle">clusters requested from Azure</text>
+<text x="44.0" y="572.0" font-size="12.5" fill="#1F2933" text-anchor="start" font-weight="bold">Operator services</text>
+<rect x="44.0" y="584.0" width="180.0" height="70.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="134.0" y="614.4" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">PKI and HSM</text>
+<text x="134.0" y="631.4" font-size="10" fill="#52606D" text-anchor="middle">certificates; database keys</text>
+<rect x="232.0" y="584.0" width="180.0" height="70.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="322.0" y="614.4" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">DNS and proxy</text>
+<text x="322.0" y="631.4" font-size="10" fill="#52606D" text-anchor="middle">private link names; egress allowlist</text>
+<rect x="420.0" y="584.0" width="180.0" height="70.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="510.0" y="614.4" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">Backup server</text>
+<text x="510.0" y="631.4" font-size="10" fill="#52606D" text-anchor="middle">native database and VM backups</text>
+<rect x="608.0" y="584.0" width="180.0" height="70.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="698.0" y="614.4" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">Write-once storage</text>
+<text x="698.0" y="631.4" font-size="10" fill="#52606D" text-anchor="middle">ledger digests</text>
+<rect x="796.0" y="584.0" width="180.0" height="70.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="886.0" y="607.9" font-size="11.5" fill="#52606D" text-anchor="middle" font-weight="bold">Registry mirror</text>
+<text x="886.0" y="624.9" font-size="10" fill="#52606D" text-anchor="middle">images and model packages of the</text>
+<text x="886.0" y="637.9" font-size="10" fill="#52606D" text-anchor="middle">release</text>
+<text x="44.0" y="690.0" font-size="11" fill="#0B6E4F" text-anchor="start" font-style="italic">Users reach the ingress over the operator network; connectors reach the systems of record; there is no route to control networks.</text>
+<rect x="1024.0" y="84.0" width="452.0" height="640.0" rx="10" fill="#F3F9F6" stroke="#0B6E4F" stroke-width="1.6" stroke-dasharray="6,4"/>
+<text x="1038.0" y="106.0" font-size="14" fill="#0B6E4F" text-anchor="start" font-weight="bold">Data centre B (optional standby)</text>
+<text x="1038.0" y="123.0" font-size="11" fill="#52606D" text-anchor="start">Same release, kept in sync by GitOps</text>
+<rect x="1044.0" y="150.0" width="412.0" height="92.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
+<text x="1250.0" y="191.3" font-size="12" fill="#0B6E4F" text-anchor="middle" font-weight="bold">AKS workload cluster (warm standby)</text>
+<text x="1250.0" y="208.9" font-size="10.5" fill="#52606D" text-anchor="middle">same images and configuration; models loaded on the GPU node pool</text>
+<rect x="1044.0" y="258.0" width="412.0" height="92.0" rx="7" fill="#EEF0F2" stroke="#3E4C59" stroke-width="1.2"/>
+<text x="1250.0" y="299.3" font-size="12" fill="#3E4C59" text-anchor="middle" font-weight="bold">SQL Server 2025 secondary replica</text>
+<text x="1250.0" y="316.9" font-size="10.5" fill="#52606D" text-anchor="middle">synchronous availability group replica; backups copied between the data centres</text>
+<rect x="1044.0" y="366.0" width="412.0" height="92.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2" stroke-dasharray="5,3"/>
+<text x="1250.0" y="400.4" font-size="12" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Pre-production cluster (optional)</text>
+<text x="1250.0" y="418.1" font-size="10.5" fill="#52606D" text-anchor="middle">own identities and namespaces; no action identity; stopped on failover to free</text>
+<text x="1250.0" y="431.7" font-size="10.5" fill="#52606D" text-anchor="middle">capacity</text>
+<rect x="1044.0" y="474.0" width="412.0" height="92.0" rx="7" fill="#fff" stroke="#52606D" stroke-width="1.2"/>
+<text x="1250.0" y="515.3" font-size="12" fill="#52606D" text-anchor="middle" font-weight="bold">Witness and DNS failover</text>
+<text x="1250.0" y="532.9" font-size="10.5" fill="#52606D" text-anchor="middle">quorum witness in a third location; one DNS name for the active ingress</text>
+<polyline points="984.0,240.0 1044.0,304.0" fill="none" stroke="#3E4C59" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah3E4C59)"/>
+<rect x="1000.1" y="251.5" width="19.7" height="15.5" rx="3" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="0"/>
+<text x="1010.0" y="263.0" font-size="9.5" fill="#3E4C59" text-anchor="middle">AG</text>
+<rect x="24.0" y="744.0" width="1452.0" height="140.0" rx="10" fill="#E8F1FB" stroke="#0F62AE" stroke-width="1.6"/>
+<text x="38.0" y="766.0" font-size="14" fill="#0F62AE" text-anchor="start" font-weight="bold">Outbound connections opened by the local zone</text>
+<rect x="44.0" y="796.0" width="456.0" height="70.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
+<text x="272.0" y="819.4" font-size="12" fill="#0F62AE" text-anchor="middle" font-weight="bold">ExpressRoute private peering</text>
+<text x="272.0" y="837.1" font-size="10.5" fill="#52606D" text-anchor="middle">boundary gateway to the Service Bus private endpoint; image pulls from the Container</text>
+<text x="272.0" y="850.7" font-size="10.5" fill="#52606D" text-anchor="middle">Registry private endpoint</text>
+<rect x="520.0" y="796.0" width="456.0" height="70.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
+<text x="748.0" y="819.4" font-size="12" fill="#5B3E96" text-anchor="middle" font-weight="bold">Arc gateway and operator proxy</text>
+<text x="748.0" y="837.1" font-size="10.5" fill="#52606D" text-anchor="middle">Arc agents and cluster extensions to Azure management endpoints: administration in,</text>
+<text x="748.0" y="850.7" font-size="10.5" fill="#52606D" text-anchor="middle">telemetry out</text>
+<rect x="996.0" y="796.0" width="460.0" height="70.0" rx="7" fill="#FDECEA" stroke="#B42318" stroke-width="1.2"/>
+<text x="1226.0" y="819.4" font-size="12" fill="#B42318" text-anchor="middle" font-weight="bold">Not permitted</text>
+<text x="1226.0" y="837.1" font-size="10.5" fill="#52606D" text-anchor="middle">inbound connections from Azure; Kubernetes API access through Azure; run command and</text>
+<text x="1226.0" y="850.7" font-size="10.5" fill="#52606D" text-anchor="middle">script extensions</text>
+<polyline points="270.0,724.0 270.0,796.0" fill="none" stroke="#0F62AE" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ah0F62AE)"/>
+<polyline points="748.0,724.0 748.0,796.0" fill="none" stroke="#5B3E96" stroke-width="1.6" stroke-linejoin="round" stroke-dasharray="4,3" marker-end="url(#ah5B3E96)"/>
+</g></svg>
