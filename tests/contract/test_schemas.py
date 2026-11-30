@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from critical_path.decision_log.catalogue import EVENT_TYPE_WRITERS
+from critical_path.decision_log.evidence import EvidenceKind
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
@@ -49,6 +50,15 @@ def test_audit_event_catalogue_matches_contract_enum(
     schema = schemas[CONTRACTS / "decision-log/audit-record.schema.json"]
 
     assert set(schema["properties"]["eventType"]["enum"]) == set(EVENT_TYPE_WRITERS)
+
+
+def test_evidence_kind_catalogue_matches_contract_enum(
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, _ = schemas_and_registry
+    schema = schemas[CONTRACTS / "decision-log/evidence-reference.schema.json"]
+
+    assert set(schema["properties"]["kind"]["enum"]) == {kind.value for kind in EvidenceKind}
 
 
 def test_every_example_validates(
@@ -106,7 +116,20 @@ def test_audit_record_refusals(
     [
         ("actor-reference.erased", None, False),
         ("actor-reference.resolved", None, False),
+        ("actor-reference.erased", "per-00000000000000000000000000", True),
+        ("actor-reference.resolved", "per-00000000000000000000000000", True),
+        ("actor-reference.erased", "lh-00000000000000000000000000", False),
+        ("actor-reference.resolved", "lh-00000000000000000000000000", False),
+        ("legal-hold.set", None, False),
+        ("legal-hold.released", None, False),
+        ("legal-hold.set", "lh-00000000000000000000000000", True),
+        ("legal-hold.released", "lh-00000000000000000000000000", True),
+        ("legal-hold.set", "per-00000000000000000000000000", False),
+        ("legal-hold.released", "per-00000000000000000000000000", False),
+        ("legal-hold.set", "lh-invalid", False),
+        ("decision.approved", None, True),
         ("decision.approved", "per-00000000000000000000000000", False),
+        ("decision.approved", "lh-00000000000000000000000000", False),
     ],
 )
 def test_subject_reference_event_requirements(
@@ -126,6 +149,32 @@ def test_subject_reference_event_requirements(
         record["subjectRef"] = subject_ref
 
     assert validator.is_valid(record) is valid
+
+
+@pytest.mark.parametrize(
+    ("decision_type", "valid"),
+    [
+        ("hello-decision", True),
+        ("hello-decision@1", True),
+        ("", False),
+        ("@1", False),
+        ("hello decision", False),
+    ],
+)
+def test_legal_hold_decision_type_version_reference(
+    decision_type: str,
+    valid: bool,
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, registry = schemas_and_registry
+    validator = Draft202012Validator(
+        schemas[CONTRACTS / "decision-log/audit-record.schema.json"],
+        registry=registry,
+    )
+    example = load_json(CONTRACTS / "decision-log/examples/audit-record.legal-hold-set.json")
+    example["versions"]["decisionType"] = decision_type
+
+    assert validator.is_valid(example) is valid
 
 
 def test_evidence_reference_refuses_non_sha256_hash(
