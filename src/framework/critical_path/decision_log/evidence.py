@@ -4,15 +4,30 @@ import json
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 
 from critical_path.core.canonical import canonical_json, digest
 from critical_path.core.errors import ContentFreeError
-from critical_path.core.ids import IdPrefix, new_id
+from critical_path.core.ids import IdPrefix, is_generated_id, new_id
 from critical_path.core.outcomes import is_outcome_code
 
 from ._database import Connection, Cursor, database_error
+from .holds import _valid_scope
 from .records import AuditRecord
 from .writer import AuditWriter
+
+
+class EvidenceKind(StrEnum):
+    """Evidence kinds in the section 6.5 evidence reference contract."""
+
+    INPUT_SNAPSHOT = "input-snapshot"
+    TOOL_RESULT = "tool-result"
+    MODEL_INTERACTION = "model-interaction"
+    CITED_EXCERPT = "cited-excerpt"
+    RULE_EVALUATION = "rule-evaluation"
+    HANDOFF_RECORD = "handoff-record"
+    READBACK = "readback"
+    EXCHANGE_MESSAGE = "exchange-message"
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,8 +47,8 @@ class EvidenceItem:
 
 
 def _sql_timestamp(value: datetime) -> str:
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError("Datetime must be timezone-aware")
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ContentFreeError("refused:invalid-arguments")
     return value.astimezone(UTC).isoformat(timespec="microseconds")
 
 
@@ -54,10 +69,17 @@ def put(
     retain_until: datetime,
 ) -> str:
     """Store canonical content under its salted hash in section 6.5."""
-    if not is_outcome_code(f"deleted:{retention_rule}") or (
-        decision_type is not None and (not decision_type or "@" in decision_type)
+    if (
+        not isinstance(retention_rule, str)
+        or not is_outcome_code(f"deleted:{retention_rule}")
+        or not isinstance(kind, str)
+        or kind not in set(EvidenceKind)
+        or not isinstance(data_class, str)
+        or data_class not in {"DC1", "DC2", "DC3", "DC4"}
+        or (case_id is not None and not is_generated_id(case_id, IdPrefix.CASE))
+        or (decision_type is not None and not _valid_scope("decision-type", decision_type))
     ):
-        raise ContentFreeError("invalid-arguments")
+        raise ContentFreeError("refused:invalid-arguments")
     content_json = canonical_json(content)
     attributes_json = canonical_json(access_attributes)
     salt = secrets.token_bytes(16)
@@ -78,7 +100,10 @@ def put(
             timestamp,
         )
     except Exception as error:
-        raise database_error(error) from None
+        refusal = database_error(error)
+        if refusal is None:
+            raise
+        raise refusal from None
     return hash_value
 
 
@@ -87,7 +112,10 @@ def get(cursor: Cursor, hash: str) -> EvidenceItem | None:
     try:
         row = cursor.execute("EXEC log.read_evidence @hash = ?", hash).fetchone()
     except Exception as error:
-        raise database_error(error) from None
+        refusal = database_error(error)
+        if refusal is None:
+            raise
+        raise refusal from None
     if row is None:
         return None
     try:
@@ -143,10 +171,24 @@ def get(cursor: Cursor, hash: str) -> EvidenceItem | None:
     )
 
 
+def extend_retention(cursor: Cursor, hash: str, retain_until: datetime) -> None:
+    """Extend an item's deadline without shortening it under section 6.5."""
+    timestamp = _sql_timestamp(retain_until)
+    try:
+        row = cursor.execute("EXEC log.extend_evidence_retention ?, ?", hash, timestamp).fetchone()
+    except Exception as error:
+        refusal = database_error(error)
+        if refusal is None:
+            raise
+        raise refusal from None
+    if row is None:
+        raise ContentFreeError("not-found")
+
+
 def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit: int) -> int:
     """Delete due evidence and audit each deletion in its own transaction, section 6.5."""
-    if limit <= 0:
-        raise ContentFreeError("invalid-arguments")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+        raise ContentFreeError("refused:invalid-arguments")
     timestamp = _sql_timestamp(now)
     try:
         rows = connection.cursor().execute("EXEC log.list_due_evidence ?, ?", timestamp, limit)
@@ -154,8 +196,12 @@ def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit
         connection.rollback()
     except Exception as error:
         connection.rollback()
-        raise database_error(error) from None
+        refusal = database_error(error)
+        if refusal is None:
+            raise
+        raise refusal from None
     deleted = 0
+    correlation_id = new_id(IdPrefix.CORRELATION)
     for candidate in due:
         try:
             cursor = connection.cursor()
@@ -165,19 +211,24 @@ def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit
             if row is None:
                 connection.rollback()
                 continue
-            hash_value, rule = row
+            hash_value, rule, case_id = row
             outcome = f"deleted:{rule}"
             if not isinstance(hash_value, str) or not isinstance(rule, str):
                 raise ContentFreeError("refused:database-error")
             if not is_outcome_code(outcome):
-                raise ContentFreeError("invalid-arguments")
+                raise ContentFreeError("refused:invalid-arguments")
+            if case_id is not None and (
+                not isinstance(case_id, str) or not is_generated_id(case_id, IdPrefix.CASE)
+            ):
+                raise ContentFreeError("refused:database-error")
             writer.append(
                 cursor,
                 AuditRecord(
-                    chain_id="unit:retention-job",
+                    chain_id=case_id or "unit:retention-job",
                     event_type="evidence.deleted",
                     zone="local",
-                    correlation_id=new_id(IdPrefix.CORRELATION),
+                    correlation_id=correlation_id,
+                    case_id=case_id,
                     actor={"type": "system", "ref": "retention-job"},
                     versions={},
                     evidence=(hash_value,),
@@ -192,6 +243,8 @@ def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit
         except Exception as error:
             connection.rollback()
             refusal = database_error(error)
+            if refusal is None:
+                raise
             if refusal.code in {"refused:legal-hold", "refused:retention"}:
                 continue
             raise refusal from None

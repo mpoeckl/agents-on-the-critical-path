@@ -14,7 +14,7 @@ import pytest
 from critical_path.core.canonical import canonical_json, digest
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
-from critical_path.core.ids import new_id
+from critical_path.core.ids import is_generated_id, new_id
 from critical_path.decision_log import actors, evidence, holds
 from critical_path.decision_log.records import AuditRecord, record_hash
 from critical_path.decision_log.writer import AuditWriter
@@ -54,12 +54,12 @@ def action(
     )
 
 
-def store(cursor: object, *, case_id: str, decision_type: str, due: datetime) -> str:
+def store(cursor: object, *, case_id: str | None, decision_type: str, due: datetime) -> str:
     return evidence.put(
         cursor,
         content={"message": "synthetic evidence", "values": [2, 1]},
         kind="tool-result",
-        data_class="internal",
+        data_class="DC2",
         access_attributes={"unit": "example"},
         case_id=case_id,
         decision_type=decision_type,
@@ -221,18 +221,53 @@ def test_hold_blocks_erasure_and_release_restores_it(
     )
     connection.commit()
     assert set_record.event_type == "legal-hold.set"
+    assert is_generated_id(hold_id, "lh")
+    assert set_record.subject_ref == hold_id
+    assert set_record.versions == (
+        {"decisionType": decision_type} if scope_type == "decision-type" else {}
+    )
+    assert set_record.case_id == (case_id if scope_type == "case" else None)
     with pytest.raises(ContentFreeError, match="refused:legal-hold"):
         actors.erase(cursor, writer(), actor_ref, "person-period", DECISION_ACTOR, new_id("cor"))
     connection.rollback()
     assert actors.resolve(cursor, actor_ref) is not None
     released = holds.release_hold(cursor, writer(), hold_id, DECISION_ACTOR, new_id("cor"))
     assert released.event_type == "legal-hold.released"
+    assert released.subject_ref == hold_id
+    assert released.versions == set_record.versions
     actors.erase(cursor, writer(), actor_ref, "person-period", DECISION_ACTOR, new_id("cor"))
     connection.commit()
     assert actors.resolve(cursor, actor_ref) is None
     admin = sql_connections()
     assert_chain(chain_records(admin, decision_id))
     assert_chain(chain_records(admin, set_record.chain_id))
+    ledger_type = (
+        admin.cursor()
+        .execute("SELECT ledger_type FROM sys.tables WHERE object_id = OBJECT_ID('log.legal_hold')")
+        .fetchone()
+    )
+    assert ledger_type is not None and ledger_type[0] == 2
+    history = (
+        admin.cursor()
+        .execute(
+            "SELECT released_at FROM log.legal_hold_history WHERE hold_id = ?",
+            hold_id,
+        )
+        .fetchall()
+    )
+    assert len(history) == 1 and history[0][0] is None
+    for record in (set_record, released):
+        assert (
+            admin.cursor()
+            .execute(
+                "SELECT t.transaction_id FROM log.audit_record AS a "
+                "JOIN sys.database_ledger_transactions AS t "
+                "ON t.transaction_id = a.ledger_start_transaction_id WHERE a.record_id = ?",
+                record.record_id,
+            )
+            .fetchone()
+            is not None
+        )
 
 
 def test_reference_use_serialises_with_erasure_under_a_hold(
@@ -354,20 +389,20 @@ def test_decision_type_hold_matches_only_the_exact_name_and_version_separator(
 ) -> None:
     connection = unit_sql_connections["decision-service"]()
     cursor = connection.cursor()
-    name = f"hello-{uuid4().hex}_%"
+    name = f"hello-{uuid4().hex}_part"
     protected_refs = []
-    for version in ("1", "2.0"):
+    for version in ("", "@1", "@2.0"):
         ref = actors.reference_for(cursor, str(uuid4()))
         action(
             cursor,
             ref,
             case_id=new_id("case"),
             decision_id=new_id("dec"),
-            decision_type=f"{name}@{version}",
+            decision_type=f"{name}{version}",
         )
         protected_refs.append(ref)
     other_refs = []
-    for other in (f"{name}-extra@1", f"{name}@", name.replace("_%", "xx") + "@1"):
+    for other in (f"{name}-extra@1", f"{name}@", name.replace("_", "x") + "@1"):
         ref = actors.reference_for(cursor, str(uuid4()))
         action(cursor, ref, case_id=new_id("case"), decision_id=new_id("dec"), decision_type=other)
         other_refs.append(ref)
@@ -384,6 +419,132 @@ def test_decision_type_hold_matches_only_the_exact_name_and_version_separator(
         connection.commit()
     holds.release_hold(cursor, writer(), hold_id, DECISION_ACTOR, new_id("cor"))
     connection.commit()
+
+
+@pytest.mark.parametrize("event_type", ["legal-hold.set", "legal-hold.released"])
+@pytest.mark.parametrize("subject_ref", [None, "per-00000000000000000000000000"])
+def test_hold_records_refuse_missing_or_wrong_subject(
+    event_type: str,
+    subject_ref: str | None,
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    connection = unit_sql_connections["decision-service"]()
+    with pytest.raises(ContentFreeError, match="refused:invalid-record"):
+        writer().append(
+            connection.cursor(),
+            AuditRecord(
+                chain_id="unit:decision-service",
+                event_type=event_type,
+                zone="local",
+                correlation_id=new_id("cor"),
+                subject_ref=subject_ref,
+                actor=DECISION_ACTOR,
+                versions={},
+                evidence=(),
+                outcome="set" if event_type == "legal-hold.set" else "released",
+            ),
+        )
+    connection.rollback()
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [None, "invalid", "lh-00000000000000000000000000", "per-0000000000000000000000000I"],
+)
+def test_actor_reference_rejects_invalid_candidate(
+    candidate: str | None,
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    connection = unit_sql_connections["decision-service"]()
+    with pytest.raises(mssql_python.Error, match="refused:invalid-arguments"):
+        connection.cursor().execute("EXEC log.issue_actor_reference ?, ?", str(uuid4()), candidate)
+    connection.rollback()
+
+
+def test_deletions_use_case_chain_and_one_correlation_per_run(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    decision = unit_sql_connections["decision-service"]()
+    cursor = decision.cursor()
+    case_id = new_id("case")
+    hashes = [
+        store(cursor, case_id=case_id, decision_type="hello", due=NOW - timedelta(days=1)),
+        store(cursor, case_id=case_id, decision_type="hello", due=NOW - timedelta(days=1)),
+        store(cursor, case_id=None, decision_type="hello", due=NOW - timedelta(days=1)),
+    ]
+    decision.commit()
+    retention = unit_sql_connections["retention-job"]()
+    assert evidence.delete_due(retention, writer(), NOW, 100) == 3
+    admin = sql_connections()
+    case_records = chain_records(admin, case_id)
+    assert len(case_records) == 2
+    assert_chain(case_records)
+    assert {record.evidence[0] for record in case_records} == set(hashes[:2])
+    assert all(record.case_id == case_id for record in case_records)
+    fallback = [
+        record
+        for record in chain_records(admin, "unit:retention-job")
+        if record.event_type == "evidence.deleted" and record.evidence == (hashes[2],)
+    ]
+    assert len(fallback) == 1
+    assert fallback[0].case_id is None
+    assert len({record.correlation_id for record in [*case_records, *fallback]}) == 1
+
+
+def test_retention_extension_never_shortens_and_missing_is_refused(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    decision = unit_sql_connections["decision-service"]()
+    cursor = decision.cursor()
+    original = NOW + timedelta(seconds=2)
+    later = NOW + timedelta(seconds=4)
+    hash_value = store(cursor, case_id=new_id("case"), decision_type="hello", due=original)
+    evidence.extend_retention(cursor, hash_value, NOW + timedelta(seconds=1))
+    decision.commit()
+    retention = unit_sql_connections["retention-job"]()
+    assert evidence.delete_due(retention, writer(), original - timedelta(seconds=1), 100) == 0
+    evidence.extend_retention(cursor, hash_value, later)
+    decision.commit()
+    assert evidence.delete_due(retention, writer(), original, 100) == 0
+    with pytest.raises(ContentFreeError) as missing:
+        evidence.extend_retention(cursor, "sha256:" + "0" * 64, later)
+    assert missing.value.code == "not-found"
+    decision.rollback()
+    assert evidence.delete_due(retention, writer(), later, 100) == 1
+    assert evidence.get(cursor, hash_value) is None
+
+
+def test_committed_retention_extension_blocks_concurrent_old_expiry_deletion(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    decision = unit_sql_connections["decision-service"]()
+    retention = unit_sql_connections["retention-job"]()
+    cursor = decision.cursor()
+    hash_value = store(cursor, case_id=new_id("case"), decision_type="hello", due=NOW)
+    decision.commit()
+    evidence.extend_retention(cursor, hash_value, NOW + timedelta(days=1))
+    retention.cursor().execute("SET LOCK_TIMEOUT 5000")
+    started = Event()
+
+    def delete() -> object:
+        started.set()
+        return retention.cursor().execute(
+            "EXEC log.delete_evidence ?, ?", hash_value, NOW.isoformat()
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(delete)
+        try:
+            assert started.wait(5)
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.5)
+        finally:
+            decision.commit()
+        with pytest.raises(mssql_python.Error, match="refused:retention"):
+            future.result(timeout=10)
+    retention.rollback()
+    assert evidence.get(cursor, hash_value) is not None
 
 
 def test_only_authorised_units_can_access_actor_and_evidence_procedures(
@@ -438,7 +599,7 @@ def test_only_authorised_units_can_access_actor_and_evidence_procedures(
             )
         connection.rollback()
     retention = unit_sql_connections["retention-job"]()
-    with pytest.raises(ContentFreeError):
+    with pytest.raises(mssql_python.Error):
         store(
             retention.cursor(),
             case_id=new_id("case"),
@@ -457,6 +618,61 @@ def test_only_authorised_units_can_access_actor_and_evidence_procedures(
             with pytest.raises(mssql_python.Error):
                 connection.cursor().execute(statement)
             connection.rollback()
+
+
+def test_retention_extension_permissions(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    decision = unit_sql_connections["decision-service"]()
+    deadline = NOW + timedelta(days=1)
+    hash_value = store(
+        decision.cursor(), case_id=new_id("case"), decision_type="hello", due=deadline
+    )
+    decision.commit()
+    for unit in (
+        "workflow-host",
+        "tool-gateway",
+        "decision-service",
+        "action-executor",
+        "boundary-gateway",
+    ):
+        connection = unit_sql_connections[unit]()
+        evidence.extend_retention(connection.cursor(), hash_value, deadline)
+        connection.commit()
+    retention = unit_sql_connections["retention-job"]()
+    with pytest.raises(mssql_python.Error):
+        evidence.extend_retention(retention.cursor(), hash_value, deadline)
+    retention.rollback()
+
+
+def test_sql_invalid_retention_arguments_are_content_free(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    decision = unit_sql_connections["decision-service"]()
+    with pytest.raises(mssql_python.Error, match="refused:invalid-arguments"):
+        decision.cursor().execute(
+            "EXEC log.store_evidence ?, ?, ?, ?, ?, ?, ?, ?, ?, ?",
+            "sha256:" + "0" * 64,
+            bytes(16),
+            "tool-result",
+            "DC2",
+            "{}",
+            "{}",
+            new_id("case"),
+            "hello@1",
+            "example-rule",
+            NOW.isoformat(),
+        )
+    decision.rollback()
+    with pytest.raises(mssql_python.Error, match="refused:invalid-arguments"):
+        decision.cursor().execute(
+            "EXEC log.extend_evidence_retention ?, ?", "sha256:" + "0" * 64, None
+        )
+    decision.rollback()
+    retention = unit_sql_connections["retention-job"]()
+    with pytest.raises(mssql_python.Error, match="refused:invalid-arguments"):
+        retention.cursor().execute("EXEC log.list_due_evidence ?, ?", NOW.isoformat(), 0)
+    retention.rollback()
 
 
 def test_submillisecond_retention_does_not_expire_early(
@@ -505,8 +721,8 @@ def test_sensitive_changes_refuse_autocommit(
     operations = (
         ("EXEC log.issue_actor_reference ?, ?", (str(uuid4()), new_id("per"))),
         ("EXEC log.erase_actor_reference ?", (actor_ref,)),
-        ("EXEC log.set_legal_hold ?, ?, ?", (str(uuid4()), "case", new_id("case"))),
-        ("EXEC log.release_legal_hold ?", (str(uuid4()),)),
+        ("EXEC log.set_legal_hold ?, ?, ?", (new_id("lh"), "case", new_id("case"))),
+        ("EXEC log.release_legal_hold ?", (new_id("lh"),)),
     )
     for statement, parameters in operations:
         with pytest.raises(mssql_python.Error, match="refused:transaction-required"):

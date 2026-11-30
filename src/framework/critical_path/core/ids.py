@@ -21,6 +21,7 @@ class IdPrefix(StrEnum):
     CORRELATION = "cor"
     AUDIT_RECORD = "ar"
     ACTOR_REFERENCE = "per"
+    LEGAL_HOLD = "lh"
 
 
 def _prefix_value(prefix: IdPrefix | str) -> str:

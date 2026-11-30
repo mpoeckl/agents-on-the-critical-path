@@ -1,0 +1,21 @@
+{
+  "recordId": "ar-00000000000000000000000000",
+  "recordSequence": 1,
+  "chainId": "unit:decision-service",
+  "recordedAt": "2026-11-30T09:41:07.412Z",
+  "eventType": "legal-hold.set",
+  "zone": "local",
+  "correlationId": "cor-00000000000000000000000000",
+  "subjectRef": "lh-00000000000000000000000000",
+  "actor": {
+    "type": "system",
+    "ref": "decision-service"
+  },
+  "versions": {
+    "decisionType": "hello-decision"
+  },
+  "evidence": [],
+  "outcome": "set",
+  "previousHash": null,
+  "recordHash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+}

@@ -48,16 +48,17 @@ responsible for authorisation and recording auditor resolutions.
 `evidence.put` stores canonical JSON with a random salt and returns its salted
 hash. `evidence.get` verifies that hash before returning an `EvidenceItem`;
 missing items return `None` and corrupt content raises `evidence-corrupt`. The
-caller must enforce access attributes, must not reuse a hash outside its recorded
-case and decision type, and must supply a retention deadline covering every
-intended use. The current item schema does not enforce this scope and deadline
-invariant.
+caller must enforce access attributes and must not reuse a hash outside its
+recorded case and decision type. When a later decision of the same case and
+type reuses an item, call `evidence.extend_retention` in the same transaction:
+it extends the deadline if necessary and never shortens it. Other cases and
+types store their own copy. The caller is responsible for respecting this scope
+and extending the deadline before reuse.
 
 `holds.set_hold` and `holds.release_hold` change case or unversioned decision-type
 holds and append their audit records.
-For case holds, the records identify the case. The current audit record contract
-has no fields for a hold ID or an unversioned decision-type scope, so neither is
-embedded in the audit record.
+Hold records identify the generated hold ID in `subjectRef` and identify their
+scope in `caseId` or the unversioned `versions.decisionType`.
 
 All cursor-based helpers require an open transaction with autocommit disabled.
 The caller commits the state change and audit record together, or rolls back the
@@ -66,8 +67,12 @@ retention job may call `evidence.delete_due`: use a dedicated connection with
 autocommit disabled. It owns the connection's transactions, including rolling
 back its initial due-item query, and commits each deletion with its audit record.
 It rechecks holds and retention at deletion time and rolls back a failed item.
+Deletion records use the case chain when the item has a case, and the same
+correlation ID for all deletions in a run.
 The retention job must supply a trusted current time: the database compares the
 retention deadline with that time and does not independently read a clock.
+Known database refusals 51010 to 51015 become content-free errors; other database
+errors propagate unchanged and must not be logged with their messages.
 
 ---
 

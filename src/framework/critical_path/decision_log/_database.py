@@ -9,13 +9,14 @@ from critical_path.core.errors import ContentFreeError
 
 from .writer import _Cursor
 
-_ERROR_NUMBER = re.compile(r"\b(51010|51011|51012|51013|51014)\b")
+_ERROR_NUMBER = re.compile(r"\b(5101[0-5])\b")
 _REFUSALS = {
     "51010": "refused:legal-hold",
     "51011": "refused:retention",
     "51012": "refused:transaction-required",
-    "51013": "invalid-arguments",
-    "51014": "invalid-arguments",
+    "51013": "refused:invalid-arguments",
+    "51014": "refused:invalid-arguments",
+    "51015": "refused:invalid-arguments",
 }
 
 
@@ -33,11 +34,12 @@ class Connection(Protocol):
     def rollback(self) -> None: ...
 
 
-def database_error(error: Exception) -> ContentFreeError:
-    """Translate database errors without exposing content under section 6.7."""
+def database_error(error: Exception) -> ContentFreeError | None:
+    """Translate known database refusals under section 6.7."""
     native = getattr(error, "native_error", None)
     match = _ERROR_NUMBER.search(str(error))
-    number = str(native) if isinstance(native, int) and str(native) in _REFUSALS else ""
-    if not number and match is not None:
+    number = str(native) if isinstance(native, int) else ""
+    if not isinstance(native, int) and match is not None:
         number = match.group(1)
-    return ContentFreeError(_REFUSALS.get(number, "refused:database-error"))
+    code = _REFUSALS.get(number)
+    return ContentFreeError(code) if code is not None else None

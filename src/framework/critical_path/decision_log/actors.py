@@ -18,7 +18,10 @@ def reference_for(cursor: Cursor, directory_object_id: str) -> str:
             new_id(IdPrefix.ACTOR_REFERENCE),
         ).fetchone()
     except Exception as error:
-        raise database_error(error) from None
+        refusal = database_error(error)
+        if refusal is None:
+            raise
+        raise refusal from None
     if row is None or not row or not isinstance(row[0], str):
         raise ContentFreeError("refused:database-error")
     return row[0]
@@ -31,7 +34,10 @@ def resolve(cursor: Cursor, actor_ref: str) -> str | None:
             "EXEC log.resolve_actor_reference @actor_ref = ?", actor_ref
         ).fetchone()
     except Exception as error:
-        raise database_error(error) from None
+        refusal = database_error(error)
+        if refusal is None:
+            raise
+        raise refusal from None
     if row is None:
         return None
     if not row or not isinstance(row[0], str):
@@ -50,11 +56,14 @@ def erase(
     """Erase a mapping and append its record in the caller's transaction, section 6.3."""
     outcome = f"erased:{rule}"
     if not is_outcome_code(outcome):
-        raise ContentFreeError("invalid-arguments")
+        raise ContentFreeError("refused:invalid-arguments")
     try:
         row = cursor.execute("EXEC log.erase_actor_reference @actor_ref = ?", actor_ref).fetchone()
     except Exception as error:
-        raise database_error(error) from None
+        refusal = database_error(error)
+        if refusal is None:
+            raise
+        raise refusal from None
     if row is None:
         raise ContentFreeError("not-found")
     return writer.append(
