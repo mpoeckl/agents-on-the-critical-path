@@ -16,7 +16,8 @@
         "cited-excerpt",
         "rule-evaluation",
         "handoff-record",
-        "readback"
+        "readback",
+        "exchange-message"
       ]
     },
     "dataClass": {

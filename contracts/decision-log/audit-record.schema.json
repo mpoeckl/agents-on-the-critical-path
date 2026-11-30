@@ -131,7 +131,7 @@
     },
     "subjectRef": {
       "type": "string",
-      "pattern": "^per-[0-9A-HJKMNP-TV-Z]{26}$"
+      "pattern": "^(?:per|lh)-[0-9A-HJKMNP-TV-Z]{26}$"
     },
     "actor": {
       "type": "object",
@@ -267,11 +267,34 @@
         "required": ["eventType"]
       },
       "then": {
-        "required": ["subjectRef"]
+        "required": ["subjectRef"],
+        "properties": {
+          "subjectRef": {
+            "pattern": "^per-[0-9A-HJKMNP-TV-Z]{26}$"
+          }
+        }
       },
       "else": {
-        "not": {
-          "required": ["subjectRef"]
+        "if": {
+          "properties": {
+            "eventType": {
+              "enum": ["legal-hold.set", "legal-hold.released"]
+            }
+          },
+          "required": ["eventType"]
+        },
+        "then": {
+          "required": ["subjectRef"],
+          "properties": {
+            "subjectRef": {
+              "pattern": "^lh-[0-9A-HJKMNP-TV-Z]{26}$"
+            }
+          }
+        },
+        "else": {
+          "not": {
+            "required": ["subjectRef"]
+          }
         }
       }
     }
