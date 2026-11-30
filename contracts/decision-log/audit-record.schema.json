@@ -129,6 +129,10 @@
       "type": "string",
       "pattern": "^msg-[0-9A-HJKMNP-TV-Z]{26}$"
     },
+    "subjectRef": {
+      "type": "string",
+      "pattern": "^per-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
     "actor": {
       "type": "object",
       "properties": {
@@ -251,6 +255,26 @@
     "outcome",
     "previousHash",
     "recordHash"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "eventType": {
+            "enum": ["actor-reference.resolved", "actor-reference.erased"]
+          }
+        },
+        "required": ["eventType"]
+      },
+      "then": {
+        "required": ["subjectRef"]
+      },
+      "else": {
+        "not": {
+          "required": ["subjectRef"]
+        }
+      }
+    }
   ],
   "additionalProperties": false
 }
