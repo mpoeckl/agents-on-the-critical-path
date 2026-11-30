@@ -26,9 +26,17 @@ def inner_loop_settings() -> dict[str, str]:
             if separator:
                 values[key] = value
     settings = {
-        "server": os.environ.get("INNER_LOOP_SQL_SERVER", "localhost,1433"),
-        "password": os.environ.get("INNER_LOOP_SQL_PASSWORD", values.get("MSSQL_SA_PASSWORD", "")),
-        "servicebus": os.environ.get("INNER_LOOP_SERVICEBUS_CONNECTION", EMULATOR_CONNECTION),
+        "server": os.environ.get(
+            "INNER_LOOP_SQL_SERVER", values.get("INNER_LOOP_SQL_SERVER", "localhost,1433")
+        ),
+        "password": os.environ.get(
+            "INNER_LOOP_SQL_PASSWORD",
+            values.get("INNER_LOOP_SQL_PASSWORD", values.get("MSSQL_SA_PASSWORD", "")),
+        ),
+        "servicebus": os.environ.get(
+            "INNER_LOOP_SERVICEBUS_CONNECTION",
+            values.get("INNER_LOOP_SERVICEBUS_CONNECTION", EMULATOR_CONNECTION),
+        ),
     }
     try:
         if not settings["password"]:
@@ -75,6 +83,10 @@ def inner_loop_database(inner_loop_settings: dict[str, str]) -> Iterator[str]:
     connection = connect_sql(inner_loop_settings, "master", autocommit=True)
     try:
         connection.cursor().execute(f"CREATE DATABASE [{name}]")
+    except Exception:
+        connection.close()
+        raise
+    try:
         yield name
     finally:
         try:

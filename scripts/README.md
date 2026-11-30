@@ -7,7 +7,13 @@ Scripts for deployment, verification and teardown of the reference implementatio
 | `bootstrap-test-subscription.sh` | One-time setup of a test subscription by its owner: resource providers, one resource group for all test resources, and a managed identity that only workflows on the main branch can use, with rights limited to that resource group (plus Reader on the subscription for quota checks); installs the workflows staged in `setup/workflows` |
 | `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
+| `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), removes them and their volumes (`down`), or prints shell exports for the test settings (`env`) |
 | `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner |
+
+`dev-setup.sh` installs missing Ubuntu libraries needed by `mssql-python` and
+pulls the inner-loop images when Docker is available. `ci.sh` checks those
+libraries, starts the inner loop and runs required integration tests when Docker
+is available; its exit trap removes the containers and volumes even on failure.
 
 Deployment, verification and teardown scripts follow with the implementation milestones.
 

@@ -32,8 +32,9 @@ def test_append_only_ledger(sql_connections: Callable[[], mssql_python.Connectio
             cursor.execute(statement)
         connection.rollback()
     row = cursor.execute(
-        "SELECT principal_name FROM sys.database_ledger_transactions "
-        "WHERE principal_name = SUSER_SNAME()"
+        "SELECT t.principal_name FROM ledger_check AS l "
+        "JOIN sys.database_ledger_transactions AS t "
+        "ON t.transaction_id = l.ledger_start_transaction_id WHERE l.id = 1"
     ).fetchone()
     assert row is not None
     assert row[0] == "sa"
