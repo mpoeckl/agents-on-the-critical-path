@@ -6,8 +6,8 @@ This document defines the logging framework: which records the solution keeps ab
 
 | Record | Purpose | Content | Store | Integrity | Retention |
 | --- | --- | --- | --- | --- | --- |
-| Audit records | Verifiable history of every decision, action and boundary transfer | Identifiers, actor, event type, states, versions, evidence hashes, outcome codes | Local zone database, ledger tables (append-only) | Ledger with digests on write-once storage; hash chain across records | Records policy of the decision type; never deleted before it ends |
-| Evidence content | What the decision was based on, as it was shown | Input snapshots, tool results, model interactions, cited excerpts, hand-off and read-back records | Local zone database, ordinary tables | Addressed by the hash of its canonical form; the hash is in the audit records | Per kind and decision type; deleted by a logged job |
+| Audit records | Verifiable history of every decision, action and boundary transfer | Identifiers, actor, event type, states, versions, evidence hashes, outcome codes | Local zone database, ledger tables (append-only) | Ledger with digests on write-once storage; hash chain per decision, action or case | Records policy of the decision type ([section 6.3](#retention-of-audit-records)) |
+| Evidence content | What the decision was based on, as it was shown | Input snapshots, tool results, model interactions, cited excerpts, hand-off and read-back records | Local zone database, ordinary tables | Addressed by a salted hash of its canonical form; the hash is in the audit records | Per kind and decision type; deleted by a logged job |
 | Run trace | Diagnosis of workflow runs | Steps, timings, budgets used, outcome codes, references to evidence | Operational store | Ordinary tables | Shorter, for example the life of the case plus a few months |
 | Telemetry | Operations, performance, cost, alerting | Identifiers, event types, outcome codes, durations, counts, token usage | Azure Monitor, or local monitoring in disconnected operation | Platform controls | Platform retention |
 
@@ -17,9 +17,13 @@ Content (prompts, model outputs, documents, message bodies) appears only in evid
 
 ![Records and where they go](images/decision-log-flows.svg)
 
-- Every service writes its audit records **in the same local transaction as its state change**. A state change without its audit record, or the reverse, cannot occur.
-- The cloud zone keeps its own records in the exchange store and reports its transitions through the zone exchange. The boundary gateway appends them to the decision log once, keyed by idempotency key and sequence number, with their original time stamps and a late-entry flag where applicable.
+- Every service writes its audit records **in the same local transaction as its state change**. Because both are written in one transaction, neither is committed without the other. Every local deployment unit that writes audit records has insert-only rights on the audit record, evidence and run trace tables; no unit can update or delete them.
+- The cloud zone keeps its own records in the exchange store and reports its transitions through the zone exchange. The boundary gateway appends them to the decision log once, keyed by idempotency key and report sequence number, with their original time stamps and a late-entry flag where applicable.
 - Telemetry passes two filters: an allowlist in each service and an attribute filter in the collector.
+
+### Records in the cloud zone
+
+The cloud zone keeps its own records in the exchange store: screening results, extraction model interactions and candidate events as evidence with their own retention, original partner messages in the message archive, and audit records of cloud transitions in ledger tables of Azure SQL Database. Transitions that matter for a decision are reported to the decision log of the local zone through the zone exchange. Model calls in the cloud zone are stateless, but the abuse monitoring of Azure OpenAI may store flagged prompts and outputs for human review in the geography of the resource; apply for modified abuse monitoring where the data class requires it.
 
 ## 6.3 Audit records
 
@@ -27,7 +31,8 @@ Content (prompts, model outputs, documents, message bodies) appears only in evid
 
 | Field | Content |
 | --- | --- |
-| `recordId`, `sequence` | Unique identifier; monotonically increasing sequence per zone |
+| `recordId`, `recordSequence` | Unique identifier; sequence assigned by the database, used for ordering and export |
+| `chainId` | The decision, action or case whose hash chain the record belongs to |
 | `recordedAt` | UTC time stamp; for late entries also `occurredAt` |
 | `eventType` | From the event catalogue ([section 6.4](#64-event-catalogue)) |
 | `zone` | `local` or `cloud` (origin of the transition) |
@@ -37,12 +42,14 @@ Content (prompts, model outputs, documents, message bodies) appears only in evid
 | `versions` | Versions of the agent specification, prompt, model, rule sets, schemas and release contract that applied |
 | `evidence` | Hashes of the evidence items the event refers to |
 | `outcome` | Outcome code, for example `approved`, `refused:manifest`, `committed-with-deviation` |
-| `previousHash`, `recordHash` | Hash of the previous record of the zone sequence; hash of this record's canonical form including `previousHash` |
+| `reportSequence` | For transitions reported by the cloud zone: the report sequence number per action |
+| `previousHash`, `recordHash` | Hash of the previous record of the same chain; hash of this record's canonical form including `previousHash` |
 
 ```json
 {
   "recordId": "ar-01J9Z6K3M4",
-  "sequence": 48211,
+  "recordSequence": 48211,
+  "chainId": "dec-9A04",
   "recordedAt": "2026-11-30T09:41:07.412Z",
   "eventType": "decision.approved",
   "zone": "local",
@@ -65,8 +72,14 @@ Content (prompts, model outputs, documents, message bodies) appears only in evid
 
 - Audit records are stored in **append-only ledger tables**. The database refuses updates and deletes, and the ledger detects changes to recorded history.
 - **Database digests** are stored outside the database on write-once storage. In the local zone this is write-once storage on premises; because digests contain hashes only, an organisation may additionally store them in immutable Azure Blob Storage.
-- A **hash chain** (`previousHash`, `recordHash`) makes exported records verifiable outside the database.
-- A scheduled job verifies the ledger against its digests and checks the chain. A failed verification raises a security incident.
+- A **hash chain** per decision, action or case (`chainId`, `previousHash`, `recordHash`) makes exported records verifiable outside the database. The previous hash is read when a record is inserted; transitions of one object are serialised by the service that owns it, so the chains do not serialise unrelated writes.
+- A scheduled job verifies the ledger against its digests and checks the chains. A failed verification raises a security incident.
+
+### Retention of audit records
+
+Audit records carry identifiers, versions and hashes, not content, and are normally kept for the full records period of the decision type. Ledger tables do not allow rows to be updated or deleted, and a dropped ledger table keeps its data in the database. Where a records policy requires audit records to be removed after a period, plan a database per retention period (with the operational state in the same database, so that the single transaction is preserved) that is retired as a whole, and check the design against the ledger limitations before adoption.
+
+Actor identifiers of persons are personal data. They are kept for the records period, and the data protection impact assessment covers this.
 
 ## 6.4 Event catalogue
 
@@ -78,11 +91,11 @@ The catalogue fixes the event types. Use cases add details to the evidence, not 
 | Case and run | `case.opened`, `case.updated`, `case.escalated`, `case.closed`, `run.started`, `run.completed`, `run.stopped`, `run.fallback` |
 | Agent and tools | `model.called`, `tool.called`, `tool.refused`, `budget.exhausted`, `output.invalid`, `citations.failed` |
 | Rules and calculations | `rules.evaluated`, `calculation.completed`, `calculation.not-assessed` |
-| Proposal and decision | `proposal.versioned`, `decision.queued`, `decision.approved`, `decision.consented`, `decision.rejected`, `decision.superseded`, `decision.expired`, `decision.rechecked` |
-| Hand-off and reconciliation | `handoff.issued`, `handoff.invalidated`, `readback.observed`, `reconciliation.recorded`, `deviation.disposed` |
+| Proposal and decision | `proposal.versioned`, `proposal.superseded`, `decision.queued`, `decision.approved`, `decision.consented`, `decision.rejected`, `decision.rechecked`, `decision.expired`, `decision.escalated`, `decision.closed` |
+| Hand-off and reconciliation | `handoff.issued`, `handoff.reissued`, `handoff.invalidated`, `readback.observed`, `reconciliation.recorded`, `reconciliation.reason-recorded`, `reconciliation.confirmed`, `deviation.disposed` |
 | Non-binding actions | `action.requested`, `action.accepted`, `action.refused`, `action.unknown`, `action.status-queried`, `action.cancel-requested`, `action.cancelled`, `action.expired`, `action.converted` |
 | Zone exchange | `exchange.sent`, `exchange.received`, `exchange.refused`, `exchange.duplicate`, `exchange.dead-lettered` |
-| Configuration and models | `config.released`, `model.changed`, `fallback.switched` |
+| Configuration and models | `config.released`, `config.switched`, `model.changed`, `fallback.switched` |
 | Retention | `evidence.deleted`, `legal-hold.set`, `legal-hold.released` |
 | Security | `access.denied`, `release.refused`, `injection.detected`, `self-approval.refused` |
 
@@ -99,9 +112,9 @@ Every model call produces a `model.called` record with the model role, model and
 | Rule evaluation detail | Facts and results per rule and option | Records policy of the decision |
 | Hand-off and read-back | The hand-off record and the committed values read back | Records policy of the decision |
 
-- **Addressing.** Each item is stored under the hash of its canonical JSON form (sorted keys, UTF-8, no insignificant whitespace), written as `sha256:<hex>`. Retained content can always be checked against the hash in the audit records.
+- **Addressing.** Each item is stored with a random salt under the hash of the salt and its canonical JSON form ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)), written as `sha256:<hex>`. Retained content can always be checked against the hash in the audit records. The salt is deleted with the content, so that the hash of short content cannot be guessed after deletion.
 - **Access.** Evidence content is readable only by named roles (for example approvers for their decisions, auditors and investigators), and the Decision API checks each reader's current rights against the access attributes of the cited sources.
-- **Deletion.** A retention job deletes expired content and appends an `evidence.deleted` record with the hash, the retention rule and the time. After deletion, the audit records still show what was decided, on which evidence, and when and why the content was removed.
+- **Deletion.** A retention job deletes an item only when the longest retention of all records that reference it has ended, and appends an `evidence.deleted` record with the hash, the retention rule and the time. After deletion, the audit records still show what was decided, on which evidence, and when and why the content was removed.
 - **Legal hold.** A records manager can set a hold on a case or decision type. Holds suspend deletion and are themselves logged.
 - **Minimums.** Retention rules must respect legal minimums. For example, the EU AI Act requires deployers of high-risk AI systems to keep automatically generated logs under their control for at least six months, unless other law provides otherwise.
 
@@ -122,7 +135,10 @@ All services emit OpenTelemetry traces, metrics and logs with correlation identi
 | Service, zone, environment, error class names | Secrets, tokens, connection strings |
 
 - **Enforcement.** A logging library applies an allowlist of attribute names in every service. The collector applies a second attribute filter. Tests assert that exported telemetry contains only allowed attributes.
-- **Agent framework.** Agent Framework and OpenTelemetry instrumentations can record prompts and completions when sensitive-data capture is enabled. It stays disabled in every environment that processes real data.
+- **Agent framework.** Agent Framework and OpenTelemetry instrumentations can record prompts and completions when sensitive-data capture is enabled. Sensitive-data capture must stay disabled in every environment that processes real data.
+- **Platform log collection.** Container insights collects metrics and inventory only; collection of container logs (standard output and error) is off for application namespaces, so that application logs reach the monitoring platform only through the filtered collector. Model servers run with request logging off.
+- **Security alerts.** Some alert types can contain fragments of content, for example statement text in database alerts. The data owner reviews these alert types; those that can contain protected content stay in local security tooling.
+- **Verification.** A test scans the exported monitoring tables of the test environment for attributes and strings outside the allowlist.
 - **Export.** The cloud zone exports to Application Insights and Log Analytics through an Azure Monitor private link scope. The local zone exports through a collector with local buffering to Azure Monitor in connected operation, or to a local monitoring stack in disconnected operation.
 
 ### Metrics and alerts
@@ -158,7 +174,8 @@ The Decision API offers read-only queries by correlation, case, decision or acti
 erDiagram
     AUDIT_RECORD {
         string recordId
-        long sequence
+        long recordSequence
+        string chainId
         datetime recordedAt
         string eventType
         string correlationId

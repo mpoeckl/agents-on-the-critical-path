@@ -10,7 +10,7 @@ This document describes how deterministic rules and bounded agents work together
 | Reading sources | Calls tools for context | Tools return values with source versions | Chooses which tools to call and with which arguments | |
 | Numbers: dates, quantities, limits, costs | | Compute them | Never; explains them | |
 | Feasibility and rule results | | Compute them | Never; may pre-check | |
-| Ranking of feasible options | Applies the objective | Implements the objective | Explains it; cannot change it | Use-case owner defines it |
+| Ranking of feasible options | Requests it | Computes it with the objective of the use-case owner | Explains it; cannot change it | Use-case owner defines the objective |
 | Interpreting free text, choosing candidates, drafting | | | Does it | |
 | Non-binding actions (R3) | Requests them after the rules check | Limits rule set; action executor performs them | Never | Set the limits |
 | Approval and commit | Routes | | Never | Decide and commit |
@@ -48,7 +48,9 @@ sequenceDiagram
     participant R as Rules service
     participant DS as Decision service
     participant L as Decision log
-    WF->>L: run.started with input snapshot hash
+    WF->>DS: Open a run for the case
+    DS->>L: run.started with input snapshot hash
+    DS-->>WF: Run ID and signed run token
     WF->>TG: Context reads (deterministic)
     TG->>T: Read
     T-->>TG: Values with source versions
@@ -56,7 +58,7 @@ sequenceDiagram
     loop Agent round, within budgets
         WF->>M: Instructions, context as delimited data, tool declarations
         M-->>WF: Proposed tool calls
-        WF->>TG: Execute call with run ID
+        WF->>TG: Execute call with the run token
         TG->>TG: Manifest, schema, scope, budget, data class
         TG->>T: Call
         T-->>TG: Result with sources
@@ -70,7 +72,8 @@ sequenceDiagram
     opt Defined trigger, for example no feasible option
         WF->>M: Second round with the rule results
     end
-    WF->>WF: Rank feasible options by the objective
+    WF->>R: Rank feasible options by the objective
+    R-->>WF: Ranking
     WF->>M: Explain the ranking
     M-->>WF: Rationale with citations
     WF->>WF: Validate schema, citations, numbers, labels
@@ -80,12 +83,12 @@ sequenceDiagram
 
 | Step | Owner | Rule |
 | --- | --- | --- |
-| Open the run | Workflow | A validated event opens or updates a case. The run records the access scope and an input snapshot with the source versions used. |
+| Open the run | Workflow and decision service | A validated event opens or updates a case. The workflow asks the decision service to open a run; the decision service creates the run record (agent and version, access scope, budgets) and issues a signed run token. The run records an input snapshot with the source versions used. |
 | Gather context | Workflow | Deterministic reads through the tool gateway; no model involved. |
 | Agent rounds | Agent, within budgets | The model proposes tool calls; the workflow executes them through the tool gateway and returns results as data. A second round runs only on triggers defined in the agent specification. |
 | Nominate | Agent | Structured output: candidate options and the sources they rely on. The agent may nominate a candidate it expects to fail, so that the comparison shows why it was rejected. |
 | Evaluate | Rules service | Every candidate is evaluated by the authoritative rule sets, regardless of any pre-check during the rounds. |
-| Rank | Workflow and rules service | Feasible options are ranked by the objective of the use-case owner. |
+| Rank | Rules service, requested by the workflow | The rules service ranks feasible options by the objective of the use-case owner. |
 | Act within limits | Workflow and action executor | Only if R3 is switched on for the decision type and the limits rule set passes ([protocol](05-decision-and-action-protocol.md#55-non-binding-actions)). |
 | Explain | Agent | Rationale and texts cite option IDs and source IDs; values are referenced, not restated as free numbers. |
 | Validate | Workflow | Output schema, citations, numbers from tools, labels. One bounded repair attempt for an invalid output. |
@@ -97,10 +100,10 @@ sequenceDiagram
 | --- | --- | --- |
 | Proposal | At least one feasible option and a valid output | Queued to the accountable approver |
 | Proposal, search incomplete | A budget stopped the search after at least one feasible option was validated | Queued, marked as incomplete; the approver may request a new search |
-| No supported option | No feasible option after the permitted rounds, or a budget stop without a validated feasible option | Escalated to the owner of the decision type; non-binding actions are cancelled |
+| No supported option | No feasible option after the permitted rounds, or a budget stop without a validated feasible option | Escalated to the escalation owner of the decision type; non-binding actions are cancelled |
 | Stopped | Invalid input, failed validation, an output still invalid after one repair, or failed citations | Visible failure with an outcome code in the run trace; no proposal |
 
-An unknown fact (for example a missing certificate or an unavailable source) stays unknown. It never counts as a pass.
+An unknown fact (for example a missing document or an unavailable source) stays unknown. It never counts as a pass.
 
 ## 4.5 Agent specification
 
@@ -139,7 +142,7 @@ budgets:
   rounds: 2
   wall_clock_seconds: 45
   tokens: 30000
-second_round_triggers: [no_feasible_option, action_refused]
+second_round_triggers: [no_feasible_option]
 access_scope: decision
 evaluation_set: hello-v1
 ```
@@ -149,8 +152,9 @@ evaluation_set: hello-v1
 ### Tool design rules
 
 - **Typed and strict.** Each tool has a JSON schema for its arguments with `additionalProperties: false`. Free-form paths, URLs, queries, methods or identities are not arguments.
-- **Scoped to the run.** The tool gateway resolves the access scope from the run record by run ID. The model cannot widen it through arguments.
-- **Read-only by default.** Write tools do not exist for agents. Drafting tools (R2) write only into the solution's own draft store.
+- **Categorised.** Each tool declares its category: read, retrieval, calculation, rule pre-check or drafting. The release pipeline checks the categories against the decision right of every agent that uses the tool.
+- **Scoped to the run.** The tool gateway takes the access scope from the verified run token. The model cannot widen it through arguments.
+- **No writes to systems of record.** Agents read. Drafting tools (R2) write only into the solution's draft store: draft records in the operational store, linked to their evidence, which become controlled records only when a person approves and releases them in the target system.
 - **Results carry provenance.** Every record in a result carries its source system, source ID, source version and retrieval time, so that citations can be checked.
 - **Results are data.** Results return to the model as delimited data, never as instructions.
 - **Content-free errors.** A failed or refused call returns an outcome code (for example `source-unavailable`, `source-refused`, `budget-exhausted`), never the text of an exception.
@@ -160,15 +164,35 @@ evaluation_set: hello-v1
 
 | Check | Behaviour |
 | --- | --- |
-| Caller | Only the workflow host identity may call; each call names a run ID |
-| Manifest | The tool must be in the manifest of the agent and version that the run declares |
+| Callers | The workflow host for agent tool calls; the decision service (re-check) and the evaluation runner for reads and rule evaluation. Every call presents a run token |
+| Manifest | The tool must be in the manifest of the agent and version that the run token names |
 | Arguments | Validated against the tool schema before any call |
-| Access scope | Resolved from the run record and applied by the tool implementation, for example as a filter before retrieval |
-| Budget | Tool calls, time and tokens are counted against the run's budget; an exhausted budget refuses further calls |
+| Access scope | Taken from the run token and applied by the tool implementation, for example as a filter before retrieval |
+| Budget | Tool calls and time are counted against the run's budget; an exhausted budget refuses further calls. Rounds and model tokens are counted by the workflow host, because model calls do not pass through the gateway; model endpoints enforce quotas per caller as a backstop |
 | Data class | A result may reach a model only if its data class is permitted for the model endpoint of the zone |
 | Record | Each call is logged: run, agent, tool, arguments hash, result hash, sources, duration and outcome code; the result content is stored as evidence |
 
 The workflow host holds no credentials for systems of record. Tools that read systems of record call the connector host, which holds the read credentials ([logical architecture](03-logical-architecture.md#35-deployment-units)).
+
+### Trust model of the run
+
+The workflow host processes untrusted content and model output, so the policy that the tool gateway enforces must not come from it:
+
+- The decision service opens every run. It creates the run record (case, decision type, agent and version, access scope, budgets) in tables that the workflow host cannot write, and it issues a signed, short-lived **run token** bound to the run ID, the agent version and the scope.
+- The workflow host presents the run token with every tool call. The tool gateway verifies the signature and expiry and takes manifest, scope and budgets from the token and the run record, never from the request.
+- A run token cannot be widened or reused for another run; a refused token is recorded as `tool.refused` and raises a security event.
+
+### Retrieval tools and the index
+
+Retrieval tools search an index of approved sources in the local zone (vector and full-text search in SQL Server).
+
+| Concern | Rule |
+| --- | --- |
+| Sources | Only approved, current versions of documents from their authoritative systems; drafts and unapproved content are never indexed |
+| Indexing | An indexing job in the `tool-gateway` unit reads source changes through `connector-host`, splits documents into segments, computes embeddings with the embedding model of the local zone and stores each segment with source ID, version and access attributes |
+| Withdrawal | A superseded or withdrawn source is removed from the index within one indexing cycle and supersedes every open proposal version that cites it ([protocol](05-decision-and-action-protocol.md#52-decision-lifecycle)) |
+| Search | The access filter of the run is applied before the search; exact vector search is combined with full-text search; results carry source ID and version for citations |
+| Evidence | Cited excerpts are stored as evidence content as they were shown, so that decisions stay verifiable after the source changes |
 
 ## 4.7 Rule sets
 
@@ -298,8 +322,9 @@ The first exhausted budget stops further model requests and tool calls. The run 
 
 ## 4.13 Access scope
 
-- A run started by a person uses that person's rights: the Decision API validates the user, and the workflow records the person's attributes as the run's scope.
-- A run started by an event has no requesting person. It runs with the access scope of the decision it prepares, that is the attributes of the eligible approvers (for example site, organisational unit and clearance), and never wider.
+- The decision service sets the scope when it opens the run ([trust model of the run](#trust-model-of-the-run)); the workflow host cannot change it.
+- A run started by a person uses that person's rights, as validated by the Decision API.
+- A run started by an event has no requesting person. Its scope is the set of attributes that every eligible approver of the decision type holds for the case's organisational unit (for example the unit and the clearance level that the approver role requires), and never wider. Evidence that such a run can cite is therefore visible to every eligible approver.
 - Retrieval applies the access filter before the search, not after it.
 - Generated content inherits the highest data class and the access restrictions of the sources it cites. When a person opens it, the Decision API checks that person's current rights against each cited source and withholds what the person may not see. A decision whose evidence the approver may not see is routed to a cleared approver.
 
@@ -312,20 +337,20 @@ The first exhausted budget stops further model requests and tool calls. The run 
 
 ## 4.15 Realisation with Microsoft Agent Framework
 
-The reference implementation uses Microsoft Agent Framework (Python), self-hosted in the `workflow-host` container in both zones.
+The reference implementation will use Microsoft Agent Framework (Python), self-hosted in the `workflow-host` container in both zones.
 
 | Framework concern | Realisation |
 | --- | --- |
 | Workflow | An Agent Framework workflow: executors connected by edges, with typed messages between the steps |
 | Checkpoints | Checkpoint storage in the operational store, so that a restarted replica resumes a run instead of repeating a step |
 | Agent step | The framework's chat client against the OpenAI-compatible endpoint of the zone's model role |
-| Tools | Declared to the model from the manifest. Their implementations in the agent runtime are thin clients of the tool gateway that carry the run ID and no credentials. The workflow drives the tool loop, so that budgets, rounds and stop conditions are enforced in one place |
-| Human decisions | Outside the workflow: the workflow ends with the proposal; the decision service starts follow-up workflows (re-check, action cancellation, read-back) on decision events |
+| Tools | Declared to the model from the manifest. Their implementations in the agent runtime are thin clients of the tool gateway that carry the run token and no other credentials. The workflow drives the tool loop, so that budgets, rounds and stop conditions are enforced in one place |
+| Human decisions | Outside the workflow: the workflow ends with the proposal. The decision service performs the re-check, requests action cancellations and runs the read-back itself |
 | Telemetry | Framework and service telemetry through OpenTelemetry, filtered by the content-free logging policy ([decision log and observability](06-decision-log-and-observability.md)) |
 
 ## 4.16 Hello-world agents
 
-The reference implementation contains no use-case logic. Two hello-world agents prove that the framework works end to end:
+The reference implementation will contain no use-case logic. Two hello-world agents will demonstrate the framework end to end:
 
 | Agent | Zone | Right | Purpose |
 | --- | --- | --- | --- |

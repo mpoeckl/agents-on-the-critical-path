@@ -17,7 +17,7 @@ The reference architecture is a blueprint for AI agents that support time-critic
 
 ## 1.2 The problem: hours on the critical path
 
-Many operations run on a critical path: a sequence of dependent activities in which a delay of one activity moves the end date. Plant outages, maintenance turnarounds, production campaigns, commissioning and heavy maintenance checks are examples. An hour on such a path often has a known and high value.
+Many operations run on a critical path: a sequence of dependent activities in which a delay of one activity moves the end date. Planned maintenance outages, turnarounds in process industries, production campaigns, commissioning projects and heavy maintenance checks are examples. An hour on such a path often has a known and high value.
 
 Time is lost between a change and the decision that responds to it. A late delivery, an emergent finding, a missing qualification or a revised document has to be detected, linked to the affected activities, recalculated, matched with alternatives, checked against rules and decided by the right person. The coordination typically runs through telephone, e-mail and spreadsheets across many systems of record and external partners.
 
@@ -27,15 +27,15 @@ Agents can recover part of that time. They detect changes earlier, link them to 
 
 ### Accountability for binding changes
 
-A **binding change** is an entry in a system of record that commits the organisation: stock moves, money is owed, a plan changes or a quality record is signed. Sector law, a licence, a contract or company policy often names the person who is accountable for such an entry, for example a licence holder, a person who releases a product batch or an authorised person who issues a work permit. Human oversight of high-risk AI systems is also a requirement of the EU AI Act, and the OWASP Top 10 for large language model applications lists excessive agency among the main risks.
+A **binding change** is an entry in a system of record that commits the organisation: stock moves, money is owed, a plan changes or a quality record is signed. Sector law, a licence, a contract or company policy often names the person who is accountable for such an entry, for example a licence holder, a qualified person who releases a product batch or certifying staff who release an aircraft to service. Human oversight of high-risk AI systems is also a requirement of the EU AI Act, and the OWASP Top 10 for large language model applications lists excessive agency among the main risks.
 
-None of these rules mentions agents. They assign accountability to a person or a role. An agent that writes a binding change into a system of record blurs that assignment: the record changes, although the accountable person has neither entered nor checked the change.
+Sector laws, licences, contracts and company policies of this kind do not mention agents. They assign accountability to a person or a role. An agent that writes a binding change into a system of record blurs that assignment: the record changes, although the accountable person has neither entered nor checked the change.
 
 The reference architecture therefore separates the roles:
 
 - The agent proposes options with evidence.
-- A named person approves one version of the proposal.
-- The person commits the approved change in the system of record's own interface, where the system's authorisations, validations and audit trail apply.
+- A named approver approves one proposal version.
+- The accountable person (the committer, who can also be the approver) commits the approved change in the system of record's own interface, where the system's authorisations, validations and audit trail apply.
 - The solution reads the committed change back and reconciles it with what was approved.
 
 No component of the solution holds credentials that can commit a binding change. The only actions the solution may take on its own are non-binding: they bind nobody, can be cancelled at no cost, expire on their own and can be queried by an idempotency key ([decision and action protocol](05-decision-and-action-protocol.md)).
@@ -51,7 +51,7 @@ The reference architecture therefore uses two hosting zones by data class ([logi
 
 ### The baseline to beat
 
-Much of the work on a critical path needs no AI. A list of approved suppliers, validity dates and a buffer rule fit into a spreadsheet with an alert. The reference architecture therefore builds the **rules-only flow** first. It serves as the comparator in every evaluation, as the fallback when a model fails, and as the deterministic core that the agents use in any case. An agent is credited only with the outcome it achieves beyond the rules-only flow on the same cases ([evaluation and governance](14-evaluation-and-governance.md)).
+Much of the work on a critical path needs no AI. Reference lists, validity dates and buffer rules fit into a spreadsheet with an alert. The reference architecture therefore builds the **rules-only flow** first. It serves as the comparator in every evaluation, as the fallback when a model fails, and as the deterministic core that the agents use in any case. An agent is credited only with the outcome it achieves beyond the rules-only flow on the same cases ([evaluation and governance](14-evaluation-and-governance.md)).
 
 ## 1.4 When the pattern applies
 
@@ -81,7 +81,7 @@ flowchart TD
     D -- "No" --> C["It may run in the cloud zone"]
 ```
 
-Six questions are worth answering before the design starts:
+Answer six questions before the design starts:
 
 1. Where is the time lost? If it is lost while waiting for a decision, a write path accelerates the wrong step.
 2. Who is accountable for a wrong entry by law, licence or contract? That person commits.
@@ -97,7 +97,7 @@ Six questions are worth answering before the design starts:
 | Logical architecture and its realisation on Azure and Azure Local | Use-case logic, rule content and prompts for a specific domain |
 | Framework for workflows, bounded agents, tools, rule sets and calculations | End-user applications; the reference architecture exposes APIs only |
 | Decision and action protocol, including hand-off and reconciliation | Simulators of systems of record or partners |
-| Decision log, evidence handling and telemetry | Connections to plant control, protection or safety systems |
+| Decision log, evidence handling and telemetry | Connections to industrial control, protection or safety systems |
 | Exchange between the local zone and the cloud zone | Training or fine-tuning of models |
 | Identity, network, data protection, supply chain and security operations | Master data management; systems of record stay authoritative |
 | Templates and placeholders for agents, tools, connectors, action adapters, message types and decision types | Writing binding changes into systems of record |
@@ -116,7 +116,7 @@ The reference architecture assumes the following about the operator's environmen
 | Systems of record | Read interfaces, change feeds or database views exist; where possible, a reference field can carry the decision ID of a commit |
 | Cryptography | The operator runs a public key infrastructure and hardware security modules for the keys of the local zone |
 | Security operations | A security operations centre with a SIEM receives the security signals of both zones |
-| Language and platform | Services are containerised; the reference implementation uses Python and Microsoft Agent Framework |
+| Language and platform | Services are containerised; the reference implementation will use Python and Microsoft Agent Framework |
 
 ## 1.7 How the guidance is organised
 

@@ -15,4 +15,3 @@ Overlays differ in configuration only; the base is the same in every environment
 ---
 
 Reviewed and curated with the help of AI.
-

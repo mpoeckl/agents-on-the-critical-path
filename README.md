@@ -1,6 +1,6 @@
 # Agents on the critical path
 
-A reference architecture for bounded AI agents in regulated operations, with a protected local zone on Azure Local and an exchange zone in Azure.
+A reference architecture for bounded AI agents in regulated operations, with a protected local zone on Azure Local and a cloud zone in an Azure region.
 
 ![Reference architecture at a glance](docs/images/architecture-overview.svg)
 
@@ -11,16 +11,16 @@ Operators of critical infrastructure and regulated production lose time on the c
 1. **A named person commits every binding change.** Law, a licence, a contract or company policy assigns accountability for many entries in systems of record to a person. An agent that writes such an entry blurs that assignment.
 2. **Sensitive data stays under the operator's control.** Some data classes may be processed, stored and logged only in the operator's own data centres. The agent, its logs and the language models that read this data have to run there as well.
 
-A third condition follows from the business case: **the agent has to beat a rules-only baseline.** Much of the work on a critical path needs no AI. The agent earns its place only where it outperforms deterministic rules on the same cases.
+A third condition follows from the business case: **the agent has to beat a rules-only baseline.** Much of the work on a critical path needs no AI. An agent is justified only where it outperforms deterministic rules on the same cases.
 
-The reference architecture meets these conditions by design. Its short form is: **agents propose, people commit, data stays.**
+The reference architecture is designed to meet these conditions. Its short form is: **agents propose, people commit, data stays.**
 
 ## What it provides
 
 | Deliverable | Content | Status |
 | --- | --- | --- |
 | Guidance | Principles, logical and Azure architecture, the rules and agent framework, the decision and action protocol, the decision log, the zone exchange, security, APIs, extension guide, test environment, operations and governance | Available for review |
-| Deployable reference implementation | A generic framework with templates and placeholders for agents, tools, rule sets, system-of-record connectors, non-binding action adapters and message types; hello-world agents that prove the framework works; infrastructure as code for both zones and for a cloud-only test environment of the local zone; basic tests | Planned after the review of the guidance ([implementation plan](docs/15-implementation-plan.md)) |
+| Deployable reference implementation | A generic framework with templates and placeholders for agents, tools, rule sets, system-of-record connectors, non-binding action adapters and message types; hello-world agents that demonstrate the framework end to end; infrastructure as code for both zones and for a cloud-only test environment of the local zone; basic tests | Planned after the review of the guidance ([implementation plan](docs/15-implementation-plan.md)) |
 
 The reference architecture contains no use-case logic, no simulators and no end-user application. Client applications use the [Decision API](docs/10-api-reference.md).
 
@@ -30,11 +30,11 @@ The reference architecture contains no use-case logic, no simulators and no end-
 | --- | --- |
 | Agents propose, people commit | No component holds credentials that can commit a binding change. Approved changes are handed off to the accountable person, who commits them in the system's own interface; the system reads the result back and reconciles it. |
 | Data stays where its class allows | Two hosting zones by data class. Sensitive data, local models, decision state and logs stay in the local zone. |
-| The protected zone initiates | The local zone opens every connection to the cloud zone. Only allow-listed message types with released values cross the boundary. |
+| The local zone initiates | The local zone opens every connection to the cloud zone. Only allowlisted message types with released values cross the boundary. |
 | Rules are computed | Deterministic services calculate every number, rule result and ranking. Models read, search, nominate and draft. |
 | Agents run inside workflows | Workflows fix the sequence of steps. Agents choose tools and arguments within a manifest that follows from their decision right, within fixed budgets. |
 | Evidence by design | Every proposal carries its sources and versions. Every transition is logged append-only. Telemetry carries identifiers, never content. |
-| Beat the rules-only baseline | The deterministic flow is built first and kept as comparator and fallback. Losing a model never blocks the work. |
+| Beat the rules-only baseline | The deterministic flow is built first and kept as comparator and fallback. If a model is unavailable, the rules-only flow and existing procedures remain available. |
 
 The full set of principles and the architecture decisions are in [Principles and decisions](docs/02-principles-and-decisions.md).
 
@@ -76,10 +76,11 @@ agents-on-the-critical-path/
 ├── infra/                Bicep for the cloud zone, the local zone and the cloud-only test environment (planned)
 ├── deploy/               Kubernetes manifests and GitOps configuration for the local zone (planned)
 ├── tests/                Basic tests of the framework (planned)
-└── scripts/              Deployment and verification scripts (planned)
+├── scripts/              Deployment and verification scripts (planned)
+└── tools/diagrams/       Scripts that generate the diagrams in docs/images
 ```
 
-Each folder holds a README that describes its intended content.
+Each folder listed above holds a README that describes its intended content.
 
 ## Scope and limits
 
