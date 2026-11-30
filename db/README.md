@@ -17,6 +17,9 @@ LF, so migration digests are consistent across platforms.
 Ledger tables, append-only and updatable, are extended only with nullable columns;
 their columns are never dropped or changed.
 
+Create databases with `ALLOW_SNAPSHOT_ISOLATION ON`; SQL Server requires snapshot
+isolation when verifying database ledger digests.
+
 ---
 
 Reviewed and curated with the help of AI.

@@ -96,11 +96,12 @@ def connect_sql(
 
 @pytest.fixture(scope="session")
 def inner_loop_database(inner_loop_settings: dict[str, str]) -> Iterator[str]:
-    """Create and drop a fresh database for the test session (section 12.4)."""
+    """Create an isolated database with ledger verification enabled for sections 6.3 and 12.4."""
     name = f"inner_loop_{uuid4().hex}"
     connection = connect_sql(inner_loop_settings, "master", autocommit=True)
     try:
         connection.cursor().execute(f"CREATE DATABASE [{name}]")
+        connection.cursor().execute(f"ALTER DATABASE [{name}] SET ALLOW_SNAPSHOT_ISOLATION ON")
     except Exception:
         connection.close()
         raise
@@ -170,6 +171,41 @@ def decision_log_writers(
         server.close()
 
 
+@pytest.fixture(scope="session")
+def decision_log_verifier(
+    inner_loop_settings: dict[str, str], inner_loop_database: str
+) -> Iterator[tuple[str, str]]:
+    """Create the isolated login that verifies the decision log."""
+    login = f"cp_{uuid4().hex[:12]}_log_verifier"
+    password = secrets.token_urlsafe(32)
+    server = connect_sql(inner_loop_settings, "master", autocommit=True)
+    database = connect_sql(inner_loop_settings, inner_loop_database, autocommit=True)
+    try:
+        escaped_password = password.replace("'", "''")
+        server.cursor().execute(
+            f"CREATE LOGIN [{login}] WITH PASSWORD = '{escaped_password}', CHECK_POLICY = OFF"
+        )
+        database.cursor().execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
+        database.cursor().execute(f"ALTER ROLE [log-verifier] ADD MEMBER [{login}]")
+        yield login, password
+    finally:
+        database.cursor().execute(f"DROP USER [{login}]")
+        sessions = (
+            server.cursor()
+            .execute(
+                "SELECT session_id FROM sys.dm_exec_sessions "
+                "WHERE login_name = ? AND session_id <> @@SPID",
+                login,
+            )
+            .fetchall()
+        )
+        for (session_id,) in sessions:
+            server.cursor().execute(f"KILL {int(session_id)}")
+        server.cursor().execute(f"DROP LOGIN [{login}]")
+        database.close()
+        server.close()
+
+
 @pytest.fixture
 def sql_connections(
     inner_loop_settings: dict[str, str], inner_loop_database: str
@@ -185,6 +221,58 @@ def sql_connections(
     yield create
     for connection in connections:
         connection.close()
+
+
+@pytest.fixture
+def verifier_sql_connection(
+    inner_loop_settings: dict[str, str],
+    inner_loop_database: str,
+    decision_log_verifier: tuple[str, str],
+) -> Iterator[mssql_python.Connection]:
+    """Connect as the least-privilege verifier for decision-log tests."""
+    login, password = decision_log_verifier
+    connection = connect_sql(
+        inner_loop_settings,
+        inner_loop_database,
+        True,
+        login,
+        password,
+    )
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+@pytest.fixture
+def verifier_connection_without_snapshot(
+    inner_loop_settings: dict[str, str],
+    decision_log_verifier: tuple[str, str],
+) -> Iterator[mssql_python.Connection]:
+    """Provide a migrated database without snapshot isolation for verification tests."""
+    name = f"inner_loop_no_snapshot_{uuid4().hex}"
+    login, password = decision_log_verifier
+    server = connect_sql(inner_loop_settings, "master", autocommit=True)
+    server.cursor().execute(f"CREATE DATABASE [{name}]")
+    try:
+        migration = connect_sql(inner_loop_settings, name)
+        try:
+            apply_migrations(migration, MIGRATION_DIRECTORY)
+        finally:
+            migration.close()
+        database = connect_sql(inner_loop_settings, name, autocommit=True)
+        database.cursor().execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
+        database.cursor().execute(f"ALTER ROLE [log-verifier] ADD MEMBER [{login}]")
+        database.close()
+        verifier = connect_sql(inner_loop_settings, name, True, login, password)
+        try:
+            yield verifier
+        finally:
+            verifier.close()
+    finally:
+        server.cursor().execute(f"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE")
+        server.cursor().execute(f"DROP DATABASE [{name}]")
+        server.close()
 
 
 @pytest.fixture
