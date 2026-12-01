@@ -754,7 +754,7 @@ components:
       headers: *correlation-header
       content: { application/json: { schema: { $ref: '#/components/schemas/AuditRecordPage' } } }
     AuditExport:
-      description: Export status and, when available, the signed bundle or its download link.
+      description: Export status and, when available, the signed bundle.
       headers: *correlation-header
       content:
         application/json:

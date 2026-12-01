@@ -44,8 +44,8 @@
       "database_name": "test-database",
       "block_id": 1,
       "hash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "last_transaction_commit_time": "2026-11-30T09:40:00.000Z",
-      "digest_time": "2026-11-30T09:41:00.000Z"
+      "last_transaction_commit_time": "2026-11-30T09:40:00.0000000",
+      "digest_time": "2026-11-30T09:41:00.0000000"
     },
     "location": "file:///digests/1.json",
     "notYetCovered": []

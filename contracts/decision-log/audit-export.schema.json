@@ -70,8 +70,8 @@
                   ]
                 },
                 "hash": {"type": "string", "pattern": "^0x[0-9A-Fa-f]{64}$"},
-                "last_transaction_commit_time": {"type": "string", "format": "date-time"},
-                "digest_time": {"type": "string", "format": "date-time"}
+                "last_transaction_commit_time": {"type": "string"},
+                "digest_time": {"type": "string"}
               },
               "required": [
                 "database_name",
