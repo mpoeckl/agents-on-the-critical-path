@@ -168,7 +168,8 @@ def test_protocol_passes_issue_handoff_readback_and_expire_validity(
     )
     _approve_through_api(app_client, expired_decision_id)
     decision_service_app._run_background_pass(app_client.app, "decision-recheck")
-    expiry_time = datetime.now(UTC) - timedelta(seconds=1)
+    expiry_time = datetime.now(UTC) - timedelta(minutes=2)
+    readback_deadline = datetime.now(UTC) - timedelta(seconds=1)
     connection = decision_service_sql_connections()
     try:
         expired_handoff_id = str(
@@ -180,11 +181,13 @@ def test_protocol_passes_issue_handoff_readback_and_expire_validity(
             .fetchone()[0]
         )
         connection.cursor().execute(
-            "UPDATE ops.handoff SET valid_until = ?, readback_deadline = ?, next_poll_at = ? "
+            "UPDATE ops.handoff SET issued_at = ?, valid_until = ?, readback_deadline = ?, "
+            "next_poll_at = ? "
             "WHERE handoff_id = ?",
+            expiry_time - timedelta(minutes=1),
             expiry_time,
-            expiry_time,
-            expiry_time,
+            readback_deadline,
+            readback_deadline,
             expired_handoff_id,
         )
         connection.commit()

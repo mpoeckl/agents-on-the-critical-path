@@ -17,6 +17,7 @@ from connector_host.app import create as create_connector_app
 from connector_host.sample import SqlReadConnector
 from critical_path.connectors import ConnectorClient
 from critical_path.core.migrations import apply_migrations
+from critical_path.decisions.config import load_decision_types
 from fastapi.testclient import TestClient
 
 from tests.integration.decision_test_support import ConnectorServiceValidator
@@ -35,6 +36,13 @@ EMULATOR_CONNECTION = (
     "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;"
     "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
 )
+
+
+@pytest.fixture
+def decision_types() -> dict[tuple[str, int], dict[str, Any]]:
+    """Load released decision types for integration tests."""
+    root = Path(__file__).resolve().parents[2]
+    return load_decision_types(root / "config" / "decision-types", root / "contracts")
 
 
 @pytest.fixture

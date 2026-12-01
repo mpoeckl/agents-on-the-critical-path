@@ -35,7 +35,6 @@ from critical_path.decisions import (
     switches,
     transitions,
 )
-from critical_path.decisions.config import load_decision_types
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.user_tokens import UserIdentity
 from fastapi.testclient import TestClient
@@ -70,11 +69,6 @@ class Cancellations:
 
     def cancel_decision_type(self, cursor: Any, decision_type_id: str, *, reason: str) -> None:
         self.calls.append(("decision-type", decision_type_id, reason))
-
-
-@pytest.fixture
-def decision_types() -> dict[tuple[str, int], dict[str, Any]]:
-    return load_decision_types(ROOT / "config" / "decision-types", CONTRACTS)
 
 
 def _new_case(

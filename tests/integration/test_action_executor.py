@@ -25,7 +25,6 @@ from critical_path.core.ids import new_id
 from critical_path.decision_log import evidence
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases, proposals, runs, supersession, switches
-from critical_path.decisions.config import load_decision_types
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
@@ -34,12 +33,6 @@ pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / "contracts"
 ACTOR = {"type": "system", "ref": "decision-service"}
-
-
-@pytest.fixture
-def decision_types() -> dict[tuple[str, int], dict[str, Any]]:
-    """Load released hello decision types for dispatch checks."""
-    return load_decision_types(ROOT / "config/decision-types", CONTRACTS)
 
 
 @pytest.fixture(autouse=True)
