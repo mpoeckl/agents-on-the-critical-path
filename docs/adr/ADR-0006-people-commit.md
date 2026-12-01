@@ -25,7 +25,7 @@ Binding changes in systems of record commit the organisation. Law, licences, con
 - A compromised or mistaken agent cannot write a record; a wrong proposal still needs a person's approval and commit, and the read-back exposes deviations.
 - The read-back does not assume that people are reliable either: a deviation surfaces with the approved and the committed value side by side.
 - The manual entry costs minutes per decision.
-- Each decision type needs a matching rule for the read-back (reference field, or object, user and time window) and a system of record that shows the commit time, author and versions of a change.
+- Each decision type needs a matching rule for the read-back (reference field, or object and time window, optionally with the committing user) and a system of record that shows the commit time, author and versions of a change.
 
 ## Alternatives considered
 
