@@ -7,7 +7,13 @@ import pytest
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.security.labels import DC2
-from critical_path.security.run_tokens import LocalRunTokenKeys, RunTokenClaims, issue, verify
+from critical_path.security.run_tokens import (
+    LocalRunTokenKeys,
+    PublicRunTokenKeys,
+    RunTokenClaims,
+    issue,
+    verify,
+)
 from critical_path.security.scope import AccessScope
 from cryptography.hazmat.primitives import serialization
 
@@ -159,3 +165,19 @@ def test_load_pem(
     monkeypatch.setattr(Path, "read_bytes", lambda self: encoded)
     loaded = LocalRunTokenKeys.from_pem("test-environment", "key-1", "caller.pem")
     assert verify(issue(claims, loaded, now=NOW), keys, now=NOW) == claims
+
+
+def test_public_key_verifies_but_cannot_sign(
+    keys: LocalRunTokenKeys, claims: RunTokenClaims, tmp_path: Path
+) -> None:
+    _, private = keys.signing_key()
+    path = tmp_path / "public.pem"
+    path.write_bytes(
+        private.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    public = PublicRunTokenKeys.from_pem("test-environment", "key-1", path)
+    assert verify(issue(claims, keys, now=NOW), public, now=NOW) == claims
+    with pytest.raises(ValueError):
+        public.signing_key()

@@ -105,7 +105,7 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | Proposal | `proposal` | At least one feasible option and a valid output | Queued to the accountable approver |
 | Proposal, search incomplete | `proposal-incomplete` | A budget stopped the search after at least one feasible option was validated | Queued, marked as incomplete; the approver may request a new search |
-| No supported option | `no-supported-option` | No feasible option after the permitted rounds, or a budget stop without a validated feasible option | Escalated to the escalation owner of the decision type; non-binding actions are cancelled |
+| No supported option | `no-supported-option` | No feasible option after the permitted rounds, including no candidate at all (the proposal version then lists no options), or a budget stop without a validated feasible option | Escalated to the escalation owner of the decision type; non-binding actions are cancelled |
 | Stopped | The code of the cause, for example `workflow-version-changed`, `output-invalid` or `source-unavailable` | Invalid input, failed validation, an output still invalid after one repair, failed citations, or a checkpoint of another workflow version (`workflow-version-changed`) | Visible failure with an outcome code in the run trace; no proposal; non-binding actions of the run are cancelled |
 
 An unknown fact (for example a missing document or an unavailable source) stays unknown. It never counts as a pass.

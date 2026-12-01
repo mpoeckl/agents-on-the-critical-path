@@ -68,6 +68,34 @@ class LocalRunTokenKeys:
         return self._private_key.public_key() if key_id == self._key_id else None
 
 
+class PublicRunTokenKeys:
+    """Provide only a verification key to the gateway under section 4.6."""
+
+    def __init__(self, environment: str, key_id: str, public_key: Ed25519PublicKey) -> None:
+        """Bind a public key to an environment and key ID."""
+        if not environment or not key_id or not isinstance(public_key, Ed25519PublicKey):
+            raise ValueError("Invalid run token key configuration")
+        self.environment = environment
+        self._key_id = key_id
+        self._public_key = public_key
+
+    @classmethod
+    def from_pem(cls, environment: str, key_id: str, path: str | Path) -> "PublicRunTokenKeys":
+        """Load an Ed25519 public key for section 4.6."""
+        key = serialization.load_pem_public_key(Path(path).read_bytes())
+        if not isinstance(key, Ed25519PublicKey):
+            raise ValueError("Invalid run token key configuration")
+        return cls(environment, key_id, key)
+
+    def signing_key(self) -> tuple[str, Ed25519PrivateKey]:
+        """Refuse signing with a verification-only provider."""
+        raise ValueError("Signing is not available")
+
+    def verification_key(self, key_id: str) -> Ed25519PublicKey | None:
+        """Return the public key only for the configured key ID."""
+        return self._public_key if key_id == self._key_id else None
+
+
 @dataclass(frozen=True)
 class RunTokenClaims:
     """Immutable run bindings issued by the decision service under section 4.6."""
