@@ -1,4 +1,8 @@
-"""Transactional run outcomes and traces under sections 4.4 and 6.6."""
+"""Record run outcomes and traces under sections 4.4 and 6.6.
+
+Workflow-host removes checkpoints in the outcome transaction; evaluation-runner
+does not touch them.
+"""
 
 import math
 import re
