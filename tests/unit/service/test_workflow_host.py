@@ -1,7 +1,13 @@
 """Health and readiness tests for workflow-host under section 15.5."""
 
+import asyncio
+import importlib
+
+import pytest
 from fastapi.testclient import TestClient
 from workflow_host.app import create
+
+workflow_host = importlib.import_module("workflow_host.app")
 
 
 def test_health_and_readiness_without_database_or_configuration(monkeypatch) -> None:
@@ -47,3 +53,48 @@ def test_configured_database_is_required(monkeypatch) -> None:
     response = TestClient(create()).get("/readyz")
 
     assert response.status_code == 503
+
+
+@pytest.mark.parametrize(("results", "expected"), [([None], 1), (["applied"] * 20, 20)])
+def test_intake_pass_stops_when_empty_or_at_limit(monkeypatch, results, expected) -> None:
+    app = create()
+    calls = []
+
+    def process(**kwargs):
+        calls.append(kwargs)
+        return results[len(calls) - 1]
+
+    monkeypatch.setattr(workflow_host, "process_next_entry", process)
+    workflow_host._intake_pass(app)
+    assert len(calls) == expected
+    assert all(call["holder"] == app.state.intake_holder for call in calls)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ["RUN_REQUESTS_INTERVAL_SECONDS", "INTAKE_INTERVAL_SECONDS", "RESUME_INTERVAL_SECONDS"],
+)
+@pytest.mark.parametrize("value", ["0", "nan", "inf", "-1"])
+def test_worker_intervals_must_be_positive(monkeypatch, setting, value) -> None:
+    app = create()
+    app.state.configuration_valid = True
+    app.state.connection_factory = lambda: None
+    app.state.registration_client = object()
+    app.state.gateway_client = object()
+    monkeypatch.setenv(setting, value)
+
+    async def start() -> None:
+        async with workflow_host._lifespan(app):
+            pass
+
+    with pytest.raises(RuntimeError, match="Worker interval is invalid"):
+        asyncio.run(start())
+
+
+def test_resume_pass_uses_its_own_dependencies(monkeypatch) -> None:
+    app = create()
+    calls = []
+    monkeypatch.setattr(workflow_host, "resume_unfinished", lambda **kwargs: calls.append(kwargs))
+    workflow_host._resume_pass(app, 60)
+    assert calls[0]["resume_after_seconds"] == 60
+    assert calls[0]["definitions"] is app.state.workflow_definitions

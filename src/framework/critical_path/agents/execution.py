@@ -135,33 +135,41 @@ def execute_run(
     clock: Clock,
     request_id: str | None = None,
     checkpoint_storage_factory: Callable[[str, str], CheckpointStorage] | None = None,
+    _resume_run_id: str | None = None,
+    _resume_token: str | None = None,
 ) -> RunResult:
-    """Open, execute, and record one workflow run under sections 4.4 and 6.6."""
+    """Execute and record a new or already locked resumed run, sections 4.4 and 6.6."""
     if unit not in _UNITS:
         raise ContentFreeError("refused:invalid-arguments")
     decision_type = _current_decision_type(decision_types, definition.decision_type)
     type_reference = f"{decision_type['id']}@{decision_type['version']}"
-    try:
-        run_id, run_token = registration.open_run(
-            case_id=case_id,
-            decision_type=type_reference,
-            workflow=reference(definition),
-            request_id=request_id,
-            idempotency_key=_idempotency_key(case_id, request_id),
-        )
-    except ContentFreeError as error:
-        if error.code in {
-            "refused:suspended",
-            "state-conflict",
-            "registration-unavailable",
-            "request-in-progress",
-        }:
-            return _empty_result(error.code)
-        raise
+    if _resume_run_id is not None:
+        if _resume_token is None or checkpoint_storage_factory is None:
+            raise ContentFreeError("refused:invalid-arguments")
+        run_id, run_token = _resume_run_id, _resume_token
+        lock_connection = None
+    else:
+        try:
+            run_id, run_token = registration.open_run(
+                case_id=case_id,
+                decision_type=type_reference,
+                workflow=reference(definition),
+                request_id=request_id,
+                idempotency_key=_idempotency_key(case_id, request_id),
+            )
+        except ContentFreeError as error:
+            if error.code in {
+                "refused:suspended",
+                "state-conflict",
+                "registration-unavailable",
+                "request-in-progress",
+            }:
+                return _empty_result(error.code)
+            raise
 
-    lock_connection = _run_lock(connection_factory, run_id)
-    if lock_connection is None:
-        return _empty_result("run-in-progress")
+        lock_connection = _run_lock(connection_factory, run_id)
+        if lock_connection is None:
+            return _empty_result("run-in-progress")
 
     try:
         outcome_connection = connection_factory()
@@ -195,6 +203,8 @@ def execute_run(
         token = [run_token]
 
         def with_token(call: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+            if not token[0]:
+                raise RuntimeError("Run token unavailable")
             try:
                 return call(token[0])
             except ContentFreeError as error:
@@ -260,14 +270,26 @@ def execute_run(
             decision_type=type_reference,
         )
         try:
-            result = asyncio.run(
-                runtime.run(
-                    definition,
-                    run_input,
-                    Ports(_Tools(), _Rules(), _Snapshots(), _Submitter()),
-                    checkpoint_storage=storage,
+            if _resume_run_id is not None:
+                if storage is None:
+                    raise RuntimeError("Checkpoint storage unavailable")
+                result = asyncio.run(
+                    runtime.resume(
+                        definition,
+                        run_input,
+                        Ports(_Tools(), _Rules(), _Snapshots(), _Submitter()),
+                        checkpoint_storage=storage,
+                    )
                 )
-            )
+            else:
+                result = asyncio.run(
+                    runtime.run(
+                        definition,
+                        run_input,
+                        Ports(_Tools(), _Rules(), _Snapshots(), _Submitter()),
+                        checkpoint_storage=storage,
+                    )
+                )
         except ContentFreeError as error:
             result = _empty_result(error.code)
         decision_id = (
@@ -304,7 +326,8 @@ def execute_run(
             outcome_connection.close()
         return result
     finally:
-        _release_lock(lock_connection, run_id)
+        if lock_connection is not None:
+            _release_lock(lock_connection, run_id)
 
 
 def process_run_requests(

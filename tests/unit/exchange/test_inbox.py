@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -139,6 +140,44 @@ def test_claim_uses_source_and_message_id_for_sessionless_key() -> None:
     assert entry.message == {"value": 1}
     assert connection.commits == 1
     assert any("INSERT INTO ops.inbox_lease" in sql for sql, _ in cursor.operations)
+
+
+def test_claim_parameterises_message_type_filter_and_keeps_session_ordering() -> None:
+    cursor = FakeCursor()
+    connection = FakeConnection(cursor)
+    hostile = "sample') OR 1=1 --"
+    assert inbox.claim(connection, holder="processor", now=NOW, message_types=[hostile]) is None
+    sql, parameters = cursor.operations[0]
+    assert "SELECT 1 FROM OPENJSON(?) AS accepted" in sql
+    assert "entry.message_type COLLATE Latin1_General_100_BIN2" in sql
+    assert "DATALENGTH(entry.message_type) = DATALENGTH(accepted.value)" in sql
+    assert hostile not in sql
+    assert json.loads(str(parameters[3])) == [hostile]
+    assert "earlier.message_type" not in sql
+    assert connection.commits == 1
+
+
+@pytest.mark.parametrize("message_types", ["sample", [""], [1], ["a" * 256], {"": "a"}])
+def test_claim_rejects_invalid_message_types(message_types: object) -> None:
+    cursor = FakeCursor()
+    with pytest.raises(ContentFreeError, match="refused:invalid-arguments"):
+        inbox.claim(
+            FakeConnection(cursor), holder="processor", now=NOW, message_types=message_types
+        )  # type: ignore[arg-type]
+    assert not cursor.operations
+
+
+def test_claim_empty_filter_matches_nothing() -> None:
+    cursor = FakeCursor()
+    inbox.claim(FakeConnection(cursor), holder="processor", now=NOW, message_types=[])
+    assert cursor.operations[0][1][3] == "[]"
+
+
+@pytest.mark.parametrize("message_types", [{"b", "a"}, frozenset({"b", "a"}), ("b", "a")])
+def test_claim_accepts_message_type_collections(message_types: object) -> None:
+    cursor = FakeCursor()
+    inbox.claim(FakeConnection(cursor), holder="processor", now=NOW, message_types=message_types)  # type: ignore[arg-type]
+    assert json.loads(str(cursor.operations[0][1][3])) == ["a", "b"]
 
 
 def test_complete_fence_refuses_when_entry_is_no_longer_received() -> None:

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -223,6 +223,7 @@ def claim(
     now: datetime,
     lease_seconds: int = 60,
     source: str | None = None,
+    message_types: Collection[str] | None = None,
 ) -> InboxEntry | None:
     """Claim the oldest due session entry under a renewable lease, section 7.6."""
     if (
@@ -238,6 +239,17 @@ def claim(
             source is not None
             and (not isinstance(source, str) or not source or len(source) > _MAX_TEXT_LENGTH)
         )
+        or (
+            message_types is not None
+            and (
+                not isinstance(message_types, (Sequence, Set))
+                or isinstance(message_types, (str, bytes))
+                or any(
+                    not isinstance(item, str) or not item or len(item) > _MAX_TEXT_LENGTH
+                    for item in message_types
+                )
+            )
+        )
     ):
         raise ContentFreeError("refused:invalid-arguments")
     cursor = connection.cursor()
@@ -250,6 +262,10 @@ def claim(
             "FROM ops.inbox_entry AS entry WITH (UPDLOCK, READPAST, ROWLOCK) "
             "WHERE entry.status = N'received' AND entry.next_attempt_at <= ? "
             "AND (? IS NULL OR entry.source = ?) "
+            "AND (? IS NULL OR EXISTS (SELECT 1 FROM OPENJSON(?) AS accepted "
+            "WHERE entry.message_type COLLATE Latin1_General_100_BIN2 "
+            "= accepted.value COLLATE Latin1_General_100_BIN2 "
+            "AND DATALENGTH(entry.message_type) = DATALENGTH(accepted.value))) "
             "AND NOT EXISTS ("
             "SELECT 1 FROM ops.inbox_entry AS earlier "
             "WHERE earlier.status = N'received' "
@@ -269,6 +285,8 @@ def claim(
             timestamp,
             source,
             source,
+            None if message_types is None else json.dumps(sorted(message_types)),
+            None if message_types is None else json.dumps(sorted(message_types)),
             timestamp,
             holder,
         ).fetchone()

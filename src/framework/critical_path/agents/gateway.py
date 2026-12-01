@@ -74,6 +74,80 @@ class ToolGatewayClient:
         """Re-evaluate and rank using the run binding under section 4.7."""
         return self._post("rankings", {"options": options, "records": records}, run_token)
 
+    def validate(self, workflow: str, object_ids: list[str], sender: str) -> dict[str, Any]:
+        """Validate candidate references without a run token or scope under section 4.6."""
+        if (
+            not isinstance(workflow, str)
+            or not workflow
+            or not isinstance(object_ids, list)
+            or not 1 <= len(object_ids) <= 10
+            or any(not isinstance(item, str) or not item for item in object_ids)
+            or not isinstance(sender, str)
+            or not sender.strip()
+        ):
+            raise ContentFreeError("validation")
+        try:
+            response = self._client.post(
+                f"{self._base_url}/internal/v1/validations",
+                json={"workflow": workflow, "objectIds": object_ids, "sender": sender},
+                auth=self._auth,
+                follow_redirects=False,
+            )
+        except (httpx.HTTPError, OSError, ValueError, TypeError, ContentFreeError):
+            raise ContentFreeError("validation-unavailable") from None
+        try:
+            if response.status_code == 401:
+                raise ContentFreeError("authentication-failed")
+            if not 200 <= response.status_code < 300:
+                if 400 <= response.status_code < 500:
+                    try:
+                        problem = response.json()
+                        code = _problem_code(
+                            problem.get("type") if isinstance(problem, dict) else None
+                        )
+                    except (ValueError, TypeError):
+                        code = "validation-unavailable"
+                    raise ContentFreeError(code)
+                raise ContentFreeError("validation-unavailable")
+            result = TypeAdapter(dict[str, Any]).validate_json(response.content)
+            if result.get("valid") is False:
+                if set(result) != {"valid", "outcome"} or result["outcome"] not in (
+                    "not-found",
+                    "sender-refused",
+                    "units-differ",
+                ):
+                    raise ValueError
+            elif result.get("valid") is True:
+                objects = result.get("objects")
+                if (
+                    set(result) != {"valid", "objects"}
+                    or not isinstance(objects, list)
+                    or len(objects) != len(object_ids)
+                ):
+                    raise ValueError
+                units = set()
+                for expected, item in zip(object_ids, objects, strict=True):
+                    if (
+                        not isinstance(item, dict)
+                        or set(item) != {"objectId", "version", "organisationalUnit"}
+                        or item["objectId"] != expected
+                        or not isinstance(item["version"], str)
+                        or not item["version"]
+                        or not isinstance(item["organisationalUnit"], str)
+                        or not item["organisationalUnit"]
+                    ):
+                        raise ValueError
+                    units.add(item["organisationalUnit"])
+                if len(units) != 1:
+                    raise ValueError
+            else:
+                raise ValueError
+            return result
+        except ContentFreeError:
+            raise
+        except (httpx.HTTPError, OSError, ValueError, TypeError, ValidationError):
+            raise ContentFreeError("validation-unavailable") from None
+
     def invoke(self, tool: str, arguments: dict[str, Any], *, run_token: str) -> dict[str, Any]:
         """Invoke a run-bound tool through the gateway under sections 4.6 and 10.7."""
         try:
