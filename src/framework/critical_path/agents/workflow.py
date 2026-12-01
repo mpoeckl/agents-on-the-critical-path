@@ -174,8 +174,7 @@ def rank(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) ->
     ranking = {item["optionId"]: item for item in answer["ranking"]}
     ids = [option["optionId"] for option in state["options"]]
     if (
-        not ids
-        or len(set(ids)) != len(ids)
+        len(set(ids)) != len(ids)
         or len(evaluations) != len(answer["evaluations"])
         or len(ranking) != len(answer["ranking"])
         or set(ids) != set(evaluations)

@@ -69,11 +69,13 @@ class Rules:
     def __init__(self) -> None:
         self.records: list[dict[str, Any]] = []
         self.options: list[dict[str, Any]] = []
+        self.calls = 0
         self.no_feasible = False
         self.invalid_value = False
         self.error = False
 
     def rank(self, options: list[dict[str, Any]], records: list[dict[str, Any]]) -> dict[str, Any]:
+        self.calls += 1
         if self.error:
             raise ContentFreeError("source-refused")
         self.records = deepcopy(records)
@@ -325,12 +327,50 @@ def test_invalid_candidate_identifier_stops_run(setup: Any, invalid: Any) -> Non
     assert not submitter.proposals
 
 
-def test_empty_catalogue_stops_without_an_invalid_proposal(setup: Any) -> None:
-    run_input, tools, _, _, submitter, ports = setup
+@pytest.mark.parametrize("framework", [False, True])
+def test_empty_catalogue_is_submitted_for_escalation(setup: Any, framework: bool) -> None:
+    run_input, tools, rules, snapshots, submitter, ports = setup
     tools.candidates = []
-    result = run_steps(run_input, ports)
-    assert result.outcome == "output-invalid"
-    assert not submitter.proposals
+    result = (
+        asyncio.run(run(run_input.workflow, run_input, ports))
+        if framework
+        else run_steps(run_input, ports)
+    )
+    assert result.outcome == "no-supported-option"
+    assert rules.calls == 1
+    assert rules.options == []
+    assert rules.records == tools.records
+    assert len(submitter.proposals) == 1
+    proposal = submitter.proposals[0]
+    assert proposal["options"] == []
+    assert proposal["rankingObjective"] == "no_unacknowledged_warning,lowest:effortHours,option_id"
+    assert proposal["versions"]["ruleSets"] == ["hello-limits@1.2.0"]
+    assert result.proposal == {**proposal, "version": 1}
+    assert result.input_snapshot_hash == SNAPSHOT
+    assert [step.name for step in result.trace] == [
+        "context",
+        "candidates",
+        "rank",
+        "explain",
+        "validate",
+        "submit",
+    ]
+    resources = []
+    for path in (ROOT / "contracts").rglob("*.schema.json"):
+        schema = json.loads(path.read_text())
+        resources.append((schema["$id"], Resource.from_contents(schema)))
+    schema = json.loads((ROOT / "contracts/decision/proposal-version.schema.json").read_text())
+    validator = Draft202012Validator(schema, registry=Registry().with_resources(resources))
+    validator.validate(
+        {
+            **proposal,
+            "decisionId": "dec-00000000000000000000000001",
+            "runId": run_input.run_id,
+            "version": 1,
+            "label": snapshots.label,
+            "contentHash": HASH,
+        }
+    )
 
 
 @pytest.mark.parametrize("version", ["7", "8"])
