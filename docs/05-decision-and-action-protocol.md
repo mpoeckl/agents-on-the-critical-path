@@ -258,7 +258,7 @@ Each decision type is declared in configuration and released like code; each rel
 | Maximum decision right | R0 to R3 |
 | Approver mapping | Role and attributes of the accountable approver; required consents per option: an option needs the consent of a role when one of its rule results carries a reason code that the decision type maps to that role |
 | Committer role | The role that commits the approved change in the system of record; it can be the approver role |
-| Segregation of duties | Who may not approve, consent or reject (by default the person who opened the case or supplied its triggering input) |
+| Segregation of duties | Who may not approve, consent or reject: always the person who opened the case or supplied its triggering input ([section 5.2](#52-decision-lifecycle)) |
 | Deadline and validity | Time to decide; how long an approval stays valid before the hand-off; how long a hand-off stays valid before the commit |
 | Hand-off template | Fields of the hand-off, each taken from a named value of the approved option, with its unit; values come from tool results, never from model text |
 | Read-back | Required for every decision type with a hand-off: matching rule (reference field, or object and time window, optionally with the committing user), polling interval and read-back deadline ([section 5.4](#54-read-back-and-reconciliation)) |
