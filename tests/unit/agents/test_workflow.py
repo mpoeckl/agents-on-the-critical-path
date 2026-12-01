@@ -1,0 +1,304 @@
+import asyncio
+import json
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import pytest
+from agent_framework import InMemoryCheckpointStorage
+from critical_path.agents.definitions import load_workflow_definitions
+from critical_path.agents.runtime import run
+from critical_path.agents.workflow import Ports, RunInput, run_steps
+from critical_path.core.errors import ContentFreeError
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+ROOT = Path(__file__).resolve().parents[3]
+HASH = "sha256:" + "1" * 64
+SNAPSHOT = "sha256:" + "2" * 64
+
+
+def _record(source_id: str, version: str, fields: dict[str, Any], **label: Any) -> dict[str, Any]:
+    return {
+        "source": "sample-record",
+        "sourceId": source_id,
+        "sourceVersion": version,
+        "retrievedAt": "2026-01-01T00:00:00Z",
+        "dataClass": label.get("dataClass", "DC2"),
+        "restrictions": label.get("restrictions", []),
+        "fields": fields,
+    }
+
+
+class Tools:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.error: str | None = None
+        self.records = [
+            _record("sample-record:R-17", "7", {"asOf": "2026-01-01"}, restrictions=["unit-a"]),
+            _record("other", "2", {}, dataClass="DC3", restrictions=["restricted"]),
+        ]
+        self.candidates = [
+            _record(
+                f"candidate:{number}", str(number), {"optionId": f"OPT-{number}", "effortHours": n}
+            )
+            for number, n in enumerate((6, 9, 11), start=1)
+        ]
+
+    def invoke(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((tool, deepcopy(arguments)))
+        if self.error == tool:
+            raise ContentFreeError("source-unavailable")
+        records = self.records if tool == "get_reference_record" else self.candidates
+        return {"tool": tool, "records": deepcopy(records), "resultHash": HASH}
+
+
+class Rules:
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+        self.no_feasible = False
+        self.invalid_value = False
+        self.error = False
+
+    def rank(self, options: list[dict[str, Any]], records: list[dict[str, Any]]) -> dict[str, Any]:
+        if self.error:
+            raise ContentFreeError("source-refused")
+        self.records = deepcopy(records)
+        if self.invalid_value:
+            options[0]["values"][0]["value"] = 100
+        evaluations = []
+        ranking = []
+        for index, option in enumerate(options):
+            feasible = index < 2 and not self.no_feasible
+            result = "pass" if index == 0 else "warning" if index == 1 else "fail"
+            reason = None if index == 0 else "near-limit" if index == 1 else "over-limit"
+            if self.no_feasible:
+                result, reason = "fail", "over-limit"
+            rule: dict[str, Any] = {
+                "ruleSet": "hello-limits@1.2.0",
+                "rule": "within-limit",
+                "result": result,
+            }
+            if reason:
+                rule["reason"] = reason
+            evaluations.append(
+                {
+                    "optionId": option["optionId"],
+                    "feasible": feasible,
+                    "ruleResults": [
+                        rule,
+                        {"ruleSet": "hello-limits@1.2.0", "rule": "input-fresh", "result": "pass"},
+                    ],
+                    "acknowledgementsRequired": ["near-limit"] if result == "warning" else [],
+                }
+            )
+            position: dict[str, Any] = {
+                "optionId": option["optionId"],
+                "rank": index + 1 if feasible else None,
+            }
+            if not feasible:
+                position["reason"] = "over-limit"
+            ranking.append(position)
+        return {
+            "evaluations": evaluations,
+            "ranking": ranking,
+            "rankingObjective": "no_unacknowledged_warning,lowest:effortHours,option_id",
+            "ruleSets": ["hello-limits@1.2.0"],
+        }
+
+
+class Snapshots:
+    def __init__(self) -> None:
+        self.content: dict[str, Any] | None = None
+        self.label: dict[str, Any] | None = None
+        self.error = False
+
+    def store(self, content: dict[str, Any], label: dict[str, Any]) -> str:
+        if self.error:
+            raise ContentFreeError("source-unavailable")
+        self.content, self.label = deepcopy(content), deepcopy(label)
+        return SNAPSHOT
+
+
+class Submitter:
+    def __init__(self) -> None:
+        self.proposals: list[dict[str, Any]] = []
+        self.error = False
+
+    def submit(self, proposal: dict[str, Any]) -> dict[str, Any]:
+        if self.error:
+            raise ContentFreeError("source-refused")
+        self.proposals.append(deepcopy(proposal))
+        return {**deepcopy(proposal), "version": 1}
+
+
+@pytest.fixture
+def setup() -> tuple[RunInput, Tools, Rules, Snapshots, Submitter, Ports]:
+    definition = load_workflow_definitions(
+        ROOT / "config" / "workflows",
+        decision_types={("hello-decision", 1): {}},
+        rule_sets={("hello-limits", "1.2.0"): {}},
+    )[("hello-request", 1)]
+    run_input = RunInput(
+        "run-00000000000000000000000001",
+        "case-00000000000000000000000001",
+        ["sample-record:R-17"],
+        definition,
+        "hello-decision@1",
+    )
+    tools, rules, snapshots, submitter = Tools(), Rules(), Snapshots(), Submitter()
+    return run_input, tools, rules, snapshots, submitter, Ports(tools, rules, snapshots, submitter)
+
+
+def test_rules_only_proposal_and_snapshot(setup: Any) -> None:
+    run_input, tools, rules, snapshots, submitter, ports = setup
+    result = run_steps(run_input, ports)
+    assert result.outcome == "proposal"
+    assert result.input_snapshot_hash == SNAPSHOT
+    assert [step.name for step in result.trace] == [
+        "context",
+        "candidates",
+        "rank",
+        "explain",
+        "validate",
+        "submit",
+    ]
+    assert result.trace[0].evidence_hashes == [HASH, SNAPSHOT]
+    assert tools.calls == [
+        ("get_reference_record", {"objectIds": ["sample-record:R-17"]}),
+        ("list_hello_options", {"objectIds": ["sample-record:R-17"]}),
+    ]
+    assert snapshots.content == {"records": tools.records}
+    assert snapshots.label == {"dataClass": "DC3", "restrictions": ["restricted", "unit-a"]}
+    assert rules.records == tools.records
+    proposal = submitter.proposals[0]
+    assert proposal["inputSnapshot"] == {
+        "hash": SNAPSHOT,
+        "baseVersions": [{"object": "sample-record:R-17", "version": "7"}],
+    }
+    assert proposal["versions"] == {
+        "workflow": "hello-request@1",
+        "decisionType": "hello-decision@1",
+        "ruleSets": ["hello-limits@1.2.0"],
+    }
+    assert proposal["citations"] == [] and proposal["searchComplete"] is True
+    options = proposal["options"]
+    assert [(o["optionId"], o["rank"], o["feasible"]) for o in options] == [
+        ("OPT-1", 1, True),
+        ("OPT-2", 2, True),
+        ("OPT-3", None, False),
+    ]
+    assert options[2]["reason"] == "over-limit"
+    assert options[1]["rationale"] == {
+        "text": "within-limit: warning (near-limit); input-fresh: pass",
+        "origin": "calculated",
+        "citations": [],
+    }
+    for index, option in enumerate(options, start=1):
+        assert option["values"] == [
+            {
+                "name": "effortHours",
+                "value": (6, 9, 11)[index - 1],
+                "origin": "calculated",
+                "source": "list_hello_options",
+                "sourceVersion": str(index),
+            }
+        ]
+
+    resources = []
+    for path in (ROOT / "contracts").rglob("*.schema.json"):
+        schema = json.loads(path.read_text())
+        resources.append((schema["$id"], Resource.from_contents(schema)))
+    schema = json.loads((ROOT / "contracts/decision/proposal-version.schema.json").read_text())
+    validator = Draft202012Validator(schema, registry=Registry().with_resources(resources))
+    validator.validate(
+        {
+            **proposal,
+            "decisionId": "dec-00000000000000000000000001",
+            "runId": run_input.run_id,
+            "version": 1,
+            "label": snapshots.label,
+            "contentHash": HASH,
+        }
+    )
+
+
+def test_no_supported_option_is_submitted(setup: Any) -> None:
+    run_input, _, rules, _, submitter, ports = setup
+    rules.no_feasible = True
+    result = run_steps(run_input, ports)
+    assert result.outcome == "no-supported-option"
+    assert result.proposal is not None
+    assert len(submitter.proposals) == 1
+    assert all(not option["feasible"] for option in result.proposal["options"])
+
+
+@pytest.mark.parametrize("stage", ["context", "snapshot", "candidates", "rank", "submit"])
+def test_port_errors_stop_before_submitting(setup: Any, stage: str) -> None:
+    run_input, tools, rules, snapshots, submitter, ports = setup
+    if stage in ("context", "candidates"):
+        tools.error = "get_reference_record" if stage == "context" else "list_hello_options"
+    elif stage == "snapshot":
+        snapshots.error = True
+    elif stage == "rank":
+        rules.error = True
+    else:
+        submitter.error = True
+    result = run_steps(run_input, ports)
+    assert result.outcome == (
+        "source-refused" if stage in ("rank", "submit") else "source-unavailable"
+    )
+    assert result.proposal is None
+    assert result.trace[-1].outcome == result.outcome
+    assert not submitter.proposals
+
+
+def test_ungrounded_value_stops_run(setup: Any) -> None:
+    run_input, _, rules, _, submitter, ports = setup
+    rules.invalid_value = True
+    result = run_steps(run_input, ports)
+    assert result.outcome == "output-invalid"
+    assert result.trace[-1].name == "validate"
+    assert not submitter.proposals
+
+
+def test_repeated_inputs_produce_same_proposal(setup: Any) -> None:
+    run_input, _, _, _, submitter, ports = setup
+    run_steps(run_input, ports)
+    run_steps(run_input, ports)
+    assert submitter.proposals[0] == submitter.proposals[1]
+
+
+def test_framework_workflow_and_checkpoints(setup: Any) -> None:
+    run_input, _, _, _, submitter, ports = setup
+    expected = run_steps(run_input, ports)
+
+    async def execute() -> tuple[Any, Any]:
+        storage = InMemoryCheckpointStorage()
+        result = await run(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+        return result, await storage.list_checkpoints(workflow_name="hello-request@1")
+
+    actual, checkpoints = asyncio.run(execute())
+    assert actual.outcome == expected.outcome
+    assert actual.proposal == expected.proposal
+    assert actual.input_snapshot_hash == expected.input_snapshot_hash
+    assert [(s.name, s.outcome, s.evidence_hashes) for s in actual.trace] == [
+        (s.name, s.outcome, s.evidence_hashes) for s in expected.trace
+    ]
+    assert len(checkpoints) >= 6
+    assert {checkpoint.iteration_count for checkpoint in checkpoints} >= set(range(1, 7))
+    assert submitter.proposals[0] == submitter.proposals[1]
+    for checkpoint in checkpoints:
+        for messages in checkpoint.messages.values():
+            for message in messages:
+                json.dumps(message.data)
+        json.dumps(checkpoint.state)
+
+
+def test_framework_stops_on_port_error(setup: Any) -> None:
+    run_input, tools, _, _, submitter, ports = setup
+    tools.error = "list_hello_options"
+    result = asyncio.run(run(run_input.workflow, run_input, ports))
+    assert result.outcome == "source-unavailable"
+    assert [step.name for step in result.trace] == ["context", "candidates"]
+    assert not submitter.proposals
