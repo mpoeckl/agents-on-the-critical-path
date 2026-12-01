@@ -13,6 +13,9 @@ from critical_path.security.service_tokens import PermissionMatrix, ServiceToken
 from critical_path.service import create_app
 from fastapi import FastAPI
 
+from tool_gateway.rules import router
+from tool_gateway.sample_rules import REGISTRY
+
 _PERMISSIONS = PermissionMatrix(
     {
         "workflow-host": ["rules.evaluate", "rules.rank"],
@@ -47,6 +50,8 @@ def create(
     valid = False
     releases = {}
     definitions = {}
+    decision_types = {}
+    implementations = {}
     try:
         if not all((root / name).is_dir() for name in ("decision-types", "rule-sets", "workflows")):
             raise ValueError
@@ -57,8 +62,11 @@ def create(
         definitions = load_workflow_definitions(
             root / "workflows", decision_types=decision_types, rule_sets=releases
         )
+        implementations = {
+            key: REGISTRY[release.identifier](release) for key, release in releases.items()
+        }
         valid = bool(decision_types and releases and definitions)
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError):
         pass
     if run_keys is None:
         try:
@@ -74,11 +82,15 @@ def create(
     app = create_app(
         "tool-gateway",
         routers=[],
+        internal_routers=[router],
         readiness_checks=[lambda: valid, lambda: run_keys is not None],
         service_validator=service_validator if service_validator is not None else _validator(),
         permissions=_PERMISSIONS,
     )
     app.state.rule_sets = releases
     app.state.workflows = definitions
+    app.state.decision_types = decision_types
+    app.state.implementations = implementations
+    app.state.configuration_valid = valid
     app.state.run_keys = run_keys
     return app
