@@ -648,7 +648,8 @@ def list_audit_records(
         more = False
         for batch_index in range(_AUDIT_RECORD_MAX_BATCHES):
             rows = db_cursor.execute(
-                "SELECT TOP (200) a.record_sequence, a.record_id, a.chain_id, a.recorded_at, "
+                "SELECT TOP (?) "
+                "a.record_sequence, a.record_id, a.chain_id, a.recorded_at, "
                 "a.occurred_at, a.late_entry, a.event_type, a.zone, a.correlation_id, "
                 "a.case_id, a.run_id, a.decision_id, a.version, a.action_id, a.message_id, "
                 "a.subject_ref, a.actor, a.from_state, a.to_state, a.versions, a.evidence, "
@@ -661,6 +662,7 @@ def list_audit_records(
                 "AND (? IS NULL OR a.action_id = ?) "
                 "AND (? IS NULL OR a.event_type = ?) "
                 "ORDER BY a.record_sequence",
+                _AUDIT_RECORD_BATCH_SIZE,
                 after,
                 correlation_id,
                 correlation_id,

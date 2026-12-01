@@ -403,8 +403,12 @@ def test_audit_record_page_bounds_examined_rows_and_returns_continuation() -> No
     assert response.status_code == 200
     assert response.json()["items"] == []
     assert len(connection.db_cursor.calls) == 5
-    assert all("SELECT TOP (200)" in query for query, _ in connection.db_cursor.calls)
-    assert [parameters[0] for _, parameters in connection.db_cursor.calls] == [
+    assert all("SELECT TOP (?)" in query for query, _ in connection.db_cursor.calls)
+    assert all(
+        parameters[0] == routes._AUDIT_RECORD_BATCH_SIZE
+        for _, parameters in connection.db_cursor.calls
+    )
+    assert [parameters[1] for _, parameters in connection.db_cursor.calls] == [
         0,
         200,
         400,
