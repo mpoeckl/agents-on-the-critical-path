@@ -535,6 +535,33 @@ def test_authorisation_run_registration_and_proposal_replay(
         "acknowledgements": ["needs-consent"],
         "reason": "Selected the feasible option.",
     }
+    unknown_correlation = new_id(IdPrefix.CORRELATION)
+    unknown_decision = client.post(
+        f"/api/v1/decisions/{new_id(IdPrefix.DECISION)}/approvals",
+        headers={
+            **approver_headers,
+            "Idempotency-Key": "decision-unknown-12345678",
+            "If-Match": initial_etag,
+            "X-Correlation-Id": unknown_correlation,
+        },
+        json=approval_body,
+    )
+    assert unknown_decision.status_code == 404
+    unknown_audit = sql_connections()
+    try:
+        assert (
+            unknown_audit.cursor()
+            .execute(
+                "SELECT 1 FROM log.audit_record WHERE event_type = 'access.denied' "
+                "AND correlation_id = ?",
+                unknown_correlation,
+            )
+            .fetchone()
+            is None
+        )
+    finally:
+        unknown_audit.close()
+
     low_eligibility = client.get(
         "/api/v1/decisions?assignedTo=me",
         headers={"Authorization": "Bearer " + "low-approver"},

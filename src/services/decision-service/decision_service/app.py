@@ -94,11 +94,12 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
     tasks: list[asyncio.Task[None]] = []
     if app.state.connection_factory is not None:
         sequence_interval = float(os.environ.get("EVENT_SEQUENCE_INTERVAL_SECONDS", "1"))
+        expiry_interval = float(os.environ.get("DECISION_EXPIRY_INTERVAL_SECONDS", "30"))
         purge_interval = float(os.environ.get("PURGE_INTERVAL_SECONDS", "3600"))
         tasks.extend(
             (
                 asyncio.create_task(_background_loop(app, "sequence", sequence_interval)),
-                asyncio.create_task(_background_loop(app, "decision-expiry", sequence_interval)),
+                asyncio.create_task(_background_loop(app, "decision-expiry", expiry_interval)),
                 asyncio.create_task(_background_loop(app, "event-purge", purge_interval)),
                 asyncio.create_task(_background_loop(app, "idempotency-purge", purge_interval)),
             )

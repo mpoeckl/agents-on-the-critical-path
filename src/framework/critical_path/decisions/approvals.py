@@ -406,246 +406,241 @@ def record_approval(
     if kind not in {"approval", "consent"}:
         raise ContentFreeError("refused:invalid-arguments")
     body = _validate_request(request, contracts_dir, "approvalRequest")
-    try:
-        (
-            case_id,
-            case_type,
-            unit,
-            correlation_id,
-            sequence,
-            version,
-            current_hash,
-            deadline,
-            state,
-            label,
-            proposal,
-        ) = _load(cursor, decision_id)
-        if sequence != expected_sequence:
-            raise ContentFreeError("state-conflict")
-        config = _config(proposal, decision_types)
-        if case_type.rpartition("@")[0] != config["id"]:
-            raise ContentFreeError("refused:database-error")
-        now = clock.now()
-        if _decision_expired(cursor, decision_id, state, version, deadline, now):
-            _due_expiry(
-                cursor,
-                writer,
-                clock,
-                cancellations,
-                case_id=case_id,
-                decision_id=decision_id,
-                state=state,
-                sequence=sequence,
-                version=version,
-                actor={"type": "system", "ref": "decision-service"},
-                correlation_id=correlation_id,
-            )
-            raise RecordedRefusal("expired")
-        if body["version"] != version:
-            raise ContentFreeError("superseded")
-        if body["contentHash"] != current_hash:
-            raise ContentFreeError("hash-mismatch")
-        if state != "AwaitingDecision":
-            raise ContentFreeError("state-conflict")
-        if _self_approval(
+    (
+        case_id,
+        case_type,
+        unit,
+        correlation_id,
+        sequence,
+        version,
+        current_hash,
+        deadline,
+        state,
+        label,
+        proposal,
+    ) = _load(cursor, decision_id)
+    if sequence != expected_sequence:
+        raise ContentFreeError("state-conflict")
+    config = _config(proposal, decision_types)
+    if case_type.rpartition("@")[0] != config["id"]:
+        raise ContentFreeError("refused:database-error")
+    now = clock.now()
+    if _decision_expired(cursor, decision_id, state, version, deadline, now):
+        _due_expiry(
             cursor,
             writer,
-            identity,
+            clock,
+            cancellations,
+            case_id=case_id,
+            decision_id=decision_id,
+            state=state,
+            sequence=sequence,
+            version=version,
+            actor={"type": "system", "ref": "decision-service"},
+            correlation_id=correlation_id,
+        )
+        raise RecordedRefusal("expired")
+    if body["version"] != version:
+        raise ContentFreeError("superseded")
+    if body["contentHash"] != current_hash:
+        raise ContentFreeError("hash-mismatch")
+    if state != "AwaitingDecision":
+        raise ContentFreeError("state-conflict")
+    if _self_approval(
+        cursor,
+        writer,
+        identity,
+        case_id=case_id,
+        decision_id=decision_id,
+        correlation_id=correlation_id,
+        version=version,
+        config=config,
+    ):
+        _security_refusal(
+            cursor,
+            writer,
+            event_type="self-approval.refused",
+            identity=identity,
             case_id=case_id,
             decision_id=decision_id,
             correlation_id=correlation_id,
             version=version,
-            config=config,
-        ):
-            _security_refusal(
+            versions=proposal["versions"],
+            outcome="self-approval",
+        )
+        raise RecordedRefusal("self-approval")
+    reasons = _warning_reasons(proposal, body["selectedOption"])
+    if not reasons <= set(body["acknowledgements"]):
+        raise ContentFreeError("validation")
+    requirements_row = cursor.execute(
+        "SELECT required_approvals, required_consents FROM ops.proposal_version "
+        "WHERE decision_id = ? AND version = ?",
+        decision_id,
+        version,
+    ).fetchone()
+    if requirements_row is None:
+        raise ContentFreeError("refused:database-error")
+    approval_requirements = json.loads(str(requirements_row[0]))
+    consent_requirements = json.loads(str(requirements_row[1]))
+    requirements = approval_requirements if kind == "approval" else consent_requirements
+    candidates = [
+        (item, kind) for item in requirements if item["optionId"] == body["selectedOption"]
+    ]
+    try:
+        scope = scope_from_identity(identity)
+    except ValueError:
+        scope = None
+    selected: tuple[dict[str, Any], str] | None = None
+    if scope is not None:
+        for requirement, kind in candidates:
+            if requirement["role"] not in identity.app_roles:
+                continue
+            if routing.eligible(
                 cursor,
-                writer,
-                event_type="self-approval.refused",
-                identity=identity,
+                identity,
                 case_id=case_id,
-                decision_id=decision_id,
-                correlation_id=correlation_id,
-                version=version,
-                versions=proposal["versions"],
-                outcome="self-approval",
-            )
-            raise RecordedRefusal("self-approval")
-        reasons = _warning_reasons(proposal, body["selectedOption"])
-        if not reasons <= set(body["acknowledgements"]):
-            raise ContentFreeError("validation")
-        requirements_row = cursor.execute(
-            "SELECT required_approvals, required_consents FROM ops.proposal_version "
-            "WHERE decision_id = ? AND version = ?",
-            decision_id,
-            version,
-        ).fetchone()
-        if requirements_row is None:
-            raise ContentFreeError("refused:database-error")
-        approval_requirements = json.loads(str(requirements_row[0]))
-        consent_requirements = json.loads(str(requirements_row[1]))
-        requirements = approval_requirements if kind == "approval" else consent_requirements
-        candidates = [
-            (item, kind) for item in requirements if item["optionId"] == body["selectedOption"]
-        ]
-        try:
-            scope = scope_from_identity(identity)
-        except ValueError:
-            scope = None
-        selected: tuple[dict[str, Any], str] | None = None
-        if scope is not None:
-            for requirement, kind in candidates:
-                if requirement["role"] not in identity.app_roles:
-                    continue
-                if routing.eligible(
-                    cursor,
-                    identity,
-                    case_id=case_id,
-                    organisational_unit=unit,
-                    label=label,
-                    decision_type=config,
-                    role=requirement["role"],
-                ):
-                    selected = requirement, kind
-                    break
-        if selected is None or scope is None:
-            _security_refusal(
-                cursor,
-                writer,
-                event_type="access.denied",
-                identity=identity,
-                case_id=case_id,
-                decision_id=decision_id,
-                correlation_id=correlation_id,
-                version=version,
-                versions=proposal["versions"],
-                outcome="not-eligible",
-            )
-            raise RecordedRefusal("not-eligible")
-        requirement, kind = selected
-        actor_ref = actors.reference_for(cursor, identity.object_id)
-        approval_id = new_id(IdPrefix.APPROVAL)
-        valid_until = now + timedelta(seconds=config["approvalValiditySeconds"])
-        evidence_hash = _evidence(
+                organisational_unit=unit,
+                label=label,
+                decision_type=config,
+                role=requirement["role"],
+            ):
+                selected = requirement, kind
+                break
+    if selected is None or scope is None:
+        _security_refusal(
             cursor,
-            request=body,
-            approval_id=approval_id,
-            kind=kind,
-            actor_ref=actor_ref,
-            recorded_at=now,
-            valid_until=valid_until,
-            unit=unit,
-            label=label,
-            config=config,
+            writer,
+            event_type="access.denied",
+            identity=identity,
             case_id=case_id,
-            decision_type=config["id"],
+            decision_id=decision_id,
+            correlation_id=correlation_id,
+            version=version,
+            versions=proposal["versions"],
+            outcome="not-eligible",
         )
+        raise RecordedRefusal("not-eligible")
+    requirement, kind = selected
+    actor_ref = actors.reference_for(cursor, identity.object_id)
+    approval_id = new_id(IdPrefix.APPROVAL)
+    valid_until = now + timedelta(seconds=config["approvalValiditySeconds"])
+    evidence_hash = _evidence(
+        cursor,
+        request=body,
+        approval_id=approval_id,
+        kind=kind,
+        actor_ref=actor_ref,
+        recorded_at=now,
+        valid_until=valid_until,
+        unit=unit,
+        label=label,
+        config=config,
+        case_id=case_id,
+        decision_type=config["id"],
+    )
+    cursor.execute(
+        "UPDATE ops.approval SET replaced_at = ? WHERE decision_id = ? AND version = ? "
+        "AND actor_ref = ? AND replaced_at IS NULL",
+        utc_timestamp(now),
+        decision_id,
+        version,
+        actor_ref,
+    )
+    cursor.execute(
+        "INSERT INTO ops.approval (approval_id, decision_id, version, content_hash, "
+        "selected_option, kind, requirement, actor_ref, access_scope, recorded_at, "
+        "valid_until, "
+        "replaced_at, evidence_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+        approval_id,
+        decision_id,
+        version,
+        current_hash,
+        body["selectedOption"],
+        kind,
+        _json(requirement),
+        actor_ref,
+        _json(
+            {
+                "unit": sorted(scope.organisational_units),
+                "clearance": scope.clearance.name,
+                "restrictions": sorted(scope.held_restrictions),
+            }
+        ),
+        utc_timestamp(now),
+        utc_timestamp(valid_until),
+        evidence_hash,
+    )
+    completed_option = _requirements_met(cursor, decision_id, version, now, body["selectedOption"])
+    if completed_option is not None:
+
+        def guard(locked_cursor: Cursor, _locked: LockedDecision) -> None:
+            if (
+                _requirements_met(
+                    locked_cursor, decision_id, version, clock.now(), completed_option
+                )
+                != completed_option
+            ):
+                raise ContentFreeError("state-conflict")
+
+        next_sequence = transition_command(
+            cursor,
+            writer,
+            clock,
+            cancellations,
+            case_id=case_id,
+            decision_id=decision_id,
+            target=DecisionState.APPROVED,
+            event_type="decision.approved" if kind == "approval" else "decision.consented",
+            outcome="approved" if kind == "approval" else "consented",
+            guard=guard,
+            actor={"type": "person", "ref": actor_ref},
+            person_directory_id=identity.object_id,
+            expected_sequence=sequence,
+            expected_version=version,
+            selected_option=completed_option,
+            evidence_hashes=(evidence_hash,),
+        )
+    else:
+        next_sequence = sequence + 1
         cursor.execute(
-            "UPDATE ops.approval SET replaced_at = ? WHERE decision_id = ? AND version = ? "
-            "AND actor_ref = ? AND replaced_at IS NULL",
+            "UPDATE ops.decision SET state_sequence = ?, updated_at = ? "
+            "WHERE decision_id = ? AND state_sequence = ?",
+            next_sequence,
             utc_timestamp(now),
             decision_id,
-            version,
-            actor_ref,
+            sequence,
         )
-        cursor.execute(
-            "INSERT INTO ops.approval (approval_id, decision_id, version, content_hash, "
-            "selected_option, kind, requirement, actor_ref, access_scope, recorded_at, "
-            "valid_until, "
-            "replaced_at, evidence_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
-            approval_id,
-            decision_id,
-            version,
-            current_hash,
-            body["selectedOption"],
-            kind,
-            _json(requirement),
-            actor_ref,
-            _json(
-                {
-                    "unit": sorted(scope.organisational_units),
-                    "clearance": scope.clearance.name,
-                    "restrictions": sorted(scope.held_restrictions),
-                }
-            ),
-            utc_timestamp(now),
-            utc_timestamp(valid_until),
-            evidence_hash,
-        )
-        completed_option = _requirements_met(
-            cursor, decision_id, version, now, body["selectedOption"]
-        )
-        if completed_option is not None:
-
-            def guard(locked_cursor: Cursor, _locked: LockedDecision) -> None:
-                if (
-                    _requirements_met(
-                        locked_cursor, decision_id, version, clock.now(), completed_option
-                    )
-                    != completed_option
-                ):
-                    raise ContentFreeError("state-conflict")
-
-            next_sequence = transition_command(
-                cursor,
-                writer,
-                clock,
-                cancellations,
+        events.record(
+            cursor,
+            writer,
+            AuditRecord(
+                chain_id=decision_id,
+                event_type="decision.consented" if kind == "consent" else "decision.approved",
+                zone="local",
+                correlation_id=correlation_id,
                 case_id=case_id,
                 decision_id=decision_id,
-                target=DecisionState.APPROVED,
-                event_type="decision.approved" if kind == "approval" else "decision.consented",
-                outcome="approved" if kind == "approval" else "consented",
-                guard=guard,
+                version=version,
                 actor={"type": "person", "ref": actor_ref},
-                person_directory_id=identity.object_id,
-                expected_sequence=sequence,
-                expected_version=version,
-                selected_option=completed_option,
-                evidence_hashes=(evidence_hash,),
-            )
-        else:
-            next_sequence = sequence + 1
-            cursor.execute(
-                "UPDATE ops.decision SET state_sequence = ?, updated_at = ? "
-                "WHERE decision_id = ? AND state_sequence = ?",
-                next_sequence,
-                utc_timestamp(now),
-                decision_id,
-                sequence,
-            )
-            events.record(
-                cursor,
-                writer,
-                AuditRecord(
-                    chain_id=decision_id,
-                    event_type="decision.consented" if kind == "consent" else "decision.approved",
-                    zone="local",
-                    correlation_id=correlation_id,
-                    case_id=case_id,
-                    decision_id=decision_id,
-                    version=version,
-                    actor={"type": "person", "ref": actor_ref},
-                    versions=proposal["versions"],
-                    evidence=(evidence_hash,),
-                    outcome="consented" if kind == "consent" else "approved",
-                    from_state="AwaitingDecision",
-                    to_state="AwaitingDecision",
-                ),
-                unit="decision-service",
-                state_sequence=next_sequence,
-            )
-        return {
-            "approvalId": approval_id,
-            "version": version,
-            "contentHash": current_hash,
-            "selectedOption": body["selectedOption"],
-            "kind": kind,
-            "recordedAt": utc_timestamp(now),
-            "validUntil": utc_timestamp(valid_until),
-            "actorRef": actor_ref,
-        }
-    except Exception:
-        raise
+                versions=proposal["versions"],
+                evidence=(evidence_hash,),
+                outcome="consented" if kind == "consent" else "approved",
+                from_state="AwaitingDecision",
+                to_state="AwaitingDecision",
+            ),
+            unit="decision-service",
+            state_sequence=next_sequence,
+        )
+    return {
+        "approvalId": approval_id,
+        "version": version,
+        "contentHash": current_hash,
+        "selectedOption": body["selectedOption"],
+        "kind": kind,
+        "recordedAt": utc_timestamp(now),
+        "validUntil": utc_timestamp(valid_until),
+        "actorRef": actor_ref,
+    }
 
 
 def approve(
@@ -739,148 +734,145 @@ def record_rejection(
 ) -> None:
     """Append a rejection without committing, under sections 5.2 and 5.6."""
     body = _validate_request(request, contracts_dir, "rejectionRequest")
-    try:
-        (
-            case_id,
-            _case_type,
-            unit,
-            correlation_id,
-            sequence,
-            version,
-            current_hash,
-            deadline,
-            state,
-            label,
-            proposal,
-        ) = _load(cursor, decision_id)
-        if sequence != expected_sequence:
-            raise ContentFreeError("state-conflict")
-        config = _config(proposal, decision_types)
-        if _case_type.rpartition("@")[0] != config["id"]:
-            raise ContentFreeError("refused:database-error")
-        now = clock.now()
-        if _decision_expired(cursor, decision_id, state, version, deadline, now):
-            _due_expiry(
-                cursor,
-                writer,
-                clock,
-                cancellations,
-                case_id=case_id,
-                decision_id=decision_id,
-                state=state,
-                sequence=sequence,
-                version=version,
-                actor={"type": "system", "ref": "decision-service"},
-                correlation_id=correlation_id,
-            )
-            raise RecordedRefusal("expired")
-        if body["version"] != version:
-            raise ContentFreeError("superseded")
-        if body["contentHash"] != current_hash:
-            raise ContentFreeError("hash-mismatch")
-        if state != "AwaitingDecision":
-            raise ContentFreeError("state-conflict")
-        if _self_approval(
-            cursor,
-            writer,
-            identity,
-            case_id=case_id,
-            decision_id=decision_id,
-            correlation_id=correlation_id,
-            version=version,
-            config=config,
-        ):
-            _security_refusal(
-                cursor,
-                writer,
-                event_type="self-approval.refused",
-                identity=identity,
-                case_id=case_id,
-                decision_id=decision_id,
-                correlation_id=correlation_id,
-                version=version,
-                versions=proposal["versions"],
-                outcome="self-approval",
-            )
-            raise RecordedRefusal("self-approval")
-        role = config["approverMapping"]["role"]
-        if not isinstance(role, str) or not routing.eligible(
-            cursor,
-            identity,
-            case_id=case_id,
-            organisational_unit=unit,
-            label=label,
-            decision_type=config,
-            role=role,
-        ):
-            _security_refusal(
-                cursor,
-                writer,
-                event_type="access.denied",
-                identity=identity,
-                case_id=case_id,
-                decision_id=decision_id,
-                correlation_id=correlation_id,
-                version=version,
-                versions=proposal["versions"],
-                outcome="not-eligible",
-            )
-            raise RecordedRefusal("not-eligible")
-        actor_ref = actors.reference_for(cursor, identity.object_id)
-        scope = scope_from_identity(identity)
-        evidence_hash = _evidence(
-            cursor,
-            request=body,
-            approval_id=None,
-            kind="rejection",
-            actor_ref=actor_ref,
-            recorded_at=now,
-            valid_until=None,
-            unit=unit,
-            label=label,
-            config=config,
-            case_id=case_id,
-            decision_type=config["id"],
-        )
-        if body.get("requestNewRun", False):
-            runs.request_run(
-                cursor,
-                clock,
-                case_id,
-                "person-request",
-                requesting_scope=scope,
-            )
-        no_change = body["outcome"] == "no-change-needed"
-        target = DecisionState.CLOSED if no_change else DecisionState.REJECTED
-        outcome = "no-change" if no_change else "rejected"
-        transition_command(
+    (
+        case_id,
+        _case_type,
+        unit,
+        correlation_id,
+        sequence,
+        version,
+        current_hash,
+        deadline,
+        state,
+        label,
+        proposal,
+    ) = _load(cursor, decision_id)
+    if sequence != expected_sequence:
+        raise ContentFreeError("state-conflict")
+    config = _config(proposal, decision_types)
+    if _case_type.rpartition("@")[0] != config["id"]:
+        raise ContentFreeError("refused:database-error")
+    now = clock.now()
+    if _decision_expired(cursor, decision_id, state, version, deadline, now):
+        _due_expiry(
             cursor,
             writer,
             clock,
             cancellations,
             case_id=case_id,
             decision_id=decision_id,
-            target=target,
-            event_type="decision.closed" if no_change else "decision.rejected",
-            outcome=outcome,
-            guard=lambda _cursor, _locked: None,
-            actor={"type": "person", "ref": actor_ref},
-            person_directory_id=identity.object_id,
-            expected_sequence=sequence,
-            expected_version=version,
-            evidence_hashes=(evidence_hash,),
+            state=state,
+            sequence=sequence,
+            version=version,
+            actor={"type": "system", "ref": "decision-service"},
+            correlation_id=correlation_id,
         )
-        cases.settle(
+        raise RecordedRefusal("expired")
+    if body["version"] != version:
+        raise ContentFreeError("superseded")
+    if body["contentHash"] != current_hash:
+        raise ContentFreeError("hash-mismatch")
+    if state != "AwaitingDecision":
+        raise ContentFreeError("state-conflict")
+    if _self_approval(
+        cursor,
+        writer,
+        identity,
+        case_id=case_id,
+        decision_id=decision_id,
+        correlation_id=correlation_id,
+        version=version,
+        config=config,
+    ):
+        _security_refusal(
             cursor,
             writer,
+            event_type="self-approval.refused",
+            identity=identity,
+            case_id=case_id,
+            decision_id=decision_id,
+            correlation_id=correlation_id,
+            version=version,
+            versions=proposal["versions"],
+            outcome="self-approval",
+        )
+        raise RecordedRefusal("self-approval")
+    role = config["approverMapping"]["role"]
+    if not isinstance(role, str) or not routing.eligible(
+        cursor,
+        identity,
+        case_id=case_id,
+        organisational_unit=unit,
+        label=label,
+        decision_type=config,
+        role=role,
+    ):
+        _security_refusal(
+            cursor,
+            writer,
+            event_type="access.denied",
+            identity=identity,
+            case_id=case_id,
+            decision_id=decision_id,
+            correlation_id=correlation_id,
+            version=version,
+            versions=proposal["versions"],
+            outcome="not-eligible",
+        )
+        raise RecordedRefusal("not-eligible")
+    actor_ref = actors.reference_for(cursor, identity.object_id)
+    scope = scope_from_identity(identity)
+    evidence_hash = _evidence(
+        cursor,
+        request=body,
+        approval_id=None,
+        kind="rejection",
+        actor_ref=actor_ref,
+        recorded_at=now,
+        valid_until=None,
+        unit=unit,
+        label=label,
+        config=config,
+        case_id=case_id,
+        decision_type=config["id"],
+    )
+    if body.get("requestNewRun", False):
+        runs.request_run(
+            cursor,
             clock,
             case_id,
-            target.value,
-            outcome,
-            {"type": "system", "ref": "decision-service"},
+            "person-request",
+            requesting_scope=scope,
         )
-    except Exception:
-        raise
+    no_change = body["outcome"] == "no-change-needed"
+    target = DecisionState.CLOSED if no_change else DecisionState.REJECTED
+    outcome = "no-change" if no_change else "rejected"
+    transition_command(
+        cursor,
+        writer,
+        clock,
+        cancellations,
+        case_id=case_id,
+        decision_id=decision_id,
+        target=target,
+        event_type="decision.closed" if no_change else "decision.rejected",
+        outcome=outcome,
+        guard=lambda _cursor, _locked: None,
+        actor={"type": "person", "ref": actor_ref},
+        person_directory_id=identity.object_id,
+        expected_sequence=sequence,
+        expected_version=version,
+        evidence_hashes=(evidence_hash,),
+    )
+    cases.settle(
+        cursor,
+        writer,
+        clock,
+        case_id,
+        target.value,
+        outcome,
+        {"type": "system", "ref": "decision-service"},
+    )
 
 
 def reject(

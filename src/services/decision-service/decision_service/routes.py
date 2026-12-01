@@ -158,7 +158,7 @@ def _resource_config(request: Request) -> tuple[dict[str, Any], str] | None:
                 run_id,
             ).fetchone()
         if row is None:
-            return None
+            raise ContentFreeError("not-found")
         reference = str(row[0])
         type_id, separator, version = reference.rpartition("@")
         if not separator or not version.isdigit():
@@ -171,7 +171,10 @@ def _resource_config(request: Request) -> tuple[dict[str, Any], str] | None:
         connection.close()
 
 
-def _operation_roles(operation: str, request: Request) -> tuple[str, ...]:
+def _operation_roles(
+    operation: str,
+    resource: tuple[dict[str, Any], str] | None,
+) -> tuple[str, ...]:
     roles = _API_ROLE_REQUIREMENTS[operation]
     if operation not in {
         "getProposalVersion",
@@ -182,7 +185,6 @@ def _operation_roles(operation: str, request: Request) -> tuple[str, ...]:
         "getRunTrace",
     }:
         return roles
-    resource = _resource_config(request)
     if resource is None:
         return roles
     config, _unit = resource
@@ -231,7 +233,6 @@ def require_operation(operation: str) -> Callable[..., UserIdentity]:
         request: Request,
         identity: UserIdentity = _USER_AUTH,
     ) -> UserIdentity:
-        roles = _operation_roles(operation, request)
         resource = (
             _resource_config(request)
             if operation
@@ -245,6 +246,7 @@ def require_operation(operation: str) -> Callable[..., UserIdentity]:
             }
             else None
         )
+        roles = _operation_roles(operation, resource)
         if resource is not None and resource[1] not in _scope(identity).organisational_units:
             raise ContentFreeError("not-found")
         if not _has_role(identity, *roles):
@@ -670,7 +672,7 @@ def _decision_command(
     digest = request_hash("POST", route_template, body)
     scope = IdempotencyScope(
         caller_hash(identity.object_id),
-        f"/decisions/{decision_id}",
+        f"/decisions/{decision_id}/{operation}",
         idempotency_key,
     )
     connection = _connection(request)
