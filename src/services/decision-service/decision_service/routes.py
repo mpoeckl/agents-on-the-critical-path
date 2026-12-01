@@ -23,6 +23,7 @@ from critical_path.core.idempotency import (
     store_response,
 )
 from critical_path.core.ids import IdPrefix, is_generated_id, new_id
+from critical_path.core.outcomes import is_outcome_code
 from critical_path.decision_log import access, actors, evidence, export, holds
 from critical_path.decision_log.digests import FileDigestStore
 from critical_path.decision_log.records import AuditRecord
@@ -227,7 +228,8 @@ def _operation_roles(
                 *(item["role"] for item in config["approverMapping"].get("consents", [])),
                 *(
                     (config["committerRole"],)
-                    if isinstance(config.get("committerRole"), str)
+                    if operation == "resolveActorReference"
+                    and isinstance(config.get("committerRole"), str)
                     else ()
                 ),
             )
@@ -919,6 +921,8 @@ def erase_actor_reference(
     identity: UserIdentity = _ERASE_ACTOR_REFERENCE_AUTH,
 ) -> Response:
     """Erase an actor mapping under a named retention rule, section 6.3."""
+    if not is_outcome_code(rule):
+        raise ContentFreeError("validation")
     connection = _connection(request)
     try:
         cursor = connection.cursor()
