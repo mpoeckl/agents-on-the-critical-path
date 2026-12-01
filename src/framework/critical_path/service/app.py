@@ -18,6 +18,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from critical_path.core.errors import ContentFreeError, ProblemType, problem_details
+from critical_path.core.outcomes import OutcomeCode
 from critical_path.security.service_tokens import PermissionMatrix, ServiceTokenValidator
 from critical_path.security.user_tokens import UserTokenValidator
 from critical_path.telemetry import correlation, logging, setup
@@ -138,7 +139,13 @@ def create_app(
 
     @app.exception_handler(ContentFreeError)
     async def content_free_handler(request: Request, error: ContentFreeError) -> JSONResponse:
-        if request.url.path.startswith("/internal/v1/") and error.code.startswith("refused:"):
+        is_refusal = error.code.startswith("refused:")
+        is_tool_outcome = error.code in {
+            OutcomeCode.SOURCE_UNAVAILABLE,
+            OutcomeCode.SOURCE_REFUSED,
+            OutcomeCode.BUDGET_EXHAUSTED,
+        }
+        if request.url.path.startswith("/internal/v1/") and (is_refusal or is_tool_outcome):
             if error.code == "refused:invalid-arguments":
                 return _problem(ProblemType.VALIDATION)
             if error.code == "refused:database-error":
@@ -146,7 +153,7 @@ def create_app(
             return JSONResponse(
                 {
                     "type": f"{os.environ.get('PROBLEM_BASE_URI', 'urn:problem:')}{error.code}",
-                    "title": "Refused",
+                    "title": "Refused" if is_refusal else "Tool outcome",
                     "status": 409,
                 },
                 status_code=409,

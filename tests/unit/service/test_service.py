@@ -189,6 +189,33 @@ def test_internal_routers_have_separate_prefix() -> None:
     assert client.get("/api/v1/connector").status_code == 404
 
 
+@pytest.mark.parametrize("code", ["source-unavailable", "source-refused", "budget-exhausted"])
+def test_internal_tool_outcomes_use_code_as_problem_type(
+    code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router = APIRouter()
+
+    @router.get("/tool")
+    def tool() -> None:
+        raise ContentFreeError(code)
+
+    monkeypatch.setenv("PROBLEM_BASE_URI", "https://example.test/problems/")
+    client = TestClient(
+        create_app("test", routers=[router], internal_routers=[router], readiness_checks=[])
+    )
+    response = client.get("/internal/v1/tool")
+    assert response.status_code == 409
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json() == {
+        "type": f"https://example.test/problems/{code}",
+        "title": "Tool outcome",
+        "status": 409,
+    }
+    external = client.get("/api/v1/tool")
+    assert external.status_code == 500
+    assert external.json()["type"] == "https://example.test/problems/internal-error"
+
+
 @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
 def test_generated_documentation_is_disabled(client: TestClient, path: str) -> None:
     response = client.get(path)
