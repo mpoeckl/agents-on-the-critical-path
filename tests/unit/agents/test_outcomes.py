@@ -1,0 +1,135 @@
+"""Run outcome persistence tests under sections 4.4 and 6.6."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+from critical_path.agents.outcomes import record_outcome
+from critical_path.agents.workflow import TraceStep
+from critical_path.core.clock import ManualClock
+from critical_path.core.errors import ContentFreeError
+from critical_path.decision_log.records import AuditRecord
+
+_HASH = "sha256:" + "a" * 64
+_START = "2026-01-02T03:04:05.123Z"
+
+
+class Cursor:
+    def __init__(self, *, has_outcome: bool = False) -> None:
+        self.has_outcome = has_outcome
+        self.calls: list[tuple[str, tuple[object, ...]]] = []
+        self.operation = ""
+
+    def execute(self, operation: str, *parameters: object) -> Cursor:
+        self.operation = operation
+        self.calls.append((operation, parameters))
+        if self.has_outcome and "INSERT INTO ops.run_outcome" in operation:
+            raise DuplicateKeyError
+        return self
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        if "FROM ops.[case]" in self.operation:
+            return ("correlation-id",)
+        return None
+
+
+class DuplicateKeyError(Exception):
+    native_error = 2627
+
+
+class Writer:
+    def __init__(self) -> None:
+        self.records: list[AuditRecord] = []
+
+    def append(self, cursor: Cursor, draft: AuditRecord) -> AuditRecord:
+        self.records.append(draft)
+        return draft
+
+
+def _arguments() -> dict[str, object]:
+    return {
+        "run_id": "run-id",
+        "case_id": "case-id",
+        "decision_id": "decision-id",
+        "decision_type": "hello@1",
+        "workflow": "hello@2",
+        "outcome": "proposal",
+        "input_snapshot_hash": _HASH,
+        "trace": [
+            TraceStep("context", _START, 1.6, "ok", [_HASH]),
+            TraceStep("rank", _START, 1.4, "ok", []),
+            TraceStep("submit", _START, 2.5, "ok", [_HASH]),
+        ],
+    }
+
+
+def test_record_outcome_refuses_unapproved_writer() -> None:
+    cursor = Cursor()
+
+    with pytest.raises(ContentFreeError) as raised:
+        record_outcome(
+            cursor,
+            Writer(),
+            ManualClock(datetime(2026, 1, 2, tzinfo=UTC)),
+            unit="other-unit",
+            **_arguments(),
+        )
+
+    assert raised.value.code == "refused:invalid-arguments"
+    assert cursor.calls == []
+
+
+@pytest.mark.parametrize(
+    ("outcome", "event_type"),
+    [
+        ("proposal", "run.completed"),
+        ("proposal-incomplete", "run.completed"),
+        ("no-supported-option", "run.completed"),
+        ("output-invalid", "run.stopped"),
+    ],
+)
+def test_record_outcome_writes_rows_and_content_free_audit(outcome: str, event_type: str) -> None:
+    cursor = Cursor()
+    writer = Writer()
+    arguments = _arguments()
+    arguments["outcome"] = outcome
+    record_outcome(
+        cursor,
+        writer,
+        ManualClock(datetime(2026, 1, 2, tzinfo=UTC)),
+        **arguments,
+    )
+
+    outcome_call = next(call for call in cursor.calls if "INSERT INTO ops.run_outcome" in call[0])
+    trace_calls = [call for call in cursor.calls if "INSERT INTO ops.run_trace_step" in call[0]]
+    assert outcome_call[1] == ("run-id", outcome, "2026-01-02T00:00:00.000Z", _HASH)
+    assert [call[1][1] for call in trace_calls] == [1, 2, 3]
+    assert [call[1][4] for call in trace_calls] == [2, 1, 2]
+    assert trace_calls[0][1][3] == _START
+    assert trace_calls[0][1][6] == f'["{_HASH}"]'
+    assert len(writer.records) == 1
+    audit = writer.records[0]
+    assert audit.event_type == event_type
+    assert audit.chain_id == "decision-id"
+    assert audit.correlation_id == "correlation-id"
+    assert audit.actor == {"type": "system", "ref": "workflow-host"}
+    assert audit.versions == {"decisionType": "hello@1", "workflow": "hello@2"}
+    assert audit.evidence == (_HASH,)
+    assert audit.outcome == outcome
+
+
+def test_second_outcome_is_refused() -> None:
+    cursor = Cursor(has_outcome=True)
+    writer = Writer()
+
+    with pytest.raises(ContentFreeError) as raised:
+        record_outcome(
+            cursor,
+            writer,
+            ManualClock(datetime(2026, 1, 2, tzinfo=UTC)),
+            **_arguments(),
+        )
+
+    assert raised.value.code == "state-conflict"
+    assert writer.records == []
