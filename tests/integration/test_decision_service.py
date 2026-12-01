@@ -141,6 +141,7 @@ def test_event_stream_resumes_filters_scope_and_rejects_purged_position(
 ) -> None:
     service_connection = decision_service_sql_connections()
     try:
+        events.assign_positions(service_connection)
         start = events.head(service_connection.cursor())
     finally:
         service_connection.close()
