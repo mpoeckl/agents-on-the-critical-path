@@ -123,8 +123,12 @@ release once as `config.released`, with a hash of its content and its
 `appliesTo` value. A release applies to `new-proposals` by default; when it
 applies to `open-decisions`, the same transaction supersedes current open
 versions that use an earlier version of that artefact and requests recalculation.
+If an in-flight run submits an earlier version after an `open-decisions`
+release, its proposal is superseded and recalculated in the submission
+transaction. A `new-proposals` release does not supersede that proposal.
 Recorded content must not change under the same version. Keep rule-set versions
-in configuration while an open decision may need them for its re-check.
+in configuration while an open decision or an in-flight run may need them for
+its re-check.
 
 The service starts without a database, configuration directory or run-token key.
 Readiness remains false until the database, run-token key and valid released

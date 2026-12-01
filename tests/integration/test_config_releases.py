@@ -145,6 +145,7 @@ def _open_decision(
     workflow: str,
     rule: str,
     request: pytest.FixtureRequest,
+    before_submit: Callable[[mssql_python.Connection, str], None] | None = None,
 ) -> str:
     case_id = _new_case(factories, now=NOW)
     connection = factories["decision-service"]()
@@ -170,6 +171,8 @@ def _open_decision(
     for option in submission["options"]:
         for result in option["ruleResults"]:
             result["ruleSet"] = f"{rule}@1.0.0"
+    if before_submit is not None:
+        before_submit(connection, case_id)
     result = _submit(connection, run_id, submission, decision_types, Cancellations(), now=NOW)
 
     def close_case() -> None:
@@ -327,6 +330,71 @@ def test_rule_release_supersedes_only_matching_open_decisions(
     )
     admin.rollback()
     assert row[0] == "supersession"
+
+
+def test_submission_racing_open_release_is_superseded(
+    config_copy: Path,
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    run_token_keys: LocalRunTokenKeys,
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Serialise a release and a submission on the case row under section 5.2."""
+    suffix = uuid4().hex
+    rule, workflow = f"rs-{suffix}", f"wf-{suffix}"
+    _write_rule(config_copy, rule, "1.0.0", "new-proposals")
+    _write_workflow(config_copy, workflow, rule)
+    service = unit_sql_connections["decision-service"]()
+    _record(service, _loaded(config_copy, decision_types))
+    _write_rule(config_copy, rule, "1.1.0", "open-decisions")
+    release = next(
+        item
+        for item in _loaded(config_copy, decision_types)
+        if item.kind == "rule-set" and item.identifier == rule and item.version == "1.1.0"
+    )
+    acquired = threading.Event()
+    failures: list[Exception] = []
+    lock = releases.lock_configuration
+
+    def signal_lock(cursor: Any) -> None:
+        lock(cursor)
+        acquired.set()
+
+    monkeypatch.setattr(releases, "lock_configuration", signal_lock)
+
+    def record() -> None:
+        connection = unit_sql_connections["decision-service"]()
+        try:
+            assert _record(connection, [release]) == 1
+        except Exception as error:
+            failures.append(error)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=record)
+
+    def start_release(connection: mssql_python.Connection, case_id: str) -> None:
+        connection.cursor().execute(
+            "SELECT case_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?", case_id
+        ).fetchone()
+        thread.start()
+        assert acquired.wait(10)
+
+    decision = _open_decision(
+        unit_sql_connections,
+        decision_types,
+        run_token_keys,
+        workflow,
+        rule,
+        request,
+        before_submit=start_release,
+    )
+    thread.join(20)
+    assert not thread.is_alive()
+    assert failures == []
+    assert _decision_snapshot(sql_connections(), decision) == ("Proposed", 1, "superseded", 1, 1)
 
 
 def test_changed_release_refused_and_service_unready(
