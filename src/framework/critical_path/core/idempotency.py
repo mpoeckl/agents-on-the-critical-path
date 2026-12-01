@@ -156,6 +156,17 @@ def store_response(
     )
 
 
+def release(cursor: _Cursor, scope: IdempotencyScope) -> None:
+    """Release a refused request key so the request may be retried under section 10.1."""
+    cursor.execute(
+        "DELETE FROM ops.idempotency_key WHERE caller_hash = ? AND resource = ? "
+        "AND idempotency_key = ? AND response_status IS NULL",
+        scope.caller,
+        scope.resource,
+        scope.key,
+    )
+
+
 def purge(connection: _Connection, *, now: datetime | None = None) -> int:
     """Purge unlinked or closed-case keys after 24 hours under section 15.4."""
     current = now or datetime.now(UTC)

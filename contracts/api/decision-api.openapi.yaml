@@ -50,7 +50,7 @@ paths:
       parameters: [ { $ref: '#/components/parameters/IdempotencyKey' } ]
       requestBody: { $ref: '#/components/requestBodies/RunRequest' }
       responses:
-        '202': { $ref: '#/components/responses/Run' }
+        '202': { $ref: '#/components/responses/Case' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/RequestInProgress' }
@@ -635,9 +635,9 @@ components:
       required: true
       content: { application/json: { schema: { $ref: '../decision/reconciliation.schema.json#/$defs/confirmationRequest' } } }
     RunRequest:
-      description: Constraints permitted by the decision type for the requested run.
+      description: A person requests a run without adding themselves as a case requester.
       required: true
-      content: { application/json: { schema: { type: object } } }
+      content: { application/json: { schema: { type: object, maxProperties: 0, additionalProperties: false } } }
     ClosureRequest:
       required: true
       content:

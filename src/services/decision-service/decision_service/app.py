@@ -11,9 +11,11 @@ from pathlib import Path
 from typing import Any
 
 import mssql_python
+from critical_path.core.clock import SystemClock
 from critical_path.core.idempotency import purge as purge_idempotency
+from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import config as decision_config
-from critical_path.decisions import events
+from critical_path.decisions import events, expiry
 from critical_path.security.in_cluster import create_service_token_validator
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.service_tokens import PermissionMatrix
@@ -25,7 +27,7 @@ from critical_path.security.user_tokens import (
 from critical_path.service import create_app
 from fastapi import FastAPI
 
-from .routes import api_router, internal_router
+from .routes import _NoActionCancellations, api_router, internal_router
 
 _LOGGER = logging.getLogger("decision_service")
 
@@ -61,6 +63,13 @@ def _run_background_pass(app: FastAPI, operation: str) -> None:
         elif operation == "event-purge":
             days = int(os.environ.get("EVENT_RETENTION_DAYS", "90"))
             events.purge(connection, datetime.now(UTC) - timedelta(days=days))
+        elif operation == "decision-expiry":
+            expiry.expire_due(
+                connection,
+                AuditWriter(SystemClock()),
+                SystemClock().now(),
+                _NoActionCancellations(),
+            )
         else:
             purge_idempotency(connection)
     finally:
@@ -89,6 +98,7 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
         tasks.extend(
             (
                 asyncio.create_task(_background_loop(app, "sequence", sequence_interval)),
+                asyncio.create_task(_background_loop(app, "decision-expiry", sequence_interval)),
                 asyncio.create_task(_background_loop(app, "event-purge", purge_interval)),
                 asyncio.create_task(_background_loop(app, "idempotency-purge", purge_interval)),
             )

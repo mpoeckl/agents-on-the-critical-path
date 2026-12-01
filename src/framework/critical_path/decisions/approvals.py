@@ -13,7 +13,7 @@ from referencing import Registry, Resource
 
 from critical_path.core.canonical import canonical_json
 from critical_path.core.clock import Clock, utc_timestamp
-from critical_path.core.errors import ContentFreeError
+from critical_path.core.errors import ContentFreeError, RecordedRefusal
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log import actors, evidence
 from critical_path.decision_log._database import Connection, Cursor
@@ -388,8 +388,8 @@ def _due_expiry(
     cases.settle(cursor, writer, clock, case_id, "Expired", "expired", actor)
 
 
-def approve(
-    connection: Connection,
+def record_approval(
+    cursor: Cursor,
     *,
     decision_id: str,
     request: Mapping[str, Any],
@@ -399,13 +399,13 @@ def approve(
     writer: AuditWriter,
     clock: Clock,
     cancellations: ActionCancellations,
+    expected_sequence: int,
     kind: str = "approval",
 ) -> dict[str, Any]:
-    """Record an approval or consent for the named current version under sections 5.2 and 10.3."""
+    """Append an approval or consent without committing, under sections 5.2 and 10.3."""
     if kind not in {"approval", "consent"}:
         raise ContentFreeError("refused:invalid-arguments")
     body = _validate_request(request, contracts_dir, "approvalRequest")
-    cursor = connection.cursor()
     try:
         (
             case_id,
@@ -420,6 +420,8 @@ def approve(
             label,
             proposal,
         ) = _load(cursor, decision_id)
+        if sequence != expected_sequence:
+            raise ContentFreeError("state-conflict")
         config = _config(proposal, decision_types)
         if case_type.rpartition("@")[0] != config["id"]:
             raise ContentFreeError("refused:database-error")
@@ -438,8 +440,7 @@ def approve(
                 actor={"type": "system", "ref": "decision-service"},
                 correlation_id=correlation_id,
             )
-            connection.commit()
-            raise ContentFreeError("expired")
+            raise RecordedRefusal("expired")
         if body["version"] != version:
             raise ContentFreeError("superseded")
         if body["contentHash"] != current_hash:
@@ -468,8 +469,7 @@ def approve(
                 versions=proposal["versions"],
                 outcome="self-approval",
             )
-            connection.commit()
-            raise ContentFreeError("self-approval")
+            raise RecordedRefusal("self-approval")
         reasons = _warning_reasons(proposal, body["selectedOption"])
         if not reasons <= set(body["acknowledgements"]):
             raise ContentFreeError("validation")
@@ -520,8 +520,7 @@ def approve(
                 versions=proposal["versions"],
                 outcome="not-eligible",
             )
-            connection.commit()
-            raise ContentFreeError("not-eligible")
+            raise RecordedRefusal("not-eligible")
         requirement, kind = selected
         actor_ref = actors.reference_for(cursor, identity.object_id)
         approval_id = new_id(IdPrefix.APPROVAL)
@@ -635,7 +634,6 @@ def approve(
                 unit="decision-service",
                 state_sequence=next_sequence,
             )
-        connection.commit()
         return {
             "approvalId": approval_id,
             "version": version,
@@ -647,8 +645,56 @@ def approve(
             "actorRef": actor_ref,
         }
     except Exception:
+        raise
+
+
+def approve(
+    connection: Connection,
+    *,
+    decision_id: str,
+    request: Mapping[str, Any],
+    identity: UserIdentity,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
+    contracts_dir: Path,
+    writer: AuditWriter,
+    clock: Clock,
+    cancellations: ActionCancellations,
+    kind: str = "approval",
+) -> dict[str, Any]:
+    """Record an approval or consent in its own transaction under sections 5.2 and 10.3."""
+    try:
+        result = record_approval(
+            connection.cursor(),
+            decision_id=decision_id,
+            request=request,
+            identity=identity,
+            decision_types=decision_types,
+            contracts_dir=contracts_dir,
+            writer=writer,
+            clock=clock,
+            cancellations=cancellations,
+            expected_sequence=_current_sequence(connection, decision_id),
+            kind=kind,
+        )
+        connection.commit()
+        return result
+    except RecordedRefusal:
+        connection.commit()
+        raise
+    except Exception:
         connection.rollback()
         raise
+
+
+def _current_sequence(connection: Connection, decision_id: str) -> int:
+    row = (
+        connection.cursor()
+        .execute("SELECT state_sequence FROM ops.decision WHERE decision_id = ?", decision_id)
+        .fetchone()
+    )
+    if row is None or not isinstance(row[0], int):
+        raise ContentFreeError("not-found")
+    return row[0]
 
 
 def consent(
@@ -678,8 +724,8 @@ def consent(
     )
 
 
-def reject(
-    connection: Connection,
+def record_rejection(
+    cursor: Cursor,
     *,
     decision_id: str,
     request: Mapping[str, Any],
@@ -689,10 +735,10 @@ def reject(
     writer: AuditWriter,
     clock: Clock,
     cancellations: ActionCancellations,
+    expected_sequence: int,
 ) -> None:
-    """Record an eligible rejection or no-change decision under sections 5.2 and 5.6."""
+    """Append a rejection without committing, under sections 5.2 and 5.6."""
     body = _validate_request(request, contracts_dir, "rejectionRequest")
-    cursor = connection.cursor()
     try:
         (
             case_id,
@@ -707,6 +753,8 @@ def reject(
             label,
             proposal,
         ) = _load(cursor, decision_id)
+        if sequence != expected_sequence:
+            raise ContentFreeError("state-conflict")
         config = _config(proposal, decision_types)
         if _case_type.rpartition("@")[0] != config["id"]:
             raise ContentFreeError("refused:database-error")
@@ -725,8 +773,7 @@ def reject(
                 actor={"type": "system", "ref": "decision-service"},
                 correlation_id=correlation_id,
             )
-            connection.commit()
-            raise ContentFreeError("expired")
+            raise RecordedRefusal("expired")
         if body["version"] != version:
             raise ContentFreeError("superseded")
         if body["contentHash"] != current_hash:
@@ -755,8 +802,7 @@ def reject(
                 versions=proposal["versions"],
                 outcome="self-approval",
             )
-            connection.commit()
-            raise ContentFreeError("self-approval")
+            raise RecordedRefusal("self-approval")
         role = config["approverMapping"]["role"]
         if not isinstance(role, str) or not routing.eligible(
             cursor,
@@ -779,8 +825,7 @@ def reject(
                 versions=proposal["versions"],
                 outcome="not-eligible",
             )
-            connection.commit()
-            raise ContentFreeError("not-eligible")
+            raise RecordedRefusal("not-eligible")
         actor_ref = actors.reference_for(cursor, identity.object_id)
         scope = scope_from_identity(identity)
         evidence_hash = _evidence(
@@ -834,7 +879,40 @@ def reject(
             outcome,
             {"type": "system", "ref": "decision-service"},
         )
+    except Exception:
+        raise
+
+
+def reject(
+    connection: Connection,
+    *,
+    decision_id: str,
+    request: Mapping[str, Any],
+    identity: UserIdentity,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
+    contracts_dir: Path,
+    writer: AuditWriter,
+    clock: Clock,
+    cancellations: ActionCancellations,
+) -> None:
+    """Record a rejection in its own transaction under sections 5.2 and 5.6."""
+    try:
+        record_rejection(
+            connection.cursor(),
+            decision_id=decision_id,
+            request=request,
+            identity=identity,
+            decision_types=decision_types,
+            contracts_dir=contracts_dir,
+            writer=writer,
+            clock=clock,
+            cancellations=cancellations,
+            expected_sequence=_current_sequence(connection, decision_id),
+        )
         connection.commit()
+    except RecordedRefusal:
+        connection.commit()
+        raise
     except Exception:
         connection.rollback()
         raise
