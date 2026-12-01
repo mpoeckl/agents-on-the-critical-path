@@ -169,7 +169,6 @@ def _worse(value: float, reference: float, measure: Measure, tolerance: float = 
 def gate(
     report: Report,
     *,
-    measures: list[Measure],
     previous: Report | None = None,
     baseline: Report | None = None,
 ) -> GateResult:
@@ -196,7 +195,7 @@ def gate(
 
     if any(_key(plan) not in records for plan in report.planned_runs):
         failures.append("missing-run")
-    for measure in measures:
+    for measure in report.measures:
         value = report.measure_values.get(measure.name)
         if measure.gate != "reported" and (
             value is None
@@ -229,7 +228,7 @@ def gate(
             ):
                 failures.append("no-decision-method")
                 break
-    for measure in measures:
+    for measure in report.measures:
         if measure.gate != "gated":
             continue
         value = report.measure_values.get(measure.name)

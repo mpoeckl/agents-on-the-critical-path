@@ -142,6 +142,7 @@ class Report(Model):
     planned_runs: list[PlannedRun]
     records: list[RunRecord]
     rubric: str | None = None
+    measures: list[Measure]
     measure_values: dict[str, MeasureValue]
     decision_method: DecisionMethod
     case_decisions: list[CaseDecision]
