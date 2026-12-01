@@ -53,22 +53,23 @@ def _config_ready() -> bool:
     return Path(os.environ.get("DECISION_TYPES_DIRECTORY", "config/decision-types")).is_dir()
 
 
-async def _background_pass(
-    app: FastAPI,
-    operation: str,
-) -> None:
+def _run_background_pass(app: FastAPI, operation: str) -> None:
+    connection = app.state.connection_factory()
     try:
-        connection = app.state.connection_factory()
-        try:
-            if operation == "sequence":
-                events.assign_positions(connection)
-            elif operation == "event-purge":
-                days = int(os.environ.get("EVENT_RETENTION_DAYS", "90"))
-                events.purge(connection, datetime.now(UTC) - timedelta(days=days))
-            else:
-                purge_idempotency(connection)
-        finally:
-            connection.close()
+        if operation == "sequence":
+            events.assign_positions(connection)
+        elif operation == "event-purge":
+            days = int(os.environ.get("EVENT_RETENTION_DAYS", "90"))
+            events.purge(connection, datetime.now(UTC) - timedelta(days=days))
+        else:
+            purge_idempotency(connection)
+    finally:
+        connection.close()
+
+
+async def _background_pass(app: FastAPI, operation: str) -> None:
+    try:
+        await asyncio.to_thread(_run_background_pass, app, operation)
     except Exception as error:
         _LOGGER.error("Background operation failed: %s", type(error).__name__)
 
@@ -167,7 +168,11 @@ def create() -> FastAPI:
         "decision-service",
         routers=[api_router],
         internal_routers=[internal_router],
-        readiness_checks=[_database_ready, lambda: configuration_valid],
+        readiness_checks=[
+            _database_ready,
+            lambda: configuration_valid,
+            lambda: run_keys is not None,
+        ],
         permissions=PermissionMatrix(
             {
                 "workflow-host": {"run.open", "run.renew", "run.submit", "run.requests"},

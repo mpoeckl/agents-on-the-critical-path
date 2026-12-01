@@ -185,9 +185,6 @@ def create_app(
             return _problem(ProblemType.NOT_READY)
         return _problem(ProblemType.NOT_READY)
 
-    health.__required_roles__ = ("Platform",)  # type: ignore[attr-defined]
-    ready.__required_roles__ = ("Platform",)  # type: ignore[attr-defined]
-
     for router in routers:
         app.include_router(router, prefix="/api/v1")
     for router in internal_routers:

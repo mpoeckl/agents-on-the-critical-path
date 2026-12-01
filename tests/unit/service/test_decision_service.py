@@ -14,6 +14,15 @@ from decision_service import app, routes
 from fastapi.testclient import TestClient
 
 
+def _configure_run_token_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUN_TOKEN_PRIVATE_KEY_FILE", "configured")
+    monkeypatch.setattr(
+        app.LocalRunTokenKeys,
+        "from_pem",
+        lambda environment, key_id, path: LocalRunTokenKeys.generate(environment, key_id),
+    )
+
+
 def test_readiness_without_database(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_CONNECTION_STRING", raising=False)
     connect = Mock()
@@ -35,6 +44,7 @@ def test_readiness_without_configuration_directory(monkeypatch: pytest.MonkeyPat
 
 
 def test_readiness_opens_and_closes_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure_run_token_keys(monkeypatch)
     connection = Mock()
     connect = Mock(return_value=connection)
     monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
@@ -46,12 +56,40 @@ def test_readiness_opens_and_closes_database(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_readiness_uses_configured_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure_run_token_keys(monkeypatch)
     connect = Mock()
     monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
     monkeypatch.setenv("DATABASE_LOGIN_TIMEOUT_SECONDS", "3")
     monkeypatch.setattr(app.mssql_python, "connect", connect)
     assert TestClient(app.create()).get("/readyz").status_code == 200
     connect.assert_called_once_with("configured", timeout=3)
+
+
+def test_readiness_requires_run_token_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RUN_TOKEN_PRIVATE_KEY_FILE", raising=False)
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
+    monkeypatch.setattr(app.mssql_python, "connect", Mock(return_value=Mock()))
+
+    response = TestClient(app.create()).get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json()["type"] == "urn:problem:not-ready"
+
+
+def test_readiness_rejects_unreadable_run_token_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUN_TOKEN_PRIVATE_KEY_FILE", "/missing/private-key.pem")
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
+    monkeypatch.setattr(
+        app.LocalRunTokenKeys,
+        "from_pem",
+        Mock(side_effect=OSError("unreadable")),
+    )
+    monkeypatch.setattr(app.mssql_python, "connect", Mock(return_value=Mock()))
+
+    response = TestClient(app.create()).get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json()["type"] == "urn:problem:not-ready"
 
 
 @pytest.mark.parametrize("timeout", ["0", "-1", "invalid"])

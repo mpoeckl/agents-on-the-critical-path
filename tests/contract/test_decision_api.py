@@ -159,7 +159,7 @@ def api() -> dict[str, Any]:
 
 def test_implemented_foundation_routes_match_openapi_roles() -> None:
     from decision_service.app import create
-    from decision_service.routes import api_router
+    from decision_service.routes import _API_ROLE_REQUIREMENTS, api_router
     from fastapi.routing import APIRoute
 
     expected_names = {
@@ -175,6 +175,7 @@ def test_implemented_foundation_routes_match_openapi_roles() -> None:
         "liveness",
         "readiness",
     }
+    authenticated_names = expected_names - {"liveness", "readiness"}
     spec = yaml.safe_load(API.read_text())
     app_routes = create().routes
     routes = {
@@ -189,9 +190,15 @@ def test_implemented_foundation_routes_match_openapi_roles() -> None:
         method = next(iter(route.methods)).lower()
         operation = spec["paths"][path][method]
         assert operation["operationId"] == operation_name
-        assert tuple(getattr(route.endpoint, "__required_roles__", ())) == tuple(
-            operation["x-roles"]
-        )
+        if operation_name in authenticated_names:
+            assert tuple(_API_ROLE_REQUIREMENTS[operation_name]) == tuple(operation["x-roles"])
+            assert any(
+                getattr(dependency.call, "__decision_operation__", None) == operation_name
+                for dependency in route.dependant.dependencies
+            )
+        else:
+            assert operation["security"] == []
+            assert route.dependant.dependencies == []
 
 
 def dereference_local(reference: str, api: dict[str, Any]) -> Any:

@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -20,7 +20,8 @@ from critical_path.core.idempotency import (
     request_hash,
     store_response,
 )
-from critical_path.core.ids import IdPrefix, is_generated_id, new_id
+from critical_path.core.ids import IdPrefix, is_generated_id
+from critical_path.decision_log import actors
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import events, proposals, runs, switches
@@ -29,10 +30,10 @@ from critical_path.security.scope import AccessScope, scope_from_identity
 from critical_path.security.service_tokens import ServiceIdentity
 from critical_path.security.user_tokens import UserIdentity
 from critical_path.service.auth import require_service, require_user
+from critical_path.telemetry import correlation
 from fastapi import APIRouter, Body, Depends, Header, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, StreamingResponse
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from .paging import decode_cursor, encode_cursor, filter_digest, page_size
@@ -116,9 +117,63 @@ def _has_role(identity: UserIdentity, *roles: str) -> bool:
     return bool(granted.intersection(_ROLE_NAMES.get(role, role) for role in roles))
 
 
-def _require_role(identity: UserIdentity, *roles: str) -> None:
-    if not _has_role(identity, *roles):
-        raise ContentFreeError("forbidden")
+def _request_correlation_id() -> str:
+    correlation_id = correlation.get_correlation()
+    if correlation_id is None:
+        raise ContentFreeError("internal-error")
+    return correlation_id
+
+
+def _access_denied(cursor: Any, identity: UserIdentity) -> None:
+    AuditWriter(SystemClock()).append(
+        cursor,
+        AuditRecord(
+            chain_id="unit:decision-service",
+            event_type="access.denied",
+            zone="local",
+            correlation_id=_request_correlation_id(),
+            actor={"type": "person", "ref": actors.reference_for(cursor, identity.object_id)},
+            versions={},
+            evidence=(),
+            outcome="forbidden",
+        ),
+    )
+
+
+def require_operation(operation: str) -> Callable[..., UserIdentity]:
+    """Require the OpenAPI-declared roles and record authenticated refusals, section 6.4."""
+    roles = _API_ROLE_REQUIREMENTS[operation]
+
+    def check(
+        request: Request,
+        identity: UserIdentity = _USER_AUTH,
+    ) -> UserIdentity:
+        if not _has_role(identity, *roles):
+            connection = _connection(request)
+            try:
+                _access_denied(connection.cursor(), identity)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            finally:
+                connection.close()
+            raise ContentFreeError("forbidden")
+        return identity
+
+    check.__dict__["__decision_operation__"] = operation
+    return check
+
+
+_LIST_CASES_AUTH = Depends(require_operation("listCases"))
+_GET_CASE_AUTH = Depends(require_operation("getCase"))
+_GET_RUN_AUTH = Depends(require_operation("getRun"))
+_LIST_DECISION_TYPES_AUTH = Depends(require_operation("listDecisionTypes"))
+_GET_DECISION_TYPE_AUTH = Depends(require_operation("getDecisionType"))
+_UPDATE_SWITCHES_AUTH = Depends(require_operation("updateDecisionTypeSwitches"))
+_LIST_AGENTS_AUTH = Depends(require_operation("listAgents"))
+_LIST_RULE_SETS_AUTH = Depends(require_operation("listRuleSets"))
+_STREAM_EVENTS_AUTH = Depends(require_operation("streamEvents"))
 
 
 def _types(request: Request) -> dict[tuple[str, int], dict[str, Any]]:
@@ -196,10 +251,9 @@ def list_cases(
     to: datetime | None = None,
     cursor: str | None = None,
     limit: int = 50,
-    identity: UserIdentity = _USER_AUTH,
+    identity: UserIdentity = _LIST_CASES_AUTH,
 ) -> dict[str, Any]:
     """List cases in the caller's organisational units under section 10.3."""
-    _require_role(identity, "Reader")
     scope = _scope(identity)
     size = page_size(limit)
     filters: dict[str, object] = {
@@ -268,10 +322,9 @@ def list_cases(
 def get_case(
     case_id: Annotated[str, PathParam(alias="caseId")],
     request: Request,
-    identity: UserIdentity = _USER_AUTH,
+    identity: UserIdentity = _GET_CASE_AUTH,
 ) -> dict[str, Any]:
     """Read one case and its decision identifiers within the caller's scope."""
-    _require_role(identity, "Reader")
     connection = _connection(request)
     try:
         cursor = connection.cursor()
@@ -284,10 +337,9 @@ def get_case(
 def get_run(
     run_id: Annotated[str, PathParam(alias="runId")],
     request: Request,
-    identity: UserIdentity = _USER_AUTH,
+    identity: UserIdentity = _GET_RUN_AUTH,
 ) -> dict[str, Any]:
     """Read a run only when its case is in the caller's scope, section 10.3."""
-    _require_role(identity, "Reader")
     scope = _scope(identity)
     if not scope.organisational_units:
         raise ContentFreeError("not-found")
@@ -335,10 +387,9 @@ def list_decision_types(
     request: Request,
     cursor: str | None = None,
     limit: int = 50,
-    identity: UserIdentity = _USER_AUTH,
+    identity: UserIdentity = _LIST_DECISION_TYPES_AUTH,
 ) -> dict[str, Any]:
     """List every released decision type version and current switches."""
-    _require_role(identity, "Reader")
     size = page_size(limit)
     configs = sorted(_types(request).values(), key=lambda item: (item["id"], item["version"]))
     digest = filter_digest({}, "id,version")
@@ -366,10 +417,9 @@ def list_decision_types(
 def get_decision_type(
     id: str,
     request: Request,
-    identity: UserIdentity = _USER_AUTH,
+    identity: UserIdentity = _GET_DECISION_TYPE_AUTH,
 ) -> dict[str, Any]:
     """Read the current released version and switches for a decision type."""
-    _require_role(identity, "Reader")
     configs = [item for item in _types(request).values() if item["id"] == id]
     if not configs:
         raise ContentFreeError("not-found")
@@ -381,28 +431,12 @@ def get_decision_type(
         connection.close()
 
 
-def _access_denied(cursor: Any, identity: UserIdentity, correlation_id: str) -> None:
-    AuditWriter(SystemClock()).append(
-        cursor,
-        AuditRecord(
-            chain_id="unit:decision-service",
-            event_type="access.denied",
-            zone="local",
-            correlation_id=correlation_id,
-            actor={"type": "person", "ref": identity.object_id},
-            versions={},
-            evidence=(),
-            outcome="forbidden",
-        ),
-    )
-
-
 @api_router.put("/decision-types/{id}/switches", name="updateDecisionTypeSwitches")
 def update_decision_type_switches(
     id: str,
     request: Request,
     body: SwitchesRequest,
-    identity: UserIdentity = _USER_AUTH,
+    identity: UserIdentity = _UPDATE_SWITCHES_AUTH,
 ) -> dict[str, Any]:
     """Set emergency switches and audit the change, sections 6.4 and 13.4."""
     configs = [item for item in _types(request).values() if item["id"] == id]
@@ -412,10 +446,6 @@ def update_decision_type_switches(
     connection = _connection(request)
     try:
         cursor = connection.cursor()
-        if not _has_role(identity, "Use-case owner", "Security operations"):
-            _access_denied(cursor, identity, new_id(IdPrefix.CORRELATION))
-            connection.commit()
-            raise ContentFreeError("forbidden")
         changes = switches.Switches(body.agent_step, body.r3, body.intake, body.suspended)
         current = switches.set(
             cursor,
@@ -425,7 +455,7 @@ def update_decision_type_switches(
             changes,
             _NoActionCancellations(),
             {"type": "person", "ref": identity.object_id},
-            new_id(IdPrefix.CORRELATION),
+            _request_correlation_id(),
         )
         connection.commit()
         result = dict(config)
@@ -482,10 +512,9 @@ def list_agents(
     request: Request,
     cursor: str | None = None,
     limit: int = 50,
-    identity: UserIdentity = _USER_AUTH,
+    identity: UserIdentity = _LIST_AGENTS_AUTH,
 ) -> dict[str, Any]:
     """List released agent specification names and versions, section 10.3."""
-    _require_role(identity, "Use-case owner", "Auditor")
     return _list_files(request, "agents", limit=limit, cursor=cursor)
 
 
@@ -494,11 +523,56 @@ def list_rule_sets(
     request: Request,
     cursor: str | None = None,
     limit: int = 50,
-    identity: UserIdentity = _USER_AUTH,
+    identity: UserIdentity = _LIST_RULE_SETS_AUTH,
 ) -> dict[str, Any]:
     """List released rule set names and versions, section 10.3."""
-    _require_role(identity, "Use-case owner", "Auditor")
     return _list_files(request, "rule-sets", limit=limit, cursor=cursor)
+
+
+def _read_event_batch(
+    request: Request, scope: AccessScope, position: int
+) -> tuple[list[str], int, bool]:
+    connection = _connection(request)
+    messages = []
+    try:
+        cursor = connection.cursor()
+        batch = events.read_after(cursor, position, 100)
+        for item in batch:
+            position = item.position
+            event_data = item.event.get("data")
+            case_id = event_data.get("caseId") if isinstance(event_data, dict) else None
+            if not isinstance(case_id, str) or not scope.organisational_units:
+                continue
+            visible = cursor.execute(
+                "SELECT 1 FROM ops.[case] WHERE case_id = ? "
+                "AND organisational_unit IN (SELECT value FROM OPENJSON(?))",
+                case_id,
+                json.dumps(sorted(scope.organisational_units)),
+            ).fetchone()
+            if visible is not None:
+                messages.append(
+                    f"id: {item.position}\ndata: "
+                    f"{json.dumps(item.event, separators=(',', ':'))}\n\n"
+                )
+        return messages, position, not batch
+    finally:
+        connection.close()
+
+
+def _event_head(request: Request) -> int:
+    connection = _connection(request)
+    try:
+        return events.head(connection.cursor())
+    finally:
+        connection.close()
+
+
+def _check_event_position(request: Request, position: int) -> None:
+    connection = _connection(request)
+    try:
+        events.read_after(connection.cursor(), position, 1)
+    finally:
+        connection.close()
 
 
 async def _event_stream(
@@ -506,36 +580,12 @@ async def _event_stream(
 ) -> AsyncIterator[str]:
     expiry = identity.expires_at
     while expiry is not None and datetime.now(UTC) < expiry:
-        connection = _connection(request)
-        messages = []
-        try:
-            cursor = connection.cursor()
-            batch = events.read_after(cursor, position, 100)
-            for item in batch:
-                position = item.position
-                event_data = item.event.get("data")
-                case_id = event_data.get("caseId") if isinstance(event_data, dict) else None
-                if not isinstance(case_id, str):
-                    continue
-                if not scope.organisational_units:
-                    continue
-                units = sorted(scope.organisational_units)
-                visible = cursor.execute(
-                    "SELECT 1 FROM ops.[case] WHERE case_id = ? "
-                    "AND organisational_unit IN (SELECT value FROM OPENJSON(?))",
-                    case_id,
-                    json.dumps(units),
-                ).fetchone()
-                if visible is not None:
-                    messages.append(
-                        f"id: {item.position}\ndata: "
-                        f"{json.dumps(item.event, separators=(',', ':'))}\n\n"
-                    )
-        finally:
-            connection.close()
+        messages, position, empty = await asyncio.to_thread(
+            _read_event_batch, request, scope, position
+        )
         for message in messages:
             yield message
-        if not batch:
+        if empty:
             yield ": heartbeat\n\n"
             await asyncio.sleep(5)
 
@@ -544,10 +594,9 @@ async def _event_stream(
 async def stream_events(
     request: Request,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
-    identity: UserIdentity = _USER_AUTH,
+    identity: UserIdentity = _STREAM_EVENTS_AUTH,
 ) -> StreamingResponse:
     """Stream scoped CloudEvents and resume from a retained position, section 10.5."""
-    _require_role(identity, "Reader")
     if last_event_id is not None:
         try:
             position = int(last_event_id)
@@ -556,16 +605,8 @@ async def stream_events(
         except ValueError:
             raise ContentFreeError("cursor-expired") from None
     else:
-        connection = _connection(request)
-        try:
-            position = events.head(connection.cursor())
-        finally:
-            connection.close()
-    connection = _connection(request)
-    try:
-        events.read_after(connection.cursor(), position, 1)
-    finally:
-        connection.close()
+        position = await asyncio.to_thread(_event_head, request)
+    await asyncio.to_thread(_check_event_position, request, position)
     return StreamingResponse(
         _event_stream(request, identity, _scope(identity), position),
         media_type="text/event-stream",
@@ -635,7 +676,7 @@ def register_run(
             workflow,
             None,
             {},
-            {"type": "workload", "ref": identity.unit},
+            {"type": "system", "ref": "decision-service"},
             decision_types=_types(request),
             request_id=request_id,
         )
@@ -715,8 +756,3 @@ def list_open_run_requests(
         ]
     finally:
         connection.close()
-
-
-for _route in api_router.routes:
-    if isinstance(_route, APIRoute):
-        _route.endpoint.__required_roles__ = _API_ROLE_REQUIREMENTS[_route.name]  # type: ignore[attr-defined]
