@@ -37,6 +37,8 @@ class Cursor:
         return self
 
     def fetchone(self) -> tuple[object, ...] | None:
+        if "sp_getapplock" in self.calls[-1][0]:
+            return (0,)
         return (self.recorded,) if self.recorded is not None else None
 
     def fetchall(self) -> list[tuple[object, ...]]:
@@ -151,6 +153,19 @@ def test_existing_release_is_skipped_or_changed_release_refused(
     connection.rollback.assert_called_once()
 
 
+def test_configuration_lock_failure_is_content_free_and_rolls_back() -> None:
+    cursor = Cursor()
+    cursor.fetchone = Mock(return_value=(-1,))  # type: ignore[method-assign]
+    connection = connection_for(cursor)
+    release = releases.Release("workflow", "example", "1", "new-proposals", HASH)
+    with pytest.raises(ContentFreeError) as error:
+        releases.record_releases(connection, Mock(), CLOCK, [release], cancellations=Mock())
+    assert error.value.code == "refused:database-error"
+    assert len(cursor.calls) == 1
+    connection.rollback.assert_called_once()
+    connection.commit.assert_not_called()
+
+
 def test_open_release_selects_only_earlier_matching_rule_sets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -202,6 +217,7 @@ def test_open_release_selects_only_earlier_matching_rule_sets(
         index for index, (sql, _) in enumerate(cursor.calls) if "FROM ops.decision AS d" in sql
     )
     assert case_lock < decision_read
+    assert "sp_getapplock" in cursor.calls[0][0]
     connection.commit.assert_called_once()
 
 
@@ -265,3 +281,4 @@ def test_replica_insert_race_rechecks_hash(same: bool, monkeypatch: pytest.Monke
         connection.commit.assert_not_called()
     record.assert_not_called()
     assert connection.rollback.call_count >= 1
+    assert sum("sp_getapplock" in sql for sql, _ in cursor.calls) == 2

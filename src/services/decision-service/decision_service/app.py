@@ -18,6 +18,7 @@ from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.idempotency import purge as purge_idempotency
+from critical_path.decision_log import evidence
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import config as decision_config
 from critical_path.decisions import events, expiry, handoffs, readback, recheck, releases
@@ -143,10 +144,6 @@ async def _background_loop(app: FastAPI, operation: str, interval: float) -> Non
 
 
 async def _start_background_work(app: FastAPI) -> None:
-    while not app.state.releases_ready:
-        app.state.releases_ready = await asyncio.to_thread(_record_configuration, app)
-        if not app.state.releases_ready:
-            await asyncio.sleep(5)
     sequence_interval = float(os.environ.get("EVENT_SEQUENCE_INTERVAL_SECONDS", "1"))
     expiry_interval = float(os.environ.get("DECISION_EXPIRY_INTERVAL_SECONDS", "30"))
     handoff_expiry_interval = float(os.environ.get("HANDOFF_EXPIRY_INTERVAL_SECONDS", "30"))
@@ -154,6 +151,10 @@ async def _start_background_work(app: FastAPI) -> None:
     readback_interval = float(os.environ.get("READBACK_INTERVAL_SECONDS", "30"))
     purge_interval = float(os.environ.get("PURGE_INTERVAL_SECONDS", "3600"))
     audit_export_interval = float(os.environ.get("AUDIT_EXPORT_INTERVAL_SECONDS", "5"))
+    while not app.state.releases_ready:
+        app.state.releases_ready = await asyncio.to_thread(_record_configuration, app)
+        if not app.state.releases_ready:
+            await asyncio.sleep(5)
     operations = [
         ("sequence", sequence_interval),
         ("decision-expiry", expiry_interval),
@@ -219,6 +220,10 @@ def _record_configuration(app: FastAPI) -> bool:
         connection = app.state.connection_factory()
         clock = SystemClock()
         writer = AuditWriter(clock)
+        if not _retained_rule_sets(connection, configuration_releases):
+            connection.rollback()
+            return False
+        connection.rollback()
         releases.record_releases(
             connection,
             writer,
@@ -236,7 +241,36 @@ def _record_configuration(app: FastAPI) -> bool:
         if connection is not None:
             connection.close()
     app.state.decision_types = types
+    app.state.recorded_releases = configuration_releases
     return True
+
+
+def _retained_rule_sets(connection: Any, configuration_releases: list[releases.Release]) -> bool:
+    available = {item.reference for item in configuration_releases if item.kind == "rule-set"}
+    cursor = connection.cursor()
+    rows = cursor.execute(
+        "SELECT p.evidence_hash FROM ops.decision AS d "
+        "JOIN ops.proposal_version AS p ON p.decision_id = d.decision_id "
+        "AND p.version = d.current_version AND p.status = 'current' "
+        "WHERE d.state IN ('Proposed', 'AwaitingDecision', 'Approved', 'HandedOff')"
+    ).fetchall()
+    for (hash_value,) in rows:
+        item = evidence.get(cursor, str(hash_value))
+        if not item or not isinstance(item.content, dict):
+            return False
+        versions = item.content.get("versions")
+        if not isinstance(versions, dict) or not isinstance(versions.get("ruleSets"), list):
+            return False
+        if any(reference not in available for reference in versions["ruleSets"]):
+            return False
+    return True
+
+
+def _configuration_ready(app: FastAPI) -> bool:
+    if not app.state.releases_ready:
+        return False
+    _, current, valid = _configuration()
+    return valid and current == app.state.recorded_releases
 
 
 def create() -> FastAPI:
@@ -293,7 +327,7 @@ def create() -> FastAPI:
         internal_routers=[internal_router],
         readiness_checks=[
             _database_ready,
-            lambda: app.state.releases_ready,
+            lambda: _configuration_ready(app),
             lambda: run_keys is not None,
         ],
         permissions=PermissionMatrix(
@@ -318,6 +352,7 @@ def create() -> FastAPI:
     )
     app.state.decision_types = app_configuration
     app.state.releases_ready = False
+    app.state.recorded_releases = []
     app.state.run_token_keys = run_keys
     app.state.config_root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     app.state.contracts_dir = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))

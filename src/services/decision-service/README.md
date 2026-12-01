@@ -129,7 +129,9 @@ in configuration while an open decision may need them for its re-check.
 The service starts without a database, configuration directory or run-token key.
 Readiness remains false until the database, run-token key and valid released
 configuration are available and the releases have been recorded. A changed
-recorded release is refused and keeps the service unready. The release pass is
+recorded release is refused and keeps the service unready. Configuration that
+changes after startup also makes the service unready until it restarts and
+records the new releases. The release pass is
 retried before any other background passes start. Background intervals are configured by
 `EVENT_SEQUENCE_INTERVAL_SECONDS`, `DECISION_EXPIRY_INTERVAL_SECONDS` (default
 `30` seconds), `AUDIT_EXPORT_INTERVAL_SECONDS` (default `5` seconds) and

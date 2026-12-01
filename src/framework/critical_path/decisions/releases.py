@@ -21,6 +21,18 @@ from critical_path.rules.releases import RuleSetRelease, _semantic_version_key
 _UNIQUE_ERROR = re.compile(r"\b(?:2601|2627)\b")
 
 
+def lock_configuration(cursor: Cursor) -> None:
+    """Serialise release and proposal transactions under sections 5.2 and 13.4."""
+    row = cursor.execute(
+        """DECLARE @result int;
+           EXEC @result = sys.sp_getapplock @Resource = 'ops.config_release',
+                @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 10000;
+           SELECT @result"""
+    ).fetchone()
+    if row is None or not isinstance(row[0], int) or row[0] < 0:
+        raise ContentFreeError("refused:database-error")
+
+
 @dataclass(frozen=True, slots=True)
 class Release:
     """An immutable configuration release under section 13.4."""
@@ -188,6 +200,7 @@ def record_releases(
     for release in releases:
         try:
             cursor = connection.cursor()
+            lock_configuration(cursor)
             recorded = _recorded_hash(cursor, release)
             if recorded is not None:
                 _check_hash(recorded, release)
@@ -211,7 +224,9 @@ def record_releases(
                 ):
                     raise
                 connection.rollback()
-                recorded = _recorded_hash(connection.cursor(), release)
+                cursor = connection.cursor()
+                lock_configuration(cursor)
+                recorded = _recorded_hash(cursor, release)
                 if recorded is None:
                     raise
                 _check_hash(recorded, release)

@@ -19,9 +19,10 @@ from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
-from critical_path.decisions import releases, runs
+from critical_path.decisions import closures, releases, runs
 from critical_path.rules.releases import load_rule_sets
 from critical_path.security.run_tokens import LocalRunTokenKeys
+from critical_path.security.user_tokens import UserIdentity
 from decision_service import app as decision_app
 from fastapi.testclient import TestClient
 
@@ -143,6 +144,7 @@ def _open_decision(
     run_token_keys: LocalRunTokenKeys,
     workflow: str,
     rule: str,
+    request: pytest.FixtureRequest,
 ) -> str:
     case_id = _new_case(factories, now=NOW)
     connection = factories["decision-service"]()
@@ -169,6 +171,24 @@ def _open_decision(
         for result in option["ruleResults"]:
             result["ruleSet"] = f"{rule}@1.0.0"
     result = _submit(connection, run_id, submission, decision_types, Cancellations(), now=NOW)
+
+    def close_case() -> None:
+        closures.close_case_handled_outside(
+            connection,
+            AuditWriter(clock),
+            case_id,
+            identity=UserIdentity(
+                f"owner-{uuid4().hex}",
+                frozenset({"HelloOwner"}),
+                {"unit": "unit-7", "clearance": "DC2"},
+            ),
+            decision_types=decision_types,
+            clock=clock,
+            cancellations=Cancellations(),
+            reason="Integration test cleanup.",
+        )
+
+    request.addfinalizer(close_case)
     return str(result["decisionId"])
 
 
@@ -230,6 +250,7 @@ def test_rule_release_supersedes_only_matching_open_decisions(
     run_token_keys: LocalRunTokenKeys,
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
     sql_connections: Callable[[], mssql_python.Connection],
+    request: pytest.FixtureRequest,
 ) -> None:
     """Apply new-proposal and open-decision releases atomically (section 5.2)."""
     suffix = uuid4().hex
@@ -242,9 +263,11 @@ def test_rule_release_supersedes_only_matching_open_decisions(
     _record(service, _loaded(config_copy, decision_types))
     _assert_release(admin, "rule-set", rule, "1.0.0", "new-proposals")
     _assert_release(admin, "workflow", workflow, "1", "new-proposals")
-    target = _open_decision(unit_sql_connections, decision_types, run_token_keys, workflow, rule)
+    target = _open_decision(
+        unit_sql_connections, decision_types, run_token_keys, workflow, rule, request
+    )
     other = _open_decision(
-        unit_sql_connections, decision_types, run_token_keys, other_workflow, other_rule
+        unit_sql_connections, decision_types, run_token_keys, other_workflow, other_rule, request
     )
     before = _decision_snapshot(admin, target)
     other_before = _decision_snapshot(admin, other)
@@ -374,3 +397,58 @@ def test_changed_release_refused_and_service_unready(
     )
     admin.rollback()
     assert row[0] == original_hash
+
+
+def test_missing_open_decision_rule_version_blocks_startup(
+    config_copy: Path,
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    run_token_keys: LocalRunTokenKeys,
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Keep the rule versions of open decisions available for re-check (section 5.2)."""
+    suffix = uuid4().hex
+    rule, workflow = f"rs-{suffix}", f"wf-{suffix}"
+    _write_rule(config_copy, rule, "1.0.0", "new-proposals")
+    _write_rule(config_copy, rule, "1.1.0", "new-proposals")
+    _write_workflow(config_copy, workflow, rule)
+    service = unit_sql_connections["decision-service"]()
+    _record(service, _loaded(config_copy, decision_types))
+    _open_decision(unit_sql_connections, decision_types, run_token_keys, workflow, rule, request)
+
+    completed = threading.Event()
+    real_record = decision_app._record_configuration
+
+    def observe(application: Any) -> bool:
+        try:
+            return real_record(application)
+        finally:
+            completed.set()
+
+    monkeypatch.setenv("CONFIG_DIRECTORY", str(config_copy))
+    monkeypatch.setenv("CONTRACTS_DIRECTORY", str(ROOT / "contracts"))
+    monkeypatch.delenv("DECISION_TYPES_DIRECTORY", raising=False)
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
+    monkeypatch.setenv("RUN_TOKEN_PRIVATE_KEY_FILE", "configured")
+    monkeypatch.setattr(
+        decision_app, "_database_connection", unit_sql_connections["decision-service"]
+    )
+    monkeypatch.setattr(decision_app, "_database_ready", lambda: True)
+    monkeypatch.setattr(decision_app.LocalRunTokenKeys, "from_pem", lambda *args: run_token_keys)
+    monkeypatch.setattr(decision_app, "_record_configuration", observe)
+    with TestClient(decision_app.create()) as client:
+        assert completed.wait(30), "startup release pass did not complete"
+        deadline = time.monotonic() + 30
+        while client.get("/readyz").status_code != 200 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert client.get("/readyz").status_code == 200
+
+    (config_copy / "rule-sets" / f"{rule}-1.0.0.yaml").unlink()
+    assert _loaded(config_copy, decision_types)
+    completed.clear()
+    application = decision_app.create()
+    with TestClient(application) as client:
+        assert completed.wait(30), "startup release pass did not complete"
+        assert client.get("/readyz").status_code == 503
+        assert not application.state.releases_ready

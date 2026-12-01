@@ -1,8 +1,10 @@
 """Tests for the decision service readiness check in section 15.5."""
 
 import asyncio
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,6 +27,11 @@ def _configure_run_token_keys(monkeypatch: pytest.MonkeyPatch) -> None:
         "from_pem",
         lambda environment, key_id, path: LocalRunTokenKeys.generate(environment, key_id),
     )
+
+
+def _mark_configuration_ready(application: object) -> None:
+    application.state.recorded_releases = app._configuration()[1]  # type: ignore[attr-defined]
+    application.state.releases_ready = True  # type: ignore[attr-defined]
 
 
 def test_readiness_without_database(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,7 +61,7 @@ def test_readiness_opens_and_closes_database(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
     monkeypatch.setattr(app.mssql_python, "connect", connect)
     application = app.create()
-    application.state.releases_ready = True
+    _mark_configuration_ready(application)
     client = TestClient(application)
     assert client.get("/readyz").status_code == 200
     connect.assert_called_once_with("configured", timeout=5)
@@ -68,7 +75,7 @@ def test_readiness_uses_configured_timeout(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("DATABASE_LOGIN_TIMEOUT_SECONDS", "3")
     monkeypatch.setattr(app.mssql_python, "connect", connect)
     application = app.create()
-    application.state.releases_ready = True
+    _mark_configuration_ready(application)
     assert TestClient(application).get("/readyz").status_code == 200
     connect.assert_called_once_with("configured", timeout=3)
 
@@ -80,7 +87,7 @@ def test_readiness_waits_for_release_recording(monkeypatch: pytest.MonkeyPatch) 
     application = app.create()
 
     assert TestClient(application).get("/readyz").status_code == 503
-    application.state.releases_ready = True
+    _mark_configuration_ready(application)
     assert TestClient(application).get("/readyz").status_code == 200
 
 
@@ -91,6 +98,7 @@ def test_release_refusal_keeps_service_unready_and_logs_only_code(
     application = app.create()
     application.state.connection_factory = Mock(return_value=connection)
     record = Mock(side_effect=ContentFreeError("refused:release-changed"))
+    monkeypatch.setattr(app, "_retained_rule_sets", Mock(return_value=True))
     monkeypatch.setattr(app.releases, "record_releases", record)
 
     assert not app._record_configuration(application)
@@ -104,6 +112,7 @@ def test_release_pass_records_all_loaded_configuration(monkeypatch: pytest.Monke
     application = app.create()
     application.state.connection_factory = Mock(return_value=connection)
     record = Mock()
+    monkeypatch.setattr(app, "_retained_rule_sets", Mock(return_value=True))
     monkeypatch.setattr(app.releases, "record_releases", record)
 
     assert app._record_configuration(application)
@@ -113,6 +122,35 @@ def test_release_pass_records_all_loaded_configuration(monkeypatch: pytest.Monke
         "hello-request@1",
     }
     connection.close.assert_called_once()
+
+
+def test_open_decisions_require_recorded_rule_sets(monkeypatch: pytest.MonkeyPatch) -> None:
+    connection = Mock()
+    connection.cursor.return_value.execute.return_value.fetchall.return_value = [("hash",)]
+    item = SimpleNamespace(content={"versions": {"ruleSets": ["hello-limits@1.2.0"]}})
+    monkeypatch.setattr(app.evidence, "get", Mock(return_value=item))
+    available = app._configuration()[1]
+    assert app._retained_rule_sets(connection, available)
+    assert not app._retained_rule_sets(connection, [])
+
+
+def test_readiness_rechecks_configuration_after_recording(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "config"
+    shutil.copytree("config", root)
+    monkeypatch.setenv("CONFIG_DIRECTORY", str(root))
+    monkeypatch.delenv("DECISION_TYPES_DIRECTORY", raising=False)
+    application = app.create()
+    _mark_configuration_ready(application)
+    assert app._configuration_ready(application)
+    rule = root / "rule-sets" / "hello-limits-1.2.0.yaml"
+    rule.write_text(
+        rule.read_text(encoding="utf-8").replace("upper: 10", "upper: 11"), encoding="utf-8"
+    )
+    assert not app._configuration_ready(application)
+    rule.unlink()
+    assert not app._configuration_ready(application)
 
 
 def test_background_passes_wait_for_release_recording(monkeypatch: pytest.MonkeyPatch) -> None:
