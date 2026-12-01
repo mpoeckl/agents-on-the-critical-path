@@ -215,7 +215,16 @@ def test_internal_run_registration_idempotency_and_refusal_retry(
     replay = client.post("/internal/v1/runs", headers=headers, json=body)
     assert replay.status_code == 201
     assert replay.json() == original.json()
-    assert verify(replay.json()["runToken"], run_keys, now=datetime.now(UTC)).run_id == claims.run_id
+    replay_claims = verify(replay.json()["runToken"], run_keys, now=datetime.now(UTC))
+    assert replay_claims.run_id == claims.run_id
+
+    invalid_conflict = client.post(
+        "/internal/v1/runs",
+        headers=headers,
+        json={**body, "agent": "hello-agent@1"},
+    )
+    assert invalid_conflict.status_code == 422
+    assert invalid_conflict.json()["type"] == "urn:problem:idempotency-conflict"
 
     conflict = client.post(
         "/internal/v1/runs",

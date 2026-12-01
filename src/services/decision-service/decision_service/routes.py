@@ -126,7 +126,7 @@ def _types(request: Request) -> dict[tuple[str, int], dict[str, Any]]:
 
 
 def _type_ref(config: dict[str, Any]) -> str:
-    return f"{config['id']}@{config['version']}"
+    return f"{config['id']}@{int(config['version']):010d}"
 
 
 def _switch_document(cursor: Any, config: dict[str, Any]) -> dict[str, bool]:
@@ -590,31 +590,6 @@ def register_run(
     """Open a run through the decision service's scoped registration interface."""
     if not isinstance(idempotency_key, str):
         raise ContentFreeError("validation")
-    if set(body) - {"caseId", "decisionType", "workflow", "requestId", "agent"}:
-        raise ContentFreeError("refused:invalid-arguments")
-    if body.get("agent") is not None:
-        raise ContentFreeError("validation")
-    try:
-        case_id = body["caseId"]
-        reference = body["decisionType"]
-        workflow = body["workflow"]
-        request_id = body.get("requestId")
-        if (
-            not isinstance(case_id, str)
-            or not is_generated_id(case_id, IdPrefix.CASE)
-            or not isinstance(reference, str)
-            or not isinstance(workflow, str)
-            or request_id is not None
-            and not isinstance(request_id, str)
-            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}", workflow) is None
-        ):
-            raise ValueError
-        type_id, separator, version_text = reference.rpartition("@")
-        if not separator or not version_text.isdigit():
-            raise ValueError
-        config = _types(request)[(type_id, int(version_text))]
-    except (KeyError, TypeError, ValueError):
-        raise ContentFreeError("validation") from None
     digest = request_hash("POST", "/internal/v1/runs", body)
     scope = IdempotencyScope(caller_hash(identity.unit), "/internal/v1/runs", idempotency_key)
     connection = _connection(request)
@@ -625,6 +600,31 @@ def register_run(
             headers = {"ETag": existing.etag} if existing.etag else None
             connection.rollback()
             return JSONResponse(existing.body, status_code=existing.status, headers=headers)
+        if set(body) - {"caseId", "decisionType", "workflow", "requestId", "agent"}:
+            raise ContentFreeError("refused:invalid-arguments")
+        if body.get("agent") is not None:
+            raise ContentFreeError("validation")
+        try:
+            case_id = body["caseId"]
+            reference = body["decisionType"]
+            workflow = body["workflow"]
+            request_id = body.get("requestId")
+            if (
+                not isinstance(case_id, str)
+                or not is_generated_id(case_id, IdPrefix.CASE)
+                or not isinstance(reference, str)
+                or not isinstance(workflow, str)
+                or request_id is not None
+                and not isinstance(request_id, str)
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}", workflow) is None
+            ):
+                raise ValueError
+            type_id, separator, version_text = reference.rpartition("@")
+            if not separator or not version_text.isdigit():
+                raise ValueError
+            config = _types(request)[(type_id, int(version_text))]
+        except (KeyError, TypeError, ValueError):
+            raise ContentFreeError("validation") from None
         run_id, token = runs.open_run(
             cursor,
             AuditWriter(SystemClock()),

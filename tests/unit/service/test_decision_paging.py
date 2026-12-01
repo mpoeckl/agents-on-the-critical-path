@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from critical_path.core.errors import ContentFreeError
 from decision_service.paging import decode_cursor, encode_cursor, filter_digest, page_size
+from decision_service.routes import _type_ref
 
 
 def test_cursor_is_bound_to_filter_digest_and_expiry() -> None:
@@ -37,3 +38,9 @@ def test_page_size_boundaries(value: int, expected: int) -> None:
 def test_page_size_out_of_range_is_validation(value: int) -> None:
     with pytest.raises(ContentFreeError, match="validation"):
         page_size(value)
+
+
+def test_decision_type_cursor_key_orders_numeric_versions() -> None:
+    versions = [{"id": "hello-decision", "version": version} for version in (1, 9, 10, 11)]
+
+    assert sorted(versions, key=_type_ref) == versions

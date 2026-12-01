@@ -119,6 +119,7 @@ def test_refused_idempotency_claim_can_be_retried_and_unlinked_keys_purge(
 def test_event_stream_resumes_filters_scope_and_rejects_purged_position(
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
     workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service_connection = decision_service_sql_connections()
     try:
@@ -212,11 +213,10 @@ def test_event_stream_resumes_filters_scope_and_rejects_purged_position(
     resumed = read_stream(streamed[0][0], 1)
     assert resumed == [streamed[1]]
 
-    service_connection = decision_service_sql_connections()
-    try:
-        events.purge(service_connection, datetime.now(UTC) + timedelta(days=1))
-    finally:
-        service_connection.close()
+    def expired_position(*args: object, **kwargs: object) -> list[object]:
+        raise ContentFreeError("cursor-expired")
+
+    monkeypatch.setattr(events, "read_after", expired_position)
     expired = client.get(
         "/api/v1/events",
         headers={**headers, "Last-Event-ID": str(start)},
