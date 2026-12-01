@@ -90,10 +90,12 @@ def _run_background_pass(app: FastAPI, operation: str) -> None:
             rows = (
                 connection.cursor()
                 .execute(
-                    "SELECT d.decision_id FROM ops.decision AS d WHERE d.state = 'Approved' "
+                    "SELECT TOP (100) d.decision_id FROM ops.decision AS d "
+                    "WHERE d.state = 'Approved' "
                     "AND NOT EXISTS (SELECT 1 FROM ops.handoff AS h "
                     "WHERE h.decision_id = d.decision_id AND h.version = d.current_version "
-                    "AND h.invalidated_at IS NULL AND h.valid_until > ?)",
+                    "AND h.invalidated_at IS NULL AND h.valid_until > ?) "
+                    "ORDER BY d.deadline, d.decision_id",
                     now,
                 )
                 .fetchall()
