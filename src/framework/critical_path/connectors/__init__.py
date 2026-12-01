@@ -1,7 +1,7 @@
 """Read connectors and action adapter contracts under section 15.4."""
 
 from critical_path.connectors.client import ConnectorClient
-from critical_path.connectors.interfaces import ActionAdapter, ReadConnector
+from critical_path.connectors.interfaces import ActionAdapter, ReadConnector, ReferenceValidator
 from critical_path.connectors.types import (
     ActionOutcome,
     ActionParameters,
@@ -13,6 +13,7 @@ from critical_path.connectors.types import (
     MatchRule,
     ObjectVersion,
     Query,
+    ReferenceCheck,
     SourceChange,
     SourceRecord,
 )
@@ -31,6 +32,8 @@ __all__ = [
     "ObjectVersion",
     "Query",
     "ReadConnector",
+    "ReferenceCheck",
+    "ReferenceValidator",
     "SourceChange",
     "SourceRecord",
 ]

@@ -52,9 +52,19 @@ def _connection(request: Request) -> Any:
 
 
 def _audit(
-    cursor: Any, event: str, outcome: str, run: _Run | None, hashes: tuple[str, ...] = ()
+    cursor: Any,
+    event: str,
+    outcome: str,
+    run: _Run | None,
+    hashes: tuple[str, ...] = (),
+    rule_sets: tuple[str, ...] | None = None,
 ) -> None:
     claims = run.claims if run else None
+    versions: dict[str, Any] = (
+        {"decisionType": claims.decision_type, "workflow": claims.workflow} if claims else {}
+    )
+    if rule_sets is not None:
+        versions["ruleSets"] = list(rule_sets)
     _WRITER.append(
         cursor,
         AuditRecord(
@@ -66,11 +76,7 @@ def _audit(
             run_id=claims.run_id if claims else None,
             decision_id=run.decision_id if run else None,
             actor={"type": "workload", "ref": "tool-gateway"},
-            versions=(
-                {"decisionType": claims.decision_type, "workflow": claims.workflow}
-                if claims
-                else {}
-            ),
+            versions=versions,
             evidence=hashes,
             outcome=outcome,
         ),

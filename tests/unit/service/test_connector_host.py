@@ -8,7 +8,7 @@ from typing import cast
 import pytest
 from connector_host.app import create
 from connector_host.sample import SqlReadConnector
-from critical_path.connectors import FeedPosition, MatchRule, Query
+from critical_path.connectors import FeedPosition, MatchRule, Query, ReferenceCheck
 from critical_path.core.errors import ContentFreeError
 from critical_path.security.labels import DataClass
 from critical_path.security.scope import AccessScope
@@ -106,6 +106,42 @@ def test_read_back_returns_whole_commits_and_preserves_candidates() -> None:
     assert db.parameters == ("handoff",)
 
 
+def test_validate_returns_only_reference_and_sender_checks() -> None:
+    db = Database(
+        [
+            ("one", 4, "team", '{"reporters":["alice"]}'),
+            ("two", 7, "other", '{"reporters":["bob"]}'),
+        ]
+    )
+    checks = SqlReadConnector(lambda: db).validate(["one", "two", "missing"], "alice")
+    assert checks == [
+        ReferenceCheck(
+            objectId="one",
+            exists=True,
+            version="4",
+            organisationalUnit="team",
+            senderPermitted=True,
+        ),
+        ReferenceCheck(
+            objectId="two",
+            exists=True,
+            version="7",
+            organisationalUnit="other",
+            senderPermitted=False,
+        ),
+        ReferenceCheck(
+            objectId="missing",
+            exists=False,
+            version=None,
+            organisationalUnit=None,
+            senderPermitted=False,
+        ),
+    ]
+    assert "fields" in db.sql
+    assert db.parameters == ("one", "two", "missing")
+    assert db.closed
+
+
 class Validator:
     def validate(self, token: str) -> ServiceIdentity:
         if token not in {"decision-service", "tool-gateway", "workflow-host"}:
@@ -124,29 +160,24 @@ def test_internal_routes_authentication_and_matrix() -> None:
     }
     changes = {"since": {"value": "0"}}
     read_back = {"match": {"handoff_id": "handoff"}}
-    paths = [("read", read), ("changes", changes), ("read-back", read_back)]
-    for path, body in paths:
+    validate = {"objectIds": ["one"], "sender": "alice"}
+    paths = [
+        ("read", read, {"decision-service", "tool-gateway"}),
+        ("changes", changes, {"decision-service", "tool-gateway"}),
+        ("read-back", read_back, {"decision-service"}),
+        ("validate", validate, {"tool-gateway"}),
+    ]
+    for path, body, allowed_units in paths:
         url = f"/internal/v1/connectors/{path}"
         assert client.post(url, json=body).status_code == 401
-        assert (
-            client.post(
-                url, json=body, headers={"Authorization": " ".join(("Bearer", "workflow-host"))}
-            ).status_code
-            == 403
-        )
-        assert (
-            client.post(
-                url, json=body, headers={"Authorization": " ".join(("Bearer", "decision-service"))}
-            ).status_code
-            == 200
-        )
-        expected = 403 if path == "read-back" else 200
-        assert (
-            client.post(
-                url, json=body, headers={"Authorization": " ".join(("Bearer", "tool-gateway"))}
-            ).status_code
-            == expected
-        )
+        for unit in ("workflow-host", "decision-service", "tool-gateway"):
+            expected = 200 if unit in allowed_units else 403
+            response = client.post(
+                url, json=body, headers={"Authorization": " ".join(("Bearer", unit))}
+            )
+            assert response.status_code == expected
+            if path == "validate" and unit == "tool-gateway":
+                assert response.json()[0]["exists"] is False
 
 
 def test_read_back_without_reference_matches_contract() -> None:

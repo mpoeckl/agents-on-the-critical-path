@@ -17,7 +17,7 @@ class Validator:
 
 
 @pytest.fixture
-def gateway():
+def gateway(monkeypatch: pytest.MonkeyPatch):
     keys = LocalRunTokenKeys.generate("test", "one")
     client = TestClient(create(service_validator=Validator(), run_keys=keys))
     claims = RunTokenClaims(
@@ -28,6 +28,20 @@ def gateway():
         None,
         AccessScope(frozenset({"unit"}), DC2, frozenset()),
     )
+    from tool_gateway import rules
+    from tool_gateway.invocations import _Run
+
+    class Connection:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(rules, "_connection", lambda request: Connection())
+    monkeypatch.setattr(
+        rules,
+        "_read_run",
+        lambda connection, claims: _Run(claims, None, "unit", "correlation"),
+    )
+    monkeypatch.setattr(rules, "_record_evaluation", lambda *args: None)
     return client, keys, claims
 
 
@@ -93,6 +107,26 @@ def test_evaluate_and_rank_run(gateway):
         ).status_code
         == 400
     )
+
+
+def test_empty_options_can_be_evaluated_and_ranked(gateway):
+    client, keys, claims = gateway
+    auth = headers("workflow-host", issue(claims, keys))
+    empty = {**body(), "options": []}
+    evaluation = client.post("/internal/v1/rules/evaluations", json=empty, headers=auth)
+    assert evaluation.status_code == 200
+    assert evaluation.json() == {
+        "ruleSets": ["hello-limits@1.2.0"],
+        "evaluations": [],
+    }
+    ranking = client.post("/internal/v1/rules/rankings", json=empty, headers=auth)
+    assert ranking.status_code == 200
+    assert ranking.json() == {
+        "ruleSets": ["hello-limits@1.2.0"],
+        "evaluations": [],
+        "ranking": [],
+        "rankingObjective": "no_unacknowledged_warning,lowest:effortHours,option_id",
+    }
 
 
 def test_recheck_and_permissions(gateway):

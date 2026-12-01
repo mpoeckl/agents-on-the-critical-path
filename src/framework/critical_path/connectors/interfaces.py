@@ -11,6 +11,7 @@ from critical_path.connectors.types import (
     FeedPosition,
     MatchRule,
     Query,
+    ReferenceCheck,
     SourceRecord,
 )
 from critical_path.security.scope import AccessScope
@@ -29,6 +30,14 @@ class ReadConnector(Protocol):
 
     def read_back(self, match: MatchRule) -> list[CommittedChange]:
         """Return all commits found by reference or object and time."""
+        ...
+
+
+class ReferenceValidator(Protocol):
+    """Validate candidate references without access scope or record content, section 11.6."""
+
+    def validate(self, object_ids: list[str], sender: str) -> list[ReferenceCheck]:
+        """Return the existence, provenance and sender permission checks."""
         ...
 
 

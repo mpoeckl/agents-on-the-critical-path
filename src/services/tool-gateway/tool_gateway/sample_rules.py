@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from critical_path.rules.blocks import Freshness, input_freshness, threshold
@@ -95,40 +96,61 @@ class HelloLimits:
         )
         fresh = config.input_fresh
         # Each record is independent: distinct confirmation times are not contradictory.
-        record_facts = [
-            fact
-            for fact in facts
-            if fact.option_id is None
-            and fact.name in fresh.names
-            and fact.source in fresh.accepted_sources.get(fact.name, [])
-        ]
+        accepted_sources = {
+            source for name in fresh.names for source in fresh.accepted_sources.get(name, [])
+        }
+        record_groups: dict[tuple[str, str | None], list[Fact]] = {}
+        for fact in facts:
+            if fact.option_id is None and fact.source in accepted_sources:
+                record_groups.setdefault((fact.source, fact.source_id), []).append(fact)
+
         fresh_results: list[RuleResult] = []
-        for fact in record_facts:
-            try:
-                if not isinstance(fact.value, str):
-                    raise ValueError
-                observed = datetime.fromisoformat(fact.value.replace("Z", "+00:00"))
-                if observed.tzinfo is None or observed.utcoffset() is None:
-                    raise ValueError
-                observed = observed.astimezone(UTC)
-            except (ValueError, OverflowError):
-                observed = None
-            confirmation = Fact(
-                fact.name, fact.value, fact.source, fact.source_id, fact.source_version, observed
-            )
-            fresh_results.append(
-                input_freshness(
-                    [confirmation],
-                    "input-fresh",
-                    names=[fact.name],
-                    accepted_sources=fresh.accepted_sources,
-                    freshness=freshness,
-                    mandatory=self._mandatory["input-fresh"],
+        for record_facts in record_groups.values():
+            confirmations = []
+            for fact in record_facts:
+                if fact.name not in fresh.names:
+                    continue
+                try:
+                    if not isinstance(fact.value, str):
+                        raise ValueError
+                    observed = datetime.fromisoformat(fact.value.replace("Z", "+00:00"))
+                    if observed.tzinfo is None or observed.utcoffset() is None:
+                        raise ValueError
+                    observed = observed.astimezone(UTC)
+                except (ValueError, OverflowError):
+                    observed = None
+                confirmations.append(
+                    Fact(
+                        fact.name,
+                        fact.value,
+                        fact.source,
+                        fact.source_id,
+                        fact.source_version,
+                        observed,
+                    )
                 )
-            )
-        if not record_facts or any(
-            not any(f.name == name for f in record_facts) for name in fresh.names
-        ):
+            if confirmations:
+                fresh_results.append(
+                    input_freshness(
+                        confirmations,
+                        "input-fresh",
+                        names=fresh.names,
+                        accepted_sources=fresh.accepted_sources,
+                        freshness=freshness,
+                        mandatory=self._mandatory["input-fresh"],
+                    )
+                )
+            else:
+                fresh_results.append(
+                    RuleResult(
+                        "input-fresh",
+                        RuleOutcome.NOT_ASSESSED,
+                        "input-missing",
+                        self._mandatory["input-fresh"],
+                        tuple(record_facts),
+                    )
+                )
+        if not fresh_results:
             fresh_results.append(
                 RuleResult(
                     "input-fresh",
@@ -137,16 +159,21 @@ class HelloLimits:
                     self._mandatory["input-fresh"],
                 )
             )
-        fresh_result = next(
-            (result for result in fresh_results if result.reason == "input-missing"),
-            next((result for result in fresh_results if result.result != RuleOutcome.PASS), None),
+        failure = next(
+            (item for item in fresh_results if item.reason == "input-missing"),
+            next((item for item in fresh_results if item.result != RuleOutcome.PASS), None),
         )
-        if fresh_result is None:
+        if failure is None:
             fresh_result = RuleResult(
                 "input-fresh",
                 RuleOutcome.PASS,
                 mandatory=self._mandatory["input-fresh"],
-                facts=tuple(record_facts),
+                facts=tuple(fact for group in record_groups.values() for fact in group),
+            )
+        else:
+            fresh_result = replace(
+                failure,
+                facts=tuple(fact for group in record_groups.values() for fact in group),
             )
         limit = config.within_limit
         return [

@@ -13,6 +13,7 @@ from critical_path.connectors import (
     MatchRule,
     ObjectVersion,
     Query,
+    ReferenceCheck,
     SourceChange,
     SourceRecord,
 )
@@ -102,6 +103,48 @@ class SqlReadConnector:
                     )
                 )
         return records
+
+    def validate(self, object_ids: list[str], sender: str) -> list[ReferenceCheck]:
+        """Check each reference and its reporter without returning fields, section 11.6."""
+        if (
+            not 1 <= len(object_ids) <= 10
+            or any(not item for item in object_ids)
+            or not sender.strip()
+        ):
+            raise ContentFreeError("validation")
+        placeholders = ", ".join("?" for _ in object_ids)
+        rows = self._select(
+            "SELECT object_id, version, organisational_unit, fields FROM sample.record "  # noqa: S608
+            f"WHERE object_id IN ({placeholders})",
+            *object_ids,
+        )
+        records = {str(row[0]): row for row in rows}
+        checks = []
+        for object_id in object_ids:
+            row = records.get(object_id)
+            if row is None:
+                checks.append(
+                    ReferenceCheck(
+                        objectId=object_id,
+                        exists=False,
+                        version=None,
+                        organisationalUnit=None,
+                        senderPermitted=False,
+                    )
+                )
+                continue
+            fields = _fields(row[3])
+            reporters = fields.get("reporters")
+            checks.append(
+                ReferenceCheck(
+                    objectId=object_id,
+                    exists=True,
+                    version=str(row[1]),
+                    organisationalUnit=row[2],
+                    senderPermitted=isinstance(reporters, list) and sender in reporters,
+                )
+            )
+        return checks
 
     def changes(self, since: FeedPosition) -> ChangeBatch:
         """Return a bounded batch after the position in order under section 11.6."""

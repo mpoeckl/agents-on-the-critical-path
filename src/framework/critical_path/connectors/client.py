@@ -16,6 +16,7 @@ from critical_path.connectors.types import (
     FeedPosition,
     MatchRule,
     Query,
+    ReferenceCheck,
     SourceRecord,
 )
 from critical_path.core.errors import ContentFreeError
@@ -112,6 +113,23 @@ class ConnectorClient:
             {"match": match.model_dump(mode="json")},
             TypeAdapter(list[CommittedChange]),
         )
+
+    def validate(self, object_ids: list[str], sender: str) -> list[ReferenceCheck]:
+        """Validate references and sender without an access scope under section 11.6."""
+        if (
+            not 1 <= len(object_ids) <= 10
+            or any(not item for item in object_ids)
+            or not sender.strip()
+        ):
+            raise ContentFreeError("validation")
+        checks = self._post(
+            "validate",
+            {"objectIds": object_ids, "sender": sender},
+            TypeAdapter(list[ReferenceCheck]),
+        )
+        if [check.object_id for check in checks] != object_ids:
+            raise ContentFreeError("source-unavailable")
+        return checks
 
     def _post(self, operation: str, body: dict[str, object], adapter: TypeAdapter[_T]) -> _T:
         try:

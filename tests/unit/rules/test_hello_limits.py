@@ -82,3 +82,15 @@ def test_out_of_range_utc_confirmation_is_missing():
     evaluation = HelloLimits(RELEASE).evaluate(["OPT-1"], facts, RELEASE.parameters, NOW)[0]
     assert not evaluation.feasible
     assert evaluation.results[1].reason == "input-missing"
+
+
+def test_every_accepted_record_requires_its_own_as_of() -> None:
+    facts = [
+        Fact("effortHours", 6, "list_hello_options", option_id="OPT-1"),
+        Fact("asOf", NOW.isoformat(), "sample-record", source_id="record-one"),
+        Fact("plannedEffort", 5, "sample-record", source_id="record-two"),
+    ]
+    evaluation = HelloLimits(RELEASE).evaluate(["OPT-1"], facts, RELEASE.parameters, NOW)[0]
+    assert not evaluation.feasible
+    assert evaluation.results[1].result == "not_assessed"
+    assert evaluation.results[1].reason == "input-missing"
