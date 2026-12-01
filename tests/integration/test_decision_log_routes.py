@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import mssql_python
 import pytest
+from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log import actors, evidence, holds
@@ -26,6 +27,9 @@ from decision_service.routes import _NoActionCancellations, audit_export_pass
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
+
+from tests.integration.decision_test_support import seed_protocol_record
+from tests.integration.test_operational_decisions import _approve_and_hand_off, _protocol_submission
 
 ROOT = Path(__file__).resolve().parents[2]
 _DECISION_ACTOR = {"type": "system", "ref": "decision-service"}
@@ -623,6 +627,185 @@ def _create_proposed_decision(
     finally:
         evidence_connection.close()
     return case_id, str(proposal["decisionId"])
+
+
+def _approve_proposed_decision(
+    client: TestClient,
+    decision_id: str,
+    approver_token: str,
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> str:
+    headers = {"Authorization": "Bearer " + approver_token}
+    decision = client.get(f"/api/v1/decisions/{decision_id}", headers=headers)
+    assert decision.status_code == 200
+    proposal = client.get(f"/api/v1/decisions/{decision_id}/versions/1", headers=headers)
+    assert proposal.status_code == 200
+    response = client.post(
+        f"/api/v1/decisions/{decision_id}/approvals",
+        headers={
+            **headers,
+            "Idempotency-Key": "actor-reference-approval-" + uuid4().hex,
+            "If-Match": decision.headers["ETag"],
+        },
+        json={
+            "version": 1,
+            "contentHash": proposal.json()["contentHash"],
+            "selectedOption": "OPT-1",
+            "acknowledgements": [],
+            "reason": "The option is appropriate.",
+        },
+    )
+    assert response.status_code == 200, response.text
+    connection = sql_connections()
+    try:
+        row = (
+            connection.cursor()
+            .execute(
+                "SELECT actor_ref FROM ops.approval WHERE decision_id = ? "
+                "AND version = 1 AND kind = N'approval' AND replaced_at IS NULL",
+                decision_id,
+            )
+            .fetchone()
+        )
+        assert row is not None
+        return str(row[0])
+    finally:
+        connection.close()
+
+
+@pytest.mark.integration
+def test_actor_reference_resolution_uses_auditor_approver_and_handoff_roles(
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    protocol_connectors: ConnectorClient,
+) -> None:
+    client = TestClient(decision_service_app.create())
+    client.app.state.connection_factory = decision_service_sql_connections
+    object_ids = {
+        "approver": str(uuid4()),
+        "second-approver": str(uuid4()),
+        "outsider": str(uuid4()),
+        "committer": str(uuid4()),
+        "auditor": str(uuid4()),
+    }
+
+    class ActorReferenceUsers:
+        def validate(self, token: str) -> UserIdentity:
+            roles_and_units = {
+                "approver": ({"HelloApprover"}, "unit-a"),
+                "second-approver": ({"HelloApprover"}, "unit-a"),
+                "outsider": ({"HelloApprover"}, "unit-b"),
+                "committer": ({"HelloCommitter"}, "unit-a"),
+                "unit-7-committer": ({"HelloCommitter"}, "unit-7"),
+                "auditor": ({"Auditor"}, "unit-a"),
+            }
+            roles, unit = roles_and_units[token]
+            return UserIdentity(
+                object_ids.get(token, "handoff-committer"),
+                frozenset(roles),
+                {"unit": (unit,), "clearance": "DC4"},
+                datetime.now(UTC) + timedelta(minutes=2),
+            )
+
+    client.app.state.user_validator = ActorReferenceUsers()
+    case_id, decision_id = _create_proposed_decision(
+        "unit-a",
+        decision_service_sql_connections,
+        workflow_host_sql_connections,
+        unit_sql_connections,
+    )
+    actor_ref = _approve_proposed_decision(client, decision_id, "approver", sql_connections)
+
+    def resolve(token: str, reference: str, *, allowed: bool) -> str | None:
+        correlation_id = new_id(IdPrefix.CORRELATION)
+        response = client.get(
+            f"/api/v1/log/actor-references/{reference}",
+            headers={
+                "Authorization": "Bearer " + token,
+                "X-Correlation-Id": correlation_id,
+            },
+        )
+        if allowed:
+            assert response.status_code == 200, response.text
+            return response.json()["directoryObjectId"]
+        assert response.status_code == 403
+        assert response.json()["type"] == "urn:problem:forbidden"
+        audit = sql_connections()
+        try:
+            denied = (
+                audit.cursor()
+                .execute(
+                    "SELECT 1 FROM log.audit_record WHERE event_type = N'access.denied' "
+                    "AND correlation_id = ?",
+                    correlation_id,
+                )
+                .fetchone()
+            )
+            assert denied is not None
+        finally:
+            audit.close()
+        return None
+
+    assert resolve("auditor", actor_ref, allowed=True) == object_ids["approver"]
+    assert resolve("second-approver", actor_ref, allowed=True) == object_ids["approver"]
+    assert resolve("outsider", actor_ref, allowed=False) is None
+    assert resolve("committer", actor_ref, allowed=False) is None
+
+    object_id = f"actor-reference-{uuid4().hex}"
+    seed_protocol_record(sql_connections, object_id)
+    now = datetime.now(UTC)
+    handoff_case, handoff_decision, _, _, _ = _approve_and_hand_off(
+        unit_sql_connections,
+        client.app.state.decision_types,
+        object_id=object_id,
+        now=now,
+        submission=_protocol_submission(object_id),
+        connectors=protocol_connectors,
+    )
+    assert handoff_case != case_id
+    approval = (
+        sql_connections()
+        .cursor()
+        .execute(
+            "SELECT actor_ref FROM ops.approval WHERE decision_id = ? "
+            "AND version = 1 AND kind = N'approval' AND replaced_at IS NULL",
+            handoff_decision,
+        )
+        .fetchone()
+    )
+    assert approval is not None
+    handoff_actor_ref = str(approval[0])
+    mapping = (
+        sql_connections()
+        .cursor()
+        .execute(
+            "SELECT directory_object_id FROM log.actor_mapping WHERE actor_ref = ?",
+            handoff_actor_ref,
+        )
+        .fetchone()
+    )
+    assert mapping is not None
+    assert resolve("unit-7-committer", handoff_actor_ref, allowed=True) == str(mapping[0])
+
+    audit = sql_connections()
+    try:
+        resolved = (
+            audit.cursor()
+            .execute(
+                "SELECT COUNT(*) FROM log.audit_record "
+                "WHERE event_type = N'actor-reference.resolved' "
+                "AND subject_ref IN (?, ?)",
+                actor_ref,
+                handoff_actor_ref,
+            )
+            .fetchone()
+        )
+        assert resolved is not None
+        assert int(resolved[0]) == 3
+    finally:
+        audit.close()
 
 
 @pytest.mark.integration

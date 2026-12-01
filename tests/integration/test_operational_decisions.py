@@ -14,7 +14,6 @@ from uuid import uuid4
 import mssql_python
 import pytest
 from connector_host.app import create as create_connector_app
-from connector_host.sample import SqlReadConnector
 from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
@@ -38,11 +37,12 @@ from critical_path.decisions import (
 )
 from critical_path.decisions.config import load_decision_types
 from critical_path.security.run_tokens import LocalRunTokenKeys
-from critical_path.security.service_tokens import ServiceIdentity
 from critical_path.security.user_tokens import UserIdentity
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
+
+from tests.integration.decision_test_support import ConnectorServiceValidator, seed_protocol_record
 
 pytestmark = pytest.mark.integration
 NOW = datetime(2026, 11, 30, tzinfo=UTC)
@@ -1088,42 +1088,6 @@ class ProtocolRules:
         return result
 
 
-class ConnectorServiceValidator:
-    def validate(self, token: str) -> ServiceIdentity:
-        return ServiceIdentity("decision-service", "local", "connector-test")
-
-
-@pytest.fixture
-def protocol_connectors(
-    connector_host_sql_connections: Callable[[], mssql_python.Connection],
-    tmp_path: Path,
-) -> Any:
-    token_file = tmp_path / "connector-token"
-    token_file.write_text("service-token", encoding="utf-8")
-    app = create_connector_app(
-        connector=SqlReadConnector(connector_host_sql_connections),
-        service_validator=ConnectorServiceValidator(),
-    )
-    with TestClient(app, base_url="https://connector-host") as client:
-        connector_client = ConnectorClient("https://connector-host", token_file, client=client)
-        yield connector_client
-        connector_client.close()
-
-
-def _seed_protocol_record(
-    sql_connections: Callable[[], mssql_python.Connection], object_id: str
-) -> None:
-    connection = sql_connections()
-    connection.cursor().execute(
-        "INSERT INTO sample.record (object_id, source_id, organisational_unit, data_class, "
-        "restrictions, version, planned_effort, handoff_id, author, committed_at, fields) "
-        "VALUES (?, 'sample-record', 'unit-7', 1, '[]', 1, 5, NULL, 'seed', "
-        "TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00'), '{\"plannedEffort\":5}')",
-        object_id,
-    )
-    connection.commit()
-
-
 def _protocol_submission(object_id: str, *, value: int = 6, version: str = "1") -> dict[str, Any]:
     proposal = _proposal()
     proposal["citations"] = []
@@ -1208,7 +1172,7 @@ def test_recheck_readback_and_reconciliation_use_committer_evidence(
     """Reconcile only database change evidence, sections 5.3 and 5.4."""
     now = datetime.now(UTC)
     object_id = f"m25:{uuid4().hex}"
-    _seed_protocol_record(sql_connections, object_id)
+    seed_protocol_record(sql_connections, object_id)
     _case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
         unit_sql_connections,
         decision_types,
@@ -1314,7 +1278,7 @@ def test_recheck_failure_supersedes_or_leaves_approval_pending(
 ) -> None:
     now = datetime.now(UTC)
     object_id = f"m25:{uuid4().hex}"
-    _seed_protocol_record(sql_connections, object_id)
+    seed_protocol_record(sql_connections, object_id)
     case_id, decision_id = _queued_decision(
         unit_sql_connections,
         decision_types,
@@ -1398,7 +1362,7 @@ def test_correction_creates_a_new_version_after_deviation(
 ) -> None:
     now = datetime.now(UTC)
     object_id = f"m25:{uuid4().hex}"
-    _seed_protocol_record(sql_connections, object_id)
+    seed_protocol_record(sql_connections, object_id)
     case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
         unit_sql_connections,
         decision_types,
@@ -1501,7 +1465,7 @@ def test_committer_confirmation_schedules_one_readback(
 ) -> None:
     now = datetime.now(UTC)
     object_id = f"m25:{uuid4().hex}"
-    _seed_protocol_record(sql_connections, object_id)
+    seed_protocol_record(sql_connections, object_id)
     _case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
         unit_sql_connections,
         decision_types,
@@ -1592,7 +1556,7 @@ def test_observed_commit_supersedes_dependent_open_decision(
 ) -> None:
     now = datetime.now(UTC)
     object_id = f"m25:{uuid4().hex}"
-    _seed_protocol_record(sql_connections, object_id)
+    seed_protocol_record(sql_connections, object_id)
     _case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
         unit_sql_connections,
         decision_types,
@@ -1655,7 +1619,7 @@ def test_late_commit_conflicts_with_superseded_handoff_and_supersedes_current_ve
 ) -> None:
     now = datetime.now(UTC)
     object_id = f"m25:{uuid4().hex}"
-    _seed_protocol_record(sql_connections, object_id)
+    seed_protocol_record(sql_connections, object_id)
     case_id, decision_id, _proposal_body, earlier_handoff, cancellations = _approve_and_hand_off(
         unit_sql_connections,
         decision_types,
