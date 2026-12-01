@@ -5,10 +5,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-import yaml  # type: ignore[import-untyped]
-
+from critical_path.core.configuration import load_yaml
 from critical_path.rules.model import CapabilityContract, CapabilityInput, JSONValue
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
@@ -38,19 +36,6 @@ _CONTRACT_FIELDS = {
     "whenContradictory",
     "goldenTests",
 }
-
-
-class _UniqueKeyLoader(yaml.SafeLoader):  # type: ignore[misc]
-    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
-        """Reject ambiguous YAML mappings under section 13.4."""
-        self.flatten_mapping(node)
-        mapping: dict[Any, Any] = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if key in mapping:
-                raise ValueError
-            mapping[key] = self.construct_object(value_node, deep=deep)
-        return mapping
 
 
 @dataclass(frozen=True)
@@ -223,13 +208,13 @@ def load_rule_sets(directory: str | Path) -> dict[tuple[str, str], RuleSetReleas
     releases: dict[tuple[str, str], RuleSetRelease] = {}
     for path in sorted(Path(directory).glob("*.yaml")):
         try:
-            data = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)  # noqa: S506
+            data = load_yaml(path)
             release = _load_release(data, path.name)
             key = (release.identifier, release.version)
             if key in releases:
                 raise ValueError
             releases[key] = release
-        except (yaml.YAMLError, ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError):
             raise ValueError("Invalid or duplicate rule-set configuration") from None
     return releases
 

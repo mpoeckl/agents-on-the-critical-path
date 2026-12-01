@@ -3,10 +3,8 @@
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-import yaml  # type: ignore[import-untyped]
-
+from critical_path.core.configuration import load_yaml
 from critical_path.core.errors import ContentFreeError
 from critical_path.rules.ranking import Objective, parse_objective
 
@@ -23,19 +21,6 @@ _FIELDS = {
     "rankingObjective",
 }
 _APPLIES_TO = {"new-proposals", "open-decisions"}
-
-
-class _UniqueKeyLoader(yaml.SafeLoader):  # type: ignore[misc]
-    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
-        """Reject ambiguous YAML mappings under section 13.4."""
-        self.flatten_mapping(node)
-        mapping: dict[Any, Any] = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if key in mapping:
-                raise ValueError
-            mapping[key] = self.construct_object(value_node, deep=deep)
-        return mapping
 
 
 @dataclass(frozen=True)
@@ -131,7 +116,7 @@ def load_workflow_definitions(
     definitions: dict[tuple[str, int], WorkflowDefinition] = {}
     for path in sorted(Path(directory).glob("*.yaml")):
         try:
-            data = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)  # noqa: S506
+            data = load_yaml(path)
             definition = _load_definition(data, path.name)
             key = (definition.workflow, definition.version)
             if (
@@ -155,7 +140,7 @@ def load_workflow_definitions(
             ):
                 raise ValueError
             definitions[key] = definition
-        except (yaml.YAMLError, ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError):
             raise ValueError("Invalid or duplicate workflow definition") from None
 
     active_by_workflow: dict[str, WorkflowDefinition] = {}

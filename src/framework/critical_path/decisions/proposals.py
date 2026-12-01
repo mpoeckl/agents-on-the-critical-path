@@ -19,7 +19,7 @@ from critical_path.decision_log import evidence
 from critical_path.decision_log._database import Connection, Cursor
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
-from critical_path.decisions import cases, events, switches
+from critical_path.decisions import cases, events, releases, supersession, switches
 from critical_path.decisions.interfaces import ActionCancellations
 from critical_path.security.labels import DataClass, Label, combine
 
@@ -216,6 +216,7 @@ def _submit(
             raise ContentFreeError("not-found")
         return stored.content
 
+    superseded_by_release = releases.superseded_by_release(cursor, versions)
     locked_run = cursor.execute(
         "SELECT run_id FROM ops.run WITH (UPDLOCK, HOLDLOCK) WHERE run_id = ?", run_id
     ).fetchone()
@@ -359,6 +360,16 @@ def _submit(
         unit="decision-service",
         state_sequence=sequence,
     )
+    if superseded_by_release:
+        supersession.supersede_with_cursor(
+            cursor,
+            decision_id=decision_id,
+            reason="supersession",
+            writer=writer,
+            clock=clock,
+            cancellations=cancellations,
+        )
+        return proposal
     feasible = bool(approvals)
     next_state = "AwaitingDecision" if feasible else "Escalated"
     sequence = int(sequence) + 1

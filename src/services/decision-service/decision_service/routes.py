@@ -2980,6 +2980,9 @@ def submit_proposal(
             cancellations=DecisionActionCancellations(writer),
         )
         return result
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 
