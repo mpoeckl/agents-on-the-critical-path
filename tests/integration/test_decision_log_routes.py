@@ -209,3 +209,125 @@ def _route_request(
             connection.close()
         return f"/api/v1/log/legal-holds/{hold_id}", None, None
     raise AssertionError(f"Unknown operation fixture: {path}")
+
+
+@pytest.mark.integration
+def test_evidence_without_clearance_is_denied_and_audited(
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    connection = decision_service_sql_connections()
+    try:
+        hash_value = evidence.put(
+            connection.cursor(),
+            content={"test": "restricted"},
+            kind="input-snapshot",
+            data_class="DC3",
+            access_attributes={"unit": "unit-a", "restrictions": []},
+            case_id=None,
+            decision_type=None,
+            retention_rule="integration-retention",
+            retain_until=datetime.now(UTC) + timedelta(days=1),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    correlation_id = new_id(IdPrefix.CORRELATION)
+    client = TestClient(decision_service_app.create())
+
+    class LowClearanceAuditor:
+        def validate(self, token: str) -> UserIdentity:
+            return UserIdentity(
+                "low-clearance-auditor",
+                frozenset({"Auditor"}),
+                {"unit": ("unit-a",), "clearance": "DC1"},
+                datetime.now(UTC) + timedelta(minutes=2),
+            )
+
+    client.app.state.connection_factory = decision_service_sql_connections
+    client.app.state.user_validator = LowClearanceAuditor()
+    response = client.get(
+        f"/api/v1/evidence/{hash_value}",
+        headers={
+            "Authorization": "Bearer " + "token",
+            "X-Correlation-Id": correlation_id,
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.json()["type"] == "urn:problem:evidence-not-visible"
+    audit = sql_connections()
+    try:
+        assert (
+            audit.cursor()
+            .execute(
+                "SELECT 1 FROM log.audit_record WHERE event_type = N'access.denied' "
+                "AND correlation_id = ?",
+                correlation_id,
+            )
+            .fetchone()
+            is not None
+        )
+    finally:
+        audit.close()
+
+
+@pytest.mark.integration
+def test_deleted_evidence_returns_its_audit_record(
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    expired_at = datetime.now(UTC) - timedelta(days=1)
+    connection = decision_service_sql_connections()
+    try:
+        hash_value = evidence.put(
+            connection.cursor(),
+            content={"test": "expired"},
+            kind="input-snapshot",
+            data_class="DC1",
+            access_attributes={"unit": "unit-a", "restrictions": []},
+            case_id=None,
+            decision_type=None,
+            retention_rule="integration-retention",
+            retain_until=expired_at,
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    retention = unit_sql_connections["retention-job"]()
+    try:
+        assert (
+            evidence.delete_due(
+                retention,
+                AuditWriter(SystemClock()),
+                datetime.now(UTC),
+                100,
+            )
+            >= 1
+        )
+    finally:
+        retention.close()
+
+    client = TestClient(decision_service_app.create())
+
+    class Auditor:
+        def validate(self, token: str) -> UserIdentity:
+            return UserIdentity(
+                "evidence-auditor",
+                frozenset({"Auditor"}),
+                {"unit": ("unit-a",), "clearance": "DC4"},
+                datetime.now(UTC) + timedelta(minutes=2),
+            )
+
+    client.app.state.connection_factory = decision_service_sql_connections
+    client.app.state.user_validator = Auditor()
+    response = client.get(
+        f"/api/v1/evidence/{hash_value}",
+        headers={"Authorization": "Bearer " + "token"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["eventType"] == "evidence.deleted"
+    assert response.json()["evidence"] == [hash_value]
