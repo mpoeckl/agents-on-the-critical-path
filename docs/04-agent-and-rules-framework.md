@@ -276,7 +276,7 @@ Each rule returns one of four results for an option:
 
 ### Generic building blocks
 
-The framework provides parameterised building blocks for checks that recur across use cases. A rule set composes them with its own parameters and adds rules of its own behind the same interface where no block fits. Each block returns the result model above, names the facts it used and returns `not_assessed` when an input is missing, stale or contradictory.
+The framework provides parameterised building blocks for checks that recur across use cases. A rule set composes them with its own parameters and adds rules of its own behind the same interface where no block fits. Each block returns the result model above, names the facts it used and returns `not_assessed` when an input is missing, stale or contradictory. An input is stale when it is older than the maximum age that the rule set declares for its source; an input of such a source without an observation time counts as missing, and inputs of sources without a declared maximum age are not checked for age.
 
 | Building block | Checks | Parameters | Typical results |
 | --- | --- | --- | --- |
