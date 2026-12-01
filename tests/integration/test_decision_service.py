@@ -691,6 +691,7 @@ def test_authorisation_run_registration_and_proposal_replay(
     approved = client.post(approval_path, headers=approval_headers, json=approval_body)
     assert approved.status_code == 200, approved.json()
     _validate_contract("decision", approved.json())
+    assert approved.headers["ETag"] != consent_etag
     retry = client.post(approval_path, headers=approval_headers, json=approval_body)
     assert retry.status_code == approved.status_code
     assert retry.headers["ETag"] == approved.headers["ETag"]
@@ -706,6 +707,22 @@ def test_authorisation_run_registration_and_proposal_replay(
     )
     assert stale.status_code == 412
     assert stale.json()["type"] == "urn:problem:state-conflict"
+    audit = sql_connections()
+    try:
+        assert (
+            audit.cursor()
+            .execute(
+                "SELECT COUNT(*) FROM ops.approval WHERE decision_id = ? AND kind = 'approval'",
+                decision_id,
+            )
+            .fetchone()[0]
+            == 1
+        )
+        current = client.get(decision_path, headers=approver_headers)
+        assert current.headers["ETag"] == approved.headers["ETag"]
+        assert current.json() == approved.json()
+    finally:
+        audit.close()
     missing_precondition = client.post(
         approval_path,
         headers={
