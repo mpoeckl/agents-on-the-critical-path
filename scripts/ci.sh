@@ -16,7 +16,7 @@ if [ -f pyproject.toml ]; then
   uv run pytest -m "not integration" -q
 
   if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
-    for service in decision-service connector-host; do
+    for service in decision-service connector-host action-executor; do
       echo "$service image"
       docker build -f src/services/Dockerfile --build-arg SERVICE="$service" \
         -t "critical-path-$service-ci" .

@@ -227,6 +227,32 @@ def workflow_host_sql_connections(
         connection.close()
 
 
+@pytest.fixture
+def action_executor_sql_connections(
+    inner_loop_settings: dict[str, str],
+    inner_loop_database: str,
+    decision_log_writers: dict[str, tuple[str, str]],
+) -> Iterator[Callable[[], mssql_python.Connection]]:
+    """Provide fresh connections under the action-executor identity."""
+    connections: list[mssql_python.Connection] = []
+    login, password = decision_log_writers["action-executor"]
+
+    def create() -> mssql_python.Connection:
+        connection = connect_sql(
+            inner_loop_settings,
+            inner_loop_database,
+            False,
+            login,
+            password,
+        )
+        connections.append(connection)
+        return connection
+
+    yield create
+    for connection in connections:
+        connection.close()
+
+
 @pytest.fixture(scope="session")
 def decision_log_verifier(
     inner_loop_settings: dict[str, str], inner_loop_database: str
