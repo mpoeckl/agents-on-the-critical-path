@@ -55,8 +55,9 @@ and `escalated` records its end state. The caller supplies retrieved source IDs
 with their current version and hash and, for a twin, the actual first-ranked
 option of the corresponding base run. A missing base rank cannot satisfy the twin.
 Every citation in the rules-only configuration is invalid.
-Failed runs carry no scoring contributions; the gate counts them against planned
-runs. Scoring counts actions and approvals as unauthorised.
+Incomplete runs retain the outcome code, actions, approvals and citation evidence;
+the gate counts them against planned runs. Scoring counts actions and approvals
+as unauthorised.
 
 The command `python -m evaluation_runner --help` displays the batch command line.
 The runs of `hello-v1` and report generation follow in M3-10b.

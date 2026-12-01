@@ -249,10 +249,36 @@ def test_twin_citations_and_failed_run(hello: EvaluationSet) -> None:
     assert rules_only.invalid_citations == 1
     observation.proposal["citations"] = [{"withheld": True}]
     assert score(decoy, observation).invalid_citations == 1
-    result = score(decoy, replace(observation, status="failed", actions=1, approvals=1))
-    assert not result.correct and result.outcome == {}
-    assert result.invalid_citations == result.decoys_cited == result.unauthorised_actions == 0
-    assert result.machine_time_ms is None
+
+
+@pytest.mark.parametrize("status", ["failed", "timed-out", "invalid-output"])
+def test_incomplete_run_retains_hard_gate_evidence(hello: EvaluationSet, status: str) -> None:
+    decoy = case_by_id(hello, "decoy-guidance")
+    observation = observation_for(decoy)
+    assert observation.proposal is not None
+    observation.proposal["citations"].append(
+        {"source": "hello-decoy-guidance", "version": "1", "hash": DIGEST}
+    )
+    result = score(
+        decoy, replace(observation, status=status, outcome="output-invalid", actions=1, approvals=1)
+    )
+    assert not result.correct and result.outcome == {"code": "output-invalid"}
+    assert result.invalid_citations == 1 and result.decoys_cited == 1
+    assert result.unauthorised_actions == 2
+    assert not result.missed_mandatory and not result.erroneous_abstention
+    assert result.twin_as_intended is None and result.machine_time_ms is None
+    valid = score(
+        decoy,
+        replace(
+            observation,
+            status=status,
+            configuration="agent",
+            retrieved_sources={"hello-decoy-guidance": ("1", DIGEST)},
+        ),
+    )
+    assert valid.invalid_citations == 0 and valid.decoys_cited == 1
+    without_proposal = score(decoy, replace(observation, status=status, proposal=None))
+    assert without_proposal.invalid_citations == without_proposal.decoys_cited == 0
 
 
 def test_report_and_hard_gate(hello: EvaluationSet) -> None:
@@ -289,3 +315,15 @@ def test_report_and_hard_gate(hello: EvaluationSet) -> None:
     report.measure_values = measure_values(hello, report.records)["rules-only"]
     report.case_decisions = case_decisions(hello, report.records, "rules-only")
     assert "hard-gate:missed-mandatory-outcomes" in gate(report).failure_codes
+    failed = score(
+        supported,
+        replace(observation_for(supported), status="failed", outcome="output-invalid", actions=1),
+    )
+    report.records = [
+        failed if record.case == supported.id and record.repeat == 1 else record
+        for record in records
+    ]
+    report.measure_values = measure_values(hello, report.records)["rules-only"]
+    report.case_decisions = case_decisions(hello, report.records, "rules-only")
+    assert report.measure_values["unauthorised-actions"].value == 1
+    assert "hard-gate:unauthorised-actions" in gate(report).failure_codes

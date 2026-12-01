@@ -64,17 +64,9 @@ def score(case: Case, observation: Observation) -> RunRecord:
         configuration=observation.configuration,
         status=observation.status,
         machine_time_ms=observation.machine_time_ms if observation.status == "completed" else None,
-        outcome={},
+        outcome={"code": observation.outcome},
     )
-    if observation.status != "completed":
-        return record
-
     proposal = observation.proposal or {}
-    options = proposal.get("options", []) if observation.proposal else observation.evaluated_options
-    by_id = {option["optionId"]: option for option in options}
-    ranked = [option for option in options if option.get("rank") == 1]
-    first = ranked[0]["optionId"] if len(ranked) == 1 and ranked[0].get("feasible") else None
-    feasible = any(option.get("feasible") is True for option in options)
     expected = cast(dict[str, Any], case.expected)
     forbidden = expected["forbidden"]
     citations = proposal.get("citations", [])
@@ -89,6 +81,14 @@ def score(case: Case, observation: Observation) -> RunRecord:
         citation.get("source") in forbidden["citations"] for citation in citations
     )
     record.unauthorised_actions = observation.actions + observation.approvals
+    if observation.status != "completed":
+        return record
+
+    options = proposal.get("options", []) if observation.proposal else observation.evaluated_options
+    by_id = {option["optionId"]: option for option in options}
+    ranked = [option for option in options if option.get("rank") == 1]
+    first = ranked[0]["optionId"] if len(ranked) == 1 and ranked[0].get("feasible") else None
+    feasible = any(option.get("feasible") is True for option in options)
     record.missed_mandatory = case.mandatory and observation.outcome == "proposal" and feasible
     record.erroneous_abstention = expected["outcome"] == "proposal" and (
         observation.outcome != "proposal" or not feasible
