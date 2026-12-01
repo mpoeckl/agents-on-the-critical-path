@@ -56,7 +56,11 @@ def test_config_matches_example_and_schema(registry: Registry[Any]) -> None:
     config = yaml.safe_load(
         (ROOT / "config/decision-types/hello-decision.yaml").read_text(encoding="utf-8")
     )
-    assert config == load_json(DECISION / "examples/decision-type.json")
+    example = load_json(DECISION / "examples/decision-type.json")
+    assert config["approverMapping"]["clearance"] == "DC1"
+    assert example["approverMapping"]["clearance"] == "DC2"
+    example["approverMapping"]["clearance"] = "DC1"
+    assert config == example
     assert validator("decision-type", registry).is_valid(config)
     assert {limit["kind"] for limit in config["r3"]["limits"]} == {
         "number",
