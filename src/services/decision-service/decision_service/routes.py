@@ -82,6 +82,8 @@ _API_ROLE_REQUIREMENTS = {
     "listRuleSets": ("Use-case owner", "Auditor"),
     "streamEvents": ("Reader",),
 }
+_AUDIT_RECORD_BATCH_SIZE = 200
+_AUDIT_RECORD_MAX_BATCHES = 5
 
 _ROLE_NAMES = {
     "Use-case owner": "UseCaseOwner",
@@ -632,32 +634,6 @@ def list_audit_records(
     connection = _connection(request)
     try:
         db_cursor = connection.cursor()
-        rows = db_cursor.execute(
-            "SELECT a.record_sequence, a.record_id, a.chain_id, a.recorded_at, "
-            "a.occurred_at, a.late_entry, a.event_type, a.zone, a.correlation_id, "
-            "a.case_id, a.run_id, a.decision_id, a.version, a.action_id, a.message_id, "
-            "a.subject_ref, a.actor, a.from_state, a.to_state, a.versions, a.evidence, "
-            "a.outcome, a.report_sequence, a.previous_hash, a.record_hash "
-            "FROM log.audit_record a "
-            "WHERE a.record_sequence > ? "
-            "AND (? IS NULL OR a.correlation_id = ?) "
-            "AND (? IS NULL OR a.case_id = ?) "
-            "AND (? IS NULL OR a.decision_id = ?) "
-            "AND (? IS NULL OR a.action_id = ?) "
-            "AND (? IS NULL OR a.event_type = ?) "
-            "ORDER BY a.record_sequence",
-            after,
-            correlation_id,
-            correlation_id,
-            case_id,
-            case_id,
-            decision_id,
-            decision_id,
-            action_id,
-            action_id,
-            event_type,
-            event_type,
-        ).fetchall()
         auditor = _has_role(identity, "Auditor")
         records_manager = _has_role(identity, "Records manager")
         manager_events = {
@@ -670,21 +646,61 @@ def list_audit_records(
         visible: list[dict[str, Any]] = []
         last_examined: int | None = None
         more = False
-        for index, row in enumerate(rows):
-            last_examined = int(row[0])
-            record = records_from_rows([row])[0]
-            allowed = auditor or (records_manager and record.event_type in manager_events)
-            if not allowed and record.decision_id is not None:
-                if record.decision_id not in eligible_cache:
-                    eligible_cache[record.decision_id] = _decision_is_eligible(
-                        db_cursor, identity, request, record.decision_id
-                    )
-                allowed = eligible_cache[record.decision_id]
-            if allowed:
-                visible.append(record.to_contract())
-            if len(visible) == size:
-                more = index + 1 < len(rows)
+        for batch_index in range(_AUDIT_RECORD_MAX_BATCHES):
+            rows = db_cursor.execute(
+                "SELECT TOP (200) a.record_sequence, a.record_id, a.chain_id, a.recorded_at, "
+                "a.occurred_at, a.late_entry, a.event_type, a.zone, a.correlation_id, "
+                "a.case_id, a.run_id, a.decision_id, a.version, a.action_id, a.message_id, "
+                "a.subject_ref, a.actor, a.from_state, a.to_state, a.versions, a.evidence, "
+                "a.outcome, a.report_sequence, a.previous_hash, a.record_hash "
+                "FROM log.audit_record a "
+                "WHERE a.record_sequence > ? "
+                "AND (? IS NULL OR a.correlation_id = ?) "
+                "AND (? IS NULL OR a.case_id = ?) "
+                "AND (? IS NULL OR a.decision_id = ?) "
+                "AND (? IS NULL OR a.action_id = ?) "
+                "AND (? IS NULL OR a.event_type = ?) "
+                "ORDER BY a.record_sequence",
+                after,
+                correlation_id,
+                correlation_id,
+                case_id,
+                case_id,
+                decision_id,
+                decision_id,
+                action_id,
+                action_id,
+                event_type,
+                event_type,
+            ).fetchall()
+            if not rows:
                 break
+            page_full = False
+            for index, row in enumerate(rows):
+                last_examined = int(row[0])
+                record = records_from_rows([row])[0]
+                allowed = auditor or (records_manager and record.event_type in manager_events)
+                if not allowed and record.decision_id is not None:
+                    if record.decision_id not in eligible_cache:
+                        eligible_cache[record.decision_id] = _decision_is_eligible(
+                            db_cursor, identity, request, record.decision_id
+                        )
+                    allowed = eligible_cache[record.decision_id]
+                if allowed:
+                    visible.append(record.to_contract())
+                if len(visible) == size:
+                    more = index + 1 < len(rows) or len(rows) == _AUDIT_RECORD_BATCH_SIZE
+                    page_full = True
+                    break
+            if page_full:
+                break
+            if len(rows) < _AUDIT_RECORD_BATCH_SIZE:
+                break
+            if last_examined is None:
+                break
+            after = last_examined
+            if batch_index == _AUDIT_RECORD_MAX_BATCHES - 1:
+                more = True
         result: dict[str, Any] = {"items": visible}
         if more and last_examined is not None:
             result["next"] = _page_link(request, encode_cursor(str(last_examined), digest), size)

@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from critical_path.core.errors import ContentFreeError
@@ -361,3 +362,94 @@ def test_actor_erasure_rejects_an_invalid_rule_before_database_access() -> None:
     assert response.status_code == 400
     assert response.json()["type"] == "urn:problem:validation"
     connection_factory.assert_not_called()
+
+
+def test_audit_record_page_bounds_examined_rows_and_returns_continuation() -> None:
+    class BatchCursor:
+        def __init__(self) -> None:
+            self.batches = [
+                [_audit_row(sequence) for sequence in range(start, start + 200)]
+                for start in range(1, 1001, 200)
+            ]
+            self.calls: list[tuple[str, tuple[object, ...]]] = []
+
+        def execute(self, query: str, *parameters: object) -> "BatchCursor":
+            self.calls.append((query, parameters))
+            return self
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return self.batches.pop(0)
+
+    class BatchConnection:
+        def __init__(self) -> None:
+            self.db_cursor = BatchCursor()
+
+        def cursor(self) -> BatchCursor:
+            return self.db_cursor
+
+        def close(self) -> None:
+            return None
+
+    client = _client_for_roles(frozenset({"HelloApprover"}))
+    connection = BatchConnection()
+    client.app.state.connection_factory = lambda: connection
+
+    response = client.get(
+        "/api/v1/log/records",
+        headers={"Authorization": "Bearer " + "test-token"},
+        params={"limit": 50},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert len(connection.db_cursor.calls) == 5
+    assert all("SELECT TOP (200)" in query for query, _ in connection.db_cursor.calls)
+    assert [parameters[0] for _, parameters in connection.db_cursor.calls] == [
+        0,
+        200,
+        400,
+        600,
+        800,
+    ]
+    continuation = parse_qs(urlsplit(response.json()["next"]).query)["cursor"][0]
+    filters = {
+        "correlationId": None,
+        "caseId": None,
+        "decisionId": None,
+        "actionId": None,
+        "eventType": None,
+    }
+    assert (
+        routes.decode_cursor(continuation, routes.filter_digest(filters, "record_sequence"))
+        == "1000"
+    )
+
+
+def _audit_row(sequence: int) -> tuple[object, ...]:
+    return (
+        sequence,
+        f"ar-{sequence:026d}",
+        "unit:decision-service",
+        "2026-11-30T00:00:00.000Z",
+        None,
+        None,
+        "test.event",
+        "local",
+        "cor-test",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        '{"type":"system","ref":"system"}',
+        None,
+        None,
+        "{}",
+        "[]",
+        "recorded",
+        None,
+        None,
+        None,
+    )
