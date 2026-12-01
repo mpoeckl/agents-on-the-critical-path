@@ -16,7 +16,14 @@ Runs evaluation sets through the agent and the rules-only flow.
 - Runs without action tools and without hand-offs
 - The evaluation gate and the evaluation report ([evaluation gate](../../../docs/14-evaluation-and-governance.md#145-release-gate))
 
-Planned for the implementation phase; the hello-world behaviour is described in the [implementation plan](../../../docs/15-implementation-plan.md#155-services-and-their-hello-world-behaviour).
+This batch workload provides models for evaluation sets, run records and reports. The
+gate counts every planned run, checks hard gates, evidence, held-out targets, regression
+and the rules-only baseline. Release record checks enforce independent evaluation and
+exception approvals; exceptions do not change the gate result.
+
+The command `python -m evaluation_runner --help` displays the batch command line.
+The runs of `hello-v1` and report generation follow in M3-10b; scoring and the
+evaluation set follow in M3-10a.
 
 ---
 
