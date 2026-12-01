@@ -88,25 +88,25 @@ sequenceDiagram
 
 | Step | Owner | Rule |
 | --- | --- | --- |
-| Open the run | Workflow and decision service | A validated event opens or updates a case. The workflow asks the decision service to open a run; the decision service creates the run record (workflow and agent with their versions, access scope, budgets) and issues a signed run token. |
+| Open the run | Workflow and decision service | A validated event opens or updates a case. The workflow asks the decision service to open a run; the decision service creates the run record (workflow and agent with their versions, access scope, budgets), records the label of the input that triggered the case and issues a signed run token. |
 | Gather context | Workflow | Deterministic reads through the tool gateway; no model involved. The values read form the input snapshot of the run, with their source versions. |
 | Agent rounds | Agent, within budgets | The model proposes tool calls; the workflow executes them through the tool gateway and returns results as data. A second round runs only on triggers defined in the agent specification. |
 | Nominate | Agent | Structured output: candidate options and the sources they rely on. The agent may nominate a candidate it expects to fail, so that the comparison shows why it was rejected. |
 | Evaluate | Rules service | Every candidate is evaluated by the authoritative rule sets, regardless of any pre-check during the rounds. |
 | Rank | Rules service, requested by the workflow | The rules service ranks feasible options by the objective of the use-case owner. |
-| Act within limits | Workflow and action executor | Only if R3 is switched on for the decision type and the limits rule set passes ([protocol](05-decision-and-action-protocol.md#55-non-binding-actions)). |
+| Act within limits | Workflow and action executor | The workflow requests the non-binding action that its workflow definition names for the first-ranked option, only if R3 is switched on for the decision type and the limits rule set of the decision type passes for that option; the action executor enforces the limits at dispatch ([protocol](05-decision-and-action-protocol.md#55-non-binding-actions)). |
 | Explain | Agent | Rationale and texts cite option IDs and source IDs; values are referenced, not restated as free numbers. |
 | Validate | Workflow | Output schema, citations, numbers from tools, origin labels. One bounded repair attempt for an invalid output. |
-| Submit | Workflow | A proposal version goes to the decision service, which numbers it, sets its label and content hash, and accepts one version per run and only from the most recent run of the decision. |
+| Submit | Workflow | A proposal version goes to the decision service, which numbers it, sets its label and content hash, and accepts one version per run, only from the most recent run of the decision and only from a run with a recorded input label ([access scope](#413-access-scope)). |
 
 ### Outcomes of a run
 
-| Outcome | Condition | Continuation |
-| --- | --- | --- |
-| Proposal | At least one feasible option and a valid output | Queued to the accountable approver |
-| Proposal, search incomplete | A budget stopped the search after at least one feasible option was validated | Queued, marked as incomplete; the approver may request a new search |
-| No supported option | No feasible option after the permitted rounds, or a budget stop without a validated feasible option | Escalated to the escalation owner of the decision type; non-binding actions are cancelled |
-| Stopped | Invalid input, failed validation, an output still invalid after one repair, failed citations, or a checkpoint of another workflow version (`workflow-version-changed`) | Visible failure with an outcome code in the run trace; no proposal; non-binding actions of the run are cancelled |
+| Outcome | Code | Condition | Continuation |
+| --- | --- | --- | --- |
+| Proposal | `proposal` | At least one feasible option and a valid output | Queued to the accountable approver |
+| Proposal, search incomplete | `proposal-incomplete` | A budget stopped the search after at least one feasible option was validated | Queued, marked as incomplete; the approver may request a new search |
+| No supported option | `no-supported-option` | No feasible option after the permitted rounds, or a budget stop without a validated feasible option | Escalated to the escalation owner of the decision type; non-binding actions are cancelled |
+| Stopped | The code of the cause, for example `workflow-version-changed`, `output-invalid` or `source-unavailable` | Invalid input, failed validation, an output still invalid after one repair, failed citations, or a checkpoint of another workflow version (`workflow-version-changed`) | Visible failure with an outcome code in the run trace; no proposal; non-binding actions of the run are cancelled |
 
 An unknown fact (for example a missing document or an unavailable source) stays unknown. It never counts as a pass.
 
@@ -133,23 +133,23 @@ Every agent is declared in configuration. The specification is versioned and rel
 agent: hello-explorer
 version: 1
 purpose: Find candidate options for a hello request and explain their trade-offs.
-decision_right: R1
+decisionRight: R1
 zone: local
-model_role: reasoning
+modelRole: reasoning
 prompt: hello-explorer-v1
-output_schema: hello-options-v1
+outputSchema: hello-options-v1
 tools:
   - get_reference_record     # read
   - search_guidance          # retrieval
   - estimate_effort          # calculation
 budgets:
-  tool_calls: 8
+  toolCalls: 8
   rounds: 2
-  wall_clock_seconds: 45
+  wallClockSeconds: 45
   tokens: 30000
-second_round_triggers: [no_feasible_option]
-access_scope: decision
-evaluation_set: hello-v1
+secondRoundTriggers: [no_feasible_option]
+accessScope: decision
+evaluationSet: hello-v1
 ```
 
 ## 4.6 Tools and the tool gateway
@@ -160,7 +160,7 @@ evaluation_set: hello-v1
 - **Categorised.** Each tool declares its category: read, retrieval, calculation, rule pre-check or drafting. The release pipeline checks the categories against the decision right of every agent that uses the tool.
 - **Scoped to the run.** The tool gateway takes the access scope from the verified run token. The model cannot widen it through arguments.
 - **No writes to systems of record.** Agents read. Drafting tools (R2) write only into the solution's draft store: draft records in the operational store, linked to their evidence, which become controlled records only when a person approves and releases them in the target system.
-- **Results carry provenance.** Every record in a result carries its source system, source ID, source version and retrieval time, so that citations can be checked.
+- **Results carry provenance.** Every record in a result carries its source system, source ID, source version and retrieval time, so that citations can be checked, and its data class and access restrictions, which form the label of the result.
 - **Results are data.** Results return to the model as delimited data, never as instructions.
 - **Content-free errors.** A failed or refused call returns an outcome code (for example `source-unavailable`, `source-refused`, `budget-exhausted`), never the text of an exception.
 - **Bounded.** Every call has a timeout and a size limit.
@@ -169,13 +169,14 @@ evaluation_set: hello-v1
 
 | Check | Behaviour |
 | --- | --- |
-| Callers | With a run token: the workflow host for context reads and agent tool calls, and the evaluation runner for its runs. Under their own identity: the workflow host for the validation tool of its workflow definition, limited to the objects that the candidate references; the decision service for re-checks ([trust model of the run](#trust-model-of-the-run)); and, in the cloud zone, the intake workflow for rule checks ([intake in the cloud zone](#intake-in-the-cloud-zone)) |
-| Manifest | The tool must be in the manifest of the agent and version that the run token names |
+| Callers | With a run token: the workflow host for context reads, the candidate provider, agent tool calls and rule evaluation, and the evaluation runner for its runs. Under their own identity: the workflow host for the validation tool of its workflow definition, limited to the objects that the candidate references; the decision service for re-checks ([trust model of the run](#trust-model-of-the-run)); and, in the cloud zone, the intake workflow for rule checks ([intake in the cloud zone](#intake-in-the-cloud-zone)) |
+| Manifest | The tool must be in the manifest of the agent and version that the run token names; in a run without an agent, it must be a context tool or the candidate provider of the workflow definition that the run token names |
 | Arguments | Validated against the tool schema before any call |
 | Access scope | Taken from the run token for the calls of a run and from the proposal version for a re-check, never from the request, and applied by the tool implementation, for example as a filter before retrieval. A validation call has no access scope: it checks the objects that the candidate references and returns only the validation result, never record content |
+| Rule evaluation | Within a run, the rule sets and the ranking objective of the workflow definition that the run token names; for a re-check, the rule set versions recorded in the proposal version; never from the request. A ranking evaluates the options again and never ranks results that the caller supplies |
 | Budget | Tool calls and time are counted against the run's budget; an exhausted budget refuses further calls. Rounds and model tokens are counted by the workflow host, because model calls do not pass through the gateway; model endpoints enforce quotas per caller as a backstop |
 | Data class | A result may reach a model only if its data class is permitted for the model endpoint of the zone |
-| Record | Each call is logged: run, agent, tool, arguments hash, result hash, sources with their data class and access attributes, duration and outcome code; the result content is stored as evidence |
+| Record | Each call is logged: run, agent, tool, arguments hash, result hash, sources with their data class and access attributes, duration and outcome code; the result content is stored as evidence, and the label of the result is recorded for the run ([access scope](#413-access-scope)) |
 
 The workflow host holds no credentials for systems of record. Tools that read systems of record call the connector host, which holds the read credentials ([logical architecture](03-logical-architecture.md#35-deployment-units)).
 
@@ -183,7 +184,7 @@ The workflow host holds no credentials for systems of record. Tools that read sy
 
 The workflow host processes untrusted content and model output, so the policy that the tool gateway enforces must not come from it:
 
-- The decision service opens every run in the local zone. It creates the run record (case, decision type, workflow and agent with their versions, access scope, budgets) in tables that the workflow host cannot write, and it issues a signed, short-lived **run token** bound to the run ID, the workflow and agent versions and the scope.
+- The decision service opens every run in the local zone. It creates the run record (case, decision type, workflow and agent with their versions, access scope, budgets) and records the label of the input that triggered the case, in tables that the workflow host cannot write, and it issues a signed, short-lived **run token** bound to the run ID, the workflow and agent versions and the scope.
 - The workflow host presents the run token with every tool call of a run. The tool gateway verifies the signature and expiry and takes manifest, scope and budgets from the token and the run record, never from the request.
 - A run token cannot be widened or reused for another run; a refused token is recorded as `tool.refused` and raises a security event.
 - A run that resumes after its token has expired receives a new token for the same run. Budget use stays with the run, so a new token never restores a budget.
@@ -362,7 +363,7 @@ The first exhausted budget stops further model requests and tool calls. The run 
 - A run started by a person uses that person's rights, as validated by the Decision API.
 - A run started by an event has no requesting person. Its scope is the set of attributes that every eligible approver of the decision type holds for the case's organisational unit: the unit, and the clearance and access restrictions that the approver mapping of the decision type requires ([decision type configuration](05-decision-and-action-protocol.md#58-decision-type-configuration)), and never wider. Evidence that such a run can cite is therefore visible to every eligible approver.
 - Retrieval applies the access filter before the search, not after it.
-- Generated content carries a **label**: the highest data class and all access restrictions of every input of the run that produced it, that is its input snapshot and every tool result, including retrieved segments, cited or not. The decision service computes the label from the run record and the tool gateway's records when it registers the proposal version; the workflow host and the model cannot set or lower it. Values from tool results keep the class and restrictions of their own sources. Content that a later run reuses (a repair, a cached result, a summary) passes its label on as an input of that run.
+- Generated content carries a **label**: the highest data class and all access restrictions of every input of the run that produced it, that is the input that triggered its case, its input snapshot and every tool result, including retrieved segments, cited or not. When it registers the proposal version, the decision service computes the label from the input labels recorded for the run: the label of the input that triggered the case, which the receiving unit records with the inbox entry and which the decision service records when it opens a run, and the label of every tool result, which the tool gateway records; a run without any recorded label is refused at submission (`refused:unlabelled-run`). The workflow host and the model cannot set or lower it. Values from tool results keep the class and restrictions of their own sources. Content that a later run reuses (a repair, a cached result, a summary) passes its label on as an input of that run.
 - Labels are never lowered automatically. A recorded downgrade by an authorised person under the data owner's rules is an extension that an adopter may add; the reference architecture has none.
 - When a person opens generated content, the Decision API checks that person's current rights against its label and against each cited source, and withholds what the person may not see. A decision whose label or evidence the approver may not see is routed to a cleared approver.
 
