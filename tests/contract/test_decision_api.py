@@ -157,71 +157,46 @@ def api() -> dict[str, Any]:
     return yaml.safe_load(API.read_text(encoding="utf-8"))
 
 
-def test_implemented_foundation_routes_match_openapi_roles() -> None:
+def test_implemented_foundation_routes_match_openapi_roles(api: dict[str, Any]) -> None:
     from decision_service.app import create
     from decision_service.routes import _API_ROLE_REQUIREMENTS, api_router
     from fastapi.routing import APIRoute
 
-    expected_names = {
-        "listCases",
-        "getCase",
-        "getRun",
-        "getRunTrace",
-        "listDecisions",
-        "getDecision",
-        "getProposalVersion",
-        "getHandoff",
-        "getReconciliation",
-        "getEvidence",
-        "listAuditRecords",
-        "startAuditExport",
-        "getAuditExport",
-        "getLatestVerification",
-        "resolveActorReference",
-        "eraseActorReference",
-        "setLegalHold",
-        "releaseLegalHold",
-        "approveDecision",
-        "consentDecision",
-        "rejectDecision",
-        "recordReconciliationReason",
-        "recordReconciliationDisposition",
-        "confirmReconciliation",
-        "closeCase",
-        "requestRun",
-        "listDecisionTypes",
-        "getDecisionType",
-        "updateDecisionTypeSwitches",
-        "listAgents",
-        "listRuleSets",
-        "streamEvents",
-        "liveness",
-        "readiness",
+    operations = {
+        (path, method): operation
+        for path, path_item in api["paths"].items()
+        for method, operation in path_item.items()
+        if method in METHODS
     }
-    authenticated_names = expected_names - {"liveness", "readiness"}
-    spec = yaml.safe_load(API.read_text())
-    app_routes = create().routes
-    routes = {
-        route.name: route
-        for route in [*api_router.routes, *app_routes]
-        if isinstance(route, APIRoute) and route.name in expected_names
-    }
-
-    assert set(routes) == expected_names
-    for operation_name, route in routes.items():
-        path = route.path.removeprefix("/api/v1")
-        method = next(iter(route.methods)).lower()
-        operation = spec["paths"][path][method]
-        assert operation["operationId"] == operation_name
-        if operation_name in authenticated_names:
+    routes = [
+        route
+        for route in [*api_router.routes, *create().routes]
+        if isinstance(route, APIRoute)
+        and (route in api_router.routes or route.path in {"/healthz", "/readyz"})
+    ]
+    actual = [
+        (route.path.removeprefix("/api/v1"), method.lower())
+        for route in routes
+        for method in route.methods
+    ]
+    assert len(actual) == len(set(actual))
+    assert set(actual) == set(operations)
+    operation_names = [operation["operationId"] for operation in operations.values()]
+    assert len(operation_names) == len(set(operation_names))
+    for route in routes:
+        for method in route.methods:
+            path = route.path.removeprefix("/api/v1")
+            operation = operations[path, method.lower()]
+            operation_name = operation["operationId"]
+            assert route.name == operation_name
+            if operation.get("security") == []:
+                assert route.dependant.dependencies == []
+                continue
             assert tuple(_API_ROLE_REQUIREMENTS[operation_name]) == tuple(operation["x-roles"])
             assert any(
                 getattr(dependency.call, "__decision_operation__", None) == operation_name
                 for dependency in route.dependant.dependencies
             )
-        else:
-            assert operation["security"] == []
-            assert route.dependant.dependencies == []
 
 
 def test_run_request_is_empty_and_returns_case(api: dict[str, Any]) -> None:
