@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from critical_path.decision_log.catalogue import EVENT_TYPE_WRITERS
 from critical_path.decision_log.evidence import EvidenceKind
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).parents[2]
@@ -87,6 +87,35 @@ def test_envelope_refusals(
 
     assert not validator.is_valid(unknown_attribute)
     assert not validator.is_valid(wrong_prefix)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("references", []),
+        ("references", ["one", "one"]),
+        ("references", [""]),
+        ("references", [str(i) for i in range(11)]),
+        ("sender", ""),
+        ("reportedAt", "2026-13-15T10:00:00Z"),
+        ("reportedAt", "2026-01-15T10:00:00+00:00"),
+        ("note", "a" * 2001),
+        ("unexpected", True),
+    ],
+)
+def test_candidate_event_refusals(
+    field: str,
+    value: Any,
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, registry = schemas_and_registry
+    validator = Draft202012Validator(
+        schemas[CONTRACTS / "exchange/candidate-event.schema.json"],
+        registry=registry,
+        format_checker=FormatChecker(),
+    )
+    example = load_json(CONTRACTS / "exchange/examples/candidate-event.json")
+    assert not validator.is_valid({**example, field: value})
 
 
 @pytest.mark.parametrize(
