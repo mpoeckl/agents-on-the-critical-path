@@ -214,7 +214,9 @@ def supersede_dependants(
     query = (  # noqa: S608
         "SELECT DISTINCT d.decision_id FROM ops.decision AS d "  # noqa: S608
         "JOIN ops.proposal_dependency AS dep ON dep.decision_id = d.decision_id "
-        "AND dep.version = d.current_version WHERE d.state IN "
+        "AND dep.version = d.current_version JOIN ops.proposal_version AS pv "
+        "ON pv.decision_id = d.decision_id AND pv.version = d.current_version "
+        "AND pv.status = 'current' WHERE d.state IN "
         "('Proposed', 'AwaitingDecision', 'Approved', 'HandedOff') AND ("
         + " OR ".join(predicates)  # noqa: S608
         + ") AND NOT EXISTS (SELECT 1 FROM ops.handoff AS h "

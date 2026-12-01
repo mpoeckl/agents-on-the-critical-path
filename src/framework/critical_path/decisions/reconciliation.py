@@ -73,21 +73,32 @@ def _field_values(value: object) -> dict[tuple[str, str], object] | None:
     return fields
 
 
-def _expected(handoff: Mapping[str, Any]) -> dict[str, object] | None:
+def _expected(handoff: Mapping[str, Any]) -> dict[tuple[str, str], object] | None:
+    versions = _versions(handoff.get("baseVersions"))
     changes = handoff.get("change")
-    if not isinstance(changes, Sequence) or isinstance(changes, (str, bytes)) or not changes:
+    if (
+        versions is None
+        or not versions
+        or not isinstance(changes, Sequence)
+        or isinstance(changes, (str, bytes))
+        or not changes
+    ):
         return None
-    expected: dict[str, object] = {}
+    expected: dict[tuple[str, str], object] = {}
     for item in changes:
         if (
             not isinstance(item, Mapping)
+            or not isinstance(item.get("object"), str)
+            or item["object"] not in versions
             or not isinstance(item.get("field"), str)
             or not item["field"]
-            or item["field"] in expected
+            or (item["object"], item["field"]) in expected
             or "value" not in item
         ):
             return None
-        expected[item["field"]] = item["value"]
+        expected[(item["object"], item["field"])] = item["value"]
+    if any((object_id, field) not in expected for object_id in versions for _, field in expected):
+        return None
     return expected
 
 
@@ -97,11 +108,47 @@ def _matches(handoff: Mapping[str, Any], candidate: Mapping[str, Any]) -> bool |
     expected = _expected(handoff)
     if objects is None or not objects or fields is None or expected is None:
         return None
-    return all(
-        fields.get((object_id, field), object()) == value
-        for object_id in objects
-        for field, value in expected.items()
-    )
+    touched = {object_id for object_id, _ in fields}
+    if not touched or not touched <= objects.keys():
+        return False
+    relevant = {key: value for key, value in expected.items() if key[0] in touched}
+    observed = {key: value for key, value in fields.items() if key[0] in touched}
+    return observed == relevant
+
+
+def attribute_late_candidates(
+    handoff: Mapping[str, Any],
+    candidates: Sequence[Mapping[str, Any] | CommittedChange],
+    earlier_handoffs: Sequence[Mapping[str, Any]],
+) -> tuple[list[Mapping[str, Any]], list[tuple[Mapping[str, Any], Mapping[str, Any]]], bool]:
+    """Separate unreferenced commits attributable to an earlier hand-off, section 5.2."""
+    current: list[Mapping[str, Any]] = []
+    late: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
+    ambiguous = False
+    for raw in candidates:
+        candidate = _contract(raw)
+        if candidate.get("referenceField") is not None:
+            current.append(candidate)
+            continue
+        current_match = _matches(handoff, candidate)
+        earlier_matches = [
+            earlier for earlier in earlier_handoffs if _matches(earlier, candidate) is True
+        ]
+        uncertain_earlier = any(
+            _matches(earlier, candidate) is None for earlier in earlier_handoffs
+        )
+        if (
+            current_match is None
+            or uncertain_earlier
+            or len(earlier_matches) > 1
+            or (current_match and bool(earlier_matches))
+        ):
+            ambiguous = True
+        elif not current_match and earlier_matches:
+            late.extend((candidate, earlier) for earlier in earlier_matches)
+        else:
+            current.append(candidate)
+    return current, late, ambiguous
 
 
 def classify(
@@ -128,8 +175,10 @@ def classify(
 
     by_object: dict[str, dict[str, Mapping[str, Any]]] = {item: {} for item in objects}
     incomplete = False
-    for raw in candidates:
-        candidate = _contract(raw)
+    attributed, _late, ambiguous = attribute_late_candidates(handoff, candidates, earlier_handoffs)
+    if ambiguous:
+        return ReconciliationOutcome.OUTCOME_UNKNOWN
+    for candidate in attributed:
         commit_ref = candidate.get("commitRef")
         committed_at = _time(candidate.get("committedAt"))
         before = _versions(candidate.get("versionsBefore"))
@@ -171,25 +220,13 @@ def classify(
             by_object[object_id][commit_ref] = candidate
         if not relevant:
             incomplete = True
-
+            continue
     if incomplete:
         return ReconciliationOutcome.OUTCOME_UNKNOWN
 
     for found in by_object.values():
         if len(found) > 1:
             return ReconciliationOutcome.OUTCOME_UNKNOWN
-
-    for candidate in (item for found in by_object.values() for item in found.values()):
-        if candidate.get("referenceField") is None:
-            current_match = _matches(handoff, candidate)
-            if current_match is None:
-                return ReconciliationOutcome.OUTCOME_UNKNOWN
-            for earlier in earlier_handoffs:
-                earlier_match = _matches(earlier, candidate)
-                if earlier_match is None:
-                    return ReconciliationOutcome.OUTCOME_UNKNOWN
-                if earlier_match and not current_match:
-                    return ReconciliationOutcome.CONFLICT
 
     present = {object_id for object_id, found in by_object.items() if found}
     if not present:
@@ -199,22 +236,23 @@ def classify(
             return ReconciliationOutcome.COMMITTED_WITH_DEVIATION
         return None
 
-    for found in by_object.values():
+    for object_id, found in by_object.items():
         candidate = next(iter(found.values()))
         before = _versions(candidate.get("versionsBefore"))
         after = _versions(candidate.get("versionsAfter"))
         fields = _field_values(candidate.get("changedFields"))
         if before is None or after is None or fields is None:
             return ReconciliationOutcome.OUTCOME_UNKNOWN
-        for object_id in objects:
-            if object_id not in before or object_id not in after:
-                return ReconciliationOutcome.OUTCOME_UNKNOWN
-            if before[object_id] != objects[object_id]:
-                return ReconciliationOutcome.CONFLICT
-        if not all(
-            fields.get((object_id, field), object()) == value
-            for object_id in objects
-            for field, value in expected.items()
-        ):
+        if object_id not in before or object_id not in after:
+            return ReconciliationOutcome.OUTCOME_UNKNOWN
+        if before[object_id] != objects[object_id]:
+            return ReconciliationOutcome.CONFLICT
+        expected_fields = {
+            (expected_object, field): value
+            for (expected_object, field), value in expected.items()
+            if expected_object == object_id
+        }
+        observed_fields = {key: value for key, value in fields.items() if key[0] == object_id}
+        if observed_fields != expected_fields:
             return ReconciliationOutcome.COMMITTED_WITH_DEVIATION
     return ReconciliationOutcome.COMMITTED_AS_APPROVED

@@ -10,7 +10,7 @@ BEGIN
         issued_at datetimeoffset(7) NOT NULL,
         valid_until datetimeoffset(7) NOT NULL,
         readback_deadline datetimeoffset(7) NOT NULL,
-        next_poll_at datetimeoffset(7) NOT NULL,
+        next_poll_at datetimeoffset(7) NULL,
         invalidated_at datetimeoffset(7) NULL,
         invalidation_reason nvarchar(20) NULL,
         CONSTRAINT UQ_ops_handoff_decision_version UNIQUE (decision_id, version),

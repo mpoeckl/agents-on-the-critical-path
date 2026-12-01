@@ -3,7 +3,7 @@ from critical_path.decisions.reconciliation import ReconciliationOutcome, classi
 HANDOFF = {
     "handoffId": "ho-1",
     "baseVersions": [{"object": "record:1", "version": "7"}],
-    "change": [{"field": "plannedEffort", "value": 6}],
+    "change": [{"object": "record:1", "field": "plannedEffort", "value": 6}],
     "validUntil": "2026-11-30T18:00:00Z",
 }
 CANDIDATE = {
@@ -73,6 +73,10 @@ def test_multiple_candidates_are_unknown_and_partial_commit_is_deviation() -> No
             {"object": "record:1", "version": "7"},
             {"object": "record:2", "version": "4"},
         ],
+        "change": [
+            {"object": "record:1", "field": "plannedEffort", "value": 6},
+            {"object": "record:2", "field": "plannedEffort", "value": 6},
+        ],
     }
     assert classify(two_objects, [CANDIDATE], deadline_passed=True) == (
         ReconciliationOutcome.COMMITTED_WITH_DEVIATION
@@ -80,8 +84,51 @@ def test_multiple_candidates_are_unknown_and_partial_commit_is_deviation() -> No
 
 
 def test_candidate_matching_an_earlier_handoff_is_a_conflict_without_reference() -> None:
-    earlier = {**HANDOFF, "change": [{"field": "plannedEffort", "value": 6}]}
-    current = {**HANDOFF, "change": [{"field": "plannedEffort", "value": 8}]}
-    assert classify(current, [CANDIDATE], earlier_handoffs=[earlier], deadline_passed=False) == (
-        ReconciliationOutcome.CONFLICT
+    earlier = HANDOFF
+    current = {
+        **HANDOFF,
+        "change": [{"object": "record:1", "field": "plannedEffort", "value": 8}],
+    }
+    assert classify(current, [CANDIDATE], earlier_handoffs=[earlier], deadline_passed=False) is None
+    assert (
+        classify(
+            {**HANDOFF},
+            [CANDIDATE],
+            earlier_handoffs=[earlier],
+            deadline_passed=False,
+        )
+        == ReconciliationOutcome.OUTCOME_UNKNOWN
+    )
+
+
+def test_classification_is_per_object_and_ignores_fields_of_other_objects() -> None:
+    handoff = {
+        **HANDOFF,
+        "baseVersions": [
+            {"object": "record:1", "version": "7"},
+            {"object": "record:2", "version": "3"},
+        ],
+        "change": [
+            {"object": "record:1", "field": "plannedEffort", "value": 6},
+            {"object": "record:2", "field": "plannedEffort", "value": 9},
+        ],
+    }
+    first = {
+        **CANDIDATE,
+        "changedFields": [{"object": "record:1", "field": "plannedEffort", "value": 6}],
+        "versionsBefore": [{"object": "record:1", "version": "7"}],
+        "versionsAfter": [{"object": "record:1", "version": "8"}],
+    }
+    second = {
+        **CANDIDATE,
+        "commitRef": "record:2@4",
+        "changedFields": [{"object": "record:2", "field": "plannedEffort", "value": 9}],
+        "versionsBefore": [{"object": "record:2", "version": "3"}],
+        "versionsAfter": [{"object": "record:2", "version": "4"}],
+    }
+    assert classify(handoff, [first], deadline_passed=True) == (
+        ReconciliationOutcome.COMMITTED_WITH_DEVIATION
+    )
+    assert classify(handoff, [first, second], deadline_passed=True) == (
+        ReconciliationOutcome.COMMITTED_AS_APPROVED
     )

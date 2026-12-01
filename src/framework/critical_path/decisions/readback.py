@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -18,7 +19,12 @@ from critical_path.decisions import cases, events
 from critical_path.decisions.config import load_decision_types
 from critical_path.decisions.handoffs import invalidate
 from critical_path.decisions.interfaces import ActionCancellations
-from critical_path.decisions.reconciliation import ReconciliationOutcome, classify
+from critical_path.decisions.reconciliation import (
+    ReconciliationOutcome,
+    attribute_late_candidates,
+    classify,
+)
+from critical_path.decisions.supersession import supersede, supersede_dependants
 from critical_path.decisions.transitions import (
     DecisionState,
     LockedDecision,
@@ -155,6 +161,104 @@ def _persist_candidates(
     return tuple(saved)
 
 
+def _record_late_conflict(
+    cursor: Cursor,
+    writer: AuditWriter,
+    *,
+    handoff_id: str,
+    decision_id: str,
+    case_id: str,
+    correlation_id: str,
+    version: int,
+    sequence: int,
+    proposal: dict[str, Any],
+    candidate: Mapping[str, Any],
+    evidence_hashes: tuple[str, ...],
+    now: datetime,
+) -> None:
+    existing = cursor.execute(
+        "SELECT TOP (1) reconciliation_id FROM ops.reconciliation WHERE handoff_id = ?",
+        handoff_id,
+    ).fetchone()
+    if existing is not None:
+        return
+    reconciliation_id = str(uuid.uuid4())
+    cursor.execute(
+        "INSERT INTO ops.reconciliation "
+        "(reconciliation_id, handoff_id, outcome, candidates, committer_reason, disposition, "
+        "confirmation, recorded_at, command_evidence_hashes) "
+        "VALUES (?, ?, 'conflict', ?, NULL, NULL, NULL, ?, ?)",
+        reconciliation_id,
+        handoff_id,
+        _json([candidate]),
+        utc_timestamp(now),
+        _json([]),
+    )
+    cursor.execute(
+        "UPDATE ops.handoff SET next_poll_at = NULL WHERE handoff_id = ?",
+        handoff_id,
+    )
+    versions = proposal.get("versions")
+    if not isinstance(versions, dict):
+        raise ContentFreeError("refused:database-error")
+    events.record(
+        cursor,
+        writer,
+        AuditRecord(
+            chain_id=decision_id,
+            event_type="reconciliation.recorded",
+            zone="local",
+            correlation_id=correlation_id,
+            case_id=case_id,
+            decision_id=decision_id,
+            version=version,
+            actor={"type": "system", "ref": "decision-service"},
+            versions=versions,
+            evidence=evidence_hashes,
+            outcome=ReconciliationOutcome.CONFLICT.value,
+        ),
+        unit="decision-service",
+        state_sequence=sequence,
+        handoff_id=handoff_id,
+    )
+
+
+def _observed_versions(candidates: list[dict[str, Any]]) -> dict[str, str]:
+    versions: dict[str, str] = {}
+    for candidate in candidates:
+        after = candidate.get("versionsAfter")
+        if not isinstance(after, list):
+            continue
+        for item in after:
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("object"), str)
+                and isinstance(item.get("version"), str)
+            ):
+                versions[item["object"]] = item["version"]
+    return versions
+
+
+def _supersede_observed_dependants(
+    connection: Connection,
+    writer: AuditWriter,
+    cancellations: ActionCancellations | None,
+    candidates: list[dict[str, Any]],
+    now: datetime,
+) -> None:
+    objects = _observed_versions(candidates)
+    if objects:
+        if cancellations is None:
+            raise ContentFreeError("refused:invalid-arguments")
+        supersede_dependants(
+            connection,
+            writer,
+            objects=objects,
+            clock=ManualClock(now),
+            cancellations=cancellations,
+        )
+
+
 def _classify_one(
     connection: Connection,
     writer: AuditWriter,
@@ -175,6 +279,12 @@ def _classify_one(
 ) -> None:
     cursor = connection.cursor()
     try:
+        case = cursor.execute(
+            "SELECT state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
+            case_id,
+        ).fetchone()
+        if case is None:
+            raise ContentFreeError("not-found")
         state = cursor.execute(
             "SELECT state, state_sequence, current_version FROM ops.decision "
             "WITH (UPDLOCK, HOLDLOCK) WHERE decision_id = ?",
@@ -200,8 +310,7 @@ def _classify_one(
             _json([]),
         )
         cursor.execute(
-            "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
-            utc_timestamp(readback_deadline + timedelta(microseconds=1)),
+            "UPDATE ops.handoff SET next_poll_at = NULL WHERE handoff_id = ?",
             handoff_id,
         )
         if is_current:
@@ -273,6 +382,20 @@ def _classify_one(
                     {"type": "system", "ref": "decision-service"},
                 )
         else:
+            previous = cursor.execute(
+                "SELECT evidence_hash FROM ops.proposal_version "
+                "WHERE decision_id = ? AND version = ?",
+                decision_id,
+                version,
+            ).fetchone()
+            if previous is None:
+                raise ContentFreeError("refused:database-error")
+            proposal_item = evidence.get(cursor, str(previous[0]))
+            if proposal_item is None or not isinstance(proposal_item.content, dict):
+                raise ContentFreeError("refused:database-error")
+            versions = proposal_item.content.get("versions")
+            if not isinstance(versions, dict):
+                raise ContentFreeError("refused:database-error")
             events.record(
                 cursor,
                 writer,
@@ -285,7 +408,7 @@ def _classify_one(
                     decision_id=decision_id,
                     version=version,
                     actor={"type": "system", "ref": "decision-service"},
-                    versions={},
+                    versions=versions,
                     evidence=evidence_hashes,
                     outcome=outcome.value,
                 ),
@@ -424,6 +547,119 @@ def poll_due(
         label = proposal.get("label")
         if not isinstance(label, dict) or not isinstance(label.get("restrictions"), list):
             raise ContentFreeError("refused:database-error")
+        stored_candidates = _candidate_records(cursor, handoff_id)
+        earlier_rows = cursor.execute(
+            "SELECT h.handoff_id, h.version, h.evidence_hash, p.evidence_hash "
+            "FROM ops.handoff AS h JOIN ops.proposal_version AS p "
+            "ON p.decision_id = h.decision_id AND p.version = h.version "
+            "WHERE h.decision_id = ? AND h.version < ?",
+            decision_id,
+            version,
+        ).fetchall()
+        earlier_handoffs = []
+        earlier_by_id: dict[str, tuple[int, str, dict[str, Any]]] = {}
+        for earlier_row in earlier_rows:
+            handoff_item = evidence.get(cursor, str(earlier_row[2]))
+            proposal_version = evidence.get(cursor, str(earlier_row[3]))
+            if (
+                handoff_item is not None
+                and isinstance(handoff_item.content, dict)
+                and proposal_version is not None
+                and isinstance(proposal_version.content, dict)
+            ):
+                handoff_record = handoff_item.content
+                earlier_handoffs.append(handoff_record)
+                if not isinstance(earlier_row[1], int):
+                    raise ContentFreeError("refused:database-error")
+                earlier_by_id[str(earlier_row[0])] = (
+                    earlier_row[1],
+                    str(earlier_row[2]),
+                    proposal_version.content,
+                )
+        current_candidates, late_candidates, ambiguous_late = attribute_late_candidates(
+            handoff, candidates, earlier_handoffs
+        )
+        if ambiguous_late:
+            current_candidates = [item.to_contract() for item in candidates]
+            late_candidates = []
+        if late_candidates:
+            if cancellations is None:
+                raise ContentFreeError("refused:invalid-arguments")
+            saved_late: list[dict[str, Any]] = []
+            for candidate, earlier_handoff in late_candidates:
+                prior_id = str(earlier_handoff.get("handoffId", ""))
+                earlier = earlier_by_id.get(prior_id)
+                if earlier is None:
+                    continue
+                raw_prior_version, _prior_hash, prior_proposal = earlier
+                if not isinstance(raw_prior_version, int):
+                    raise ContentFreeError("refused:database-error")
+                prior_version = raw_prior_version
+                parsed_candidate = CommittedChange.model_validate(candidate)
+                saved = _persist_candidates(
+                    cursor,
+                    writer,
+                    handoff_id=prior_id,
+                    decision_id=decision_id,
+                    case_id=case_id,
+                    correlation_id=str(raw_correlation_id),
+                    version=prior_version,
+                    sequence=decision[1],
+                    unit=str(raw_unit),
+                    objects=set(object_ids),
+                    candidates=[parsed_candidate],
+                    proposal=proposal,
+                    config=config,
+                    now=now,
+                )
+                if not saved:
+                    saved_rows = cursor.execute(
+                        "SELECT DISTINCT evidence_hash FROM ops.readback_candidate "
+                        "WHERE handoff_id = ? AND commit_ref = ?",
+                        prior_id,
+                        candidate.get("commitRef"),
+                    ).fetchall()
+                    saved = tuple(str(item[0]) for item in saved_rows)
+                prior_candidates = _candidate_records(cursor, prior_id)
+                matched = next(
+                    (
+                        item
+                        for item in prior_candidates
+                        if item.get("commitRef") == candidate.get("commitRef")
+                    ),
+                    candidate,
+                )
+                _record_late_conflict(
+                    cursor,
+                    writer,
+                    handoff_id=prior_id,
+                    decision_id=decision_id,
+                    case_id=case_id,
+                    correlation_id=str(raw_correlation_id),
+                    version=prior_version,
+                    sequence=decision[1],
+                    proposal=prior_proposal,
+                    candidate=matched,
+                    evidence_hashes=saved,
+                    now=now,
+                )
+                saved_late.append(dict(matched))
+            cursor.execute(
+                "UPDATE ops.handoff SET next_poll_at = NULL WHERE handoff_id = ?",
+                handoff_id,
+            )
+            connection.commit()
+            supersede(
+                connection,
+                decision_id=decision_id,
+                reason="supersession",
+                writer=writer,
+                clock=ManualClock(now),
+                cancellations=cancellations,
+            )
+            _supersede_observed_dependants(connection, writer, cancellations, saved_late, now)
+            processed += 1
+            continue
         evidence_hashes = _persist_candidates(
             cursor,
             writer,
@@ -435,30 +671,22 @@ def poll_due(
             sequence=decision[1],
             unit=str(raw_unit),
             objects=set(object_ids),
-            candidates=candidates,
+            candidates=[
+                CommittedChange.model_validate(candidate) for candidate in current_candidates
+            ],
             proposal=proposal,
             config=config,
             now=now,
         )
         stored_candidates = _candidate_records(cursor, handoff_id)
-        earlier_rows = cursor.execute(
-            "SELECT evidence_hash FROM ops.handoff WHERE decision_id = ? AND version < ?",
-            decision_id,
-            version,
-        ).fetchall()
-        earlier_handoffs = []
-        for earlier_row in earlier_rows:
-            earlier = evidence.get(cursor, str(earlier_row[0]))
-            if earlier is not None and isinstance(earlier.content, dict):
-                earlier_handoffs.append(earlier.content)
-        classification = classify(
+        classification_result = classify(
             handoff,
-            stored_candidates,
+            [*stored_candidates, *current_candidates],
             earlier_handoffs=earlier_handoffs,
             superseded_at=superseded_time,
             deadline_passed=now >= deadline_time,
         )
-        if classification is None:
+        if classification_result is None:
             _reschedule(connection, handoff_id, now, deadline_time, readback_config)
             continue
         if not evidence_hashes:
@@ -470,12 +698,11 @@ def poll_due(
             if previous is not None and not confirmation_retry:
                 _reschedule(connection, handoff_id, now, deadline_time, readback_config)
                 continue
-        if classification == ReconciliationOutcome.OUTCOME_UNKNOWN and (
+        if classification_result == ReconciliationOutcome.OUTCOME_UNKNOWN and (
             decision[2] != version or decision[0] != "HandedOff"
         ):
             cursor.execute(
-                "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
-                utc_timestamp(deadline_time + timedelta(microseconds=1)),
+                "UPDATE ops.handoff SET next_poll_at = NULL WHERE handoff_id = ?",
                 handoff_id,
             )
             connection.commit()
@@ -496,12 +723,16 @@ def poll_due(
             version=version,
             handoff={**handoff, "evidenceHash": str(handoff_hash)},
             candidates=stored_candidates,
-            outcome=classification,
+            outcome=classification_result,
             now=now,
             readback_deadline=deadline_time,
             evidence_hashes=evidence_refs,
             expected_sequence=decision[1],
         )
+        if classification_result != ReconciliationOutcome.OUTCOME_UNKNOWN:
+            _supersede_observed_dependants(
+                connection, writer, cancellations, stored_candidates, now
+            )
         processed += 1
     return processed
 

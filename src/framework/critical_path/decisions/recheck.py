@@ -125,32 +125,39 @@ def _make_handoff(
     values = option.get("values")
     if not isinstance(values, list):
         raise ContentFreeError("refused:database-error")
+    base_versions = proposal["inputSnapshot"]["baseVersions"]
+    if not isinstance(base_versions, list) or not base_versions:
+        raise ContentFreeError("refused:database-error")
     change = []
-    for template in config["handoffTemplate"]:
-        value = next(
-            (
-                item
-                for item in values
-                if isinstance(item, dict) and item.get("name") == template["optionValue"]
-            ),
-            None,
-        )
-        if (
-            not isinstance(value, dict)
-            or value.get("origin") not in {"calculated", "person"}
-            or "value" not in value
-            or not isinstance(value.get("source"), str)
-            or not value["source"]
-        ):
-            raise ContentFreeError("recheck-failed")
-        entry = {
-            "field": template["field"],
-            "value": value["value"],
-            "source": value["source"],
-        }
-        if "unit" in template:
-            entry["unit"] = template["unit"]
-        change.append(entry)
+    for base in base_versions:
+        if not isinstance(base, dict) or not isinstance(base.get("object"), str):
+            raise ContentFreeError("refused:database-error")
+        for template in config["handoffTemplate"]:
+            value = next(
+                (
+                    item
+                    for item in values
+                    if isinstance(item, dict) and item.get("name") == template["optionValue"]
+                ),
+                None,
+            )
+            if (
+                not isinstance(value, dict)
+                or value.get("origin") not in {"calculated", "person"}
+                or "value" not in value
+                or not isinstance(value.get("source"), str)
+                or not value["source"]
+            ):
+                raise ContentFreeError("recheck-failed")
+            entry = {
+                "object": base["object"],
+                "field": template["field"],
+                "value": value["value"],
+                "source": value["source"],
+            }
+            if "unit" in template:
+                entry["unit"] = template["unit"]
+            change.append(entry)
     record: dict[str, Any] = {
         "handoffId": handoff_id,
         "decisionId": proposal["decisionId"],
