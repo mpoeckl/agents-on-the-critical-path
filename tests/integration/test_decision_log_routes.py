@@ -16,7 +16,7 @@ from critical_path.decision_log.digests import FileDigestStore, generate_digest
 from critical_path.decision_log.export import verify_bundle
 from critical_path.decision_log.verification import store_result, verify
 from critical_path.decision_log.writer import AuditWriter
-from critical_path.decisions import cases, proposals, runs
+from critical_path.decisions import cases, proposals, readback, runs
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.user_tokens import UserIdentity
 from cryptography.hazmat.primitives import serialization
@@ -756,7 +756,7 @@ def test_actor_reference_resolution_uses_auditor_approver_and_handoff_roles(
     object_id = f"actor-reference-{uuid4().hex}"
     seed_protocol_record(sql_connections, object_id)
     now = datetime.now(UTC)
-    handoff_case, handoff_decision, _, _, _ = _approve_and_hand_off(
+    handoff_case, handoff_decision, _, handoff, cancellations = _approve_and_hand_off(
         unit_sql_connections,
         client.app.state.decision_types,
         object_id=object_id,
@@ -788,6 +788,36 @@ def test_actor_reference_resolution_uses_auditor_approver_and_handoff_roles(
     )
     assert mapping is not None
     assert resolve("unit-7-committer", handoff_actor_ref, allowed=True) == str(mapping[0])
+
+    handoff_connection = unit_sql_connections["decision-service"]()
+    try:
+        deadline = (
+            handoff_connection.cursor()
+            .execute(
+                "SELECT readback_deadline FROM ops.handoff WHERE handoff_id = ?",
+                handoff["handoffId"],
+            )
+            .fetchone()[0]
+        )
+        poll_time = deadline + timedelta(seconds=1)
+        readback.poll_due(
+            handoff_connection,
+            AuditWriter(SystemClock()),
+            connectors=protocol_connectors,
+            cancellations=cancellations,
+            now=poll_time,
+        )
+        pending = (
+            handoff_connection.cursor()
+            .execute(
+                "SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?",
+                handoff["handoffId"],
+            )
+            .fetchone()
+        )
+        assert pending is not None and pending[0] is None
+    finally:
+        handoff_connection.close()
 
     audit = sql_connections()
     try:
