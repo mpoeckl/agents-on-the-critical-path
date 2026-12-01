@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import mssql_python
@@ -16,13 +17,20 @@ import pytest
 from azure.servicebus import ServiceBusClient
 from connector_host.app import create as create_connector_app
 from connector_host.sample import SqlReadConnector
+from critical_path.agents.definitions import load_workflow_definitions
+from critical_path.agents.gateway import ToolGatewayClient
+from critical_path.agents.registration import RunRegistrationClient
 from critical_path.connectors import ConnectorClient
 from critical_path.core.migrations import apply_migrations
 from critical_path.decisions.config import load_decision_types
+from critical_path.rules.releases import load_rule_sets
 from critical_path.security.run_tokens import LocalRunTokenKeys
+from decision_service.app import create as create_decision_service_app
 from fastapi.testclient import TestClient
+from tool_gateway.app import create as create_tool_gateway_app
 
 from tests.integration.decision_test_support import ConnectorServiceValidator, UnitServiceValidator
+from tests.integration.workflow_test_support import WorkflowServices
 
 ENV_FILE = Path(__file__).resolve().parents[2] / "deploy" / "inner-loop" / ".env"
 MIGRATION_DIRECTORY = Path(__file__).resolve().parents[2] / "db" / "local"
@@ -76,6 +84,74 @@ def decision_types() -> dict[tuple[str, int], dict[str, Any]]:
     """Load released decision types for integration tests."""
     root = Path(__file__).resolve().parents[2]
     return load_decision_types(root / "config" / "decision-types", root / "contracts")
+
+
+@pytest.fixture
+def workflow_services(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    connector_client_for: Callable[[str], ConnectorClient],
+    run_token_keys: LocalRunTokenKeys,
+    tmp_path: Path,
+) -> Iterator[Callable[[str, Path | None], WorkflowServices]]:
+    """Build the registered services and clients for an identity and config root."""
+    root = Path(__file__).resolve().parents[2]
+    contracts = root / "contracts"
+    with ExitStack() as stack:
+
+        def create(unit: str, configuration_directory: Path | None = None) -> WorkflowServices:
+            config_root = configuration_directory or root / "config"
+            environment = {
+                "CONFIG_DIRECTORY": str(config_root),
+                "DECISION_TYPES_DIRECTORY": str(config_root / "decision-types"),
+                "CONTRACTS_DIRECTORY": str(contracts),
+            }
+            with patch.dict(os.environ, environment):
+                decision_app = create_decision_service_app()
+                decision_app.state.connection_factory = unit_sql_connections["decision-service"]
+                decision_app.state.service_validator = UnitServiceValidator()
+                decision_app.state.run_token_keys = run_token_keys
+                decision_app.state.decision_types = load_decision_types(
+                    config_root / "decision-types", contracts
+                )
+                decision_app.state.contracts_dir = contracts
+                decision_test_client = TestClient(decision_app, base_url="https://decision-service")
+                stack.callback(decision_test_client.close)
+
+                gateway_app = create_tool_gateway_app(
+                    service_validator=UnitServiceValidator(),
+                    run_keys=run_token_keys,
+                )
+                gateway_app.state.connection_factory = unit_sql_connections["tool-gateway"]
+                gateway_app.state.connector_client = connector_client_for("tool-gateway")
+                gateway_test_client = TestClient(gateway_app, base_url="https://tool-gateway")
+                stack.callback(gateway_test_client.close)
+
+            token_file = tmp_path / f"workflow-services-{unit}-{uuid4().hex}"
+            token_file.write_text(unit, encoding="utf-8")
+            stack.callback(token_file.unlink, missing_ok=True)
+            registration = RunRegistrationClient(
+                "https://decision-service", token_file, client=decision_test_client
+            )
+            gateway = ToolGatewayClient(
+                "https://tool-gateway", token_file, client=gateway_test_client
+            )
+            stack.callback(registration.close)
+            stack.callback(gateway.close)
+            return WorkflowServices(
+                registration=registration,
+                gateway=gateway,
+                decision_types=load_decision_types(config_root / "decision-types", contracts),
+                rule_sets=load_rule_sets(config_root / "rule-sets"),
+                definitions=load_workflow_definitions(
+                    config_root / "workflows",
+                    decision_types=load_decision_types(config_root / "decision-types", contracts),
+                    rule_sets=load_rule_sets(config_root / "rule-sets"),
+                    tools=gateway_app.state.tools,
+                ),
+                connection_factory=unit_sql_connections[unit],
+            )
+
+        yield create
 
 
 @pytest.fixture

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from pydantic import TypeAdapter, ValidationError
@@ -74,6 +74,43 @@ class ToolGatewayClient:
         """Re-evaluate and rank using the run binding under section 4.7."""
         return self._post("rankings", {"options": options, "records": records}, run_token)
 
+    def invoke(self, tool: str, arguments: dict[str, Any], *, run_token: str) -> dict[str, Any]:
+        """Invoke a run-bound tool through the gateway under sections 4.6 and 10.7."""
+        try:
+            response = self._client.post(
+                f"{self._base_url}/internal/v1/tools/{quote(tool, safe='')}",
+                json={"arguments": arguments},
+                headers={"Run-Token": run_token},
+                auth=self._auth,
+                follow_redirects=False,
+            )
+        except (httpx.HTTPError, OSError, ValueError, ContentFreeError):
+            raise ContentFreeError("tools-unavailable") from None
+        if response.status_code == 401:
+            raise ContentFreeError("authentication-failed")
+        if response.status_code >= 500 or response.status_code < 200:
+            raise ContentFreeError("tools-unavailable")
+        if response.status_code >= 400:
+            try:
+                problem = response.json()
+                problem_type = problem.get("type") if isinstance(problem, dict) else None
+                code = _problem_code(problem_type)
+            except (ValueError, TypeError):
+                code = "tools-unavailable"
+            raise ContentFreeError(code)
+        try:
+            result = TypeAdapter(dict[str, Any]).validate_json(response.content)
+            if (
+                set(result) != {"tool", "records", "resultHash"}
+                or not isinstance(result["tool"], str)
+                or not isinstance(result["records"], list)
+                or not isinstance(result["resultHash"], str)
+            ):
+                raise ValueError
+            return result
+        except (ValidationError, ValueError, TypeError):
+            raise ContentFreeError("tools-unavailable") from None
+
     def _post(self, operation: str, body: dict[str, Any], run_token: str | None) -> dict[str, Any]:
         try:
             headers = {"Run-Token": run_token} if run_token is not None else {}
@@ -117,6 +154,21 @@ class ToolGatewayClient:
             raise
         except (httpx.HTTPError, ValidationError, OSError, ValueError, TypeError):
             raise ContentFreeError("rules-unavailable") from None
+
+
+def _problem_code(problem_type: object) -> str:
+    if not isinstance(problem_type, str) or any(
+        character.isspace() or ord(character) < 32 for character in problem_type
+    ):
+        return "tools-unavailable"
+    uri = urlsplit(problem_type)
+    if uri.scheme not in {"http", "https", "urn"} or uri.query:
+        return "tools-unavailable"
+    suffix = uri.fragment or uri.path.rsplit("/", 1)[-1]
+    if uri.scheme == "urn" and not uri.fragment:
+        parts = suffix.split(":")
+        suffix = ":".join(parts[-2:]) if parts[-2:-1] == ["refused"] else parts[-1]
+    return suffix if is_outcome_code(suffix) else "tools-unavailable"
 
 
 class GatewayRuleEvaluator:
