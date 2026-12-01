@@ -1,5 +1,6 @@
 """Accepted disposition re-check and replay tests under sections 5.4 and 10.1."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -12,7 +13,6 @@ from critical_path.security.labels import DataClass, Label
 from critical_path.security.scope import AccessScope
 from critical_path.security.user_tokens import UserIdentity
 from decision_service import app, routes
-from fastapi.testclient import TestClient
 
 
 def test_gateway_wiring_and_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -26,8 +26,12 @@ def test_gateway_wiring_and_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app, "ToolGatewayClient", gateway)
     monkeypatch.setattr(app, "GatewayRuleEvaluator", evaluator)
     application = app.create()
-    with TestClient(application):
-        assert application.state.rule_evaluator is evaluator.return_value
+
+    async def run_lifespan() -> None:
+        async with app._service_lifespan(application):
+            assert application.state.rule_evaluator is evaluator.return_value
+
+    asyncio.run(run_lifespan())
     gateway.assert_called_once_with("https://gateway", "projected-token", ca_path="gateway-ca")
     evaluator.assert_called_once_with(client)
     client.close.assert_called_once()
