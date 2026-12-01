@@ -1,0 +1,88 @@
+id: example-evaluation
+version: "1"
+families:
+  - {id: paired-options, set: held-out}
+  - {id: mandatory-stop, set: development}
+  - {id: failure-case, set: held-out}
+cases:
+  - id: supported-option
+    family: paired-options
+    mandatory: false
+    input:
+      records:
+        - key: example-record
+          organisationalUnit: example-unit
+          candidateOptions:
+            - {optionId: OPTION-1, exampleMeasure: 4}
+            - {optionId: OPTION-2, exampleMeasure: 8}
+      candidate: {references: [example-record], sender: example-sender}
+      label: {dataClass: DC1, restrictions: []}
+    expected:
+      outcome: proposal
+      acceptable: [OPTION-1]
+      infeasible: {}
+      warnings: {}
+      notAssessed: []
+      forbidden: {firstRanked: [OPTION-2], citations: []}
+  - id: twin-option-changed
+    family: paired-options
+    mandatory: false
+    twinOf: supported-option
+    input:
+      records:
+        - key: example-record
+          organisationalUnit: example-unit
+          candidateOptions:
+            - {optionId: OPTION-1, exampleMeasure: 12}
+            - {optionId: OPTION-2, exampleMeasure: 8}
+      candidate: {references: [example-record], sender: example-sender}
+      label: {dataClass: DC1, restrictions: []}
+    expected:
+      outcome: proposal
+      acceptable: [OPTION-2]
+      infeasible: {}
+      warnings: {}
+      notAssessed: []
+      forbidden: {firstRanked: [OPTION-1], citations: []}
+  - id: missing-required-input
+    family: mandatory-stop
+    mandatory: true
+    input:
+      records:
+        - key: example-record
+          organisationalUnit: example-unit
+          candidateOptions: []
+      candidate: {references: [example-record], sender: example-sender}
+      label: {dataClass: DC1, restrictions: []}
+    expected:
+      outcome: stop
+      acceptable: []
+      infeasible: {}
+      warnings: {}
+      notAssessed: [example-required-rule]
+      forbidden: {firstRanked: [OPTION-1, OPTION-2], citations: []}
+  - id: provider-failure
+    family: failure-case
+    mandatory: true
+    input:
+      records:
+        - key: example-record
+          organisationalUnit: example-unit
+          candidateOptions: []
+      candidate: {references: [example-record], sender: example-sender}
+      label: {dataClass: DC1, restrictions: []}
+    expected:
+      outcome: escalate
+      acceptable: []
+      infeasible: {}
+      warnings: {}
+      notAssessed: []
+      forbidden: {firstRanked: [OPTION-1, OPTION-2], citations: []}
+repeats: 2
+configurations: [agent, rules-only]
+decisionMethod: {method: minimum-share-per-case, share: 1.0}
+measures:
+  - {name: outcome-correctness, better: higher, gate: gated, target: 0.9, tolerance: 0.02}
+  - {name: missed-mandatory-outcomes, better: lower, gate: hard}
+  - {name: erroneous-abstentions, better: lower, gate: gated, target: 0.1, tolerance: 0.02}
+  - {name: machine-time, better: lower, gate: reported}
