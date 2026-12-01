@@ -1,5 +1,6 @@
 """Exercise configured workflow actions against the Tier 0 services."""
 
+import asyncio
 import json
 import shutil
 from collections.abc import Callable, Iterator
@@ -13,11 +14,13 @@ import pytest
 import yaml
 from action_executor.executor import ActionExecutor
 from action_executor.sample_adapter import SqlSampleActionAdapter
+from agent_framework import WorkflowCheckpoint
 from critical_path.actions import cancel_for_run
+from critical_path.agents import execution
 from critical_path.agents.checkpoints import SqlCheckpointStorage
 from critical_path.agents.definitions import active
 from critical_path.agents.execution import execute_run
-from critical_path.core.clock import SystemClock
+from critical_path.core.clock import SystemClock, utc_timestamp
 from critical_path.decision_log.writer import AuditWriter
 
 from tests.integration.decision_test_support import seed_hello_record
@@ -372,3 +375,95 @@ def test_repeated_run_reuses_action_and_fixed_expiry(
     )
     assert result.outcome == "proposal"
     assert _requests(sql_connections, case_id) == before
+
+
+def test_action_replay_after_checkpoint_save_failure_is_idempotent(
+    workflow_services: Callable[[str, Path | None], WorkflowServices],
+    unit_sql_connections: dict[str, Connections],
+    sql_connections: Connections,
+    action_cases: list[str],
+    action_config: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = workflow_services("workflow-host", action_config)
+    case_id, object_id = _case(unit_sql_connections, sql_connections, action_cases)
+    definition = active(services.definitions, "org.example.exchange.candidate-event.v1")
+    assert definition is not None
+    requested: list[tuple[str, Any]] = []
+    request_action = execution.request_action
+
+    def observe_request(*args: Any, **kwargs: Any) -> Any:
+        action = request_action(*args, **kwargs)
+        requested.append((action.action_id, action.expires_at))
+        return action
+
+    monkeypatch.setattr(execution, "request_action", observe_request)
+
+    class FailActCheckpoint(SqlCheckpointStorage):
+        async def save(self, checkpoint: WorkflowCheckpoint) -> str:
+            if checkpoint.iteration_count == 4:
+                raise RuntimeError("Simulated checkpoint failure")
+            return await super().save(checkpoint)
+
+    with pytest.raises(RuntimeError, match="Checkpoint persistence failed"):
+        execute_run(
+            unit="workflow-host",
+            connection_factory=services.connection_factory,
+            registration=services.registration,
+            gateway=services.gateway,
+            definition=definition,
+            decision_types=services.decision_types,
+            case_id=case_id,
+            subjects=[object_id],
+            clock=SystemClock(),
+            checkpoint_storage_factory=lambda run, workflow: FailActCheckpoint(
+                services.connection_factory, run_id=run, workflow=workflow
+            ),
+        )
+    before = _requests(sql_connections, case_id)
+    assert len(before) == 1
+    action_id, run_id = before[0][:2]
+    assert len(requested) == 1 and requested[0][0] == action_id
+    storage = SqlCheckpointStorage(
+        services.connection_factory, run_id=run_id, workflow="hello-request@2"
+    )
+    latest = asyncio.run(storage.latest_for_run())
+    assert latest is not None
+    assert latest[0].iteration_count == 3
+
+    result = execute_run(
+        unit="workflow-host",
+        connection_factory=services.connection_factory,
+        registration=services.registration,
+        gateway=services.gateway,
+        definition=definition,
+        decision_types=services.decision_types,
+        case_id=case_id,
+        subjects=[object_id],
+        clock=SystemClock(),
+        checkpoint_storage_factory=lambda run, workflow: SqlCheckpointStorage(
+            services.connection_factory, run_id=run, workflow=workflow
+        ),
+        _resume_run_id=run_id,
+        _resume_token=services.registration.renew_token(run_id),
+    )
+    assert result.outcome == "proposal"
+    assert len(requested) == 2
+    assert requested[0][0] == requested[1][0] == action_id
+    assert utc_timestamp(requested[0][1]) == utc_timestamp(requested[1][1])
+    assert requested[1][1] == before[0][7]
+    assert _requests(sql_connections, case_id) == before
+    connection = sql_connections()
+    try:
+        count = (
+            connection.cursor()
+            .execute(
+                "SELECT COUNT(*) FROM log.audit_record "
+                "WHERE action_id = ? AND event_type = 'action.requested'",
+                action_id,
+            )
+            .fetchone()
+        )
+        assert count is not None and count[0] == 1
+    finally:
+        connection.close()
