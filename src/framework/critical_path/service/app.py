@@ -113,6 +113,7 @@ def create_app(
     *,
     routers: Sequence[APIRouter],
     readiness_checks: Sequence[Callable[[], bool]],
+    internal_routers: Sequence[APIRouter] = (),
     user_validator: UserTokenValidator | None = None,
     service_validator: ServiceTokenValidator | None = None,
     permissions: PermissionMatrix | None = None,
@@ -167,5 +168,7 @@ def create_app(
 
     for router in routers:
         app.include_router(router, prefix="/api/v1")
+    for router in internal_routers:
+        app.include_router(router, prefix="/internal/v1")
     FastAPIInstrumentor.instrument_app(app, exclude_spans=["receive", "send"])
     return app

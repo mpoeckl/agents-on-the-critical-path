@@ -6,5 +6,7 @@
 !config/
 !config/telemetry/
 !config/telemetry/allowlist.yaml
+!contracts/
+!contracts/**
 **/__pycache__/
 **/.venv/

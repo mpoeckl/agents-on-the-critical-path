@@ -8,6 +8,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "connector-host",
     "critical-path-framework",
     "critical-path-workspace",
     "decision-service",
@@ -413,6 +414,23 @@ wheels = [
 ]
 
 [[package]]
+name = "connector-host"
+version = "0.1.0"
+source = { editable = "src/services/connector-host" }
+dependencies = [
+    { name = "critical-path-framework" },
+    { name = "mssql-python" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "critical-path-framework", editable = "src/framework" },
+    { name = "mssql-python", specifier = ">=1.19.0" },
+    { name = "uvicorn", specifier = ">=0.55.0" },
+]
+
+[[package]]
 name = "critical-path-framework"
 version = "0.1.0"
 source = { editable = "src/framework" }
@@ -456,6 +474,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "azure-servicebus" },
+    { name = "connector-host" },
     { name = "decision-service" },
     { name = "jsonschema" },
     { name = "mssql-python" },
@@ -471,6 +490,7 @@ requires-dist = [{ name = "critical-path-framework", editable = "src/framework" 
 [package.metadata.requires-dev]
 dev = [
     { name = "azure-servicebus", specifier = ">=7.15.0" },
+    { name = "connector-host", editable = "src/services/connector-host" },
     { name = "decision-service", editable = "src/services/decision-service" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "mssql-python", specifier = ">=1.19.0" },

@@ -1,6 +1,6 @@
 # Hello-world sample
 
-The hello-world sample demonstrates the framework end to end. It contains no use-case logic. Planned for the implementation phase ([implementation plan](../../docs/15-implementation-plan.md#156-hello-world-flow)).
+The hello-world sample demonstrates the framework end to end. It contains no use-case logic. It is built milestone by milestone ([implementation plan](../../docs/15-implementation-plan.md#156-hello-world-flow)); the sample connector, the sample system of record and the committer script are available.
 
 | Element | Purpose |
 | --- | --- |
@@ -17,6 +17,32 @@ The hello-world sample demonstrates the framework end to end. It contains no use
 | Use-case canvas | The canvas of the sample; its applicability record states that the sample uses synthetic data only and makes no compliance claim |
 
 A script stands for the system of record's own interface when a person commits the approved change; it never runs under a workload identity.
+
+`commit_sample_change.py` is a person-operated stand-in for the system's interface, not a
+workload component. Provision a SQL identity for each person who operates the script
+and make it a member of the database role `sample-committer`; never add a workload
+identity to this role. For the
+command line, set `SAMPLE_ADMIN_CONNECTION_STRING` in the person's environment or supply
+`--connection-string`; use Entra authentication without embedding credentials. For example:
+
+```shell
+python samples/hello-world/commit_sample_change.py \
+  --handoff-id sample-handoff \
+  --changes '{"sample-record:R-17":{"plannedEffort":6},"sample-record:R-18":{"plannedEffort":9}}'
+```
+
+For tests, load the module with `importlib.util.spec_from_file_location` and call
+`commit_sample_change` with a fresh, dedicated non-autocommit connection, `changes` mapping
+record IDs to changed fields; `handoff_id` and `commit_ref` are optional. The
+function returns the shared commit reference. It commits all changes and feed entries in one
+transaction and rolls back on failure, so do not pass a connection with pending work. Its
+transaction lock orders feed positions by commit, including across simultaneous changes.
+
+The script records the login of the committing person as the author and the database
+time within the commit transaction as the commit time. Because the role
+`sample-committer` can also write the sample tables directly, the sample is not
+evidence of who committed or when; a real system of record records author and commit
+time itself. The sample uses synthetic data only.
 
 ---
 

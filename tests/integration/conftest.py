@@ -1,9 +1,13 @@
 """Provide isolated Tier 0 resources for integration tests (section 12.4)."""
 
+import importlib.util
 import os
 import secrets
+import time
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import mssql_python
@@ -108,7 +112,7 @@ def inner_loop_database(inner_loop_settings: dict[str, str]) -> Iterator[str]:
     try:
         migration_connection = connect_sql(inner_loop_settings, name)
         try:
-            apply_migrations(migration_connection, MIGRATION_DIRECTORY)
+            apply_migrations(migration_connection, MIGRATION_DIRECTORY)  # type: ignore[arg-type]
         finally:
             migration_connection.close()
         yield name
@@ -206,6 +210,212 @@ def decision_log_verifier(
         server.close()
 
 
+@pytest.fixture(scope="session")
+def connector_host_login(
+    inner_loop_settings: dict[str, str], inner_loop_database: str
+) -> Iterator[tuple[str, str]]:
+    """Create an isolated read-only connector-host login (sections 9.2 and 11.6)."""
+    login = f"cp_{uuid4().hex[:12]}_connector_host"
+    password = secrets.token_urlsafe(32)
+    server = connect_sql(inner_loop_settings, "master", autocommit=True)
+    database = connect_sql(inner_loop_settings, inner_loop_database, autocommit=True)
+    login_created = False
+    user_created = False
+    try:
+        escaped_password = password.replace("'", "''")
+        server.cursor().execute(
+            f"CREATE LOGIN [{login}] WITH PASSWORD = '{escaped_password}', CHECK_POLICY = OFF"
+        )
+        login_created = True
+        database.cursor().execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
+        user_created = True
+        database.cursor().execute(f"ALTER ROLE [connector-host] ADD MEMBER [{login}]")
+        yield login, password
+    finally:
+        if user_created:
+            database.cursor().execute(f"DROP USER [{login}]")
+        if login_created:
+            for attempt in range(20):
+                sessions = (
+                    server.cursor()
+                    .execute(
+                        "SELECT session_id FROM sys.dm_exec_sessions "
+                        "WHERE login_name = ? AND session_id <> @@SPID",
+                        login,
+                    )
+                    .fetchall()
+                )
+                for (session_id,) in sessions:
+                    server.cursor().execute(f"KILL {int(session_id)}")
+                try:
+                    server.cursor().execute(f"DROP LOGIN [{login}]")
+                    break
+                except mssql_python.Error as error:
+                    if "currently logged in" not in str(error) or attempt == 19:
+                        raise
+                    time.sleep(0.1)
+        database.close()
+        server.close()
+
+
+@pytest.fixture
+def connector_host_sql_connections(
+    inner_loop_settings: dict[str, str],
+    inner_loop_database: str,
+    connector_host_login: tuple[str, str],
+) -> Iterator[Callable[[], mssql_python.Connection]]:
+    """Provide connector-host connections and close them after each test (section 11.6)."""
+    connections: list[mssql_python.Connection] = []
+    login, password = connector_host_login
+
+    def create() -> mssql_python.Connection:
+        connection = connect_sql(inner_loop_settings, inner_loop_database, False, login, password)
+        connections.append(connection)
+        return connection
+
+    yield create
+    for connection in connections:
+        connection.close()
+
+
+@pytest.fixture
+def sample_committer_login(
+    inner_loop_settings: dict[str, str], inner_loop_database: str
+) -> Iterator[tuple[str, str]]:
+    """Create a person-operated sample committer login (section 15.5)."""
+    server = connect_sql(inner_loop_settings, "master", autocommit=True)
+    database = connect_sql(inner_loop_settings, inner_loop_database, autocommit=True)
+    login = f"cp_{uuid4().hex[:12]}_committer"
+    password = secrets.token_urlsafe(32)
+    login_created = False
+    user_created = False
+    try:
+        escaped_password = password.replace("'", "''")
+        server.cursor().execute(
+            f"CREATE LOGIN [{login}] WITH PASSWORD = '{escaped_password}', CHECK_POLICY = OFF"
+        )
+        login_created = True
+        database.cursor().execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
+        user_created = True
+        database.cursor().execute(f"ALTER ROLE [sample-committer] ADD MEMBER [{login}]")
+        yield login, password
+    finally:
+        if user_created:
+            database.cursor().execute(f"DROP USER [{login}]")
+        if login_created:
+            for attempt in range(20):
+                sessions = (
+                    server.cursor()
+                    .execute(
+                        "SELECT session_id FROM sys.dm_exec_sessions "
+                        "WHERE login_name = ? AND session_id <> @@SPID",
+                        login,
+                    )
+                    .fetchall()
+                )
+                for (session_id,) in sessions:
+                    server.cursor().execute(f"KILL {int(session_id)}")
+                try:
+                    server.cursor().execute(f"DROP LOGIN [{login}]")
+                    break
+                except mssql_python.Error as error:
+                    if "currently logged in" not in str(error) or attempt == 19:
+                        raise
+                    time.sleep(0.1)
+        database.close()
+        server.close()
+
+
+@pytest.fixture
+def sample_committer_sql_connections(
+    inner_loop_settings: dict[str, str],
+    inner_loop_database: str,
+    sample_committer_login: tuple[str, str],
+) -> Iterator[Callable[[], mssql_python.Connection]]:
+    """Provide connections under the sample committer identity (section 15.5)."""
+    connections: list[mssql_python.Connection] = []
+    login, password = sample_committer_login
+
+    def create() -> mssql_python.Connection:
+        connection = connect_sql(inner_loop_settings, inner_loop_database, False, login, password)
+        connections.append(connection)
+        return connection
+
+    yield create
+    for connection in connections:
+        connection.close()
+
+
+@pytest.fixture
+def sample_connector_scenario(
+    sql_connections: Callable[[], mssql_python.Connection],
+    sample_committer_login: tuple[str, str],
+    sample_committer_sql_connections: Callable[[], mssql_python.Connection],
+) -> dict[str, Any]:
+    """Create distinct records and two commits for connector tests (sections 5.4 and 11.6)."""
+    script = Path(__file__).resolve().parents[2] / "samples/hello-world/commit_sample_change.py"
+    spec = importlib.util.spec_from_file_location("sample_committer", script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Sample committer unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    suffix = uuid4().hex
+    visible, other, hidden = (f"test:{name}:{suffix}" for name in ("visible", "other", "hidden"))
+    handoff = f"handoff:{suffix}"
+    admin = sql_connections()
+    for object_id, unit in ((visible, "sample"), (other, "sample"), (hidden, "restricted")):
+        admin.cursor().execute(
+            "INSERT INTO sample.record (object_id, source_id, organisational_unit, data_class, "
+            "restrictions, version, planned_effort, handoff_id, author, committed_at, fields) "
+            "VALUES (?, 'sample-record', ?, 1, '[]', 1, 5, NULL, 'seed', "
+            "TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00'), '{\"plannedEffort\":5}')",
+            object_id,
+            unit,
+        )
+    admin.commit()
+    start = datetime.now(UTC) - timedelta(seconds=5)
+    since_row = (
+        admin.cursor().execute("SELECT COALESCE(MAX(position), 0) FROM sample.change").fetchone()
+    )
+    assert since_row is not None
+    since = str(since_row[0])
+    author = sample_committer_login[0]
+    other_author = admin.cursor().execute("SELECT ORIGINAL_LOGIN()").fetchone()[0]
+    expected_ref = module.commit_sample_change(
+        sample_committer_sql_connections(),
+        changes={visible: {"plannedEffort": 7}, other: {"plannedEffort": 9}},
+        handoff_id=handoff,
+    )
+    intervening_ref = module.commit_sample_change(
+        sql_connections(), changes={visible: {"plannedEffort": 11}}
+    )
+    rows = (
+        admin.cursor()
+        .execute(
+            "SELECT commit_ref, committed_at FROM sample.change "
+            "WHERE commit_ref IN (?, ?) GROUP BY commit_ref, committed_at",
+            expected_ref,
+            intervening_ref,
+        )
+        .fetchall()
+    )
+    times = {row[0]: row[1] for row in rows}
+    return {
+        "visible": visible,
+        "other": other,
+        "hidden": hidden,
+        "handoff": handoff,
+        "start": start,
+        "end": datetime.now(UTC) + timedelta(seconds=5),
+        "since": since,
+        "expected_ref": expected_ref,
+        "intervening_ref": intervening_ref,
+        "author": author,
+        "other_author": other_author,
+        "times": times,
+    }
+
+
 @pytest.fixture
 def sql_connections(
     inner_loop_settings: dict[str, str], inner_loop_database: str
@@ -257,7 +467,7 @@ def verifier_connection_without_snapshot(
     try:
         migration = connect_sql(inner_loop_settings, name)
         try:
-            apply_migrations(migration, MIGRATION_DIRECTORY)
+            apply_migrations(migration, MIGRATION_DIRECTORY)  # type: ignore[arg-type]
         finally:
             migration.close()
         database = connect_sql(inner_loop_settings, name, autocommit=True)
