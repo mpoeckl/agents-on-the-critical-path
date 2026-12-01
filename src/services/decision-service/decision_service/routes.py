@@ -5,6 +5,8 @@ import json
 import os
 import re
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -12,6 +14,7 @@ from urllib.parse import urlencode
 
 import yaml  # type: ignore[import-untyped]
 from critical_path.actions import DecisionActionCancellations
+from critical_path.connectors import Query as ConnectorQuery
 from critical_path.core.clock import SystemClock
 from critical_path.core.errors import ContentFreeError, RecordedRefusal
 from critical_path.core.idempotency import (
@@ -19,6 +22,7 @@ from critical_path.core.idempotency import (
     StoredResponse,
     caller_hash,
     claim,
+    is_valid_key,
     release,
     request_hash,
     store_response,
@@ -1610,6 +1614,197 @@ def get_proposal_version(
         connection.close()
 
 
+class _EvaluationInput:
+    def __init__(
+        self, proposal: dict[str, Any], options: list[dict[str, Any]], scope: AccessScope
+    ) -> None:
+        self.proposal = deepcopy(proposal)
+        self.options = deepcopy(options)
+        self.scope = scope
+
+
+class _CheckedEvaluation:
+    def __init__(self, pending: _EvaluationInput, result: list[dict[str, Any]]) -> None:
+        self.pending = pending
+        self.result = result
+
+    def evaluate(
+        self, proposal: dict[str, Any], options: list[dict[str, Any]], scope: AccessScope
+    ) -> list[dict[str, Any]]:
+        if (
+            proposal != self.pending.proposal
+            or options != self.pending.options
+            or scope != self.pending.scope
+        ):
+            raise ContentFreeError("state-conflict")
+        return self.result
+
+
+class _FailedEvaluation:
+    def __init__(self, error: ContentFreeError) -> None:
+        self.error = error
+
+    def evaluate(
+        self, proposal: dict[str, Any], options: list[dict[str, Any]], scope: AccessScope
+    ) -> list[dict[str, Any]]:
+        raise self.error
+
+
+class _SnapshotEvaluation:
+    def __init__(
+        self, cursor: Any, decision_id: str, handoff_id: Any, snapshot: Any, evaluator: Any
+    ) -> None:
+        self.cursor = cursor
+        self.decision_id = decision_id
+        self.handoff_id = handoff_id
+        self.snapshot = snapshot
+        self.evaluator = evaluator
+
+    def evaluate(
+        self, proposal: dict[str, Any], options: list[dict[str, Any]], scope: AccessScope
+    ) -> list[dict[str, Any]]:
+        if _disposition_snapshot(self.cursor, self.decision_id, self.handoff_id) != self.snapshot:
+            raise ContentFreeError("state-conflict")
+        return self.evaluator.evaluate(proposal, options, scope)
+
+
+def _reconciliation_snapshot(cursor: Any, decision_id: str, handoff_id: Any) -> Any:
+    return cursor.execute(
+        "SELECT TOP (1) r.reconciliation_id, r.outcome, r.candidates, r.committer_reason, "
+        "r.disposition, r.command_evidence_hashes, r.confirmation, h.evidence_hash, "
+        "h.invalidated_at FROM ops.reconciliation AS r JOIN ops.handoff AS h "
+        "ON h.handoff_id = r.handoff_id WHERE h.decision_id = ? AND h.handoff_id = ? "
+        "ORDER BY r.recorded_at DESC",
+        decision_id,
+        handoff_id,
+    ).fetchone()
+
+
+def _evaluate_current_data(
+    pending: _EvaluationInput, connector: Any, evaluator: Any, ids: set[str]
+) -> _CheckedEvaluation:
+    """Evaluate the committed option on current scoped inputs, section 5.4."""
+    records = connector.read(ConnectorQuery(object_ids=tuple(sorted(ids))), pending.scope)
+    if (
+        len(records) != len(ids)
+        or {record.source_id for record in records} != ids
+        or any(
+            not can_see(pending.scope, record.label)
+            or record.organisational_unit not in pending.scope.organisational_units
+            for record in records
+        )
+    ):
+        raise ContentFreeError("rules-failed")
+    proposal = {
+        **pending.proposal,
+        "currentData": [record.model_dump(mode="json", by_alias=True) for record in records],
+    }
+    return _CheckedEvaluation(pending, evaluator.evaluate(proposal, pending.options, pending.scope))
+
+
+def _read_replay(cursor: Any, scope: IdempotencyScope, digest: str) -> StoredResponse | None:
+    if not is_valid_key(scope.key):
+        raise ContentFreeError("validation")
+    try:
+        cursor.execute("SET LOCK_TIMEOUT 0")
+        row = cursor.execute(
+            "SELECT request_hash, response_status, response_etag, response_body "
+            "FROM ops.idempotency_key WHERE caller_hash = ? AND resource = ? "
+            "AND idempotency_key = ?",
+            scope.caller,
+            scope.resource,
+            scope.key,
+        ).fetchone()
+    except Exception as error:
+        message = str(error).lower()
+        if (
+            getattr(error, "native_error", None) == 1222
+            or "1222" in message
+            or "timeout expired" in message
+        ):
+            raise ContentFreeError("request-in-progress") from None
+        raise
+    finally:
+        with suppress(Exception):
+            cursor.execute("SET LOCK_TIMEOUT -1")
+    if row is None:
+        return None
+    if str(row[0]) != digest:
+        raise ContentFreeError("idempotency-conflict")
+    if row[1] is None or row[3] is None:
+        raise ContentFreeError("request-in-progress")
+    if not isinstance(row[1], int):
+        raise ContentFreeError("refused:database-error")
+    return StoredResponse(
+        row[1], str(row[2]) if row[2] is not None else None, json.loads(str(row[3]))
+    )
+
+
+def _disposition_snapshot(cursor: Any, decision_id: str, handoff_id: Any) -> Any:
+    row = cursor.execute(
+        "SELECT d.state, d.state_sequence, d.current_version, d.content_hash, "
+        "p.evidence_hash, h.evidence_hash, r.access_scope "
+        "FROM ops.decision AS d JOIN ops.proposal_version AS p "
+        "ON p.decision_id = d.decision_id AND p.version = d.current_version "
+        "JOIN ops.run AS r ON r.run_id = p.run_id "
+        "JOIN ops.handoff AS h ON h.decision_id = d.decision_id "
+        "AND h.version = d.current_version AND h.handoff_id = ? "
+        "WHERE d.decision_id = ?",
+        handoff_id,
+        decision_id,
+    ).fetchone()
+    reconciliation = _reconciliation_snapshot(cursor, decision_id, handoff_id)
+    if row is None or reconciliation is None:
+        raise ContentFreeError("state-conflict")
+    return tuple(row), tuple(reconciliation)
+
+
+def _prepare_disposition(
+    cursor: Any, request: Request, decision_id: str, body: dict[str, Any], if_match: str | None
+) -> tuple[Any, _EvaluationInput | None, set[str]]:
+    snapshot = _disposition_snapshot(cursor, decision_id, body.get("handoffId"))
+    row, reconciliation = snapshot
+    if if_match is None:
+        raise ContentFreeError("precondition-required")
+    if if_match != f'"{row[2]}:{row[3]}:{row[1]}"':
+        raise ContentFreeError("state-conflict")
+    proposal_item = evidence.get(cursor, str(row[4]))
+    handoff_item = evidence.get(cursor, str(row[5]))
+    if (
+        proposal_item is None
+        or not isinstance(proposal_item.content, dict)
+        or handoff_item is None
+        or not isinstance(handoff_item.content, dict)
+    ):
+        raise ContentFreeError("refused:database-error")
+    proposal = deepcopy(proposal_item.content)
+    handoff = handoff_item.content
+    bases = handoff.get("baseVersions")
+    if (
+        not isinstance(bases, list)
+        or not bases
+        or any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("object"), str)
+            or not item["object"]
+            for item in bases
+        )
+    ):
+        raise ContentFreeError("refused:database-error")
+    ids = {item["object"] for item in bases}
+    config = reconciliation_commands._config(proposal, _types(request))
+    candidates = json.loads(str(reconciliation[2]))
+    option = reconciliation_commands._candidate_option(
+        proposal, handoff, candidates, config, handoff["optionId"]
+    )
+    pending = (
+        _EvaluationInput(proposal, [option], runs._decode_scope(row[6]))
+        if option is not None
+        else None
+    )
+    return snapshot, pending, ids
+
+
 def _reconciliation_command(
     request: Request,
     decision_id: str,
@@ -1630,6 +1825,71 @@ def _reconciliation_command(
         idempotency_key,
     )
     connection = _connection(request)
+    try:
+        cached_evaluation: _CheckedEvaluation | _FailedEvaluation | None = None
+        snapshot_before = None
+        if operation == "dispositions" and body.get("outcome") == "accepted":
+            cursor = connection.cursor()
+            replay = _read_replay(cursor, scope, digest)
+            if replay is not None:
+                connection.rollback()
+                return JSONResponse(
+                    replay.body,
+                    status_code=replay.status,
+                    headers={"ETag": replay.etag} if replay.etag else None,
+                )
+            try:
+                reconciliation_commands._validate_request(
+                    body, Path(request.app.state.contracts_dir), "dispositionRequest"
+                )
+                snapshot_before, pending, ids = _prepare_disposition(
+                    cursor, request, decision_id, body, if_match
+                )
+                connection.rollback()
+                if pending is not None:
+                    connector = getattr(request.app.state, "connector_client", None)
+                    evaluator = getattr(request.app.state, "rule_evaluator", None)
+                    if connector is None or evaluator is None:
+                        raise ContentFreeError("not-ready")
+                    cached_evaluation = _evaluate_current_data(pending, connector, evaluator, ids)
+                else:
+                    cached_evaluation = _FailedEvaluation(ContentFreeError("state-conflict"))
+            except ContentFreeError as error:
+                connection.rollback()
+                cached_evaluation = _FailedEvaluation(error)
+        return _reconciliation_command_transaction(
+            request,
+            decision_id,
+            body,
+            identity,
+            if_match,
+            operation,
+            scope,
+            digest,
+            connection,
+            cached_evaluation,
+            snapshot_before,
+        )
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def _reconciliation_command_transaction(
+    request: Request,
+    decision_id: str,
+    body: dict[str, Any],
+    identity: UserIdentity,
+    if_match: str | None,
+    operation: str,
+    scope: IdempotencyScope,
+    digest: str,
+    connection: Any,
+    cached_evaluation: _CheckedEvaluation | _FailedEvaluation | None,
+    snapshot_before: Any,
+) -> JSONResponse:
     try:
         cursor = connection.cursor()
         replay = claim(cursor, scope, digest)
@@ -1687,8 +1947,17 @@ def _reconciliation_command(
         }
         if operation == "dispositions":
             rule_evaluator = getattr(request.app.state, "rule_evaluator", None)
-            if body.get("outcome") == "accepted" and rule_evaluator is None:
-                raise ContentFreeError("not-ready")
+            if body.get("outcome") == "accepted":
+                if (
+                    rule_evaluator is None
+                    or getattr(request.app.state, "connector_client", None) is None
+                ):
+                    raise ContentFreeError("not-ready")
+                rule_evaluator = cached_evaluation
+                if snapshot_before is not None and rule_evaluator is not None:
+                    rule_evaluator = _SnapshotEvaluation(
+                        cursor, decision_id, body.get("handoffId"), snapshot_before, rule_evaluator
+                    )
             command_arguments.update(
                 cancellations=cancellations,
                 rules=rule_evaluator,
@@ -1712,8 +1981,6 @@ def _reconciliation_command(
     except Exception:
         connection.rollback()
         raise
-    finally:
-        connection.close()
 
 
 @api_router.post(

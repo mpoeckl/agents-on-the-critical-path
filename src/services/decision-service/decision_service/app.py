@@ -12,6 +12,7 @@ from typing import Any
 
 import mssql_python
 from critical_path.actions import DecisionActionCancellations
+from critical_path.agents.gateway import GatewayRuleEvaluator, ToolGatewayClient
 from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.core.idempotency import purge as purge_idempotency
@@ -181,6 +182,9 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
         connector_client = app.state.connector_client
         if connector_client is not None:
             connector_client.close()
+        gateway_client = app.state.tool_gateway_client
+        if gateway_client is not None:
+            gateway_client.close()
 
 
 def _configuration() -> tuple[dict[tuple[str, int], dict[str, Any]], bool]:
@@ -289,5 +293,20 @@ def create() -> FastAPI:
         if connector_url and connector_token_file
         else None
     )
-    app.state.rule_evaluator = None
+    gateway_url = os.environ.get("TOOL_GATEWAY_URL")
+    gateway_token_file = os.environ.get("TOOL_GATEWAY_TOKEN_FILE")
+    app.state.tool_gateway_client = (
+        ToolGatewayClient(
+            gateway_url,
+            gateway_token_file,
+            ca_path=os.environ.get("TOOL_GATEWAY_CA_FILE"),
+        )
+        if gateway_url and gateway_token_file
+        else None
+    )
+    app.state.rule_evaluator = (
+        GatewayRuleEvaluator(app.state.tool_gateway_client)
+        if app.state.tool_gateway_client is not None
+        else None
+    )
     return app
