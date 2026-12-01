@@ -20,25 +20,11 @@ from critical_path.decisions import cases, events, runs
 from critical_path.decisions.handoffs import invalidate
 from critical_path.decisions.interfaces import ActionCancellations, RuleEvaluator
 from critical_path.decisions.routing import eligible
-from critical_path.decisions.supersession import supersede
+from critical_path.decisions.supersession import supersede_with_cursor
 from critical_path.decisions.transitions import DecisionState, transition_command
 from critical_path.security.labels import DataClass, Label
 from critical_path.security.scope import scope_from_identity
 from critical_path.security.user_tokens import UserIdentity
-
-
-class _CursorConnection:
-    def __init__(self, cursor: Cursor) -> None:
-        self._cursor = cursor
-
-    def cursor(self) -> Cursor:
-        return self._cursor
-
-    def commit(self) -> None:
-        return None
-
-    def rollback(self) -> None:
-        return None
 
 
 def _validate_request(
@@ -302,72 +288,69 @@ def record_reason_with_cursor(
     body = _validate_request(request, contracts_dir, "reasonRequest")
     if body["handoffId"] != handoff_id:
         raise ContentFreeError("validation")
-    try:
-        (
-            case_id,
-            unit,
-            correlation_id,
-            sequence,
-            version,
-            state,
-            _deadline,
-            proposal,
-            _handoff,
-            reconciliation,
-        ) = _load(cursor, decision_id, handoff_id)
-        config = _config(proposal, decision_types)
-        if expected_sequence != sequence:
-            raise ContentFreeError("state-conflict")
-        if state != DecisionState.COMMITTED_WITH_DEVIATION:
-            raise ContentFreeError("state-conflict")
-        if not _committer_authorised(identity, unit, config):
-            _access_denied(
-                cursor,
-                writer,
-                decision_id=decision_id,
-                case_id=case_id,
-                correlation_id=correlation_id,
-                version=version,
-                proposal=proposal,
-                identity=identity,
-            )
-            raise RecordedRefusal("not-eligible")
-        if reconciliation["committerReason"] is not None:
-            raise ContentFreeError("state-conflict")
-        evidence_hash = _command_evidence(
-            cursor,
-            request=body,
-            proposal=proposal,
-            config=config,
-            case_id=case_id,
-            unit=unit,
-            now=clock.now(),
-        )
-        actor_ref = actors.reference_for(cursor, identity.object_id)
-        cursor.execute(
-            "UPDATE ops.reconciliation SET committer_reason = ? WHERE reconciliation_id = ?",
-            body["reason"],
-            reconciliation["id"],
-        )
-        _record_command_hash(cursor, reconciliation, evidence_hash)
-        _record_person_event(
+    (
+        case_id,
+        unit,
+        correlation_id,
+        sequence,
+        version,
+        state,
+        _deadline,
+        proposal,
+        _handoff,
+        reconciliation,
+    ) = _load(cursor, decision_id, handoff_id)
+    config = _config(proposal, decision_types)
+    if expected_sequence != sequence:
+        raise ContentFreeError("state-conflict")
+    if state != DecisionState.COMMITTED_WITH_DEVIATION:
+        raise ContentFreeError("state-conflict")
+    if not _committer_authorised(identity, unit, config):
+        _access_denied(
             cursor,
             writer,
-            event_type="reconciliation.reason-recorded",
             decision_id=decision_id,
             case_id=case_id,
             correlation_id=correlation_id,
-            handoff_id=handoff_id,
             version=version,
-            sequence=sequence,
-            state=state,
-            actor_ref=actor_ref,
             proposal=proposal,
-            evidence_hash=evidence_hash,
-            outcome="recorded",
+            identity=identity,
         )
-    except Exception:
-        raise
+        raise RecordedRefusal("not-eligible")
+    if reconciliation["committerReason"] is not None:
+        raise ContentFreeError("state-conflict")
+    evidence_hash = _command_evidence(
+        cursor,
+        request=body,
+        proposal=proposal,
+        config=config,
+        case_id=case_id,
+        unit=unit,
+        now=clock.now(),
+    )
+    actor_ref = actors.reference_for(cursor, identity.object_id)
+    cursor.execute(
+        "UPDATE ops.reconciliation SET committer_reason = ? WHERE reconciliation_id = ?",
+        body["reason"],
+        reconciliation["id"],
+    )
+    _record_command_hash(cursor, reconciliation, evidence_hash)
+    _record_person_event(
+        cursor,
+        writer,
+        event_type="reconciliation.reason-recorded",
+        decision_id=decision_id,
+        case_id=case_id,
+        correlation_id=correlation_id,
+        handoff_id=handoff_id,
+        version=version,
+        sequence=sequence,
+        state=state,
+        actor_ref=actor_ref,
+        proposal=proposal,
+        evidence_hash=evidence_hash,
+        outcome="recorded",
+    )
 
 
 def record_reason(
@@ -494,185 +477,179 @@ def dispose_with_cursor(
     body = _validate_request(request, contracts_dir, "dispositionRequest")
     if body["handoffId"] != handoff_id:
         raise ContentFreeError("validation")
-    try:
-        (
-            case_id,
-            unit,
-            correlation_id,
-            sequence,
-            version,
-            state,
-            deadline,
-            proposal,
-            handoff,
-            reconciliation,
-        ) = _load(cursor, decision_id, handoff_id)
-        config = _config(proposal, decision_types)
-        if sequence != expected_sequence:
-            raise ContentFreeError("state-conflict")
-        decision = body["outcome"]
-        required_state = {
-            "accepted": DecisionState.COMMITTED_WITH_DEVIATION,
-            "correction": DecisionState.COMMITTED_WITH_DEVIATION,
-            "closed": state,
-            "not-verified": DecisionState.OUTCOME_UNKNOWN,
-        }[decision]
-        if state != required_state or (
-            decision == "closed"
-            and state
-            not in {
-                DecisionState.COMMITTED_WITH_DEVIATION,
-                DecisionState.CONFLICT,
-            }
-        ):
-            raise ContentFreeError("state-conflict")
-        scope = scope_from_identity(identity)
-        if decision == "not-verified":
-            authorised = (
-                config["escalationOwner"] in identity.app_roles
-                and unit in scope.organisational_units
-            )
-        else:
-            authorised = _approver_authorised(
-                cursor,
-                identity,
-                case_id=case_id,
-                unit=unit,
-                proposal=proposal,
-                config=config,
-            )
-        if not authorised:
-            _access_denied(
-                cursor,
-                writer,
-                decision_id=decision_id,
-                case_id=case_id,
-                correlation_id=correlation_id,
-                version=version,
-                proposal=proposal,
-                identity=identity,
-            )
-            raise RecordedRefusal("not-eligible")
-        if decision == "correction" and clock.now() >= deadline:
-            raise ContentFreeError("expired")
-        if (
-            decision == "closed"
-            and state == DecisionState.COMMITTED_WITH_DEVIATION
-            and clock.now() < deadline
-        ):
-            raise ContentFreeError("state-conflict")
-        if decision == "accepted":
-            option = _candidate_option(
-                proposal, handoff, reconciliation["candidates"], config, handoff["optionId"]
-            )
-            if option is None:
-                raise ContentFreeError("rules-failed")
-            run_row = cursor.execute(
-                "SELECT access_scope FROM ops.run WHERE run_id = ?", proposal["runId"]
-            ).fetchone()
-            if run_row is None:
-                raise ContentFreeError("refused:database-error")
-            run_scope = runs._decode_scope(run_row[0])
-            evaluation = rules.evaluate(proposal, [option], run_scope)
-            if not evaluation or evaluation[0].get("feasible") is not True:
-                raise ContentFreeError("rules-failed")
-        evidence_hash = _command_evidence(
+    (
+        case_id,
+        unit,
+        correlation_id,
+        sequence,
+        version,
+        state,
+        deadline,
+        proposal,
+        handoff,
+        reconciliation,
+    ) = _load(cursor, decision_id, handoff_id)
+    config = _config(proposal, decision_types)
+    if sequence != expected_sequence:
+        raise ContentFreeError("state-conflict")
+    decision = body["outcome"]
+    required_state = {
+        "accepted": DecisionState.COMMITTED_WITH_DEVIATION,
+        "correction": DecisionState.COMMITTED_WITH_DEVIATION,
+        "closed": state,
+        "not-verified": DecisionState.OUTCOME_UNKNOWN,
+    }[decision]
+    if state != required_state or (
+        decision == "closed"
+        and state
+        not in {
+            DecisionState.COMMITTED_WITH_DEVIATION,
+            DecisionState.CONFLICT,
+        }
+    ):
+        raise ContentFreeError("state-conflict")
+    scope = scope_from_identity(identity)
+    if decision == "not-verified":
+        authorised = (
+            config["escalationOwner"] in identity.app_roles and unit in scope.organisational_units
+        )
+    else:
+        authorised = _approver_authorised(
             cursor,
-            request=body,
-            proposal=proposal,
-            config=config,
+            identity,
             case_id=case_id,
             unit=unit,
-            now=clock.now(),
+            proposal=proposal,
+            config=config,
         )
-        actor_ref = actors.reference_for(cursor, identity.object_id)
-        cursor.execute(
-            "UPDATE ops.reconciliation SET disposition = ? WHERE reconciliation_id = ?",
-            canonical_json(body).decode("utf-8"),
-            reconciliation["id"],
-        )
-        _record_command_hash(cursor, reconciliation, evidence_hash)
-        if state == DecisionState.COMMITTED_WITH_DEVIATION:
-            _record_person_event(
-                cursor,
-                writer,
-                event_type="deviation.disposed",
-                decision_id=decision_id,
-                case_id=case_id,
-                correlation_id=correlation_id,
-                handoff_id=handoff_id,
-                version=version,
-                sequence=sequence,
-                state=state,
-                actor_ref=actor_ref,
-                proposal=proposal,
-                evidence_hash=evidence_hash,
-                outcome=decision,
-            )
-        if decision == "correction":
-            supersede(
-                _CursorConnection(cursor),
-                decision_id=decision_id,
-                reason="correction",
-                writer=writer,
-                clock=clock,
-                cancellations=cancellations,
-            )
-            return
-        close_outcome = {
-            "accepted": "reconciled",
-            "closed": "deviation"
-            if state == DecisionState.COMMITTED_WITH_DEVIATION
-            else "conflict",
-            "not-verified": "not-verified",
-        }[decision]
-        target = DecisionState.EXPIRED if decision == "nothing-committed" else DecisionState.CLOSED
-        transition_command(
+    if not authorised:
+        _access_denied(
             cursor,
             writer,
-            clock,
-            cancellations,
-            case_id=case_id,
-            decision_id=decision_id,
-            target=target,
-            event_type="decision.expired" if target == DecisionState.EXPIRED else "decision.closed",
-            outcome="expired" if target == DecisionState.EXPIRED else close_outcome,
-            guard=lambda _cursor, _locked: None,
-            actor={"type": "person", "ref": identity.object_id},
-            person_directory_id=identity.object_id,
-            expected_sequence=sequence,
-            expected_version=version,
-            handoff_id=handoff_id,
-            evidence_hashes=(evidence_hash,),
-        )
-        if body.get("requestNewRun"):
-            runs.request_run(cursor, clock, case_id, "person-request", requesting_scope=scope)
-        invalidate(
-            cursor,
-            writer,
-            handoff_id=handoff_id,
             decision_id=decision_id,
             case_id=case_id,
             correlation_id=correlation_id,
             version=version,
-            state_sequence=sequence + 1,
-            reason="decision-ended",
-            now=clock.now(),
-            evidence_hash=handoff.get("evidenceHash"),
+            proposal=proposal,
+            identity=identity,
         )
-        if not body.get("requestNewRun"):
-            cases.settle(
-                cursor,
-                writer,
-                clock,
-                case_id,
-                "Expired" if target == DecisionState.EXPIRED else "Closed",
-                close_outcome,
-                {"type": "person", "ref": identity.object_id},
-                evidence_hashes=(evidence_hash,),
-            )
-    except Exception:
-        raise
+        raise RecordedRefusal("not-eligible")
+    if decision == "correction" and clock.now() >= deadline:
+        raise ContentFreeError("expired")
+    if (
+        decision == "closed"
+        and state == DecisionState.COMMITTED_WITH_DEVIATION
+        and clock.now() < deadline
+    ):
+        raise ContentFreeError("state-conflict")
+    if decision == "accepted":
+        option = _candidate_option(
+            proposal, handoff, reconciliation["candidates"], config, handoff["optionId"]
+        )
+        if option is None:
+            raise ContentFreeError("rules-failed")
+        run_row = cursor.execute(
+            "SELECT access_scope FROM ops.run WHERE run_id = ?", proposal["runId"]
+        ).fetchone()
+        if run_row is None:
+            raise ContentFreeError("refused:database-error")
+        run_scope = runs._decode_scope(run_row[0])
+        evaluation = rules.evaluate(proposal, [option], run_scope)
+        if not evaluation or evaluation[0].get("feasible") is not True:
+            raise ContentFreeError("rules-failed")
+    evidence_hash = _command_evidence(
+        cursor,
+        request=body,
+        proposal=proposal,
+        config=config,
+        case_id=case_id,
+        unit=unit,
+        now=clock.now(),
+    )
+    actor_ref = actors.reference_for(cursor, identity.object_id)
+    cursor.execute(
+        "UPDATE ops.reconciliation SET disposition = ? WHERE reconciliation_id = ?",
+        canonical_json(body).decode("utf-8"),
+        reconciliation["id"],
+    )
+    _record_command_hash(cursor, reconciliation, evidence_hash)
+    if state == DecisionState.COMMITTED_WITH_DEVIATION:
+        _record_person_event(
+            cursor,
+            writer,
+            event_type="deviation.disposed",
+            decision_id=decision_id,
+            case_id=case_id,
+            correlation_id=correlation_id,
+            handoff_id=handoff_id,
+            version=version,
+            sequence=sequence,
+            state=state,
+            actor_ref=actor_ref,
+            proposal=proposal,
+            evidence_hash=evidence_hash,
+            outcome=decision,
+        )
+    if decision == "correction":
+        supersede_with_cursor(
+            cursor,
+            decision_id=decision_id,
+            reason="correction",
+            writer=writer,
+            clock=clock,
+            cancellations=cancellations,
+        )
+        return
+    close_outcome = {
+        "accepted": "reconciled",
+        "closed": "deviation" if state == DecisionState.COMMITTED_WITH_DEVIATION else "conflict",
+        "not-verified": "not-verified",
+    }[decision]
+    target = DecisionState.EXPIRED if decision == "nothing-committed" else DecisionState.CLOSED
+    transition_command(
+        cursor,
+        writer,
+        clock,
+        cancellations,
+        case_id=case_id,
+        decision_id=decision_id,
+        target=target,
+        event_type="decision.expired" if target == DecisionState.EXPIRED else "decision.closed",
+        outcome="expired" if target == DecisionState.EXPIRED else close_outcome,
+        guard=lambda _cursor, _locked: None,
+        actor={"type": "person", "ref": identity.object_id},
+        person_directory_id=identity.object_id,
+        expected_sequence=sequence,
+        expected_version=version,
+        handoff_id=handoff_id,
+        evidence_hashes=(evidence_hash,),
+    )
+    if body.get("requestNewRun"):
+        runs.request_run(cursor, clock, case_id, "person-request", requesting_scope=scope)
+    invalidate(
+        cursor,
+        writer,
+        handoff_id=handoff_id,
+        decision_id=decision_id,
+        case_id=case_id,
+        correlation_id=correlation_id,
+        version=version,
+        state_sequence=sequence + 1,
+        reason="decision-ended",
+        now=clock.now(),
+        evidence_hash=handoff.get("evidenceHash"),
+    )
+    if not body.get("requestNewRun"):
+        cases.settle(
+            cursor,
+            writer,
+            clock,
+            case_id,
+            "Expired" if target == DecisionState.EXPIRED else "Closed",
+            close_outcome,
+            {"type": "person", "ref": identity.object_id},
+            evidence_hashes=(evidence_hash,),
+        )
 
 
 def dispose(
@@ -734,121 +711,118 @@ def confirm_with_cursor(
     body = _validate_request(request, contracts_dir, "confirmationRequest")
     if body["handoffId"] != handoff_id:
         raise ContentFreeError("validation")
-    try:
-        (
-            case_id,
-            unit,
-            correlation_id,
-            sequence,
-            version,
-            state,
-            _deadline,
-            proposal,
-            handoff,
-            reconciliation,
-        ) = _load(cursor, decision_id, handoff_id)
-        config = _config(proposal, decision_types)
-        if sequence != expected_sequence:
-            raise ContentFreeError("state-conflict")
-        if state != DecisionState.OUTCOME_UNKNOWN:
-            raise ContentFreeError("state-conflict")
-        if not _committer_authorised(identity, unit, config):
-            _access_denied(
-                cursor,
-                writer,
-                decision_id=decision_id,
-                case_id=case_id,
-                correlation_id=correlation_id,
-                version=version,
-                proposal=proposal,
-                identity=identity,
-            )
-            raise RecordedRefusal("not-eligible")
-        evidence_hash = _command_evidence(
+    (
+        case_id,
+        unit,
+        correlation_id,
+        sequence,
+        version,
+        state,
+        _deadline,
+        proposal,
+        handoff,
+        reconciliation,
+    ) = _load(cursor, decision_id, handoff_id)
+    config = _config(proposal, decision_types)
+    if sequence != expected_sequence:
+        raise ContentFreeError("state-conflict")
+    if state != DecisionState.OUTCOME_UNKNOWN:
+        raise ContentFreeError("state-conflict")
+    if not _committer_authorised(identity, unit, config):
+        _access_denied(
             cursor,
-            request=body,
-            proposal=proposal,
-            config=config,
+            writer,
+            decision_id=decision_id,
             case_id=case_id,
-            unit=unit,
-            now=clock.now(),
+            correlation_id=correlation_id,
+            version=version,
+            proposal=proposal,
+            identity=identity,
         )
-        actors.reference_for(cursor, identity.object_id)
-        now = clock.now()
+        raise RecordedRefusal("not-eligible")
+    evidence_hash = _command_evidence(
+        cursor,
+        request=body,
+        proposal=proposal,
+        config=config,
+        case_id=case_id,
+        unit=unit,
+        now=clock.now(),
+    )
+    actors.reference_for(cursor, identity.object_id)
+    now = clock.now()
+    cursor.execute(
+        "UPDATE ops.reconciliation SET confirmation = ? WHERE reconciliation_id = ?",
+        canonical_json(body).decode("utf-8"),
+        reconciliation["id"],
+    )
+    _record_command_hash(cursor, reconciliation, evidence_hash)
+    if body["outcome"] == "committed":
+        transition_command(
+            cursor,
+            writer,
+            clock,
+            cancellations,
+            case_id=case_id,
+            decision_id=decision_id,
+            target=DecisionState.HANDED_OFF,
+            event_type="reconciliation.confirmed",
+            outcome="committed",
+            guard=lambda _cursor, _locked: None,
+            actor={"type": "person", "ref": identity.object_id},
+            person_directory_id=identity.object_id,
+            expected_sequence=sequence,
+            expected_version=version,
+            handoff_id=handoff_id,
+            evidence_hashes=(evidence_hash,),
+        )
         cursor.execute(
-            "UPDATE ops.reconciliation SET confirmation = ? WHERE reconciliation_id = ?",
-            canonical_json(body).decode("utf-8"),
-            reconciliation["id"],
+            "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
+            utc_timestamp(now),
+            handoff_id,
         )
-        _record_command_hash(cursor, reconciliation, evidence_hash)
-        if body["outcome"] == "committed":
-            transition_command(
-                cursor,
-                writer,
-                clock,
-                cancellations,
-                case_id=case_id,
-                decision_id=decision_id,
-                target=DecisionState.HANDED_OFF,
-                event_type="reconciliation.confirmed",
-                outcome="committed",
-                guard=lambda _cursor, _locked: None,
-                actor={"type": "person", "ref": identity.object_id},
-                person_directory_id=identity.object_id,
-                expected_sequence=sequence,
-                expected_version=version,
-                handoff_id=handoff_id,
-                evidence_hashes=(evidence_hash,),
-            )
-            cursor.execute(
-                "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
-                utc_timestamp(now),
-                handoff_id,
-            )
-        else:
-            transition_command(
-                cursor,
-                writer,
-                clock,
-                cancellations,
-                case_id=case_id,
-                decision_id=decision_id,
-                target=DecisionState.EXPIRED,
-                event_type="decision.expired",
-                outcome="expired",
-                guard=lambda _cursor, _locked: None,
-                actor={"type": "person", "ref": identity.object_id},
-                person_directory_id=identity.object_id,
-                expected_sequence=sequence,
-                expected_version=version,
-                handoff_id=handoff_id,
-                evidence_hashes=(evidence_hash,),
-            )
-            invalidate(
-                cursor,
-                writer,
-                handoff_id=handoff_id,
-                decision_id=decision_id,
-                case_id=case_id,
-                correlation_id=correlation_id,
-                version=version,
-                state_sequence=sequence + 1,
-                reason="decision-ended",
-                now=now,
-                evidence_hash=handoff.get("evidenceHash"),
-            )
-            cases.settle(
-                cursor,
-                writer,
-                clock,
-                case_id,
-                "Expired",
-                "expired",
-                {"type": "person", "ref": identity.object_id},
-                evidence_hashes=(evidence_hash,),
-            )
-    except Exception:
-        raise
+    else:
+        transition_command(
+            cursor,
+            writer,
+            clock,
+            cancellations,
+            case_id=case_id,
+            decision_id=decision_id,
+            target=DecisionState.EXPIRED,
+            event_type="decision.expired",
+            outcome="expired",
+            guard=lambda _cursor, _locked: None,
+            actor={"type": "person", "ref": identity.object_id},
+            person_directory_id=identity.object_id,
+            expected_sequence=sequence,
+            expected_version=version,
+            handoff_id=handoff_id,
+            evidence_hashes=(evidence_hash,),
+        )
+        invalidate(
+            cursor,
+            writer,
+            handoff_id=handoff_id,
+            decision_id=decision_id,
+            case_id=case_id,
+            correlation_id=correlation_id,
+            version=version,
+            state_sequence=sequence + 1,
+            reason="decision-ended",
+            now=now,
+            evidence_hash=handoff.get("evidenceHash"),
+        )
+        cases.settle(
+            cursor,
+            writer,
+            clock,
+            case_id,
+            "Expired",
+            "expired",
+            {"type": "person", "ref": identity.object_id},
+            evidence_hashes=(evidence_hash,),
+        )
 
 
 def confirm(
