@@ -2,7 +2,7 @@
 
 The cases are synthetic and public. They demonstrate the evaluation mechanism, not
 an independent held-out assessment. Adopters keep their held-out sets apart from
-the authors as described in section 14.7.
+the authors as described in [section 14.7](../../../docs/14-evaluation-and-governance.md#147-governance).
 
 | Family | Set | Cases |
 | --- | --- | --- |
