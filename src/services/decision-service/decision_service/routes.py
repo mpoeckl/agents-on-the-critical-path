@@ -45,6 +45,7 @@ from critical_path.decisions import (
     supersession,
     switches,
 )
+from critical_path.decisions.interfaces import RuleEvaluator
 from critical_path.security.labels import DataClass, Label
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.scope import AccessScope, can_see, scope_from_identity
@@ -1652,7 +1653,12 @@ class _FailedEvaluation:
 
 class _SnapshotEvaluation:
     def __init__(
-        self, cursor: Any, decision_id: str, handoff_id: Any, snapshot: Any, evaluator: Any
+        self,
+        cursor: Any,
+        decision_id: str,
+        handoff_id: Any,
+        snapshot: Any,
+        evaluator: RuleEvaluator,
     ) -> None:
         self.cursor = cursor
         self.decision_id = decision_id
