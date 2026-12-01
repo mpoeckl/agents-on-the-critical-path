@@ -45,13 +45,12 @@ def gateway(
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     connector_client_for: Callable[[str], ConnectorClient],
     run_token_keys: LocalRunTokenKeys,
-) -> Iterator[TestClient]:
+) -> TestClient:
     """Provide the sample gateway with its run-bound connector client."""
     app = gateway_app.create(service_validator=UnitServiceValidator(), run_keys=run_token_keys)
     app.state.connection_factory = tool_gateway_sql_connections
     app.state.connector_client = connector_client_for("tool-gateway")
-    with TestClient(app) as client:
-        yield client
+    return TestClient(app)
 
 
 @pytest.fixture
