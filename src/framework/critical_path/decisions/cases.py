@@ -1,5 +1,6 @@
 """Case creation and settlement in caller-owned transactions, sections 5.2 and 5.6."""
 
+import re
 from collections.abc import Iterable
 
 from critical_path.core.clock import Clock, utc_timestamp
@@ -16,6 +17,7 @@ _CLOSED_OUTCOMES = frozenset(
     {"reconciled", "no-change", "not-verified", "conflict", "deviation", "handled-outside"}
 )
 _FINAL_STATES = frozenset({"Closed", "Rejected", "Expired", "Escalated"})
+_TRIGGER_ERRORS = {"51020": "refused:unknown-trigger", "51021": "refused:case-has-runs"}
 
 
 def audit_actor(cursor: Cursor, actor: dict[str, str]) -> dict[str, str]:
@@ -88,6 +90,25 @@ def open_case(
         unit="workflow-host",
     )
     return case_id
+
+
+def record_trigger(cursor: Cursor, case_id: str, *, source: str, message_id: str) -> None:
+    """Record the inbox trigger in the case-opening transaction, sections 4.13 and 7.6."""
+    try:
+        cursor.execute(
+            "INSERT INTO ops.case_trigger (case_id, source, message_id) VALUES (?, ?, ?)",
+            case_id,
+            source,
+            message_id,
+        )
+    except Exception as error:
+        native = getattr(error, "native_error", None)
+        match = re.search(r"\b(51020|51021)\b", str(error))
+        number = str(native) if isinstance(native, int) else match.group(1) if match else ""
+        code = _TRIGGER_ERRORS.get(number)
+        if code is None:
+            raise
+        raise ContentFreeError(code) from None
 
 
 def settle(

@@ -1,7 +1,7 @@
 """Shared decision protocol fixtures for integration tests."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 
 import mssql_python
@@ -13,6 +13,27 @@ class ConnectorServiceValidator:
 
     def validate(self, token: str) -> ServiceIdentity:
         return ServiceIdentity("decision-service", "local", "connector-test")
+
+
+def record_run_label(
+    tool_gateway_connections: Callable[[], mssql_python.Connection],
+    run_id: str,
+    *,
+    data_class: str = "DC1",
+    restrictions: Iterable[str] = (),
+) -> None:
+    """Record a tool result label under the tool gateway identity (section 4.13)."""
+    connection = tool_gateway_connections()
+    try:
+        connection.cursor().execute(
+            "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) VALUES (?, ?, ?)",
+            run_id,
+            data_class,
+            json.dumps(list(restrictions)),
+        )
+        connection.commit()
+    finally:
+        connection.close()
 
 
 class UnitServiceValidator:

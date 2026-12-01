@@ -163,6 +163,7 @@ def open_run(
         )
     except (KeyError, TypeError, ValueError):
         raise ContentFreeError("validation") from None
+    # Serialise run opening with insertion of a case trigger.
     case = _lock_case(cursor, case_id)
     if case[0] == "Closed":
         raise ContentFreeError("state-conflict")
@@ -195,6 +196,9 @@ def open_run(
         _lock_decision(cursor, case_id, decision_id)
     if switches.get(cursor, current_config, lock=True).suspended:
         raise ContentFreeError("refused:suspended")
+    trigger = cursor.execute(
+        "SELECT data_class, restrictions FROM ops.case_trigger WHERE case_id = ?", case_id
+    ).fetchone()
     run_id = new_id(IdPrefix.RUN)
     reference = f"{type_id}@{version}"
     now = clock.now()
@@ -214,6 +218,13 @@ def open_run(
         request_id,
         utc_timestamp(now),
     )
+    if trigger is not None:
+        cursor.execute(
+            "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) VALUES (?, ?, ?)",
+            run_id,
+            trigger[0],
+            trigger[1],
+        )
     if request_id is not None:
         cursor.execute(
             "UPDATE ops.run_request SET run_id = ? WHERE run_request_id = ?",

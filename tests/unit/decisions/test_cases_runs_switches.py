@@ -17,8 +17,9 @@ from critical_path.security.scope import AccessScope
 
 
 class Cursor:
-    def __init__(self, rows: list[Any]) -> None:
+    def __init__(self, rows: list[Any], trigger: tuple[str, str] | None = None) -> None:
         self.rows = iter(rows)
+        self.trigger = trigger
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
 
     def execute(self, sql: str, *parameters: Any) -> "Cursor":
@@ -26,6 +27,8 @@ class Cursor:
         return self
 
     def fetchone(self) -> Any:
+        if "FROM ops.case_trigger" in self.calls[-1][0]:
+            return self.trigger
         return next(self.rows)
 
     def fetchall(self) -> Any:
@@ -90,6 +93,43 @@ def test_case_open_records_requesters_and_event(clock: ManualClock, monkeypatch:
     assert cursor.calls[1][1] == (case_id, "person-1", "opener")
     assert cursor.calls[2][1] == (case_id, "person-2", "trigger")
     assert record.call_args.args[2].event_type == "case.opened"
+
+
+def test_record_trigger_names_only_the_inbox_entry() -> None:
+    cursor = Cursor([])
+    cases.record_trigger(cursor, "case-id", source="urn:test:source", message_id="message-id")
+    assert len(cursor.calls) == 1
+    sql, parameters = cursor.calls[0]
+    assert "INSERT INTO ops.case_trigger" in sql
+    assert "data_class" not in sql and "restrictions" not in sql
+    assert parameters == ("case-id", "urn:test:source", "message-id")
+
+
+@pytest.mark.parametrize(
+    ("native_error", "code"),
+    [(51020, "refused:unknown-trigger"), (51021, "refused:case-has-runs")],
+)
+def test_record_trigger_translates_expected_database_refusals(native_error: int, code: str) -> None:
+    class DatabaseError(Exception):
+        pass
+
+    error = DatabaseError("database detail")
+    error.native_error = native_error  # type: ignore[attr-defined]
+    cursor = Mock()
+    cursor.execute.side_effect = error
+    with pytest.raises(ContentFreeError) as result:
+        cases.record_trigger(cursor, "case-id", source="source", message_id="message-id")
+    assert result.value.code == code
+    assert "database detail" not in str(result.value)
+
+
+def test_record_trigger_propagates_other_database_errors() -> None:
+    error = RuntimeError("other database error")
+    cursor = Mock()
+    cursor.execute.side_effect = error
+    with pytest.raises(RuntimeError) as result:
+        cases.record_trigger(cursor, "case-id", source="source", message_id="message-id")
+    assert result.value is error
 
 
 def test_case_escalation_is_audited_and_person_is_pseudonymised(
@@ -239,6 +279,50 @@ def test_event_run_scope_does_not_invent_mapping_attributes(
     )
     insert = next(params for sql, params in cursor.calls if "INSERT INTO ops.run " in sql)
     assert runs._decode_scope(insert[6]) == verify(token, keys, now=clock.now()).access_scope
+
+
+@pytest.mark.parametrize("trigger", [None, ("DC2", '["r-1"]')])
+def test_run_records_only_the_case_trigger_label(
+    clock: ManualClock,
+    decision_type: dict[str, Any],
+    monkeypatch: Any,
+    trigger: tuple[str, str] | None,
+) -> None:
+    monkeypatch.setattr(runs.events, "record", Mock())
+    case_id = new_id(IdPrefix.CASE)
+    cursor = Cursor(
+        [("Open", "hello-decision@1", "unit-a", new_id(IdPrefix.CORRELATION)), None],
+        trigger=trigger,
+    )
+    run_id, _ = runs.open_run(
+        cursor,
+        AuditWriter(clock),
+        clock,
+        LocalRunTokenKeys.generate("test", "key"),
+        case_id,
+        decision_type,
+        "workflow@1",
+        None,
+        {},
+        {"type": "system", "ref": "decision-service"},
+        decision_types={("hello-decision", 1): decision_type},
+    )
+    trigger_reads = [
+        (sql, params) for sql, params in cursor.calls if "FROM ops.case_trigger" in sql
+    ]
+    assert len(trigger_reads) == 1
+    assert trigger_reads[0][1] == (case_id,)
+    labels = [
+        (sql, params) for sql, params in cursor.calls if "INSERT INTO ops.run_input_label" in sql
+    ]
+    if trigger is None:
+        assert labels == []
+    else:
+        assert len(labels) == 1
+        assert labels[0][1] == (run_id, *trigger)
+        assert cursor.calls.index(labels[0]) > next(
+            index for index, (sql, _) in enumerate(cursor.calls) if "INSERT INTO ops.run " in sql
+        )
 
 
 def test_run_uses_current_release_switches_not_old_release(

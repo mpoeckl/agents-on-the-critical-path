@@ -59,8 +59,8 @@ class LabelsCursor:
         return None
 
 
-def test_label_combines_all_inputs_and_defaults_to_dc1() -> None:
-    assert _label(LabelsCursor([]), "run-id") == {"dataClass": "DC1", "restrictions": []}
+def test_label_combines_all_inputs_and_refuses_to_invent_a_default() -> None:
+    assert _label(LabelsCursor([]), "run-id") is None
     rows = [("DC2", '["a"]'), ("DC3", '["b", "a"]')]
     assert _label(LabelsCursor(rows), "run-id") == {
         "dataClass": "DC3",
@@ -68,6 +68,54 @@ def test_label_combines_all_inputs_and_defaults_to_dc1() -> None:
     }
     with pytest.raises(ContentFreeError, match="refused:database-error"):
         _label(LabelsCursor([("DC2", '"a"')]), "run-id")
+
+
+def test_unlabelled_submission_is_refused_before_any_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Cursor:
+        def __init__(self) -> None:
+            self.statements: list[str] = []
+
+        def execute(self, operation: str, *parameters: object) -> "Cursor":
+            self.statements.append(operation)
+            return self
+
+        def fetchone(self) -> tuple[Any, ...] | None:
+            sql = self.statements[-1]
+            if "FROM ops.run WITH (READCOMMITTED)" in sql:
+                return ("case-id", "hello-decision@1", None, "hello-request@1", "hello-explorer@1")
+            if "FROM ops.[case]" in sql:
+                return ("hello-decision@1", "unit", "cor-id", "Open")
+            if "FROM ops.proposal_version" in sql:
+                return None
+            if "FROM ops.run WITH (UPDLOCK, HOLDLOCK)" in sql:
+                return ("run-id",)
+            raise AssertionError("Unexpected query")
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return []
+
+    cursor = Cursor()
+    monkeypatch.setattr(
+        proposals.switches, "get", lambda *args, **kwargs: Switches(True, True, True, False)
+    )
+    clock = ManualClock(datetime(2026, 11, 30, tzinfo=UTC))
+    with pytest.raises(ContentFreeError, match="refused:unlabelled-run"):
+        _submit(
+            cursor,
+            "run-id",
+            example(),
+            {("hello-decision", 1): {"id": "hello-decision", "version": 1, "deadlineSeconds": 60}},
+            CONTRACTS,
+            AuditWriter(clock),
+            clock,
+            None,  # type: ignore[arg-type]
+        )
+    assert any("ops.run_input_label" in sql for sql in cursor.statements)
+    assert not any(
+        sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE")) for sql in cursor.statements
+    )
 
 
 @pytest.mark.parametrize("field", ["option", "citation", "value", "rationale"])
