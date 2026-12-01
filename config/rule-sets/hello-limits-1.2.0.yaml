@@ -27,8 +27,6 @@ rules:
 parameters:
   maxAgeSeconds:
     sample-record: 2592000
-    list_hello_options: 3600
-    estimate_effort: 3600
   withinLimit:
     name: effortHours
     acceptedSources:
