@@ -27,15 +27,26 @@ Commands require `If-Match` and an `Idempotency-Key` where specified. Proposal
 versions withhold inaccessible elements, and evidence content is returned only
 to callers with the required roles and current access scope.
 
+The API also exposes current hand-offs, reconciliation read-backs, reconciliation
+reason, disposition and confirmation commands, and case closure as handled outside
+the solution. Reconciliation commands require both `If-Match` and
+`Idempotency-Key`; case closure requires an `Idempotency-Key` only.
+
 | Method | Route |
 | --- | --- |
 | `GET` | `/api/v1/decisions` |
 | `GET` | `/api/v1/decisions/{decisionId}` |
 | `GET` | `/api/v1/decisions/{decisionId}/versions/{version}` |
+| `GET` | `/api/v1/decisions/{decisionId}/handoff` |
+| `GET` | `/api/v1/decisions/{decisionId}/reconciliation` |
 | `POST` | `/api/v1/decisions/{decisionId}/approvals` |
 | `POST` | `/api/v1/decisions/{decisionId}/consents` |
 | `POST` | `/api/v1/decisions/{decisionId}/rejections` |
+| `POST` | `/api/v1/decisions/{decisionId}/reconciliation/reasons` |
+| `POST` | `/api/v1/decisions/{decisionId}/reconciliation/dispositions` |
+| `POST` | `/api/v1/decisions/{decisionId}/reconciliation/confirmations` |
 | `POST` | `/api/v1/cases/{caseId}/runs` |
+| `POST` | `/api/v1/cases/{caseId}/closures` |
 | `GET` | `/api/v1/runs/{runId}/trace` |
 | `GET` | `/api/v1/evidence/{hash}` |
 | `GET` | `/api/v1/log/records` |

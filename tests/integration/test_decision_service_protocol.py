@@ -155,6 +155,12 @@ def test_protocol_passes_issue_handoff_readback_and_expire_validity(
             .fetchone()[0]
             == "Closed"
         )
+        assert (
+            connection.cursor()
+            .execute("SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?", handoff_id)
+            .fetchone()[0]
+            is None
+        )
     finally:
         connection.close()
 

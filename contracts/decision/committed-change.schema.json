@@ -10,10 +10,20 @@
     "changedFields": {
       "type": "array",
       "items": {
-        "type": "object",
-        "properties": {"object": {"type": "string", "minLength": 1}, "field": {"type": "string", "minLength": 1}, "value": {}},
-        "required": ["object", "field", "value"],
-        "additionalProperties": false
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {"object": {"type": "string", "minLength": 1}, "field": {"type": "string", "minLength": 1}, "value": {}},
+            "required": ["object", "field", "value"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {"object": {"type": "string", "minLength": 1}, "field": {"type": "string", "minLength": 1}, "withheld": {"const": true}},
+            "required": ["object", "field", "withheld"],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "versionsBefore": {"type": "array", "items": {"$ref": "urn:schema:common:1#/$defs/objectVersion"}},

@@ -289,9 +289,19 @@ def test_handoff_invalidation_fields_are_paired(registry: Registry[Any]) -> None
     handoff = load_json(DECISION / "examples/handoff.json")
     check = validator("handoff", registry)
     assert check.is_valid(handoff)
+    handoff["change"][0] = {
+        "object": "sample-record:R-17",
+        "field": "plannedEffort",
+        "value": 6,
+        "source": "decision record",
+    }
+    assert check.is_valid(handoff)
     del handoff["change"][0]["object"]
     assert not check.is_valid(handoff)
     handoff["change"][0]["object"] = handoff["baseVersions"][0]["object"]
+    handoff["change"][0]["withheld"] = True
+    assert not check.is_valid(handoff)
+    del handoff["change"][0]["withheld"]
     handoff["invalidatedAt"] = "2026-11-30T16:00:00Z"
     assert not check.is_valid(handoff)
     handoff["invalidationReason"] = "superseded"
@@ -439,6 +449,19 @@ def test_committed_change_requires_reference(name: str, registry: Registry[Any])
     candidate["commitRef"] = ""
     assert not check.is_valid(example)
     del candidate["commitRef"]
+    assert not check.is_valid(example)
+
+
+def test_committed_change_allows_withheld_changed_fields(registry: Registry[Any]) -> None:
+    example = load_json(DECISION / "examples/committed-change.json")
+    check = validator("committed-change", registry)
+    assert check.is_valid(example)
+
+    changed_field = example["changedFields"][0]
+    changed_field["withheld"] = False
+    assert not check.is_valid(example)
+    changed_field["withheld"] = True
+    changed_field["value"] = 6
     assert not check.is_valid(example)
 
 

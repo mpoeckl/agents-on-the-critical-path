@@ -3,7 +3,12 @@
 from types import SimpleNamespace
 from typing import Any
 
-from critical_path.decision_log.access import evidence_visible, proposal_for_caller
+from critical_path.decision_log.access import (
+    evidence_visible,
+    handoff_for_caller,
+    proposal_for_caller,
+    reconciliation_candidates_for_caller,
+)
 from critical_path.security.labels import DataClass
 from critical_path.security.scope import AccessScope
 
@@ -103,3 +108,83 @@ def test_proposal_withholds_all_options_below_the_version_label() -> None:
     assert result["options"] == [{"optionId": "option-1", "withheld": True}]
     assert result["citations"] == [{"withheld": True}]
     assert result["contentHash"] == proposal["contentHash"]
+
+
+def test_proposal_withholds_citation_when_its_evidence_is_hidden_without_references() -> None:
+    proposal = _proposal()
+    proposal["citations"] = [{"hash": "sha256:" + "3" * 64}]
+    scope = AccessScope(frozenset({"unit-1"}), DataClass.DC2, frozenset())
+
+    result = proposal_for_caller(proposal, scope, lambda _hash: _item(data_class="DC3"))
+
+    assert result["citations"] == [{"withheld": True}]
+
+
+def test_handoff_withholds_changes_from_unavailable_citations() -> None:
+    proposal = _proposal()
+    handoff = {
+        "change": [{"object": "record-1", "field": "amount", "value": 4, "source": "src:hidden"}]
+    }
+    scope = AccessScope(frozenset({"unit-1"}), DataClass.DC2, frozenset())
+
+    result = handoff_for_caller(handoff, proposal, scope, lambda _hash: _item(data_class="DC3"))
+
+    assert result["change"] == [{"object": "record-1", "field": "amount", "withheld": True}]
+    assert handoff["change"][0]["value"] == 4
+
+
+def test_reconciliation_candidates_follow_handoff_visibility() -> None:
+    proposal = _proposal()
+    handoff = {
+        "change": [{"object": "record-1", "field": "amount", "value": 4, "source": "src:hidden"}]
+    }
+    candidates = [
+        {
+            "changedFields": [
+                {"object": "record-1", "field": "amount", "value": 5},
+                {"object": "record-1", "field": "status", "value": "open"},
+            ]
+        }
+    ]
+    scope = AccessScope(frozenset({"unit-1"}), DataClass.DC2, frozenset())
+
+    result = reconciliation_candidates_for_caller(
+        candidates, handoff, proposal, scope, lambda _hash: _item(data_class="DC3")
+    )
+
+    assert result[0]["changedFields"] == [
+        {"object": "record-1", "field": "amount", "withheld": True},
+        {"object": "record-1", "field": "status", "value": "open"},
+    ]
+    assert candidates[0]["changedFields"][0]["value"] == 5
+
+
+def test_reconciliation_candidates_withhold_all_values_below_proposal_label() -> None:
+    proposal = _proposal()
+    proposal["label"] = {"dataClass": "DC3", "restrictions": []}
+    handoff = {
+        "change": [{"object": "record-1", "field": "amount", "value": 4, "source": "src:hidden"}]
+    }
+    candidates = [{"changedFields": [{"object": "record-1", "field": "status", "value": "open"}]}]
+    scope = AccessScope(frozenset({"unit-1"}), DataClass.DC2, frozenset())
+
+    result = reconciliation_candidates_for_caller(
+        candidates, handoff, proposal, scope, lambda _hash: _item()
+    )
+
+    assert result[0]["changedFields"] == [
+        {"object": "record-1", "field": "status", "withheld": True}
+    ]
+
+
+def test_handoff_withholds_changes_below_the_proposal_label() -> None:
+    proposal = _proposal()
+    proposal["label"] = {"dataClass": "DC3", "restrictions": []}
+    handoff = {
+        "change": [{"object": "record-1", "field": "amount", "value": 4, "source": "src:hidden"}]
+    }
+    scope = AccessScope(frozenset({"unit-1"}), DataClass.DC2, frozenset())
+
+    result = handoff_for_caller(handoff, proposal, scope, lambda _hash: _item())
+
+    assert result["change"] == [{"object": "record-1", "field": "amount", "withheld": True}]
