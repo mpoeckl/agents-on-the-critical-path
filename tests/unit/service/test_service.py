@@ -67,6 +67,10 @@ def client() -> TestClient:
     def other_http_error() -> None:
         raise HTTPException(status_code=418, detail="private canary")
 
+    @router.get("/custom-method-error")
+    def custom_method_error() -> None:
+        raise HTTPException(status_code=405, headers={"Allow": "GET, TRACE"})
+
     @router.get("/unknown-error")
     def unknown_error() -> None:
         raise ContentFreeError("private-canary")
@@ -167,6 +171,8 @@ def test_health_and_readiness(client: TestClient) -> None:
     assert response.headers["content-type"] == "application/problem+json"
     assert response.headers["allow"] == "GET"
     assert response.json()["type"] == "urn:problem:method-not-allowed"
+    response = client.get("/api/v1/custom-method-error")
+    assert response.headers["allow"] == "GET, TRACE"
 
 
 @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])

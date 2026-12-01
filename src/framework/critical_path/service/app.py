@@ -1,6 +1,7 @@
 """HTTP application, health and content-free errors under sections 6.7 and 10.1."""
 
 import os
+import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from threading import Lock
@@ -147,10 +148,7 @@ def create_app(
         if error.status_code == 405 and error.headers:
             allowed = error.headers.get("Allow", "")
             methods = [method.strip() for method in allowed.split(",")]
-            if methods and all(
-                method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
-                for method in methods
-            ):
+            if methods and all(re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", m) for m in methods):
                 response.headers["Allow"] = ", ".join(methods)
         return response
 
