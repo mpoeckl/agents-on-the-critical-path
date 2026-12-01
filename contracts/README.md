@@ -20,10 +20,10 @@ An example is validated against the schema named by the part of its filename bef
 dot; for example, `audit-record.json` and `audit-record.<variant>.json` use
 `audit-record.schema.json`.
 
-The shared definitions, exchange envelope and decision-log contracts are implemented in milestone
-M1. Decision objects and the Decision API follow in M2. Agent output schemas follow in M4, and
-exchange message type schemas and the partner API follow in M5. Agent output schemas also stay
-within the JSON Schema subset of the client profile of their model role.
+The shared definitions, exchange envelope, decision-log contracts, decision object schemas and
+Decision API description are implemented. Agent output schemas follow in M4, and exchange message
+type schemas and the partner API follow in M5. Agent output schemas also stay within the JSON
+Schema subset of the client profile of their model role.
 
 ---
 

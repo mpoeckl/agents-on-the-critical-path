@@ -1,7 +1,13 @@
 from datetime import UTC, datetime
 
 import pytest
-from critical_path.core.canonical import canonical_json, content_hash, digest, is_digest
+from critical_path.core.canonical import (
+    canonical_json,
+    content_hash,
+    digest,
+    is_digest,
+    proposal_content_hash,
+)
 from critical_path.core.errors import ContentFreeError
 
 
@@ -45,6 +51,23 @@ def test_rfc8785_sorts_non_ascii_properties_by_utf16_code_units() -> None:
 
 def test_content_hash_is_independent_of_mapping_order() -> None:
     assert content_hash({"a": 1, "b": 2}) == content_hash({"b": 2, "a": 1})
+
+
+def test_proposal_content_hash_excludes_only_top_level_api_fields() -> None:
+    content = {"version": 1, "options": [{"status": "pass", "value": 2}]}
+    representation = {
+        **content,
+        "contentHash": "ignored",
+        "status": "superseded",
+        "handoff": {"handoffId": "ignored"},
+        "reconciliations": [{"outcome": "ignored"}],
+    }
+
+    assert proposal_content_hash(representation) == content_hash(content)
+    assert proposal_content_hash({**content, "options": [{"status": "fail", "value": 2}]}) != (
+        proposal_content_hash(content)
+    )
+    assert "contentHash" in representation
 
 
 @pytest.mark.parametrize(

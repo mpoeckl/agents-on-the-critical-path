@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:proposal-version:1",
+  "title": "Immutable proposal version",
+  "description": "contentHash is the sha256: digest of RFC 8785 canonical JSON of the complete version excluding contentHash and the API-only members status, handoff and reconciliations. A withheld representation retains the hash of the complete version.",
+  "type": "object",
+  "properties": {
+    "decisionId": {"type": "string", "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "runId": {"type": "string", "pattern": "^run-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "version": {"type": "integer", "minimum": 1},
+    "contentHash": {"$ref": "urn:schema:common:1#/$defs/digest"},
+    "options": {"type": "array", "minItems": 1, "items": {"oneOf": [
+      {"$ref": "#/$defs/option"},
+      {"type": "object", "properties": {"optionId": {"type": "string", "minLength": 1}, "withheld": {"const": true}}, "required": ["optionId", "withheld"], "additionalProperties": false}
+    ]}},
+    "citations": {"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/citation"}, {"$ref": "#/$defs/withheld"}]}},
+    "inputSnapshot": {
+      "type": "object",
+      "properties": {
+        "hash": {"$ref": "urn:schema:common:1#/$defs/digest"},
+        "baseVersions": {"type": "array", "items": {"$ref": "urn:schema:common:1#/$defs/objectVersion"}}
+      },
+      "required": ["hash", "baseVersions"],
+      "additionalProperties": false
+    },
+    "rankingObjective": {"type": "string", "minLength": 1},
+    "versions": {
+      "type": "object",
+      "properties": {
+        "decisionType": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+        "workflow": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+        "agent": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+        "prompt": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+        "model": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+        "ruleSets": {"type": "array", "items": {"$ref": "urn:schema:common:1#/$defs/versionRef"}}
+      },
+      "required": ["decisionType", "workflow", "ruleSets"],
+      "additionalProperties": false
+    },
+    "searchComplete": {"type": "boolean"},
+    "label": {
+      "type": "object",
+      "properties": {
+        "dataClass": {"$ref": "urn:schema:common:1#/$defs/dataClass"},
+        "restrictions": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+      },
+      "required": ["dataClass", "restrictions"],
+      "additionalProperties": false
+    },
+    "status": {"type": "string", "enum": ["current", "superseded"]},
+    "handoff": {"$ref": "urn:schema:handoff:1"},
+    "reconciliations": {"type": "array", "items": {"$ref": "urn:schema:reconciliation:1"}}
+  },
+  "required": ["decisionId", "runId", "version", "contentHash", "options", "citations", "inputSnapshot", "rankingObjective", "versions", "searchComplete", "label"],
+  "additionalProperties": false,
+  "$defs": {
+    "withheld": {
+      "description": "An element withheld because its label or cited sources are not visible to the caller.",
+      "type": "object",
+      "properties": {"withheld": {"const": true}},
+      "required": ["withheld"],
+      "additionalProperties": false
+    },
+    "citation": {
+      "type": "object",
+      "properties": {
+        "source": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1},
+        "hash": {"$ref": "urn:schema:common:1#/$defs/digest"}
+      },
+      "required": ["source", "version", "hash"],
+      "additionalProperties": false
+    },
+    "option": {
+      "type": "object",
+      "properties": {
+        "optionId": {"type": "string", "minLength": 1},
+        "rank": {"type": ["integer", "null"], "minimum": 1},
+        "feasible": {"type": "boolean"},
+        "values": {"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/value"}, {"$ref": "#/$defs/withheld"}]}},
+        "ruleResults": {"type": "array", "items": {"$ref": "#/$defs/ruleResult"}},
+        "rationale": {"oneOf": [
+          {"$ref": "#/$defs/withheld"},
+          {
+          "type": "object",
+          "properties": {
+            "text": {"type": "string", "minLength": 1},
+            "origin": {"enum": ["ai", "calculated", "person"]},
+            "citations": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          },
+          "required": ["text", "origin", "citations"],
+            "additionalProperties": false
+          }
+        ]},
+        "reason": {"$ref": "urn:schema:common:1#/$defs/outcomeCode"}
+      },
+      "required": ["optionId", "rank", "feasible", "ruleResults"],
+      "allOf": [
+        {"if": {"properties": {"feasible": {"const": false}}, "required": ["feasible"]}, "then": {"required": ["reason"], "properties": {"rank": {"type": "null"}}}}
+      ],
+      "additionalProperties": false
+    },
+    "value": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "value": {},
+        "unit": {"type": "string", "minLength": 1},
+        "origin": {"enum": ["ai", "calculated", "person"]},
+        "source": {"type": "string", "minLength": 1},
+        "sourceVersion": {"type": "string", "minLength": 1}
+      },
+      "required": ["name", "value", "origin", "source", "sourceVersion"],
+      "additionalProperties": false
+    },
+    "ruleResult": {
+      "type": "object",
+      "properties": {
+        "ruleSet": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
+        "rule": {"type": "string", "minLength": 1},
+        "result": {"enum": ["pass", "warning", "fail", "not_assessed"]},
+        "reason": {"$ref": "urn:schema:common:1#/$defs/outcomeCode"}
+      },
+      "required": ["ruleSet", "rule", "result"],
+      "allOf": [{"if": {"properties": {"result": {"enum": ["warning", "fail", "not_assessed"]}}, "required": ["result"]}, "then": {"required": ["reason"]}}],
+      "additionalProperties": false
+    }
+  }
+}

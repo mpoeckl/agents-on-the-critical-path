@@ -1,6 +1,7 @@
 """Canonical JSON and digests for section 6.5 and implementation note Audit export."""
 
 import re
+from collections.abc import Mapping
 from hashlib import sha256
 from typing import Any, cast
 
@@ -28,6 +29,12 @@ def digest(data: bytes) -> str:
 def content_hash(value: object) -> str:
     """Hash canonical JSON as required by section 6.5 and the Audit export note."""
     return digest(canonical_json(value))
+
+
+def proposal_content_hash(version: Mapping[str, object]) -> str:
+    """Hash complete proposal content, excluding API-only fields, under sections 5.2 and 10.4."""
+    excluded = {"contentHash", "status", "handoff", "reconciliations"}
+    return content_hash({key: value for key, value in version.items() if key not in excluded})
 
 
 def is_digest(value: object) -> bool:

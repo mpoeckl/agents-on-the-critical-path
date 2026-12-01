@@ -1,0 +1,1 @@
+{"specversion":"1.0","id":"event-1","source":"urn:decision-service","type":"decision.queued","time":"2026-11-30T13:00:00Z","datacontenttype":"application/json","data":{"caseId":"case-00000000000000000000000001","decisionId":"dec-00000000000000000000000001","state":"AwaitingDecision","stateSequence":7}}

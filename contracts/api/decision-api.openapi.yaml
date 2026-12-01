@@ -1,0 +1,879 @@
+openapi: 3.1.0
+info:
+  title: Decision API
+  version: 1.0.0
+  description: |
+    Local-zone Decision API. Authorisation also checks organisational scope, clearance,
+    eligibility and access to every cited source. Every role includes Reader.
+    Approver, Committer and Escalation owner refer to the roles named by the decision type.
+    Responses and telemetry must not expose error content.
+servers:
+  - url: /api/v1
+security:
+  - entra: []
+x-authenticated-errors: &authenticated-errors
+  '401': { $ref: '#/components/responses/Unauthorised' }
+  '403': { $ref: '#/components/responses/Forbidden' }
+  default: { $ref: '#/components/responses/InternalError' }
+paths:
+  /cases:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: listCases
+      x-roles: [Reader]
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: decisionType, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { $ref: '#/components/parameters/Cursor' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200': { $ref: '#/components/responses/Cases' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '410': { $ref: '#/components/responses/CursorExpired' }
+        <<: *authenticated-errors
+  /cases/{caseId}:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/CaseId' } ]
+    get:
+      operationId: getCase
+      x-roles: [Reader]
+      responses:
+        '200': { $ref: '#/components/responses/Case' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /cases/{caseId}/runs:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/CaseId' } ]
+    post:
+      operationId: requestRun
+      x-roles: [Approver, Use-case owner, Escalation owner]
+      parameters: [ { $ref: '#/components/parameters/IdempotencyKey' } ]
+      requestBody: { $ref: '#/components/requestBodies/RunRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/Run' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/RequestInProgress' }
+        '422': { $ref: '#/components/responses/IdempotencyConflict' }
+        <<: *authenticated-errors
+  /cases/{caseId}/closures:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/CaseId' } ]
+    post:
+      operationId: closeCase
+      x-roles: [Escalation owner]
+      parameters: [ { $ref: '#/components/parameters/IdempotencyKey' } ]
+      requestBody: { $ref: '#/components/requestBodies/ClosureRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Case' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/RequestInProgress' }
+        '422': { $ref: '#/components/responses/IdempotencyConflict' }
+        <<: *authenticated-errors
+  /runs/{runId}:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/RunId' } ]
+    get:
+      operationId: getRun
+      x-roles: [Reader]
+      responses:
+        '200': { $ref: '#/components/responses/Run' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /runs/{runId}/trace:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/RunId' } ]
+    get:
+      operationId: getRunTrace
+      x-roles: [Approver, Auditor, Operator]
+      x-role-conditions: Operator receives no evidence content.
+      description: Operators receive no evidence content.
+      responses:
+        '200': { $ref: '#/components/responses/Trace' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /decisions:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: listDecisions
+      x-roles: [Reader]
+      parameters:
+        - { name: assignedTo, in: query, schema: { type: string, enum: [me] } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: deadline, in: query, schema: { type: string, format: date-time } }
+        - { $ref: '#/components/parameters/Cursor' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200': { $ref: '#/components/responses/Decisions' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '410': { $ref: '#/components/responses/CursorExpired' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionId' } ]
+    get:
+      operationId: getDecision
+      x-roles: [Reader]
+      responses:
+        '200': { $ref: '#/components/responses/Decision' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}/versions/{version}:
+    parameters:
+      - { $ref: '#/components/parameters/CorrelationId' }
+      - { $ref: '#/components/parameters/DecisionId' }
+      - { $ref: '#/components/parameters/Version' }
+    get:
+      operationId: getProposalVersion
+      x-roles: [Approver, Escalation owner, Auditor]
+      responses:
+        '200': { $ref: '#/components/responses/ProposalVersion' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}/approvals:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionId' } ]
+    post:
+      operationId: approveDecision
+      x-roles: [Approver]
+      x-role-conditions: Approver must be eligible for the decision.
+      parameters: &decision-command-headers
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+        - { $ref: '#/components/parameters/IfMatch' }
+      requestBody: { $ref: '#/components/requestBodies/ApprovalRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Decision' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DecisionConflict' }
+        '412': { $ref: '#/components/responses/StateConflict' }
+        '422': { $ref: '#/components/responses/IdempotencyConflict' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}/consents:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionId' } ]
+    post:
+      operationId: consentDecision
+      x-roles: [Approver]
+      x-role-conditions: The caller must have the eligible consenting role configured for the decision, which need not be the accountable approver role.
+      parameters: *decision-command-headers
+      requestBody: { $ref: '#/components/requestBodies/ConsentRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Decision' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DecisionConflict' }
+        '412': { $ref: '#/components/responses/StateConflict' }
+        '422': { $ref: '#/components/responses/IdempotencyConflict' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}/rejections:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionId' } ]
+    post:
+      operationId: rejectDecision
+      x-roles: [Approver]
+      x-role-conditions: Approver must be eligible for the decision.
+      parameters: *decision-command-headers
+      requestBody: { $ref: '#/components/requestBodies/RejectionRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Decision' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DecisionConflict' }
+        '412': { $ref: '#/components/responses/StateConflict' }
+        '422': { $ref: '#/components/responses/IdempotencyConflict' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}/handoff:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionId' } ]
+    get:
+      operationId: getHandoff
+      x-roles: [Committer, Approver]
+      description: Returns only a valid hand-off of the current version.
+      responses:
+        '200': { $ref: '#/components/responses/Handoff' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}/reconciliation:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionId' } ]
+    get:
+      operationId: getReconciliation
+      x-roles: [Committer, Approver, Escalation owner, Auditor]
+      responses:
+        '200': { $ref: '#/components/responses/Reconciliation' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}/reconciliation/reasons:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionId' } ]
+    post:
+      operationId: recordReconciliationReason
+      x-roles: [Committer]
+      parameters: *decision-command-headers
+      requestBody: { $ref: '#/components/requestBodies/ReasonRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Decision' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DecisionConflict' }
+        '412': { $ref: '#/components/responses/StateConflict' }
+        '422': { $ref: '#/components/responses/IdempotencyConflict' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}/reconciliation/dispositions:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionId' } ]
+    post:
+      operationId: recordReconciliationDisposition
+      x-roles: [Approver, Escalation owner]
+      x-role-conditions: Escalation owner may only close an unknown outcome as not-verified.
+      parameters: *decision-command-headers
+      requestBody: { $ref: '#/components/requestBodies/DispositionRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Decision' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DecisionConflict' }
+        '412': { $ref: '#/components/responses/StateConflict' }
+        '422': { $ref: '#/components/responses/DispositionUnprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        <<: *authenticated-errors
+  /decisions/{decisionId}/reconciliation/confirmations:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionId' } ]
+    post:
+      operationId: confirmReconciliation
+      x-roles: [Committer]
+      parameters: *decision-command-headers
+      requestBody: { $ref: '#/components/requestBodies/ConfirmationRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Decision' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/DecisionConflict' }
+        '412': { $ref: '#/components/responses/StateConflict' }
+        '422': { $ref: '#/components/responses/IdempotencyConflict' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        <<: *authenticated-errors
+  /cases/{caseId}/actions:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/CaseId' } ]
+    get:
+      operationId: listCaseActions
+      x-roles: [Reader]
+      x-role-conditions: Action parameters are visible only to Approver and Auditor.
+      description: Action parameters are visible only to approvers and auditors.
+      parameters: [ { $ref: '#/components/parameters/Cursor' }, { $ref: '#/components/parameters/PageSize' } ]
+      responses:
+        '200': { $ref: '#/components/responses/Actions' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '410': { $ref: '#/components/responses/CursorExpired' }
+        <<: *authenticated-errors
+  /actions/{actionId}:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/ActionId' } ]
+    get:
+      operationId: getAction
+      x-roles: [Reader]
+      x-role-conditions: Action parameters are visible only to Approver and Auditor.
+      description: Action parameters are visible only to approvers and auditors.
+      responses:
+        '200': { $ref: '#/components/responses/Action' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /evidence/{hash}:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/Hash' } ]
+    get:
+      operationId: getEvidence
+      x-roles: [Approver, Auditor]
+      x-role-conditions: Approver may access evidence for own decisions; all callers need access to every cited source.
+      description: Requires access to every cited source; a deleted item returns its deletion record.
+      responses:
+        '200': { $ref: '#/components/responses/Evidence' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /log/records:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: listAuditRecords
+      x-roles: [Auditor, Approver, Records manager]
+      x-role-conditions: Approver may read own decisions; Records manager may read retention and legal hold records.
+      parameters:
+        - { name: correlationId, in: query, schema: { type: string } }
+        - { name: caseId, in: query, schema: { type: string } }
+        - { name: decisionId, in: query, schema: { type: string } }
+        - { name: actionId, in: query, schema: { type: string } }
+        - { name: eventType, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Cursor' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200': { $ref: '#/components/responses/AuditRecords' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '410': { $ref: '#/components/responses/CursorExpired' }
+        <<: *authenticated-errors
+  /log/exports:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    post:
+      operationId: startAuditExport
+      x-roles: [Auditor]
+      parameters: [ { $ref: '#/components/parameters/IdempotencyKey' } ]
+      requestBody: { $ref: '#/components/requestBodies/ExportRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AuditExportAccepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/RequestInProgress' }
+        '422': { $ref: '#/components/responses/IdempotencyConflict' }
+        <<: *authenticated-errors
+  /log/exports/{exportId}:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/ExportId' } ]
+    get:
+      operationId: getAuditExport
+      x-roles: [Auditor]
+      responses:
+        '200': { $ref: '#/components/responses/AuditExport' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /log/verifications/latest:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: getLatestVerification
+      x-roles: [Auditor, Operator]
+      responses:
+        '200': { $ref: '#/components/responses/Verification' }
+        <<: *authenticated-errors
+  /log/actor-references/{actorRef}:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/ActorRef' } ]
+    get:
+      operationId: resolveActorReference
+      x-roles: [Auditor, Approver, Committer]
+      x-role-conditions: Approver and committer only for the actors of their own decisions; every call is recorded as actor-reference.resolved.
+      description: Each call is recorded as actor-reference.resolved.
+      responses:
+        '200': { $ref: '#/components/responses/ActorReference' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+    delete:
+      operationId: eraseActorReference
+      x-roles: [Records manager]
+      description: Refused under a legal hold; records actor-reference.erased.
+      responses:
+        '204': { $ref: '#/components/responses/NoContent' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/LegalHoldConflict' }
+        <<: *authenticated-errors
+  /log/legal-holds:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    post:
+      operationId: setLegalHold
+      x-roles: [Records manager]
+      parameters: [ { $ref: '#/components/parameters/IdempotencyKey' } ]
+      requestBody: { $ref: '#/components/requestBodies/LegalHoldRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/LegalHold' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/RequestInProgress' }
+        '422': { $ref: '#/components/responses/IdempotencyConflict' }
+        <<: *authenticated-errors
+  /log/legal-holds/{holdId}:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/HoldId' } ]
+    delete:
+      operationId: releaseLegalHold
+      x-roles: [Records manager]
+      responses:
+        '204': { $ref: '#/components/responses/NoContent' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /decision-types:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: listDecisionTypes
+      x-roles: [Reader]
+      parameters: [ { $ref: '#/components/parameters/Cursor' }, { $ref: '#/components/parameters/PageSize' } ]
+      responses:
+        '200': { $ref: '#/components/responses/DecisionTypes' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '410': { $ref: '#/components/responses/CursorExpired' }
+        <<: *authenticated-errors
+  /decision-types/{id}:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionTypeId' } ]
+    get:
+      operationId: getDecisionType
+      x-roles: [Reader]
+      responses:
+        '200': { $ref: '#/components/responses/DecisionType' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /decision-types/{id}/switches:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/DecisionTypeId' } ]
+    put:
+      operationId: updateDecisionTypeSwitches
+      x-roles: [Use-case owner, Security operations]
+      description: Changes apply to work not yet started when committed and record config.switched.
+      requestBody: { $ref: '#/components/requestBodies/SwitchesRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/DecisionType' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        <<: *authenticated-errors
+  /agents:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: listAgents
+      x-roles: [Use-case owner, Auditor]
+      parameters: [ { $ref: '#/components/parameters/Cursor' }, { $ref: '#/components/parameters/PageSize' } ]
+      responses:
+        '200': { $ref: '#/components/responses/Agents' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '410': { $ref: '#/components/responses/CursorExpired' }
+        <<: *authenticated-errors
+  /rule-sets:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: listRuleSets
+      x-roles: [Use-case owner, Auditor]
+      parameters: [ { $ref: '#/components/parameters/Cursor' }, { $ref: '#/components/parameters/PageSize' } ]
+      responses:
+        '200': { $ref: '#/components/responses/RuleSets' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '410': { $ref: '#/components/responses/CursorExpired' }
+        <<: *authenticated-errors
+  /healthz:
+    servers: [ { url: / } ]
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: liveness
+      x-roles: [Platform]
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/Health' }
+  /readyz:
+    servers: [ { url: / } ]
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: readiness
+      x-roles: [Platform]
+      security: []
+      responses:
+        '200': { $ref: '#/components/responses/Health' }
+        '503': { $ref: '#/components/responses/NotReady' }
+  /events:
+    parameters: [ { $ref: '#/components/parameters/CorrelationId' } ]
+    get:
+      operationId: streamEvents
+      x-roles: [Reader]
+      description: |
+        SSE CloudEvents contain identifiers and states, never content. Each event is checked
+        against current rights and the stream ends when the bearer token expires. Connect before
+        reading resources; ignore decision events with an older or equal stateSequence. After
+        reconnecting, read the valid hand-off again before displaying it.
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: Resume after this retained stream position; expired positions return cursor-expired.
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/EventStream' }
+        '410': { $ref: '#/components/responses/CursorExpired' }
+        <<: *authenticated-errors
+components:
+  securitySchemes:
+    entra:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Microsoft Entra ID access token for the Decision API application obtained for a signed-in user.
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      description: Invalid or absent generated identifiers are replaced; the resulting identifier is returned.
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Scoped to caller and target. After authentication and authorisation, a matching retry
+        returns its original result before preconditions are checked. A different request gives
+        idempotency-conflict; an unfinished request gives request-in-progress. Keys are retained
+        at least while the related case is open.
+      schema: { $ref: '../common.schema.json#/$defs/idempotencyKey' }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: The decision ETag; missing gives precondition-required and stale gives state-conflict.
+      schema:
+        type: string
+        pattern: '^"[0-9]+:sha256:[0-9a-f]{64}:[0-9]+"$'
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque position bound to the initial filters and order; expires with cursor-expired.
+      schema: { type: string }
+    PageSize:
+      name: limit
+      in: query
+      description: Requested page size; the maximum for each listed resource is 100.
+      schema: { type: integer, minimum: 1, maximum: 100 }
+    CaseId: { name: caseId, in: path, required: true, schema: { type: string } }
+    RunId: { name: runId, in: path, required: true, schema: { type: string } }
+    DecisionId: { name: decisionId, in: path, required: true, schema: { type: string } }
+    Version: { name: version, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    ActionId: { name: actionId, in: path, required: true, schema: { type: string } }
+    Hash: { name: hash, in: path, required: true, schema: { $ref: '../common.schema.json#/$defs/digest' } }
+    ExportId: { name: exportId, in: path, required: true, schema: { type: string } }
+    ActorRef: { name: actorRef, in: path, required: true, schema: { type: string } }
+    HoldId: { name: holdId, in: path, required: true, schema: { type: string } }
+    DecisionTypeId: { name: id, in: path, required: true, schema: { type: string } }
+  headers:
+    CorrelationId:
+      required: true
+      description: Accepted or generated correlation identifier.
+      schema: { $ref: '../common.schema.json#/$defs/generatedId' }
+    BearerChallenge:
+      required: true
+      description: Content-free bearer authentication challenge.
+      schema:
+        type: string
+        const: 'Bearer'
+    ETag:
+      required: true
+      description: Quoted version, content hash and state sequence, separated by colons.
+      schema:
+        type: string
+        pattern: '^"[0-9]+:sha256:[0-9a-f]{64}:[0-9]+"$'
+    ExportLocation:
+      required: true
+      description: URI of the export resource to poll with GET.
+      schema:
+        type: string
+        format: uri-reference
+        pattern: '(^|/)log/exports/[^/?#]+$'
+  schemas:
+    Case: { $ref: '../decision/case.schema.json' }
+    Run: { $ref: '../decision/run.schema.json' }
+    Decision: { $ref: '../decision/decision.schema.json' }
+    ProposalVersion: { $ref: '../decision/proposal-version.schema.json' }
+    Handoff: { $ref: '../decision/handoff.schema.json' }
+    Reconciliation: { $ref: '../decision/reconciliation.schema.json' }
+    Action: { $ref: '../decision/action.schema.json' }
+    DecisionType: { $ref: '../decision/decision-type.schema.json' }
+    AuditRecord: { $ref: '../decision-log/audit-record.schema.json' }
+    EvidenceReference: { $ref: '../decision-log/evidence-reference.schema.json' }
+    AuditExport: { $ref: '../decision-log/audit-export.schema.json' }
+    DecisionEvent: { $ref: '../decision/decision-event.schema.json' }
+    Problem:
+      type: object
+      description: RFC 9457 problem details. Type values are stable and errors never echo content.
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+      additionalProperties: false
+      oneOf:
+        - properties: { status: { const: 400 }, type: { pattern: '(^|[/#:])validation$' } }
+        - properties: { status: { const: 401 }, type: { pattern: '(^|[/#:])authentication-failed$' } }
+        - properties: { status: { const: 403 }, type: { pattern: '(^|[/#:])forbidden$' } }
+        - properties: { status: { const: 403 }, type: { pattern: '(^|[/#:])not-eligible$' } }
+        - properties: { status: { const: 403 }, type: { pattern: '(^|[/#:])self-approval$' } }
+        - properties: { status: { const: 403 }, type: { pattern: '(^|[/#:])evidence-not-visible$' } }
+        - properties: { status: { const: 404 }, type: { pattern: '(^|[/#:])not-found$' } }
+        - properties: { status: { const: 405 }, type: { pattern: '(^|[/#:])method-not-allowed$' } }
+        - properties: { status: { const: 409 }, type: { pattern: '(^|[/#:])superseded$' } }
+        - properties: { status: { const: 409 }, type: { pattern: '(^|[/#:])expired$' } }
+        - properties: { status: { const: 409 }, type: { pattern: '(^|[/#:])hash-mismatch$' } }
+        - properties: { status: { const: 409 }, type: { pattern: '(^|[/#:])request-in-progress$' } }
+        - properties: { status: { const: 409 }, type: { pattern: '(^|[/#:])legal-hold$' } }
+        - properties: { status: { const: 410 }, type: { pattern: '(^|[/#:])cursor-expired$' } }
+        - properties: { status: { const: 412 }, type: { pattern: '(^|[/#:])state-conflict$' } }
+        - properties: { status: { const: 422 }, type: { pattern: '(^|[/#:])idempotency-conflict$' } }
+        - properties: { status: { const: 422 }, type: { pattern: '(^|[/#:])rules-failed$' } }
+        - properties: { status: { const: 428 }, type: { pattern: '(^|[/#:])precondition-required$' } }
+        - properties: { status: { const: 500 }, type: { pattern: '(^|[/#:])internal-error$' } }
+        - properties: { status: { const: 503 }, type: { pattern: '(^|[/#:])not-ready$' } }
+    Page:
+      type: object
+      description: |
+        Stable order and current data, not a snapshot. To obtain a complete list after a
+        change, start again. The next link is absent or null at the end.
+      required: [items]
+      properties:
+        items: { type: array, items: {} }
+        next: { type: [string, 'null'], format: uri-reference }
+    CasePage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - { properties: { items: { type: array, items: { $ref: '#/components/schemas/Case' } } } }
+    DecisionPage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - { properties: { items: { type: array, items: { $ref: '#/components/schemas/Decision' } } } }
+    ActionPage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - { properties: { items: { type: array, items: { $ref: '#/components/schemas/Action' } } } }
+    AuditRecordPage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - { properties: { items: { type: array, items: { $ref: '#/components/schemas/AuditRecord' } } } }
+    DecisionTypePage:
+      allOf:
+        - { $ref: '#/components/schemas/Page' }
+        - { properties: { items: { type: array, items: { $ref: '#/components/schemas/DecisionType' } } } }
+  requestBodies:
+    ApprovalRequest:
+      required: true
+      content: { application/json: { schema: { $ref: '../decision/approval.schema.json#/$defs/approvalRequest' } } }
+    ConsentRequest:
+      required: true
+      content: { application/json: { schema: { $ref: '../decision/approval.schema.json#/$defs/approvalRequest' } } }
+    RejectionRequest:
+      required: true
+      content: { application/json: { schema: { $ref: '../decision/approval.schema.json#/$defs/rejectionRequest' } } }
+    ReasonRequest:
+      required: true
+      content: { application/json: { schema: { $ref: '../decision/reconciliation.schema.json#/$defs/reasonRequest' } } }
+    DispositionRequest:
+      required: true
+      content: { application/json: { schema: { $ref: '../decision/reconciliation.schema.json#/$defs/dispositionRequest' } } }
+    ConfirmationRequest:
+      required: true
+      content: { application/json: { schema: { $ref: '../decision/reconciliation.schema.json#/$defs/confirmationRequest' } } }
+    RunRequest:
+      description: Constraints permitted by the decision type for the requested run.
+      required: true
+      content: { application/json: { schema: { type: object } } }
+    ClosureRequest:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [reason]
+            properties: { reason: { type: string } }
+            additionalProperties: false
+    ExportRequest:
+      description: Export a scope as of a time; the time defaults to now.
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [scope]
+            properties:
+              scope:
+                type: object
+                properties:
+                  caseId: { type: string }
+                  decisionId: { type: string }
+                  actionId: { type: string }
+                  correlationId: { type: string }
+                oneOf:
+                  - { required: [caseId] }
+                  - { required: [decisionId] }
+                  - { required: [actionId] }
+                  - { required: [correlationId] }
+                additionalProperties: false
+              asOf: { type: string, format: date-time }
+            additionalProperties: false
+    LegalHoldRequest:
+      description: A hold covers a case or every version of a decision type.
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              caseId: { type: string }
+              decisionType: { type: string }
+            oneOf:
+              - { required: [caseId] }
+              - { required: [decisionType] }
+            additionalProperties: false
+    SwitchesRequest:
+      required: true
+      content: { application/json: { schema: { $ref: '../decision/decision-type.schema.json#/$defs/switches' } } }
+  responses:
+    Case:
+      description: Case and current state.
+      headers: &correlation-header { X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' } }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Case' } } }
+    Cases:
+      description: Cases in caller scope.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/CasePage' } } }
+    Run:
+      description: Run status and outcome.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/Run' } } }
+    Decision:
+      description: Current decision state.
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+        ETag: { $ref: '#/components/headers/ETag' }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Decision' } } }
+    Decisions:
+      description: Decision queue.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/DecisionPage' } } }
+    ProposalVersion:
+      description: Proposal version, including any hand-off and reconciliations.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/ProposalVersion' } } }
+    Handoff:
+      description: Valid hand-off of the current version.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/Handoff' } } }
+    Reconciliation:
+      description: Current hand-off reconciliation.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/Reconciliation' } } }
+    Action:
+      description: Non-binding action.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/Action' } } }
+    Actions:
+      description: Case actions.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/ActionPage' } } }
+    Evidence:
+      description: Evidence item or its deletion record; content is subject to source access checks.
+      headers: *correlation-header
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - type: object
+                required: [reference, content]
+                properties:
+                  reference: { $ref: '#/components/schemas/EvidenceReference' }
+                  content: {}
+                additionalProperties: false
+              - { $ref: '#/components/schemas/AuditRecord' }
+    AuditRecords:
+      description: Audit records.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/AuditRecordPage' } } }
+    AuditExport:
+      description: Export status and, when available, the signed bundle or its download link.
+      headers: *correlation-header
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status: { type: string }
+              bundle: { $ref: '#/components/schemas/AuditExport' }
+              download: { type: string, format: uri-reference }
+    AuditExportAccepted:
+      description: Export accepted; poll the resource identified by Location.
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+        Location: { $ref: '#/components/headers/ExportLocation' }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status: { type: string }
+    DecisionType:
+      description: Released decision type and current switches.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/DecisionType' } } }
+    DecisionTypes:
+      description: Released decision types and current switches.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/DecisionTypePage' } } }
+    Trace:
+      description: Steps, timings, outcomes and authorised evidence references.
+      headers: *correlation-header
+      content: { application/json: { schema: { type: object } } }
+    Verification:
+      description: Latest ledger and chain verification result.
+      headers: *correlation-header
+      content: { application/json: { schema: { type: object } } }
+    ActorReference:
+      description: Resolved identity.
+      headers: *correlation-header
+      content: { application/json: { schema: { type: object } } }
+    LegalHold:
+      description: Legal hold on a case or decision type.
+      headers: *correlation-header
+      content: { application/json: { schema: { type: object } } }
+    Agents:
+      description: Released agent specifications and versions.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/Page' } } }
+    RuleSets:
+      description: Released rule sets and versions.
+      headers: *correlation-header
+      content: { application/json: { schema: { $ref: '#/components/schemas/Page' } } }
+    Health:
+      description: Health status.
+      headers: *correlation-header
+      content: { application/json: { schema: { type: object } } }
+    NoContent:
+      description: Completed.
+      headers: *correlation-header
+    EventStream:
+      description: SSE carrying JSON CloudEvents with stream position as each event's id.
+      headers: *correlation-header
+      content:
+        text/event-stream:
+          schema: { type: string }
+          x-event-schema: { $ref: '#/components/schemas/DecisionEvent' }
+    BadRequest:
+      description: 'validation: request does not match the schema.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 400 } } } ] } } }
+    Unauthorised:
+      description: 'authentication-failed: an access token is required.'
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+        WWW-Authenticate: { $ref: '#/components/headers/BearerChallenge' }
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 401 } } } ] } } }
+    Forbidden:
+      description: 'forbidden, not-eligible, self-approval or evidence-not-visible.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 403 } } } ] } } }
+    NotFound:
+      description: 'not-found: the resource does not exist or is unavailable.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 404 } } } ] } } }
+    DecisionConflict:
+      description: 'superseded, expired, hash-mismatch or request-in-progress.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 409 }, type: { pattern: '(^|[/#:])(superseded|expired|hash-mismatch|request-in-progress)$' } } } ] } } }
+    RequestInProgress:
+      description: 'request-in-progress: retry later.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 409 }, type: { pattern: '(^|[/#:])request-in-progress$' } } } ] } } }
+    LegalHoldConflict:
+      description: 'legal-hold: erasure is suspended.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 409 }, type: { pattern: '(^|[/#:])legal-hold$' } } } ] } } }
+    CursorExpired:
+      description: 'cursor-expired: restart the list or reread resources.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 410 } } } ] } } }
+    StateConflict:
+      description: 'state-conflict: reread the decision.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 412 } } } ] } } }
+    IdempotencyConflict:
+      description: 'idempotency-conflict: the key was used with a different request.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 422 }, type: { pattern: '(^|[/#:])idempotency-conflict$' } } } ] } } }
+    DispositionUnprocessable:
+      description: 'idempotency-conflict or rules-failed.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 422 } } } ] } } }
+    PreconditionRequired:
+      description: 'precondition-required: supply If-Match.'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 428 } } } ] } } }
+    InternalError:
+      description: 'internal-error: an unexpected error occurred (500).'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 500 } } } ] } } }
+    NotReady:
+      description: 'not-ready: the service is not ready (503).'
+      headers: *correlation-header
+      content: { application/problem+json: { schema: { allOf: [ { $ref: '#/components/schemas/Problem' }, { properties: { status: { const: 503 } } } ] } } }

@@ -1,0 +1,30 @@
+{
+  "decisionId": "dec-00000000000000000000000001",
+  "runId": "run-00000000000000000000000001",
+  "version": 2,
+  "contentHash": "sha256:292c1cfd92f2bb79476ed23514041eb554b9a791b42ec5c55619bed074dd8057",
+  "options": [
+    {
+      "optionId": "OPT-1",
+      "rank": 1,
+      "feasible": true,
+      "values": [{"name": "effortHours", "value": 6, "origin": "calculated", "source": "estimate_effort", "sourceVersion": "3"}],
+      "ruleResults": [{"ruleSet": "hello-limits@1.2.0", "rule": "within-limit", "result": "pass"}],
+      "rationale": {"text": "Lowest effort within the limit.", "origin": "ai", "citations": ["src:guidance-12@4"]}
+    },
+    {
+      "optionId": "OPT-2",
+      "rank": null,
+      "feasible": false,
+      "reason": "over-limit",
+      "ruleResults": [{"ruleSet": "hello-limits@1.2.0", "rule": "within-limit", "result": "fail", "reason": "over-limit"}]
+    }
+  ],
+  "citations": [{"source": "src:guidance-12", "version": "4", "hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111"}],
+  "inputSnapshot": {"hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "baseVersions": [{"object": "sample-record:R-17", "version": "7"}]},
+  "rankingObjective": "lowest-effort",
+  "versions": {"decisionType": "hello-decision@1", "workflow": "hello-request@1", "agent": "hello-explorer@1", "prompt": "hello-explorer-v1", "model": "reasoning:example-model@2026-01", "ruleSets": ["hello-limits@1.2.0"]},
+  "searchComplete": true,
+  "label": {"dataClass": "DC2", "restrictions": []},
+  "status": "current"
+}

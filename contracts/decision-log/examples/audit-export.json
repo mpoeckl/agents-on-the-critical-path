@@ -1,0 +1,61 @@
+{
+  "scope": {
+    "caseId": "case-00000000000000000000000000"
+  },
+  "asOf": "2026-11-30T10:00:00.000Z",
+  "records": [
+    {
+      "chainId": "case-00000000000000000000000000",
+      "eventType": "case.opened",
+      "zone": "local",
+      "correlationId": "cor-00000000000000000000000000",
+      "actor": {
+        "ref": "workflow-host",
+        "type": "system"
+      },
+      "versions": {
+        "workflow": "hello@1"
+      },
+      "evidence": [
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      ],
+      "outcome": "accepted",
+      "previousHash": null,
+      "recordId": "ar-00000000000000000000000000",
+      "recordSequence": 1,
+      "recordedAt": "2026-11-30T09:41:07.412Z",
+      "caseId": "case-00000000000000000000000000",
+      "recordHash": "sha256:17348170de2cdcf52ccc35c923265076dcc630e0c8e79f185ea853401e5091ae"
+    }
+  ],
+  "chains": [
+    {
+      "chainId": "case-00000000000000000000000000",
+      "firstRecord": "ar-00000000000000000000000000",
+      "lastRecord": "ar-00000000000000000000000000",
+      "count": 1,
+      "headHash": "sha256:17348170de2cdcf52ccc35c923265076dcc630e0c8e79f185ea853401e5091ae"
+    }
+  ],
+  "ledgerAnchor": {
+    "databaseName": "test-database",
+    "blockId": 1,
+    "digest": {
+      "database_name": "test-database",
+      "block_id": 1,
+      "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "location": "file:///digests/1.json",
+    "notYetCovered": []
+  },
+  "verification": {
+    "passed": true,
+    "recordCount": 1,
+    "chainCount": 1,
+    "failureCodes": [],
+    "failedChains": [],
+    "verifiedAt": "2026-11-30T09:41:07.412Z"
+  },
+  "keyId": "inner-loop-key",
+  "signature": "DCV9inlOrodI7M7wc5it4ffdgquhK6p27CvKzVBDJgERL9r0l0mVf6GNQHOgebG9sIGIcyQ03LsA4HdtM+aWAw=="
+}
