@@ -8,7 +8,19 @@ import pytest
 from agent_framework import InMemoryCheckpointStorage
 from critical_path.agents.definitions import load_workflow_definitions
 from critical_path.agents.runtime import run
-from critical_path.agents.workflow import Ports, RunInput, run_steps
+from critical_path.agents.workflow import (
+    Ports,
+    RunInput,
+    candidates,
+    context,
+    execute_step,
+    explain,
+    initial_state,
+    rank,
+    result_from_state,
+    run_steps,
+    validate,
+)
 from critical_path.core.errors import ContentFreeError
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
@@ -56,6 +68,7 @@ class Tools:
 class Rules:
     def __init__(self) -> None:
         self.records: list[dict[str, Any]] = []
+        self.options: list[dict[str, Any]] = []
         self.no_feasible = False
         self.invalid_value = False
         self.error = False
@@ -64,6 +77,7 @@ class Rules:
         if self.error:
             raise ContentFreeError("source-refused")
         self.records = deepcopy(records)
+        self.options = deepcopy(options)
         if self.invalid_value:
             options[0]["values"][0]["value"] = 100
         evaluations = []
@@ -171,6 +185,9 @@ def test_rules_only_proposal_and_snapshot(setup: Any) -> None:
     assert snapshots.content == {"records": tools.records}
     assert snapshots.label == {"dataClass": "DC3", "restrictions": ["restricted", "unit-a"]}
     assert rules.records == tools.records
+    assert all(
+        option["values"][0]["retrievedAt"] == "2026-01-01T00:00:00Z" for option in rules.options
+    )
     proposal = submitter.proposals[0]
     assert proposal["inputSnapshot"] == {
         "hash": SNAPSHOT,
@@ -254,12 +271,84 @@ def test_port_errors_stop_before_submitting(setup: Any, stage: str) -> None:
 
 
 def test_ungrounded_value_stops_run(setup: Any) -> None:
-    run_input, _, rules, _, submitter, ports = setup
-    rules.invalid_value = True
-    result = run_steps(run_input, ports)
+    run_input, _, _, _, submitter, ports = setup
+    state = initial_state(run_input)
+    for step in (context, candidates, rank, explain):
+        execute_step(step, state, run_input.workflow, ports)
+    state["options"][0]["values"][0]["value"] = 100
+    execute_step(validate, state, run_input.workflow, ports)
+    result = result_from_state(state)
     assert result.outcome == "output-invalid"
     assert result.trace[-1].name == "validate"
     assert not submitter.proposals
+
+
+@pytest.mark.parametrize("change", ["origin", "source", "version", "rationale", "citations"])
+def test_invalid_provenance_stops_run(setup: Any, change: str) -> None:
+    run_input, _, _, _, submitter, ports = setup
+    state = initial_state(run_input)
+    for step in (context, candidates, rank, explain):
+        execute_step(step, state, run_input.workflow, ports)
+    option = state["options"][0]
+    if change == "origin":
+        option["values"][0]["origin"] = "ai"
+    elif change == "source":
+        option["values"][0]["source"] = "other"
+    elif change == "version":
+        option["values"][0]["sourceVersion"] = "other"
+    elif change == "rationale":
+        option["rationale"]["origin"] = "ai"
+    else:
+        option["rationale"]["citations"] = ["source"]
+    execute_step(validate, state, run_input.workflow, ports)
+    assert state["outcome"] == "output-invalid"
+    assert not submitter.proposals
+
+
+def test_rules_port_cannot_mutate_proposal_values(setup: Any) -> None:
+    run_input, _, rules, _, _, ports = setup
+    rules.invalid_value = True
+    result = run_steps(run_input, ports)
+    assert result.outcome == "proposal"
+    assert result.proposal["options"][0]["values"][0]["value"] == 6
+
+
+@pytest.mark.parametrize("invalid", [None, 42, ""])
+def test_invalid_candidate_identifier_stops_run(setup: Any, invalid: Any) -> None:
+    run_input, tools, _, _, submitter, ports = setup
+    if invalid is None:
+        del tools.candidates[0]["fields"]["optionId"]
+    else:
+        tools.candidates[0]["fields"]["optionId"] = invalid
+    result = run_steps(run_input, ports)
+    assert result.outcome == "output-invalid"
+    assert not submitter.proposals
+
+
+def test_empty_catalogue_stops_without_an_invalid_proposal(setup: Any) -> None:
+    run_input, tools, _, _, submitter, ports = setup
+    tools.candidates = []
+    result = run_steps(run_input, ports)
+    assert result.outcome == "output-invalid"
+    assert not submitter.proposals
+
+
+@pytest.mark.parametrize("version", ["7", "8"])
+def test_repeated_subject_versions_are_consistent(setup: Any, version: str) -> None:
+    run_input, tools, _, snapshots, submitter, ports = setup
+    duplicate = deepcopy(tools.records[0])
+    duplicate["sourceVersion"] = version
+    tools.records.append(duplicate)
+    result = run_steps(run_input, ports)
+    if version == "7":
+        assert result.outcome == "proposal"
+        assert submitter.proposals[0]["inputSnapshot"]["baseVersions"] == [
+            {"object": "sample-record:R-17", "version": "7"}
+        ]
+    else:
+        assert result.outcome == "source-ambiguous"
+        assert snapshots.content is None
+        assert not submitter.proposals
 
 
 def test_repeated_inputs_produce_same_proposal(setup: Any) -> None:

@@ -1,6 +1,7 @@
 """Deterministic rules-only workflow steps under sections 4.4 and 4.9."""
 
 import math
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import perf_counter
@@ -9,6 +10,7 @@ from typing import Any, Protocol
 from critical_path.agents.definitions import WorkflowDefinition, reference
 from critical_path.core.clock import utc_timestamp
 from critical_path.core.errors import ContentFreeError
+from critical_path.core.outcomes import is_outcome_code
 from critical_path.security.labels import DataClass, Label, combine
 
 
@@ -101,6 +103,8 @@ def context(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports)
     hashes: list[str] = []
     for tool in definition.context_tools:
         result = ports.tools.invoke(tool, {"objectIds": list(state["objectIds"])})
+        if result["tool"] != tool:
+            raise ContentFreeError("output-invalid")
         records.extend(result["records"])
         hashes.append(result["resultHash"])
     labels = [
@@ -108,6 +112,13 @@ def context(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports)
         for record in records
     ]
     label = combine(labels) if labels else Label(DataClass.DC1, frozenset())
+    base_versions: dict[str, str] = {}
+    for record in records:
+        object_id, version = record["sourceId"], record["sourceVersion"]
+        if object_id in state["objectIds"]:
+            if object_id in base_versions and base_versions[object_id] != version:
+                raise ContentFreeError("source-ambiguous")
+            base_versions[object_id] = version
     snapshot_hash = ports.snapshots.store(
         {"records": records},
         {"dataClass": label.data_class.name, "restrictions": sorted(label.restrictions)},
@@ -115,9 +126,7 @@ def context(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports)
     state["records"] = records
     state["snapshotHash"] = snapshot_hash
     state["baseVersions"] = [
-        {"object": record["sourceId"], "version": record["sourceVersion"]}
-        for record in records
-        if record["sourceId"] in state["objectIds"]
+        {"object": object_id, "version": version} for object_id, version in base_versions.items()
     ]
     hashes.append(snapshot_hash)
     return hashes
@@ -128,6 +137,8 @@ def candidates(state: dict[str, Any], definition: WorkflowDefinition, ports: Por
     result = ports.tools.invoke(
         definition.candidate_provider, {"objectIds": list(state["objectIds"])}
     )
+    if result["tool"] != definition.candidate_provider:
+        raise ContentFreeError("output-invalid")
     state["candidateRecords"] = result["records"]
     state["options"] = [
         {
@@ -154,7 +165,11 @@ def candidates(state: dict[str, Any], definition: WorkflowDefinition, ports: Por
 
 def rank(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
     """Use authoritative evaluation and ranking under sections 4.4 and 4.7."""
-    answer = ports.rules.rank(state["options"], state["records"])
+    options = deepcopy(state["options"])
+    for option, record in zip(options, state["candidateRecords"], strict=True):
+        for value in option["values"]:
+            value["retrievedAt"] = record["retrievedAt"]
+    answer = ports.rules.rank(options, deepcopy(state["records"]))
     evaluations = {item["optionId"]: item for item in answer["evaluations"]}
     ranking = {item["optionId"]: item for item in answer["ranking"]}
     ids = [option["optionId"] for option in state["options"]]
@@ -200,7 +215,46 @@ def explain(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports)
 
 def validate(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
     """Reject ungrounded values and non-calculated origins under sections 4.4 and 4.14."""
+    if (
+        not isinstance(state["rankingObjective"], str)
+        or not state["rankingObjective"]
+        or not isinstance(state["ruleSets"], list)
+        or any(not isinstance(item, str) or not item for item in state["ruleSets"])
+    ):
+        raise ContentFreeError("output-invalid")
     for option in state["options"]:
+        if (
+            not isinstance(option["optionId"], str)
+            or not option["optionId"]
+            or not isinstance(option["feasible"], bool)
+            or (
+                option["feasible"]
+                and (
+                    not isinstance(option["rank"], int)
+                    or isinstance(option["rank"], bool)
+                    or option["rank"] < 1
+                )
+            )
+            or (
+                not option["feasible"]
+                and (option["rank"] is not None or not is_outcome_code(option["reason"]))
+            )
+            or not isinstance(option["ruleResults"], list)
+        ):
+            raise ContentFreeError("output-invalid")
+        for rule in option["ruleResults"]:
+            if (
+                not isinstance(rule, dict)
+                or set(rule) - {"ruleSet", "rule", "result", "reason"}
+                or not isinstance(rule.get("ruleSet"), str)
+                or not rule["ruleSet"]
+                or not isinstance(rule.get("rule"), str)
+                or not rule["rule"]
+                or rule.get("result") not in {"pass", "warning", "fail", "not_assessed"}
+                or (rule["result"] != "pass" and not is_outcome_code(rule.get("reason")))
+                or ("reason" in rule and not is_outcome_code(rule["reason"]))
+            ):
+                raise ContentFreeError("output-invalid")
         matching = [
             record
             for record in state["candidateRecords"]
@@ -219,11 +273,17 @@ def validate(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports
                 or value["name"] not in record["fields"]
                 or isinstance(number, bool)
                 or not isinstance(number, (int, float))
+                or (isinstance(number, float) and not math.isfinite(number))
                 or number != record["fields"][value["name"]]
                 or isinstance(record["fields"][value["name"]], bool)
             ):
                 raise ContentFreeError("output-invalid")
-        if option["rationale"]["origin"] != "calculated" or option["rationale"]["citations"]:
+        if (
+            not isinstance(option["rationale"]["text"], str)
+            or not option["rationale"]["text"]
+            or option["rationale"]["origin"] != "calculated"
+            or option["rationale"]["citations"] != []
+        ):
             raise ContentFreeError("output-invalid")
     return []
 
@@ -266,6 +326,9 @@ def execute_step(
         hashes = step(state, definition, ports)
     except ContentFreeError as exc:
         outcome = exc.code
+        state["outcome"] = outcome
+    except (KeyError, TypeError, ValueError, IndexError):
+        outcome = "output-invalid"
         state["outcome"] = outcome
     state["trace"].append(
         {
