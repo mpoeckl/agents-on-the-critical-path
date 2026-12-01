@@ -43,7 +43,7 @@ from critical_path.decisions import (
 )
 from critical_path.security.labels import DataClass, Label
 from critical_path.security.run_tokens import LocalRunTokenKeys
-from critical_path.security.scope import AccessScope, scope_from_identity
+from critical_path.security.scope import AccessScope, can_see, scope_from_identity
 from critical_path.security.service_tokens import ServiceIdentity
 from critical_path.security.user_tokens import UserIdentity
 from critical_path.service.auth import require_service, require_user
@@ -70,6 +70,8 @@ _SOURCES_REPORT_AUTH = Depends(require_service("sources.report"))
 _API_ROLE_REQUIREMENTS = {
     "listCases": ("Reader",),
     "getCase": ("Reader",),
+    "listCaseActions": ("Reader",),
+    "getAction": ("Reader",),
     "getRun": ("Reader",),
     "getRunTrace": ("Approver", "Auditor", "Operator"),
     "listDecisions": ("Reader",),
@@ -405,6 +407,8 @@ def require_operation(operation: str) -> Callable[..., UserIdentity]:
 
 _LIST_CASES_AUTH = Depends(require_operation("listCases"))
 _GET_CASE_AUTH = Depends(require_operation("getCase"))
+_LIST_CASE_ACTIONS_AUTH = Depends(require_operation("listCaseActions"))
+_GET_ACTION_AUTH = Depends(require_operation("getAction"))
 _GET_RUN_AUTH = Depends(require_operation("getRun"))
 _LIST_DECISION_TYPES_AUTH = Depends(require_operation("listDecisionTypes"))
 _GET_DECISION_TYPE_AUTH = Depends(require_operation("getDecisionType"))
@@ -451,13 +455,19 @@ def _case_document(cursor: Any, row: tuple[Any, ...]) -> dict[str, Any]:
         "SELECT decision_id FROM ops.decision WHERE case_id = ? ORDER BY decision_id",
         case_id,
     ).fetchall()
+    action_rows = cursor.execute(
+        "SELECT a.action_id FROM ops.action_request a "
+        "JOIN ops.run r ON r.run_id = a.run_id "
+        "WHERE r.case_id = ? ORDER BY a.action_id",
+        case_id,
+    ).fetchall()
     value: dict[str, Any] = {
         "caseId": str(case_id),
         "state": str(state),
         "decisionType": str(type_ref),
         "correlationId": str(correlation_id),
         "decisions": [str(item[0]) for item in decision_rows],
-        "actions": [],
+        "actions": [str(item[0]) for item in action_rows],
     }
     if outcome is not None:
         value["outcome"] = str(outcome)
@@ -2178,6 +2188,114 @@ def get_case(
     try:
         cursor = connection.cursor()
         return _case_document(cursor, _visible_case(cursor, case_id, _scope(identity)))
+    finally:
+        connection.close()
+
+
+def _action_document(
+    cursor: Any, action_id: str, identity: UserIdentity, request: Request
+) -> dict[str, Any]:
+    row = cursor.execute(
+        "SELECT a.action_id, r.case_id, a.run_id, a.option_id, a.action_type, "
+        "a.idempotency_key, a.expires_at, a.parameters, s.state, "
+        "p.decision_id, p.version, r.decision_id "
+        "FROM ops.action_request a JOIN ops.run r ON r.run_id = a.run_id "
+        "LEFT JOIN ops.action s ON s.action_id = a.action_id "
+        "LEFT JOIN ops.proposal_version p ON p.run_id = r.run_id "
+        "WHERE a.action_id = ?",
+        action_id,
+    ).fetchone()
+    if row is None:
+        raise ContentFreeError("not-found")
+    scope = _scope(identity)
+    case = _visible_case(cursor, str(row[1]), scope)
+    type_id, separator, version = str(case[1]).rpartition("@")
+    if not separator or not version.isdigit():
+        raise ContentFreeError("refused:database-error")
+    config = _types(request).get((type_id, int(version)))
+    if config is None:
+        raise ContentFreeError("refused:database-error")
+    transitions = cursor.execute(
+        "SELECT state, occurred_at, outcome FROM ops.action_transition "
+        "WHERE action_id = ? ORDER BY transition_sequence",
+        action_id,
+    ).fetchall()
+    document: dict[str, Any] = {
+        "actionId": str(row[0]),
+        "caseId": str(row[1]),
+        "runId": str(row[2]),
+        "optionId": str(row[3]),
+        "actionType": str(row[4]),
+        "idempotencyKey": str(row[5]),
+        "expiresAt": _utc(row[6]),
+        "state": str(row[8]) if row[8] is not None else "Requested",
+        "transitions": [
+            {"state": str(item[0]), "time": _utc(item[1]), "outcome": str(item[2])}
+            for item in transitions
+        ],
+    }
+    decision_id = row[9] if row[9] is not None else row[11]
+    if decision_id is not None:
+        document["decisionId"] = str(decision_id)
+    if row[10] is not None:
+        document["version"] = int(row[10])
+    mapping = config["approverMapping"]
+    roles = ("Auditor", mapping["role"], *(item["role"] for item in mapping.get("consents", [])))
+    if _has_role(identity, *roles):
+        label_data = proposals._label(cursor, str(row[2]))
+        label = Label(DataClass[label_data["dataClass"]], frozenset(label_data["restrictions"]))
+        if can_see(scope, label):
+            document["parameters"] = json.loads(str(row[7]))
+    return document
+
+
+@api_router.get("/cases/{caseId}/actions", name="listCaseActions")
+def list_case_actions(
+    case_id: Annotated[str, PathParam(alias="caseId")],
+    request: Request,
+    cursor: str | None = None,
+    limit: int = 50,
+    identity: UserIdentity = _LIST_CASE_ACTIONS_AUTH,
+) -> dict[str, Any]:
+    """List a visible case's actions with stable cursor paging under section 10.3."""
+    size = page_size(limit)
+    digest = filter_digest({"caseId": case_id}, "action_id")
+    last = decode_cursor(cursor, digest) if cursor else None
+    connection = _connection(request)
+    try:
+        db_cursor = connection.cursor()
+        _visible_case(db_cursor, case_id, _scope(identity))
+        rows = db_cursor.execute(
+            "SELECT TOP (?) a.action_id FROM ops.action_request a "
+            "JOIN ops.run r ON r.run_id = a.run_id "
+            "WHERE r.case_id = ? AND (? IS NULL OR a.action_id > ?) "
+            "ORDER BY a.action_id",
+            size + 1,
+            case_id,
+            last,
+            last,
+        ).fetchall()
+        items = rows[:size]
+        result: dict[str, Any] = {
+            "items": [_action_document(db_cursor, str(row[0]), identity, request) for row in items]
+        }
+        if len(rows) > size:
+            result["next"] = _page_link(request, encode_cursor(str(items[-1][0]), digest), size)
+        return result
+    finally:
+        connection.close()
+
+
+@api_router.get("/actions/{actionId}", name="getAction")
+def get_action(
+    action_id: Annotated[str, PathParam(alias="actionId")],
+    request: Request,
+    identity: UserIdentity = _GET_ACTION_AUTH,
+) -> dict[str, Any]:
+    """Read an action and its transitions within the caller's scope, section 10.3."""
+    connection = _connection(request)
+    try:
+        return _action_document(connection.cursor(), action_id, identity, request)
     finally:
         connection.close()
 

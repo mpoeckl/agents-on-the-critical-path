@@ -39,7 +39,7 @@
     }
   },
   "required": ["actionId", "caseId", "runId", "optionId", "actionType", "idempotencyKey", "expiresAt", "state", "transitions"],
-  "dependentRequired": {"decisionId": ["version"], "version": ["decisionId"]},
+  "dependentRequired": {"version": ["decisionId"]},
   "additionalProperties": false,
   "$defs": {"state": {"enum": ["Requested", "Accepted", "Refused", "OutcomeUnknown", "CancellationPending", "Cancelled", "Expired", "Converted"]}}
 }
