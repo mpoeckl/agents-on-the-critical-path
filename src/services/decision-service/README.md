@@ -74,6 +74,9 @@ configuration, emergency switches, agent and rule-set listings, and the SSE even
 stream. User tokens supply organisational units and clearance. Internal run
 registration accepts only `workflow-host` and `evaluation-runner` for opening,
 renewing and submitting runs; only `workflow-host` can read open run requests.
+Run opening records the label of the case's triggering input when present. A
+proposal submission for a run without any recorded input label is refused with
+`refused:unlabelled-run`.
 
 | Method | Internal route | Permission |
 | --- | --- | --- |

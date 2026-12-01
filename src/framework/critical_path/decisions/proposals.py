@@ -86,10 +86,12 @@ def _config(reference: object, types: Mapping[tuple[str, int], dict[str, Any]]) 
     return decision_type
 
 
-def _label(cursor: Cursor, run_id: str) -> dict[str, Any]:
+def _label(cursor: Cursor, run_id: str) -> dict[str, Any] | None:
     rows = cursor.execute(
         "SELECT data_class, restrictions FROM ops.run_input_label WHERE run_id = ?", run_id
     ).fetchall()
+    if not rows:
+        return None
     try:
         labels = []
         for row in rows:
@@ -97,7 +99,7 @@ def _label(cursor: Cursor, run_id: str) -> dict[str, Any]:
             if not isinstance(restrictions, list):
                 raise ValueError
             labels.append(Label(DataClass[str(row[0])], frozenset(restrictions)))
-        result = combine(labels) if labels else Label(DataClass.DC1, frozenset())
+        result = combine(labels)
     except (ValueError, KeyError, TypeError):
         raise ContentFreeError("refused:database-error") from None
     return {"dataClass": result.data_class.name, "restrictions": sorted(result.restrictions)}
@@ -214,6 +216,15 @@ def _submit(
             raise ContentFreeError("not-found")
         return stored.content
 
+    locked_run = cursor.execute(
+        "SELECT run_id FROM ops.run WITH (UPDLOCK, HOLDLOCK) WHERE run_id = ?", run_id
+    ).fetchone()
+    if locked_run is None:
+        raise ContentFreeError("not-found")
+    label = _label(cursor, run_id)
+    if label is None:
+        raise ContentFreeError("refused:unlabelled-run")
+
     now = clock.now()
     if decision_id is None:
         decision_id = new_id(IdPrefix.DECISION)
@@ -255,12 +266,6 @@ def _submit(
             raise ContentFreeError("expired")
         version = (current_version or 0) + 1
 
-    locked_run = cursor.execute(
-        "SELECT run_id FROM ops.run WITH (UPDLOCK, HOLDLOCK) WHERE run_id = ?", run_id
-    ).fetchone()
-    if locked_run is None:
-        raise ContentFreeError("not-found")
-    label = _label(cursor, run_id)
     decision_id = str(decision_id)
     proposal = {
         **body,

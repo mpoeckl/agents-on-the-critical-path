@@ -2249,9 +2249,10 @@ def _action_document(
     roles = ("Auditor", mapping["role"], *(item["role"] for item in mapping.get("consents", [])))
     if _has_role(identity, *roles):
         label_data = proposals._label(cursor, str(row[2]))
-        label = Label(DataClass[label_data["dataClass"]], frozenset(label_data["restrictions"]))
-        if can_see(scope, label):
-            document["parameters"] = json.loads(str(row[7]))
+        if label_data is not None:
+            label = Label(DataClass[label_data["dataClass"]], frozenset(label_data["restrictions"]))
+            if can_see(scope, label):
+                document["parameters"] = json.loads(str(row[7]))
     return document
 
 
