@@ -84,7 +84,9 @@ def _inputs(
     ]
     for fact in observations:
         age_limit = freshness.max_age_by_source.get(fact.source)
-        if fact.observed_at is None or age_limit is None or fact.observed_at > freshness.now:
+        if age_limit is None:
+            continue
+        if fact.observed_at is None or fact.observed_at > freshness.now:
             return selected, _result(
                 rule, RuleOutcome.NOT_ASSESSED, "input-missing", observations, mandatory
             )
@@ -319,6 +321,12 @@ def input_freshness(
 
     Input options override the default option scope by fact name; None means the case.
     """
+    if any(
+        source not in freshness.max_age_by_source
+        for name in names
+        for source in accepted_sources.get(name, ())
+    ):
+        raise ContentFreeError("refused:invalid-arguments")
     used, unknown = _inputs(
         facts, names, accepted_sources, option_id, freshness, rule, mandatory, input_options
     )

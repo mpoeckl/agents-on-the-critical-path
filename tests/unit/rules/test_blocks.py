@@ -357,8 +357,11 @@ def test_null_fact_is_not_fresh():
     assert (result.result, result.reason) == (RuleOutcome.NOT_ASSESSED, "input-missing")
 
 
-@pytest.mark.parametrize("observed,limits", [(None, {"records": timedelta(days=1)}), (NOW, {})])
-def test_missing_freshness_metadata_does_not_pass(observed, limits):
+@pytest.mark.parametrize(
+    "observed,limits,expected",
+    [(None, {"records": timedelta(days=1)}, "not_assessed"), (None, {}, "pass")],
+)
+def test_freshness_metadata_for_declared_sources(observed, limits, expected):
     result = threshold(
         [Fact("value", 12, "records", observed_at=observed)],
         "threshold",
@@ -368,7 +371,14 @@ def test_missing_freshness_metadata_does_not_pass(observed, limits):
         unit="unit",
         freshness=Freshness(NOW, limits),
     )
-    assert (result.result, result.reason) == (RuleOutcome.NOT_ASSESSED, "input-missing")
+    assert result.result == expected
+
+
+def test_input_freshness_requires_age_limits_for_accepted_sources():
+    with pytest.raises(ContentFreeError, match="refused:invalid-arguments"):
+        input_freshness(
+            [], "fresh", names=["value"], accepted_sources=SOURCES, freshness=Freshness(NOW, {})
+        )
 
 
 @pytest.mark.parametrize("lower,upper,value", [(10, None, 10), (None, 20, 20)])
