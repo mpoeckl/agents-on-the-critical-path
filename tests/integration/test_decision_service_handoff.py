@@ -286,6 +286,74 @@ def test_handoff_expiry_reconciliation_confirmation_and_role_checks(
     _finish_readback(client, handoff_id, decision_service_sql_connections)
 
 
+def test_unknown_reconciliation_roles_and_escalation_owner_disposition(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    protocol_connectors: Any,
+) -> None:
+    client = _client(decision_service_sql_connections, decision_types, protocol_connectors)
+    case_id, decision_id, handoff_id = _issue_handoff(
+        client,
+        unit_sql_connections,
+        sql_connections,
+        decision_types,
+        f"m28b2-not-verified:{uuid4().hex}",
+    )
+    now = datetime.now(UTC)
+    connection = decision_service_sql_connections()
+    try:
+        connection.cursor().execute(
+            "UPDATE ops.handoff SET issued_at = ?, valid_until = ?, readback_deadline = ?, "
+            "next_poll_at = ? WHERE handoff_id = ?",
+            now - timedelta(minutes=3),
+            now - timedelta(minutes=2),
+            now - timedelta(minutes=1),
+            now - timedelta(minutes=1),
+            handoff_id,
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    decision_service_app._run_background_pass(client.app, "readback")
+    for token in ("committer", "approver", "owner", "auditor"):
+        reconciliation = client.get(
+            f"/api/v1/decisions/{decision_id}/reconciliation", headers=_headers(token)
+        )
+        assert reconciliation.status_code == 200, (token, reconciliation.text)
+        assert reconciliation.json()["outcome"] == "outcome-unknown"
+
+    disposition = client.post(
+        f"/api/v1/decisions/{decision_id}/reconciliation/dispositions",
+        headers=_headers(
+            "owner",
+            **{
+                "Idempotency-Key": "not-verified-" + uuid4().hex,
+                "If-Match": _decision_etag(client, decision_id, "committer"),
+            },
+        ),
+        json={
+            "handoffId": handoff_id,
+            "outcome": "not-verified",
+            "reason": "The outcome remains unknown.",
+        },
+    )
+    assert disposition.status_code == 200, disposition.text
+    assert disposition.json()["state"] == "Closed"
+    connection = decision_service_sql_connections()
+    try:
+        assert tuple(
+            connection.cursor()
+            .execute("SELECT state, outcome FROM ops.[case] WHERE case_id = ?", case_id)
+            .fetchone()
+        ) == ("Closed", "not-verified")
+    finally:
+        connection.close()
+    _finish_readback(client, handoff_id, decision_service_sql_connections)
+
+
 def test_deviation_reason_disposition_and_withheld_handoff_source(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
