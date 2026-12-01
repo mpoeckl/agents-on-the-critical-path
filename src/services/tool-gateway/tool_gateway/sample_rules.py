@@ -1,5 +1,6 @@
 """Released hello-world rules composed from section 4.7 building blocks."""
 
+import math
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
@@ -69,8 +70,15 @@ class HelloLimits:
                 for name in config.input_fresh.names
                 for source in config.input_fresh.accepted_sources[name]
             )
+            or not math.isfinite(config.within_limit.upper)
+            or not math.isfinite(config.within_limit.warning_band)
         ):
             raise ValueError("Invalid rule parameters")
+        try:
+            for age in config.max_age_seconds.values():
+                timedelta(seconds=age)
+        except OverflowError:
+            raise ValueError("Invalid rule parameters") from None
         return config
 
     def evaluate(
@@ -103,7 +111,7 @@ class HelloLimits:
                 if observed.tzinfo is None or observed.utcoffset() is None:
                     raise ValueError
                 observed = observed.astimezone(UTC)
-            except ValueError:
+            except (ValueError, OverflowError):
                 observed = None
             confirmation = Fact(
                 fact.name, fact.value, fact.source, fact.source_id, fact.source_version, observed

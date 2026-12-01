@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -130,3 +131,29 @@ def test_invalid_run_tokens(gateway):
             "/internal/v1/rules/evaluations", json=body(), headers=headers("workflow-host", token)
         )
         assert response.status_code == 401
+
+
+def test_rank_by_value_not_used_by_a_rule(gateway):
+    client, keys, claims = gateway
+    definition = client.app.state.workflows[("hello-request", 1)]
+    client.app.state.workflows[("hello-request", 1)] = replace(
+        definition, ranking_objective=("lowest:cost", "option_id")
+    )
+    request = body()
+    for option, cost in zip(request["options"], (100, 1, 0), strict=True):
+        option["values"].append(
+            {
+                "name": "cost",
+                "value": cost,
+                "origin": "tool",
+                "source": "list_hello_options",
+                "sourceVersion": "1",
+            }
+        )
+    response = client.post(
+        "/internal/v1/rules/rankings",
+        json=request,
+        headers=headers("workflow-host", issue(claims, keys)),
+    )
+    assert response.status_code == 200
+    assert [item["rank"] for item in response.json()["ranking"]] == [2, 1, None]

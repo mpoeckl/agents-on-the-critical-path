@@ -72,3 +72,13 @@ def test_unknown_golden(facts, reason):
     assert evaluation.acknowledgements_required == []
     assert reason in [result.reason for result in evaluation.results]
     assert any(result.result == "not_assessed" for result in evaluation.results)
+
+
+def test_out_of_range_utc_confirmation_is_missing():
+    facts = [
+        Fact("effortHours", 6, "list_hello_options", option_id="OPT-1"),
+        Fact("asOf", "0001-01-01T00:00:00+01:00", "sample-record"),
+    ]
+    evaluation = HelloLimits(RELEASE).evaluate(["OPT-1"], facts, RELEASE.parameters, NOW)[0]
+    assert not evaluation.feasible
+    assert evaluation.results[1].reason == "input-missing"

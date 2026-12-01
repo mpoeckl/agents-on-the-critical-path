@@ -142,7 +142,10 @@ def _evaluate(
                 raise ContentFreeError("validation")
             chosen.append(release)
 
-    facts = _facts(body)
+    try:
+        facts = _facts(body)
+    except ContentFreeError:
+        raise ContentFreeError("validation") from None
     now = datetime.now(UTC)
     option_ids = [option.option_id for option in body.options]
     per_release = [
@@ -178,11 +181,9 @@ def _evaluate(
                     continue
                 name = criterion.split(":", 1)[1]
                 sources = [
-                    source
-                    for release in chosen
-                    for item in release.contract.inputs
-                    if item.name == name
-                    for source in item.accepted_sources
+                    fact.source
+                    for fact in facts
+                    if fact.name == name and fact.option_id == option.option_id
                 ]
                 fact = select(facts, name, accepted_sources=sources, option_id=option.option_id)
                 if isinstance(fact, Fact):
