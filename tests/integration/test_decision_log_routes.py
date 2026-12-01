@@ -78,6 +78,15 @@ def test_decision_log_route_roles(
         params=params,
     )
     assert allowed.status_code not in {401, 403}, (operation, allowed.text)
+    if path == "set-hold":
+        released = client.delete(
+            f"/api/v1/log/legal-holds/{allowed.json()['holdId']}",
+            headers={
+                "Authorization": "Bearer " + "token",
+                "X-Correlation-Id": new_id(IdPrefix.CORRELATION),
+            },
+        )
+        assert released.status_code == 204
 
     client.app.state.user_validator.roles = frozenset({"Reader"})
     denied_correlation = new_id(IdPrefix.CORRELATION)
@@ -199,7 +208,7 @@ def _route_request(
             return f"/api/v1/log/actor-references/{actor_ref}", None, None
         return f"/api/v1/log/actor-references/{actor_ref}", None, {"rule": "test-erasure"}
     if path == "set-hold":
-        return "/api/v1/log/legal-holds", {"decisionType": "hello-decision"}, None
+        return "/api/v1/log/legal-holds", {"caseId": new_id(IdPrefix.CASE)}, None
     if path == "release-hold":
         connection = connections()
         try:
@@ -207,8 +216,8 @@ def _route_request(
             hold_id, _ = holds.set_hold(
                 connection.cursor(),
                 AuditWriter(SystemClock()),
-                "decision-type",
-                "hello-decision",
+                "case",
+                new_id(IdPrefix.CASE),
                 {"type": "person", "ref": actor_ref},
                 new_id(IdPrefix.CORRELATION),
             )
