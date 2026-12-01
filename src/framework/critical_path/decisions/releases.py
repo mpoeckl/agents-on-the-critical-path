@@ -212,17 +212,17 @@ def record_releases(
         try:
             cursor = connection.cursor()
             lock_configuration(cursor)
+            recorded = _recorded_hash(cursor, release)
+            if recorded is not None:
+                _check_hash(recorded, release)
+                connection.commit()
+                continue
             if release.applies_to == "open-decisions":
                 # Lock the case key range before writing the release, as submissions lock a case
                 # before reading releases. This also covers cases created during this transaction.
                 cursor.execute(
                     "SELECT case_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) ORDER BY case_id"
                 ).fetchall()
-            recorded = _recorded_hash(cursor, release)
-            if recorded is not None:
-                _check_hash(recorded, release)
-                connection.commit()
-                continue
             try:
                 cursor.execute(
                     "INSERT INTO ops.config_release "

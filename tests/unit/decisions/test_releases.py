@@ -156,6 +156,16 @@ def test_existing_release_is_skipped_or_changed_release_refused(
     connection.rollback.assert_called_once()
 
 
+def test_recorded_open_release_does_not_lock_cases() -> None:
+    cursor = Cursor()
+    cursor.recorded = HASH
+    connection = connection_for(cursor)
+    release = releases.Release("rule-set", "example", "1.0.0", "open-decisions", HASH)
+    assert releases.record_releases(connection, Mock(), CLOCK, [release], cancellations=Mock()) == 0
+    assert not any("ops.[case]" in sql for sql, _ in cursor.calls)
+    connection.commit.assert_called_once()
+
+
 def test_configuration_lock_failure_is_content_free_and_rolls_back() -> None:
     cursor = Cursor()
     cursor.fetchone = Mock(return_value=(-1,))  # type: ignore[method-assign]
@@ -220,7 +230,10 @@ def test_open_release_selects_only_earlier_matching_rule_sets(
         index for index, (sql, _) in enumerate(cursor.calls) if "FROM ops.decision AS d" in sql
     )
     insert = next(index for index, (sql, _) in enumerate(cursor.calls) if sql.startswith("INSERT"))
-    assert case_lock < insert < decision_read
+    hash_read = next(
+        index for index, (sql, _) in enumerate(cursor.calls) if "SELECT content_hash" in sql
+    )
+    assert hash_read < case_lock < insert < decision_read
     assert "sp_getapplock" in cursor.calls[0][0]
     connection.commit.assert_called_once()
 
