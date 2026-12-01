@@ -124,6 +124,7 @@ def _submit(
     decision_types: dict[tuple[str, int], dict[str, Any]],
     cancellations: Cancellations,
 ) -> dict[str, Any]:
+    _ensure_citation_evidence(connection, run_id, submission)
     clock = ManualClock(NOW)
     return proposals.submit(
         connection,
@@ -135,6 +136,35 @@ def _submit(
         clock=clock,
         cancellations=cancellations,
     )
+
+
+def _ensure_citation_evidence(
+    connection: mssql_python.Connection, run_id: str, submission: dict[str, Any]
+) -> None:
+    cursor = connection.cursor()
+    run = cursor.execute(
+        "SELECT r.case_id, c.organisational_unit, c.decision_type "
+        "FROM ops.run r JOIN ops.[case] c ON c.case_id = r.case_id WHERE r.run_id = ?",
+        run_id,
+    ).fetchone()
+    citations = submission.get("citations")
+    if run is None or not isinstance(citations, list):
+        return
+    for citation in citations:
+        if not isinstance(citation, dict) or not isinstance(citation.get("hash"), str):
+            continue
+        if evidence.get(cursor, citation["hash"]) is None:
+            citation["hash"] = evidence.put(
+                cursor,
+                content={"source": citation.get("source")},
+                kind="cited-excerpt",
+                data_class="DC1",
+                access_attributes={"unit": str(run[1]), "restrictions": []},
+                case_id=str(run[0]),
+                decision_type=str(run[2]),
+                retention_rule="integration-retention",
+                retain_until=datetime.now(UTC) + timedelta(days=3650),
+            )
 
 
 def _proposal() -> dict[str, Any]:
@@ -1530,10 +1560,12 @@ def test_tool_label_waits_for_submission_and_follows_transaction_outcome(
         connection.cursor().execute("SET LOCK_TIMEOUT 5000")
     run_id = _open_run(service, case_id, decision_types[("hello-decision", 1)])
     clock = ManualClock(NOW)
+    submission = _proposal()
+    _ensure_citation_evidence(service, run_id, submission)
     proposal = proposals._submit(
         service.cursor(),
         run_id,
-        _proposal(),
+        submission,
         decision_types,
         CONTRACTS,
         AuditWriter(clock),

@@ -69,12 +69,18 @@
                     {"type": "string"}
                   ]
                 },
-                "hash": {"type": "string"},
-                "last_transaction_commit_time": {"type": "string"},
-                "digest_time": {"type": "string"}
+                "hash": {"type": "string", "pattern": "^0x[0-9A-Fa-f]{64}$"},
+                "last_transaction_commit_time": {"type": "string", "format": "date-time"},
+                "digest_time": {"type": "string", "format": "date-time"}
               },
-              "required": ["database_name", "block_id"],
-              "additionalProperties": false
+              "required": [
+                "database_name",
+                "block_id",
+                "hash",
+                "last_transaction_commit_time",
+                "digest_time"
+              ],
+              "additionalProperties": true
             }
           ]
         },

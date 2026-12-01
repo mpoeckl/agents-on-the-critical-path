@@ -27,7 +27,7 @@ from critical_path.security.user_tokens import (
 from critical_path.service import create_app
 from fastapi import FastAPI
 
-from .routes import _NoActionCancellations, api_router, internal_router
+from .routes import _NoActionCancellations, api_router, audit_export_pass, internal_router
 
 _LOGGER = logging.getLogger("decision_service")
 
@@ -56,6 +56,9 @@ def _config_ready() -> bool:
 
 
 def _run_background_pass(app: FastAPI, operation: str) -> None:
+    if operation == "audit-export":
+        audit_export_pass(app)
+        return
     connection = app.state.connection_factory()
     try:
         if operation == "sequence":
@@ -96,12 +99,14 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
         sequence_interval = float(os.environ.get("EVENT_SEQUENCE_INTERVAL_SECONDS", "1"))
         expiry_interval = float(os.environ.get("DECISION_EXPIRY_INTERVAL_SECONDS", "30"))
         purge_interval = float(os.environ.get("PURGE_INTERVAL_SECONDS", "3600"))
+        audit_export_interval = float(os.environ.get("AUDIT_EXPORT_INTERVAL_SECONDS", "5"))
         tasks.extend(
             (
                 asyncio.create_task(_background_loop(app, "sequence", sequence_interval)),
                 asyncio.create_task(_background_loop(app, "decision-expiry", expiry_interval)),
                 asyncio.create_task(_background_loop(app, "event-purge", purge_interval)),
                 asyncio.create_task(_background_loop(app, "idempotency-purge", purge_interval)),
+                asyncio.create_task(_background_loop(app, "audit-export", audit_export_interval)),
             )
         )
     try:

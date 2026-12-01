@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
@@ -21,21 +22,25 @@ from critical_path.core.idempotency import (
     request_hash,
     store_response,
 )
-from critical_path.core.ids import IdPrefix, is_generated_id
-from critical_path.decision_log import actors, evidence
+from critical_path.core.ids import IdPrefix, is_generated_id, new_id
+from critical_path.decision_log import access, actors, evidence, export, holds
+from critical_path.decision_log.digests import FileDigestStore
 from critical_path.decision_log.records import AuditRecord
+from critical_path.decision_log.verification import latest_result, records_from_rows
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import approvals, events, proposals, routing, runs, switches
 from critical_path.security.labels import DataClass, Label
 from critical_path.security.run_tokens import LocalRunTokenKeys
-from critical_path.security.scope import AccessScope, can_see, scope_from_identity
+from critical_path.security.scope import AccessScope, scope_from_identity
 from critical_path.security.service_tokens import ServiceIdentity
 from critical_path.security.user_tokens import UserIdentity
 from critical_path.service.auth import require_service, require_user
 from critical_path.telemetry import correlation
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import APIRouter, Body, Depends, Header, Query, Request
 from fastapi import Path as PathParam
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .paging import decode_cursor, encode_cursor, filter_digest, page_size
@@ -56,6 +61,15 @@ _API_ROLE_REQUIREMENTS = {
     "listDecisions": ("Reader",),
     "getDecision": ("Reader",),
     "getProposalVersion": ("Approver", "Escalation owner", "Auditor"),
+    "getEvidence": ("Approver", "Auditor"),
+    "listAuditRecords": ("Auditor", "Approver", "Records manager"),
+    "startAuditExport": ("Auditor",),
+    "getAuditExport": ("Auditor",),
+    "getLatestVerification": ("Auditor", "Operator"),
+    "resolveActorReference": ("Auditor", "Approver", "Committer"),
+    "eraseActorReference": ("Records manager",),
+    "setLegalHold": ("Records manager",),
+    "releaseLegalHold": ("Records manager",),
     "approveDecision": ("Approver",),
     "consentDecision": ("Approver",),
     "rejectDecision": ("Approver",),
@@ -127,7 +141,7 @@ def _has_role(identity: UserIdentity, *roles: str) -> bool:
     return bool(granted.intersection(_ROLE_NAMES.get(role, role) for role in roles))
 
 
-def _resource_config(request: Request) -> tuple[dict[str, Any], str] | None:
+def _resource_config(request: Request) -> tuple[dict[str, Any], str | None] | None:
     decision_id = request.path_params.get("decisionId")
     case_id = request.path_params.get("caseId")
     run_id = request.path_params.get("runId")
@@ -135,6 +149,7 @@ def _resource_config(request: Request) -> tuple[dict[str, Any], str] | None:
         not isinstance(decision_id, str)
         and not isinstance(case_id, str)
         and not isinstance(run_id, str)
+        and not isinstance(request.path_params.get("hash"), str)
     ):
         return None
     connection = _connection(request)
@@ -151,31 +166,84 @@ def _resource_config(request: Request) -> tuple[dict[str, Any], str] | None:
                 "SELECT decision_type, organisational_unit FROM ops.[case] WHERE case_id = ?",
                 case_id,
             ).fetchone()
-        else:
+        elif isinstance(run_id, str):
             row = cursor.execute(
                 "SELECT r.decision_type, c.organisational_unit FROM ops.run r "
                 "JOIN ops.[case] c ON c.case_id = r.case_id WHERE r.run_id = ?",
                 run_id,
             ).fetchone()
+        else:
+            hash_value = request.path_params["hash"]
+            item = evidence.get(cursor, hash_value)
+            if item is not None:
+                if item.case_id is None:
+                    return None
+                row = cursor.execute(
+                    "SELECT decision_type, organisational_unit FROM ops.[case] WHERE case_id = ?",
+                    item.case_id,
+                ).fetchone()
+            else:
+                deletion = cursor.execute(
+                    "SELECT case_id FROM log.audit_record "
+                    "WHERE event_type = N'evidence.deleted' AND evidence = ?",
+                    json.dumps([hash_value], separators=(",", ":")),
+                ).fetchone()
+                if deletion is None:
+                    raise ContentFreeError("not-found")
+                if deletion[0] is None:
+                    return None
+                row = cursor.execute(
+                    "SELECT decision_type, organisational_unit FROM ops.[case] WHERE case_id = ?",
+                    str(deletion[0]),
+                ).fetchone()
         if row is None:
             raise ContentFreeError("not-found")
         reference = str(row[0])
+        unit_value = row[1]
         type_id, separator, version = reference.rpartition("@")
         if not separator or not version.isdigit():
             raise ContentFreeError("refused:database-error")
         config = _types(request).get((type_id, int(version)))
         if config is None:
             raise ContentFreeError("refused:database-error")
-        return config, str(row[1])
+        return config, str(unit_value)
     finally:
         connection.close()
 
 
 def _operation_roles(
     operation: str,
-    resource: tuple[dict[str, Any], str] | None,
+    resource: tuple[dict[str, Any], str | None] | None,
+    request: Request | None = None,
 ) -> tuple[str, ...]:
     roles = _API_ROLE_REQUIREMENTS[operation]
+    decision_roles: tuple[str, ...] = ()
+    if request is not None and operation in {"listAuditRecords", "resolveActorReference"}:
+        decision_roles = tuple(
+            role
+            for config in _types(request).values()
+            for role in (
+                config["approverMapping"]["role"],
+                *(item["role"] for item in config["approverMapping"].get("consents", [])),
+                *(
+                    (config["committerRole"],)
+                    if isinstance(config.get("committerRole"), str)
+                    else ()
+                ),
+            )
+            if isinstance(role, str)
+        )
+    if operation in {"listAuditRecords", "resolveActorReference"}:
+        return (*roles, *decision_roles)
+    if operation == "getEvidence":
+        if resource is None:
+            return ("Auditor",)
+        mapping = resource[0]["approverMapping"]
+        return (
+            mapping["role"],
+            *(item["role"] for item in mapping.get("consents", [])),
+            "Auditor",
+        )
     if operation not in {
         "getProposalVersion",
         "approveDecision",
@@ -243,11 +311,16 @@ def require_operation(operation: str) -> Callable[..., UserIdentity]:
                 "rejectDecision",
                 "requestRun",
                 "getRunTrace",
+                "getEvidence",
             }
             else None
         )
-        roles = _operation_roles(operation, resource)
-        if resource is not None and resource[1] not in _scope(identity).organisational_units:
+        roles = _operation_roles(operation, resource, request)
+        if (
+            resource is not None
+            and resource[1] is not None
+            and resource[1] not in _scope(identity).organisational_units
+        ):
             raise ContentFreeError("not-found")
         if not _has_role(identity, *roles):
             connection = _connection(request)
@@ -441,19 +514,7 @@ def _decision_version(cursor: Any, decision_id: str, version: int) -> dict[str, 
 
 
 def _evidence_visible(scope: AccessScope, item: Any) -> bool:
-    try:
-        attributes = item.access_attributes
-        if not isinstance(attributes, dict):
-            return False
-        label = Label(
-            DataClass[item.data_class],
-            frozenset(attributes.get("restrictions", [])),
-        )
-        return can_see(scope, label) and (
-            not attributes.get("unit") or attributes["unit"] in scope.organisational_units
-        )
-    except (KeyError, TypeError):
-        return False
+    return access.evidence_visible(scope, item)
 
 
 _LIST_DECISIONS_AUTH = Depends(require_operation("listDecisions"))
@@ -464,6 +525,651 @@ _CONSENT_DECISION_AUTH = Depends(require_operation("consentDecision"))
 _REJECT_DECISION_AUTH = Depends(require_operation("rejectDecision"))
 _REQUEST_RUN_AUTH = Depends(require_operation("requestRun"))
 _GET_RUN_TRACE_AUTH = Depends(require_operation("getRunTrace"))
+_GET_EVIDENCE_AUTH = Depends(require_operation("getEvidence"))
+_LIST_AUDIT_RECORDS_AUTH = Depends(require_operation("listAuditRecords"))
+_START_AUDIT_EXPORT_AUTH = Depends(require_operation("startAuditExport"))
+_GET_AUDIT_EXPORT_AUTH = Depends(require_operation("getAuditExport"))
+_GET_LATEST_VERIFICATION_AUTH = Depends(require_operation("getLatestVerification"))
+_RESOLVE_ACTOR_REFERENCE_AUTH = Depends(require_operation("resolveActorReference"))
+_ERASE_ACTOR_REFERENCE_AUTH = Depends(require_operation("eraseActorReference"))
+_SET_LEGAL_HOLD_AUTH = Depends(require_operation("setLegalHold"))
+_RELEASE_LEGAL_HOLD_AUTH = Depends(require_operation("releaseLegalHold"))
+
+
+@api_router.get("/evidence/{hash}", name="getEvidence")
+def get_evidence(
+    hash_value: Annotated[str, PathParam(alias="hash")],
+    request: Request,
+    identity: UserIdentity = _GET_EVIDENCE_AUTH,
+) -> dict[str, Any]:
+    """Return visible evidence or its deletion record under sections 6.5 and 10.3."""
+    scope = _scope(identity)
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        item = evidence.get(cursor, hash_value)
+        if item is None:
+            row = cursor.execute(
+                "SELECT a.record_sequence, a.record_id, a.chain_id, a.recorded_at, "
+                "a.occurred_at, a.late_entry, a.event_type, a.zone, a.correlation_id, "
+                "a.case_id, a.run_id, a.decision_id, a.version, a.action_id, a.message_id, "
+                "a.subject_ref, a.actor, a.from_state, a.to_state, a.versions, a.evidence, "
+                "a.outcome, a.report_sequence, a.previous_hash, a.record_hash "
+                "FROM log.audit_record a "
+                "WHERE a.event_type = N'evidence.deleted' AND a.evidence = ?",
+                json.dumps([hash_value], separators=(",", ":")),
+            ).fetchone()
+            if row is None:
+                raise ContentFreeError("not-found")
+            record = records_from_rows([row])[0]
+            case_id = record.case_id
+            if not _has_role(identity, "Auditor") and (
+                case_id is None
+                or not any(
+                    _decision_is_eligible(cursor, identity, request, str(decision_id))
+                    for (decision_id,) in cursor.execute(
+                        "SELECT decision_id FROM ops.decision WHERE case_id = ?", case_id
+                    ).fetchall()
+                )
+            ):
+                _access_denied(cursor, identity)
+                connection.commit()
+                raise ContentFreeError("evidence-not-visible")
+            return record.to_contract()
+
+        if item.case_id is None:
+            allowed = _has_role(identity, "Auditor")
+        else:
+            allowed = _has_role(identity, "Auditor") or any(
+                _decision_is_eligible(cursor, identity, request, str(decision_id))
+                for (decision_id,) in cursor.execute(
+                    "SELECT decision_id FROM ops.decision WHERE case_id = ?", item.case_id
+                ).fetchall()
+            )
+        if not allowed or not access.evidence_visible(scope, item):
+            _access_denied(cursor, identity)
+            connection.commit()
+            raise ContentFreeError("evidence-not-visible")
+        return {
+            "reference": {"hash": item.hash, "kind": item.kind, "dataClass": item.data_class},
+            "content": item.content,
+        }
+    finally:
+        connection.close()
+
+
+@api_router.get("/log/records", name="listAuditRecords")
+def list_audit_records(
+    request: Request,
+    correlation_id: Annotated[str | None, Query(alias="correlationId")] = None,
+    case_id: Annotated[str | None, Query(alias="caseId")] = None,
+    decision_id: Annotated[str | None, Query(alias="decisionId")] = None,
+    action_id: Annotated[str | None, Query(alias="actionId")] = None,
+    event_type: Annotated[str | None, Query(alias="eventType")] = None,
+    cursor: str | None = None,
+    limit: int = 50,
+    identity: UserIdentity = _LIST_AUDIT_RECORDS_AUTH,
+) -> dict[str, Any]:
+    """Page audit records visible to the caller under sections 6.4 and 6.8."""
+    size = page_size(limit)
+    filters: dict[str, object] = {
+        "correlationId": correlation_id,
+        "caseId": case_id,
+        "decisionId": decision_id,
+        "actionId": action_id,
+        "eventType": event_type,
+    }
+    digest = filter_digest(filters, "record_sequence")
+    last = decode_cursor(cursor, digest) if cursor else None
+    try:
+        after = int(last) if last is not None else 0
+        if after < 0:
+            raise ValueError
+    except ValueError:
+        raise ContentFreeError("cursor-expired") from None
+    connection = _connection(request)
+    try:
+        db_cursor = connection.cursor()
+        rows = db_cursor.execute(
+            "SELECT a.record_sequence, a.record_id, a.chain_id, a.recorded_at, "
+            "a.occurred_at, a.late_entry, a.event_type, a.zone, a.correlation_id, "
+            "a.case_id, a.run_id, a.decision_id, a.version, a.action_id, a.message_id, "
+            "a.subject_ref, a.actor, a.from_state, a.to_state, a.versions, a.evidence, "
+            "a.outcome, a.report_sequence, a.previous_hash, a.record_hash "
+            "FROM log.audit_record a "
+            "WHERE a.record_sequence > ? "
+            "AND (? IS NULL OR a.correlation_id = ?) "
+            "AND (? IS NULL OR a.case_id = ?) "
+            "AND (? IS NULL OR a.decision_id = ?) "
+            "AND (? IS NULL OR a.action_id = ?) "
+            "AND (? IS NULL OR a.event_type = ?) "
+            "ORDER BY a.record_sequence",
+            after,
+            correlation_id,
+            correlation_id,
+            case_id,
+            case_id,
+            decision_id,
+            decision_id,
+            action_id,
+            action_id,
+            event_type,
+            event_type,
+        ).fetchall()
+        auditor = _has_role(identity, "Auditor")
+        records_manager = _has_role(identity, "Records manager")
+        manager_events = {
+            "evidence.deleted",
+            "legal-hold.set",
+            "legal-hold.released",
+            "actor-reference.erased",
+        }
+        eligible_cache: dict[str, bool] = {}
+        visible: list[dict[str, Any]] = []
+        last_examined: int | None = None
+        more = False
+        for index, row in enumerate(rows):
+            last_examined = int(row[0])
+            record = records_from_rows([row])[0]
+            allowed = auditor or (records_manager and record.event_type in manager_events)
+            if not allowed and record.decision_id is not None:
+                if record.decision_id not in eligible_cache:
+                    eligible_cache[record.decision_id] = _decision_is_eligible(
+                        db_cursor, identity, request, record.decision_id
+                    )
+                allowed = eligible_cache[record.decision_id]
+            if allowed:
+                visible.append(record.to_contract())
+            if len(visible) == size:
+                more = index + 1 < len(rows)
+                break
+        result: dict[str, Any] = {"items": visible}
+        if more and last_examined is not None:
+            result["next"] = _page_link(request, encode_cursor(str(last_examined), digest), size)
+        return result
+    finally:
+        connection.close()
+
+
+@api_router.post("/log/exports", name="startAuditExport")
+def start_audit_export(
+    request: Request,
+    body: Annotated[dict[str, Any], Body()],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    identity: UserIdentity = _START_AUDIT_EXPORT_AUTH,
+) -> JSONResponse:
+    """Queue a signed, scoped audit export in the request transaction, section 6.8."""
+    if not isinstance(idempotency_key, str) or set(body) - {"scope", "asOf"}:
+        raise ContentFreeError("validation")
+    scope = body.get("scope")
+    if not isinstance(scope, dict):
+        raise ContentFreeError("validation")
+    prefixes = {
+        "caseId": IdPrefix.CASE,
+        "decisionId": IdPrefix.DECISION,
+        "actionId": IdPrefix.ACTION,
+    }
+    if (
+        set(scope) - set(prefixes)
+        or len(scope) != 1
+        or next(iter(scope), None) not in prefixes
+        or not is_generated_id(next(iter(scope.values()), None), prefixes[next(iter(scope))])
+    ):
+        raise ContentFreeError("validation")
+    as_of_value = body.get("asOf")
+    if as_of_value is None:
+        as_of = datetime.now(UTC)
+    elif isinstance(as_of_value, str):
+        try:
+            as_of = datetime.fromisoformat(as_of_value.replace("Z", "+00:00"))
+            if as_of.tzinfo is None or as_of.utcoffset() is None:
+                raise ValueError
+            as_of = as_of.astimezone(UTC)
+        except ValueError:
+            raise ContentFreeError("validation") from None
+    else:
+        raise ContentFreeError("validation")
+
+    digest = request_hash("POST", "/log/exports", body)
+    idempotency_scope = IdempotencyScope(
+        caller_hash(identity.object_id), "/log/exports", idempotency_key
+    )
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        replay = claim(cursor, idempotency_scope, digest)
+        if replay is not None:
+            connection.rollback()
+            if not isinstance(replay.body, dict):
+                raise ContentFreeError("refused:database-error")
+            replay_export_id = replay.body.get("exportId")
+            if not is_generated_id(replay_export_id, IdPrefix.AUDIT_EXPORT):
+                raise ContentFreeError("refused:database-error")
+            export_id = replay_export_id
+            return JSONResponse(
+                replay.body,
+                status_code=replay.status,
+                headers={"Location": f"{request.url.path}/{export_id}"},
+            )
+        export_id = new_id(IdPrefix.AUDIT_EXPORT)
+        now = datetime.now(UTC)
+        actor_ref = actors.reference_for(cursor, identity.object_id)
+        cursor.execute(
+            "INSERT INTO ops.audit_export "
+            "(export_id, scope, as_of, status, requester_actor_ref, created_at, updated_at) "
+            "VALUES (?, ?, ?, N'pending', ?, ?, ?)",
+            export_id,
+            json.dumps(scope, separators=(",", ":")),
+            as_of,
+            actor_ref,
+            now,
+            now,
+        )
+        response_body = {"exportId": export_id, "status": "pending"}
+        store_response(cursor, idempotency_scope, StoredResponse(202, None, response_body))
+        connection.commit()
+        return JSONResponse(
+            response_body,
+            status_code=202,
+            headers={"Location": f"{request.url.path}/{export_id}"},
+        )
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+@api_router.get("/log/exports/{exportId}", name="getAuditExport")
+def get_audit_export(
+    export_id: Annotated[str, PathParam(alias="exportId")],
+    request: Request,
+    identity: UserIdentity = _GET_AUDIT_EXPORT_AUTH,
+) -> dict[str, Any]:
+    """Read the status and signed bundle of an audit export, section 6.8."""
+    if not is_generated_id(export_id, IdPrefix.AUDIT_EXPORT):
+        raise ContentFreeError("not-found")
+    connection = _connection(request)
+    try:
+        row = (
+            connection.cursor()
+            .execute(
+                "SELECT status, failure_code, bundle FROM ops.audit_export WHERE export_id = ?",
+                export_id,
+            )
+            .fetchone()
+        )
+        if row is None:
+            raise ContentFreeError("not-found")
+        status = str(row[0])
+        if status == "failed":
+            return {"status": status, "failure": str(row[1])}
+        if status == "completed":
+            return {"status": status, "bundle": json.loads(str(row[2]))}
+        return {"status": status}
+    finally:
+        connection.close()
+
+
+@api_router.get("/log/verifications/latest", name="getLatestVerification")
+def get_latest_verification(
+    request: Request,
+    identity: UserIdentity = _GET_LATEST_VERIFICATION_AUTH,
+) -> dict[str, Any]:
+    """Return the latest stored ledger and chain verification result, section 6.3."""
+    connection = _connection(request)
+    try:
+        result = latest_result(connection.cursor())
+        if result is None:
+            raise ContentFreeError("not-found")
+        return _verification_document(result)
+    finally:
+        connection.close()
+
+
+def _actor_is_own_decision_actor(
+    cursor: Any, identity: UserIdentity, request: Request, actor_ref: str
+) -> bool:
+    records = cursor.execute(
+        "SELECT DISTINCT decision_id FROM log.audit_record "
+        "WHERE JSON_VALUE(actor, '$.ref') = ? AND decision_id IS NOT NULL",
+        actor_ref,
+    ).fetchall()
+    referenced_decisions = {str(row[0]) for row in records}
+    if not referenced_decisions:
+        return False
+    if any(
+        _decision_is_eligible(cursor, identity, request, decision_id)
+        for decision_id in referenced_decisions
+    ):
+        return True
+    scope = _scope(identity)
+    if not scope.organisational_units:
+        return False
+    handoffs = cursor.execute(
+        "SELECT DISTINCT a.decision_id, d.decision_type FROM log.audit_record a "
+        "JOIN ops.decision d ON d.decision_id = a.decision_id "
+        "JOIN ops.[case] c ON c.case_id = d.case_id "
+        "WHERE a.event_type = N'handoff.issued' AND c.organisational_unit IN "
+        "(SELECT value FROM OPENJSON(?))",
+        json.dumps(sorted(scope.organisational_units)),
+    ).fetchall()
+    for decision_id, type_ref in handoffs:
+        type_id, separator, version_text = str(type_ref).rpartition("@")
+        if not separator or not version_text.isdigit():
+            continue
+        config = _types(request).get((type_id, int(version_text)))
+        if (
+            config is not None
+            and config.get("committerRole") in identity.app_roles
+            and str(decision_id) in referenced_decisions
+        ):
+            return True
+    return False
+
+
+@api_router.get("/log/actor-references/{actorRef}", name="resolveActorReference")
+def resolve_actor_reference(
+    actor_ref: Annotated[str, PathParam(alias="actorRef")],
+    request: Request,
+    identity: UserIdentity = _RESOLVE_ACTOR_REFERENCE_AUTH,
+) -> dict[str, str]:
+    """Resolve and record an authorised actor reference under sections 6.3 and 6.8."""
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        directory_object_id = actors.resolve(cursor, actor_ref)
+        if directory_object_id is None:
+            raise ContentFreeError("not-found")
+        if not _has_role(identity, "Auditor") and not _actor_is_own_decision_actor(
+            cursor, identity, request, actor_ref
+        ):
+            _access_denied(cursor, identity)
+            connection.commit()
+            raise ContentFreeError("forbidden")
+        writer = AuditWriter(SystemClock())
+        writer.append(
+            cursor,
+            AuditRecord(
+                chain_id="unit:decision-service",
+                event_type="actor-reference.resolved",
+                zone="local",
+                correlation_id=_request_correlation_id(),
+                actor={"type": "person", "ref": actors.reference_for(cursor, identity.object_id)},
+                subject_ref=actor_ref,
+                versions={},
+                evidence=(),
+                outcome="resolved",
+            ),
+        )
+        connection.commit()
+        return {"actorRef": actor_ref, "directoryObjectId": directory_object_id}
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+@api_router.delete("/log/actor-references/{actorRef}", name="eraseActorReference")
+def erase_actor_reference(
+    actor_ref: Annotated[str, PathParam(alias="actorRef")],
+    request: Request,
+    rule: str = Query(...),
+    identity: UserIdentity = _ERASE_ACTOR_REFERENCE_AUTH,
+) -> Response:
+    """Erase an actor mapping under a named retention rule, section 6.3."""
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        actors.erase(
+            cursor,
+            AuditWriter(SystemClock()),
+            actor_ref,
+            rule,
+            {"type": "person", "ref": actors.reference_for(cursor, identity.object_id)},
+            _request_correlation_id(),
+        )
+        connection.commit()
+        return Response(status_code=204)
+    except ContentFreeError as error:
+        connection.rollback()
+        if error.code == "refused:legal-hold":
+            raise ContentFreeError("legal-hold") from None
+        raise
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+@api_router.post("/log/legal-holds", name="setLegalHold")
+def set_legal_hold(
+    request: Request,
+    body: Annotated[dict[str, Any], Body()],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    identity: UserIdentity = _SET_LEGAL_HOLD_AUTH,
+) -> JSONResponse:
+    """Set a legal hold and append its record in the idempotent transaction, section 6.5."""
+    if (
+        not isinstance(idempotency_key, str)
+        or len(body) != 1
+        or next(iter(body), None) not in {"caseId", "decisionType"}
+        or not isinstance(next(iter(body.values()), None), str)
+    ):
+        raise ContentFreeError("validation")
+    scope_name, scope_value = next(iter(body.items()))
+    if scope_name == "caseId":
+        valid_scope = is_generated_id(scope_value, IdPrefix.CASE)
+    else:
+        valid_scope = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", scope_value) is not None
+    if not valid_scope:
+        raise ContentFreeError("validation")
+    digest = request_hash("POST", "/log/legal-holds", body)
+    idempotency_scope = IdempotencyScope(
+        caller_hash(identity.object_id), "/log/legal-holds", idempotency_key
+    )
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        replay = claim(cursor, idempotency_scope, digest)
+        if replay is not None:
+            connection.rollback()
+            return JSONResponse(replay.body, status_code=replay.status)
+        hold_id, _record = holds.set_hold(
+            cursor,
+            AuditWriter(SystemClock()),
+            "case" if scope_name == "caseId" else "decision-type",
+            scope_value,
+            {"type": "person", "ref": actors.reference_for(cursor, identity.object_id)},
+            _request_correlation_id(),
+        )
+        response_body = {"holdId": hold_id, scope_name: scope_value}
+        store_response(cursor, idempotency_scope, StoredResponse(201, None, response_body))
+        connection.commit()
+        return JSONResponse(response_body, status_code=201)
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+@api_router.delete("/log/legal-holds/{holdId}", name="releaseLegalHold")
+def release_legal_hold(
+    hold_id: Annotated[str, PathParam(alias="holdId")],
+    request: Request,
+    identity: UserIdentity = _RELEASE_LEGAL_HOLD_AUTH,
+) -> Response:
+    """Release a legal hold and append its record in one transaction, section 6.5."""
+    if not is_generated_id(hold_id, IdPrefix.LEGAL_HOLD):
+        raise ContentFreeError("not-found")
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        holds.release_hold(
+            cursor,
+            AuditWriter(SystemClock()),
+            hold_id,
+            {"type": "person", "ref": actors.reference_for(cursor, identity.object_id)},
+            _request_correlation_id(),
+        )
+        connection.commit()
+        return Response(status_code=204)
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def _decision_is_eligible(
+    cursor: Any, identity: UserIdentity, request: Request, decision_id: str
+) -> bool:
+    row = cursor.execute(
+        "SELECT d.case_id, d.decision_type, d.current_version, c.organisational_unit "
+        "FROM ops.decision d JOIN ops.[case] c ON c.case_id = d.case_id "
+        "WHERE d.decision_id = ?",
+        decision_id,
+    ).fetchone()
+    if row is None or not isinstance(row[2], int):
+        return False
+    type_id, separator, version_text = str(row[1]).rpartition("@")
+    if not separator or not version_text.isdigit():
+        return False
+    config = _types(request).get((type_id, int(version_text)))
+    if config is None:
+        return False
+    proposal = _decision_version(cursor, decision_id, row[2])
+    try:
+        label_data = proposal["label"]
+        label = Label(
+            DataClass[label_data["dataClass"]],
+            frozenset(label_data["restrictions"]),
+        )
+        cited_hashes = tuple(item["hash"] for item in proposal["citations"])
+        mapping = config["approverMapping"]
+        roles = (mapping["role"], *(item["role"] for item in mapping.get("consents", [])))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return any(
+        isinstance(role, str)
+        and routing.eligible(
+            cursor,
+            identity,
+            case_id=str(row[0]),
+            organisational_unit=str(row[3]),
+            label=label,
+            decision_type=config,
+            role=role,
+            cited_hashes=cited_hashes,
+        )
+        for role in roles
+    )
+
+
+def _verification_document(result: Any) -> dict[str, Any]:
+    return {
+        "passed": result.passed,
+        "recordCount": result.record_count,
+        "chainCount": result.chain_count,
+        "failureCodes": list(result.failure_codes),
+        "failedChains": list(result.failed_chains),
+        "verifiedAt": result.verified_at,
+    }
+
+
+def _export_datetime(value: object) -> datetime:
+    if isinstance(value, datetime):
+        current = value
+    elif isinstance(value, str):
+        try:
+            current = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            raise ContentFreeError("refused:database-error") from None
+    else:
+        raise ContentFreeError("refused:database-error")
+    if current.tzinfo is None or current.utcoffset() is None:
+        raise ContentFreeError("refused:database-error")
+    return current.astimezone(UTC)
+
+
+def audit_export_pass(app: Any) -> None:
+    """Complete pending signed audit exports as a content-free background pass, section 6.8."""
+    factory = app.state.connection_factory
+    if factory is None:
+        return
+    connection = factory()
+    try:
+        cursor = connection.cursor()
+        rows = cursor.execute(
+            "SELECT TOP (10) export_id, scope, as_of FROM ops.audit_export "
+            "WITH (UPDLOCK, READPAST, ROWLOCK) WHERE status = N'pending' "
+            "ORDER BY created_at, export_id"
+        ).fetchall()
+        for export_id, scope_json, as_of in rows:
+            code = "export-failed"
+            try:
+                verification = latest_result(cursor)
+                if verification is None:
+                    code = "verification-unavailable"
+                    raise ValueError
+                digest_directory = os.environ.get("DIGEST_STORE_DIRECTORY")
+                if not digest_directory or not Path(digest_directory).is_dir():
+                    code = "digest-store-unavailable"
+                    raise ValueError
+                key_file = os.environ.get("AUDIT_EXPORT_KEY_FILE")
+                key_id = os.environ.get("AUDIT_EXPORT_KEY_ID")
+                if not key_file or not key_id:
+                    code = "signing-key-unavailable"
+                    raise ValueError
+                try:
+                    key_data = Path(key_file).read_bytes()
+                    loaded_key = (
+                        serialization.load_pem_private_key(key_data, None)
+                        if key_data.startswith(b"-----BEGIN")
+                        else Ed25519PrivateKey.from_private_bytes(key_data)
+                    )
+                    if not isinstance(loaded_key, Ed25519PrivateKey):
+                        raise ValueError
+                    signer = export.Ed25519Signer(key_id, loaded_key)
+                except Exception:
+                    code = "signing-key-unavailable"
+                    raise ValueError from None
+                bundle = export.export_bundle(
+                    cursor,
+                    json.loads(str(scope_json)),
+                    _export_datetime(as_of),
+                    signer,
+                    FileDigestStore(Path(digest_directory)),
+                    verification,
+                )
+                cursor.execute(
+                    "UPDATE ops.audit_export SET status = N'completed', bundle = ?, "
+                    "updated_at = ?, completed_at = ? WHERE export_id = ? "
+                    "AND status = N'pending'",
+                    json.dumps(bundle, separators=(",", ":")),
+                    datetime.now(UTC),
+                    datetime.now(UTC),
+                    export_id,
+                )
+            except Exception:
+                cursor.execute(
+                    "UPDATE ops.audit_export SET status = N'failed', failure_code = ?, "
+                    "updated_at = ?, completed_at = ? WHERE export_id = ? "
+                    "AND status = N'pending'",
+                    code,
+                    datetime.now(UTC),
+                    datetime.now(UTC),
+                    export_id,
+                )
+            connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
 
 
 @api_router.get("/decisions", name="listDecisions")
@@ -586,6 +1292,12 @@ def list_decisions(
                         label=label,
                         decision_type=config,
                         role=item["role"],
+                        cited_hashes=tuple(
+                            citation["hash"]
+                            for citation in _decision_version(
+                                db_cursor, str(decision_id), document["currentVersion"]
+                            ).get("citations", [])
+                        ),
                     )
                     for item, _kind in open_requirements
                 ):
@@ -628,7 +1340,7 @@ def get_proposal_version(
     request: Request,
     identity: UserIdentity = _GET_PROPOSAL_VERSION_AUTH,
 ) -> dict[str, Any]:
-    """Return a version only when its label and every cited source are visible."""
+    """Return proposal content with inaccessible elements withheld under section 4.14."""
     scope = _scope(identity)
     connection = _connection(request)
     try:
@@ -636,22 +1348,13 @@ def get_proposal_version(
         document, _etag, case_id = _decision_document(db_cursor, decision_id)
         _visible_case(db_cursor, case_id, scope)
         proposal = _decision_version(db_cursor, decision_id, version)
-        label = proposal["label"]
-        allowed = can_see(
+        return access.proposal_for_caller(
+            proposal,
             scope,
-            Label(DataClass[label["dataClass"]], frozenset(label["restrictions"])),
+            lambda hash_value: (
+                evidence.get(db_cursor, hash_value) if isinstance(hash_value, str) else None
+            ),
         )
-        for citation in proposal["citations"]:
-            cited = evidence.get(db_cursor, citation["hash"])
-            allowed = allowed and cited is not None and _evidence_visible(scope, cited)
-        if not allowed:
-            _access_denied(db_cursor, identity)
-            connection.commit()
-            raise ContentFreeError("evidence-not-visible")
-        return proposal
-    except Exception:
-        connection.rollback()
-        raise
     finally:
         connection.close()
 

@@ -113,7 +113,7 @@ RESPONSES = {
     ("/log/records", "get"): PAGED,
     ("/log/exports", "post"): POST | {"202"},
     ("/log/exports/{exportId}", "get"): READ,
-    ("/log/verifications/latest", "get"): BASE | {"200"},
+    ("/log/verifications/latest", "get"): BASE | {"200", "404"},
     ("/log/actor-references/{actorRef}", "get"): READ,
     ("/log/actor-references/{actorRef}", "delete"): BASE | {"204", "404", "409"},
     ("/log/legal-holds", "post"): POST | {"201"},
@@ -170,6 +170,15 @@ def test_implemented_foundation_routes_match_openapi_roles() -> None:
         "listDecisions",
         "getDecision",
         "getProposalVersion",
+        "getEvidence",
+        "listAuditRecords",
+        "startAuditExport",
+        "getAuditExport",
+        "getLatestVerification",
+        "resolveActorReference",
+        "eraseActorReference",
+        "setLegalHold",
+        "releaseLegalHold",
         "approveDecision",
         "consentDecision",
         "rejectDecision",
@@ -487,6 +496,48 @@ def test_export_acceptance_identifies_pollable_resource(api: dict[str, Any]) -> 
     assert validator.is_valid("/api/v1/log/exports/exp-123")
     assert not validator.is_valid("/api/v1/log/exports")
     assert "/log/exports/{exportId}" in api["paths"]
+
+
+def test_actor_erasure_requires_outcome_code_rule(api: dict[str, Any]) -> None:
+    operation = api["paths"]["/log/actor-references/{actorRef}"]["delete"]
+    rule = next(parameter for parameter in operation["parameters"] if parameter["name"] == "rule")
+    assert rule["in"] == "query"
+    assert rule["required"] is True
+    assert rule["schema"]["$ref"] == "../common.schema.json#/$defs/outcomeCode"
+
+
+def test_log_response_contracts_validate_and_reject_extra_properties(
+    api: dict[str, Any],
+) -> None:
+    responses = api["components"]["responses"]
+    samples = {
+        "Verification": {
+            "passed": True,
+            "recordCount": 1,
+            "chainCount": 1,
+            "failureCodes": [],
+            "failedChains": [],
+            "verifiedAt": "2026-11-30T09:41:07Z",
+        },
+        "ActorReference": {"actorRef": "per-00000000000000000000000000", "directoryObjectId": "id"},
+        "LegalHold": {
+            "holdId": "lh-00000000000000000000000000",
+            "caseId": "case-00000000000000000000000000",
+        },
+        "AuditExport": {"status": "pending"},
+        "AuditExportAccepted": {
+            "exportId": "exp-00000000000000000000000000",
+            "status": "pending",
+        },
+    }
+    for name, sample in samples.items():
+        schema = responses[name]["content"]["application/json"]["schema"]
+        validator = Draft202012Validator(schema)
+        assert validator.is_valid(sample), name
+        assert not validator.is_valid({**sample, "unexpected": True}), name
+    for name in ("AuditExport", "AuditExportAccepted"):
+        schema = responses[name]["content"]["application/json"]["schema"]
+        assert schema["properties"]["status"]["enum"] == ["pending", "completed", "failed"]
 
 
 def test_paging_and_event_stream(api: dict[str, Any]) -> None:

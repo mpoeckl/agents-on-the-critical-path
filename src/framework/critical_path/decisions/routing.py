@@ -1,6 +1,7 @@
 """Approver eligibility under sections 4.13, 5.2 and 5.8."""
 
 from critical_path.core.errors import ContentFreeError
+from critical_path.decision_log import access, evidence
 from critical_path.decision_log._database import Cursor
 from critical_path.security.labels import DataClass, Label
 from critical_path.security.scope import can_see, scope_from_identity
@@ -28,6 +29,7 @@ def eligible(
     label: Label,
     decision_type: dict[str, object],
     role: str,
+    cited_hashes: tuple[str, ...],
 ) -> bool:
     """Check every role, scope, mapping and segregation condition in sections 4.13 and 5.8."""
     if not identity.object_id or role not in identity.app_roles:
@@ -51,6 +53,11 @@ def eligible(
         if any(attribute not in {"unit", "clearance"} for attribute in attributes):
             return False
         scope = scope_from_identity(identity)
+        if not can_see(scope, label) or any(
+            not access.evidence_visible(scope, evidence.get(cursor, hash_value))
+            for hash_value in cited_hashes
+        ):
+            return False
         if scope.clearance < DataClass[required_clearance]:
             return False
         if not set(restrictions) <= scope.held_restrictions:

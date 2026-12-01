@@ -16,7 +16,7 @@ from critical_path.decision_log import evidence, holds
 from critical_path.decision_log.digests import FileDigestStore, generate_digest
 from critical_path.decision_log.export import Ed25519Signer, export_bundle, verify_bundle
 from critical_path.decision_log.records import AuditRecord
-from critical_path.decision_log.verification import verify
+from critical_path.decision_log.verification import latest_result, store_result, verify
 from critical_path.decision_log.writer import AuditWriter
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -63,6 +63,7 @@ def _store_latest_digest(
 def test_digest_and_verifier_check_chains_and_writer_rights(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
     sql_connections: Callable[[], mssql_python.Connection],
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
     decision_log_writers: dict[str, tuple[str, str]],
     verifier_sql_connection: mssql_python.Connection,
     tmp_path: Path,
@@ -100,6 +101,12 @@ def test_digest_and_verifier_check_chains_and_writer_rights(
     assert verification.verified_at == "2026-11-30T00:00:00.000Z"
     assert verification.record_count >= 2
     assert verification.chain_count >= 1
+    store_result(verifier_sql_connection.cursor(), verification)
+    service_connection = decision_service_sql_connections()
+    try:
+        assert latest_result(service_connection.cursor()) == verification
+    finally:
+        service_connection.close()
 
     login = decision_log_writers["decision-service"][0]
     admin = sql_connections()
