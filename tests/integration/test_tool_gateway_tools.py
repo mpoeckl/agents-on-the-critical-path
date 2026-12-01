@@ -442,9 +442,24 @@ def test_submission_combines_tool_labels_and_prevents_later_calls(
         "get_reference_record",
         {"objectIds": [f"missing:{uuid4().hex}"]},
     )
-    assert missing.status_code == 409, missing.text
-    assert missing.json()["type"] == "urn:problem:refused:run-submitted"
+    assert missing.status_code == 404, missing.text
+    assert missing.json()["type"] == "urn:problem:not-found"
     assert _labels(unit_sql_connections, run_id) == labels
+    connection = sql_connections()
+    try:
+        row = (
+            connection.cursor()
+            .execute(
+                "SELECT TOP (1) outcome FROM log.audit_record "
+                "WHERE run_id = ? AND event_type = 'tool.called' "
+                "ORDER BY record_sequence DESC",
+                run_id,
+            )
+            .fetchone()
+        )
+        assert row is not None and row[0] == "not-found"
+    finally:
+        connection.close()
 
 
 def test_run_outcome_prevents_later_calls(

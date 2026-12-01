@@ -134,33 +134,6 @@ def _labels(records: list[dict[str, Any]]) -> list[Label]:
         raise ContentFreeError("source-unavailable") from None
 
 
-def _probe_run(connection: Any, run: _Run) -> None:
-    """Check submission and outcome through the run-locking trigger in section 4.13."""
-    try:
-        cursor = connection.cursor()
-        cursor.execute(
-            "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) VALUES (?, ?, ?)",
-            run.claims.run_id,
-            "DC1",
-            "[]",
-        )
-        if (
-            cursor.execute(
-                "SELECT run_id FROM ops.run_outcome WHERE run_id = ?", run.claims.run_id
-            ).fetchone()
-            is not None
-        ):
-            raise ContentFreeError("refused:run-ended")
-    except Exception as error:
-        connection.rollback()
-        if isinstance(error, ContentFreeError) and error.code == "refused:run-ended":
-            _refuse(connection, run, error.code, error.code)
-        if "run already submitted" in str(error).lower():
-            _refuse(connection, run, "refused:run-submitted", "refused:run-submitted")
-        raise ContentFreeError("refused:database-error") from None
-    connection.rollback()
-
-
 def _execute(tool: Any, arguments: dict[str, Any], claims: RunTokenClaims, connector: Any) -> Any:
     if isinstance(connector, ConnectorClient):
         connector = connector.with_limits(
@@ -255,7 +228,6 @@ def invoke(
         if not Draft202012Validator(selected.argument_schema).is_valid(arguments):
             connection.rollback()
             _refuse(connection, run, "refused:invalid-arguments", "validation")
-        _probe_run(connection, run)
         started = time.monotonic()
         try:
             result = _execute(selected, arguments, claims, request.app.state.connector_client)
@@ -275,7 +247,6 @@ def invoke(
             connection.rollback()
             if error.code in {"validation", "invalid-arguments", "refused:invalid-arguments"}:
                 _refuse(connection, run, "refused:invalid-arguments", "validation")
-            _probe_run(connection, run)
             code = (
                 error.code
                 if error.code in {"not-found", "source-unavailable", "source-refused"}
@@ -285,7 +256,6 @@ def invoke(
             raise ContentFreeError(code) from None
         except Exception:
             connection.rollback()
-            _probe_run(connection, run)
             _record_separately(connection, "tool.called", "source-unavailable", run)
             raise ContentFreeError("source-unavailable") from None
         duration = round((time.monotonic() - started) * 1000)

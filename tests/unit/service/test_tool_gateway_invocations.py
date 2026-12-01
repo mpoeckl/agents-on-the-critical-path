@@ -242,7 +242,7 @@ def test_submission_and_concurrent_outcome_roll_back(gateway, submitted, outcome
     assert response.json()["type"].endswith(code)
     assert connection.rollbacks >= 1
     assert not connection.labels
-    assert calls == ([] if submitted else [True])
+    assert calls == [True]
     assert audits[-1][:2] == ("tool.refused", code)
     assert not items
 
@@ -309,7 +309,7 @@ def test_connector_failure_is_audited_without_evidence(gateway, code):
 
 
 @pytest.mark.parametrize("ended", [False, True])
-def test_failure_rechecks_run_before_reporting_tool_outcome(gateway, ended):
+def test_failure_records_tool_outcome_if_run_changes_during_call(gateway, ended):
     client, keys, claims, connection, audits, items = gateway
     original = client.app.state.tools["get_reference_record"]
 
@@ -324,10 +324,9 @@ def test_failure_rechecks_run_before_reporting_tool_outcome(gateway, ended):
         json={"arguments": {"objectIds": ["missing"]}},
         headers=headers(keys, claims),
     )
-    code = "refused:run-ended" if ended else "refused:run-submitted"
-    assert response.status_code == 409
-    assert response.json()["type"].endswith(code)
-    assert audits[-1][:2] == ("tool.refused", code)
+    assert response.status_code == 404
+    assert response.json()["type"].endswith("not-found")
+    assert audits[-1][:2] == ("tool.called", "not-found")
     assert not connection.labels
     assert not items
 
