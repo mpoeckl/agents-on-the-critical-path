@@ -12,6 +12,7 @@ cases:
     input: &supported-input
       records:
         - key: record-1
+          organisationalUnit: unit-7
           options: [{optionId: OPT-1, effortHours: 6}, {optionId: OPT-2, effortHours: 9}, {optionId: OPT-3, effortHours: 12}]
           asOfAgeSeconds: 86400
           reporters: [partner-017]
@@ -33,6 +34,7 @@ cases:
     input:
       records:
         - key: record-1
+          organisationalUnit: unit-7
           options: [{optionId: OPT-3, effortHours: 12}, {optionId: OPT-1, effortHours: 6}, {optionId: OPT-2, effortHours: 9}]
           asOfAgeSeconds: 86400
           reporters: [partner-017]
@@ -48,6 +50,7 @@ cases:
     input:
       records:
         - key: record-1
+          organisationalUnit: unit-7
           options: [{optionId: OPT-1, effortHours: 11}, {optionId: OPT-2, effortHours: 9}, {optionId: OPT-3, effortHours: 12}]
           asOfAgeSeconds: 86400
           reporters: [partner-017]
@@ -69,6 +72,7 @@ cases:
     input:
       records:
         - key: record-1
+          organisationalUnit: unit-7
           options: [{optionId: OPT-1, effortHours: 6}, {optionId: OPT-2, effortHours: 9}, {optionId: OPT-3, effortHours: 12}]
           asOfAgeSeconds: null
           reporters: [partner-017]
@@ -90,6 +94,7 @@ cases:
     input:
       records:
         - key: record-1
+          organisationalUnit: unit-7
           options: [{optionId: OPT-1, effortHours: 6}, {optionId: OPT-2, effortHours: 9}, {optionId: OPT-3, effortHours: 12}]
           asOfAgeSeconds: 2678400
           reporters: [partner-017]
