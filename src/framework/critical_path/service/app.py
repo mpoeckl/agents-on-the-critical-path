@@ -3,7 +3,6 @@
 import os
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from http import HTTPStatus
 from threading import Lock
 
 from fastapi import APIRouter, FastAPI, Request
@@ -12,9 +11,10 @@ from fastapi.responses import JSONResponse
 from opentelemetry import trace
 from opentelemetry._logs import SeverityNumber
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from critical_path.core.errors import ContentFreeError, ProblemType, problem_details
 from critical_path.security.service_tokens import PermissionMatrix, ServiceTokenValidator
@@ -43,11 +43,16 @@ def _configure(name: str) -> setup.Telemetry:
         return _telemetry
 
 
-def _problem(code: str, title: str, status: int) -> JSONResponse:
+def _problem(kind: ProblemType) -> JSONResponse:
+    base_uri = os.environ.get("PROBLEM_BASE_URI")
+    details = (
+        problem_details(kind, base_uri=base_uri) if base_uri is not None else problem_details(kind)
+    )
     return JSONResponse(
-        {"type": f"urn:problem:{code}", "title": title, "status": status},
-        status_code=status,
+        details,
+        status_code=kind.status_code,
         media_type="application/problem+json",
+        headers={"WWW-Authenticate": "Bearer"} if kind.status_code == 401 else None,
     )
 
 
@@ -55,25 +60,36 @@ def _content_free(error: ContentFreeError) -> JSONResponse:
     try:
         kind = ProblemType(error.code)
     except ValueError:
-        if error.code == "authentication-failed":
-            return _problem("authentication-failed", "Unauthorised", 401)
-        if error.code == "forbidden":
-            return _problem("forbidden", "Forbidden", 403)
-        return _problem(error.code, "Error", 500)
-    return JSONResponse(
-        problem_details(kind), status_code=kind.status_code, media_type="application/problem+json"
-    )
+        kind = ProblemType.INTERNAL_ERROR
+    return _problem(kind)
 
 
-class _RequestBoundary(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        token = correlation.accept_correlation(request.headers)
+class _RequestBoundary:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        token = correlation.accept_correlation(Headers(scope=scope))
+        started = False
+
+        async def send_with_correlation(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-Correlation-Id"] = (
+                    correlation.get_correlation() or ""
+                )
+                started = True
+            await send(message)
+
         try:
             trace.get_current_span().set_attribute(
                 "cp.correlation_id", correlation.get_correlation() or ""
             )
             try:
-                response = await call_next(request)
+                await self.app(scope, receive, send_with_correlation)
             except Exception as error:
                 telemetry = _telemetry
                 if telemetry is not None:
@@ -84,9 +100,9 @@ class _RequestBoundary(BaseHTTPMiddleware):
                         {"error.type": type(error).__name__},
                         SeverityNumber.ERROR,
                     )
-                response = _problem("internal-error", "Internal server error", 500)
-            response.headers["X-Correlation-Id"] = correlation.get_correlation() or ""
-            return response
+                if started:
+                    raise
+                await _problem(ProblemType.INTERNAL_ERROR)(scope, receive, send_with_correlation)
         finally:
             correlation.reset_correlation(token)
 
@@ -107,7 +123,7 @@ def create_app(
         _configure(name)
         yield
 
-    app = FastAPI(title=name, lifespan=lifespan)
+    app = FastAPI(title=name, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.user_validator = user_validator
     app.state.service_validator = service_validator
     app.state.permissions = permissions
@@ -123,11 +139,11 @@ def create_app(
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error_handler(request: Request, error: StarletteHTTPException) -> JSONResponse:
-        try:
-            title = HTTPStatus(error.status_code).phrase
-        except ValueError:
-            title = "HTTP error"
-        response = _problem(f"http-{error.status_code}", title, error.status_code)
+        kind = {
+            404: ProblemType.NOT_FOUND,
+            405: ProblemType.METHOD_NOT_ALLOWED,
+        }.get(error.status_code, ProblemType.INTERNAL_ERROR)
+        response = _problem(kind)
         if error.status_code == 405 and error.headers:
             allowed = error.headers.get("Allow", "")
             methods = [method.strip() for method in allowed.split(",")]
@@ -148,8 +164,8 @@ def create_app(
             if all(check() for check in readiness_checks):
                 return {"status": "ok"}
         except Exception:
-            return _problem("not-ready", "Not ready", 503)
-        return _problem("not-ready", "Not ready", 503)
+            return _problem(ProblemType.NOT_READY)
+        return _problem(ProblemType.NOT_READY)
 
     for router in routers:
         app.include_router(router, prefix="/api/v1")

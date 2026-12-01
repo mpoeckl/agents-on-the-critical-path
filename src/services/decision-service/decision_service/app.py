@@ -10,7 +10,10 @@ from fastapi import APIRouter, FastAPI
 def _database_ready() -> bool:
     connection_string = os.environ.get("DATABASE_CONNECTION_STRING")
     if connection_string:
-        connection = mssql_python.connect(connection_string)
+        timeout = int(os.environ.get("DATABASE_LOGIN_TIMEOUT_SECONDS", "5"))
+        if timeout <= 0:
+            return False
+        connection = mssql_python.connect(connection_string, timeout=timeout)
         connection.close()
     return True
 

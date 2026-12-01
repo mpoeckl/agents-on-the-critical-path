@@ -20,6 +20,13 @@ def test_content_free_error_refuses_non_generated_identifier() -> None:
 @pytest.mark.parametrize(
     ("problem_type", "status"),
     [
+        (ProblemType.AUTHENTICATION_FAILED, 401),
+        (ProblemType.FORBIDDEN, 403),
+        (ProblemType.NOT_FOUND, 404),
+        (ProblemType.METHOD_NOT_ALLOWED, 405),
+        (ProblemType.LEGAL_HOLD, 409),
+        (ProblemType.INTERNAL_ERROR, 500),
+        (ProblemType.NOT_READY, 503),
         (ProblemType.SUPERSEDED, 409),
         (ProblemType.EXPIRED, 409),
         (ProblemType.HASH_MISMATCH, 409),
@@ -46,3 +53,6 @@ def test_problem_details_are_fixed_and_content_free(
     assert details["status"] == status
     assert problem_type.status_code == status
     assert "detail" not in details
+    assert problem_details(problem_type, base_uri="https://example.test/problems/")["type"] == (
+        f"https://example.test/problems/{problem_type.value}"
+    )
