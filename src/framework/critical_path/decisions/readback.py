@@ -137,6 +137,9 @@ def _persist_candidates(
                 evidence_hash,
                 utc_timestamp(now),
             )
+        versions = proposal.get("versions")
+        if not isinstance(versions, dict):
+            raise ContentFreeError("refused:database-error")
         events.record(
             cursor,
             writer,
@@ -149,7 +152,7 @@ def _persist_candidates(
                 decision_id=decision_id,
                 version=version,
                 actor={"type": "system", "ref": "decision-service"},
-                versions={},
+                versions=versions,
                 evidence=(evidence_hash,),
                 outcome="observed",
             ),

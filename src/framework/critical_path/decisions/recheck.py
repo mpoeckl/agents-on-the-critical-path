@@ -192,6 +192,7 @@ def _record_recheck(
     correlation_id: str,
     version: int,
     sequence: int,
+    versions: dict[str, Any],
     outcome: str,
 ) -> None:
     events.record(
@@ -208,7 +209,7 @@ def _record_recheck(
             actor={"type": "system", "ref": "decision-service"},
             from_state=DecisionState.APPROVED.value,
             to_state=DecisionState.APPROVED.value,
-            versions={},
+            versions=versions,
             evidence=(),
             outcome=outcome,
         ),
@@ -230,6 +231,7 @@ def _commit_unavailable(
     case_id: str,
     version: int,
     sequence: int,
+    versions: dict[str, Any],
     outcome: str,
 ) -> None:
     cursor = connection.cursor()
@@ -259,6 +261,7 @@ def _commit_unavailable(
             correlation_id=str(case[0]),
             version=version,
             sequence=sequence,
+            versions=versions,
             outcome=outcome,
         )
         connection.commit()
@@ -343,6 +346,7 @@ def recheck_and_hand_off(
                     case_id=case_id,
                     version=version,
                     sequence=sequence,
+                    versions=proposal["versions"],
                     outcome="source-unavailable",
                 )
                 return None
@@ -377,6 +381,7 @@ def recheck_and_hand_off(
                     case_id=case_id,
                     version=version,
                     sequence=sequence,
+                    versions=proposal["versions"],
                     outcome="rules-unavailable",
                 )
                 return None
@@ -445,6 +450,7 @@ def recheck_and_hand_off(
             correlation_id=str(case[0]),
             version=version,
             sequence=sequence,
+            versions=proposal["versions"],
             outcome="failed" if recheck_failure else "passed",
         )
         actor = {"type": "system", "ref": "decision-service"}

@@ -4,6 +4,7 @@ from datetime import datetime
 
 from critical_path.core.clock import utc_timestamp
 from critical_path.core.errors import ContentFreeError
+from critical_path.decision_log import evidence
 from critical_path.decision_log._database import Connection, Cursor
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
@@ -39,6 +40,20 @@ def invalidate(
         raise ContentFreeError("not-found")
     if row[0] is not None:
         return False
+    proposal = cursor.execute(
+        "SELECT evidence_hash FROM ops.proposal_version WHERE decision_id = ? AND version = ?",
+        decision_id,
+        version,
+    ).fetchone()
+    if proposal is None:
+        raise ContentFreeError("refused:database-error")
+    proposal_record = evidence.get(cursor, str(proposal[0]))
+    if (
+        proposal_record is None
+        or not isinstance(proposal_record.content, dict)
+        or not isinstance(proposal_record.content.get("versions"), dict)
+    ):
+        raise ContentFreeError("refused:database-error")
     timestamp = utc_timestamp(now)
     cursor.execute(
         "UPDATE ops.handoff SET invalidated_at = ?, invalidation_reason = ? "
@@ -59,7 +74,7 @@ def invalidate(
             decision_id=decision_id,
             version=version,
             actor={"type": "system", "ref": "decision-service"},
-            versions={},
+            versions=proposal_record.content["versions"],
             evidence=(evidence_hash,) if evidence_hash else (),
             outcome=reason,
         ),
