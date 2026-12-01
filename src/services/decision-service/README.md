@@ -109,10 +109,14 @@ hand-off. `RECHECK_INTERVAL_SECONDS` (default `10`),
 `READBACK_INTERVAL_SECONDS` (default `30`) set the protocol pass intervals.
 `CONNECTOR_HOST_URL` and `CONNECTOR_HOST_TOKEN_FILE` configure the connector
 client used by re-check and read-back; `CONNECTOR_HOST_CA_FILE` optionally
-specifies its CA file. Without both URL and token file, those passes do not run
-and readiness is unaffected. Until the tool-gateway rule-evaluation client is
-available, approved decisions wait for re-check and expire when their approvals
-expire.
+specifies its CA file. `TOOL_GATEWAY_URL` and `TOOL_GATEWAY_TOKEN_FILE`
+configure rule evaluation; `TOOL_GATEWAY_CA_FILE` optionally specifies its CA
+file. Both service URLs must use HTTPS. Without both connector settings,
+read-back and re-check do not run; without both tool-gateway settings, re-check
+does not run. These settings do not affect readiness. An accepted deviation
+requires both clients to read current data and evaluate the committed values;
+other dispositions do not. Successful idempotent replays do not repeat those
+calls.
 
 The service starts without a database, configuration directory or run-token key.
 Readiness remains false until the database and released configuration are

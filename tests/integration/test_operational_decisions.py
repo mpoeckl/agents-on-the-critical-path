@@ -521,7 +521,7 @@ def test_sequencer_skips_open_transaction_and_assigns_later_position(
         .execute("SELECT purge_watermark FROM ops.stream_state WHERE stream_id = 1")
         .fetchone()[0]
     )
-    committed_record = _case_event(committed.cursor(), new_id("case"))
+    committed_records = [_case_event(committed.cursor(), new_id("case")) for _ in range(40)]
     committed.commit()
     pending_record = _case_event(pending.cursor(), new_id("case"))
 
@@ -529,7 +529,9 @@ def test_sequencer_skips_open_transaction_and_assigns_later_position(
     first_head = events.head(sequencer.cursor())
     sequencer.rollback()
     first_events = events.read_after(sequencer.cursor(), initial_watermark, first_head + 1)
-    assert committed_record.record_id in [item.event["id"] for item in first_events]
+    assert {record.record_id for record in committed_records} <= {
+        item.event["id"] for item in first_events
+    }
     assert pending_record.record_id not in [item.event["id"] for item in first_events]
     sequencer.rollback()
 
