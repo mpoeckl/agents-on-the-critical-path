@@ -1,11 +1,19 @@
 """Non-binding action protocol from sections 5.5 and 15.4."""
 
 import json
+import re
 from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    field_serializer,
+)
 
 from critical_path.core.canonical import canonical_json
 from critical_path.core.clock import Clock, utc_timestamp
@@ -87,6 +95,11 @@ class ActionTransition(BaseModel):
     time: AwareDatetime
     outcome: str = Field(min_length=1)
 
+    @field_serializer("time", when_used="json")
+    def serialise_time(self, value: datetime) -> str:
+        """Serialise action transition times as UTC under action.schema.json."""
+        return utc_timestamp(value)
+
 
 class ActionRecord(BaseModel):
     """Contract-shaped action record from section 5.5 and action.schema.json."""
@@ -106,6 +119,11 @@ class ActionRecord(BaseModel):
     version: int | None = None
     parameters: tuple[dict[str, JsonValue], ...] | None = None
 
+    @field_serializer("expires_at", when_used="json")
+    def serialise_expiry(self, value: datetime) -> str:
+        """Serialise fixed action expiry as UTC under action.schema.json."""
+        return utc_timestamp(value)
+
 
 def transition_allowed(previous: State | None, following: State) -> bool:
     """Check a transition against the state diagram in section 5.5."""
@@ -113,7 +131,7 @@ def transition_allowed(previous: State | None, following: State) -> bool:
 
 
 def _parameters(parameters: Mapping[str, JsonValue]) -> tuple[dict[str, JsonValue], ...]:
-    if not parameters or any(not isinstance(name, str) or not name for name in parameters):
+    if any(not isinstance(name, str) or not name for name in parameters):
         raise ContentFreeError("refused:invalid-arguments")
     return tuple({"name": name, "value": value} for name, value in sorted(parameters.items()))
 
@@ -129,7 +147,7 @@ def _action_event(
     state: State,
     outcome: str,
     unit: str,
-    correlation_id: str = "cor-action",
+    correlation_id: str | None = None,
 ) -> None:
     events.record(
         cursor,
@@ -138,7 +156,7 @@ def _action_event(
             chain_id=action_id,
             event_type=event_type,
             zone="local",
-            correlation_id=correlation_id,
+            correlation_id=correlation_id or new_id(IdPrefix.CORRELATION),
             actor={"type": "system", "ref": unit},
             versions={},
             evidence=(),
@@ -157,6 +175,7 @@ def request_action(
     writer: AuditWriter,
     *,
     run_id: str,
+    case_id: str,
     option_id: str,
     action_type: str,
     parameters: Mapping[str, JsonValue],
@@ -167,11 +186,11 @@ def request_action(
     """Create or find the run-option action in the caller's transaction, section 5.5."""
     if (
         not run_id
+        or not case_id
         or not option_id
         or not action_type
         or expires_at.tzinfo is None
         or expires_at.utcoffset() is None
-        or expires_at <= clock.now()
         or not correlation_id
     ):
         raise ContentFreeError("refused:invalid-arguments")
@@ -179,20 +198,16 @@ def request_action(
     encoded = canonical_json(normalized).decode("utf-8")
     existing = cursor.execute(
         """SELECT q.action_id, q.idempotency_key, q.expires_at, q.parameters,
-                  r.case_id, r.decision_type, p.decision_id, p.version
+                  q.requested_at
            FROM ops.action_request AS q
-           INNER JOIN ops.run AS r ON r.run_id = q.run_id
-           LEFT JOIN ops.proposal_version AS p ON p.run_id = r.run_id
            WHERE q.run_id = ? AND q.option_id = ? AND q.action_type = ?""",
         run_id,
         option_id,
         action_type,
     ).fetchone()
     if existing is not None:
-        if str(existing[3]) != encoded:
-            raise ContentFreeError("refused:action-request-conflict")
-        action_id, key, expiry, params, case_id, _, decision_id, version = existing
-        if not isinstance(expiry, datetime) or (version is not None and type(version) is not int):
+        action_id, key, expiry, params, requested_at = existing
+        if not isinstance(expiry, datetime) or not isinstance(requested_at, datetime):
             raise ContentFreeError("refused:database-error")
         return ActionRecord(
             actionId=str(action_id),
@@ -204,23 +219,12 @@ def request_action(
             expiresAt=expiry,
             state=State.REQUESTED,
             transitions=(
-                ActionTransition(
-                    state=State.REQUESTED,
-                    time=clock.now(),
-                    outcome="requested",
-                ),
+                ActionTransition(state=State.REQUESTED, time=requested_at, outcome="requested"),
             ),
-            decisionId=str(decision_id) if decision_id is not None else None,
-            version=version,
             parameters=tuple(json.loads(str(params))),
         )
-    run = cursor.execute(
-        "SELECT case_id, decision_type FROM ops.run WHERE run_id = ?",
-        run_id,
-    ).fetchone()
-    if run is None:
-        raise ContentFreeError("not-found")
-    case_id, _ = run
+    if expires_at <= clock.now():
+        raise ContentFreeError("refused:invalid-arguments")
     action_id, key = new_id(IdPrefix.ACTION), new_idempotency_key()
     expiry = utc_timestamp(expires_at)
     cursor.execute(
@@ -242,7 +246,7 @@ def request_action(
         writer,
         action_id=action_id,
         run_id=run_id,
-        case_id=str(case_id),
+        case_id=case_id,
         event_type="action.requested",
         state=State.REQUESTED,
         outcome="requested",
@@ -251,7 +255,7 @@ def request_action(
     )
     return ActionRecord(
         actionId=action_id,
-        caseId=str(case_id),
+        caseId=case_id,
         runId=run_id,
         optionId=option_id,
         actionType=action_type,
@@ -261,6 +265,7 @@ def request_action(
         transitions=(
             ActionTransition(state=State.REQUESTED, time=clock.now(), outcome="requested"),
         ),
+        parameters=normalized,
     )
 
 
@@ -269,16 +274,38 @@ def cancel_for_run(
     writer: AuditWriter,
     *,
     run_id: str,
+    case_id: str,
     reason: str,
 ) -> int:
     """Request final cancellation for a run that ended without acceptance, section 5.5."""
-    return _cancel(
-        cursor,
-        writer,
-        run_id=run_id,
-        reason=reason,
-        unit="workflow-host",
-    )
+    if not reason or not case_id:
+        raise ContentFreeError("refused:invalid-arguments")
+    rows = cursor.execute(
+        """SELECT q.action_id FROM ops.action_request AS q
+           WHERE q.run_id = ? AND NOT EXISTS (
+               SELECT 1 FROM ops.action_cancellation AS c WHERE c.action_id = q.action_id
+           )""",
+        run_id,
+    ).fetchall()
+    for (action_id,) in rows:
+        cursor.execute(
+            "INSERT INTO ops.action_cancellation (action_id, reason, requested_at) "
+            "VALUES (?, ?, SYSUTCDATETIME())",
+            action_id,
+            reason,
+        )
+        _action_event(
+            cursor,
+            writer,
+            action_id=str(action_id),
+            run_id=run_id,
+            case_id=case_id,
+            event_type="action.cancel-requested",
+            state=State.CANCELLATION_PENDING,
+            outcome=reason,
+            unit="workflow-host",
+        )
+    return len(rows)
 
 
 def _cancel(
@@ -294,7 +321,7 @@ def _cancel(
     reason: str,
     unit: str,
 ) -> int:
-    if not reason:
+    if not isinstance(reason, str) or re.fullmatch(r"[a-z][a-z0-9-]{0,254}", reason) is None:
         raise ContentFreeError("refused:invalid-arguments")
     rows = cursor.execute(
         """SELECT q.action_id, q.run_id, r.case_id
@@ -305,7 +332,8 @@ def _cancel(
             WHERE (? IS NULL OR q.run_id = ?)
               AND (? IS NULL OR r.case_id = ?)
               AND (? IS NULL OR r.decision_id = ?)
-              AND (? IS NULL OR r.decision_type = ?)
+              AND (? IS NULL OR LEFT(r.decision_type, CHARINDEX(N'@', r.decision_type + N'@')
+                   - 1) = ?)
               AND (? IS NULL OR p.version = ?)
               AND (? IS NULL OR q.option_id <> ?)
               AND NOT EXISTS (

@@ -50,6 +50,7 @@ BEGIN
         updated_at datetimeoffset(7) NOT NULL,
         next_attempt_at datetimeoffset(7) NULL,
         attempt_count int NOT NULL CONSTRAINT DF_ops_action_attempt_count DEFAULT (0),
+        dead_lettered bit NOT NULL CONSTRAINT DF_ops_action_dead_lettered DEFAULT (0),
         last_dispatch_at datetimeoffset(7) NULL,
         CONSTRAINT UQ_ops_action_key UNIQUE (idempotency_key),
         CONSTRAINT FK_ops_action_request FOREIGN KEY (action_id)
@@ -106,6 +107,24 @@ BEGIN
         CONSTRAINT CK_ops_action_limit_values CHECK (
             active_number >= 0 AND active_quantity >= 0 AND active_duration_seconds >= 0
         )
+    );
+END
+GO
+
+IF OBJECT_ID(N'ops.action_limit_reservation', N'U') IS NULL
+BEGIN
+    CREATE TABLE ops.action_limit_reservation (
+        action_id nvarchar(36) NOT NULL,
+        decision_type nvarchar(255) NOT NULL,
+        limit_kind nvarchar(20) NOT NULL,
+        limit_scope nvarchar(20) NOT NULL,
+        scope_key nvarchar(512) NOT NULL,
+        reserved_value decimal(38, 6) NOT NULL,
+        CONSTRAINT PK_ops_action_limit_reservation PRIMARY KEY
+            (action_id, decision_type, limit_kind, limit_scope, scope_key),
+        CONSTRAINT FK_ops_action_limit_reservation_action FOREIGN KEY (action_id)
+            REFERENCES ops.action(action_id),
+        CONSTRAINT CK_ops_action_limit_reservation_value CHECK (reserved_value >= 0)
     );
 END
 GO
@@ -228,6 +247,7 @@ GRANT SELECT ON OBJECT::ops.action_cancellation TO [action-executor];
 GRANT SELECT, INSERT, UPDATE ON OBJECT::ops.action TO [action-executor];
 GRANT SELECT, INSERT ON OBJECT::ops.action_transition TO [action-executor];
 GRANT SELECT, INSERT, UPDATE ON OBJECT::ops.action_limit_counter TO [action-executor];
+GRANT SELECT, INSERT, DELETE ON OBJECT::ops.action_limit_reservation TO [action-executor];
 GRANT SELECT ON OBJECT::ops.run TO [action-executor];
 GRANT SELECT ON OBJECT::ops.[switch] TO [action-executor];
 GRANT INSERT ON OBJECT::ops.decision_event TO [action-executor];

@@ -5,8 +5,8 @@ Performs qualified non-binding actions under the only identity that may call act
 | Item | Value |
 | --- | --- |
 | Zone | Local; optional instance in the cloud zone |
-| May call | Its action request table in the operational store; Action interfaces of qualified systems |
-| Must not call | Commit interfaces; Any other write |
+| May call | Its action request table, switches and run records (read), and the event stream (append) in the operational store; request, cancel and status interfaces of qualified non-binding actions |
+| Must not call | Commit interfaces; any other write to a system of record |
 | Guidance | [Non-binding actions](../../../docs/05-decision-and-action-protocol.md#55-non-binding-actions) |
 
 ## Responsibilities
@@ -16,7 +16,13 @@ Performs qualified non-binding actions under the only identity that may call act
 - Resolution of outcome unknown by status query; a resend only with the same key
 - Final cancellation of actions that are no longer needed
 
-Planned for the implementation phase; the hello-world behaviour is described in the [implementation plan](../../../docs/15-implementation-plan.md#155-services-and-their-hello-world-behaviour).
+The worker claims requests, enforces R3 switches and limits, and uses the table-backed
+sample adapter. Its effects are committed through a separate connection from executor
+state changes. The worker interval is configured with `ACTION_EXECUTOR_INTERVAL_SECONDS`;
+decision types are loaded from `DECISION_TYPES_DIRECTORY`.
+
+The service exposes only the shared `/healthz` and `/readyz` routes. Readiness opens a
+database connection when `DATABASE_CONNECTION_STRING` is configured.
 
 ---
 
