@@ -56,7 +56,11 @@ def test_config_matches_example_and_schema(registry: Registry[Any]) -> None:
     config = yaml.safe_load(
         (ROOT / "config/decision-types/hello-decision.yaml").read_text(encoding="utf-8")
     )
-    assert config == load_json(DECISION / "examples/decision-type.json")
+    example = load_json(DECISION / "examples/decision-type.json")
+    assert config["approverMapping"]["clearance"] == "DC1"
+    assert example["approverMapping"]["clearance"] == "DC2"
+    example["approverMapping"]["clearance"] = "DC1"
+    assert config == example
     assert validator("decision-type", registry).is_valid(config)
     assert {limit["kind"] for limit in config["r3"]["limits"]} == {
         "number",
@@ -327,6 +331,35 @@ def test_consent_mapping_rules(registry: Registry[Any]) -> None:
     del config["approverMapping"]["consents"]
     config["approverMapping"]["consentsPerOption"] = []
     assert not check.is_valid(config)
+
+
+def test_approver_mapping_access_requirements(registry: Registry[Any]) -> None:
+    config = load_json(DECISION / "examples/decision-type.json")
+    check = validator("decision-type", registry)
+    mapping = config["approverMapping"]
+    schema = load_json(DECISION / "decision-type.schema.json")
+    assert schema["properties"]["approverMapping"]["description"] == (
+        "Clearance and access restrictions that the approver role requires. "
+        "Eligibility requires them, so every eligible approver holds them; a run started by "
+        "an event uses them with the case's organisational unit (section 4.13)."
+    )
+    for field in ("clearance", "restrictions"):
+        value = mapping.pop(field)
+        assert not check.is_valid(config)
+        mapping[field] = value
+    for clearance in ("DC1", "DC2", "DC3", "DC4"):
+        mapping["clearance"] = clearance
+        assert check.is_valid(config)
+    for invalid in ("DC5", "", None, 2):
+        mapping["clearance"] = invalid
+        assert not check.is_valid(config)
+    mapping["clearance"] = "DC2"
+    for restrictions in ([], ["restricted"], ["restricted", "other"]):
+        mapping["restrictions"] = restrictions
+        assert check.is_valid(config)
+    for invalid in ([""], ["restricted", "restricted"], [2], None, "restricted"):
+        mapping["restrictions"] = invalid
+        assert not check.is_valid(config)
 
 
 def test_handoff_template_sources(registry: Registry[Any]) -> None:

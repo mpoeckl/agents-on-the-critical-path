@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from critical_path.security.labels import DataClass, Label
+from critical_path.security.user_tokens import UserIdentity
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,26 @@ def can_see(scope: AccessScope, label: Label) -> bool:
         scope.clearance >= label.data_class
         and label.restrictions <= scope.held_restrictions | scope.organisational_units
     )
+
+
+def scope_from_identity(identity: UserIdentity) -> AccessScope:
+    """Derive a person's scope from validated identity attributes under section 4.13."""
+    attributes = identity.scope_attributes
+
+    def values(name: str) -> frozenset[str]:
+        value = attributes.get(name, ())
+        if isinstance(value, str):
+            value = (value,)
+        if not isinstance(value, tuple) or not all(
+            isinstance(item, str) and item for item in value
+        ):
+            raise ValueError("Invalid scope attribute")
+        return frozenset(value)
+
+    clearance = attributes.get("clearance", "DC1")
+    if not isinstance(clearance, str) or clearance not in DataClass.__members__:
+        raise ValueError("Invalid scope clearance")
+    return AccessScope(values("unit"), DataClass[clearance], values("restrictions"))
 
 
 def event_run_scope(eligible_approver_scopes: Iterable[AccessScope]) -> AccessScope:

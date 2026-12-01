@@ -1,0 +1,934 @@
+"""Verify the operational decision store with real SQL roles (sections 5.2 and 15.7)."""
+
+import copy
+import json
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import mssql_python
+import pytest
+from critical_path.core.clock import ManualClock
+from critical_path.core.errors import ContentFreeError
+from critical_path.core.ids import new_id
+from critical_path.decision_log import evidence
+from critical_path.decision_log.records import AuditRecord
+from critical_path.decision_log.writer import AuditWriter
+from critical_path.decisions import cases, events, proposals, runs, switches, transitions
+from critical_path.decisions.config import load_decision_types
+from critical_path.security.run_tokens import LocalRunTokenKeys
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+pytestmark = pytest.mark.integration
+NOW = datetime(2026, 11, 30, tzinfo=UTC)
+ROOT = Path(__file__).resolve().parents[2]
+CONTRACTS = ROOT / "contracts"
+ACTOR = {"type": "system", "ref": "decision-service"}
+
+
+class Cancellations:
+    """Record action cancellations requested by the decision service."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str]] = []
+
+    def cancel_decision(
+        self, cursor: Any, decision_id: str, *, reason: str, except_option: str | None = None
+    ) -> None:
+        self.calls.append(("decision", decision_id, reason))
+
+    def cancel_version(self, cursor: Any, decision_id: str, version: int, *, reason: str) -> None:
+        self.calls.append(("version", decision_id, reason))
+
+    def cancel_case(self, cursor: Any, case_id: str, *, reason: str) -> None:
+        self.calls.append(("case", case_id, reason))
+
+    def cancel_decision_type(self, cursor: Any, decision_type_id: str, *, reason: str) -> None:
+        self.calls.append(("decision-type", decision_type_id, reason))
+
+
+@pytest.fixture
+def decision_types() -> dict[tuple[str, int], dict[str, Any]]:
+    return load_decision_types(ROOT / "config" / "decision-types", CONTRACTS)
+
+
+def _new_case(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> str:
+    connection = unit_sql_connections["workflow-host"]()
+    clock = ManualClock(NOW)
+    case_id = cases.open_case(
+        connection.cursor(),
+        AuditWriter(clock),
+        clock,
+        "hello-decision@1",
+        "unit-7",
+        new_id("cor"),
+        [("opener-1", "opener")],
+        {"type": "system", "ref": "workflow-host"},
+    )
+    connection.commit()
+    return case_id
+
+
+def _open_run(
+    connection: mssql_python.Connection,
+    case_id: str,
+    decision_type: dict[str, Any],
+    *,
+    request_id: str | None = None,
+    decision_types: dict[tuple[str, int], dict[str, Any]] | None = None,
+) -> str:
+    clock = ManualClock(NOW)
+    if decision_types is None:
+        decision_types = {(decision_type["id"], decision_type["version"]): decision_type}
+    run_id, _ = runs.open_run(
+        connection.cursor(),
+        AuditWriter(clock),
+        clock,
+        LocalRunTokenKeys.generate("test", "test-key"),
+        case_id,
+        decision_type,
+        "hello-request@1",
+        "hello-explorer@1",
+        {},
+        ACTOR,
+        request_id=request_id,
+        decision_types=decision_types,
+    )
+    connection.commit()
+    return run_id
+
+
+def _submit(
+    connection: mssql_python.Connection,
+    run_id: str,
+    submission: dict[str, Any],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    cancellations: Cancellations,
+) -> dict[str, Any]:
+    clock = ManualClock(NOW)
+    return proposals.submit(
+        connection,
+        run_id=run_id,
+        submission=submission,
+        decision_types=decision_types,
+        contracts_dir=CONTRACTS,
+        writer=AuditWriter(clock),
+        clock=clock,
+        cancellations=cancellations,
+    )
+
+
+def _proposal() -> dict[str, Any]:
+    return json.loads((CONTRACTS / "decision" / "examples" / "proposal-version.json").read_text())
+
+
+def _case_event(cursor: object, case_id: str, *, at: datetime = NOW) -> AuditRecord:
+    record = AuditRecord(
+        chain_id=case_id,
+        event_type="case.opened",
+        zone="local",
+        correlation_id=new_id("cor"),
+        case_id=case_id,
+        actor={"type": "system", "ref": "workflow-host"},
+        to_state="Open",
+        versions={},
+        evidence=(),
+        outcome="opened",
+    )
+    return events.record(cursor, AuditWriter(ManualClock(at)), record, unit="workflow-host")
+
+
+@pytest.mark.parametrize(
+    "table",
+    ["run", "decision", "proposal_version", "approval", "run_request"],
+)
+def test_workflow_host_cannot_write_authoritative_tables(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    table: str,
+) -> None:
+    """Only the decision service writes authoritative records (section 4.6)."""
+    connection = unit_sql_connections["workflow-host"]()
+    cursor = connection.cursor()
+    permissions = cursor.execute(
+        "SELECT HAS_PERMS_BY_NAME(?, 'OBJECT', 'INSERT'), HAS_PERMS_BY_NAME(?, 'OBJECT', 'UPDATE')",
+        f"ops.{table}",
+        f"ops.{table}",
+    ).fetchone()
+    assert tuple(permissions) == (0, 0)
+    with pytest.raises(mssql_python.Error, match="(?i)permission"):
+        cursor.execute(f"INSERT INTO ops.[{table}] DEFAULT VALUES")
+    connection.rollback()
+
+    insert = (
+        "INSERT INTO ops.[case] "
+        "(case_id, decision_type, organisational_unit, correlation_id, state, outcome, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    for state, outcome in (
+        ("Escalated", None),
+        ("Closed", None),
+        ("Open ", None),
+        ("open", None),
+        ("Open", "closed"),
+    ):
+        with pytest.raises(mssql_python.Error):
+            cursor.execute(
+                insert,
+                new_id("case"),
+                "hello-decision@1",
+                "unit-7",
+                new_id("cor"),
+                state,
+                outcome,
+                NOW.isoformat(),
+                NOW.isoformat(),
+            )
+        connection.rollback()
+
+    valid_id, invalid_id = new_id("case"), new_id("case")
+    with pytest.raises(mssql_python.Error, match="refused:case-initial-state"):
+        cursor.execute(
+            "INSERT INTO ops.[case] "
+            "(case_id, decision_type, organisational_unit, correlation_id, state, outcome, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?)",
+            valid_id,
+            "hello-decision@1",
+            "unit-7",
+            new_id("cor"),
+            "Open",
+            None,
+            NOW.isoformat(),
+            NOW.isoformat(),
+            invalid_id,
+            "hello-decision@1",
+            "unit-7",
+            new_id("cor"),
+            "Open",
+            "closed",
+            NOW.isoformat(),
+            NOW.isoformat(),
+        )
+    connection.rollback()
+    assert (
+        cursor.execute(
+            "SELECT COUNT(*) FROM ops.[case] WHERE case_id IN (?, ?)", valid_id, invalid_id
+        ).fetchone()[0]
+        == 0
+    )
+    cursor.execute(
+        insert,
+        valid_id,
+        "hello-decision@1",
+        "unit-7",
+        new_id("cor"),
+        "Open",
+        None,
+        NOW.isoformat(),
+        NOW.isoformat(),
+    )
+    assert tuple(
+        cursor.execute(
+            "SELECT state, outcome FROM ops.[case] WHERE case_id = ?", valid_id
+        ).fetchone()
+    ) == ("Open", None)
+    connection.rollback()
+
+
+@pytest.mark.parametrize("unit", ["workflow-host", "decision-service"])
+def test_writers_cannot_forge_positioned_event(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    unit: str,
+) -> None:
+    """Only the sequencer may assign stream positions (section 15.4)."""
+    connection = unit_sql_connections[unit]()
+    case_id = new_id("case")
+    decision_id = new_id("dec") if unit == "decision-service" else None
+    event_type = "decision.queued" if decision_id else "case.opened"
+    record = AuditWriter(ManualClock(NOW)).append(
+        connection.cursor(),
+        AuditRecord(
+            chain_id=decision_id or case_id,
+            event_type=event_type,
+            zone="local",
+            correlation_id=new_id("cor"),
+            case_id=case_id,
+            decision_id=decision_id,
+            actor={"type": "system", "ref": unit},
+            to_state="AwaitingDecision" if decision_id else "Open",
+            versions={},
+            evidence=(),
+            outcome="queued" if decision_id else "opened",
+        ),
+    )
+    with pytest.raises(mssql_python.Error):
+        connection.cursor().execute(
+            "INSERT INTO ops.decision_event "
+            "(event_id, event_type, source, occurred_at, case_id, decision_id, "
+            "state, state_sequence, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 999999999)",
+            record.record_id,
+            event_type,
+            f"urn:{unit}",
+            NOW.isoformat(),
+            case_id,
+            decision_id,
+            "AwaitingDecision" if decision_id else "Open",
+            1 if decision_id else None,
+        )
+    connection.rollback()
+    cursor = sql_connections().cursor()
+    assert (
+        cursor.execute(
+            "SELECT COUNT(*) FROM ops.decision_event WHERE event_id = ?", record.record_id
+        ).fetchone()[0]
+        == 0
+    )
+
+
+@pytest.mark.parametrize("forgery", ["no-audit", "source", "event-type", "case"])
+def test_workflow_host_cannot_forge_event_metadata(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    forgery: str,
+) -> None:
+    """Bind event metadata to its writer and transactional audit (sections 5.2 and 6.4)."""
+    connection = unit_sql_connections["workflow-host"]()
+    case_id = new_id("case")
+    event_id = new_id("ar")
+    if forgery != "no-audit":
+        record = AuditWriter(ManualClock(NOW)).append(
+            connection.cursor(),
+            AuditRecord(
+                chain_id=case_id,
+                event_type="case.opened",
+                zone="local",
+                correlation_id=new_id("cor"),
+                case_id=case_id,
+                actor={"type": "system", "ref": "workflow-host"},
+                to_state="Open",
+                versions={},
+                evidence=(),
+                outcome="opened",
+            ),
+        )
+        event_id = record.record_id
+    with pytest.raises(mssql_python.Error):
+        connection.cursor().execute(
+            "INSERT INTO ops.decision_event "
+            "(event_id, event_type, source, occurred_at, case_id, state) "
+            "VALUES (?, ?, ?, ?, ?, 'Open')",
+            event_id,
+            "decision.queued" if forgery == "event-type" else "case.opened",
+            "urn:decision-service" if forgery == "source" else "urn:workflow-host",
+            NOW.isoformat(),
+            new_id("case") if forgery == "case" else case_id,
+        )
+    connection.rollback()
+
+
+def test_submission_cannot_downgrade_run_decision_type(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Bind the proposal to the decision type version of its run (section 5.2)."""
+    case_id = _new_case(unit_sql_connections)
+    newer = copy.deepcopy(decision_types[("hello-decision", 1)])
+    newer["version"] = 2
+    decision_types[("hello-decision", 2)] = newer
+    service = unit_sql_connections["decision-service"]()
+    run_id = _open_run(service, case_id, newer)
+    submission = _proposal()
+    with pytest.raises(ContentFreeError, match="validation|state-conflict"):
+        _submit(service, run_id, submission, decision_types, Cancellations())
+    submission["versions"]["decisionType"] = "hello-decision@2"
+    accepted = _submit(service, run_id, submission, decision_types, Cancellations())
+    assert accepted["versions"]["decisionType"] == "hello-decision@2"
+
+
+def test_current_release_switches_apply_to_older_run_version(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Apply current switch defaults even to an older run version (section 13.4)."""
+    case_id = _new_case(unit_sql_connections)
+    service = unit_sql_connections["decision-service"]()
+    older = decision_types[("hello-decision", 1)]
+    run_id = _open_run(service, case_id, older)
+    newer = copy.deepcopy(older)
+    newer["version"] = 2
+    newer["switches"]["suspended"] = True
+    decision_types[("hello-decision", 2)] = newer
+    with pytest.raises(ContentFreeError) as exc:
+        _open_run(service, case_id, older, decision_types=decision_types)
+    assert exc.value.code == "refused:suspended"
+    service.rollback()
+    with pytest.raises(ContentFreeError) as exc:
+        _submit(service, run_id, _proposal(), decision_types, Cancellations())
+    assert exc.value.code == "refused:suspended"
+
+
+def test_case_settlement_waits_for_taken_inflight_run(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Do not settle while a taken run request is still in flight (section 5.6)."""
+    case_id = _new_case(unit_sql_connections)
+    service = unit_sql_connections["decision-service"]()
+    clock = ManualClock(NOW)
+    request_id = runs.request_run(service.cursor(), clock, case_id, "supersession")
+    service.commit()
+    run_id = _open_run(
+        service, case_id, decision_types[("hello-decision", 1)], request_id=request_id
+    )
+    assert not cases.settle(
+        service.cursor(),
+        AuditWriter(clock),
+        clock,
+        case_id,
+        "Escalated",
+        "no-supported-option",
+        ACTOR,
+    )
+    service.commit()
+    admin = sql_connections()
+    assert (
+        admin.cursor()
+        .execute("SELECT state FROM ops.[case] WHERE case_id = ?", case_id)
+        .fetchone()[0]
+        == "Open"
+    )
+    admin.rollback()
+    workflow = unit_sql_connections["workflow-host"]()
+    workflow.cursor().execute(
+        "INSERT INTO ops.run_outcome (run_id, outcome, ended_at, input_snapshot_hash) "
+        "VALUES (?, 'completed', ?, NULL)",
+        run_id,
+        NOW.isoformat(),
+    )
+    workflow.commit()
+    assert cases.settle(
+        service.cursor(),
+        AuditWriter(clock),
+        clock,
+        case_id,
+        "Escalated",
+        "no-supported-option",
+        ACTOR,
+    )
+    service.commit()
+
+
+def test_case_and_both_records_roll_back_together(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    """A state change, audit record and event share a transaction (section 5.2)."""
+    connection = unit_sql_connections["workflow-host"]()
+    clock = ManualClock(NOW)
+    case_id = cases.open_case(
+        connection.cursor(),
+        AuditWriter(clock),
+        clock,
+        "hello-decision@1",
+        "unit-7",
+        new_id("cor"),
+        [("opener-1", "opener")],
+        {"type": "system", "ref": "workflow-host"},
+    )
+    connection.rollback()
+    cursor = sql_connections().cursor()
+    for query in (
+        "SELECT COUNT(*) FROM ops.[case] WHERE case_id = ?",
+        "SELECT COUNT(*) FROM log.audit_record WHERE case_id = ?",
+        "SELECT COUNT(*) FROM ops.decision_event WHERE case_id = ?",
+    ):
+        assert cursor.execute(query, case_id).fetchone()[0] == 0
+
+
+def test_sequencer_skips_open_transaction_and_assigns_later_position(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    """A late commit cannot appear behind a position already read (section 15.4)."""
+    pending = unit_sql_connections["workflow-host"]()
+    committed = unit_sql_connections["workflow-host"]()
+    sequencer = unit_sql_connections["decision-service"]()
+    for connection in (pending, committed, sequencer):
+        connection.cursor().execute("SET LOCK_TIMEOUT 5000")
+    committed_record = _case_event(committed.cursor(), new_id("case"))
+    committed.commit()
+    pending_record = _case_event(pending.cursor(), new_id("case"))
+
+    events.assign_positions(sequencer)
+    first_head = events.head(sequencer.cursor())
+    sequencer.rollback()
+    first_events = events.read_after(sequencer.cursor(), 0, first_head + 1)
+    assert committed_record.record_id in [item.event["id"] for item in first_events]
+    assert pending_record.record_id not in [item.event["id"] for item in first_events]
+    sequencer.rollback()
+
+    pending.commit()
+    events.assign_positions(sequencer)
+    later = events.read_after(sequencer.cursor(), first_head, 100)
+    assert [item.event["id"] for item in later] == [pending_record.record_id]
+    assert later[0].position > first_head
+    sequencer.rollback()
+
+
+def test_purged_stream_cursor_is_refused(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    """An event cursor below the purge watermark expires (section 10.5)."""
+    producer = unit_sql_connections["workflow-host"]()
+    sequencer = unit_sql_connections["decision-service"]()
+    event = _case_event(producer.cursor(), new_id("case"))
+    producer.commit()
+    events.assign_positions(sequencer)
+    head = events.head(sequencer.cursor())
+    sequencer.rollback()
+    assert events.purge(sequencer, NOW + timedelta(days=1)) >= 1
+    with pytest.raises(ContentFreeError, match="cursor-expired"):
+        events.read_after(sequencer.cursor(), head - 1, 100)
+    assert events.read_after(sequencer.cursor(), head, 100) == []
+    assert event.record_id
+    sequencer.rollback()
+
+
+def test_purge_removes_old_events_even_when_times_are_interleaved(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    """Purge by event time even when commit positions have different times (section 15.4)."""
+    producer = unit_sql_connections["workflow-host"]()
+    sequencer = unit_sql_connections["decision-service"]()
+    old_first = _case_event(producer.cursor(), new_id("case"), at=NOW - timedelta(days=1))
+    producer.commit()
+    newer = _case_event(producer.cursor(), new_id("case"), at=NOW + timedelta(days=1))
+    producer.commit()
+    old_last = _case_event(producer.cursor(), new_id("case"), at=NOW - timedelta(hours=1))
+    producer.commit()
+    events.assign_positions(sequencer)
+    assert events.purge(sequencer, NOW) >= 2
+    cursor = sql_connections().cursor()
+    for record, expected_count in ((old_first, 0), (newer, 1), (old_last, 0)):
+        assert (
+            cursor.execute(
+                "SELECT COUNT(*) FROM ops.decision_event WHERE event_id = ?", record.record_id
+            ).fetchone()[0]
+            == expected_count
+        )
+
+
+def test_no_supported_option_escalates_and_cancels(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Escalate a decision and its case without a feasible option (section 5.6)."""
+    case_id = _new_case(unit_sql_connections)
+    connection = unit_sql_connections["decision-service"]()
+    run_id = _open_run(connection, case_id, decision_types[("hello-decision", 1)])
+    submission = _proposal()
+    submission["options"] = [submission["options"][1]]
+    cancellations = Cancellations()
+    proposal = _submit(connection, run_id, submission, decision_types, cancellations)
+
+    cursor = sql_connections().cursor()
+    decision = cursor.execute(
+        "SELECT state FROM ops.decision WHERE decision_id = ?", proposal["decisionId"]
+    ).fetchone()
+    case = cursor.execute("SELECT state FROM ops.[case] WHERE case_id = ?", case_id).fetchone()
+    assert decision[0] == "Escalated"
+    assert case[0] == "Escalated"
+    assert cancellations.calls == [("decision", proposal["decisionId"], "no-supported-option")]
+    assert {
+        row[0]
+        for row in cursor.execute(
+            "SELECT event_type FROM ops.decision_event WHERE case_id = ?", case_id
+        ).fetchall()
+    } >= {"proposal.versioned", "decision.escalated", "case.escalated"}
+
+
+def test_proposal_versions_and_trusted_labels(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Accept one latest-run proposal with the combined input label (sections 4.13 and 5.2)."""
+    case_id = _new_case(unit_sql_connections)
+    connection = unit_sql_connections["decision-service"]()
+    run_id = _open_run(connection, case_id, decision_types[("hello-decision", 1)])
+    gateway = unit_sql_connections["tool-gateway"]()
+    gateway.cursor().execute(
+        "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) VALUES (?, ?, ?)",
+        run_id,
+        "DC2",
+        '["restricted-a"]',
+    )
+    gateway.cursor().execute(
+        "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) VALUES (?, ?, ?)",
+        run_id,
+        "DC3",
+        '["restricted-b"]',
+    )
+    gateway.commit()
+    submission = _proposal()
+    submission["label"] = {"dataClass": "DC1", "restrictions": []}
+    cancellations = Cancellations()
+    proposal = _submit(connection, run_id, submission, decision_types, cancellations)
+    assert proposal["label"] == {
+        "dataClass": "DC3",
+        "restrictions": ["restricted-a", "restricted-b"],
+    }
+    assert proposal["runId"] == run_id
+    assert proposal["version"] == 1
+    assert _submit(connection, run_id, submission, decision_types, cancellations) == proposal
+    changed = _proposal()
+    changed["rankingObjective"] = "different-objective"
+    with pytest.raises(ContentFreeError, match="state-conflict"):
+        _submit(connection, run_id, changed, decision_types, cancellations)
+
+    cursor = sql_connections().cursor()
+    row = cursor.execute(
+        "SELECT evidence_hash FROM ops.proposal_version WHERE run_id = ?", run_id
+    ).fetchone()
+    item = evidence.get(connection.cursor(), row[0])
+    assert item is not None
+    assert item.kind == "decision-record"
+    assert item.content == proposal
+    connection.rollback()
+    resources = []
+    for path in CONTRACTS.rglob("*.schema.json"):
+        schema = json.loads(path.read_text())
+        resources.append((schema["$id"], Resource.from_contents(schema)))
+    schema = json.loads((CONTRACTS / "decision" / "proposal-version.schema.json").read_text())
+    Draft202012Validator(schema, registry=Registry().with_resources(resources)).validate(proposal)
+
+    # M2-3b owns supersession; seed its resulting Proposed state to exercise old run refusal.
+    cursor.execute(
+        "UPDATE ops.decision SET state = 'Proposed' WHERE decision_id = ?", proposal["decisionId"]
+    )
+    cursor.connection.commit()
+    first_request = runs.request_run(
+        connection.cursor(),
+        ManualClock(NOW),
+        case_id,
+        "supersession",
+        decision_id=proposal["decisionId"],
+    )
+    connection.commit()
+    old_run = _open_run(
+        connection, case_id, decision_types[("hello-decision", 1)], request_id=first_request
+    )
+    second_request = runs.request_run(
+        connection.cursor(),
+        ManualClock(NOW),
+        case_id,
+        "supersession",
+        decision_id=proposal["decisionId"],
+    )
+    connection.commit()
+    _open_run(connection, case_id, decision_types[("hello-decision", 1)], request_id=second_request)
+    with pytest.raises(ContentFreeError, match="state-conflict"):
+        _submit(connection, old_run, submission, decision_types, cancellations)
+
+
+def test_switches_cancel_r3_and_suspended_run_is_refused(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Switch R3 off atomically and refuse suspended runs (sections 5.5 and 13.4)."""
+    case_id = _new_case(unit_sql_connections)
+    connection = unit_sql_connections["decision-service"]()
+    config = decision_types[("hello-decision", 1)]
+    clock = ManualClock(NOW)
+    cancellations = Cancellations()
+    try:
+        switches.set(
+            connection.cursor(),
+            AuditWriter(clock),
+            clock,
+            config,
+            switches.Switches(True, False, True, True),
+            cancellations,
+            ACTOR,
+            new_id("cor"),
+        )
+        connection.commit()
+        assert cancellations.calls == [("decision-type", "hello-decision", "r3-switched-off")]
+        admin = sql_connections()
+        audit = (
+            admin.cursor()
+            .execute(
+                "SELECT versions FROM log.audit_record WHERE event_type = 'config.switched' "
+                "AND chain_id = 'unit:decision-service' ORDER BY record_sequence DESC"
+            )
+            .fetchone()
+        )
+        assert json.loads(audit[0])["decisionType"] == "hello-decision@1"
+        admin.rollback()
+        with pytest.raises(ContentFreeError) as exc:
+            _open_run(connection, case_id, config)
+        assert exc.value.code == "refused:suspended"
+        connection.rollback()
+    finally:
+        admin = sql_connections()
+        admin.cursor().execute("DELETE FROM ops.[switch] WHERE decision_type_id = ?", config["id"])
+        admin.commit()
+
+
+def _reject(
+    connection: mssql_python.Connection,
+    case_id: str,
+    decision_id: str,
+) -> int:
+    clock = ManualClock(NOW)
+    return transitions.transition_command(
+        connection.cursor(),
+        AuditWriter(clock),
+        clock,
+        Cancellations(),
+        case_id=case_id,
+        decision_id=decision_id,
+        target=transitions.DecisionState.REJECTED,
+        event_type="decision.rejected",
+        outcome="rejected",
+        guard=lambda cursor, decision: None,
+        actor=ACTOR,
+        expected_sequence=2,
+    )
+
+
+def _queued_decision(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> tuple[str, str]:
+    case_id = _new_case(unit_sql_connections)
+    connection = unit_sql_connections["decision-service"]()
+    run_id = _open_run(connection, case_id, decision_types[("hello-decision", 1)])
+    proposal = _submit(connection, run_id, _proposal(), decision_types, Cancellations())
+    return case_id, proposal["decisionId"]
+
+
+def test_decision_transition_audit_and_event_roll_back_together(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Roll back the decision, its audit and stream event together (section 5.2)."""
+    case_id, decision_id = _queued_decision(unit_sql_connections, decision_types)
+    connection = unit_sql_connections["decision-service"]()
+    assert _reject(connection, case_id, decision_id) == 3
+    connection.rollback()
+    cursor = sql_connections().cursor()
+    row = cursor.execute(
+        "SELECT state, state_sequence FROM ops.decision WHERE decision_id = ?", decision_id
+    ).fetchone()
+    assert tuple(row) == ("AwaitingDecision", 2)
+    for query in (
+        "SELECT COUNT(*) FROM log.audit_record WHERE decision_id = ? AND event_type = ?",
+        "SELECT COUNT(*) FROM ops.decision_event WHERE decision_id = ? AND event_type = ?",
+    ):
+        assert (
+            cursor.execute(
+                query,
+                decision_id,
+                "decision.rejected",
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_decision_commands_are_serialised(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """A concurrent command waits, then rejects the stale state (section 5.2)."""
+    case_id, decision_id = _queued_decision(unit_sql_connections, decision_types)
+    first = unit_sql_connections["decision-service"]()
+    second = unit_sql_connections["decision-service"]()
+    for connection in (first, second):
+        connection.cursor().execute("SET LOCK_TIMEOUT 5000")
+    assert _reject(first, case_id, decision_id) == 3
+    started = threading.Event()
+
+    def competing_command() -> None:
+        started.set()
+        try:
+            with pytest.raises(ContentFreeError, match="state-conflict"):
+                _reject(second, case_id, decision_id)
+        finally:
+            second.rollback()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(competing_command)
+        try:
+            assert started.wait(2)
+            done, _ = wait([future], timeout=0.3)
+            assert not done
+        finally:
+            first.commit()
+        future.result(timeout=10)
+
+
+@pytest.mark.parametrize("outcome_first", [False, True])
+@pytest.mark.parametrize("other_hash", ["same", "different", "null"])
+def test_run_and_outcome_snapshot_hashes_agree_when_present(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    outcome_first: bool,
+    other_hash: str,
+) -> None:
+    """Keep the outcome and proposal input snapshots consistent (sections 4.4 and 4.6)."""
+    case_id = _new_case(unit_sql_connections)
+    service = unit_sql_connections["decision-service"]()
+    workflow = unit_sql_connections["workflow-host"]()
+    run_id = _open_run(service, case_id, decision_types[("hello-decision", 1)])
+    first_hash = "sha256:" + "1" * 64
+    second_hash = {
+        "same": first_hash,
+        "different": "sha256:" + "2" * 64,
+        "null": None,
+    }[other_hash]
+
+    def update_run(value: str | None) -> None:
+        service.cursor().execute(
+            "UPDATE ops.run SET input_snapshot_hash = ? WHERE run_id = ?", value, run_id
+        )
+
+    def insert_outcome(value: str | None) -> None:
+        workflow.cursor().execute(
+            "INSERT INTO ops.run_outcome (run_id, outcome, ended_at, input_snapshot_hash) "
+            "VALUES (?, ?, ?, ?)",
+            run_id,
+            "completed",
+            NOW.isoformat(),
+            value,
+        )
+
+    if outcome_first:
+        insert_outcome(first_hash)
+        workflow.commit()
+        second_connection = service
+    else:
+        update_run(first_hash)
+        service.commit()
+        second_connection = workflow
+
+    def second_write() -> None:
+        if outcome_first:
+            update_run(second_hash)
+        else:
+            insert_outcome(second_hash)
+
+    if other_hash == "different":
+        with pytest.raises(mssql_python.Error):
+            second_write()
+        second_connection.rollback()
+    else:
+        second_write()
+        second_connection.commit()
+
+
+def test_submission_waits_for_inflight_tool_label(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Include a label committed before proposal submission (sections 4.13 and 5.2)."""
+    case_id = _new_case(unit_sql_connections)
+    service = unit_sql_connections["decision-service"]()
+    gateway = unit_sql_connections["tool-gateway"]()
+    for connection in (service, gateway):
+        connection.cursor().execute("SET LOCK_TIMEOUT 5000")
+    run_id = _open_run(service, case_id, decision_types[("hello-decision", 1)])
+    gateway.cursor().execute(
+        "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) VALUES (?, ?, ?)",
+        run_id,
+        "DC3",
+        '["restricted-a"]',
+    )
+    started = threading.Event()
+
+    def submit() -> dict[str, Any]:
+        started.set()
+        return _submit(service, run_id, _proposal(), decision_types, Cancellations())
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(submit)
+        try:
+            assert started.wait(2)
+            done, _ = wait([future], timeout=0.3)
+            assert not done
+        finally:
+            gateway.commit()
+        result = future.result(timeout=10)
+    assert result["label"] == {"dataClass": "DC3", "restrictions": ["restricted-a"]}
+
+
+@pytest.mark.parametrize("commit", [True, False])
+def test_tool_label_waits_for_submission_and_follows_transaction_outcome(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    commit: bool,
+) -> None:
+    """Refuse a late label after commit, but allow it after rollback (section 4.13)."""
+    case_id = _new_case(unit_sql_connections)
+    service = unit_sql_connections["decision-service"]()
+    gateway = unit_sql_connections["tool-gateway"]()
+    for connection in (service, gateway):
+        connection.cursor().execute("SET LOCK_TIMEOUT 5000")
+    run_id = _open_run(service, case_id, decision_types[("hello-decision", 1)])
+    clock = ManualClock(NOW)
+    proposal = proposals._submit(
+        service.cursor(),
+        run_id,
+        _proposal(),
+        decision_types,
+        CONTRACTS,
+        AuditWriter(clock),
+        clock,
+        Cancellations(),
+    )
+    started = threading.Event()
+
+    def insert_label() -> None:
+        started.set()
+        try:
+
+            def insert() -> None:
+                gateway.cursor().execute(
+                    "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) "
+                    "VALUES (?, ?, ?)",
+                    run_id,
+                    "DC3",
+                    "[]",
+                )
+
+            if commit:
+                with pytest.raises(mssql_python.Error):
+                    insert()
+            else:
+                insert()
+                gateway.commit()
+        finally:
+            gateway.rollback()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(insert_label)
+        try:
+            assert started.wait(2)
+            done, _ = wait([future], timeout=0.3)
+            assert not done
+        finally:
+            if commit:
+                service.commit()
+            else:
+                service.rollback()
+        future.result(timeout=10)
+    assert proposal["label"] == {"dataClass": "DC1", "restrictions": []}

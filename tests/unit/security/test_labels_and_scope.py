@@ -2,7 +2,8 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 from critical_path.security.labels import DC1, DC2, DC3, DC4, Label, combine
-from critical_path.security.scope import AccessScope, can_see, event_run_scope
+from critical_path.security.scope import AccessScope, can_see, event_run_scope, scope_from_identity
+from critical_path.security.user_tokens import UserIdentity
 
 
 def test_data_classes_are_ordered_and_label_combination_never_lowers() -> None:
@@ -54,3 +55,19 @@ def test_event_run_scope_is_intersection_of_eligible_approvers() -> None:
     assert scope == AccessScope({"unit-a"}, DC2, {"internal"})
     with pytest.raises(ValueError, match="eligible approver"):
         event_run_scope([])
+
+
+def test_scope_from_identity_defaults_and_validated_attributes() -> None:
+    assert scope_from_identity(UserIdentity("person", frozenset(), {})) == AccessScope(
+        frozenset(), DC1, frozenset()
+    )
+    identity = UserIdentity(
+        "person",
+        frozenset(),
+        {"unit": ("unit-a", "unit-b"), "clearance": "DC2", "restrictions": "restricted"},
+    )
+    assert scope_from_identity(identity) == AccessScope(
+        frozenset({"unit-a", "unit-b"}), DC2, frozenset({"restricted"})
+    )
+    with pytest.raises(ValueError):
+        scope_from_identity(UserIdentity("person", frozenset(), {"clearance": "unknown"}))

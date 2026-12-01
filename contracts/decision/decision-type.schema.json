@@ -9,10 +9,13 @@
     "appliesTo": {"enum": ["new-proposals", "open-decisions"]},
     "maximumDecisionRight": {"enum": ["R0", "R1", "R2", "R3"]},
     "approverMapping": {
+      "description": "Clearance and access restrictions that the approver role requires. Eligibility requires them, so every eligible approver holds them; a run started by an event uses them with the case's organisational unit (section 4.13).",
       "type": "object",
       "properties": {
         "role": {"type": "string", "minLength": 1},
         "attributes": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "clearance": {"$ref": "urn:schema:common:1#/$defs/dataClass"},
+        "restrictions": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
         "consents": {
           "description": "An option requires consent from the role when any of its rule results has the matching ruleReason.",
           "type": "array",
@@ -24,7 +27,7 @@
           }
         }
       },
-      "required": ["role", "attributes", "consents"],
+      "required": ["role", "attributes", "clearance", "restrictions", "consents"],
       "additionalProperties": false
     },
     "committerRole": {"type": "string", "minLength": 1},
