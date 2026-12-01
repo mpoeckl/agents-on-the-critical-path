@@ -285,6 +285,10 @@ def test_request_definitions(
 def test_handoff_invalidation_fields_are_paired(registry: Registry[Any]) -> None:
     handoff = load_json(DECISION / "examples/handoff.json")
     check = validator("handoff", registry)
+    assert check.is_valid(handoff)
+    del handoff["change"][0]["object"]
+    assert not check.is_valid(handoff)
+    handoff["change"][0]["object"] = handoff["baseVersions"][0]["object"]
     handoff["invalidatedAt"] = "2026-11-30T16:00:00Z"
     assert not check.is_valid(handoff)
     handoff["invalidationReason"] = "superseded"

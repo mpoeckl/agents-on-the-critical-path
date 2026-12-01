@@ -1,6 +1,7 @@
 """Verify the operational decision store with real SQL roles (sections 5.2 and 15.7)."""
 
 import copy
+import importlib.util
 import json
 import threading
 from collections.abc import Callable
@@ -8,9 +9,13 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import mssql_python
 import pytest
+from connector_host.app import create as create_connector_app
+from connector_host.sample import SqlReadConnector
+from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import new_id
@@ -23,6 +28,9 @@ from critical_path.decisions import (
     events,
     expiry,
     proposals,
+    readback,
+    recheck,
+    reconciliation_commands,
     runs,
     supersession,
     switches,
@@ -30,7 +38,9 @@ from critical_path.decisions import (
 )
 from critical_path.decisions.config import load_decision_types
 from critical_path.security.run_tokens import LocalRunTokenKeys
+from critical_path.security.service_tokens import ServiceIdentity
 from critical_path.security.user_tokens import UserIdentity
+from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
@@ -71,9 +81,10 @@ def _new_case(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
     *,
     requesters: list[tuple[str, str]] | None = None,
+    now: datetime = NOW,
 ) -> str:
     connection = unit_sql_connections["workflow-host"]()
-    clock = ManualClock(NOW)
+    clock = ManualClock(now)
     case_id = cases.open_case(
         connection.cursor(),
         AuditWriter(clock),
@@ -95,8 +106,9 @@ def _open_run(
     *,
     request_id: str | None = None,
     decision_types: dict[tuple[str, int], dict[str, Any]] | None = None,
+    now: datetime = NOW,
 ) -> str:
-    clock = ManualClock(NOW)
+    clock = ManualClock(now)
     if decision_types is None:
         decision_types = {(decision_type["id"], decision_type["version"]): decision_type}
     run_id, _ = runs.open_run(
@@ -123,8 +135,10 @@ def _submit(
     submission: dict[str, Any],
     decision_types: dict[tuple[str, int], dict[str, Any]],
     cancellations: Cancellations,
+    *,
+    now: datetime = NOW,
 ) -> dict[str, Any]:
-    clock = ManualClock(NOW)
+    clock = ManualClock(now)
     return proposals.submit(
         connection,
         run_id=run_id,
@@ -730,10 +744,11 @@ def _queued_decision(
     requesters: list[tuple[str, str]] | None = None,
     submission: dict[str, Any] | None = None,
     input_label: str | None = None,
+    now: datetime = NOW,
 ) -> tuple[str, str]:
-    case_id = _new_case(unit_sql_connections, requesters=requesters)
+    case_id = _new_case(unit_sql_connections, requesters=requesters, now=now)
     connection = unit_sql_connections["decision-service"]()
-    run_id = _open_run(connection, case_id, decision_types[("hello-decision", 1)])
+    run_id = _open_run(connection, case_id, decision_types[("hello-decision", 1)], now=now)
     if input_label is not None:
         gateway = unit_sql_connections["tool-gateway"]()
         gateway.cursor().execute(
@@ -744,7 +759,7 @@ def _queued_decision(
         )
         gateway.commit()
     proposal = _submit(
-        connection, run_id, submission or _proposal(), decision_types, Cancellations()
+        connection, run_id, submission or _proposal(), decision_types, Cancellations(), now=now
     )
     return case_id, proposal["decisionId"]
 
@@ -1028,6 +1043,702 @@ def _queued_proposal(connection: mssql_python.Connection, decision_id: str) -> d
     item = evidence.get(connection.cursor(), row[0])
     assert item is not None and isinstance(item.content, dict)
     return item.content
+
+
+class ProtocolRules:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+
+    def evaluate(
+        self, proposal: dict[str, object], options: list[dict[str, object]], scope: Any
+    ) -> list[dict[str, object]]:
+        result = copy.deepcopy(options)
+        if self.fail:
+            result[0]["feasible"] = False
+        return result
+
+
+class ConnectorServiceValidator:
+    def validate(self, token: str) -> ServiceIdentity:
+        return ServiceIdentity("decision-service", "local", "connector-test")
+
+
+@pytest.fixture
+def protocol_connectors(
+    connector_host_sql_connections: Callable[[], mssql_python.Connection],
+    tmp_path: Path,
+) -> Any:
+    token_file = tmp_path / "connector-token"
+    token_file.write_text("service-token", encoding="utf-8")
+    app = create_connector_app(
+        connector=SqlReadConnector(connector_host_sql_connections),
+        service_validator=ConnectorServiceValidator(),
+    )
+    with TestClient(app, base_url="https://connector-host") as client:
+        connector_client = ConnectorClient("https://connector-host", token_file, client=client)
+        yield connector_client
+        connector_client.close()
+
+
+def _seed_protocol_record(
+    sql_connections: Callable[[], mssql_python.Connection], object_id: str
+) -> None:
+    connection = sql_connections()
+    connection.cursor().execute(
+        "INSERT INTO sample.record (object_id, source_id, organisational_unit, data_class, "
+        "restrictions, version, planned_effort, handoff_id, author, committed_at, fields) "
+        "VALUES (?, 'sample-record', 'unit-7', 1, '[]', 1, 5, NULL, 'seed', "
+        "TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00'), '{\"plannedEffort\":5}')",
+        object_id,
+    )
+    connection.commit()
+
+
+def _protocol_submission(object_id: str, *, value: int = 6, version: str = "1") -> dict[str, Any]:
+    proposal = _proposal()
+    proposal["citations"] = []
+    proposal["inputSnapshot"]["baseVersions"] = [{"object": object_id, "version": version}]
+    proposal["options"][0]["values"][0]["value"] = value
+    return proposal
+
+
+def _sample_commit(
+    connection_factory: Callable[[], mssql_python.Connection],
+    *,
+    object_id: str,
+    value: int,
+    handoff_id: str | None,
+) -> str:
+    script = ROOT / "samples/hello-world/commit_sample_change.py"
+    spec = importlib.util.spec_from_file_location("m25_sample_committer", script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Sample committer unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.commit_sample_change(
+        connection_factory(), changes={object_id: {"plannedEffort": value}}, handoff_id=handoff_id
+    )
+
+
+def _approve_and_hand_off(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    *,
+    object_id: str,
+    now: datetime,
+    submission: dict[str, Any],
+    connectors: ConnectorClient,
+    rules: ProtocolRules | None = None,
+) -> tuple[str, str, dict[str, Any], dict[str, Any], Cancellations]:
+    case_id, decision_id = _queued_decision(
+        unit_sql_connections, decision_types, submission=submission, now=now
+    )
+    connection = unit_sql_connections["decision-service"]()
+    proposal = _queued_proposal(connection, decision_id)
+    _approve(
+        connection,
+        decision_id,
+        proposal,
+        _person(f"approver-{uuid4().hex}"),
+        decision_types,
+        now=now,
+    )
+    cancellations = Cancellations()
+    handoff = recheck.recheck_and_hand_off(
+        connection,
+        AuditWriter(ManualClock(now)),
+        decision_id,
+        connectors=connectors,
+        rules=rules or ProtocolRules(),
+        cancellations=cancellations,
+        now=now,
+    )
+    assert handoff is not None
+    return case_id, decision_id, proposal, handoff, cancellations
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_state"),
+    [
+        ("approved", "Closed"),
+        ("deviation", "CommittedWithDeviation"),
+        ("conflict", "Conflict"),
+        ("unknown", "OutcomeUnknown"),
+    ],
+)
+def test_recheck_readback_and_reconciliation_use_committer_evidence(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    sample_committer_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    protocol_connectors: ConnectorClient,
+    outcome: str,
+    expected_state: str,
+) -> None:
+    """Reconcile only database change evidence, sections 5.3 and 5.4."""
+    now = datetime.now(UTC)
+    object_id = f"m25:{uuid4().hex}"
+    _seed_protocol_record(sql_connections, object_id)
+    _case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
+        unit_sql_connections,
+        decision_types,
+        object_id=object_id,
+        now=now,
+        submission=_protocol_submission(object_id),
+        connectors=protocol_connectors,
+    )
+    if outcome == "conflict":
+        _sample_commit(
+            sample_committer_sql_connections,
+            object_id=object_id,
+            value=5,
+            handoff_id=None,
+        )
+    if outcome != "unknown":
+        value = 8 if outcome == "deviation" else 6
+        _sample_commit(
+            sample_committer_sql_connections,
+            object_id=object_id,
+            value=value,
+            handoff_id=handoff["handoffId"],
+        )
+    connection = unit_sql_connections["decision-service"]()
+    next_poll_at = (
+        connection.cursor()
+        .execute(
+            "SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?",
+            handoff["handoffId"],
+        )
+        .fetchone()[0]
+    )
+    poll_time = next_poll_at + timedelta(seconds=1)
+    if outcome == "unknown":
+        deadline = (
+            connection.cursor()
+            .execute(
+                "SELECT readback_deadline FROM ops.handoff WHERE handoff_id = ?",
+                handoff["handoffId"],
+            )
+            .fetchone()[0]
+        )
+        poll_time = deadline + timedelta(seconds=1)
+    clock = ManualClock(poll_time)
+    processed = readback.poll_due(
+        connection,
+        AuditWriter(clock),
+        connectors=protocol_connectors,
+        cancellations=cancellations,
+        now=clock.now(),
+    )
+    assert processed == 1
+    state = (
+        connection.cursor()
+        .execute("SELECT state FROM ops.decision WHERE decision_id = ?", decision_id)
+        .fetchone()[0]
+    )
+    assert state == expected_state
+    assert (
+        connection.cursor()
+        .execute("SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?", handoff["handoffId"])
+        .fetchone()[0]
+        is None
+    )
+    assert (
+        readback.poll_due(
+            connection,
+            AuditWriter(clock),
+            connectors=protocol_connectors,
+            cancellations=cancellations,
+            now=clock.now() + timedelta(minutes=1),
+        )
+        == 0
+    )
+    if outcome == "approved":
+        audit_versions = (
+            sql_connections()
+            .cursor()
+            .execute(
+                "SELECT event_type, versions FROM log.audit_record WHERE decision_id = ? "
+                "AND event_type IN ('decision.rechecked', 'handoff.invalidated', "
+                "'readback.observed')",
+                decision_id,
+            )
+            .fetchall()
+        )
+        assert {row[0] for row in audit_versions} >= {
+            "decision.rechecked",
+            "handoff.invalidated",
+            "readback.observed",
+        }
+        assert all(json.loads(row[1]) == _proposal_body["versions"] for row in audit_versions)
+
+
+@pytest.mark.parametrize("failure", ["changed-base", "rules", "unreachable"])
+def test_recheck_failure_supersedes_or_leaves_approval_pending(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    protocol_connectors: ConnectorClient,
+    tmp_path: Path,
+    failure: str,
+) -> None:
+    now = datetime.now(UTC)
+    object_id = f"m25:{uuid4().hex}"
+    _seed_protocol_record(sql_connections, object_id)
+    case_id, decision_id = _queued_decision(
+        unit_sql_connections,
+        decision_types,
+        submission=_protocol_submission(object_id),
+        now=now,
+    )
+    connection = unit_sql_connections["decision-service"]()
+    proposal = _queued_proposal(connection, decision_id)
+    _approve(
+        connection,
+        decision_id,
+        proposal,
+        _person(f"approver-{uuid4().hex}"),
+        decision_types,
+        now=now,
+    )
+    if failure == "changed-base":
+        admin = sql_connections()
+        admin.cursor().execute(
+            "UPDATE sample.record SET version = 2 WHERE object_id = ?", object_id
+        )
+        admin.commit()
+    rules: ProtocolRules = ProtocolRules(fail=failure == "rules")
+    connectors = protocol_connectors
+    if failure == "unreachable":
+
+        class Unavailable:
+            def read(self, query: Any, scope: Any) -> Any:
+                raise ContentFreeError("source-unavailable")
+
+            def read_back(self, match: Any) -> Any:
+                raise ContentFreeError("source-unavailable")
+
+            def changes(self, since: Any) -> Any:
+                raise ContentFreeError("source-unavailable")
+
+        app = create_connector_app(
+            connector=Unavailable(), service_validator=ConnectorServiceValidator()
+        )
+        client = TestClient(app, base_url="https://connector-host", raise_server_exceptions=False)
+        token_file = tmp_path / "unavailable-connector-token"
+        token_file.write_text("service-token", encoding="utf-8")
+        connectors = ConnectorClient("https://connector-host", token_file, client=client)
+    try:
+        result = recheck.recheck_and_hand_off(
+            connection,
+            AuditWriter(ManualClock(now)),
+            decision_id,
+            connectors=connectors,
+            rules=rules,
+            cancellations=Cancellations(),
+            now=now,
+        )
+    finally:
+        if connectors is not protocol_connectors:
+            connectors.close()
+            client.close()
+            token_file.unlink(missing_ok=True)
+    state = (
+        connection.cursor()
+        .execute("SELECT state FROM ops.decision WHERE decision_id = ?", decision_id)
+        .fetchone()[0]
+    )
+    assert result is None
+    assert state == ("Approved" if failure == "unreachable" else "Proposed")
+    if failure != "unreachable":
+        assert (
+            connection.cursor()
+            .execute("SELECT reason FROM ops.run_request WHERE decision_id = ?", decision_id)
+            .fetchone()[0]
+            == "supersession"
+        )
+
+
+def test_correction_creates_a_new_version_after_deviation(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    sample_committer_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    protocol_connectors: ConnectorClient,
+) -> None:
+    now = datetime.now(UTC)
+    object_id = f"m25:{uuid4().hex}"
+    _seed_protocol_record(sql_connections, object_id)
+    case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
+        unit_sql_connections,
+        decision_types,
+        object_id=object_id,
+        now=now,
+        submission=_protocol_submission(object_id),
+        connectors=protocol_connectors,
+    )
+    _sample_commit(
+        sample_committer_sql_connections,
+        object_id=object_id,
+        value=8,
+        handoff_id=handoff["handoffId"],
+    )
+    connection = unit_sql_connections["decision-service"]()
+    clock = ManualClock(now + timedelta(seconds=61))
+    readback.poll_due(
+        connection,
+        AuditWriter(clock),
+        connectors=protocol_connectors,
+        cancellations=cancellations,
+        now=clock.now(),
+    )
+    version_before = (
+        connection.cursor()
+        .execute("SELECT current_version FROM ops.decision WHERE decision_id = ?", decision_id)
+        .fetchone()[0]
+    )
+    sequence = (
+        connection.cursor()
+        .execute("SELECT state_sequence FROM ops.decision WHERE decision_id = ?", decision_id)
+        .fetchone()[0]
+    )
+    reconciliation_commands.dispose(
+        connection,
+        AuditWriter(clock),
+        decision_id,
+        handoff_id=handoff["handoffId"],
+        request={"handoffId": handoff["handoffId"], "outcome": "correction"},
+        identity=_person(f"approver-{uuid4().hex}"),
+        decision_types=decision_types,
+        contracts_dir=CONTRACTS,
+        clock=clock,
+        cancellations=cancellations,
+        rules=ProtocolRules(),
+        expected_sequence=sequence,
+    )
+    row = (
+        connection.cursor()
+        .execute(
+            "SELECT state, current_version FROM ops.decision WHERE decision_id = ?", decision_id
+        )
+        .fetchone()
+    )
+    assert tuple(row) == ("Proposed", version_before)
+    assert (
+        connection.cursor()
+        .execute(
+            "SELECT invalidation_reason FROM ops.handoff WHERE handoff_id = ?",
+            handoff["handoffId"],
+        )
+        .fetchone()[0]
+        == "superseded"
+    )
+    request_id = (
+        connection.cursor()
+        .execute(
+            "SELECT run_request_id FROM ops.run_request "
+            "WHERE decision_id = ? AND reason = 'correction'",
+            decision_id,
+        )
+        .fetchone()[0]
+    )
+    run_id = _open_run(
+        connection,
+        case_id,
+        decision_types[("hello-decision", 1)],
+        request_id=str(request_id),
+        decision_types=decision_types,
+        now=clock.now(),
+    )
+    corrected = _submit(
+        connection,
+        run_id,
+        _protocol_submission(object_id, version="2", value=7),
+        decision_types,
+        cancellations,
+        now=clock.now(),
+    )
+    assert corrected["version"] == version_before + 1
+    assert corrected["inputSnapshot"]["baseVersions"] == [{"object": object_id, "version": "2"}]
+
+
+def test_committer_confirmation_schedules_one_readback(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    sample_committer_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    protocol_connectors: ConnectorClient,
+) -> None:
+    now = datetime.now(UTC)
+    object_id = f"m25:{uuid4().hex}"
+    _seed_protocol_record(sql_connections, object_id)
+    _case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
+        unit_sql_connections,
+        decision_types,
+        object_id=object_id,
+        now=now,
+        submission=_protocol_submission(object_id),
+        connectors=protocol_connectors,
+    )
+    connection = unit_sql_connections["decision-service"]()
+    deadline = (
+        connection.cursor()
+        .execute(
+            "SELECT readback_deadline FROM ops.handoff WHERE handoff_id = ?",
+            handoff["handoffId"],
+        )
+        .fetchone()[0]
+    )
+    clock = ManualClock(deadline + timedelta(seconds=1))
+    readback.poll_due(
+        connection,
+        AuditWriter(clock),
+        connectors=protocol_connectors,
+        cancellations=cancellations,
+        now=clock.now(),
+    )
+    sequence = (
+        connection.cursor()
+        .execute("SELECT state_sequence FROM ops.decision WHERE decision_id = ?", decision_id)
+        .fetchone()[0]
+    )
+    reconciliation_commands.confirm(
+        connection,
+        AuditWriter(clock),
+        decision_id,
+        handoff_id=handoff["handoffId"],
+        request={
+            "handoffId": handoff["handoffId"],
+            "outcome": "committed",
+            "recordRef": object_id,
+        },
+        identity=_person("committer-1", "HelloCommitter"),
+        decision_types=decision_types,
+        contracts_dir=CONTRACTS,
+        clock=clock,
+        cancellations=cancellations,
+        expected_sequence=sequence,
+    )
+    _sample_commit(
+        sample_committer_sql_connections,
+        object_id=object_id,
+        value=6,
+        handoff_id=handoff["handoffId"],
+    )
+    assert (
+        readback.poll_due(
+            connection,
+            AuditWriter(clock),
+            connectors=protocol_connectors,
+            cancellations=cancellations,
+            now=clock.now(),
+        )
+        == 1
+    )
+    assert (
+        connection.cursor()
+        .execute("SELECT state FROM ops.decision WHERE decision_id = ?", decision_id)
+        .fetchone()[0]
+        == "Closed"
+    )
+    assert (
+        readback.poll_due(
+            connection,
+            AuditWriter(clock),
+            connectors=protocol_connectors,
+            cancellations=cancellations,
+            now=clock.now() + timedelta(minutes=1),
+        )
+        == 0
+    )
+
+
+def test_observed_commit_supersedes_dependent_open_decision(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    sample_committer_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    protocol_connectors: ConnectorClient,
+) -> None:
+    now = datetime.now(UTC)
+    object_id = f"m25:{uuid4().hex}"
+    _seed_protocol_record(sql_connections, object_id)
+    _case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
+        unit_sql_connections,
+        decision_types,
+        object_id=object_id,
+        now=now,
+        submission=_protocol_submission(object_id),
+        connectors=protocol_connectors,
+    )
+    _case_id, dependent_id = _queued_decision(
+        unit_sql_connections,
+        decision_types,
+        submission=_protocol_submission(object_id),
+        now=now,
+    )
+    dependent_proposal = _queued_proposal(unit_sql_connections["decision-service"](), dependent_id)
+    assert dependent_proposal["inputSnapshot"]["baseVersions"] == [
+        {"object": object_id, "version": "1"}
+    ]
+    _sample_commit(
+        sample_committer_sql_connections,
+        object_id=object_id,
+        value=6,
+        handoff_id=handoff["handoffId"],
+    )
+    clock = ManualClock(now + timedelta(seconds=61))
+    connection = unit_sql_connections["decision-service"]()
+    assert (
+        readback.poll_due(
+            connection,
+            AuditWriter(clock),
+            connectors=protocol_connectors,
+            cancellations=cancellations,
+            now=clock.now(),
+        )
+        == 1
+    )
+    cursor = connection.cursor()
+    dependent_version = cursor.execute(
+        "SELECT status FROM ops.proposal_version WHERE decision_id = ? AND version = 1",
+        dependent_id,
+    ).fetchone()[0]
+    assert dependent_version == "superseded"
+    assert (
+        cursor.execute(
+            "SELECT COUNT(*) FROM ops.run_request WHERE decision_id = ? "
+            "AND reason = 'supersession'",
+            dependent_id,
+        ).fetchone()[0]
+        == 1
+    )
+
+
+def test_late_commit_conflicts_with_superseded_handoff_and_supersedes_current_version(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    sample_committer_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    protocol_connectors: ConnectorClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    object_id = f"m25:{uuid4().hex}"
+    _seed_protocol_record(sql_connections, object_id)
+    case_id, decision_id, _proposal_body, earlier_handoff, cancellations = _approve_and_hand_off(
+        unit_sql_connections,
+        decision_types,
+        object_id=object_id,
+        now=now,
+        submission=_protocol_submission(object_id, value=6),
+        connectors=protocol_connectors,
+    )
+    connection = unit_sql_connections["decision-service"]()
+    request_id = supersession.supersede(
+        connection,
+        decision_id=decision_id,
+        reason="correction",
+        writer=AuditWriter(ManualClock(now)),
+        clock=ManualClock(now),
+        cancellations=cancellations,
+    )
+    assert (
+        connection.cursor()
+        .execute(
+            "SELECT invalidation_reason FROM ops.handoff WHERE handoff_id = ?",
+            earlier_handoff["handoffId"],
+        )
+        .fetchone()[0]
+        == "superseded"
+    )
+    run_id = _open_run(
+        connection,
+        case_id,
+        decision_types[("hello-decision", 1)],
+        request_id=request_id,
+        decision_types=decision_types,
+        now=now,
+    )
+    current_proposal = _submit(
+        connection,
+        run_id,
+        _protocol_submission(object_id, value=7),
+        decision_types,
+        cancellations,
+        now=now,
+    )
+    _approve(
+        connection,
+        decision_id,
+        current_proposal,
+        _person(f"approver-{uuid4().hex}"),
+        decision_types,
+        now=now,
+    )
+    current_handoff = recheck.recheck_and_hand_off(
+        connection,
+        AuditWriter(ManualClock(now)),
+        decision_id,
+        connectors=protocol_connectors,
+        rules=ProtocolRules(),
+        cancellations=cancellations,
+        now=now,
+    )
+    assert current_handoff is not None
+    _sample_commit(
+        sample_committer_sql_connections,
+        object_id=object_id,
+        value=6,
+        handoff_id=None,
+    )
+    next_poll_at = (
+        connection.cursor()
+        .execute(
+            "SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?",
+            current_handoff["handoffId"],
+        )
+        .fetchone()[0]
+    )
+    poll_time = next_poll_at + timedelta(seconds=1)
+    window_config = copy.deepcopy(decision_types[("hello-decision", 1)])
+    window_config["readBack"] = {
+        "matchingRule": "object-user-time-window",
+        "pollingIntervalSeconds": 60,
+        "deadlineSeconds": 7200,
+    }
+    monkeypatch.setattr(readback, "_configuration", lambda _proposal: window_config)
+    assert readback.poll_due(
+        connection,
+        AuditWriter(ManualClock(poll_time)),
+        connectors=protocol_connectors,
+        cancellations=cancellations,
+        now=poll_time,
+    ) in {1, 2}
+    assert (
+        connection.cursor()
+        .execute(
+            "SELECT outcome FROM ops.reconciliation WHERE handoff_id = ?",
+            earlier_handoff["handoffId"],
+        )
+        .fetchone()[0]
+        == "conflict"
+    )
+    assert (
+        connection.cursor()
+        .execute("SELECT state FROM ops.decision WHERE decision_id = ?", decision_id)
+        .fetchone()[0]
+        == "Proposed"
+    )
+    assert (
+        connection.cursor()
+        .execute(
+            "SELECT status FROM ops.proposal_version WHERE decision_id = ? AND version = 2",
+            decision_id,
+        )
+        .fetchone()[0]
+        == "superseded"
+    )
 
 
 @pytest.mark.parametrize("requester_kind", ["opener", "trigger"])
