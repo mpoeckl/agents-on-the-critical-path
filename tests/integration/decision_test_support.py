@@ -1,6 +1,8 @@
 """Shared decision protocol fixtures for integration tests."""
 
+import json
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 import mssql_python
 from critical_path.security.service_tokens import ServiceIdentity
@@ -11,6 +13,51 @@ class ConnectorServiceValidator:
 
     def validate(self, token: str) -> ServiceIdentity:
         return ServiceIdentity("decision-service", "local", "connector-test")
+
+
+class UnitServiceValidator:
+    """Provide a fake service identity whose unit is the bearer token."""
+
+    def validate(self, token: str) -> ServiceIdentity:
+        return ServiceIdentity(token, "local", "service-test")
+
+
+def seed_hello_record(
+    sql_connections: Callable[[], mssql_python.Connection],
+    object_id: str,
+    *,
+    unit: str = "unit-7",
+    options: tuple[tuple[str, int], ...] = (("OPT-1", 6), ("OPT-2", 9), ("OPT-3", 12)),
+    as_of_age_seconds: int | None = 86400,
+    reporters: tuple[str, ...] = ("partner-017",),
+    data_class: int = 1,
+    restrictions: tuple[str, ...] = (),
+) -> None:
+    """Seed the hello-world reference record shape for integration tests."""
+    fields: dict[str, object] = {
+        "plannedEffort": 5,
+        "reporters": list(reporters),
+        "options": [
+            {"optionId": option_id, "effortHours": effort_hours}
+            for option_id, effort_hours in options
+        ],
+    }
+    if as_of_age_seconds is not None:
+        as_of = datetime.now(UTC) - timedelta(seconds=as_of_age_seconds)
+        fields["asOf"] = as_of.isoformat()
+    connection = sql_connections()
+    connection.cursor().execute(
+        "INSERT INTO sample.record (object_id, source_id, organisational_unit, data_class, "
+        "restrictions, version, planned_effort, handoff_id, author, committed_at, fields) "
+        "VALUES (?, 'sample-record', ?, ?, ?, 1, 5, NULL, 'seed', "
+        "TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00'), ?)",
+        object_id,
+        unit,
+        data_class,
+        json.dumps(restrictions),
+        json.dumps(fields),
+    )
+    connection.commit()
 
 
 def seed_protocol_record(
