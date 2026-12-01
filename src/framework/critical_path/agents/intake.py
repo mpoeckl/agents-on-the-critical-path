@@ -18,7 +18,7 @@ from critical_path.agents.execution import _release_lock, _run_lock, execute_run
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.core.clock import Clock, utc_timestamp
 from critical_path.core.errors import ContentFreeError
-from critical_path.core.ids import IdPrefix, accept_or_generate, is_generated_id
+from critical_path.core.ids import IdPrefix, accept_or_generate, is_generated_id, new_id
 from critical_path.decision_log._database import Cursor
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
@@ -165,7 +165,7 @@ def process_next_entry(
     contracts_directory: str | Path = "contracts",
     checkpoint_storage_factory: Callable[[str, str], CheckpointStorage] | None = None,
 ) -> str | None:
-    """Apply one candidate atomically and start its run after commit, sections 4.11 and 7.6."""
+    """Apply one inbox entry and start a new candidate run after commit, sections 4.11 and 7.6."""
     latest: dict[str, WorkflowDefinition] = {}
     for candidate_definition in definitions.values():
         old = latest.get(candidate_definition.workflow)
@@ -181,9 +181,8 @@ def process_next_entry(
                 connection.cursor(), _current_type(decision_types, item.decision_type)
             ).intake
         }
+        message_types.add("connector-change")
         connection.rollback()
-        if not message_types:
-            return None
         entry = inbox.claim(
             connection, holder=holder, now=clock.now(), source=source, message_types=message_types
         )
@@ -191,6 +190,44 @@ def process_next_entry(
             return None
         writer = AuditWriter(clock)
         try:
+            if entry.message_type == "connector-change":
+                message = entry.message
+                object_id = message.get("objectId")
+                version = message.get("versionAfter")
+                if (
+                    not isinstance(object_id, str)
+                    or not object_id
+                    or not isinstance(version, str)
+                    or not version
+                ):
+                    raise ContentFreeError("validation-unavailable")
+                if "referenceField" in message:
+                    if (
+                        not isinstance(message["referenceField"], str)
+                        or not message["referenceField"]
+                    ):
+                        raise ContentFreeError("validation-unavailable")
+                    outcome = "handoff-commit"
+                else:
+                    registration.report_object_changes({object_id: version})
+                    outcome = "reported"
+                cursor = connection.cursor()
+                writer.append(
+                    cursor,
+                    AuditRecord(
+                        chain_id="unit:workflow-host",
+                        event_type="signal.received",
+                        zone="local",
+                        correlation_id=new_id(IdPrefix.CORRELATION),
+                        actor={"type": "system", "ref": "workflow-host"},
+                        versions={},
+                        evidence=(),
+                        outcome=outcome,
+                    ),
+                )
+                inbox.complete(cursor, entry, status="applied", now=clock.now())
+                connection.commit()
+                return "applied"
             definition = active(definitions, entry.message_type)
             if definition is None:
                 raise ContentFreeError("validation-unavailable")
