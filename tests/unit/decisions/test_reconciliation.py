@@ -1,4 +1,8 @@
-from critical_path.decisions.reconciliation import ReconciliationOutcome, classify
+from critical_path.decisions.reconciliation import (
+    ReconciliationOutcome,
+    attribute_late_candidates,
+    classify,
+)
 
 HANDOFF = {
     "handoffId": "ho-1",
@@ -101,6 +105,27 @@ def test_candidate_matching_an_earlier_handoff_is_a_conflict_without_reference()
     )
 
 
+def test_late_candidate_is_removed_or_marked_ambiguous() -> None:
+    earlier = HANDOFF
+    current = {
+        **HANDOFF,
+        "change": [{"object": "record:1", "field": "plannedEffort", "value": 8}],
+    }
+    candidates, late, ambiguous = attribute_late_candidates(current, [CANDIDATE], [earlier])
+    assert candidates == []
+    assert late == [(CANDIDATE, earlier)]
+    assert not ambiguous
+
+    overlapping = {
+        **current,
+        "change": [{"object": "record:1", "field": "plannedEffort", "value": 6}],
+    }
+    candidates, late, ambiguous = attribute_late_candidates(overlapping, [CANDIDATE], [earlier])
+    assert candidates == []
+    assert late == []
+    assert ambiguous
+
+
 def test_classification_is_per_object_and_ignores_fields_of_other_objects() -> None:
     handoff = {
         **HANDOFF,
@@ -131,4 +156,14 @@ def test_classification_is_per_object_and_ignores_fields_of_other_objects() -> N
     )
     assert classify(handoff, [first, second], deadline_passed=True) == (
         ReconciliationOutcome.COMMITTED_AS_APPROVED
+    )
+    unexpected_field = {
+        **first,
+        "changedFields": [
+            {"object": "record:1", "field": "plannedEffort", "value": 6},
+            {"object": "record:1", "field": "unexpected", "value": 1},
+        ],
+    }
+    assert classify(handoff, [unexpected_field, second], deadline_passed=True) == (
+        ReconciliationOutcome.COMMITTED_WITH_DEVIATION
     )

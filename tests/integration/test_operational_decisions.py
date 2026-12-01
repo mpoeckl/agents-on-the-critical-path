@@ -1203,7 +1203,11 @@ def test_recheck_readback_and_reconciliation_use_committer_evidence(
             handoff_id=handoff["handoffId"],
         )
     connection = unit_sql_connections["decision-service"]()
-    poll_time = now + timedelta(seconds=61)
+    next_poll_at = connection.cursor().execute(
+        "SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?",
+        current_handoff["handoffId"],
+    ).fetchone()[0]
+    poll_time = next_poll_at + timedelta(seconds=1)
     if outcome == "unknown":
         deadline = (
             connection.cursor()
@@ -1343,7 +1347,7 @@ def test_correction_creates_a_new_version_after_deviation(
     now = datetime.now(UTC)
     object_id = f"m25:{uuid4().hex}"
     _seed_protocol_record(sql_connections, object_id)
-    _case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
+    case_id, decision_id, _proposal_body, handoff, cancellations = _approve_and_hand_off(
         unit_sql_connections,
         decision_types,
         object_id=object_id,
@@ -1397,7 +1401,7 @@ def test_correction_creates_a_new_version_after_deviation(
         )
         .fetchone()
     )
-    assert tuple(row) == ("Proposed", version_before + 1)
+    assert tuple(row) == ("Proposed", version_before)
     assert (
         connection.cursor()
         .execute(
@@ -1407,6 +1411,33 @@ def test_correction_creates_a_new_version_after_deviation(
         .fetchone()[0]
         == "superseded"
     )
+    request_id = (
+        connection.cursor()
+        .execute(
+            "SELECT run_request_id FROM ops.run_request "
+            "WHERE decision_id = ? AND reason = 'correction'",
+            decision_id,
+        )
+        .fetchone()[0]
+    )
+    run_id = _open_run(
+        connection,
+        case_id,
+        decision_types[("hello-decision", 1)],
+        request_id=str(request_id),
+        decision_types=decision_types,
+        now=clock.now(),
+    )
+    corrected = _submit(
+        connection,
+        run_id,
+        _protocol_submission(object_id, version="2", value=7),
+        decision_types,
+        cancellations,
+        now=clock.now(),
+    )
+    assert corrected["version"] == version_before + 1
+    assert corrected["inputSnapshot"]["baseVersions"] == [{"object": object_id, "version": "2"}]
 
 
 def test_committer_confirmation_schedules_one_readback(
@@ -1498,6 +1529,112 @@ def test_committer_confirmation_schedules_one_readback(
         )
         == 0
     )
+
+
+def test_late_commit_conflicts_with_superseded_handoff_and_supersedes_current_version(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    sample_committer_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    protocol_connectors: ConnectorClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    object_id = f"m25:{uuid4().hex}"
+    _seed_protocol_record(sql_connections, object_id)
+    case_id, decision_id, _proposal_body, earlier_handoff, cancellations = (
+        _approve_and_hand_off(
+            unit_sql_connections,
+            decision_types,
+            object_id=object_id,
+            now=now,
+            submission=_protocol_submission(object_id, value=6),
+            connectors=protocol_connectors,
+        )
+    )
+    connection = unit_sql_connections["decision-service"]()
+    request_id = supersession.supersede(
+        connection,
+        decision_id=decision_id,
+        reason="correction",
+        writer=AuditWriter(ManualClock(now)),
+        clock=ManualClock(now),
+        cancellations=cancellations,
+    )
+    assert connection.cursor().execute(
+        "SELECT invalidation_reason FROM ops.handoff WHERE handoff_id = ?",
+        earlier_handoff["handoffId"],
+    ).fetchone()[0] == "superseded"
+    run_id = _open_run(
+        connection,
+        case_id,
+        decision_types[("hello-decision", 1)],
+        request_id=request_id,
+        decision_types=decision_types,
+        now=now,
+    )
+    current_proposal = _submit(
+        connection,
+        run_id,
+        _protocol_submission(object_id, value=7),
+        decision_types,
+        cancellations,
+        now=now,
+    )
+    _approve(
+        connection,
+        decision_id,
+        current_proposal,
+        _person(f"approver-{uuid4().hex}"),
+        decision_types,
+        now=now,
+    )
+    current_handoff = recheck.recheck_and_hand_off(
+        connection,
+        AuditWriter(ManualClock(now)),
+        decision_id,
+        connectors=protocol_connectors,
+        rules=ProtocolRules(),
+        cancellations=cancellations,
+        now=now,
+    )
+    assert current_handoff is not None
+    _sample_commit(
+        sample_committer_sql_connections,
+        object_id=object_id,
+        value=6,
+        handoff_id=None,
+    )
+    next_poll_at = connection.cursor().execute(
+        "SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?",
+        current_handoff["handoffId"],
+    ).fetchone()[0]
+    poll_time = next_poll_at + timedelta(seconds=1)
+    window_config = copy.deepcopy(decision_types[("hello-decision", 1)])
+    window_config["readBack"] = {
+        "matchingRule": "object-user-time-window",
+        "pollingIntervalSeconds": 60,
+        "deadlineSeconds": 7200,
+    }
+    monkeypatch.setattr(readback, "_configuration", lambda _proposal: window_config)
+    assert readback.poll_due(
+        connection,
+        AuditWriter(ManualClock(poll_time)),
+        connectors=protocol_connectors,
+        cancellations=cancellations,
+        now=poll_time,
+    ) == 1
+    assert connection.cursor().execute(
+        "SELECT outcome FROM ops.reconciliation WHERE handoff_id = ?",
+        earlier_handoff["handoffId"],
+    ).fetchone()[0] == "conflict"
+    assert connection.cursor().execute(
+        "SELECT state FROM ops.decision WHERE decision_id = ?", decision_id
+    ).fetchone()[0] == "Proposed"
+    assert connection.cursor().execute(
+        "SELECT status FROM ops.proposal_version WHERE decision_id = ? AND version = 2",
+        decision_id,
+    ).fetchone()[0] == "superseded"
 
 
 @pytest.mark.parametrize("requester_kind", ["opener", "trigger"])

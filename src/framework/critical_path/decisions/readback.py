@@ -595,6 +595,7 @@ def poll_due(
                 if not isinstance(raw_prior_version, int):
                     raise ContentFreeError("refused:database-error")
                 prior_version = raw_prior_version
+                prior_objects = {item["object"] for item in earlier_handoff.get("baseVersions", [])}
                 parsed_candidate = CommittedChange.model_validate(candidate)
                 saved = _persist_candidates(
                     cursor,
@@ -606,10 +607,10 @@ def poll_due(
                     version=prior_version,
                     sequence=decision[1],
                     unit=str(raw_unit),
-                    objects=set(object_ids),
+                    objects=prior_objects,
                     candidates=[parsed_candidate],
-                    proposal=proposal,
-                    config=config,
+                    proposal=prior_proposal,
+                    config=_configuration(prior_proposal),
                     now=now,
                 )
                 if not saved:

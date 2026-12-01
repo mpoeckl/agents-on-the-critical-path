@@ -39,7 +39,8 @@ def _validate_request(
             (contracts_dir / "decision" / "reconciliation.schema.json").read_text(encoding="utf-8")
         )
         validator = Draft202012Validator(
-            schema["$defs"][definition], registry=Registry().with_resources(resources)
+            {"$ref": f"{schema['$id']}#/$defs/{definition}"},
+            registry=Registry().with_resources(resources),
         )
         result = dict(request)
         if not validator.is_valid(result):
