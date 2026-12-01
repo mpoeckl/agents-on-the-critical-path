@@ -62,7 +62,8 @@ def rank(
             if (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
-                or not math.isfinite(value)
+                or isinstance(value, float)
+                and not math.isfinite(value)
             ):
                 option_key.append((1, 0))
             else:

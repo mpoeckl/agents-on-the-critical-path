@@ -25,6 +25,7 @@ DEFINITION = {
 DECISION_TYPES = {("hello-decision", 1): {}}
 RULE_SETS = {("hello-limits", "1.2.0"): {}}
 TOOLS = {"get_reference_record", "list_hello_options"}
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def _write_definition(directory: Path, data: dict[str, Any]) -> Path:
@@ -51,6 +52,24 @@ def test_load_active_workflow_and_version_reference(tmp_path: Path) -> None:
     assert definition is not None
     assert definition.workflow == "hello-request"
     assert definition.version == 1
+    assert reference(definition) == "hello-request@1"
+
+
+def test_repository_workflow_loads_with_released_decision_and_rules() -> None:
+    from critical_path.decisions.config import load_decision_types
+    from critical_path.rules.releases import load_rule_sets
+
+    decision_types = load_decision_types(ROOT / "config" / "decision-types", ROOT / "contracts")
+    rule_sets = load_rule_sets(ROOT / "config" / "rule-sets")
+    definitions = load_workflow_definitions(
+        ROOT / "config" / "workflows",
+        decision_types=decision_types,
+        rule_sets=rule_sets,
+        tools=TOOLS,
+    )
+
+    definition = active(definitions, DEFINITION["trigger"])
+    assert definition is not None
     assert reference(definition) == "hello-request@1"
 
 

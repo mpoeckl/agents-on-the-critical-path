@@ -26,6 +26,7 @@ RELEASE = {
     "rules": [{"id": "within-limit", "mandatory": True}],
     "parameters": {"maxAgeSeconds": {"sample-record": 2592000}},
 }
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def _write_release(directory: Path, data: dict[str, Any]) -> Path:
@@ -46,6 +47,16 @@ def test_load_rule_set_and_select_highest_semver(tmp_path: Path) -> None:
         "sample-record",
     )
     assert latest(releases, "hello-limits").version == "1.10.0"
+
+
+def test_repository_rule_set_loads_with_released_decision_type() -> None:
+    from critical_path.decisions.config import load_decision_types
+
+    decision_types = load_decision_types(ROOT / "config" / "decision-types", ROOT / "contracts")
+    releases = load_rule_sets(ROOT / "config" / "rule-sets")
+
+    assert ("hello-decision", 1) in decision_types
+    assert latest(releases, "hello-limits").version == "1.2.0"
 
 
 @pytest.mark.parametrize(

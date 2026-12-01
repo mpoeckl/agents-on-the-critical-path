@@ -1,6 +1,6 @@
 # Configuration
 
-Configuration as code: every artefact here is versioned, reviewed and released through the pipeline, and every audit record names the versions that applied. A release of a decision type, rule set or workflow definition (with its ranking objective) declares what it "applies to": `new-proposals` (the default) or also `open-decisions`. Planned for the implementation phase.
+Configuration as code: every artefact here is versioned, reviewed and released through the pipeline, and every audit record names the versions that applied. A release of a decision type, rule set or workflow definition (with its ranking objective) declares what it "applies to": `new-proposals` (the default) or also `open-decisions`. The hello-world releases are `hello-limits` 1.2.0 and `hello-request` 1.
 
 | Folder | Content | Approved by |
 | --- | --- | --- |
@@ -14,6 +14,13 @@ Configuration as code: every artefact here is versioned, reviewed and released t
 | `telemetry/` | Allowlist of telemetry fields and value formats | Security |
 
 Configuration never contains secrets, real data or expected results of evaluations.
+
+The hello-world rule set uses `effortHours` values from `list_hello_options` and
+`estimate_effort`, and checks the `asOf` field of records from `sample-record`.
+Every sample reference record stores `plannedEffort` (integer hours, changed by
+the hand-off), `asOf` (UTC confirmation time), `reporters` (permitted senders)
+and `options` (catalogue entries with `optionId` and integer `effortHours`) in
+its `fields` object. See the [sample reference record](../samples/hello-world/README.md#sample-reference-record).
 
 ---
 
