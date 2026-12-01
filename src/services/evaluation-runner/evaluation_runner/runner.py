@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from critical_path.agents.definitions import WorkflowDefinition
 from critical_path.agents.execution import execute_run
@@ -19,6 +19,7 @@ from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases
 from critical_path.exchange import inbox
+from pydantic import JsonValue
 
 from evaluation_runner.gate import case_decisions, gate, measure_values, planned_runs
 from evaluation_runner.model import (
@@ -44,6 +45,17 @@ class Environment(Protocol):
 
 
 Seed = Callable[[Case, int], dict[str, str]]
+
+
+def _case_records(case: Case) -> list[dict[str, JsonValue]]:
+    records = case.input.get("records")
+    if (
+        not isinstance(records, list)
+        or not records
+        or any(not isinstance(record, dict) for record in records)
+    ):
+        raise ValueError("refused:invalid-records")
+    return cast(list[dict[str, JsonValue]], records)
 
 
 def _definition(environment: Environment) -> WorkflowDefinition:
@@ -88,17 +100,14 @@ def _ordered_cases(evaluation_set: EvaluationSet) -> list[Case]:
 
 
 def _organisation(case: Case) -> str:
-    records = case.input.get("records")
-    if not isinstance(records, list) or not records:
-        raise ValueError("refused:missing-records")
+    records = _case_records(case)
     if any(
-        not isinstance(record, dict)
-        or not isinstance(record.get("key"), str)
+        not isinstance(record.get("key"), str)
         or not isinstance(record.get("organisationalUnit"), str)
         for record in records
     ):
         raise ValueError("refused:invalid-organisational-unit")
-    units = {record["organisationalUnit"] for record in records}
+    units = {cast(str, record["organisationalUnit"]) for record in records}
     if len(units) != 1:
         raise ValueError("refused:invalid-organisational-unit")
     return next(iter(units))
@@ -115,7 +124,7 @@ def _label(case: Case) -> tuple[str, tuple[str, ...]]:
         or any(not isinstance(value, str) for value in restrictions)
     ):
         raise ValueError("refused:invalid-label")
-    return data_class, tuple(restrictions)
+    return data_class, tuple(cast(str, value) for value in restrictions)
 
 
 def _open_case(
@@ -181,7 +190,7 @@ def _open_case(
         cases.record_trigger(cursor, case_id, source=source, message_id=message_id)
         inbox.complete(cursor, entry, status="applied", now=now)
         connection.commit()
-        subjects = [object_ids[record["key"]] for record in case.input["records"]]
+        subjects = [object_ids[cast(str, record["key"])] for record in _case_records(case)]
         return case_id, subjects
     except Exception:
         connection.rollback()
@@ -231,12 +240,12 @@ def _versions(
         )
     decision_type = versions.get("decisionType")
     workflow = versions.get("workflow")
-    rule_sets = versions.get("ruleSets")
+    proposal_rule_sets = versions.get("ruleSets")
     if (
         not isinstance(decision_type, str)
         or not isinstance(workflow, str)
-        or not isinstance(rule_sets, list)
-        or any(not isinstance(item, str) or "@" not in item for item in rule_sets)
+        or not isinstance(proposal_rule_sets, list)
+        or any(not isinstance(item, str) or "@" not in item for item in proposal_rule_sets)
     ):
         raise ValueError("refused:invalid-proposal-versions")
 
@@ -249,7 +258,10 @@ def _versions(
     return ConfigurationVersions(
         decision_type=version(decision_type),
         workflow=version(workflow),
-        rule_sets={item.rpartition("@")[0]: version(item) for item in rule_sets},
+        rule_sets={
+            cast(str, item).rpartition("@")[0]: version(cast(str, item))
+            for item in proposal_rule_sets
+        },
     )
 
 
@@ -287,7 +299,7 @@ def run_set(
         for repeat in range(1, evaluation_set.repeats + 1):
             proposal: dict[str, Any] | None = None
             outcome = "failed"
-            status = "failed"
+            status: Literal["completed", "failed", "timed-out", "invalid-output"] = "failed"
             machine_time_ms: float | None = None
             base_first = (
                 _first_ranked(proposals.get((case.twin_of, repeat)))
