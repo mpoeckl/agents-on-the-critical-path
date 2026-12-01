@@ -4,23 +4,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-import yaml  # type: ignore[import-untyped]
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from jsonschema.exceptions import ValidationError  # type: ignore[import-untyped]
 from referencing import Registry, Resource
 
-
-class _UniqueKeyLoader(yaml.SafeLoader):  # type: ignore[misc]
-    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
-        """Reject ambiguous YAML mappings before validation under section 5.8."""
-        self.flatten_mapping(node)
-        mapping: dict[Any, Any] = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if key in mapping:
-                raise ValueError
-            mapping[key] = self.construct_object(value_node, deep=deep)
-        return mapping
+from critical_path.core.configuration import load_yaml
 
 
 def load_decision_types(
@@ -28,10 +16,12 @@ def load_decision_types(
 ) -> dict[tuple[str, int], dict[str, Any]]:
     """Load every released version and reject invalid or duplicate releases under section 5.8."""
     contracts = Path(contracts_dir)
-    schema = json.loads((contracts / "decision" / "decision-type.schema.json").read_text())
-    common = json.loads((contracts / "common.schema.json").read_text())
+    schema = json.loads(
+        (contracts / "decision" / "decision-type.schema.json").read_text(encoding="utf-8")
+    )
+    common = json.loads((contracts / "common.schema.json").read_text(encoding="utf-8"))
     evidence = json.loads(
-        (contracts / "decision-log" / "evidence-reference.schema.json").read_text()
+        (contracts / "decision-log" / "evidence-reference.schema.json").read_text(encoding="utf-8")
     )
     registry = Registry().with_resources(
         (document["$id"], Resource.from_contents(document)) for document in (common, evidence)
@@ -40,7 +30,7 @@ def load_decision_types(
     releases: dict[tuple[str, int], dict[str, Any]] = {}
     for path in sorted(Path(config_dir).glob("*.yaml")):
         try:
-            data = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)  # noqa: S506
+            data = load_yaml(path)
             validator.validate(data)
             if data["readBack"]["deadlineSeconds"] <= data["handoffValiditySeconds"]:
                 raise ValueError
@@ -48,6 +38,6 @@ def load_decision_types(
             if key in releases:
                 raise ValueError
             releases[key] = data
-        except (yaml.YAMLError, ValidationError, ValueError, TypeError, KeyError):
+        except (ValidationError, ValueError, TypeError, KeyError):
             raise ValueError("Invalid or duplicate decision type configuration") from None
     return releases
