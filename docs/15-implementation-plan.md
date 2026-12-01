@@ -52,7 +52,7 @@ agents-on-the-critical-path/
 │   └── telemetry/                 Allowlist of telemetry fields and value formats
 ├── src/
 │   ├── framework/                 Shared packages (section 15.4)
-│   └── services/                  One folder per deployment unit (section 15.5)
+│   └── services/                  One folder per deployment unit (section 15.5) and the shared container recipe
 ├── db/
 │   ├── local/                     Forward-only SQL migrations of the local zone database: operational store and decision log
 │   └── cloud/                     Forward-only SQL migrations of the exchange store
@@ -94,6 +94,7 @@ agents-on-the-critical-path/
 | `connectors` | Read connector and action adapter interfaces; provenance types; read-back results as `CommittedChange` |
 | `models` | Model role configuration, client profiles and OpenAI-compatible client factory |
 | `security` | Token validation for users and service accounts, access scope, data class checks, labels of generated content |
+| `service` | Shared HTTP layer of the services: application factory, correlation header, problem details, authentication of users and service accounts, role checks, health endpoints, request telemetry |
 
 ### Implementation notes
 
