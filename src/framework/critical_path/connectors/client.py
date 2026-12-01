@@ -30,6 +30,7 @@ class ConnectorClient:
         base_url: str,
         token_path: str | Path,
         *,
+        ca_path: str | Path | None = None,
         client: httpx.Client | None = None,
     ) -> None:
         """Require HTTPS and configure a non-redirecting transport under section 9.5."""
@@ -45,7 +46,12 @@ class ConnectorClient:
             raise ValueError("Connector URL must be HTTPS without credentials, query or fragment")
         self._base_url = base_url.rstrip("/")
         self._auth = ProjectedTokenAuth(token_path)
-        self._client = client or httpx.Client(timeout=5, follow_redirects=False, trust_env=False)
+        self._client = client or httpx.Client(
+            verify=str(ca_path) if ca_path is not None else True,
+            timeout=5,
+            follow_redirects=False,
+            trust_env=False,
+        )
         self._owns_client = client is None
 
     def close(self) -> None:

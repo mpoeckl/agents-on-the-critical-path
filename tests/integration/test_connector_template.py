@@ -49,7 +49,7 @@ def commit(
     expected = CommittedChange(
         commitRef=scenario["expected_ref"],
         committedAt=scenario["times"][scenario["expected_ref"]],
-        author="committer",
+        author=scenario["author"],
         changedFields=(
             ChangedField(object=visible, field="plannedEffort", value=7),
             ChangedField(object=other, field="plannedEffort", value=9),
@@ -67,7 +67,7 @@ def commit(
     intervening = CommittedChange(
         commitRef=scenario["intervening_ref"],
         committedAt=scenario["times"][scenario["intervening_ref"]],
-        author="other-committer",
+        author=scenario["other_author"],
         changedFields=(ChangedField(object=visible, field="plannedEffort", value=11),),
         versionsBefore=(ObjectVersion(object=visible, version="2"),),
         versionsAfter=(ObjectVersion(object=visible, version="3"),),

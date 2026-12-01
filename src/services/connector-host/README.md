@@ -27,8 +27,10 @@ and its idempotent inbox belong to the consumer.
 Read-back selects commits by hand-off reference or by objects and time window,
 optionally constrained by author, never by field values. It returns all records
 in every matching commit, grouped by commit reference. The separate sample
-committer is an administrative script, not a connector-host operation. Its
-author and timestamp are sample approximations, not production-grade evidence.
+committer is a person-operated script with a separate database role, not a
+connector-host operation. It records the original SQL login, but direct writes
+under that role can bypass the script; its author and timestamp are not
+tamper-proof, production-grade evidence.
 
 ## Internal API
 
@@ -45,9 +47,14 @@ Other units are refused. `/healthz` and `/readyz` are unauthenticated. Requests
 use the framework connector models: `read` accepts `query` and `scope`, `changes`
 accepts `since`, and `read-back` accepts `match`. Read-back returns committed
 change contract fields, including all object versions and changed fields.
-The host currently trusts the authenticated caller's query and scope. The
-decision-service skeleton does not yet bind a re-check to its recorded proposal
-inputs and run scope, so this sample must not be used for production re-checks.
+The permission matrix authorises routes, not individual records. In the intended
+design, connector-host applies the scope supplied on reads, tool-gateway passes
+the scope of the run token it verified, and decision-service passes the scope
+recorded for the run or approver. The sample does not independently verify the
+scope supplied to `read`, and the feed and read-back have no per-record scope
+filter. They can expose all sample changes to authorised callers. Use only
+synthetic data and trusted services; a production integration must resolve and
+enforce trusted scope for every operation before exposing protected source data.
 
 ## Configuration
 

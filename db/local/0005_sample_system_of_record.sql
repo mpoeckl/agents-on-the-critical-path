@@ -81,6 +81,17 @@ GRANT SELECT ON OBJECT::sample.change TO [connector-host];
 DENY INSERT, UPDATE, DELETE ON SCHEMA::sample TO [connector-host];
 GO
 
+IF DATABASE_PRINCIPAL_ID(N'sample-committer') IS NULL
+    CREATE ROLE [sample-committer];
+GO
+
+GRANT SELECT ON OBJECT::sample.record TO [sample-committer];
+GRANT SELECT ON OBJECT::sample.change TO [sample-committer];
+GRANT UPDATE (version, fields, planned_effort, handoff_id, author, committed_at)
+    ON OBJECT::sample.record TO [sample-committer];
+GRANT INSERT ON OBJECT::sample.change TO [sample-committer];
+GO
+
 INSERT INTO sample.record (
     object_id, source_id, organisational_unit, data_class, restrictions, version,
     planned_effort, handoff_id, author, committed_at, fields

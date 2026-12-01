@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -116,6 +117,23 @@ def test_client_uses_projected_token_and_typed_payloads(tmp_path: Path) -> None:
     assert seen[0][1] == "Bearer " + "first"
     assert seen[1][1] == "Bearer " + "second"
     assert seen[0][2]["scope"]["organisational_units"] == ["unit"]  # type: ignore[index]
+
+
+def test_client_configures_cluster_ca(tmp_path: Path) -> None:
+    ca_path = tmp_path / "ca.crt"
+    with patch("critical_path.connectors.client.httpx.Client") as factory:
+        client = ConnectorClient("https://connector", tmp_path / "token", ca_path=ca_path)
+        factory.assert_called_once_with(
+            verify=str(ca_path), timeout=5, follow_redirects=False, trust_env=False
+        )
+        client.close()
+
+    with patch("critical_path.connectors.client.httpx.Client") as factory:
+        client = ConnectorClient("https://connector", tmp_path / "token")
+        factory.assert_called_once_with(
+            verify=True, timeout=5, follow_redirects=False, trust_env=False
+        )
+        client.close()
 
 
 @pytest.mark.parametrize(

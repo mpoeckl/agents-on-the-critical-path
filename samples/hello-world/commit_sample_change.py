@@ -12,7 +12,6 @@ def commit_sample_change(
     connection: Any,
     *,
     changes: Mapping[str, Mapping[str, Any]],
-    author: str,
     handoff_id: str | None = None,
     commit_ref: str | None = None,
 ) -> str:
@@ -24,9 +23,8 @@ def commit_sample_change(
     if getattr(connection, "autocommit", False):
         raise ValueError("A non-autocommit connection is required")
     commit_ref = commit_ref if commit_ref is not None else f"sample-commit:{uuid4()}"
-    for value in (author, commit_ref):
-        if not isinstance(value, str) or not value.strip() or len(value) > 255:
-            raise ValueError("Author and commit reference must be non-empty strings")
+    if not isinstance(commit_ref, str) or not commit_ref.strip() or len(commit_ref) > 255:
+        raise ValueError("Commit reference must be a non-empty string")
     if handoff_id is not None and (
         not isinstance(handoff_id, str) or not handoff_id.strip() or len(handoff_id) > 255
     ):
@@ -90,12 +88,11 @@ def commit_sample_change(
             version_after = version_before + 1
             cursor.execute(
                 "UPDATE sample.record SET version = ?, fields = ?, planned_effort = ?, "
-                "handoff_id = ?, author = ?, committed_at = ? WHERE object_id = ?",
+                "handoff_id = ?, author = ORIGINAL_LOGIN(), committed_at = ? WHERE object_id = ?",
                 version_after,
                 current_json,
                 fields.get("plannedEffort", row[6]),
                 handoff_id,
-                author,
                 committed_at,
                 object_id,
             )
@@ -103,7 +100,8 @@ def commit_sample_change(
                 "INSERT INTO sample.change "
                 "(commit_ref, object_id, source_id, organisational_unit, data_class, "
                 "restrictions, handoff_id, committed_at, author, changed_fields, "
-                "version_before, version_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "version_before, version_after) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ORIGINAL_LOGIN(), ?, ?, ?)",
                 commit_ref,
                 object_id,
                 row[2],
@@ -112,7 +110,6 @@ def commit_sample_change(
                 row[5],
                 handoff_id,
                 committed_at,
-                author,
                 changes_json,
                 version_before,
                 version_after,
@@ -130,23 +127,18 @@ def main() -> None:
     parser.add_argument(
         "--connection-string", default=os.environ.get("SAMPLE_ADMIN_CONNECTION_STRING")
     )
-    parser.add_argument("--author", required=True)
     parser.add_argument("--handoff-id")
     parser.add_argument("--changes", required=True, help="JSON object mapping record IDs to fields")
     args = parser.parse_args()
     if not args.connection_string:
-        parser.error(
-            "Provide an administrative connection string or set SAMPLE_ADMIN_CONNECTION_STRING"
-        )
+        parser.error("Provide a committer connection string or set SAMPLE_ADMIN_CONNECTION_STRING")
     try:
         import mssql_python
 
         changes = json.loads(args.changes)
         connection = mssql_python.connect(args.connection_string, autocommit=False)
         try:
-            commit_sample_change(
-                connection, changes=changes, author=args.author, handoff_id=args.handoff_id
-            )
+            commit_sample_change(connection, changes=changes, handoff_id=args.handoff_id)
         finally:
             connection.close()
     except Exception:

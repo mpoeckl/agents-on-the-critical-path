@@ -56,9 +56,14 @@ def _utc(value: datetime) -> datetime:
 class SqlReadConnector:
     """Query the sample tables without any write or commit operations (section 11.6)."""
 
-    def __init__(self, connection_factory: Callable[[], Connection]) -> None:
-        """Use a fresh read-only connection for each operation under section 11.6."""
+    def __init__(
+        self, connection_factory: Callable[[], Connection], batch_limit: int = 500
+    ) -> None:
+        """Use fresh read-only connections and bound change batches under section 11.6."""
+        if type(batch_limit) is not int or not 1 <= batch_limit <= 2147483647:
+            raise ValueError("Batch limit must be a positive SQL integer")
         self._connection_factory = connection_factory
+        self._batch_limit = batch_limit
 
     def _select(self, sql: str, *parameters: object) -> list[Any]:
         connection = self._connection_factory()
@@ -99,7 +104,7 @@ class SqlReadConnector:
         return records
 
     def changes(self, since: FeedPosition) -> ChangeBatch:
-        """Return all changes after the position in commit order under section 11.6."""
+        """Return a bounded batch after the position in order under section 11.6."""
         value = since.value
         if not value.isascii() or not value.isdecimal() or len(value) > 19:
             raise ContentFreeError("validation")
@@ -107,7 +112,8 @@ class SqlReadConnector:
         if position > 9223372036854775807:
             raise ContentFreeError("validation")
         rows = self._select(
-            "SELECT position, object_id, version_before, version_after, committed_at "
+            f"SELECT TOP ({self._batch_limit}) position, object_id, version_before, "  # noqa: S608
+            "version_after, committed_at "
             "FROM sample.change WHERE position > ? ORDER BY position",
             position,
         )
