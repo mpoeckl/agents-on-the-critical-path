@@ -1,6 +1,7 @@
 """Run evaluation sets through the rules-only workflow, sections 14.3 and 15.7."""
 
 import json
+import math
 import os
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -258,7 +259,7 @@ def _run_timeout_seconds() -> float:
         timeout = float(value)
     except ValueError:
         raise ValueError("invalid:run-timeout") from None
-    if timeout <= 0:
+    if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("invalid:run-timeout")
     return timeout
 

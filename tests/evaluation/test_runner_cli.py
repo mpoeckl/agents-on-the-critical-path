@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from evaluation_runner import __main__ as command_line
 from evaluation_runner.gate import case_decisions, gate, measure_values, planned_runs
 from evaluation_runner.model import (
@@ -14,7 +15,12 @@ from evaluation_runner.model import (
     load_set,
 )
 from evaluation_runner.release import Approval, ReleaseRecord
-from evaluation_runner.runner import read_report, same_outcomes, write_report
+from evaluation_runner.runner import (
+    _run_timeout_seconds,
+    read_report,
+    same_outcomes,
+    write_report,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SET_PATH = ROOT / "samples" / "hello-world" / "evaluation" / "hello-v1.yaml"
@@ -84,6 +90,16 @@ def test_same_outcomes_ignores_machine_time_and_derived_measure() -> None:
     second.measure_values["machine-time"].held_out_value = 900
 
     assert same_outcomes(first, second)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "0"])
+def test_run_timeout_requires_a_positive_finite_value(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("RUN_TIMEOUT_SECONDS", value)
+
+    with pytest.raises(ValueError, match="invalid:run-timeout"):
+        _run_timeout_seconds()
 
 
 def test_gate_cli_checks_frozen_baseline_and_missed_mandatory_run(
