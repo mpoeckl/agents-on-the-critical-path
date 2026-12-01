@@ -1,0 +1,22 @@
+"""Reusable in-process workflow services for section 15.7 integration cases."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import mssql_python
+from critical_path.agents.definitions import WorkflowDefinition
+from critical_path.agents.gateway import ToolGatewayClient
+from critical_path.agents.registration import RunRegistrationClient
+
+
+@dataclass(frozen=True)
+class WorkflowServices:
+    """Bound workflow clients and releases for an integration-test identity."""
+
+    registration: RunRegistrationClient
+    gateway: ToolGatewayClient
+    decision_types: dict[tuple[str, int], dict[str, Any]]
+    rule_sets: dict[tuple[str, str], Any]
+    definitions: dict[tuple[str, int], WorkflowDefinition]
+    connection_factory: Callable[[], mssql_python.Connection]

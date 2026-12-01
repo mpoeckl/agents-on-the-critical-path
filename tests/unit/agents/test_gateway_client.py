@@ -75,6 +75,69 @@ def test_evaluate_and_rank_carry_distinct_bindings_and_rotating_tokens(token):
     assert not transport.is_closed
 
 
+def test_invoke_sends_run_binding_and_arguments(token):
+    requests = []
+    answer = {"tool": "read", "records": [], "resultHash": "sha256:" + "a" * 64}
+    run_token = "test-run"  # noqa: S105
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, json=answer)
+
+    transport = httpx.Client(transport=httpx.MockTransport(handle))
+    gateway = ToolGatewayClient("https://gateway/base", "unused", client=transport)
+
+    assert gateway.invoke("read", {"objectIds": ["case-object"]}, run_token=run_token) == answer
+    assert requests[0].url.path == "/base/internal/v1/tools/read"
+    assert requests[0].headers["Run-Token"] == run_token
+    assert requests[0].headers["Authorization"].split()[-1] == "first"
+    assert json.loads(requests[0].content) == {"arguments": {"objectIds": ["case-object"]}}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code"),
+    [
+        (401, {}, "authentication-failed"),
+        (403, {"type": "urn:problem:refused:manifest"}, "refused:manifest"),
+        (404, {"type": "urn:problem:not-found"}, "not-found"),
+        (503, {}, "tools-unavailable"),
+    ],
+)
+def test_invoke_maps_problem_responses(token, status, body, code):
+    run_token = "test-run"  # noqa: S105
+    gateway = ToolGatewayClient(
+        "https://gateway",
+        "unused",
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(status, json=body))
+        ),
+    )
+
+    with pytest.raises(ContentFreeError) as error:
+        gateway.invoke("read", {}, run_token=run_token)
+
+    assert error.value.code == code
+
+
+def test_invoke_maps_transport_errors_to_content_free_failure(token):
+    run_token = "test-run"  # noqa: S105
+
+    def handle(request):
+        raise httpx.ConnectError("sensitive transport detail", request=request)
+
+    gateway = ToolGatewayClient(
+        "https://gateway",
+        "unused",
+        client=httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+
+    with pytest.raises(ContentFreeError) as error:
+        gateway.invoke("read", {}, run_token=run_token)
+
+    assert error.value.code == "tools-unavailable"
+    assert "sensitive transport detail" not in str(error.value)
+
+
 @pytest.mark.parametrize(
     "url",
     ["http://gateway", "https://user" + "@gateway", "https://gateway/?q=1", "https://g/#f"],

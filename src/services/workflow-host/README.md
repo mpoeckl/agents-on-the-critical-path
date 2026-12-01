@@ -11,14 +11,20 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 
 ## Responsibilities
 
-- Loads released workflow definitions and runs the standard workflow for each; holds no use-case code ([workflow definition](../../../docs/11-extending-the-framework.md#workflow-definition)).
-- Runs bounded agent steps with budgets, output validation and citation checks.
+- Registers each supported case in `ops.workflow_case` and runs the active, released standard workflow for that case; holds no use-case code ([workflow definition](../../../docs/11-extending-the-framework.md#workflow-definition)).
+- Opens each run through `decision-service`, binds tool and rule calls to its run token, stores the labelled input snapshot as evidence, submits the proposal and records the outcome and trace.
+- Polls open run requests for registered, non-closed cases so supersession, correction and person-request runs use current configuration releases.
+- Uses SQL checkpoints for workflow-host runs and holds a run-scoped application lock while a run executes.
 - Validates candidate events from the inbox in one transaction with their effect, and consumes connector change feeds for signal intake in the local zone.
 - Screens and extracts partner messages in the cloud zone.
 
 ## Settings and run command
 
-`DATABASE_CONNECTION_STRING` configures the operational store. `CONFIG_DIRECTORY` selects the configuration root. Readiness checks each setting when it is present; both may be omitted for local health checks. `PORT` selects the HTTP port and defaults to `8000`.
+`DATABASE_CONNECTION_STRING` configures the operational store. `CONFIG_DIRECTORY` selects the configuration root and defaults to `config`; `CONTRACTS_DIRECTORY` selects the contracts and defaults to `contracts`. Readiness requires the decision types, rule sets and workflow definitions to load.
+
+`DECISION_SERVICE_URL` and `DECISION_SERVICE_TOKEN_FILE` configure run registration. `TOOL_GATEWAY_URL` and `TOOL_GATEWAY_TOKEN_FILE` configure run-bound tools and rules. Each client also accepts an optional `DECISION_SERVICE_CA_FILE` or `TOOL_GATEWAY_CA_FILE`. The run-request worker starts only when the database and both clients are configured. `RUN_REQUESTS_INTERVAL_SECONDS` sets its polling interval and defaults to `10`.
+
+The database, both clients and configuration may be omitted for local health checks. `PORT` selects the HTTP port and defaults to `8000`.
 
 Run the service from the repository root with `uv run --package workflow-host python -m workflow_host`.
 

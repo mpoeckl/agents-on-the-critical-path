@@ -9,6 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import mssql_python
+from critical_path.agents.checkpoints import SqlCheckpointStorage
+from critical_path.agents.definitions import load_workflow_definitions
+from critical_path.agents.execution import process_run_requests
+from critical_path.agents.gateway import ToolGatewayClient
+from critical_path.agents.registration import RunRegistrationClient
+from critical_path.core.clock import SystemClock
+from critical_path.decisions.config import load_decision_types
+from critical_path.rules.releases import load_rule_sets
 from critical_path.service import create_app
 from fastapi import FastAPI
 
@@ -36,9 +44,45 @@ def _database_ready() -> bool:
         return False
 
 
-def _configuration_ready() -> bool:
-    directory = os.environ.get("CONFIG_DIRECTORY")
-    return directory is None or bool(directory) and Path(directory).is_dir()
+def _load_configuration() -> tuple[dict, dict, dict, bool]:
+    root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
+    contracts = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
+    try:
+        if not all((root / name).is_dir() for name in ("decision-types", "rule-sets", "workflows")):
+            raise ValueError
+        decision_types = load_decision_types(root / "decision-types", contracts)
+        rule_sets = load_rule_sets(root / "rule-sets")
+        definitions = load_workflow_definitions(
+            root / "workflows",
+            decision_types=decision_types,
+            rule_sets=rule_sets,
+        )
+        return (
+            decision_types,
+            rule_sets,
+            definitions,
+            bool(decision_types and rule_sets and definitions),
+        )
+    except (OSError, ValueError, KeyError):
+        return {}, {}, {}, False
+
+
+def _configuration_ready(app: FastAPI) -> bool:
+    return app.state.configuration_valid
+
+
+def _run_requests_pass(app: FastAPI) -> None:
+    process_run_requests(
+        connection_factory=app.state.connection_factory,
+        registration=app.state.registration_client,
+        gateway=app.state.gateway_client,
+        definitions=app.state.workflow_definitions,
+        decision_types=app.state.decision_types,
+        clock=SystemClock(),
+        checkpoint_storage_factory=lambda run_id, workflow: SqlCheckpointStorage(
+            app.state.connection_factory, run_id=run_id, workflow=workflow
+        ),
+    )
 
 
 async def _worker_pass(app: FastAPI) -> None:
@@ -58,10 +102,15 @@ async def _worker_loop(app: FastAPI, interval: float) -> None:
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     tasks: list[asyncio.Task[None]] = []
-    if app.state.connection_factory is not None and app.state.background_passes:
-        interval = float(os.environ.get("WORKFLOW_HOST_INTERVAL_SECONDS", "1"))
+    if (
+        app.state.configuration_valid
+        and app.state.connection_factory is not None
+        and app.state.registration_client is not None
+        and app.state.gateway_client is not None
+    ):
+        interval = float(os.environ.get("RUN_REQUESTS_INTERVAL_SECONDS", "10"))
         if interval <= 0:
-            raise RuntimeError("Workflow host interval is invalid")
+            raise RuntimeError("Run requests interval is invalid")
         tasks.append(asyncio.create_task(_worker_loop(app, interval)))
     try:
         yield
@@ -70,19 +119,45 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        for client in (app.state.registration_client, app.state.gateway_client):
+            if client is not None:
+                client.close()
 
 
 def create() -> FastAPI:
-    """Create health-only HTTP routes and the local workflow worker."""
+    """Create the workflow host and its run requests worker under section 15.5."""
+    decision_types, rule_sets, definitions, configuration_valid = _load_configuration()
     factory = _database_connection if os.environ.get("DATABASE_CONNECTION_STRING") else None
+    registration = None
+    if os.environ.get("DECISION_SERVICE_URL") and os.environ.get("DECISION_SERVICE_TOKEN_FILE"):
+        registration = RunRegistrationClient(
+            os.environ["DECISION_SERVICE_URL"],
+            os.environ["DECISION_SERVICE_TOKEN_FILE"],
+            ca_path=os.environ.get("DECISION_SERVICE_CA_FILE"),
+        )
+    gateway = None
+    if os.environ.get("TOOL_GATEWAY_URL") and os.environ.get("TOOL_GATEWAY_TOKEN_FILE"):
+        gateway = ToolGatewayClient(
+            os.environ["TOOL_GATEWAY_URL"],
+            os.environ["TOOL_GATEWAY_TOKEN_FILE"],
+            ca_path=os.environ.get("TOOL_GATEWAY_CA_FILE"),
+        )
     app = create_app(
         "workflow-host",
         routers=[],
-        readiness_checks=[_database_ready, _configuration_ready],
+        readiness_checks=[_database_ready, lambda: _configuration_ready(app)],
         lifespan_context=_lifespan,
     )
     app.state.connection_factory = factory
-    app.state.background_passes = []
+    app.state.decision_types = decision_types
+    app.state.rule_sets = rule_sets
+    app.state.workflow_definitions = definitions
+    app.state.configuration_valid = configuration_valid
+    app.state.registration_client = registration
+    app.state.gateway_client = gateway
+    app.state.background_passes = (
+        [lambda: _run_requests_pass(app)] if factory and registration and gateway else []
+    )
     return app
 
 

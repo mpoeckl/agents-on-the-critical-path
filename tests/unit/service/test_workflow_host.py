@@ -25,6 +25,16 @@ def test_configured_configuration_is_required(monkeypatch, tmp_path) -> None:
     assert response.json()["type"] == "urn:problem:not-ready"
 
 
+def test_configuration_must_load_released_workflows(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("CONFIG_DIRECTORY", str(tmp_path))
+    monkeypatch.delenv("DATABASE_CONNECTION_STRING", raising=False)
+
+    response = TestClient(create()).get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json()["type"] == "urn:problem:not-ready"
+
+
 def test_configured_database_is_required(monkeypatch) -> None:
     monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
     monkeypatch.delenv("CONFIG_DIRECTORY", raising=False)
