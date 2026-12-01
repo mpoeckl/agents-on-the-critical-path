@@ -16,6 +16,29 @@ The hello-world sample demonstrates the framework end to end. It contains no use
 | `hello-v1` evaluation set | Four synthetic case families with expected and forbidden outcomes, including a mandatory stop ([basic tests](../../docs/15-implementation-plan.md#157-basic-tests)) |
 | Use-case canvas | The canvas of the sample; its applicability record states that the sample uses synthetic data only and makes no compliance claim |
 
+## Sample reference record
+
+The sample record stores these fields in its `fields` object:
+
+| Field | Shape and purpose |
+| --- | --- |
+| `plannedEffort` | Integer hours, changed by the hand-off |
+| `asOf` | UTC time at which the record was last confirmed |
+| `reporters` | Senders permitted to report on the record |
+| `options` | Sample catalogue entries with `optionId` and integer `effortHours` |
+
+```yaml
+fields:
+  plannedEffort: 5
+  asOf: "2026-01-01T00:00:00+00:00"
+  reporters: [partner-017]
+  options:
+    - optionId: OPT-1
+      effortHours: 6
+    - optionId: OPT-2
+      effortHours: 9
+```
+
 A script stands for the system of record's own interface when a person commits the approved change; it never runs under a workload identity.
 
 `commit_sample_change.py` is a person-operated stand-in for the system's interface, not a

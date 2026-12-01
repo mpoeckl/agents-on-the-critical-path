@@ -16,7 +16,7 @@ if [ -f pyproject.toml ]; then
   uv run pytest -m "not integration" -q
 
   if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
-    for service in decision-service connector-host action-executor; do
+    for service in decision-service connector-host action-executor tool-gateway; do
       echo "$service image"
       docker build -f src/services/Dockerfile --build-arg SERVICE="$service" \
         -t "critical-path-$service-ci" .
@@ -37,6 +37,11 @@ if [ -f pyproject.toml ]; then
       docker rm -f "$container" > /dev/null
       trap - EXIT
     done
+    echo "evaluation-runner image"
+    docker build -f src/services/Dockerfile --build-arg SERVICE=evaluation-runner \
+      -t critical-path-evaluation-runner-ci .
+    docker run --rm critical-path-evaluation-runner-ci python -m evaluation_runner --help
+    test "$(docker run --rm critical-path-evaluation-runner-ci id -u)" -ne 0
   else
     echo "Docker unavailable; service image checks skipped."
   fi

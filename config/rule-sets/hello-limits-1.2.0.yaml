@@ -1,0 +1,40 @@
+id: hello-limits
+version: 1.2.0
+appliesTo: new-proposals
+owner: HelloOwner
+safetyRelevant: false
+contract:
+  inputs:
+    - name: effortHours
+      acceptedSources: [list_hello_options, estimate_effort]
+      required: true
+    - name: asOf
+      acceptedSources: [sample-record]
+      required: true
+  method: Compare each option's effortHours with the configured upper limit and check sample-record asOf freshness.
+  owner: HelloOwner
+  output: Option feasibility and acknowledgement requirements
+  unit: h
+  whenMissing: not-assessed
+  whenStale: not-assessed
+  whenContradictory: not-assessed
+  goldenTests: hello-limits-golden-cases
+rules:
+  - id: within-limit
+    mandatory: true
+  - id: input-fresh
+    mandatory: true
+parameters:
+  maxAgeSeconds:
+    sample-record: 2592000
+  withinLimit:
+    name: effortHours
+    acceptedSources:
+      effortHours: [list_hello_options, estimate_effort]
+    upper: 10
+    warningBand: 1
+    unit: h
+  inputFresh:
+    names: [asOf]
+    acceptedSources:
+      asOf: [sample-record]
