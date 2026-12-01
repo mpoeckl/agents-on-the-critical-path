@@ -5,7 +5,7 @@ from datetime import timedelta
 from typing import Any
 
 from critical_path.core.clock import Clock
-from critical_path.core.errors import ContentFreeError
+from critical_path.core.errors import ContentFreeError, RecordedRefusal
 from critical_path.decision_log import evidence
 from critical_path.decision_log._database import Connection, Cursor
 from critical_path.decision_log.records import AuditRecord
@@ -62,8 +62,8 @@ def _denied(
     )
 
 
-def close_case_handled_outside(
-    connection: Connection,
+def close_case_handled_outside_with_cursor(
+    cursor: Cursor,
     writer: AuditWriter,
     case_id: str,
     *,
@@ -76,7 +76,6 @@ def close_case_handled_outside(
     """Close every open decision and action for an escalation owner, section 5.6."""
     if not isinstance(reason, str) or not reason.strip() or not identity.object_id:
         raise ContentFreeError("refused:invalid-arguments")
-    cursor = connection.cursor()
     try:
         case = cursor.execute(
             "SELECT decision_type, organisational_unit, correlation_id, state "
@@ -105,8 +104,7 @@ def close_case_handled_outside(
                 correlation_id=correlation_id,
                 identity=identity,
             )
-            connection.commit()
-            raise ContentFreeError("not-eligible")
+            raise RecordedRefusal("not-eligible")
         retention = config["retention"]
         days = retention.get("kinds", {}).get("decision-record", retention["days"])
         reason_hash = evidence.put(
@@ -189,8 +187,40 @@ def close_case_handled_outside(
         )
         if not settled:
             raise ContentFreeError("state-conflict")
-        connection.commit()
         return True
+    except Exception:
+        raise
+
+
+def close_case_handled_outside(
+    connection: Connection,
+    writer: AuditWriter,
+    case_id: str,
+    *,
+    identity: UserIdentity,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
+    clock: Clock,
+    cancellations: ActionCancellations,
+    reason: str,
+) -> bool:
+    """Own the handled-outside case closure transaction under section 5.6."""
+    cursor = connection.cursor()
+    try:
+        result = close_case_handled_outside_with_cursor(
+            cursor,
+            writer,
+            case_id,
+            identity=identity,
+            decision_types=decision_types,
+            clock=clock,
+            cancellations=cancellations,
+            reason=reason,
+        )
+        connection.commit()
+        return result
+    except RecordedRefusal:
+        connection.commit()
+        raise
     except Exception:
         connection.rollback()
         raise

@@ -39,20 +39,8 @@ def proposal_for_caller(
 ) -> dict[str, Any]:
     """Withhold labelled or source-restricted proposal elements under sections 4.13 and 4.14."""
     result = deepcopy(proposal)
-    label_data = proposal.get("label")
-    try:
-        if not isinstance(label_data, dict):
-            raise TypeError
-        label = Label(
-            DataClass[label_data["dataClass"]],
-            frozenset(label_data["restrictions"]),
-        )
-        label_visible = can_see(scope, label)
-    except (KeyError, TypeError, ValueError):
-        label_visible = False
-
+    label_visible, withheld_refs = proposal_visibility(proposal, scope, evidence_lookup)
     citations = proposal.get("citations", [])
-    withheld_refs: set[str] = set()
     if not label_visible:
         result["options"] = [
             {"optionId": option["optionId"], "withheld": True}
@@ -63,15 +51,9 @@ def proposal_for_caller(
 
     represented_citations = []
     for citation in citations:
-        if not isinstance(citation, dict):
-            represented_citations.append({"withheld": True})
-            continue
-        item = evidence_lookup(citation.get("hash"))
-        if not evidence_visible(scope, item):
-            source = citation.get("source")
-            version = citation.get("version")
-            if isinstance(source, str) and isinstance(version, str):
-                withheld_refs.add(f"{source}@{version}")
+        if not isinstance(citation, dict) or (
+            f"{citation.get('source')}@{citation.get('version')}" in withheld_refs
+        ):
             represented_citations.append({"withheld": True})
         else:
             represented_citations.append(deepcopy(citation))
@@ -96,4 +78,66 @@ def proposal_for_caller(
                 else value
                 for value in values
             ]
+    return result
+
+
+def proposal_visibility(
+    proposal: dict[str, Any],
+    scope: AccessScope,
+    evidence_lookup: Any,
+) -> tuple[bool, set[str]]:
+    """Return proposal-label visibility and withheld citation references, sections 4.13 and 4.14."""
+    label_data = proposal.get("label")
+    try:
+        if not isinstance(label_data, dict):
+            raise TypeError
+        label = Label(
+            DataClass[label_data["dataClass"]],
+            frozenset(label_data["restrictions"]),
+        )
+        label_visible = can_see(scope, label)
+    except (KeyError, TypeError, ValueError):
+        label_visible = False
+
+    citations = proposal.get("citations", [])
+    withheld_refs: set[str] = set()
+    if not label_visible:
+        for citation in citations:
+            if isinstance(citation, dict) and isinstance(citation.get("source"), str):
+                source = citation["source"]
+                version = citation.get("version")
+                withheld_refs.add(source)
+                if isinstance(version, str):
+                    withheld_refs.add(f"{source}@{version}")
+        return False, withheld_refs
+
+    for citation in citations:
+        if not isinstance(citation, dict):
+            continue
+        item = evidence_lookup(citation.get("hash"))
+        if not evidence_visible(scope, item):
+            source = citation.get("source")
+            version = citation.get("version")
+            if isinstance(source, str):
+                withheld_refs.add(source)
+                if isinstance(version, str):
+                    withheld_refs.add(f"{source}@{version}")
+    return True, withheld_refs
+
+
+def handoff_for_caller(
+    handoff: dict[str, Any],
+    proposal: dict[str, Any],
+    scope: AccessScope,
+    evidence_lookup: Any,
+) -> dict[str, Any]:
+    """Withhold hand-off values using proposal access, sections 4.13 and 10.1."""
+    result = deepcopy(handoff)
+    label_visible, withheld_refs = proposal_visibility(proposal, scope, evidence_lookup)
+    result["change"] = [
+        {"object": item["object"], "field": item["field"], "withheld": True}
+        if not label_visible or item.get("source") in withheld_refs
+        else item
+        for item in result.get("change", [])
+    ]
     return result

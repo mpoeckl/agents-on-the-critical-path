@@ -32,8 +32,10 @@ from critical_path.decision_log.verification import latest_result, records_from_
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import (
     approvals,
+    closures,
     events,
     proposals,
+    reconciliation_commands,
     routing,
     runs,
     supersession,
@@ -73,6 +75,12 @@ _API_ROLE_REQUIREMENTS = {
     "listDecisions": ("Reader",),
     "getDecision": ("Reader",),
     "getProposalVersion": ("Approver", "Escalation owner", "Auditor"),
+    "getHandoff": ("Committer", "Approver"),
+    "getReconciliation": ("Committer", "Approver", "Escalation owner", "Auditor"),
+    "recordReconciliationReason": ("Committer",),
+    "recordReconciliationDisposition": ("Approver", "Escalation owner"),
+    "confirmReconciliation": ("Committer",),
+    "closeCase": ("Escalation owner",),
     "getEvidence": ("Approver", "Auditor"),
     "listAuditRecords": ("Auditor", "Approver", "Records manager"),
     "startAuditExport": ("Auditor",),
@@ -259,6 +267,41 @@ def _operation_roles(
             *(item["role"] for item in mapping.get("consents", [])),
             "Auditor",
         )
+    if operation in {
+        "getHandoff",
+        "getReconciliation",
+        "recordReconciliationReason",
+        "recordReconciliationDisposition",
+        "confirmReconciliation",
+        "closeCase",
+    }:
+        if resource is None:
+            return roles
+        config, _unit = resource
+        mapping = config["approverMapping"]
+        if operation == "getHandoff":
+            return (
+                config["committerRole"],
+                mapping["role"],
+                *(item["role"] for item in mapping.get("consents", [])),
+            )
+        if operation == "recordReconciliationDisposition":
+            return (
+                mapping["role"],
+                *(item["role"] for item in mapping.get("consents", [])),
+                config["escalationOwner"],
+            )
+        if operation == "getReconciliation":
+            return (
+                config["committerRole"],
+                mapping["role"],
+                *(item["role"] for item in mapping.get("consents", [])),
+                config["escalationOwner"],
+                "Auditor",
+            )
+        if operation in {"recordReconciliationReason", "confirmReconciliation"}:
+            return (config["committerRole"],)
+        return (config["escalationOwner"],)
     if operation not in {
         "getProposalVersion",
         "approveDecision",
@@ -327,6 +370,12 @@ def require_operation(operation: str) -> Callable[..., UserIdentity]:
                 "requestRun",
                 "getRunTrace",
                 "getEvidence",
+                "getHandoff",
+                "getReconciliation",
+                "recordReconciliationReason",
+                "recordReconciliationDisposition",
+                "confirmReconciliation",
+                "closeCase",
             }
             else None
         )
@@ -535,6 +584,14 @@ def _evidence_visible(scope: AccessScope, item: Any) -> bool:
 _LIST_DECISIONS_AUTH = Depends(require_operation("listDecisions"))
 _GET_DECISION_AUTH = Depends(require_operation("getDecision"))
 _GET_PROPOSAL_VERSION_AUTH = Depends(require_operation("getProposalVersion"))
+_GET_HANDOFF_AUTH = Depends(require_operation("getHandoff"))
+_GET_RECONCILIATION_AUTH = Depends(require_operation("getReconciliation"))
+_RECORD_RECONCILIATION_REASON_AUTH = Depends(require_operation("recordReconciliationReason"))
+_RECORD_RECONCILIATION_DISPOSITION_AUTH = Depends(
+    require_operation("recordReconciliationDisposition")
+)
+_CONFIRM_RECONCILIATION_AUTH = Depends(require_operation("confirmReconciliation"))
+_CLOSE_CASE_AUTH = Depends(require_operation("closeCase"))
 _APPROVE_DECISION_AUTH = Depends(require_operation("approveDecision"))
 _CONSENT_DECISION_AUTH = Depends(require_operation("consentDecision"))
 _REJECT_DECISION_AUTH = Depends(require_operation("rejectDecision"))
@@ -1366,6 +1423,134 @@ def get_decision(
         connection.close()
 
 
+def _handoff_for_version(
+    cursor: Any,
+    decision_id: str,
+    version: int,
+    proposal: dict[str, Any],
+    scope: AccessScope,
+) -> dict[str, Any] | None:
+    row = cursor.execute(
+        "SELECT evidence_hash FROM ops.handoff WHERE decision_id = ? AND version = ?",
+        decision_id,
+        version,
+    ).fetchone()
+    if row is None:
+        return None
+    item = evidence.get(cursor, str(row[0]))
+    if item is None or not isinstance(item.content, dict):
+        raise ContentFreeError("refused:database-error")
+    return access.handoff_for_caller(
+        item.content,
+        proposal,
+        scope,
+        lambda hash_value: (
+            evidence.get(cursor, hash_value) if isinstance(hash_value, str) else None
+        ),
+    )
+
+
+def _reconciliations_for_handoff(cursor: Any, handoff_id: str) -> list[dict[str, Any]]:
+    rows = cursor.execute(
+        "SELECT outcome, candidates, committer_reason, disposition FROM ops.reconciliation "
+        "WHERE handoff_id = ? ORDER BY recorded_at, reconciliation_id",
+        handoff_id,
+    ).fetchall()
+    documents = []
+    try:
+        for outcome, candidates, reason, disposition in rows:
+            document: dict[str, Any] = {
+                "handoffId": handoff_id,
+                "outcome": str(outcome),
+                "candidates": json.loads(str(candidates)),
+            }
+            if reason is not None:
+                document["committerReason"] = str(reason)
+            if disposition is not None:
+                document["disposition"] = json.loads(str(disposition))
+            documents.append(document)
+    except (TypeError, ValueError):
+        raise ContentFreeError("refused:database-error") from None
+    return documents
+
+
+@api_router.get("/decisions/{decisionId}/handoff", name="getHandoff")
+def get_handoff(
+    decision_id: Annotated[str, PathParam(alias="decisionId")],
+    request: Request,
+    identity: UserIdentity = _GET_HANDOFF_AUTH,
+) -> dict[str, Any]:
+    """Return the valid hand-off for the current version under sections 5.3 and 10.3."""
+    scope = _scope(identity)
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        decision, _etag, case_id = _decision_document(cursor, decision_id)
+        _visible_case(cursor, case_id, scope)
+        config, unit = _resource_config(request) or (None, None)
+        if config is None or unit is None:
+            raise ContentFreeError("not-found")
+        is_committer = config["committerRole"] in identity.app_roles
+        if not is_committer and not _decision_is_eligible(cursor, identity, request, decision_id):
+            _access_denied(cursor, identity)
+            connection.commit()
+            raise RecordedRefusal("not-eligible")
+        row = cursor.execute(
+            "SELECT h.evidence_hash, h.valid_until, h.invalidated_at FROM ops.handoff h "
+            "WHERE h.decision_id = ? AND h.version = ?",
+            decision_id,
+            decision["currentVersion"],
+        ).fetchone()
+        if (
+            row is None
+            or row[2] is not None
+            or not isinstance(row[1], datetime)
+            or row[1] <= SystemClock().now()
+        ):
+            raise ContentFreeError("not-found")
+        proposal = _decision_version(cursor, decision_id, decision["currentVersion"])
+        item = evidence.get(cursor, str(row[0]))
+        if item is None or not isinstance(item.content, dict):
+            raise ContentFreeError("not-found")
+        return access.handoff_for_caller(
+            item.content,
+            proposal,
+            scope,
+            lambda hash_value: (
+                evidence.get(cursor, hash_value) if isinstance(hash_value, str) else None
+            ),
+        )
+    finally:
+        connection.close()
+
+
+@api_router.get("/decisions/{decisionId}/reconciliation", name="getReconciliation")
+def get_reconciliation(
+    decision_id: Annotated[str, PathParam(alias="decisionId")],
+    request: Request,
+    identity: UserIdentity = _GET_RECONCILIATION_AUTH,
+) -> dict[str, Any]:
+    """Return read-back candidates and outcomes for the current hand-off, section 5.4."""
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        decision, _etag, case_id = _decision_document(cursor, decision_id)
+        _visible_case(cursor, case_id, _scope(identity))
+        handoff = cursor.execute(
+            "SELECT handoff_id FROM ops.handoff WHERE decision_id = ? AND version = ?",
+            decision_id,
+            decision["currentVersion"],
+        ).fetchone()
+        if handoff is None:
+            raise ContentFreeError("not-found")
+        documents = _reconciliations_for_handoff(cursor, str(handoff[0]))
+        if not documents:
+            raise ContentFreeError("not-found")
+        return documents[-1]
+    finally:
+        connection.close()
+
+
 @api_router.get("/decisions/{decisionId}/versions/{version}", name="getProposalVersion")
 def get_proposal_version(
     decision_id: Annotated[str, PathParam(alias="decisionId")],
@@ -1381,13 +1566,256 @@ def get_proposal_version(
         document, _etag, case_id = _decision_document(db_cursor, decision_id)
         _visible_case(db_cursor, case_id, scope)
         proposal = _decision_version(db_cursor, decision_id, version)
-        return access.proposal_for_caller(
+        result = access.proposal_for_caller(
             proposal,
             scope,
             lambda hash_value: (
                 evidence.get(db_cursor, hash_value) if isinstance(hash_value, str) else None
             ),
         )
+        handoff = _handoff_for_version(db_cursor, decision_id, version, proposal, scope)
+        if handoff is not None:
+            result["handoff"] = handoff
+            result["reconciliations"] = _reconciliations_for_handoff(
+                db_cursor, str(handoff["handoffId"])
+            )
+        return result
+    finally:
+        connection.close()
+
+
+def _reconciliation_command(
+    request: Request,
+    decision_id: str,
+    body: dict[str, Any],
+    identity: UserIdentity,
+    idempotency_key: str | None,
+    if_match: str | None,
+    *,
+    operation: str,
+) -> JSONResponse:
+    if not isinstance(idempotency_key, str):
+        raise ContentFreeError("validation")
+    route_template = f"/decisions/{{decisionId}}/reconciliation/{operation}"
+    digest = request_hash("POST", route_template, body)
+    scope = IdempotencyScope(
+        caller_hash(identity.object_id),
+        f"/decisions/{decision_id}/reconciliation/{operation}",
+        idempotency_key,
+    )
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        replay = claim(cursor, scope, digest)
+        if replay is not None:
+            connection.rollback()
+            return JSONResponse(
+                replay.body,
+                status_code=replay.status,
+                headers={"ETag": replay.etag} if replay.etag else None,
+            )
+        if if_match is None:
+            raise ContentFreeError("precondition-required")
+        decision_case = cursor.execute(
+            "SELECT case_id FROM ops.decision WHERE decision_id = ?",
+            decision_id,
+        ).fetchone()
+        if decision_case is None:
+            raise ContentFreeError("not-found")
+        case_id = str(decision_case[0])
+        case_lock = cursor.execute(
+            "SELECT case_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
+            case_id,
+        ).fetchone()
+        row = cursor.execute(
+            "SELECT state_sequence, current_version, content_hash FROM ops.decision "
+            "WITH (UPDLOCK, HOLDLOCK) WHERE decision_id = ? AND case_id = ?",
+            decision_id,
+            case_id,
+        ).fetchone()
+        if case_lock is None or row is None:
+            raise ContentFreeError("not-found")
+        sequence, version, current_hash = row
+        if not isinstance(sequence, int) or not isinstance(version, int):
+            raise ContentFreeError("refused:database-error")
+        etag = f'"{version}:{current_hash}:{sequence}"'
+        if if_match != etag:
+            raise ContentFreeError("state-conflict")
+        writer = AuditWriter(SystemClock())
+        clock = SystemClock()
+        cancellations = DecisionActionCancellations(writer)
+        options = {
+            "reasons": reconciliation_commands.record_reason_with_cursor,
+            "dispositions": reconciliation_commands.dispose_with_cursor,
+            "confirmations": reconciliation_commands.confirm_with_cursor,
+        }
+        command = options[operation]
+        command_arguments: dict[str, Any] = {
+            "handoff_id": body.get("handoffId"),
+            "request": body,
+            "identity": identity,
+            "decision_types": _types(request),
+            "contracts_dir": Path(request.app.state.contracts_dir),
+            "clock": clock,
+            "expected_sequence": sequence,
+        }
+        if operation == "dispositions":
+            rule_evaluator = getattr(request.app.state, "rule_evaluator", None)
+            if body.get("outcome") == "accepted" and rule_evaluator is None:
+                raise ContentFreeError("not-ready")
+            command_arguments.update(
+                cancellations=cancellations,
+                rules=rule_evaluator,
+            )
+        elif operation == "confirmations":
+            command_arguments["cancellations"] = cancellations
+        command(cursor, writer, decision_id, **command_arguments)
+        document, response_etag, current_case_id = _decision_document(cursor, decision_id)
+        store_response(
+            cursor,
+            scope,
+            StoredResponse(200, response_etag, document),
+            case_id=current_case_id,
+        )
+        connection.commit()
+        return JSONResponse(document, status_code=200, headers={"ETag": response_etag})
+    except RecordedRefusal:
+        release(cursor, scope)
+        connection.commit()
+        raise
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+@api_router.post(
+    "/decisions/{decisionId}/reconciliation/reasons", name="recordReconciliationReason"
+)
+def record_reconciliation_reason(
+    decision_id: Annotated[str, PathParam(alias="decisionId")],
+    request: Request,
+    body: Annotated[dict[str, Any], Body()],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    identity: UserIdentity = _RECORD_RECONCILIATION_REASON_AUTH,
+) -> JSONResponse:
+    """Record the committer's reconciliation reason under sections 5.4 and 10.3."""
+    return _reconciliation_command(
+        request,
+        decision_id,
+        body,
+        identity,
+        idempotency_key,
+        if_match,
+        operation="reasons",
+    )
+
+
+@api_router.post(
+    "/decisions/{decisionId}/reconciliation/dispositions",
+    name="recordReconciliationDisposition",
+)
+def record_reconciliation_disposition(
+    decision_id: Annotated[str, PathParam(alias="decisionId")],
+    request: Request,
+    body: Annotated[dict[str, Any], Body()],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    identity: UserIdentity = _RECORD_RECONCILIATION_DISPOSITION_AUTH,
+) -> JSONResponse:
+    """Record a reconciliation disposition under sections 5.4 and 10.3."""
+    return _reconciliation_command(
+        request,
+        decision_id,
+        body,
+        identity,
+        idempotency_key,
+        if_match,
+        operation="dispositions",
+    )
+
+
+@api_router.post(
+    "/decisions/{decisionId}/reconciliation/confirmations",
+    name="confirmReconciliation",
+)
+def confirm_reconciliation(
+    decision_id: Annotated[str, PathParam(alias="decisionId")],
+    request: Request,
+    body: Annotated[dict[str, Any], Body()],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+    identity: UserIdentity = _CONFIRM_RECONCILIATION_AUTH,
+) -> JSONResponse:
+    """Confirm an unknown reconciliation outcome under sections 5.4 and 10.3."""
+    return _reconciliation_command(
+        request,
+        decision_id,
+        body,
+        identity,
+        idempotency_key,
+        if_match,
+        operation="confirmations",
+    )
+
+
+@api_router.post("/cases/{caseId}/closures", name="closeCase")
+def close_case(
+    case_id: Annotated[str, PathParam(alias="caseId")],
+    request: Request,
+    body: Annotated[dict[str, Any], Body()],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    identity: UserIdentity = _CLOSE_CASE_AUTH,
+) -> JSONResponse:
+    """Close a case as handled outside the solution under sections 5.6 and 10.3."""
+    if not isinstance(idempotency_key, str):
+        raise ContentFreeError("validation")
+    if set(body) != {"reason"} or not isinstance(body.get("reason"), str):
+        raise ContentFreeError("validation")
+    digest = request_hash("POST", "/cases/{caseId}/closures", body)
+    scope = IdempotencyScope(
+        caller_hash(identity.object_id),
+        f"/cases/{case_id}/closures",
+        idempotency_key,
+    )
+    connection = _connection(request)
+    try:
+        cursor = connection.cursor()
+        replay = claim(cursor, scope, digest)
+        if replay is not None:
+            connection.rollback()
+            return JSONResponse(replay.body, status_code=replay.status)
+        writer = AuditWriter(SystemClock())
+        closures.close_case_handled_outside_with_cursor(
+            cursor,
+            writer,
+            case_id,
+            identity=identity,
+            decision_types=_types(request),
+            clock=SystemClock(),
+            cancellations=DecisionActionCancellations(writer),
+            reason=body["reason"],
+        )
+        row = cursor.execute(
+            "SELECT case_id, decision_type, correlation_id, state, outcome "
+            "FROM ops.[case] WHERE case_id = ?",
+            case_id,
+        ).fetchone()
+        if row is None:
+            raise ContentFreeError("not-found")
+        document = _case_document(cursor, row)
+        store_response(cursor, scope, StoredResponse(200, None, document), case_id=case_id)
+        connection.commit()
+        return JSONResponse(document, status_code=200)
+    except RecordedRefusal:
+        release(cursor, scope)
+        connection.commit()
+        raise
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 

@@ -11,7 +11,7 @@ from referencing import Registry, Resource
 
 from critical_path.core.canonical import canonical_json
 from critical_path.core.clock import Clock, utc_timestamp
-from critical_path.core.errors import ContentFreeError
+from critical_path.core.errors import ContentFreeError, RecordedRefusal
 from critical_path.decision_log import actors, evidence
 from critical_path.decision_log._database import Connection, Cursor
 from critical_path.decision_log.records import AuditRecord
@@ -25,6 +25,20 @@ from critical_path.decisions.transitions import DecisionState, transition_comman
 from critical_path.security.labels import DataClass, Label
 from critical_path.security.scope import scope_from_identity
 from critical_path.security.user_tokens import UserIdentity
+
+
+class _CursorConnection:
+    def __init__(self, cursor: Cursor) -> None:
+        self._cursor = cursor
+
+    def cursor(self) -> Cursor:
+        return self._cursor
+
+    def commit(self) -> None:
+        return None
+
+    def rollback(self) -> None:
+        return None
 
 
 def _validate_request(
@@ -271,8 +285,8 @@ def _committer_authorised(identity: UserIdentity, unit: str, config: dict[str, A
     return config["committerRole"] in identity.app_roles and unit in scope.organisational_units
 
 
-def record_reason(
-    connection: Connection,
+def record_reason_with_cursor(
+    cursor: Cursor,
     writer: AuditWriter,
     decision_id: str,
     *,
@@ -288,7 +302,6 @@ def record_reason(
     body = _validate_request(request, contracts_dir, "reasonRequest")
     if body["handoffId"] != handoff_id:
         raise ContentFreeError("validation")
-    cursor = connection.cursor()
     try:
         (
             case_id,
@@ -318,8 +331,7 @@ def record_reason(
                 proposal=proposal,
                 identity=identity,
             )
-            connection.commit()
-            raise ContentFreeError("not-eligible")
+            raise RecordedRefusal("not-eligible")
         if reconciliation["committerReason"] is not None:
             raise ContentFreeError("state-conflict")
         evidence_hash = _command_evidence(
@@ -354,7 +366,42 @@ def record_reason(
             evidence_hash=evidence_hash,
             outcome="recorded",
         )
+    except Exception:
+        raise
+
+
+def record_reason(
+    connection: Connection,
+    writer: AuditWriter,
+    decision_id: str,
+    *,
+    handoff_id: str,
+    request: Mapping[str, Any],
+    identity: UserIdentity,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
+    contracts_dir: Path,
+    clock: Clock,
+    expected_sequence: int,
+) -> None:
+    """Own the reconciliation reason transaction for section 5.4."""
+    cursor = connection.cursor()
+    try:
+        record_reason_with_cursor(
+            cursor,
+            writer,
+            decision_id,
+            handoff_id=handoff_id,
+            request=request,
+            identity=identity,
+            decision_types=decision_types,
+            contracts_dir=contracts_dir,
+            clock=clock,
+            expected_sequence=expected_sequence,
+        )
         connection.commit()
+    except RecordedRefusal:
+        connection.commit()
+        raise
     except Exception:
         connection.rollback()
         raise
@@ -428,8 +475,8 @@ def _approver_authorised(
     )
 
 
-def dispose(
-    connection: Connection,
+def dispose_with_cursor(
+    cursor: Cursor,
     writer: AuditWriter,
     decision_id: str,
     *,
@@ -447,7 +494,6 @@ def dispose(
     body = _validate_request(request, contracts_dir, "dispositionRequest")
     if body["handoffId"] != handoff_id:
         raise ContentFreeError("validation")
-    cursor = connection.cursor()
     try:
         (
             case_id,
@@ -506,8 +552,7 @@ def dispose(
                 proposal=proposal,
                 identity=identity,
             )
-            connection.commit()
-            raise ContentFreeError("not-eligible")
+            raise RecordedRefusal("not-eligible")
         if decision == "correction" and clock.now() >= deadline:
             raise ContentFreeError("expired")
         if (
@@ -566,7 +611,7 @@ def dispose(
             )
         if decision == "correction":
             supersede(
-                connection,
+                _CursorConnection(cursor),
                 decision_id=decision_id,
                 reason="correction",
                 writer=writer,
@@ -626,14 +671,53 @@ def dispose(
                 {"type": "person", "ref": identity.object_id},
                 evidence_hashes=(evidence_hash,),
             )
+    except Exception:
+        raise
+
+
+def dispose(
+    connection: Connection,
+    writer: AuditWriter,
+    decision_id: str,
+    *,
+    handoff_id: str,
+    request: Mapping[str, Any],
+    identity: UserIdentity,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
+    contracts_dir: Path,
+    clock: Clock,
+    cancellations: ActionCancellations,
+    rules: RuleEvaluator,
+    expected_sequence: int,
+) -> None:
+    """Own the reconciliation disposition transaction for section 5.4."""
+    cursor = connection.cursor()
+    try:
+        dispose_with_cursor(
+            cursor,
+            writer,
+            decision_id,
+            handoff_id=handoff_id,
+            request=request,
+            identity=identity,
+            decision_types=decision_types,
+            contracts_dir=contracts_dir,
+            clock=clock,
+            cancellations=cancellations,
+            rules=rules,
+            expected_sequence=expected_sequence,
+        )
         connection.commit()
+    except RecordedRefusal:
+        connection.commit()
+        raise
     except Exception:
         connection.rollback()
         raise
 
 
-def confirm(
-    connection: Connection,
+def confirm_with_cursor(
+    cursor: Cursor,
     writer: AuditWriter,
     decision_id: str,
     *,
@@ -650,7 +734,6 @@ def confirm(
     body = _validate_request(request, contracts_dir, "confirmationRequest")
     if body["handoffId"] != handoff_id:
         raise ContentFreeError("validation")
-    cursor = connection.cursor()
     try:
         (
             case_id,
@@ -680,8 +763,7 @@ def confirm(
                 proposal=proposal,
                 identity=identity,
             )
-            connection.commit()
-            raise ContentFreeError("not-eligible")
+            raise RecordedRefusal("not-eligible")
         evidence_hash = _command_evidence(
             cursor,
             request=body,
@@ -765,7 +847,44 @@ def confirm(
                 {"type": "person", "ref": identity.object_id},
                 evidence_hashes=(evidence_hash,),
             )
+    except Exception:
+        raise
+
+
+def confirm(
+    connection: Connection,
+    writer: AuditWriter,
+    decision_id: str,
+    *,
+    handoff_id: str,
+    request: Mapping[str, Any],
+    identity: UserIdentity,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
+    contracts_dir: Path,
+    clock: Clock,
+    cancellations: ActionCancellations,
+    expected_sequence: int,
+) -> None:
+    """Own the reconciliation confirmation transaction for section 5.4."""
+    cursor = connection.cursor()
+    try:
+        confirm_with_cursor(
+            cursor,
+            writer,
+            decision_id,
+            handoff_id=handoff_id,
+            request=request,
+            identity=identity,
+            decision_types=decision_types,
+            contracts_dir=contracts_dir,
+            clock=clock,
+            cancellations=cancellations,
+            expected_sequence=expected_sequence,
+        )
         connection.commit()
+    except RecordedRefusal:
+        connection.commit()
+        raise
     except Exception:
         connection.rollback()
         raise
