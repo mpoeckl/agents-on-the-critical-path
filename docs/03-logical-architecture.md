@@ -50,18 +50,18 @@ Generated content (proposals, drafts, summaries, cached results) carries a label
 | Notification service | Tells a person that a decision waits, with a link and no content, through chat or e-mail | Cloud |
 | Decision service | Run registration with signed run tokens, proposal versions, approver resolution, version-bound approvals, supersession, expiry, re-check, hand-off and reconciliation ([protocol](05-decision-and-action-protocol.md)) | Local |
 | Workflow host | Deterministic workflows with checkpoints; hosts the bounded agents | Both |
-| Signal intake | Turns change feeds of systems of record and partner messages into candidate events; validates candidates in the local zone | Both |
+| Signal intake | Turns the change feeds of systems of record, read through `connector-host` into the inbox, and partner messages into candidate events; validates candidates in the local zone | Both |
 | Bounded agents | Choose tools and arguments within a manifest; nominate candidates; explain and draft ([framework](04-agent-and-rules-framework.md)) | Both |
 | Retrieval and evidence | Index of approved documents with versions and access attributes; access filter before the search; citations | Local |
 | Model endpoints | Language and embedding models behind one OpenAI-compatible interface per zone | Both |
-| Tool gateway | Enforces the tool manifest of each agent, the access scope of the run and the budgets; logs every tool call | Both |
+| Tool gateway | Enforces the tool manifest of each agent, or in a run without an agent the tools of the workflow definition, the access scope of the run and the budgets; logs every tool call | Both |
 | Rules service | Versioned rule sets with owners; results pass, warning, fail or not assessed | Both |
 | Calculation adapters | Calls to domain engines (for example a scheduling engine) on scenario copies; dates, quantities and costs | Local |
 | Operational store | Working state: events, cases, runs with input snapshots, proposal status, action states | Local |
 | Decision log | Append-only audit records and evidence content with its own retention ([decision log](06-decision-log-and-observability.md)) | Local |
 | Exchange store | Partner data, the cloud outbox and inbox, the message archive | Cloud |
 | Configuration | Workflow definitions, rule sets, decision types, approver mapping, prompts, model roles, message schemas, release contracts; source control with a runtime copy in each zone | Both |
-| System-of-record connectors | Read interfaces, change feeds and read-back of committed changes; no commit credentials | Local |
+| System-of-record connectors | Read interfaces, validation of the references and sender of a candidate, change feeds and read-back of committed changes; no commit credentials | Local |
 | Action executor | Non-binding actions (request, cancel, status) under its own identity with idempotency keys | Local; optional instance in the cloud zone for partner-side actions |
 | Boundary gateway | The only path between the zones: opens every connection, applies schema validation and the release check | Local |
 | Exchange queues and relay | Queues per message type and direction; the relay dispatches the cloud outbox and applies inbound messages to the exchange store | Cloud |
@@ -112,7 +112,7 @@ erDiagram
 | --- | --- | --- | --- |
 | Plans, orders, resources, assets, contracts, documents | Their systems of record | References with versions; values used by a run in its input snapshot | Changed by people in the system of record; non-binding actions are the only writes of the solution |
 | Signal, candidate event, validated event | The solution (signal intake) | Operational store; original partner messages in the cloud message archive | Signal and candidate are immutable; only a validated event starts a workflow |
-| Case | The solution: opened and updated by the workflow host, escalated and closed by the decision service | Operational store | Status changes; one case per issue |
+| Case | The solution: opened and updated by the workflow host, or for an evaluation run opened by the evaluation runner; escalated and closed by the decision service | Operational store | Status changes; one case per issue |
 | Run and input snapshot | The solution | Operational store; hash in the decision log | Immutable |
 | Option and rule results | The solution | Operational store and decision log | Immutable per run |
 | Proposal version | The solution (decision service) | Each version in the decision log; current status in the operational store | Versions are immutable; the current proposal is the latest version that is not superseded |
@@ -124,7 +124,7 @@ erDiagram
 
 ## 3.7 End-to-end flow
 
-The two diagrams below follow a partner message from the cloud zone to a reconciled commit; step numbers continue from the first to the second. A change detected through the change feed of a system of record enters at step 7 and follows the same path, without the cloud zone.
+The two diagrams below follow a partner message from the cloud zone to a reconciled commit; step numbers continue from the first to the second. A change detected through the change feed of a system of record enters at step 7 and follows the same path, without the cloud zone; a change that carries the reference of a hand-off is the commit of that hand-off and is left to the read-back of its decision ([supersession](05-decision-and-action-protocol.md#52-decision-lifecycle)).
 
 ```mermaid
 sequenceDiagram
@@ -200,7 +200,7 @@ The framework stays generic; a use case is expressed in configuration and a smal
 | Agent role and decision right | What may the agent explore, nominate or draft? Up to which right (R0 to R3)? | Agent specification and tool manifest |
 | Decision type | Who approves, who consents, who commits, how long is an approval valid? | Decision service configuration |
 | Hand-off and read-back | Who commits where; how is the commit matched? | Hand-off template, read-back connector, matching rule |
-| Non-binding actions | Is an action qualified for R3; with which limits? | Action adapter and limits rule set |
+| Non-binding actions | Is an action qualified for R3; with which limits? | Action adapter; the optional action of the workflow definition; limits and limits rule set of the decision type |
 | Partner exchange | Which message types cross the boundary; what is released? | Message schemas and release contracts |
 | Evaluation | Which cases, twins and failure cases show whether the agent beats the rules-only flow? | Evaluation sets |
 

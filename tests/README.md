@@ -27,10 +27,10 @@ every received entry to a final state before finishing.
 | Folder | Content |
 | --- | --- |
 | `unit/` | Framework core, rule sets, protocol state machine, release check |
-| `integration/` | Protocol, actions, exchange and workflow tests against the inner-loop containers (Tier 0) |
+| `integration/` | Protocol, actions, exchange, workflow and evaluation run tests against the inner-loop containers (Tier 0) |
 | `contract/` | Schemas of messages, APIs and agent outputs |
 | `security/` | Permission matrix, commit boundary, scope, telemetry allowlist |
-| `evaluation/` | The evaluation set `hello-v1` through both flows; evaluation gate cases |
+| `evaluation/` | Evaluation gate cases and the checks of evaluation sets; the runs of `hello-v1` through both flows are integration tests in `integration/` |
 | `end-to-end/` | Hello-world flow, link loss and infrastructure checks on the test site; the record of the incident drill |
 
 ---

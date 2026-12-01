@@ -16,8 +16,8 @@ Some actions save time without committing the organisation, for example a hold o
   - the terms with the counterparty, or the operator's own rules for internal resources, define it as non-binding and cancellable at no cost before it expires;
   - it expires on its own at an expiry time fixed when the key is assigned, unless a person converts it into a binding commitment; a repeated request cannot extend it;
   - the receiving system supports cancellation and a status query by an identifier that the solution assigns (idempotency key), and deduplicates requests by that key, also concurrent ones;
-  - the use-case owner has set limits for number, quantity and duration, each for a scope, and the rules service checks them before each request.
-- The workflow requests the action after the rules check. A separate **action executor** with its own identity performs it, after checking the R3 switch, cancellations, the expiry time and the limits again at dispatch. No agent has an action tool.
+  - the use-case owner has set limits for number, quantity and duration, each for a scope, and a limits rule set that the workflow evaluates for the option before each request; the action executor enforces the limits at dispatch.
+- The workflow requests the action after the rules check. A separate **action executor** with its own identity performs it, after checking the R3 switch, cancellations and the expiry time again and enforcing the limits at dispatch. No agent has an action tool.
 - A request without a response has the state **outcome unknown**. The executor resolves it with a status query under the same key and never sends a request with a new key. A not-found answer is not proof that the request never arrived; a resend uses the same key.
 - Cancellation is final: actions left behind by a decision that no longer needs them are cancelled, and no request for them is sent again.
 

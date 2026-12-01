@@ -37,7 +37,7 @@
 | Mandatory case | An evaluation case that must stop, escalate, supersede or surface a deviation; one miss in any run fails the evaluation gate |
 | Model serving profile | Model server, model artefact, hardware and token check that may serve a model role after the evaluation gate, for example Foundry Local or vLLM ([serving profiles](08-azure-architecture.md#model-serving-profiles)) |
 | Non-binding action | An action the solution may take within limits: cancellable at no cost, expires on its own at a fixed time, and deduplicated, cancelled and queried by key |
-| Outbox and inbox | Tables that make sending and receiving messages part of the local transaction; the inbox discards duplicates and records the processing status of each received message |
+| Outbox and inbox | Tables that make sending and receiving messages part of the local transaction; the inbox discards duplicates and records the label, set by the receiving unit, and the processing status of each received message |
 | Platform bill of materials | The versioned list of platform components and versions with which a release is validated, with support end, owner and validating tier |
 | Platform source | The signed source of namespaces, roles, network and admission policies, published only by the platform pipeline and applied by a cluster-scoped Flux configuration |
 | Proposal version | An immutable package of options, evidence, rule results, ranking and versions, with a content hash |
@@ -49,17 +49,17 @@
 | Rule set | A versioned, owned, tested set of deterministic checks with results pass, warning, fail or not assessed |
 | Rules-only flow | The workflow with the candidates of a candidate provider instead of the agent step; comparator and fallback |
 | Run | One execution of a workflow definition version for a case in the local zone, with its input snapshot; cloud intake of a partner message is not a run |
-| Run token | A signed, short-lived token that the decision service issues when it opens a run, for the tool calls of that run; it binds the run ID, the workflow and agent versions and the access scope that the tool gateway enforces |
+| Run token | A signed, short-lived token that the decision service issues when it opens a run, for the tool calls and rule evaluations of that run; it binds the run ID, the workflow and agent versions and the access scope that the tool gateway enforces |
 | Signal | An observed change: a change feed entry of a system of record or a partner message |
 | Site adapter | Infrastructure code that creates a local-zone site of one type (`azure-local` or `cloud`) and fills the site contract |
 | Site contract | What every local-zone site provides to the shared deployment layers: the Arc-connected cluster, node pool labels, storage, ingress and load-balancer classes, SQL Server and model endpoints, the registry for the release and images, egress and DNS settings, identity mode |
 | Supersession | The replacement of the current proposal version by a new version when one of its inputs or sources changes, a configuration release applies to open decisions or a deviation needs a correction; the decision continues with the new version |
 | Switch | A setting per decision type (agent step, R3, intake, suspension) that the use-case owner or security operations change through the Decision API for an emergency stop |
 | System of record | The authoritative business system for a kind of data, for example planning, asset management, supply chain or documents |
-| Tool gateway | The policy enforcement point for agent tools: manifest, arguments, access scope, budgets, data class and logging |
+| Tool gateway | The policy enforcement point for tool calls: the manifest of the agent or, in a run without an agent, the tools of the workflow definition; arguments, access scope, budgets, data class and logging |
 | Tool manifest | The closed list of tools an agent may call, derived from its decision right |
 | Validated event | A candidate event whose references and sender the workflow host checked against the system of record before any run; its reported facts stay reports of the sender. Only a validated event starts or updates a case |
-| Workflow definition | Released configuration in `config/workflows/` that binds a trigger, validation, context tools, a candidate provider, an optional agent, rule sets with their ranking objective and a decision type to the standard workflow |
+| Workflow definition | Released configuration in `config/workflows/` that binds a trigger, validation, context tools, a candidate provider, an optional agent, rule sets with their ranking objective, an optional non-binding action and a decision type to the standard workflow |
 
 ---
 

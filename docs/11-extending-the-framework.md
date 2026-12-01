@@ -45,25 +45,28 @@ The order matters: the rules-only flow exists before the agent, so that the agen
 
 ### Workflow definition
 
-A use case writes no workflow code; its own code lives only in tools, rule sets, calculation adapters, connectors and action adapters. A **workflow definition** binds the standard workflow of [section 4.4](04-agent-and-rules-framework.md#44-the-standard-workflow) to a decision type: trigger (candidate event type and schema version), validation of references and sender, context tools, candidate provider, optional agent, rule sets and ranking objective. It is configuration in `config/workflows/`, released like code; cloud intake has none ([intake in the cloud zone](04-agent-and-rules-framework.md#intake-in-the-cloud-zone)).
+A use case writes no workflow code; its own code lives only in tools, rule sets, calculation adapters, connectors and action adapters. A **workflow definition** binds the standard workflow of [section 4.4](04-agent-and-rules-framework.md#44-the-standard-workflow) to a decision type: trigger (candidate event type and schema version), validation of references and sender, context tools, candidate provider, optional agent, rule sets, ranking objective and an optional non-binding action (action type, the option values that form its parameters, its validity), which the workflow requests for the first-ranked option where the switch R3 is on and the limits rule set of the decision type passes. It is configuration in `config/workflows/`, released like code; cloud intake has none ([intake in the cloud zone](04-agent-and-rules-framework.md#intake-in-the-cloud-zone)).
 
 ```yaml
 # Illustrative workflow definition of the hello-world sample
 workflow: hello-request
 version: 1
-decision_type: hello-decision
+appliesTo: new-proposals
+decisionType: hello-decision
 trigger: org.example.exchange.candidate-event.v1
 validation: get_reference_record
-context_tools: [get_reference_record]
-candidate_provider: list_hello_options
-agent: hello-explorer   # optional; without it, the workflow is the rules-only flow
-rule_sets: [hello-limits]
-ranking_objective: [no_unacknowledged_warning, lowest_estimated_effort, option_id]
+contextTools: [get_reference_record]
+candidateProvider: list_hello_options
+agent: hello-explorer@1   # optional; without it, the workflow is the rules-only flow
+ruleSets: [hello-limits]
+rankingObjective: [no_unacknowledged_warning, "lowest:effortHours", option_id]
+# optional non-binding action, requested for the first-ranked option:
+# action: {actionType: sample-hold, parameters: {effortHours: effortHours}, validitySeconds: 1800}
 ```
 
 - **Candidate provider.** A deterministic tool that lists every candidate option for a case from a catalogue or query, with source versions, in the same order for the same inputs. It supplies the candidates of the rules-only flow and of the fallback; they pass the same rule sets and ranking as candidates that an agent nominates.
 - **One active definition per trigger.** The release pipeline refuses a second active definition for the same trigger and decision type, and a definition that names anything unreleased.
-- **Version per run.** The run record names the workflow and its version. A run whose checkpoint another workflow version wrote stops with `workflow-version-changed` (`run.stopped`), and a new run can be requested. This is the default; an adopter may instead keep the earlier version deployed until its runs end. Open decisions follow the "applies to" attribute of the release ([section 5.2](05-decision-and-action-protocol.md#52-decision-lifecycle)).
+- **Version per run.** The run record names the workflow and its version. A run whose checkpoint another workflow version wrote stops with `workflow-version-changed` (`run.stopped`), and a new run can be requested. This is the default; an adopter may instead keep the earlier version deployed until its runs end. Open decisions follow the `appliesTo` attribute of the release ([section 5.2](05-decision-and-action-protocol.md#52-decision-lifecycle)).
 
 ## 11.3 Adding an agent
 
@@ -82,7 +85,7 @@ The release pipeline refuses an agent whose manifest contains a tool category ab
 | Name and description | The description tells the model what the tool returns and what its result does not establish (for example "availability is not feasibility") |
 | Category | Read, retrieval, calculation, rule pre-check or drafting; checked against the decision right of every agent that uses the tool |
 | Argument schema | Strict JSON schema; no free-form paths, URLs, queries, methods or identities |
-| Result schema | Records with `source`, `sourceId`, `sourceVersion` and `retrievedAt`; data class of the result |
+| Result schema | Records with `source`, `sourceId`, `sourceVersion` and `retrievedAt`, each with its data class and access restrictions |
 | Scope | The tool applies the access scope that the gateway resolves from the run; it never accepts a scope from the arguments. A validation tool returns only the validation result, never record content |
 | Errors | Outcome codes only: `source-unavailable`, `source-refused`, `not-found`, `budget-exhausted`, `invalid-arguments` |
 | Limits | Timeout and maximum result size |
@@ -98,12 +101,13 @@ The release pipeline refuses an agent whose manifest contains a tool category ab
 
 ## 11.6 Adding a system-of-record connector
 
-A read connector offers three capabilities. Each is optional, but a decision type that hands off to a system needs a read-back from it with the evidence below; there is no hand-off without read-back.
+A read connector offers four capabilities. Each is optional, but a decision type that hands off to a system needs a read-back from it with the evidence below; there is no hand-off without read-back.
 
 | Capability | Contract |
 | --- | --- |
 | Read | Queries with typed parameters; results with source ID and version; access scope applied |
-| Change feed | Changes since a position (polling or change data capture); processed through an inbox for idempotency; each change carries its source version |
+| Validation | Whether each referenced object exists, its version and organisational unit, and whether the sender may report on it; no record content and no access scope; called only by the tool gateway for the validation tool of a workflow definition |
+| Change feed | Changes since a position (polling or change data capture); processed through an inbox for idempotency; each change carries its source version, the data class and access restrictions of the changed record and, where the system records one, the value of the reference field |
 | Read-back | Finds committed changes by the hand-off ID in a reference field, or by object and time window, optionally with the committing user, never by values; returns every candidate as a `CommittedChange` ([read-back](05-decision-and-action-protocol.md#54-read-back-and-reconciliation)) |
 
 ```python
@@ -115,6 +119,12 @@ class ReadConnector(Protocol):
     def changes(self, since: FeedPosition) -> ChangeBatch: ...
 
     def read_back(self, match: MatchRule) -> list[CommittedChange]: ...
+
+
+class ReferenceValidator(Protocol):
+    """Validation of the references and the sender of a candidate; returns no record content."""
+
+    def validate(self, object_ids: list[str], sender: str) -> list[ReferenceCheck]: ...
 ```
 
 Rules:

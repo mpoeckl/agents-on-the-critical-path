@@ -95,7 +95,7 @@ The catalogue fixes the event types. Use cases add details to the evidence, not 
 | Group | Event types | Written by |
 | --- | --- | --- |
 | Intake | `signal.received`, `screening.completed`, `candidate.created`, `candidate.validated`, `candidate.rejected` | `workflow-host`; cloud intake through `boundary-gateway` |
-| Case and run | `case.opened`, `case.updated`, `case.escalated`, `case.closed`, `run.started`, `run.completed`, `run.stopped`, `run.fallback` | `workflow-host` for all but `run.started`; `decision-service` for `run.started`, `case.escalated` and `case.closed` |
+| Case and run | `case.opened`, `case.updated`, `case.escalated`, `case.closed`, `run.started`, `run.completed`, `run.stopped`, `run.fallback` | `workflow-host` for all but `run.started`; `evaluation-runner` for `case.opened`, `run.completed` and `run.stopped` of its evaluation runs; `decision-service` for `run.started`, `case.escalated` and `case.closed` |
 | Agent and tools | `model.called`, `tool.called`, `tool.refused`, `budget.exhausted`, `output.invalid`, `citations.failed` | `workflow-host` for all but `tool.*`; `tool-gateway` for `tool.*` and `budget.exhausted` |
 | Rules and calculations | `rules.evaluated`, `calculation.completed`, `calculation.not-assessed` | `tool-gateway` |
 | Proposal and decision | `proposal.versioned`, `proposal.superseded`, `decision.queued`, `decision.approved`, `decision.consented`, `decision.rejected`, `decision.rechecked`, `decision.expired`, `decision.escalated`, `decision.closed` | `decision-service` |
