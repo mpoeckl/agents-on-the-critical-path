@@ -1644,7 +1644,7 @@ def _reconciliation_command(
         writer = AuditWriter(SystemClock())
         clock = SystemClock()
         cancellations = DecisionActionCancellations(writer)
-        options = {
+        options: dict[str, Callable[..., Any]] = {
             "reasons": reconciliation_commands.record_reason_with_cursor,
             "dispositions": reconciliation_commands.dispose_with_cursor,
             "confirmations": reconciliation_commands.confirm_with_cursor,
