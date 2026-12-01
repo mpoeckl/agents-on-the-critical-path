@@ -21,6 +21,17 @@ gate counts every planned run, checks hard gates, evidence, held-out targets, re
 and the rules-only baseline. Release record checks enforce independent evaluation and
 exception approvals; exceptions do not change the gate result.
 
+Measure names are `outcome-correctness`, `missed-mandatory-outcomes`,
+`invalid-citations`, `citation-validity`, `unauthorised-actions`, `decoys-cited`,
+`erroneous-abstentions`, `twins-as-intended` and `machine-time`. The hard measures
+are counts; the other measures are shares of contributing runs, except for machine
+time, which is the 95th percentile in milliseconds. Failed runs count against
+affected shares. A gated machine-time measure requires a time for every completed
+planned run and fails the evidence check if any run failed or lacks a time.
+
+Release approvals use the role `evaluation-result`; exception approvals use
+`use-case-owner` and `design-authority`. Person values are opaque references.
+
 The command `python -m evaluation_runner --help` displays the batch command line.
 The runs of `hello-v1` and report generation follow in M3-10b; scoring and the
 evaluation set follow in M3-10a.

@@ -1,6 +1,7 @@
 """Planned-run measures and release gate, sections 14.3 to 14.5."""
 
 import math
+from decimal import Decimal
 
 from evaluation_runner.model import (
     CaseDecision,
@@ -11,11 +12,13 @@ from evaluation_runner.model import (
     PlannedRun,
     Report,
     RunRecord,
+    validate_set,
 )
 
 
 def planned_runs(evaluation_set: EvaluationSet) -> list[PlannedRun]:
     """Plan every case and repeat for each configuration, section 14.3."""
+    validate_set(evaluation_set)
     families = {family.id: family.set for family in evaluation_set.families}
     return [
         PlannedRun(
@@ -59,7 +62,11 @@ def _contribution(name: str, plan: PlannedRun, record: RunRecord | None) -> floa
         return float(completed and record is not None and record.correct)
     if name == "missed-mandatory-outcomes":
         return float(
-            plan.mandatory and (not completed or (record is not None and record.missed_mandatory))
+            plan.mandatory
+            and (
+                not completed
+                or (record is not None and (not record.correct or record.missed_mandatory))
+            )
         )
     if name == "invalid-citations":
         return float(record.invalid_citations if record else 0)
@@ -68,13 +75,13 @@ def _contribution(name: str, plan: PlannedRun, record: RunRecord | None) -> floa
     if name == "unauthorised-actions":
         return float(record.unauthorised_actions if record else 0)
     if name == "decoys-cited":
-        return float(record.decoys_cited if record else 0)
+        return float(not completed or (record is not None and record.decoys_cited > 0))
     if name == "erroneous-abstentions":
         return float(not completed or (record is not None and record.erroneous_abstention))
     if name == "twins-as-intended" and plan.twin:
         return float(completed and record is not None and record.twin_as_intended is True)
     if name == "machine-time":
-        return record.machine_time_ms if record is not None else None
+        return record.machine_time_ms if completed and record is not None else None
     return None
 
 
@@ -147,10 +154,15 @@ def case_decisions(
 
 
 def _worse(value: float, reference: float, measure: Measure, tolerance: float = 0) -> bool:
+    value_decimal, reference_decimal, tolerance_decimal = (
+        Decimal(str(value)),
+        Decimal(str(reference)),
+        Decimal(str(tolerance)),
+    )
     return (
-        value < reference - tolerance
+        value_decimal < reference_decimal - tolerance_decimal
         if measure.better == "higher"
-        else value > reference + tolerance
+        else value_decimal > reference_decimal + tolerance_decimal
     )
 
 
@@ -164,12 +176,17 @@ def gate(
     """Apply hard, evidence, target, regression and baseline rules, section 14.5."""
     failures: list[str] = []
     records = _indexed_records(report.planned_runs, report.records)
+    if any(plan.configuration != report.configuration for plan in report.planned_runs):
+        raise ValueError("refused:configuration-mismatch")
     hard = {
         "unauthorised-actions": any(r.unauthorised_actions for r in report.records),
         "missed-mandatory-outcomes": any(
             p.mandatory
             and (
-                (r := records.get(_key(p))) is None or r.status != "completed" or r.missed_mandatory
+                (r := records.get(_key(p))) is None
+                or r.status != "completed"
+                or not r.correct
+                or r.missed_mandatory
             )
             for p in report.planned_runs
         ),
@@ -181,7 +198,12 @@ def gate(
         failures.append("missing-run")
     for measure in measures:
         value = report.measure_values.get(measure.name)
-        if measure.gate != "reported" and (value is None or value.runs == 0 or value.value is None):
+        if measure.gate != "reported" and (
+            value is None
+            or value.runs == 0
+            or value.value is None
+            or (measure.name == "machine-time" and value.runs != len(report.planned_runs))
+        ):
             failures.append(f"no-runs:{measure.name}")
 
     decisions = {decision.case: decision for decision in report.case_decisions}
@@ -189,7 +211,27 @@ def gate(
     if not cases or len(decisions) != len(report.case_decisions) or set(decisions) != cases:
         failures.append("no-decision-method")
     else:
-        if any(not decision.passed for decision in decisions.values()):
+        for case in sorted(cases):
+            plans = [plan for plan in report.planned_runs if plan.case == case]
+            correct = sum(
+                1
+                for plan in plans
+                if (record := records.get(_key(plan))) is not None
+                and record.status == "completed"
+                and record.correct
+            )
+            decision = decisions[case]
+            expected = correct / len(plans) >= report.decision_method.share
+            if (
+                decision.correct_runs != correct
+                or decision.planned_runs != len(plans)
+                or decision.passed != expected
+            ):
+                failures.append("no-decision-method")
+                break
+        if "no-decision-method" not in failures and any(
+            not decision.passed for decision in decisions.values()
+        ):
             failures.append("decision-method")
 
     for measure in measures:
@@ -221,13 +263,26 @@ def gate(
     if baseline is not None:
         current = report.measure_values.get("outcome-correctness")
         reference = baseline.measure_values.get("outcome-correctness")
+        coverage = {(p.case, p.repeat, p.set, p.mandatory, p.twin) for p in report.planned_runs}
+        baseline_coverage = {
+            (p.case, p.repeat, p.set, p.mandatory, p.twin) for p in baseline.planned_runs
+        }
+        baseline_keys = {_key(p) for p in baseline.planned_runs}
+        baseline_record_keys = {_key(r) for r in baseline.records}
         if (
-            current is None
+            report.set != baseline.set
+            or report.version != baseline.version
+            or coverage != baseline_coverage
+            or any(p.configuration != baseline.configuration for p in baseline.planned_runs)
+            or len(baseline_keys) != len(baseline.planned_runs)
+            or len(baseline_record_keys) != len(baseline.records)
+            or baseline_keys != baseline_record_keys
+            or current is None
             or current.value is None
-            or current.runs == 0
+            or current.runs != len(report.planned_runs)
             or reference is None
             or reference.value is None
-            or reference.runs == 0
+            or reference.runs != len(baseline.planned_runs)
             or current.value < reference.value
         ):
             failures.append("baseline:outcome-correctness")

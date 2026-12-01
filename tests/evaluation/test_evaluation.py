@@ -150,6 +150,57 @@ def test_no_runs_and_missing_decision_method_fail() -> None:
     assert "no-decision-method" in result.failure_codes
 
 
+def test_incorrect_mandatory_and_stale_decision_are_refused() -> None:
+    evaluation_set = sample_set()
+    runs = records()
+    runs[0].correct = False
+    current = report(evaluation_set, runs)
+    assert (
+        "hard-gate:missed-mandatory-outcomes"
+        in gate(current, measures=evaluation_set.measures).failure_codes
+    )
+    current.decision_method.share = 1
+    current.case_decisions[0].passed = True
+    assert "no-decision-method" in gate(current, measures=evaluation_set.measures).failure_codes
+
+
+@pytest.mark.parametrize(("better", "old", "new"), [("higher", 0.8, 0.7), ("lower", 0.7, 0.8)])
+def test_exact_tolerance_does_not_regress(better: str, old: float, new: float) -> None:
+    evaluation_set = sample_set()
+    previous = report(evaluation_set, records())
+    current = report(evaluation_set, records())
+    previous.measure_values["custom"] = MeasureValue(
+        value=old, runs=4, held_out_value=old, held_out_runs=2
+    )
+    current.measure_values["custom"] = MeasureValue(
+        value=new, runs=4, held_out_value=new, held_out_runs=2
+    )
+    metric = Measure(name="custom", better=better, gate="gated", tolerance=0.1)
+    assert gate(current, measures=[metric], previous=previous).passed
+
+
+def test_failed_measure_evidence_and_baseline_coverage() -> None:
+    evaluation_set = sample_set()
+    evaluation_set.measures += [
+        Measure(name="decoys-cited", better="lower", gate="gated"),
+        Measure(name="machine-time", better="lower", gate="gated"),
+    ]
+    runs = records()
+    for run in runs:
+        run.machine_time_ms = 10
+    runs[0].status = "failed"
+    runs[0].machine_time_ms = None
+    current = report(evaluation_set, runs)
+    assert current.measure_values["decoys-cited"].value == 0.25
+    assert "no-runs:machine-time" in gate(current, measures=evaluation_set.measures).failure_codes
+    baseline = report(evaluation_set, records())
+    baseline.version = "different"
+    assert (
+        "baseline:outcome-correctness"
+        in gate(current, measures=evaluation_set.measures, baseline=baseline).failure_codes
+    )
+
+
 def test_targets_baseline_and_hard_gates() -> None:
     evaluation_set = sample_set()
     runs = records()
@@ -185,6 +236,11 @@ def test_load_set_and_family_refusals(tmp_path) -> None:
     data["cases"][0]["family"] = "unknown"
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ValueError, match="refused:unknown-family"):
+        load_set(path)
+    data["cases"][0]["family"] = "held"
+    data["cases"][0]["twinOf"] = "other"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="refused:twin-family"):
         load_set(path)
     data["unexpected"] = True
     path.write_text(json.dumps(data), encoding="utf-8")

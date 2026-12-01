@@ -13,7 +13,11 @@ class Model(BaseModel):
     """Reject unknown fields and use camelCase in JSON, section 14.3."""
 
     model_config = ConfigDict(
-        extra="forbid", alias_generator=to_camel, populate_by_name=True, allow_inf_nan=False
+        extra="forbid",
+        alias_generator=to_camel,
+        populate_by_name=True,
+        serialize_by_alias=True,
+        allow_inf_nan=False,
     )
 
 
@@ -81,6 +85,7 @@ class RunRecord(Model):
     twin_as_intended: bool | None = None
     machine_time_ms: float | None = Field(default=None, ge=0)
     outcome: dict[str, JsonValue]
+    scores: dict[str, float] = Field(default_factory=dict)
 
 
 class ConfigurationVersions(Model):
@@ -136,17 +141,15 @@ class Report(Model):
     configuration_versions: ConfigurationVersions
     planned_runs: list[PlannedRun]
     records: list[RunRecord]
+    rubric: str | None = None
     measure_values: dict[str, MeasureValue]
     decision_method: DecisionMethod
     case_decisions: list[CaseDecision]
     gate_result: GateResult
 
 
-def load_set(path: Path) -> EvaluationSet:
-    """Load a set and refuse family leakage or unknown families, section 14.3."""
-    with path.open(encoding="utf-8") as file:
-        data = json.load(file) if path.suffix.lower() == ".json" else yaml.safe_load(file)
-    evaluation_set = EvaluationSet.model_validate(data)
+def validate_set(evaluation_set: EvaluationSet) -> None:
+    """Keep family members together and identifiers unambiguous, section 14.3."""
     families: dict[str, str] = {}
     for family in evaluation_set.families:
         if family.id in families and families[family.id] != family.set:
@@ -154,4 +157,27 @@ def load_set(path: Path) -> EvaluationSet:
         families[family.id] = family.set
     if any(case.family not in families for case in evaluation_set.cases):
         raise ValueError("refused:unknown-family")
+    cases = {case.id: case for case in evaluation_set.cases}
+    if (
+        len(cases) != len(evaluation_set.cases)
+        or len(set(evaluation_set.configurations)) != len(evaluation_set.configurations)
+        or len({measure.name for measure in evaluation_set.measures})
+        != len(evaluation_set.measures)
+    ):
+        raise ValueError("refused:duplicate-identifier")
+    for case in evaluation_set.cases:
+        if case.twin_of is not None and (
+            case.twin_of == case.id
+            or case.twin_of not in cases
+            or cases[case.twin_of].family != case.family
+        ):
+            raise ValueError("refused:twin-family")
+
+
+def load_set(path: Path) -> EvaluationSet:
+    """Load a set and refuse family leakage or unknown families, section 14.3."""
+    with path.open(encoding="utf-8") as file:
+        data = json.load(file) if path.suffix.lower() == ".json" else yaml.safe_load(file)
+    evaluation_set = EvaluationSet.model_validate(data)
+    validate_set(evaluation_set)
     return evaluation_set
