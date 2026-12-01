@@ -46,6 +46,30 @@ class SourceRecord(_ConnectorModel):
     organisational_unit: str = Field(min_length=1)
 
 
+class ReferenceCheck(_ConnectorModel):
+    """Validate one reference and sender without returning record content, section 11.6."""
+
+    object_id: str = Field(alias="objectId", min_length=1)
+    exists: bool
+    version: str | None = Field(default=None, min_length=1)
+    organisational_unit: str | None = Field(default=None, alias="organisationalUnit", min_length=1)
+    sender_permitted: bool = Field(alias="senderPermitted")
+
+    @model_validator(mode="after")
+    def validate_result(self) -> "ReferenceCheck":
+        """Require provenance only for an existing record under section 11.6."""
+        if self.exists:
+            if self.version is None or self.organisational_unit is None:
+                raise ValueError("Existing references require a version and organisational unit")
+        elif (
+            self.version is not None
+            or self.organisational_unit is not None
+            or self.sender_permitted
+        ):
+            raise ValueError("Unknown references cannot have record details")
+        return self
+
+
 class FeedPosition(_ConnectorModel):
     """An opaque position in a connector's change feed under section 11.6."""
 

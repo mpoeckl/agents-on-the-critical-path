@@ -44,10 +44,15 @@ The permission matrix is:
 | `POST /internal/v1/connectors/read` | Allowed | Allowed |
 | `POST /internal/v1/connectors/changes` | Allowed | Allowed |
 | `POST /internal/v1/connectors/read-back` | Allowed | Refused |
+| `POST /internal/v1/connectors/validate` | Refused | Allowed |
 
 Other units are refused. `/healthz` and `/readyz` are unauthenticated. Requests
 use the framework connector models: `read` accepts `query` and `scope`, `changes`
-accepts `since`, and `read-back` accepts `match`. Read-back returns committed
+accepts `since`, `read-back` accepts `match`, and `validate` accepts
+`{"objectIds":["..."],"sender":"..."}` with one to ten object identifiers. Validation
+returns only each reference's existence, version, organisational unit and whether the
+sender may report on it. It applies no access scope and never returns record fields.
+Read-back returns committed
 change contract fields, including all object versions and changed fields.
 
 The permission matrix authorises each calling unit for its routes. Reads return only
@@ -60,6 +65,8 @@ field values. The read-back returns the changed fields of every candidate; only 
 decision service calls it, under its own identity, and the Decision API applies the
 access rules of each person to what it shows
 ([design rules](../../../docs/10-api-reference.md#101-design-rules)).
+Validation is separate from the read interface and is called only by the tool gateway
+under its own identity, for the workflow host's candidate validation.
 
 ## Configuration
 
