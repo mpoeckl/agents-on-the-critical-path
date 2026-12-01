@@ -148,7 +148,12 @@ def execute_run(
             idempotency_key=_idempotency_key(case_id, request_id),
         )
     except ContentFreeError as error:
-        if error.code in {"refused:suspended", "state-conflict", "registration-unavailable"}:
+        if error.code in {
+            "refused:suspended",
+            "state-conflict",
+            "registration-unavailable",
+            "request-in-progress",
+        }:
             return _empty_result(error.code)
         raise
 
@@ -381,6 +386,7 @@ def process_run_requests(
                 "refused:suspended",
                 "state-conflict",
                 "registration-unavailable",
+                "request-in-progress",
             }:
                 executed += 1
         for request in requests:
@@ -404,6 +410,7 @@ def process_run_requests(
                 "refused:suspended",
                 "state-conflict",
                 "registration-unavailable",
+                "request-in-progress",
             }:
                 executed += 1
 

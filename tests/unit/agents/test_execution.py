@@ -200,8 +200,9 @@ def test_execution_renews_expired_run_token_and_repeats_tool_call(monkeypatch):
     assert registration.renewals == ["run-1"]
 
 
-def test_opening_refusal_records_no_outcome(monkeypatch):
-    registration = _Registration(refuse="refused:suspended")
+@pytest.mark.parametrize("refusal", ["refused:suspended", "request-in-progress"])
+def test_opening_refusal_records_no_outcome(monkeypatch, refusal):
+    registration = _Registration(refuse=refusal)
     connections: list[_Connection] = []
 
     def connection_factory() -> _Connection:
@@ -227,7 +228,7 @@ def test_opening_refusal_records_no_outcome(monkeypatch):
         clock=ManualClock(datetime(2026, 1, 1, tzinfo=UTC)),
     )
 
-    assert result.outcome == "refused:suspended"
+    assert result.outcome == refusal
     assert connections == []
 
 
