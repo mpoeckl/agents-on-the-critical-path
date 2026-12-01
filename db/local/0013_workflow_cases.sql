@@ -17,3 +17,6 @@ GO
 
 GRANT SELECT, INSERT, UPDATE ON OBJECT::ops.workflow_case TO [workflow-host];
 GO
+
+GRANT SELECT (run_id, outcome) ON OBJECT::ops.run_outcome TO [workflow-host];
+GO

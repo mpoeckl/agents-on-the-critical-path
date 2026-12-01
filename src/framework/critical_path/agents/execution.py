@@ -157,6 +157,18 @@ def execute_run(
         return _empty_result("run-in-progress")
 
     try:
+        outcome_connection = connection_factory()
+        try:
+            completed = (
+                outcome_connection.cursor()
+                .execute("SELECT outcome FROM ops.run_outcome WHERE run_id = ?", run_id)
+                .fetchone()
+            )
+        finally:
+            outcome_connection.close()
+        if completed is not None:
+            return _empty_result(str(completed[0]))
+
         case_connection = connection_factory()
         try:
             case = (

@@ -14,16 +14,19 @@ _EXPIRED_TOKEN = "expired-token"  # noqa: S105
 
 
 class _Cursor:
-    def __init__(self) -> None:
+    def __init__(self, *, completed_outcome: str | None = None) -> None:
         self.row: tuple[object, ...] | None = None
         self.query = ""
         self.parameters: tuple[object, ...] = ()
+        self.completed_outcome = completed_outcome
 
     def execute(self, query: str, *parameters: object) -> "_Cursor":
         self.query = query
         self.parameters = parameters
         if "sp_getapplock" in query:
             self.row = (0,)
+        elif "SELECT outcome FROM ops.run_outcome" in query:
+            self.row = (self.completed_outcome,) if self.completed_outcome else None
         elif "SELECT organisational_unit" in query:
             self.row = ("unit-7",)
         else:
@@ -35,9 +38,9 @@ class _Cursor:
 
 
 class _Connection:
-    def __init__(self) -> None:
+    def __init__(self, *, completed_outcome: str | None = None) -> None:
         self.closed = False
-        self.cursor_value = _Cursor()
+        self.cursor_value = _Cursor(completed_outcome=completed_outcome)
 
     def cursor(self) -> _Cursor:
         return self.cursor_value
@@ -226,6 +229,41 @@ def test_opening_refusal_records_no_outcome(monkeypatch):
 
     assert result.outcome == "refused:suspended"
     assert connections == []
+
+
+def test_completed_run_returns_recorded_outcome_without_running(monkeypatch):
+    registration = _Registration()
+    gateway = _Gateway()
+
+    def connection_factory() -> _Connection:
+        return _Connection(completed_outcome="proposal")
+
+    monkeypatch.setattr(
+        execution,
+        "record_outcome",
+        lambda *args, **kwargs: pytest.fail("completed run must not record another outcome"),
+    )
+    monkeypatch.setattr(
+        execution.runtime,
+        "run",
+        lambda *args, **kwargs: pytest.fail("completed run must not execute again"),
+    )
+
+    result = execution.execute_run(
+        unit="workflow-host",
+        connection_factory=connection_factory,
+        registration=registration,
+        gateway=gateway,
+        definition=_definition(),
+        decision_types=_decision_types(),
+        case_id="case-1",
+        subjects=["object-1"],
+        clock=ManualClock(datetime(2026, 1, 1, tzinfo=UTC)),
+        request_id="request-1",
+    )
+
+    assert result.outcome == "proposal"
+    assert gateway.tokens == []
 
 
 def test_first_run_and_request_use_distinct_stable_idempotency_keys(monkeypatch):

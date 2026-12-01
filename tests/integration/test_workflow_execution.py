@@ -304,6 +304,31 @@ def test_run_requests_pass_executes_supersession_and_first_runs(
         == 1
     )
 
+    connection = sql_connections()
+    try:
+        repeated_run = (
+            connection.cursor()
+            .execute(
+                "SELECT run_id FROM ops.run WHERE case_id = ? AND run_request_id = ?",
+                case_id,
+                request_id,
+            )
+            .fetchone()
+        )
+        assert repeated_run is not None
+        audit_before = [
+            tuple(row)
+            for row in connection.cursor()
+            .execute(
+                "SELECT event_type, COUNT(*) FROM log.audit_record "
+                "WHERE run_id = ? GROUP BY event_type ORDER BY event_type",
+                repeated_run[0],
+            )
+            .fetchall()
+        ]
+    finally:
+        connection.close()
+
     repeated = _execute(services, case_id, object_id, request_id=request_id, checkpoints=False)
     connection = sql_connections()
     try:
@@ -341,13 +366,25 @@ def test_run_requests_pass_executes_supersession_and_first_runs(
             )
             .fetchone()
         )
+        audit_after = [
+            tuple(row)
+            for row in connection.cursor()
+            .execute(
+                "SELECT event_type, COUNT(*) FROM log.audit_record "
+                "WHERE run_id = ? GROUP BY event_type ORDER BY event_type",
+                repeated_run[0],
+            )
+            .fetchall()
+        ]
         assert versions == [(1,), (2,)]
         assert len(request_runs) == 1
         assert tuple(run_count) == (2,)
         assert request_runs[0][0] == request_id
         assert request_runs[0][1]
         assert tuple(dependency) == ("2",)
-        assert repeated.outcome == "refused:run-ended"
+        assert repeated.outcome == "proposal"
+        assert ("tool.called", 2) in audit_before
+        assert audit_after == audit_before
     finally:
         connection.close()
 
