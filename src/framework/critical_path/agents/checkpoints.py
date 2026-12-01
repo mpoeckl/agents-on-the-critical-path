@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from collections.abc import Callable
 from dataclasses import fields
 from typing import Any, Protocol
@@ -185,6 +186,14 @@ class SqlCheckpointStorage:
             if connection.autocommit:
                 raise WorkflowCheckpointException("Checkpoint transaction required")
             cursor = connection.cursor()
+            try:
+                cursor.execute("EXEC ops.lock_active_checkpoint_run ?", self.run_id)
+            except Exception as error:
+                if getattr(error, "native_error", None) == 51016 or re.search(
+                    r"\b51016\b", str(error)
+                ):
+                    raise ContentFreeError("state-conflict") from None
+                raise
             row = cursor.execute(
                 "SELECT COALESCE(MAX(sequence), 0) FROM ops.workflow_checkpoint "
                 "WITH (UPDLOCK, HOLDLOCK) WHERE run_id = ?",

@@ -16,5 +16,28 @@ BEGIN
 END
 GO
 
+CREATE OR ALTER PROCEDURE ops.lock_active_checkpoint_run
+    @run_id nvarchar(36)
+WITH EXECUTE AS OWNER
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @@TRANCOUNT = 0
+        THROW 51012, 'Transaction required.', 1;
+
+    DECLARE @locked_run nvarchar(36);
+    SELECT @locked_run = run_id
+    FROM ops.run WITH (UPDLOCK, HOLDLOCK)
+    WHERE run_id = @run_id;
+
+    IF @locked_run IS NULL
+        THROW 51013, 'Invalid run.', 1;
+
+    IF EXISTS (SELECT 1 FROM ops.run_outcome WHERE run_id = @run_id)
+        THROW 51016, 'Run already completed.', 1;
+END
+GO
+
 GRANT SELECT, INSERT, DELETE ON OBJECT::ops.workflow_checkpoint TO [workflow-host];
+GRANT EXECUTE ON OBJECT::ops.lock_active_checkpoint_run TO [workflow-host];
 GO

@@ -20,6 +20,8 @@ class Database:
         self.commits = 0
         self.rollbacks = 0
         self.fail_insert = False
+        self.completed: set[str] = set()
+        self.calls: list[str] = []
 
     def connect(self) -> "Connection":
         return Connection(self)
@@ -52,8 +54,12 @@ class Cursor:
         self.result: list[tuple[Any, ...]] = []
 
     def execute(self, sql: str, *args: Any) -> "Cursor":
+        self.connection.database.calls.append(sql)
         rows = self.connection.pending
-        if sql.startswith("SELECT COALESCE"):
+        if sql.startswith("EXEC ops.lock_active_checkpoint_run"):
+            if args[0] in self.connection.database.completed:
+                raise RuntimeError("51016")
+        elif sql.startswith("SELECT COALESCE"):
             self.result = [(max((row[3] for row in rows if row[1] == args[0]), default=0),)]
             assert "UPDLOCK, HOLDLOCK" in sql
         elif sql.startswith("INSERT"):
@@ -130,6 +136,26 @@ def test_save_transaction_rolls_back() -> None:
         assert database.rows == []
         assert database.commits == 0
         assert database.rollbacks == 1
+
+    asyncio.run(execute())
+
+
+def test_save_locks_run_before_sequence_and_refuses_completed_run() -> None:
+    async def execute() -> None:
+        database = Database()
+        storage = SqlCheckpointStorage(database.connect, run_id="run", workflow="workflow@1")
+        await storage.save(checkpoint("one"))
+        assert database.calls[0].startswith("EXEC ops.lock_active_checkpoint_run")
+        assert database.calls[1].startswith("SELECT COALESCE")
+        assert database.calls[2].startswith("INSERT")
+        database.completed.add("run")
+        database.calls.clear()
+        with pytest.raises(ContentFreeError, match="state-conflict"):
+            await storage.save(checkpoint("two"))
+        assert len(database.calls) == 1
+        assert len(database.rows) == 1
+        assert database.rollbacks == 1
+        assert database.commits == 1
 
     asyncio.run(execute())
 
