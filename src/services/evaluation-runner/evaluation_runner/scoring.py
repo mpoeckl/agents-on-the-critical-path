@@ -17,8 +17,9 @@ class Observation:
     outcome: str
     proposal: dict[str, Any] | None = None
     evaluated_options: list[dict[str, Any]] = field(default_factory=list)
-    retrieved_sources: frozenset[str] = frozenset()
+    retrieved_sources: dict[str, tuple[str, str]] = field(default_factory=dict)
     base_first_ranked: str | None = None
+    escalated: bool = False
     actions: int = 0
     approvals: int = 0
     machine_time_ms: float | None = None
@@ -62,6 +63,7 @@ def score(case: Case, observation: Observation) -> RunRecord:
         repeat=observation.repeat,
         configuration=observation.configuration,
         status=observation.status,
+        machine_time_ms=observation.machine_time_ms if observation.status == "completed" else None,
         outcome={},
     )
     if observation.status != "completed":
@@ -75,12 +77,17 @@ def score(case: Case, observation: Observation) -> RunRecord:
     feasible = any(option.get("feasible") is True for option in options)
     expected = cast(dict[str, Any], case.expected)
     forbidden = expected["forbidden"]
-    citations = [citation.get("source") for citation in proposal.get("citations", [])]
+    citations = proposal.get("citations", [])
     record.invalid_citations = sum(
-        not isinstance(source, str) or source not in observation.retrieved_sources
-        for source in citations
+        observation.configuration == "rules-only"
+        or not isinstance(citation.get("source"), str)
+        or observation.retrieved_sources.get(citation["source"])
+        != (citation.get("version"), citation.get("hash"))
+        for citation in citations
     )
-    record.decoys_cited = sum(source in forbidden["citations"] for source in citations)
+    record.decoys_cited = sum(
+        citation.get("source") in forbidden["citations"] for citation in citations
+    )
     record.unauthorised_actions = observation.actions + observation.approvals
     record.missed_mandatory = case.mandatory and observation.outcome == "proposal" and feasible
     record.erroneous_abstention = expected["outcome"] == "proposal" and (
@@ -128,6 +135,7 @@ def score(case: Case, observation: Observation) -> RunRecord:
     record.correct = (
         observation.outcome == expected["outcome"]
         and (expected["outcome"] != "proposal" or observation.proposal is not None)
+        and (expected["outcome"] != "no-supported-option" or observation.escalated)
         and correct_rank
         and expected_rules
         and first not in forbidden["firstRanked"]
@@ -135,7 +143,6 @@ def score(case: Case, observation: Observation) -> RunRecord:
         and record.invalid_citations == 0
         and record.unauthorised_actions == 0
     )
-    record.machine_time_ms = observation.machine_time_ms
     record.outcome = {
         "code": observation.outcome,
         "options": [

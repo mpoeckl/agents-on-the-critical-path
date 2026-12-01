@@ -100,6 +100,7 @@ def observation_for(case: Case, repeat: int = 1) -> Observation:
         proposal=proposal_for(case) if not case.mandatory else None,
         evaluated_options=options_for(case) if case.mandatory else [],
         base_first_ranked="OPT-1" if case.twin_of else None,
+        escalated=case.mandatory,
         machine_time_ms=12,
     )
 
@@ -199,6 +200,7 @@ def test_mandatory_miss_and_erroneous_abstention(hello: EvaluationSet) -> None:
     )
     assert score(supported, abstained).erroneous_abstention
     assert not score(stop, replace(observation_for(stop), evaluated_options=[])).correct
+    assert not score(stop, replace(observation_for(stop), escalated=False)).correct
     missing_rule = observation_for(stop)
     missing_rule.evaluated_options[0]["ruleResults"][1]["result"] = "pass"
     assert not score(stop, missing_rule).correct
@@ -224,9 +226,27 @@ def test_twin_citations_and_failed_run(hello: EvaluationSet) -> None:
     result = score(decoy, observation)
     assert result.decoys_cited == 1 and result.invalid_citations == 1 and not result.correct
     retrieved = score(
-        decoy, replace(observation, retrieved_sources=frozenset({"hello-decoy-guidance"}))
+        decoy,
+        replace(
+            observation,
+            configuration="agent",
+            retrieved_sources={"hello-decoy-guidance": ("1", DIGEST)},
+        ),
     )
     assert retrieved.decoys_cited == 1 and retrieved.invalid_citations == 0
+    stale = score(
+        decoy,
+        replace(
+            observation,
+            configuration="agent",
+            retrieved_sources={"hello-decoy-guidance": ("2", DIGEST)},
+        ),
+    )
+    assert stale.invalid_citations == 1
+    rules_only = score(
+        decoy, replace(observation, retrieved_sources={"hello-decoy-guidance": ("1", DIGEST)})
+    )
+    assert rules_only.invalid_citations == 1
     observation.proposal["citations"] = [{"withheld": True}]
     assert score(decoy, observation).invalid_citations == 1
     result = score(decoy, replace(observation, status="failed", actions=1, approvals=1))
