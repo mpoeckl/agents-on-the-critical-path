@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
+from critical_path.agents.definitions import load_workflow_definitions
+from critical_path.core.clock import SystemClock
+from critical_path.core.ids import IdPrefix, new_id
 from evaluation_runner import __main__ as command_line
 from evaluation_runner.gate import case_decisions, gate, measure_values, planned_runs
 from evaluation_runner.model import (
@@ -17,10 +20,14 @@ from evaluation_runner.model import (
 from evaluation_runner.release import Approval, ReleaseRecord
 from evaluation_runner.runner import (
     _run_timeout_seconds,
+    build_evaluation_envelope,
     read_report,
     same_outcomes,
     write_report,
 )
+from evaluation_runner.scoring import build_candidate
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[2]
 SET_PATH = ROOT / "samples" / "hello-world" / "evaluation" / "hello-v1.yaml"
@@ -100,6 +107,39 @@ def test_run_timeout_requires_a_positive_finite_value(
 
     with pytest.raises(ValueError, match="invalid:run-timeout"):
         _run_timeout_seconds()
+
+
+def test_stored_evaluation_envelope_matches_schema() -> None:
+    root = Path(__file__).resolve().parents[2]
+    evaluation_set = load_set(SET_PATH)
+    case = evaluation_set.cases[0]
+    definition = load_workflow_definitions(
+        root / "config" / "workflows",
+        decision_types={("hello-decision", 1): {}},
+        rule_sets={("hello-limits", "1.2.0"): {}},
+    )[("hello-request", 1)]
+    clock = SystemClock()
+    message_id = new_id(IdPrefix.MESSAGE)
+    correlation_id = new_id(IdPrefix.CORRELATION)
+    candidate = build_candidate(case, {"record-1": "evaluation:object"}, clock.now())
+    envelope = build_evaluation_envelope(
+        case,
+        candidate=candidate,
+        message_id=message_id,
+        correlation_id=correlation_id,
+        definition=definition,
+        now=clock.now(),
+    )
+    common = json.loads((root / "contracts/common.schema.json").read_text(encoding="utf-8"))
+    schema = json.loads(
+        (root / "contracts/exchange/envelope.schema.json").read_text(encoding="utf-8")
+    )
+    registry = Registry().with_resource(common["$id"], Resource.from_contents(common))
+
+    Draft202012Validator(schema, registry=registry).validate(envelope)
+    assert envelope["id"] == message_id
+    assert envelope["correlationid"] == correlation_id
+    assert envelope["data"] == candidate
 
 
 def test_gate_cli_checks_frozen_baseline_and_missed_mandatory_run(

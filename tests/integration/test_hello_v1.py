@@ -1,5 +1,6 @@
 """Run the hello-v1 rules-only evaluation, sections 15.7 and 15.8."""
 
+import json
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -84,7 +85,7 @@ def test_rules_only_report_matches_frozen_baseline(
     try:
         cursor = connection.cursor()
         rows = cursor.execute(
-            "SELECT i.status, c.case_id, c.state, d.state, o.outcome "
+            "SELECT i.status, i.message, c.correlation_id, c.state, d.state, o.outcome "
             "FROM ops.inbox_entry AS i "
             "JOIN ops.case_trigger AS t ON t.source = i.source AND t.message_id = i.message_id "
             "JOIN ops.[case] AS c ON c.case_id = t.case_id "
@@ -96,6 +97,16 @@ def test_rules_only_report_matches_frozen_baseline(
         ).fetchall()
         assert len(rows) == 16
         assert all(row[0] == "applied" for row in rows)
+        for row in rows:
+            envelope = json.loads(row[1])
+            assert envelope["specversion"] == "1.0"
+            assert envelope["id"].startswith("msg-")
+            assert envelope["type"] == "org.example.exchange.candidate-event.v1"
+            assert envelope["source"] == "urn:zone:local:evaluation-runner"
+            assert envelope["datacontenttype"] == "application/json"
+            assert envelope["dataschema"] == "urn:schema:candidate-event:1"
+            assert envelope["correlationid"] == row[2]
+            assert isinstance(envelope["data"], dict)
         assert (
             cursor.execute(
                 "SELECT COUNT(*) FROM ops.inbox_entry WHERE source = ? AND status = 'received'",
@@ -103,9 +114,9 @@ def test_rules_only_report_matches_frozen_baseline(
             ).fetchone()[0]
             == 0
         )
-        assert all(row[2] == "Escalated" for row in rows if row[4] == "no-supported-option")
-        assert all(row[3] == "Escalated" for row in rows if row[4] == "no-supported-option")
-        assert all(row[3] == "AwaitingDecision" for row in rows if row[4] == "proposal")
+        assert all(row[3] == "Escalated" for row in rows if row[5] == "no-supported-option")
+        assert all(row[4] == "Escalated" for row in rows if row[5] == "no-supported-option")
+        assert all(row[4] == "AwaitingDecision" for row in rows if row[5] == "proposal")
 
         assert (
             cursor.execute(

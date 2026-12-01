@@ -5,6 +5,7 @@ import math
 import os
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal, Protocol, cast
@@ -14,7 +15,7 @@ from critical_path.agents.execution import execute_run
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.core.canonical import content_hash
-from critical_path.core.clock import Clock
+from critical_path.core.clock import Clock, utc_timestamp
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases
@@ -127,6 +128,31 @@ def _label(case: Case) -> tuple[str, tuple[str, ...]]:
     return data_class, tuple(cast(str, value) for value in restrictions)
 
 
+def build_evaluation_envelope(
+    case: Case,
+    *,
+    candidate: dict[str, Any],
+    message_id: str,
+    correlation_id: str,
+    definition: WorkflowDefinition,
+    now: datetime,
+) -> dict[str, Any]:
+    """Build the stored evaluation message envelope, sections 7.6 and 15.7."""
+    data_class, _ = _label(case)
+    return {
+        "specversion": "1.0",
+        "id": message_id,
+        "type": definition.trigger,
+        "source": "urn:zone:local:evaluation-runner",
+        "time": utc_timestamp(now),
+        "datacontenttype": "application/json",
+        "dataschema": "urn:schema:candidate-event:1",
+        "dataclass": data_class,
+        "correlationid": correlation_id,
+        "data": candidate,
+    }
+
+
 def _open_case(
     environment: Environment,
     definition: WorkflowDefinition,
@@ -138,12 +164,16 @@ def _open_case(
     """Receive and apply an evaluation trigger in the case-opening transaction, section 7.6."""
     now = clock.now()
     message_id = new_id(IdPrefix.MESSAGE)
+    correlation_id = new_id(IdPrefix.CORRELATION)
     candidate = build_candidate(case, object_ids, now)
-    message = {
-        "messageId": message_id,
-        "messageType": definition.trigger,
-        "candidate": candidate,
-    }
+    message = build_evaluation_envelope(
+        case,
+        candidate=candidate,
+        message_id=message_id,
+        correlation_id=correlation_id,
+        definition=definition,
+        now=now,
+    )
     source = "urn:evaluation-runner:hello-v1@1"
     message_hash = content_hash(message)
     data_class, restrictions = _label(case)
@@ -183,7 +213,7 @@ def _open_case(
             clock,
             decision_type,
             _organisation(case),
-            new_id(IdPrefix.CORRELATION),
+            correlation_id,
             (),
             {"type": "system", "ref": "evaluation-runner"},
         )
