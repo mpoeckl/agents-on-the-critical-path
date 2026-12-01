@@ -3,6 +3,7 @@ name = "critical-path-framework"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "agent-framework-core>=1.26,<2",
     "cryptography>=50.0.2",
     "fastapi>=0.165.0",
     "httpx>=0.28.1",
