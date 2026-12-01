@@ -46,9 +46,21 @@ planned run and fails the evidence check if any run failed or lacks a time.
 Release approvals use the role `evaluation-result`; exception approvals use
 `use-case-owner` and `design-authority`. Person values are opaque references.
 
+The synthetic [hello-v1 set](../../../samples/hello-world/evaluation/README.md)
+declares the cases, expectations and measures before a run. `scoring.build_candidate`
+replaces record keys with object IDs and sets the run timestamp. `scoring.score`
+compares a case with an `Observation`, returning a content-free run record. For a
+stop without a submitted proposal, `evaluated_options` supplies the rule evidence
+and `escalated` records its end state. The caller supplies retrieved source IDs
+with their current version and hash and, for a twin, the actual first-ranked
+option of the corresponding base run. A missing base rank cannot satisfy the twin.
+Every citation in the rules-only configuration is invalid.
+Incomplete runs retain the outcome code, actions, approvals and citation evidence;
+the gate counts them against planned runs. Scoring counts actions and approvals
+as unauthorised.
+
 The command `python -m evaluation_runner --help` displays the batch command line.
-The runs of `hello-v1` and report generation follow in M3-10b; scoring and the
-evaluation set follow in M3-10a.
+The runs of `hello-v1` and report generation follow in M3-10b.
 
 ---
 
