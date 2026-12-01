@@ -175,6 +175,58 @@ def decision_log_writers(
         server.close()
 
 
+@pytest.fixture
+def decision_service_sql_connections(
+    inner_loop_settings: dict[str, str],
+    inner_loop_database: str,
+    decision_log_writers: dict[str, tuple[str, str]],
+) -> Iterator[Callable[[], mssql_python.Connection]]:
+    """Provide connections under the least-privilege decision-service login."""
+    connections: list[mssql_python.Connection] = []
+    login, password = decision_log_writers["decision-service"]
+
+    def create() -> mssql_python.Connection:
+        connection = connect_sql(
+            inner_loop_settings,
+            inner_loop_database,
+            False,
+            login,
+            password,
+        )
+        connections.append(connection)
+        return connection
+
+    yield create
+    for connection in connections:
+        connection.close()
+
+
+@pytest.fixture
+def workflow_host_sql_connections(
+    inner_loop_settings: dict[str, str],
+    inner_loop_database: str,
+    decision_log_writers: dict[str, tuple[str, str]],
+) -> Iterator[Callable[[], mssql_python.Connection]]:
+    """Provide case-opening connections under the workflow-host identity."""
+    connections: list[mssql_python.Connection] = []
+    login, password = decision_log_writers["workflow-host"]
+
+    def create() -> mssql_python.Connection:
+        connection = connect_sql(
+            inner_loop_settings,
+            inner_loop_database,
+            False,
+            login,
+            password,
+        )
+        connections.append(connection)
+        return connection
+
+    yield create
+    for connection in connections:
+        connection.close()
+
+
 @pytest.fixture(scope="session")
 def decision_log_verifier(
     inner_loop_settings: dict[str, str], inner_loop_database: str
