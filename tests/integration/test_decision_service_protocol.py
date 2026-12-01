@@ -371,6 +371,7 @@ def test_run_registration_reports_supersede_dependants_and_enforce_permissions(
 @pytest.mark.integration
 def test_protocol_passes_are_optional_without_connector_settings(
     monkeypatch: pytest.MonkeyPatch,
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
 ) -> None:
     monkeypatch.delenv("CONNECTOR_HOST_URL", raising=False)
     monkeypatch.delenv("CONNECTOR_HOST_TOKEN_FILE", raising=False)
@@ -380,8 +381,11 @@ def test_protocol_passes_are_optional_without_connector_settings(
     keys = LocalRunTokenKeys.generate("local", "integration")
     monkeypatch.setattr(LocalRunTokenKeys, "from_pem", lambda *args: keys)
     client = TestClient(decision_service_app.create())
+    client.app.state.connection_factory = decision_service_sql_connections
 
     assert client.app.state.connector_client is None
+    assert decision_service_app._record_configuration(client.app)
+    client.app.state.releases_ready = True
     assert client.get("/readyz").status_code == 200
     decision_service_app._run_background_pass(client.app, "decision-recheck")
     decision_service_app._run_background_pass(client.app, "readback")
