@@ -31,6 +31,8 @@ class _Cursor:
             self.row = (self.completed_outcome,) if self.completed_outcome else None
         elif "SELECT organisational_unit" in query:
             self.row = ("unit-7", "correlation-1")
+        elif "SELECT state FROM ops.[case]" in query:
+            self.row = ("Open",)
         else:
             self.row = None
         return self
@@ -320,7 +322,12 @@ def test_action_port_binds_request_and_checks_r3(
         execution.switches,
         "get",
         lambda cursor, configuration, *, lock: (
-            lock_checks.append(lock) or SimpleNamespace(r3=switch_on)
+            (
+                cursor.query == "SELECT state FROM ops.[case] WITH (HOLDLOCK) WHERE case_id = ?"
+                and cursor.parameters == ("case-1",)
+                or pytest.fail("case must be locked before switches")
+            )
+            and (lock_checks.append(lock) or SimpleNamespace(r3=switch_on))
         ),
     )
     monkeypatch.setattr(
@@ -422,6 +429,145 @@ def test_action_request_failure_rolls_back_its_transaction(monkeypatch) -> None:
         )
     assert sum(connection.rolled_back for connection in connections) == 1
     assert all(connection.closed for connection in connections)
+
+
+@pytest.mark.parametrize(("state", "outcome"), [("Closed", "state-conflict"), (None, "not-found")])
+def test_action_request_refuses_closed_or_missing_case_before_switches(
+    monkeypatch, state: str | None, outcome: str
+) -> None:
+    definition = replace(
+        _definition(),
+        action=WorkflowActionDefinition(
+            action_type="sample-hold",
+            parameters={"effort": "effortHours"},
+            validity_seconds=1800,
+            limits_rule_set="hello-limits@1.2.0",
+        ),
+    )
+    connections: list[Any] = []
+
+    class Cursor(_Cursor):
+        def execute(self, query: str, *parameters: object) -> "Cursor":
+            super().execute(query, *parameters)
+            if "SELECT state FROM ops.[case]" in query:
+                self.row = (state,) if state is not None else None
+            return self
+
+    class Connection(_Connection):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cursor_value = Cursor()
+            self.rolled_back = False
+            self.committed = False
+            connections.append(self)
+
+        def rollback(self) -> None:
+            self.rolled_back = True
+
+        def commit(self) -> None:
+            self.committed = True
+
+    monkeypatch.setattr(execution, "record_outcome", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        execution.switches, "get", lambda *args, **kwargs: pytest.fail("switch read after refusal")
+    )
+    monkeypatch.setattr(
+        execution, "request_action", lambda *args, **kwargs: pytest.fail("action after refusal")
+    )
+
+    async def run(definition, run_input, ports, *, checkpoint_storage=None):
+        assert ports.actions is not None
+        ports.actions.request("option-1", {}, 1800)
+
+    monkeypatch.setattr(execution.runtime, "run", run)
+    result = execution.execute_run(
+        unit="workflow-host",
+        connection_factory=Connection,
+        registration=_Registration(),
+        gateway=_Gateway(),
+        definition=definition,
+        decision_types=_decision_types(),
+        case_id="case-1",
+        subjects=[],
+        clock=ManualClock(datetime(2026, 1, 1, tzinfo=UTC)),
+    )
+    assert result.outcome == outcome
+    rolled_back = [connection for connection in connections if connection.rolled_back]
+    assert len(rolled_back) == 1
+    assert not rolled_back[0].committed
+    assert all(connection.closed for connection in connections)
+
+
+@pytest.mark.parametrize("kind", ["request", "resume"])
+@pytest.mark.parametrize("exists", [True, False])
+def test_noninitial_action_only_replays_an_existing_request(monkeypatch, kind, exists) -> None:
+    definition = replace(
+        _definition(),
+        action=WorkflowActionDefinition(
+            action_type="sample-hold",
+            parameters={"effort": "effortHours"},
+            validity_seconds=1800,
+            limits_rule_set="hello-limits@1.2.0",
+        ),
+    )
+    decision_types = _decision_types()
+    decision_types[("hello-decision", 1)].update(
+        maximumDecisionRight="R3",
+        r3={"allowed": True},
+    )
+    queries: list[tuple[str, tuple[object, ...]]] = []
+    calls: list[dict[str, Any]] = []
+
+    class Cursor(_Cursor):
+        def execute(self, query: str, *parameters: object) -> "Cursor":
+            super().execute(query, *parameters)
+            if "SELECT action_id FROM ops.action_request" in query:
+                queries.append((query, parameters))
+                self.row = ("action-1",) if exists else None
+            return self
+
+    class Connection(_Connection):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cursor_value = Cursor()
+
+    monkeypatch.setattr(execution, "record_outcome", lambda *args, **kwargs: None)
+    monkeypatch.setattr(execution.switches, "get", lambda *args, **kwargs: SimpleNamespace(r3=True))
+    monkeypatch.setattr(
+        execution,
+        "request_action",
+        lambda cursor, writer, **kwargs: (
+            calls.append(kwargs) or SimpleNamespace(action_id="action-1")
+        ),
+    )
+
+    async def run(definition, run_input, ports, **kwargs):
+        assert ports.actions is not None
+        response = ports.actions.request("option-1", {"effort": 3}, 1800)
+        assert response == {"outcome": "requested", "actionId": "action-1"}
+        return RunResult("proposal", None, None, [])
+
+    monkeypatch.setattr(execution.runtime, "run", run)
+    monkeypatch.setattr(execution.runtime, "resume", run)
+    result = execution.execute_run(
+        unit="workflow-host",
+        connection_factory=Connection,
+        registration=_Registration(),
+        gateway=_Gateway(),
+        definition=definition,
+        decision_types=decision_types,
+        case_id="case-1",
+        subjects=[],
+        clock=ManualClock(datetime(2026, 1, 1, tzinfo=UTC)),
+        request_id="request-1" if kind == "request" else None,
+        checkpoint_storage_factory=(lambda *_: object()) if kind == "resume" else None,
+        _resume_run_id="run-1" if kind == "resume" else None,
+        _resume_token="token" if kind == "resume" else None,
+    )
+    assert result.outcome == ("proposal" if exists else "state-conflict")
+    assert len(queries) == 1
+    assert queries[0][1] == ("run-1", "option-1", "sample-hold")
+    assert len(calls) == int(exists)
 
 
 def test_run_requests_pass_continues_after_a_case_error(caplog):

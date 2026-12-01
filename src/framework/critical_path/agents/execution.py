@@ -270,6 +270,14 @@ def execute_run(
                 connection = connection_factory()
                 try:
                     cursor = connection.cursor()
+                    case = cursor.execute(
+                        "SELECT state FROM ops.[case] WITH (HOLDLOCK) WHERE case_id = ?",
+                        case_id,
+                    ).fetchone()
+                    if case is None:
+                        raise ContentFreeError("not-found")
+                    if case[0] == "Closed":
+                        raise ContentFreeError("state-conflict")
                     result: dict[str, Any] = {"outcome": "r3-off"}
                     enabled = switches.get(cursor, decision_type, lock=True).r3
                     if (
@@ -277,6 +285,16 @@ def execute_run(
                         and decision_type["r3"]["allowed"]
                         and decision_type["maximumDecisionRight"] == "R3"
                     ):
+                        if request_id is not None or _resume_run_id is not None:
+                            existing = cursor.execute(
+                                "SELECT action_id FROM ops.action_request "
+                                "WHERE run_id = ? AND option_id = ? AND action_type = ?",
+                                run_id,
+                                option_id,
+                                action.action_type,
+                            ).fetchone()
+                            if existing is None:
+                                raise ContentFreeError("state-conflict")
                         requested = request_action(
                             cursor,
                             AuditWriter(clock),

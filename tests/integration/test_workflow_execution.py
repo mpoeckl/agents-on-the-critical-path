@@ -1,24 +1,32 @@
 """Exercise registered workflow runs against SQL and both internal services."""
 
 import importlib.util
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import httpx
 import mssql_python
 import pytest
+from critical_path.actions import DecisionActionCancellations, cancel_for_run
+from critical_path.agents import execution
 from critical_path.agents.checkpoints import SqlCheckpointStorage
-from critical_path.agents.definitions import active
+from critical_path.agents.definitions import WorkflowActionDefinition, active, reference
 from critical_path.agents.execution import execute_run, process_run_requests, register_case
+from critical_path.agents.workflow import RunResult
 from critical_path.core.canonical import content_hash
 from critical_path.core.clock import SystemClock
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log import evidence
 from critical_path.decision_log.writer import AuditWriter
-from critical_path.decisions import cases
+from critical_path.decisions import cases, closures
 from critical_path.exchange import inbox
+from critical_path.security.user_tokens import UserIdentity
 
 from tests.integration.decision_test_support import seed_hello_record
 from tests.integration.workflow_test_support import WorkflowServices
@@ -26,6 +34,161 @@ from tests.integration.workflow_test_support import WorkflowServices
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
 Connections = dict[str, Callable[[], mssql_python.Connection]]
+
+
+@pytest.mark.parametrize("order", ["closure-commit", "closure-rollback", "action-first"])
+def test_action_request_serialises_with_case_closure(
+    workflow_services: Callable[[str, Path | None], WorkflowServices],
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    order: str,
+) -> None:
+    """Serialise workflow-host action requests with handled-outside closure, section 5.6."""
+    services = workflow_services("workflow-host")
+    case_id = _registered_case(unit_sql_connections, f"workflow:{uuid4().hex}")
+    base = active(services.definitions, "org.example.exchange.candidate-event.v1")
+    assert base is not None
+    definition = replace(
+        base,
+        action=WorkflowActionDefinition(
+            action_type="sample-hold",
+            parameters={"effort": "effortHours"},
+            validity_seconds=1800,
+            limits_rule_set="hello-limits@1.2.0",
+        ),
+    )
+    run_id, token = services.registration.open_run(
+        case_id=case_id,
+        decision_type="hello-decision@1",
+        workflow=reference(definition),
+        idempotency_key=uuid4().hex,
+    )
+    clock = SystemClock()
+
+    def cleanup_action() -> None:
+        workflow = unit_sql_connections["workflow-host"]()
+        try:
+            cancel_for_run(
+                workflow.cursor(), AuditWriter(clock), run_id=run_id, reason="test-cleanup"
+            )
+            workflow.commit()
+        except BaseException:
+            workflow.rollback()
+            raise
+        finally:
+            workflow.close()
+
+    request.addfinalizer(cleanup_action)
+    service = unit_sql_connections["decision-service"]()
+    service.cursor().execute("SET LOCK_TIMEOUT 5000")
+    started = threading.Event()
+    release = threading.Event()
+    before_action = threading.Event()
+    real_request = execution.request_action
+
+    def request_action(*args: Any, **kwargs: Any) -> Any:
+        result = real_request(*args, **kwargs)
+        if order == "action-first":
+            started.set()
+            assert release.wait(5)
+        return result
+
+    async def run(definition: Any, run_input: Any, ports: Any, **kwargs: Any) -> RunResult:
+        if order != "action-first":
+            started.set()
+            assert before_action.wait(5)
+        ports.actions.request("OPT-1", {"effort": 3}, 1800)
+        return RunResult("proposal", None, None, [])
+
+    monkeypatch.setattr(execution.runtime, "run", run)
+    monkeypatch.setattr(execution, "request_action", request_action)
+    monkeypatch.setattr(execution, "record_outcome", lambda *args, **kwargs: None)
+
+    def run_action() -> RunResult:
+        return execute_run(
+            unit="workflow-host",
+            connection_factory=services.connection_factory,
+            registration=SimpleNamespace(open_run=lambda **kwargs: (run_id, token)),
+            gateway=services.gateway,
+            definition=definition,
+            decision_types=services.decision_types,
+            case_id=case_id,
+            subjects=[],
+            clock=clock,
+        )
+
+    def close_case() -> None:
+        closures.close_case_handled_outside_with_cursor(
+            service.cursor(),
+            AuditWriter(clock),
+            case_id,
+            identity=UserIdentity("owner", frozenset({"HelloOwner"}), {"unit": "unit-7"}),
+            decision_types=services.decision_types,
+            clock=clock,
+            cancellations=DecisionActionCancellations(AuditWriter(clock)),
+            reason="Handled outside",
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if order == "action-first":
+            action = pool.submit(run_action)
+            try:
+                assert started.wait(5)
+                close_started = threading.Event()
+
+                def close_after_action() -> None:
+                    close_started.set()
+                    close_case()
+
+                with ThreadPoolExecutor(max_workers=1) as closer:
+                    closure = closer.submit(close_after_action)
+                    assert close_started.wait(5)
+                    assert not wait([closure], timeout=0.3).done
+                    release.set()
+                    assert action.result(timeout=10).outcome == "proposal"
+                    closure.result(timeout=10)
+                    service.commit()
+            finally:
+                release.set()
+                service.rollback()
+        else:
+            action = pool.submit(run_action)
+            try:
+                assert started.wait(5)
+                close_case()
+                before_action.set()
+                assert not wait([action], timeout=0.3).done
+            finally:
+                before_action.set()
+                if order == "closure-commit":
+                    service.commit()
+                else:
+                    service.rollback()
+            result = action.result(timeout=10)
+            assert result.outcome == ("state-conflict" if order == "closure-commit" else "proposal")
+
+    connection = sql_connections()
+    try:
+        rows = (
+            connection.cursor()
+            .execute(
+                "SELECT q.action_id, c.reason FROM ops.action_request q "
+                "LEFT JOIN ops.action_cancellation c ON c.action_id = q.action_id "
+                "WHERE q.run_id = ?",
+                run_id,
+            )
+            .fetchall()
+        )
+        if order == "closure-commit":
+            assert not rows
+        elif order == "action-first":
+            assert len(rows) == 1 and rows[0][1] == "handled-outside"
+        else:
+            assert len(rows) == 1 and rows[0][1] is None
+    finally:
+        connection.close()
 
 
 def _registered_case(

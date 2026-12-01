@@ -22,6 +22,8 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 - Consumes connector change feeds for signal intake in the local zone.
 - Screens and extracts partner messages in the cloud zone.
 
+As a temporary fail-closed restriction, a person-requested or other noninitial run, or a resumed run, can replay an existing action request for the same run, option and action type but cannot create a new one. An attempt to create one stops with `state-conflict`. This also prevents legitimate noninitial and pre-action resumed runs from requesting actions until an authorised transactional decision-state check is available. The case-state check serialises action requests with handled-outside case closure, but it does not establish whether an individual decision has ended while the case remains open. Initial-run retries without a request or resume identifier are not covered by the temporary restriction.
+
 ## Settings and run command
 
 `DATABASE_CONNECTION_STRING` configures the operational store. `CONFIG_DIRECTORY` selects the configuration root and defaults to `config`; `CONTRACTS_DIRECTORY` selects the contracts and defaults to `contracts`. Readiness requires the decision types, rule sets and workflow definitions to load.
