@@ -15,6 +15,12 @@ integration tests skip unless `INNER_LOOP_REQUIRED=1` is set, in which case
 they fail. Finish with `bash scripts/inner-loop.sh down` to remove containers
 and volumes. The test session creates and drops its own SQL database.
 
+The integration tests of a session share that database, and some of them run
+passes over all of its rows, such as the read-back of hand-offs or the audit
+export. A test therefore leaves nothing behind that such a pass would pick up
+later: it releases the legal holds that it sets and ends the read-back of the
+hand-offs that it creates.
+
 | Folder | Content |
 | --- | --- |
 | `unit/` | Framework core, rule sets, protocol state machine, release check |
