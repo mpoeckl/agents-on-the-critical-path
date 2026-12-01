@@ -14,7 +14,6 @@ from urllib.parse import urlencode
 
 import yaml  # type: ignore[import-untyped]
 from critical_path.actions import DecisionActionCancellations
-from critical_path.agents.definitions import load_workflow_definitions
 from critical_path.connectors import Query as ConnectorQuery
 from critical_path.core.clock import SystemClock
 from critical_path.core.errors import ContentFreeError, RecordedRefusal
@@ -41,14 +40,12 @@ from critical_path.decisions import (
     events,
     proposals,
     reconciliation_commands,
-    releases,
     routing,
     runs,
     supersession,
     switches,
 )
 from critical_path.decisions.interfaces import RuleEvaluator
-from critical_path.rules.releases import _semantic_version_key, load_rule_sets
 from critical_path.security.labels import DataClass, Label
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.scope import AccessScope, can_see, scope_from_identity
@@ -2961,88 +2958,6 @@ def renew_run_token(
         connection.close()
 
 
-def _check_current_releases(cursor: Any, request: Request, body: dict[str, Any]) -> None:
-    """Require current recorded configuration for a new proposal, sections 5.2 and 13.4."""
-    try:
-        versions = body["versions"]
-        decision_ref = versions["decisionType"]
-        workflow_ref = versions["workflow"]
-        rule_refs = versions["ruleSets"]
-        if (
-            not isinstance(decision_ref, str)
-            or not isinstance(workflow_ref, str)
-            or not isinstance(rule_refs, list)
-            or not all(isinstance(item, str) for item in rule_refs)
-            or len(rule_refs) != len(set(rule_refs))
-        ):
-            raise ValueError
-        root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
-        rule_sets = load_rule_sets(root / "rule-sets")
-        types = _types(request)
-        workflows = load_workflow_definitions(
-            root / "workflows", decision_types=types, rule_sets=rule_sets
-        )
-        local = releases.releases_of(types, rule_sets, workflows)
-        recorded = cursor.execute(
-            "SELECT kind, identifier, version, content_hash FROM ops.config_release"
-        ).fetchall()
-        stored = {(str(row[0]), str(row[1]), str(row[2])): str(row[3]) for row in recorded}
-
-        def verify(kind: str, reference: str) -> tuple[str, str]:
-            identifier, separator, version = reference.rpartition("@")
-            if not separator or not identifier:
-                raise ValueError
-            key_of: Callable[[str], tuple[object, ...]]
-            if kind == "rule-set":
-                key = _semantic_version_key(version)
-                key_of = _semantic_version_key
-            else:
-                if not version.isascii() or not version.isdecimal() or str(int(version)) != version:
-                    raise ValueError
-                key = (int(version),)
-
-                def integer_key(value: str) -> tuple[object, ...]:
-                    if not value.isascii() or not value.isdecimal() or str(int(value)) != value:
-                        raise ValueError
-                    return (int(value),)
-
-                key_of = integer_key
-
-            matching = [
-                key_of(item_version)
-                for item_kind, item_id, item_version in stored
-                if item_kind == kind and item_id == identifier
-            ]
-            identity = (kind, identifier, version)
-            matching_local = [
-                item for item in local if (item.kind, item.identifier, item.version) == identity
-            ]
-            if (
-                not matching
-                or key != max(matching)
-                or identity not in stored
-                or len(matching_local) != 1
-                or matching_local[0].content_hash != stored[identity]
-            ):
-                raise ValueError
-            return identifier, version
-
-        decision_id, _ = verify("decision-type", decision_ref)
-        workflow_id, workflow_version = verify("workflow", workflow_ref)
-        workflow = workflows[(workflow_id, int(workflow_version))]
-        rule_ids = [verify("rule-set", reference)[0] for reference in rule_refs]
-        if workflow.decision_type != decision_id or set(rule_ids) != set(workflow.rule_sets):
-            raise ValueError
-        if len(rule_ids) != len(set(rule_ids)):
-            raise ValueError
-        for option in body["options"]:
-            for result in option["ruleResults"]:
-                if result["ruleSet"] not in rule_refs:
-                    raise ValueError
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        raise ContentFreeError("validation") from None
-
-
 @internal_router.post("/runs/{runId}/proposals", name="submitProposal")
 def submit_proposal(
     run_id: Annotated[str, PathParam(alias="runId")],
@@ -3053,13 +2968,6 @@ def submit_proposal(
     """Submit the run's single proposal version through its owning transaction."""
     connection = _connection(request)
     try:
-        cursor = connection.cursor()
-        releases.lock_configuration(cursor)
-        existing = cursor.execute(
-            "SELECT 1 FROM ops.proposal_version WHERE run_id = ?", run_id
-        ).fetchone()
-        if existing is None:
-            _check_current_releases(cursor, request, body)
         writer = AuditWriter(SystemClock())
         result = proposals.submit(
             connection,

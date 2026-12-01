@@ -22,7 +22,7 @@ _UNIQUE_ERROR = re.compile(r"\b(?:2601|2627)\b")
 
 
 def lock_configuration(cursor: Cursor) -> None:
-    """Serialise release and proposal transactions under sections 5.2 and 13.4."""
+    """Serialise release recordings under sections 5.2 and 13.4."""
     row = cursor.execute(
         """DECLARE @result int;
            EXEC @result = sys.sp_getapplock @Resource = 'ops.config_release',
@@ -128,6 +128,21 @@ def _matches(versions: dict[str, Any], release: Release) -> bool:
     return _earlier(versions.get(field), release)
 
 
+def superseded_by_release(cursor: Cursor, versions: dict[str, Any]) -> bool:
+    """Check a proposal against open-decision releases after locking its case, section 5.2."""
+    rows = cursor.execute(
+        "SELECT kind, identifier, version FROM ops.config_release WHERE applies_to = ?",
+        "open-decisions",
+    ).fetchall()
+    return any(
+        _matches(
+            versions,
+            Release(str(kind), str(identifier), str(version), "open-decisions", ""),
+        )
+        for kind, identifier, version in rows
+    )
+
+
 def _supersede_open(
     cursor: Cursor,
     writer: AuditWriter,
@@ -135,10 +150,6 @@ def _supersede_open(
     release: Release,
     cancellations: ActionCancellations,
 ) -> None:
-    # Lock cases first, as proposal submission and read-back do, including the case key range.
-    cursor.execute(
-        "SELECT case_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) ORDER BY case_id"
-    ).fetchall()
     rows = cursor.execute(
         "SELECT d.decision_id, p.evidence_hash FROM ops.decision AS d "
         "JOIN ops.proposal_version AS p ON p.decision_id = d.decision_id "
@@ -201,6 +212,12 @@ def record_releases(
         try:
             cursor = connection.cursor()
             lock_configuration(cursor)
+            if release.applies_to == "open-decisions":
+                # Lock the case key range before writing the release, as submissions lock a case
+                # before reading releases. This also covers cases created during this transaction.
+                cursor.execute(
+                    "SELECT case_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) ORDER BY case_id"
+                ).fetchall()
             recorded = _recorded_hash(cursor, release)
             if recorded is not None:
                 _check_hash(recorded, release)

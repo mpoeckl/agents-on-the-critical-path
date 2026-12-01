@@ -26,6 +26,7 @@ class Cursor:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.recorded: str | None = None
         self.rows: list[tuple[object, ...]] = []
+        self.open_releases: list[tuple[object, ...]] = []
         self.insert_error: Exception | None = None
 
     def execute(self, sql: str, *parameters: Any) -> "Cursor":
@@ -42,6 +43,8 @@ class Cursor:
         return (self.recorded,) if self.recorded is not None else None
 
     def fetchall(self) -> list[tuple[object, ...]]:
+        if "FROM ops.config_release WHERE applies_to" in self.calls[-1][0]:
+            return self.open_releases
         return self.rows if "FROM ops.decision AS d" in self.calls[-1][0] else []
 
 
@@ -216,7 +219,8 @@ def test_open_release_selects_only_earlier_matching_rule_sets(
     decision_read = next(
         index for index, (sql, _) in enumerate(cursor.calls) if "FROM ops.decision AS d" in sql
     )
-    assert case_lock < decision_read
+    insert = next(index for index, (sql, _) in enumerate(cursor.calls) if sql.startswith("INSERT"))
+    assert case_lock < insert < decision_read
     assert "sp_getapplock" in cursor.calls[0][0]
     connection.commit.assert_called_once()
 
@@ -236,6 +240,26 @@ def test_version_matching(
 ) -> None:
     release = releases.Release(kind, "example", release_version, "open-decisions", HASH)
     assert releases._matches(versions, release) is matches
+
+
+@pytest.mark.parametrize(
+    ("rows", "versions", "expected"),
+    [
+        ([("rule-set", "example", "1.2.0")], {"ruleSets": ["example@1.0.0"]}, True),
+        ([("rule-set", "example", "1.2.0")], {"ruleSets": ["example@1.2.0"]}, False),
+        ([("rule-set", "other", "2.0.0")], {"ruleSets": ["example@1.0.0"]}, False),
+        ([("decision-type", "example", "2")], {"decisionType": "example@1"}, True),
+        ([("workflow", "example", "2")], {"workflow": "example@1"}, True),
+        ([], {"ruleSets": ["example@1.0.0"]}, False),
+    ],
+)
+def test_submission_checks_only_open_decision_releases(
+    rows: list[tuple[object, ...]], versions: dict[str, Any], expected: bool
+) -> None:
+    cursor = Cursor()
+    cursor.open_releases = rows
+    assert releases.superseded_by_release(cursor, versions) is expected
+    assert cursor.calls[0][1] == ("open-decisions",)
 
 
 def test_failure_rolls_back_release_and_supersession(monkeypatch: pytest.MonkeyPatch) -> None:

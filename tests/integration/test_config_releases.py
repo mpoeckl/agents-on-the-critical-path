@@ -278,6 +278,10 @@ def test_rule_release_supersedes_only_matching_open_decisions(
     _assert_release(admin, "rule-set", rule, "1.1.0", "new-proposals")
     assert _decision_snapshot(admin, target) == before
     assert _decision_snapshot(admin, other) == other_before
+    after_new = _open_decision(
+        unit_sql_connections, decision_types, run_token_keys, workflow, rule, request
+    )
+    assert _decision_snapshot(admin, after_new) == ("AwaitingDecision", 1, "current", 0, 0)
     _write_rule(config_copy, rule, "1.2.0", "open-decisions")
     items = _loaded(config_copy, decision_types)
 
@@ -310,7 +314,12 @@ def test_rule_release_supersedes_only_matching_open_decisions(
     assert _record(service, items) == 1
     _assert_release(admin, "rule-set", rule, "1.2.0", "open-decisions")
     assert _decision_snapshot(admin, target) == ("Proposed", 1, "superseded", 1, 1)
+    assert _decision_snapshot(admin, after_new) == ("Proposed", 1, "superseded", 1, 1)
     assert _decision_snapshot(admin, other) == other_before
+    after_open = _open_decision(
+        unit_sql_connections, decision_types, run_token_keys, workflow, rule, request
+    )
+    assert _decision_snapshot(admin, after_open) == ("Proposed", 1, "superseded", 1, 1)
     row = (
         admin.cursor()
         .execute("SELECT reason FROM ops.run_request WHERE decision_id = ?", target)
