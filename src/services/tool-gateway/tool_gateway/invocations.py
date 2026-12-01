@@ -332,7 +332,7 @@ def invoke(
                 retention_rule=retention["rule"],
                 retain_until=datetime.now(UTC) + timedelta(days=days),
             )
-            _audit(cursor, "tool.called", "called" if records else "not-found", run, (result_hash,))
+            _audit(cursor, "tool.called", "called", run, (result_hash,))
             connection.commit()
         except ContentFreeError as error:
             connection.rollback()
@@ -342,8 +342,6 @@ def invoke(
         except Exception:
             connection.rollback()
             raise ContentFreeError("refused:database-error") from None
-        if not records:
-            raise ContentFreeError("not-found")
         return {"tool": tool, "records": records, "resultHash": result_hash}
     finally:
         connection.close()

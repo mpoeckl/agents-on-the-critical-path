@@ -278,12 +278,14 @@ def test_empty_option_source_contributes_its_label(gateway, with_option):
         json={"arguments": {"objectIds": ["empty"]}},
         headers=headers(keys, claims),
     )
-    assert response.status_code == (200 if with_option else 404)
+    assert response.status_code == 200
+    assert response.json()["records"] == records
+    assert response.json()["resultHash"] == "sha256:" + "1" * 64
     assert (claims.run_id, "DC2", '["hidden-input"]') in connection.labels
     assert items[0]["data_class"] == "DC2"
     assert "hidden-input" in items[0]["access_attributes"]["restrictions"]
     assert source in items[0]["content"]["sources"]
-    assert audits[0][:2] == ("tool.called", "called" if with_option else "not-found")
+    assert audits[0][:2] == ("tool.called", "called")
     assert connection.commits == 1
 
 

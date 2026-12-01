@@ -287,8 +287,35 @@ def test_candidate_provider_records_label_when_no_options_exist(
     seed_hello_record(sql_connections, empty, options=())
     _, run_id, token = _open_run(unit_sql_connections, run_token_keys, decision_types)
     response = _call(gateway, token, "list_hello_options", {"objectIds": [empty]})
-    assert response.status_code == 404, response.text
+    assert response.status_code == 200, response.text
+    assert response.json()["records"] == []
     assert _labels(unit_sql_connections, run_id) == [("DC1", ["unit-7"])]
+    connection = sql_connections()
+    try:
+        row = (
+            connection.cursor()
+            .execute(
+                "SELECT evidence, outcome FROM log.audit_record "
+                "WHERE run_id = ? AND event_type = 'tool.called'",
+                run_id,
+            )
+            .fetchone()
+        )
+        assert row is not None
+        assert row[1] == "called"
+        assert json.loads(row[0]) == [response.json()["resultHash"]]
+        item = (
+            connection.cursor()
+            .execute(
+                "SELECT content FROM log.evidence_item WHERE hash = ?",
+                response.json()["resultHash"],
+            )
+            .fetchone()
+        )
+        assert item is not None
+        assert json.loads(item[0])["records"] == []
+    finally:
+        connection.close()
 
 
 def test_scope_and_strict_arguments(
