@@ -1,6 +1,7 @@
 """Exercise candidate intake and the hello workflow under sections 4.11 and 15.7."""
 
 import json
+import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -9,12 +10,17 @@ from uuid import uuid4
 
 import mssql_python
 import pytest
+import yaml
+from critical_path.agents import runtime
 from critical_path.agents.definitions import active
-from critical_path.agents.intake import _existing_case, process_next_entry
+from critical_path.agents.intake import _existing_case, process_next_entry, resume_unfinished
+from critical_path.agents.outcomes import record_outcome
 from critical_path.core.canonical import content_hash
 from critical_path.core.clock import ManualClock, SystemClock
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import IdPrefix, new_id
+from critical_path.decision_log import evidence
+from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange import inbox
 
 from tests.integration.decision_test_support import seed_hello_record
@@ -361,14 +367,180 @@ def test_empty_options_escalate(
     assert [row[0] for row in rows] == ["no-supported-option"]
     decisions = _rows(
         sql_connections,
-        "SELECT d.state, p.version FROM ops.case_trigger t "
+        "SELECT d.state, p.version, c.state, p.evidence_hash, c.case_id FROM ops.case_trigger t "
         "JOIN ops.decision d ON d.case_id = t.case_id "
+        "JOIN ops.[case] c ON c.case_id = t.case_id "
         "JOIN ops.proposal_version p ON p.decision_id = d.decision_id "
         "WHERE t.source = ? AND t.message_id = ?",
         source,
         message_id,
     )
     assert [(row[0], row[1]) for row in decisions] == [("Escalated", 1)]
+    assert decisions[0][2] == "Escalated"
+    connection = sql_connections()
+    try:
+        proposal = evidence.get(connection.cursor(), str(decisions[0][3]))
+        assert proposal is not None
+        assert proposal.content["options"] == []
+    finally:
+        connection.close()
+    assert [
+        tuple(row)
+        for row in _rows(
+            sql_connections,
+            "SELECT event_type, outcome FROM log.audit_record "
+            "WHERE case_id = ? AND event_type = 'decision.escalated'",
+            decisions[0][4],
+        )
+    ] == [("decision.escalated", "no-supported-option")]
+
+
+@pytest.mark.parametrize(
+    ("changed_version", "crash_after_submit"), [(False, False), (True, False), (False, True)]
+)
+def test_abandoned_intake_run_is_resumed_or_stopped(
+    changed_version: bool,
+    crash_after_submit: bool,
+    workflow_services: Callable[[str, Path | None], WorkflowServices],
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services = workflow_services("workflow-host")
+    clock = ManualClock(datetime.now(UTC))
+    source = f"urn:test:{uuid4().hex}"
+    subject = f"intake:{uuid4().hex}"
+    seed_hello_record(sql_connections, subject)
+    message_id = _receive(
+        unit_sql_connections, source, _data([subject], "2026-01-15T10:00:00Z"), clock
+    )
+    original_submit = services.registration.submit
+
+    def crash(*args: Any, **kwargs: Any) -> Any:
+        if crash_after_submit:
+            original_submit(*args, **kwargs)
+        raise RuntimeError("Simulated worker stop")
+
+    original_step = runtime.execute_step
+
+    def stop_after_rank(step: Any, *args: Any) -> Any:
+        if step.__name__ == "explain":
+            raise RuntimeError("Simulated worker stop")
+        return original_step(step, *args)
+
+    if crash_after_submit:
+        monkeypatch.setattr(services.registration, "submit", crash)
+    else:
+        monkeypatch.setattr(runtime, "execute_step", stop_after_rank)
+    run_id = None
+    case_id = None
+    try:
+        with pytest.raises(RuntimeError, match="Simulated worker stop"):
+            _process(services, source, clock)
+        rows = _rows(
+            sql_connections,
+            "SELECT r.run_id, r.case_id FROM ops.run r "
+            "JOIN ops.case_trigger t ON t.case_id = r.case_id "
+            "WHERE t.source = ? AND t.message_id = ?",
+            source,
+            message_id,
+        )
+        run_id, case_id = str(rows[0][0]), str(rows[0][1])
+        assert _rows(
+            sql_connections,
+            "SELECT checkpoint_id FROM ops.workflow_checkpoint WHERE run_id = ?",
+            run_id,
+        )
+        assert not _rows(
+            sql_connections, "SELECT outcome FROM ops.run_outcome WHERE run_id = ?", run_id
+        )
+        tool_calls = _rows(
+            sql_connections,
+            "SELECT evidence FROM log.audit_record WHERE run_id = ? AND event_type = 'tool.called'",
+            run_id,
+        )
+        connection = sql_connections()
+        try:
+            names = [
+                evidence.get(connection.cursor(), json.loads(row[0])[0]).content["tool"]
+                for row in tool_calls
+            ]
+        finally:
+            connection.close()
+        assert names.count("get_reference_record") == 1
+        monkeypatch.setattr(services.registration, "submit", original_submit)
+        monkeypatch.setattr(runtime, "execute_step", original_step)
+        active_services = services
+        if changed_version:
+            config = tmp_path / "config"
+            shutil.copytree(Path("config"), config)
+            workflow_file = config / "workflows" / "hello-request-1.yaml"
+            document = yaml.safe_load(workflow_file.read_text())
+            document["version"] = 2
+            (config / "workflows" / "hello-request-2.yaml").write_text(yaml.safe_dump(document))
+            active_services = workflow_services("workflow-host", config)
+        clock.advance(timedelta(minutes=2))
+        resume_unfinished(
+            connection_factory=active_services.connection_factory,
+            registration=active_services.registration,
+            gateway=active_services.gateway,
+            definitions=active_services.definitions,
+            decision_types=active_services.decision_types,
+            clock=clock,
+        )
+        assert _rows(
+            sql_connections, "SELECT outcome FROM ops.run_outcome WHERE run_id = ?", run_id
+        )[0][0] == ("workflow-version-changed" if changed_version else "proposal")
+        assert not _rows(
+            sql_connections,
+            "SELECT checkpoint_id FROM ops.workflow_checkpoint WHERE run_id = ?",
+            run_id,
+        )
+        assert len(
+            _rows(
+                sql_connections,
+                "SELECT evidence FROM log.audit_record WHERE run_id = ? "
+                "AND event_type = 'tool.called'",
+                run_id,
+            )
+        ) == len(tool_calls)
+    finally:
+        if run_id is None:
+            rows = _rows(
+                sql_connections,
+                "SELECT r.run_id, r.case_id FROM ops.run r JOIN ops.case_trigger t "
+                "ON t.case_id = r.case_id WHERE t.source = ? AND t.message_id = ?",
+                source,
+                message_id,
+            )
+            if rows:
+                run_id, case_id = str(rows[0][0]), str(rows[0][1])
+        if (
+            run_id
+            and case_id
+            and not _rows(
+                sql_connections, "SELECT outcome FROM ops.run_outcome WHERE run_id = ?", run_id
+            )
+        ):
+            connection = services.connection_factory()
+            try:
+                record_outcome(
+                    connection.cursor(),
+                    AuditWriter(clock),
+                    clock,
+                    run_id=run_id,
+                    case_id=case_id,
+                    decision_id=None,
+                    decision_type="hello-decision@1",
+                    workflow="hello-request@1",
+                    outcome="source-unavailable",
+                    input_snapshot_hash=None,
+                    trace=[],
+                )
+                connection.commit()
+            finally:
+                connection.close()
 
 
 def test_intake_switch_waits_and_resumes(

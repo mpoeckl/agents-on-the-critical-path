@@ -15,7 +15,7 @@ from critical_path.agents.checkpoints import SqlCheckpointStorage
 from critical_path.agents.definitions import WorkflowDefinition, load_workflow_definitions
 from critical_path.agents.execution import process_run_requests
 from critical_path.agents.gateway import ToolGatewayClient
-from critical_path.agents.intake import process_next_entry
+from critical_path.agents.intake import process_next_entry, resume_unfinished
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.core.clock import SystemClock
 from critical_path.decisions.config import load_decision_types
@@ -111,6 +111,18 @@ def _intake_pass(app: FastAPI) -> None:
             break
 
 
+def _resume_pass(app: FastAPI, resume_after_seconds: float) -> None:
+    resume_unfinished(
+        connection_factory=app.state.connection_factory,
+        registration=app.state.registration_client,
+        gateway=app.state.gateway_client,
+        definitions=app.state.workflow_definitions,
+        decision_types=app.state.decision_types,
+        clock=SystemClock(),
+        resume_after_seconds=resume_after_seconds,
+    )
+
+
 async def _worker_loop(background_pass: Callable[[], None], interval: float) -> None:
     while True:
         try:
@@ -131,12 +143,26 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     ):
         run_interval = float(os.environ.get("RUN_REQUESTS_INTERVAL_SECONDS", "10"))
         intake_interval = float(os.environ.get("INTAKE_INTERVAL_SECONDS", "2"))
-        if not all(math.isfinite(value) and value > 0 for value in (run_interval, intake_interval)):
+        resume_interval = float(os.environ.get("RESUME_INTERVAL_SECONDS", "30"))
+        resume_after = float(os.environ.get("RESUME_AFTER_SECONDS", "60"))
+        if (
+            not all(
+                math.isfinite(value) and value > 0
+                for value in (run_interval, intake_interval, resume_interval)
+            )
+            or not math.isfinite(resume_after)
+            or resume_after < 0
+        ):
             raise RuntimeError("Worker interval is invalid")
         tasks.append(
             asyncio.create_task(_worker_loop(lambda: _run_requests_pass(app), run_interval))
         )
         tasks.append(asyncio.create_task(_worker_loop(lambda: _intake_pass(app), intake_interval)))
+        tasks.append(
+            asyncio.create_task(
+                _worker_loop(lambda: _resume_pass(app, resume_after), resume_interval)
+            )
+        )
     try:
         yield
     finally:

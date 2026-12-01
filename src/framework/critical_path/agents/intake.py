@@ -1,8 +1,10 @@
 """Validate candidate events and open workflow cases under sections 4.11 and 7.6."""
 
 import json
+import logging
+import math
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -12,7 +14,7 @@ from referencing import Registry, Resource
 
 from critical_path.agents.checkpoints import SqlCheckpointStorage
 from critical_path.agents.definitions import WorkflowDefinition, active, reference
-from critical_path.agents.execution import execute_run, register_case
+from critical_path.agents.execution import _release_lock, _run_lock, execute_run, register_case
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.core.clock import Clock, utc_timestamp
 from critical_path.core.errors import ContentFreeError
@@ -22,6 +24,8 @@ from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases, events, switches
 from critical_path.exchange import inbox
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class _Connection(Protocol):
@@ -339,3 +343,99 @@ def process_next_entry(
             checkpoint_storage_factory=storage_factory,
         )
     return "applied"
+
+
+def resume_unfinished(
+    *,
+    connection_factory: Callable[[], _Connection],
+    registration: RunRegistrationClient,
+    gateway: _Gateway,
+    definitions: Mapping[tuple[str, int], WorkflowDefinition],
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
+    clock: Clock,
+    resume_after_seconds: float = 60,
+    checkpoint_storage_factory: Callable[[str, str], CheckpointStorage] | None = None,
+) -> int:
+    """Resume abandoned checkpointed runs under their active workflow, sections 4.15 and 11.2."""
+    if not math.isfinite(resume_after_seconds) or resume_after_seconds < 0:
+        raise ContentFreeError("refused:invalid-arguments")
+    cutoff = utc_timestamp(clock.now() - timedelta(seconds=resume_after_seconds))
+    eligible = (
+        " FROM ops.run AS r JOIN ops.workflow_case AS wc ON wc.case_id = r.case_id "
+        "CROSS APPLY (SELECT TOP (1) created_at FROM ops.workflow_checkpoint "
+        "WHERE run_id = r.run_id ORDER BY sequence DESC) AS cp "
+        "WHERE cp.created_at < ? AND NOT EXISTS "
+        "(SELECT 1 FROM ops.run_outcome AS o WHERE o.run_id = r.run_id)"
+    )
+    connection = connection_factory()
+    try:
+        rows = connection.cursor().execute("SELECT r.run_id" + eligible, cutoff).fetchall()
+    finally:
+        connection.close()
+
+    resumed = 0
+    for row in rows:
+        run_id = str(row[0])
+        lock = _run_lock(connection_factory, run_id)
+        if lock is None:
+            continue
+        try:
+            connection = connection_factory()
+            try:
+                # The worker may have finished or saved a newer checkpoint since the scan.
+                current = (
+                    connection.cursor()
+                    .execute(
+                        "SELECT r.case_id, wc.workflow, wc.subjects"
+                        + eligible
+                        + " AND r.run_id = ?",
+                        utc_timestamp(clock.now() - timedelta(seconds=resume_after_seconds)),
+                        run_id,
+                    )
+                    .fetchone()
+                )
+            finally:
+                connection.close()
+            if current is None:
+                continue
+            versions = [item for (name, _), item in definitions.items() if name == str(current[1])]
+            if not versions:
+                continue
+            definition = max(versions, key=lambda item: item.version)
+            subjects = json.loads(str(current[2]))
+            if not isinstance(subjects, list) or any(
+                not isinstance(subject, str) or not subject for subject in subjects
+            ):
+                raise ContentFreeError("refused:database-error")
+            try:
+                token = registration.renew_token(run_id)
+            except ContentFreeError as error:
+                if error.code != "state-conflict":
+                    raise
+                # A submitted proposal cannot receive another token; submission is idempotent.
+                token = ""
+            storage_factory = checkpoint_storage_factory or (
+                lambda run_id, workflow: SqlCheckpointStorage(
+                    connection_factory, run_id=run_id, workflow=workflow
+                )
+            )
+            execute_run(
+                unit="workflow-host",
+                connection_factory=connection_factory,
+                registration=registration,
+                gateway=gateway,
+                definition=definition,
+                decision_types=decision_types,
+                case_id=str(current[0]),
+                subjects=subjects,
+                clock=clock,
+                checkpoint_storage_factory=storage_factory,
+                _resume_run_id=run_id,
+                _resume_token=token,
+            )
+            resumed += 1
+        except Exception as error:
+            _LOGGER.warning("Workflow recovery failed: %s", type(error).__name__)
+        finally:
+            _release_lock(lock, run_id)
+    return resumed

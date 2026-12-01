@@ -1,5 +1,6 @@
 """Health and readiness tests for workflow-host under section 15.5."""
 
+import asyncio
 import importlib
 
 import pytest
@@ -69,8 +70,11 @@ def test_intake_pass_stops_when_empty_or_at_limit(monkeypatch, results, expected
     assert all(call["holder"] == app.state.intake_holder for call in calls)
 
 
-@pytest.mark.parametrize("setting", ["RUN_REQUESTS_INTERVAL_SECONDS", "INTAKE_INTERVAL_SECONDS"])
-@pytest.mark.parametrize("value", ["0", "nan"])
+@pytest.mark.parametrize(
+    "setting",
+    ["RUN_REQUESTS_INTERVAL_SECONDS", "INTAKE_INTERVAL_SECONDS", "RESUME_INTERVAL_SECONDS"],
+)
+@pytest.mark.parametrize("value", ["0", "nan", "inf", "-1"])
 def test_worker_intervals_must_be_positive(monkeypatch, setting, value) -> None:
     app = create()
     app.state.configuration_valid = True
@@ -78,5 +82,19 @@ def test_worker_intervals_must_be_positive(monkeypatch, setting, value) -> None:
     app.state.registration_client = object()
     app.state.gateway_client = object()
     monkeypatch.setenv(setting, value)
-    with pytest.raises(RuntimeError, match="Worker interval is invalid"), TestClient(app):
-        pass
+
+    async def start() -> None:
+        async with workflow_host._lifespan(app):
+            pass
+
+    with pytest.raises(RuntimeError, match="Worker interval is invalid"):
+        asyncio.run(start())
+
+
+def test_resume_pass_uses_its_own_dependencies(monkeypatch) -> None:
+    app = create()
+    calls = []
+    monkeypatch.setattr(workflow_host, "resume_unfinished", lambda **kwargs: calls.append(kwargs))
+    workflow_host._resume_pass(app, 60)
+    assert calls[0]["resume_after_seconds"] == 60
+    assert calls[0]["definitions"] is app.state.workflow_definitions
