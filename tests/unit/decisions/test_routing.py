@@ -22,16 +22,17 @@ BASE_CONFIG: dict[str, Any] = {
 
 
 class RequesterCursor:
-    def __init__(self, requester: str | None = None, kind: str | None = None) -> None:
+    def __init__(self, requester: str | None = None, requester_kind: str | None = None) -> None:
         self.requester = requester
-        self.kind = kind
+        self.requester_kind = requester_kind
+        self.kind: str | None = None
 
     def execute(self, query: str, *parameters: object) -> "RequesterCursor":
         self.kind = str(parameters[-1])
         return self
 
     def fetchone(self) -> tuple[str] | None:
-        if self.requester and self.kind and self.requester == "person-1":
+        if self.requester and self.requester_kind == self.kind and self.requester == "person-1":
             return (self.requester,)
         return None
 

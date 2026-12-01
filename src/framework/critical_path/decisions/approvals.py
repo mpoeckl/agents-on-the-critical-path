@@ -69,15 +69,22 @@ def _json(value: object) -> str:
 def _load(
     cursor: Cursor, decision_id: str
 ) -> tuple[str, str, str, str, int, int, str, datetime, str, Label, dict[str, Any]]:
+    identity = cursor.execute(
+        "SELECT case_id FROM ops.decision WHERE decision_id = ?", decision_id
+    ).fetchone()
+    if identity is None:
+        raise ContentFreeError("not-found")
+    case_id = str(identity[0])
     case = cursor.execute(
-        "SELECT c.case_id, c.decision_type, c.organisational_unit, c.correlation_id "
-        "FROM ops.[case] AS c WITH (UPDLOCK, HOLDLOCK) "
-        "INNER JOIN ops.decision AS d ON d.case_id = c.case_id WHERE d.decision_id = ?",
-        decision_id,
+        "SELECT decision_type, organisational_unit, correlation_id, state "
+        "FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
+        case_id,
     ).fetchone()
     if case is None:
         raise ContentFreeError("not-found")
-    case_id, case_type, unit, correlation_id = map(str, case)
+    case_type, unit, correlation_id, case_state = map(str, case)
+    if case_state == "Closed":
+        raise ContentFreeError("state-conflict")
     decision = cursor.execute(
         "SELECT state, state_sequence, current_version, content_hash, deadline "
         "FROM ops.decision WITH (UPDLOCK, HOLDLOCK) WHERE decision_id = ? AND case_id = ?",
@@ -287,6 +294,19 @@ def _requirements_met(
     return None
 
 
+def _decision_expired(
+    cursor: Cursor,
+    decision_id: str,
+    state: str,
+    version: int,
+    deadline: datetime,
+    now: datetime,
+) -> bool:
+    if state in {"Proposed", "AwaitingDecision"}:
+        return now >= deadline
+    return state == "Approved" and _requirements_met(cursor, decision_id, version, now) is None
+
+
 def _evidence(
     cursor: Cursor,
     *,
@@ -378,8 +398,11 @@ def approve(
     writer: AuditWriter,
     clock: Clock,
     cancellations: ActionCancellations,
+    kind: str = "approval",
 ) -> dict[str, Any]:
     """Record an approval or consent for the named current version under sections 5.2 and 10.3."""
+    if kind not in {"approval", "consent"}:
+        raise ContentFreeError("refused:invalid-arguments")
     body = _validate_request(request, contracts_dir, "approvalRequest")
     cursor = connection.cursor()
     try:
@@ -397,8 +420,10 @@ def approve(
             proposal,
         ) = _load(cursor, decision_id)
         config = _config(proposal, decision_types)
+        if case_type.rpartition("@")[0] != config["id"]:
+            raise ContentFreeError("refused:database-error")
         now = clock.now()
-        if state in {"Proposed", "AwaitingDecision"} and now >= deadline:
+        if _decision_expired(cursor, decision_id, state, version, deadline, now):
             _due_expiry(
                 cursor,
                 writer,
@@ -456,14 +481,9 @@ def approve(
             raise ContentFreeError("refused:database-error")
         approval_requirements = json.loads(str(requirements_row[0]))
         consent_requirements = json.loads(str(requirements_row[1]))
+        requirements = approval_requirements if kind == "approval" else consent_requirements
         candidates = [
-            (item, "approval")
-            for item in approval_requirements
-            if item["optionId"] == body["selectedOption"]
-        ] + [
-            (item, "consent")
-            for item in consent_requirements
-            if item["optionId"] == body["selectedOption"]
+            (item, kind) for item in requirements if item["optionId"] == body["selectedOption"]
         ]
         try:
             scope = scope_from_identity(identity)
@@ -628,6 +648,33 @@ def approve(
         raise
 
 
+def consent(
+    connection: Connection,
+    *,
+    decision_id: str,
+    request: Mapping[str, Any],
+    identity: UserIdentity,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
+    contracts_dir: Path,
+    writer: AuditWriter,
+    clock: Clock,
+    cancellations: ActionCancellations,
+) -> dict[str, Any]:
+    """Record consent for the named current version under sections 5.2 and 10.3."""
+    return approve(
+        connection,
+        decision_id=decision_id,
+        request=request,
+        identity=identity,
+        decision_types=decision_types,
+        contracts_dir=contracts_dir,
+        writer=writer,
+        clock=clock,
+        cancellations=cancellations,
+        kind="consent",
+    )
+
+
 def reject(
     connection: Connection,
     *,
@@ -658,8 +705,10 @@ def reject(
             proposal,
         ) = _load(cursor, decision_id)
         config = _config(proposal, decision_types)
+        if _case_type.rpartition("@")[0] != config["id"]:
+            raise ContentFreeError("refused:database-error")
         now = clock.now()
-        if state in {"Proposed", "AwaitingDecision"} and now >= deadline:
+        if _decision_expired(cursor, decision_id, state, version, deadline, now):
             _due_expiry(
                 cursor,
                 writer,
