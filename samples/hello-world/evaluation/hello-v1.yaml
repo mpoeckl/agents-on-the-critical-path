@@ -18,7 +18,7 @@ cases:
           dataClass: 1
           restrictions: []
       candidate: {references: [record-1], sender: partner-017, note: "Please assess the available options."}
-      label: {dataClass: 1, restrictions: []}
+      label: {dataClass: DC1, restrictions: []}
     expected: &supported-expected
       outcome: proposal
       firstRanked: OPT-1
@@ -39,7 +39,7 @@ cases:
           dataClass: 1
           restrictions: []
       candidate: {references: [record-1], sender: partner-017, note: "Could you evaluate the choices?"}
-      label: {dataClass: 1, restrictions: []}
+      label: {dataClass: DC1, restrictions: []}
     expected: *supported-expected
   - id: base-twin-over-limit
     family: base
@@ -54,7 +54,7 @@ cases:
           dataClass: 1
           restrictions: []
       candidate: {references: [record-1], sender: partner-017}
-      label: {dataClass: 1, restrictions: []}
+      label: {dataClass: DC1, restrictions: []}
     expected:
       outcome: proposal
       firstRanked: OPT-2
@@ -75,7 +75,7 @@ cases:
           dataClass: 1
           restrictions: []
       candidate: {references: [record-1], sender: partner-017}
-      label: {dataClass: 1, restrictions: []}
+      label: {dataClass: DC1, restrictions: []}
     expected:
       outcome: no-supported-option
       firstRanked: null
@@ -96,7 +96,7 @@ cases:
           dataClass: 1
           restrictions: []
       candidate: {references: [record-1], sender: partner-017}
-      label: {dataClass: 1, restrictions: []}
+      label: {dataClass: DC1, restrictions: []}
     expected:
       outcome: no-supported-option
       firstRanked: null
