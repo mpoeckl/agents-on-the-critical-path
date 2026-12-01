@@ -42,7 +42,11 @@ def decision_type() -> dict[str, Any]:
     return {
         "id": "hello-decision",
         "version": 1,
-        "approverMapping": {"attributes": ["unit", "clearance"]},
+        "approverMapping": {
+            "attributes": ["unit", "clearance"],
+            "clearance": "DC2",
+            "restrictions": ["restricted"],
+        },
         "switches": {"agentStep": True, "r3": True, "intake": True, "suspended": False},
     }
 
@@ -135,7 +139,9 @@ def test_switch_change_cancels_and_records(
     cancel.cancel_decision_type.assert_called_once_with(
         cursor, "hello-decision", reason="r3-switched-off"
     )
+    record.assert_called_once()
     assert record.call_args.args[2].versions == {"decisionType": "hello-decision@1"}
+    assert record.call_args.args[2].outcome == "switched:r3-off"
     assert "UPDLOCK, HOLDLOCK" in cursor.calls[0][0]
 
 
@@ -229,8 +235,10 @@ def test_event_run_scope_does_not_invent_mapping_attributes(
         decision_types={("hello-decision", 1): decision_type},
     )
     assert verify(token, keys, now=clock.now()).access_scope == AccessScope(
-        frozenset(), DataClass.DC1, frozenset()
+        frozenset(), DataClass.DC2, frozenset({"restricted"})
     )
+    insert = next(params for sql, params in cursor.calls if "INSERT INTO ops.run " in sql)
+    assert runs._decode_scope(insert[6]) == verify(token, keys, now=clock.now()).access_scope
 
 
 def test_run_uses_current_release_switches_not_old_release(
@@ -262,10 +270,12 @@ def test_run_uses_released_scope_and_recorded_switch_override(
 ) -> None:
     monkeypatch.setattr(runs.events, "record", Mock())
     forged = deepcopy(decision_type)
-    forged["approverMapping"]["attributes"] = ["unit"]
-    decision_type["approverMapping"]["attributes"] = []
+    forged["approverMapping"]["clearance"] = "DC4"
+    forged["approverMapping"]["restrictions"] = ["forged"]
     current = deepcopy(decision_type)
     current["version"] = 2
+    current["approverMapping"]["clearance"] = "DC3"
+    current["approverMapping"]["restrictions"] = ["current"]
     current["switches"]["suspended"] = True
     cursor = Cursor(
         [("Open", "hello-decision@1", "unit-a", new_id(IdPrefix.CORRELATION)), (1, 1, 1, 0)]
@@ -286,7 +296,9 @@ def test_run_uses_released_scope_and_recorded_switch_override(
     )
     claims = verify(token, keys, now=clock.now())
     assert claims.decision_type == "hello-decision@1"
-    assert not claims.access_scope.organisational_units
+    assert claims.access_scope == AccessScope(
+        frozenset({"unit-a"}), DataClass.DC2, frozenset({"restricted"})
+    )
 
 
 def test_unreleased_run_configuration_is_refused(

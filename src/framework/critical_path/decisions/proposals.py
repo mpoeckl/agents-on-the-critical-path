@@ -207,7 +207,7 @@ def _submit(
         key=lambda value: value["version"],
     )
     if switches.get(cursor, current_config, lock=True).suspended:
-        raise ContentFreeError("state-conflict")
+        raise ContentFreeError("refused:suspended")
     if existing is not None:
         stored = evidence.get(cursor, str(existing[1]))
         if stored is None or not isinstance(stored.content, dict):

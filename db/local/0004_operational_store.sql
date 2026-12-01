@@ -18,6 +18,21 @@ BEGIN
 END
 GO
 
+CREATE OR ALTER TRIGGER ops.check_case_insert ON ops.[case]
+AFTER INSERT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (
+        SELECT 1 FROM inserted
+        WHERE state COLLATE Latin1_General_100_BIN2 <> N'Open' COLLATE Latin1_General_100_BIN2
+           OR DATALENGTH(state) <> DATALENGTH(N'Open')
+           OR outcome IS NOT NULL
+    )
+        THROW 51000, 'refused:case-initial-state', 1;
+END
+GO
+
 IF OBJECT_ID(N'ops.case_requester', N'U') IS NULL
 BEGIN
     CREATE TABLE ops.case_requester (

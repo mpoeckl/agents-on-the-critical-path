@@ -165,6 +165,80 @@ def test_workflow_host_cannot_write_authoritative_tables(
         cursor.execute(f"INSERT INTO ops.[{table}] DEFAULT VALUES")
     connection.rollback()
 
+    insert = (
+        "INSERT INTO ops.[case] "
+        "(case_id, decision_type, organisational_unit, correlation_id, state, outcome, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    for state, outcome in (
+        ("Escalated", None),
+        ("Closed", None),
+        ("Open ", None),
+        ("open", None),
+        ("Open", "closed"),
+    ):
+        with pytest.raises(mssql_python.Error):
+            cursor.execute(
+                insert,
+                new_id("case"),
+                "hello-decision@1",
+                "unit-7",
+                new_id("cor"),
+                state,
+                outcome,
+                NOW.isoformat(),
+                NOW.isoformat(),
+            )
+        connection.rollback()
+
+    valid_id, invalid_id = new_id("case"), new_id("case")
+    with pytest.raises(mssql_python.Error, match="refused:case-initial-state"):
+        cursor.execute(
+            "INSERT INTO ops.[case] "
+            "(case_id, decision_type, organisational_unit, correlation_id, state, outcome, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?)",
+            valid_id,
+            "hello-decision@1",
+            "unit-7",
+            new_id("cor"),
+            "Open",
+            None,
+            NOW.isoformat(),
+            NOW.isoformat(),
+            invalid_id,
+            "hello-decision@1",
+            "unit-7",
+            new_id("cor"),
+            "Open",
+            "closed",
+            NOW.isoformat(),
+            NOW.isoformat(),
+        )
+    connection.rollback()
+    assert (
+        cursor.execute(
+            "SELECT COUNT(*) FROM ops.[case] WHERE case_id IN (?, ?)", valid_id, invalid_id
+        ).fetchone()[0]
+        == 0
+    )
+    cursor.execute(
+        insert,
+        valid_id,
+        "hello-decision@1",
+        "unit-7",
+        new_id("cor"),
+        "Open",
+        None,
+        NOW.isoformat(),
+        NOW.isoformat(),
+    )
+    assert tuple(
+        cursor.execute(
+            "SELECT state, outcome FROM ops.[case] WHERE case_id = ?", valid_id
+        ).fetchone()
+    ) == ("Open", None)
+    connection.rollback()
+
 
 @pytest.mark.parametrize("unit", ["workflow-host", "decision-service"])
 def test_writers_cannot_forge_positioned_event(
@@ -289,10 +363,10 @@ def test_current_release_switches_apply_to_older_run_version(
     newer["version"] = 2
     newer["switches"]["suspended"] = True
     decision_types[("hello-decision", 2)] = newer
-    with pytest.raises(ContentFreeError, match="suspended|state-conflict"):
+    with pytest.raises(ContentFreeError, match="^refused:suspended$"):
         _open_run(service, case_id, older, decision_types=decision_types)
     service.rollback()
-    with pytest.raises(ContentFreeError, match="suspended|state-conflict"):
+    with pytest.raises(ContentFreeError, match="^refused:suspended$"):
         _submit(service, run_id, _proposal(), decision_types, Cancellations())
 
 

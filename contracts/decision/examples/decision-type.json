@@ -3,7 +3,7 @@
   "version": 1,
   "appliesTo": "new-proposals",
   "maximumDecisionRight": "R3",
-  "approverMapping": {"role": "HelloApprover", "attributes": ["unit", "clearance"], "consents": []},
+  "approverMapping": {"role": "HelloApprover", "attributes": ["unit", "clearance"], "clearance": "DC2", "restrictions": [], "consents": []},
   "committerRole": "HelloCommitter",
   "segregationOfDuties": {"excludeCaseOpener": true, "excludeTriggerSupplier": true},
   "deadlineSeconds": 86400,

@@ -93,19 +93,27 @@ def set(
         )
     if previous.r3 and not switches.r3:
         cancellations.cancel_decision_type(cursor, type_id, reason="r3-switched-off")
-    events.record(
-        cursor,
-        writer,
-        AuditRecord(
-            chain_id="unit:decision-service",
-            event_type="config.switched",
-            zone="local",
-            correlation_id=correlation_id,
-            actor=cases.audit_actor(cursor, actor),
-            versions={"decisionType": f"{type_id}@{decision_type['version']}"},
-            evidence=(),
-            outcome="switched",
-        ),
-        unit="decision-service",
-    )
+    audit_actor = cases.audit_actor(cursor, actor)
+    for name, old, new in (
+        ("agent-step", previous.agent_step, switches.agent_step),
+        ("r3", previous.r3, switches.r3),
+        ("intake", previous.intake, switches.intake),
+        ("suspended", previous.suspended, switches.suspended),
+    ):
+        if old != new:
+            events.record(
+                cursor,
+                writer,
+                AuditRecord(
+                    chain_id="unit:decision-service",
+                    event_type="config.switched",
+                    zone="local",
+                    correlation_id=correlation_id,
+                    actor=audit_actor,
+                    versions={"decisionType": f"{type_id}@{decision_type['version']}"},
+                    evidence=(),
+                    outcome=f"switched:{name}-{'on' if new else 'off'}",
+                ),
+                unit="decision-service",
+            )
     return switches

@@ -78,9 +78,53 @@ def test_malformed_claims_and_lifetimes_refused(
         issue(replace(claims, run_id="invalid"), keys, now=NOW)
     with pytest.raises(ContentFreeError):
         issue(claims, keys, lifetime=timedelta(minutes=11), now=NOW)
-    token = issue(claims, keys, now=NOW + timedelta(seconds=1))
+    token = issue(claims, keys, now=NOW + timedelta(seconds=31))
     with pytest.raises(ContentFreeError):
         verify(token, keys, now=NOW)
+
+
+@pytest.mark.parametrize("field", ["iat", "nbf"])
+@pytest.mark.parametrize(
+    ("leeway", "offset", "accepted"),
+    [(0, 0, True), (0, 1, False), (30, 30, True), (30, 31, False), (60, 60, True), (60, 61, False)],
+)
+def test_leeway_boundaries(
+    keys: LocalRunTokenKeys,
+    claims: RunTokenClaims,
+    field: str,
+    leeway: int,
+    offset: int,
+    accepted: bool,
+) -> None:
+    payload = jwt.decode(issue(claims, keys, now=NOW), options={"verify_signature": False})
+    payload[field] = int(NOW.timestamp()) + offset
+    if field == "iat":
+        payload["nbf"] = payload["iat"]
+    _, private = keys.signing_key()
+    token = jwt.encode(payload, private, algorithm="EdDSA", headers={"kid": "key-1"})
+    if accepted:
+        assert verify(token, keys, now=NOW, leeway=leeway) == claims
+    else:
+        with pytest.raises(ContentFreeError, match="authentication-failed"):
+            verify(token, keys, now=NOW, leeway=leeway)
+
+
+def test_default_leeway_and_strict_expiry(keys: LocalRunTokenKeys, claims: RunTokenClaims) -> None:
+    token = issue(claims, keys, now=NOW + timedelta(seconds=30))
+    assert verify(token, keys, now=NOW) == claims
+    with pytest.raises(ContentFreeError):
+        verify(token, keys, now=NOW - timedelta(seconds=1))
+    with pytest.raises(ContentFreeError):
+        verify(token, keys, now=NOW + timedelta(seconds=630), leeway=60)
+
+
+@pytest.mark.parametrize("leeway", [-1, 61, True, 1.5, "30", None])
+def test_invalid_leeway_refused(
+    keys: LocalRunTokenKeys, claims: RunTokenClaims, leeway: object
+) -> None:
+    token = issue(claims, keys, now=NOW)
+    with pytest.raises(ContentFreeError, match="authentication-failed"):
+        verify(token, keys, now=NOW, leeway=leeway)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

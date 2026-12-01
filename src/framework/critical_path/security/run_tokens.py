@@ -149,9 +149,17 @@ def issue(
         raise ContentFreeError("authentication-failed") from None
 
 
-def verify(token: str, keys: RunTokenKeys, *, now: datetime | None = None) -> RunTokenClaims:
-    """Verify issuer, audience, signature, time and run bindings under section 4.6."""
+def verify(
+    token: str,
+    keys: RunTokenKeys,
+    *,
+    now: datetime | None = None,
+    leeway: int = 30,
+) -> RunTokenClaims:
+    """Verify bindings with bounded clock skew and strict expiry under section 4.6."""
     try:
+        if type(leeway) is not int or not 0 <= leeway <= 60:
+            raise ValueError
         header = jwt.get_unverified_header(token)
         key_id = header.get("kid")
         if header.get("alg") != "EdDSA" or not isinstance(key_id, str) or not key_id:
@@ -176,8 +184,8 @@ def verify(token: str, keys: RunTokenKeys, *, now: datetime | None = None) -> Ru
         iat, nbf, exp = (payload[field] for field in ("iat", "nbf", "exp"))
         if (
             any(type(value) is not int for value in (iat, nbf, exp))
-            or iat > current
-            or nbf > current
+            or iat > current + leeway
+            or nbf > current + leeway
             or nbf < iat
             or exp <= current
             or not 1 <= exp - iat <= _MAX_LIFETIME.total_seconds()

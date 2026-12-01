@@ -86,6 +86,13 @@ TRANSITIONS = MappingProxyType(
     }
 )
 
+TRANSITION_OUTCOMES = MappingProxyType(
+    {
+        (state, DecisionState.CLOSED): frozenset({"handled-outside"})
+        for state in (DecisionState.PROPOSED, DecisionState.APPROVED, DecisionState.HANDED_OFF)
+    }
+)
+
 
 def can_transition(source: DecisionState | str, target: DecisionState | str) -> bool:
     """Check a transition against the diagram and section 5.6."""
@@ -181,13 +188,16 @@ def transition_command(
     except ValueError:
         raise ContentFreeError("refused:database-error") from None
     require_transition(state, target)
+    allowed_outcomes = TRANSITION_OUTCOMES.get((state, target))
+    if allowed_outcomes is not None and outcome not in allowed_outcomes:
+        raise ContentFreeError("state-conflict")
     if expected_sequence is not None and expected_sequence != sequence:
         raise ContentFreeError("state-conflict")
     if expected_version is not None and expected_version != version:
         raise ContentFreeError("state-conflict")
     now = clock.now()
     if (
-        state in {DecisionState.PROPOSED, DecisionState.AWAITING_DECISION, DecisionState.APPROVED}
+        state in {DecisionState.PROPOSED, DecisionState.AWAITING_DECISION}
         and target != DecisionState.EXPIRED
         and not (target == DecisionState.CLOSED and outcome == "handled-outside")
         and now >= deadline

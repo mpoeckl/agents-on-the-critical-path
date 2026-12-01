@@ -5,6 +5,8 @@ maximumDecisionRight: R3
 approverMapping:
   role: HelloApprover
   attributes: [unit, clearance]
+  clearance: DC2
+  restrictions: []
   consents: []
 committerRole: HelloCommitter
 segregationOfDuties:

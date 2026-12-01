@@ -166,9 +166,12 @@ def open_run(
     if str(case[1]).split("@", 1)[0] != type_id:
         raise ContentFreeError("state-conflict")
     decision_id: str | None = None
-    # Mapping names do not specify clearance or restrictions; DC1 is the safe lower bound.
-    units = {str(case[2])} if "unit" in selected_config["approverMapping"]["attributes"] else set()
-    scope = AccessScope(frozenset(units), DataClass.DC1, frozenset())
+    mapping = selected_config["approverMapping"]
+    scope = AccessScope(
+        frozenset({str(case[2])}) if "unit" in mapping["attributes"] else frozenset(),
+        DataClass[mapping["clearance"]],
+        frozenset(mapping["restrictions"]),
+    )
     if request_id is not None:
         request = cursor.execute(
             "SELECT decision_id, reason, requesting_scope, run_id FROM ops.run_request "

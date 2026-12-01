@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from critical_path.core.clock import ManualClock
@@ -217,6 +218,7 @@ class CommandCursor(Cursor):
 class Cancellations:
     def __init__(self) -> None:
         self.decisions: list[tuple[str, str, str | None]] = []
+        self.versions: list[tuple[str, int, str]] = []
 
     def cancel_decision(
         self, cursor: Cursor, decision_id: str, *, reason: str, except_option: str | None = None
@@ -226,7 +228,7 @@ class Cancellations:
     def cancel_version(
         self, cursor: Cursor, decision_id: str, version: int, *, reason: str
     ) -> None:
-        raise AssertionError("Unexpected cancellation")
+        self.versions.append((decision_id, version, reason))
 
 
 def test_command_locks_case_before_decision_and_cancels_atomically() -> None:
@@ -300,3 +302,134 @@ def test_command_rejects_deadline_and_guard_before_mutation() -> None:
                 guard=guard,
             )
         assert all(not query.startswith("UPDATE") for query, _ in cursor.calls)
+
+
+class StateCursor(CommandCursor):
+    def __init__(self, state: S, *, approval_expired: bool = False) -> None:
+        super().__init__()
+        self.state = state
+        self.approval_expired = approval_expired
+
+    def execute(self, query: str, *parameters: object) -> "StateCursor":
+        super().execute(query, *parameters)
+        if "SELECT case_id, state" in query:
+            self.row = (CASE, self.state.value, 3, 1, NOW)
+        elif "SELECT evidence_hash, status" in query:
+            self.row = ("hash", "current")
+        elif "SELECT TOP (1) approval_id" in query:
+            self.row = ("approval",) if self.approval_expired else None
+        return self
+
+
+def command(
+    cursor: StateCursor,
+    cancellations: Cancellations,
+    target: S,
+    outcome: str,
+    checked: list[S],
+) -> int:
+    return transitions.transition_command(
+        cursor,
+        Writer(),
+        ManualClock(NOW),
+        cancellations,
+        case_id=CASE,
+        decision_id=DECISION,
+        target=target,
+        event_type="decision.closed",
+        outcome=outcome,
+        actor={"type": "system", "ref": "decision-service"},
+        selected_option="option-1",
+        guard=lambda _cursor, locked: checked.append(locked.state),
+    )
+
+
+@pytest.mark.parametrize("target", [S.HANDED_OFF, S.PROPOSED])
+def test_approved_can_advance_after_decision_deadline(
+    target: S, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        transitions.evidence, "get", lambda *_: SimpleNamespace(content={"versions": {}})
+    )
+    cursor = StateCursor(S.APPROVED)
+    cancellations = Cancellations()
+    checked: list[S] = []
+    assert command(cursor, cancellations, target, "rechecked", checked) == 4
+    assert checked == [S.APPROVED]
+    assert any(query.startswith("UPDATE ops.decision") for query, _ in cursor.calls)
+    if target == S.HANDED_OFF:
+        assert any("valid_until <= ?" in query for query, _ in cursor.calls)
+    else:
+        assert cancellations.versions == [(DECISION, 1, "rechecked")]
+
+
+def test_handoff_refuses_expired_approval_after_decision_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        transitions.evidence, "get", lambda *_: SimpleNamespace(content={"versions": {}})
+    )
+    cursor = StateCursor(S.APPROVED, approval_expired=True)
+    checked: list[S] = []
+    with pytest.raises(ContentFreeError, match="expired"):
+        command(cursor, Cancellations(), S.HANDED_OFF, "rechecked", checked)
+    assert not checked
+    assert all(not query.startswith("UPDATE") for query, _ in cursor.calls)
+
+
+@pytest.mark.parametrize("state", [S.PROPOSED, S.AWAITING_DECISION])
+def test_waiting_states_refuse_non_expiry_after_deadline(state: S) -> None:
+    cursor = StateCursor(state)
+    checked: list[S] = []
+    target = S.ESCALATED if state == S.PROPOSED else S.REJECTED
+    with pytest.raises(ContentFreeError, match="expired"):
+        command(cursor, Cancellations(), target, "rejected", checked)
+    assert not checked
+    assert all(not query.startswith("UPDATE") for query, _ in cursor.calls)
+
+
+@pytest.mark.parametrize("state", [S.PROPOSED, S.APPROVED, S.HANDED_OFF])
+@pytest.mark.parametrize("outcome", ["closed", "handled-outside"])
+def test_conditional_closure_requires_handled_outside(
+    state: S, outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        transitions.evidence, "get", lambda *_: SimpleNamespace(content={"versions": {}})
+    )
+    cursor = StateCursor(state)
+    cancellations = Cancellations()
+    checked: list[S] = []
+    if outcome == "handled-outside":
+        assert command(cursor, cancellations, S.CLOSED, outcome, checked) == 4
+        assert checked == [state]
+        assert cancellations.decisions == [(DECISION, outcome, None)]
+    else:
+        with pytest.raises(ContentFreeError, match="state-conflict"):
+            command(cursor, cancellations, S.CLOSED, outcome, checked)
+        assert not checked
+        assert not cancellations.decisions
+        assert all(not query.startswith("UPDATE") for query, _ in cursor.calls)
+
+
+def test_awaiting_decision_can_close_without_handled_outside(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        transitions.evidence, "get", lambda *_: SimpleNamespace(content={"versions": {}})
+    )
+    cursor = StateCursor(S.AWAITING_DECISION)
+    checked: list[S] = []
+    result = transitions.transition_command(
+        cursor,
+        Writer(),
+        ManualClock(NOW - timedelta(seconds=1)),
+        Cancellations(),
+        case_id=CASE,
+        decision_id=DECISION,
+        target=S.CLOSED,
+        event_type="decision.closed",
+        outcome="closed",
+        actor={"type": "system", "ref": "decision-service"},
+        guard=lambda _cursor, locked: checked.append(locked.state),
+    )
+    assert result == 4 and checked == [S.AWAITING_DECISION]
