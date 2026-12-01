@@ -284,16 +284,16 @@ def cancel_for_run(
     run = cursor.execute("SELECT case_id FROM ops.run WHERE run_id = ?", run_id).fetchone()
     if run is None:
         raise ContentFreeError("not-found")
+    case_id = str(run[0])
     rows = cursor.execute(
-        """SELECT q.action_id, q.run_id, r.case_id
+        """SELECT q.action_id
            FROM ops.action_request AS q
-           INNER JOIN ops.run AS r ON r.run_id = q.run_id
            WHERE q.run_id = ? AND NOT EXISTS (
                SELECT 1 FROM ops.action_cancellation AS c WHERE c.action_id = q.action_id
            )""",
         run_id,
     ).fetchall()
-    for action_id, action_run_id, action_case_id in rows:
+    for (action_id,) in rows:
         cursor.execute(
             "INSERT INTO ops.action_cancellation (action_id, reason, requested_at) "
             "VALUES (?, ?, SYSUTCDATETIME())",
@@ -304,8 +304,8 @@ def cancel_for_run(
             cursor,
             writer,
             action_id=str(action_id),
-            run_id=str(action_run_id),
-            case_id=str(action_case_id),
+            run_id=run_id,
+            case_id=case_id,
             event_type="action.cancel-requested",
             state=State.CANCELLATION_PENDING,
             outcome=reason,
