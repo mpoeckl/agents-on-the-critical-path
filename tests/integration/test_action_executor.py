@@ -16,12 +16,14 @@ from critical_path.actions import (
     ActionRecord,
     DecisionActionCancellations,
     State,
+    cancel_for_run,
     request_action,
 )
 from critical_path.core.clock import ManualClock
+from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import new_id
 from critical_path.decision_log.writer import AuditWriter
-from critical_path.decisions import cases, runs, switches
+from critical_path.decisions import cases, proposals, runs, supersession, switches
 from critical_path.decisions.config import load_decision_types
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from jsonschema import Draft202012Validator
@@ -40,32 +42,40 @@ def decision_types() -> dict[tuple[str, int], dict[str, Any]]:
 
 
 @pytest.fixture(autouse=True)
-def restore_r3_switch(
-    request: pytest.FixtureRequest, decision_types: dict[tuple[str, int], dict[str, Any]]
-) -> None:
+def restore_r3_switch(request: pytest.FixtureRequest) -> None:
     """Keep the persistent R3 switch isolated between acceptance cases."""
-    connections = request.getfixturevalue("decision_service_sql_connections")
-    configuration = decision_types[("hello-decision", 1)]
+    connections = request.getfixturevalue("sql_connections")
+    connection = connections()
+    existing = (
+        connection.cursor()
+        .execute(
+            "SELECT agent_step, r3, intake, suspended, updated_at "
+            "FROM ops.[switch] WHERE decision_type_id = N'hello-decision'"
+        )
+        .fetchone()
+    )
+    connection.cursor().execute(
+        "DELETE FROM ops.[switch] WHERE decision_type_id = N'hello-decision'"
+    )
+    connection.commit()
 
     def restore() -> None:
         connection = connections()
         try:
-            now = datetime.now(UTC)
-            switches.set(
-                connection.cursor(),
-                AuditWriter(ManualClock(now)),
-                ManualClock(now),
-                configuration,
-                switches.Switches(True, True, True, False),
-                DecisionActionCancellations(AuditWriter(ManualClock(now))),
-                ACTOR,
-                new_id("cor"),
+            connection.cursor().execute(
+                "DELETE FROM ops.[switch] WHERE decision_type_id = N'hello-decision'"
             )
+            if existing is not None:
+                connection.cursor().execute(
+                    "INSERT INTO ops.[switch] "
+                    "(agent_step, r3, intake, suspended, updated_at, decision_type_id) "
+                    "VALUES (?, ?, ?, ?, ?, N'hello-decision')",
+                    *existing,
+                )
             connection.commit()
         finally:
             connection.close()
 
-    restore()
     request.addfinalizer(restore)
 
 
@@ -76,6 +86,7 @@ def _new_request(
     *,
     clock: ManualClock | None = None,
     case_id: str | None = None,
+    option_id: str | None = None,
     parameters: dict[str, object] | None = None,
     expires_at: datetime | None = None,
 ) -> tuple[str, str, ActionRecord, ManualClock]:
@@ -114,8 +125,7 @@ def _new_request(
         action_connection.cursor(),
         AuditWriter(clock),
         run_id=run_id,
-        case_id=case_id,
-        option_id=f"option-{uuid4().hex}",
+        option_id=option_id or f"option-{uuid4().hex}",
         action_type="sample-hold",
         parameters=parameters or {"quantity": 1},
         expires_at=expires_at or clock.now() + timedelta(minutes=30),
@@ -201,6 +211,31 @@ def _cancel_case(
             connection.cursor(), case_id, reason="test-cancel"
         )
         connection.commit()
+    finally:
+        connection.close()
+
+
+def _submit_first_proposal(
+    connection_factory: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    run_id: str,
+    clock: ManualClock,
+) -> dict[str, Any]:
+    proposal = json.loads(
+        (CONTRACTS / "decision" / "examples" / "proposal-version.json").read_text()
+    )
+    connection = connection_factory()
+    try:
+        return proposals.submit(
+            connection,
+            run_id=run_id,
+            submission=proposal,
+            decision_types=decision_types,
+            contracts_dir=CONTRACTS,
+            writer=AuditWriter(clock),
+            clock=clock,
+            cancellations=DecisionActionCancellations(AuditWriter(clock)),
+        )
     finally:
         connection.close()
 
@@ -366,6 +401,175 @@ def test_r3_off_prevents_dispatch_before_and_after_switch(
     assert _state(action_executor_sql_connections, after_switch.action_id) == State.CANCELLED
     assert adapter.action_count(pending.idempotency_key) == 0
     assert adapter.action_count(after_switch.idempotency_key) == 0
+
+
+def test_first_run_actions_are_cancelled_when_decision_ends(
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    action_executor_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Find a decision's first-run action through its submitted proposal version."""
+    _, run_id, action, clock = _new_request(
+        workflow_host_sql_connections, decision_service_sql_connections, decision_types
+    )
+    proposal = _submit_first_proposal(
+        decision_service_sql_connections, decision_types, run_id, clock
+    )
+    connection = decision_service_sql_connections()
+    try:
+        DecisionActionCancellations(AuditWriter(clock)).cancel_decision(
+            connection.cursor(), proposal["decisionId"], reason="test-cancel"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    executor, adapter = _executor(action_executor_sql_connections, decision_types, clock)
+    executor.process_pending()
+    assert _state(action_executor_sql_connections, action.action_id) == State.CANCELLED
+    assert adapter.action_count(action.idempotency_key) == 0
+
+
+def test_first_run_actions_are_cancelled_when_version_is_superseded(
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    action_executor_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Find a first-run action through the proposal version being superseded."""
+    _, run_id, action, clock = _new_request(
+        workflow_host_sql_connections, decision_service_sql_connections, decision_types
+    )
+    proposal = _submit_first_proposal(
+        decision_service_sql_connections, decision_types, run_id, clock
+    )
+    connection = decision_service_sql_connections()
+    try:
+        supersession.supersede(
+            connection,
+            decision_id=proposal["decisionId"],
+            reason="supersession",
+            writer=AuditWriter(clock),
+            clock=clock,
+            cancellations=DecisionActionCancellations(AuditWriter(clock)),
+        )
+    finally:
+        connection.close()
+    executor, adapter = _executor(action_executor_sql_connections, decision_types, clock)
+    executor.process_pending()
+    assert _state(action_executor_sql_connections, action.action_id) == State.CANCELLED
+    assert adapter.action_count(action.idempotency_key) == 0
+
+
+def test_except_option_keeps_first_run_action(
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Keep the approved option's action while cancelling other first-run actions."""
+    proposal = json.loads(
+        (CONTRACTS / "decision" / "examples" / "proposal-version.json").read_text()
+    )
+    option_id = proposal["options"][0]["optionId"]
+    _, run_id, retained, clock = _new_request(
+        workflow_host_sql_connections,
+        decision_service_sql_connections,
+        decision_types,
+        option_id=option_id,
+    )
+    other_connection = workflow_host_sql_connections()
+    other = request_action(
+        other_connection.cursor(),
+        AuditWriter(clock),
+        run_id=run_id,
+        option_id="other-option",
+        action_type="sample-hold",
+        parameters={"quantity": 1},
+        expires_at=clock.now() + timedelta(minutes=30),
+        clock=clock,
+        correlation_id=new_id("cor"),
+    )
+    other_connection.commit()
+    other_connection.close()
+    submitted = _submit_first_proposal(
+        decision_service_sql_connections, decision_types, run_id, clock
+    )
+    cancellation_connection = decision_service_sql_connections()
+    try:
+        DecisionActionCancellations(AuditWriter(clock)).cancel_decision(
+            cancellation_connection.cursor(),
+            submitted["decisionId"],
+            reason="test-cancel",
+            except_option=option_id,
+        )
+        cancellation_connection.commit()
+    finally:
+        cancellation_connection.close()
+    check = decision_service_sql_connections()
+    try:
+        rows = (
+            check.cursor()
+            .execute(
+                "SELECT action_id FROM ops.action_cancellation WHERE action_id IN (?, ?)",
+                retained.action_id,
+                other.action_id,
+            )
+            .fetchall()
+        )
+        assert [str(row[0]) for row in rows] == [other.action_id]
+    finally:
+        check.close()
+
+
+def test_workflow_action_uses_run_case_and_unknown_runs_are_refused(
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    action_executor_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    verifier_sql_connection: mssql_python.Connection,
+) -> None:
+    """Derive case lineage from the run and reject unknown run references."""
+    case_id, run_id, action, clock = _new_request(
+        workflow_host_sql_connections, decision_service_sql_connections, decision_types
+    )
+    run_connection = workflow_host_sql_connections()
+    try:
+        assert (
+            cancel_for_run(
+                run_connection.cursor(),
+                AuditWriter(clock),
+                run_id=run_id,
+                reason="run-ended",
+            )
+            == 1
+        )
+        with pytest.raises(ContentFreeError, match="not-found"):
+            request_action(
+                run_connection.cursor(),
+                AuditWriter(clock),
+                run_id="run-00000000000000000000000000",
+                option_id="unknown-run-option",
+                action_type="sample-hold",
+                parameters={"quantity": 1},
+                expires_at=clock.now() + timedelta(minutes=30),
+                clock=clock,
+                correlation_id=new_id("cor"),
+            )
+        with pytest.raises(ContentFreeError, match="not-found"):
+            cancel_for_run(
+                run_connection.cursor(),
+                AuditWriter(clock),
+                run_id="run-00000000000000000000000000",
+                reason="run-ended",
+            )
+        run_connection.commit()
+    finally:
+        run_connection.close()
+    executor, adapter = _executor(action_executor_sql_connections, decision_types, clock)
+    executor.process_pending()
+    assert _state(action_executor_sql_connections, action.action_id) == State.CANCELLED
+    assert adapter.action_count(action.idempotency_key) == 0
+    assert _assert_action_chain(verifier_sql_connection, action.action_id, case_id, run_id)
 
 
 def test_shared_case_limit_serialises_concurrent_claims(

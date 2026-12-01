@@ -175,7 +175,6 @@ def request_action(
     writer: AuditWriter,
     *,
     run_id: str,
-    case_id: str,
     option_id: str,
     action_type: str,
     parameters: Mapping[str, JsonValue],
@@ -186,7 +185,6 @@ def request_action(
     """Create or find the run-option action in the caller's transaction, section 5.5."""
     if (
         not run_id
-        or not case_id
         or not option_id
         or not action_type
         or expires_at.tzinfo is None
@@ -194,6 +192,10 @@ def request_action(
         or not correlation_id
     ):
         raise ContentFreeError("refused:invalid-arguments")
+    run = cursor.execute("SELECT case_id FROM ops.run WHERE run_id = ?", run_id).fetchone()
+    if run is None:
+        raise ContentFreeError("not-found")
+    case_id = str(run[0])
     normalized = _parameters(parameters)
     encoded = canonical_json(normalized).decode("utf-8")
     existing = cursor.execute(
@@ -274,20 +276,24 @@ def cancel_for_run(
     writer: AuditWriter,
     *,
     run_id: str,
-    case_id: str,
     reason: str,
 ) -> int:
     """Request final cancellation for a run that ended without acceptance, section 5.5."""
-    if not reason or not case_id:
+    if not run_id or not reason:
         raise ContentFreeError("refused:invalid-arguments")
+    run = cursor.execute("SELECT case_id FROM ops.run WHERE run_id = ?", run_id).fetchone()
+    if run is None:
+        raise ContentFreeError("not-found")
     rows = cursor.execute(
-        """SELECT q.action_id FROM ops.action_request AS q
+        """SELECT q.action_id, q.run_id, r.case_id
+           FROM ops.action_request AS q
+           INNER JOIN ops.run AS r ON r.run_id = q.run_id
            WHERE q.run_id = ? AND NOT EXISTS (
                SELECT 1 FROM ops.action_cancellation AS c WHERE c.action_id = q.action_id
            )""",
         run_id,
     ).fetchall()
-    for (action_id,) in rows:
+    for action_id, action_run_id, action_case_id in rows:
         cursor.execute(
             "INSERT INTO ops.action_cancellation (action_id, reason, requested_at) "
             "VALUES (?, ?, SYSUTCDATETIME())",
@@ -298,8 +304,8 @@ def cancel_for_run(
             cursor,
             writer,
             action_id=str(action_id),
-            run_id=run_id,
-            case_id=case_id,
+            run_id=str(action_run_id),
+            case_id=str(action_case_id),
             event_type="action.cancel-requested",
             state=State.CANCELLATION_PENDING,
             outcome=reason,
@@ -327,14 +333,20 @@ def _cancel(
         """SELECT q.action_id, q.run_id, r.case_id
             FROM ops.action_request AS q
             INNER JOIN ops.run AS r ON r.run_id = q.run_id
-            LEFT JOIN ops.proposal_version AS p ON p.run_id = r.run_id
             LEFT JOIN ops.action AS a ON a.action_id = q.action_id
             WHERE (? IS NULL OR q.run_id = ?)
               AND (? IS NULL OR r.case_id = ?)
-              AND (? IS NULL OR r.decision_id = ?)
+              AND (
+                  ? IS NULL
+                  OR EXISTS (
+                      SELECT 1 FROM ops.proposal_version AS p
+                      WHERE p.run_id = r.run_id AND p.decision_id = ?
+                        AND (? IS NULL OR p.version = ?)
+                  )
+                  OR (? IS NULL AND r.decision_id = ?)
+              )
               AND (? IS NULL OR LEFT(r.decision_type, CHARINDEX(N'@', r.decision_type + N'@')
                    - 1) = ?)
-              AND (? IS NULL OR p.version = ?)
               AND (? IS NULL OR q.option_id <> ?)
               AND NOT EXISTS (
                   SELECT 1 FROM ops.action_cancellation AS c
@@ -348,10 +360,12 @@ def _cancel(
         case_id,
         decision_id,
         decision_id,
-        decision_type_id,
-        decision_type_id,
         version,
         version,
+        version,
+        decision_id,
+        decision_type_id,
+        decision_type_id,
         except_option,
         except_option,
     ).fetchall()

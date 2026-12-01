@@ -238,6 +238,7 @@ GO
 
 GRANT SELECT, INSERT ON OBJECT::ops.action_request TO [workflow-host];
 GRANT SELECT, INSERT ON OBJECT::ops.action_cancellation TO [workflow-host];
+GRANT SELECT (run_id, case_id) ON OBJECT::ops.run TO [workflow-host];
 GRANT SELECT, INSERT ON OBJECT::ops.action_request TO [decision-service];
 GRANT SELECT, INSERT ON OBJECT::ops.action_cancellation TO [decision-service];
 GRANT SELECT ON OBJECT::ops.action TO [decision-service];
