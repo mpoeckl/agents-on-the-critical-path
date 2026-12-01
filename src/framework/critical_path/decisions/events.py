@@ -204,10 +204,12 @@ def read_after(cursor: Cursor, position: int, limit: int) -> list[StreamEvent]:
         raise ContentFreeError("refused:database-error")
     if position < _integer(row[0]):
         raise ContentFreeError("cursor-expired")
+    # Avoid scanning unpositioned, uncommitted events while retaining ordered reads.
     rows = cursor.execute(
         """SELECT TOP (?) position, event_id, event_type, source, occurred_at, case_id,
                   decision_id, handoff_id, action_id, run_id, version, state, state_sequence
-           FROM ops.decision_event WHERE position > ? ORDER BY position""",
+           FROM ops.decision_event WITH (INDEX(UX_ops_decision_event_position))
+           WHERE position > ? ORDER BY position""",
         limit,
         position,
     ).fetchall()
