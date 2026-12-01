@@ -30,10 +30,16 @@ and candidate provider.
 `get_reference_record` returns matching source records. `list_hello_options` returns the
 options in those records in deterministic source and option order. Each result includes
 source, source ID, source version, retrieval time, data class, restrictions and fields.
+When the candidate provider reads source records with no candidates, it returns an empty
+records list. If no source records are found, the call answers `not-found`.
 The response contains the tool name, records and stored evidence hash as `resultHash`.
 Calls and refusals are recorded in the decision log; result evidence and each result label
 are stored with the call in one transaction. Labels include all results, whether cited or
 not, and sources consumed by the candidate provider even when they have no options.
+
+The time limit of a tool covers its connector response. A slow sender can hold the
+connector call until the client's HTTP timeouts end. A connector response larger than the
+tool's maximum result size is refused, even if the tool's own result would be smaller.
 
 ## Internal rules API
 
