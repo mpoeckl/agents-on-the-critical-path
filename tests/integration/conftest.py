@@ -5,6 +5,7 @@ import os
 import secrets
 import time
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,9 +19,10 @@ from connector_host.sample import SqlReadConnector
 from critical_path.connectors import ConnectorClient
 from critical_path.core.migrations import apply_migrations
 from critical_path.decisions.config import load_decision_types
+from critical_path.security.run_tokens import LocalRunTokenKeys
 from fastapi.testclient import TestClient
 
-from tests.integration.decision_test_support import ConnectorServiceValidator
+from tests.integration.decision_test_support import ConnectorServiceValidator, UnitServiceValidator
 
 ENV_FILE = Path(__file__).resolve().parents[2] / "deploy" / "inner-loop" / ".env"
 MIGRATION_DIRECTORY = Path(__file__).resolve().parents[2] / "db" / "local"
@@ -37,6 +39,36 @@ EMULATOR_CONNECTION = (
     "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;"
     "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
 )
+
+
+@pytest.fixture(scope="session")
+def run_token_keys() -> LocalRunTokenKeys:
+    """Provide one environment's signing keys for section 4.6 integration tests."""
+    return LocalRunTokenKeys.generate("test", "test-key")
+
+
+@pytest.fixture
+def connector_client_for(
+    connector_host_sql_connections: Callable[[], mssql_python.Connection],
+    tmp_path: Path,
+) -> Iterator[Callable[[str], ConnectorClient]]:
+    """Bind a connector client to the caller's identity under section 9.3."""
+    with ExitStack() as stack:
+
+        def create(unit: str) -> ConnectorClient:
+            token_file = tmp_path / f"connector-token-{uuid4().hex}"
+            token_file.write_text(unit, encoding="utf-8")
+            stack.callback(token_file.unlink, missing_ok=True)
+            app = create_connector_app(
+                connector=SqlReadConnector(connector_host_sql_connections),
+                service_validator=UnitServiceValidator(),
+            )
+            client = stack.enter_context(TestClient(app, base_url="https://connector-host"))
+            connector = ConnectorClient("https://connector-host", token_file, client=client)
+            stack.callback(connector.close)
+            return connector
+
+        yield create
 
 
 @pytest.fixture
