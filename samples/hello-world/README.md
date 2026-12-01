@@ -18,6 +18,31 @@ The hello-world sample demonstrates the framework end to end. It contains no use
 
 A script stands for the system of record's own interface when a person commits the approved change; it never runs under a workload identity.
 
+`commit_sample_change.py` is a person-operated stand-in for the system's interface, not a
+workload component. Provision a separate person-operated SQL identity in the
+`sample-committer` database role, separate from workload identities. For the
+command line, set `SAMPLE_ADMIN_CONNECTION_STRING` in the person's environment or supply
+`--connection-string`; use Entra authentication without embedding credentials. For example:
+
+```shell
+python samples/hello-world/commit_sample_change.py \
+  --handoff-id sample-handoff \
+  --changes '{"sample-record:R-17":{"plannedEffort":6},"sample-record:R-18":{"plannedEffort":9}}'
+```
+
+For tests, load the module with `importlib.util.spec_from_file_location` and call
+`commit_sample_change` with a fresh, dedicated non-autocommit connection, `changes` mapping
+record IDs to changed fields; `handoff_id` and `commit_ref` are optional. The
+function returns the shared commit reference. It commits all changes and feed entries in one
+transaction and rolls back on failure, so do not pass a connection with pending work. Its
+transaction lock orders feed positions by commit, including across simultaneous changes.
+
+The author is the original SQL login captured by the script. The sample role permits
+direct table writes, so this is not a tamper-proof audit trail; operators must protect
+the identity and interface. The database clock records the time after the records are locked but before the transaction
+commits; it is not proof of the exact commit time. This synthetic interface must not be used
+as evidence for real decisions.
+
 ---
 
 Reviewed and curated with the help of AI.

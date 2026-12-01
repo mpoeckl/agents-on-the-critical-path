@@ -17,5 +17,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends libltdl7 libkrb
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin service
 COPY --from=build /app/.venv /app/.venv
 COPY config/telemetry/allowlist.yaml /app/config/telemetry/allowlist.yaml
+COPY contracts /app/contracts
 USER 10001
 CMD ["sh", "-c", "exec python -m \"$(printf '%s' \"$SERVICE\" | tr '-' '_')\""]
