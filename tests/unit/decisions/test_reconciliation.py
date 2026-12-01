@@ -36,6 +36,17 @@ def test_conflict_precedes_other_classification() -> None:
         classify(HANDOFF, [changed_base], deadline_passed=False) == ReconciliationOutcome.CONFLICT
     )
     assert classify(HANDOFF, [late], deadline_passed=False) == ReconciliationOutcome.CONFLICT
+    assert (
+        classify(
+            HANDOFF,
+            [
+                {key: value for key, value in CANDIDATE.items() if key != "author"},
+                changed_base,
+            ],
+            deadline_passed=False,
+        )
+        == ReconciliationOutcome.CONFLICT
+    )
 
 
 def test_unknown_requires_deadline_for_no_candidate_and_incomplete_evidence() -> None:

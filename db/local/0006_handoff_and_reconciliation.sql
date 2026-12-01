@@ -75,9 +75,6 @@ BEGIN
             )
         ),
         CONSTRAINT CK_ops_reconciliation_candidates CHECK (ISJSON(candidates, ARRAY) = 1),
-        CONSTRAINT CK_ops_reconciliation_reason CHECK (
-            committer_reason IS NULL OR ISJSON(committer_reason, OBJECT) = 1
-        ),
         CONSTRAINT CK_ops_reconciliation_disposition CHECK (
             disposition IS NULL OR ISJSON(disposition, OBJECT) = 1
         ),

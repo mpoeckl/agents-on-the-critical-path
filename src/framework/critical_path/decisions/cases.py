@@ -98,10 +98,14 @@ def settle(
     decision_state: str,
     outcome: str,
     actor: dict[str, str],
+    evidence_hashes: tuple[str, ...] = (),
+    handled_outside: bool = False,
 ) -> bool:
     """Settle only after decisions, requests and their in-flight runs end, section 5.6."""
-    if decision_state not in _FINAL_STATES or (
-        decision_state == "Closed" and outcome not in _CLOSED_OUTCOMES
+    if (
+        type(handled_outside) is not bool
+        or decision_state not in _FINAL_STATES
+        or (decision_state == "Closed" and outcome not in _CLOSED_OUTCOMES)
     ):
         raise ContentFreeError("refused:invalid-arguments")
     row = cursor.execute(
@@ -114,21 +118,33 @@ def settle(
     previous, decision_type, correlation_id = row
     if previous == "Closed":
         return False
-    pending = cursor.execute(
-        "SELECT CASE WHEN EXISTS (SELECT 1 FROM ops.decision WHERE case_id = ? "
-        "AND state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated')) "
-        "OR EXISTS (SELECT 1 FROM ops.run_request AS rr WHERE rr.case_id = ? "
-        "AND rr.run_id IS NULL AND (rr.decision_id IS NULL OR EXISTS ("
-        "SELECT 1 FROM ops.decision AS rd WHERE rd.decision_id = rr.decision_id "
-        "AND rd.state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated')))) "
-        "OR EXISTS (SELECT 1 FROM ops.run r WHERE r.case_id = ? "
-        "AND NOT EXISTS (SELECT 1 FROM ops.run_outcome o WHERE o.run_id = r.run_id) "
-        "AND NOT EXISTS (SELECT 1 FROM ops.proposal_version p WHERE p.run_id = r.run_id)) "
-        "THEN 1 ELSE 0 END",
-        case_id,
-        case_id,
-        case_id,
-    ).fetchone()
+    if handled_outside and outcome != "handled-outside":
+        raise ContentFreeError("refused:invalid-arguments")
+    if handled_outside:
+        pending_query = (
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM ops.decision WHERE case_id = ? "
+            "AND state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated')) "
+            "THEN 1 ELSE 0 END"
+        )
+        pending_parameters: tuple[str, ...] = (case_id,)
+    else:
+        pending_query = (
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM ops.decision WHERE case_id = ? "
+            "AND state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated')) "
+            "OR EXISTS (SELECT 1 FROM ops.run_request AS rr WHERE rr.case_id = ? "
+            "AND rr.run_id IS NULL AND (rr.decision_id IS NULL OR EXISTS ("
+            "SELECT 1 FROM ops.decision AS rd WHERE rd.decision_id = rr.decision_id "
+            "AND rd.state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated')))) "
+            "OR EXISTS (SELECT 1 FROM ops.run r WHERE r.case_id = ? "
+            "AND (r.decision_id IS NULL OR EXISTS (SELECT 1 FROM ops.decision AS rd "
+            "WHERE rd.decision_id = r.decision_id "
+            "AND rd.state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated'))) "
+            "AND NOT EXISTS (SELECT 1 FROM ops.run_outcome o WHERE o.run_id = r.run_id) "
+            "AND NOT EXISTS (SELECT 1 FROM ops.proposal_version p WHERE p.run_id = r.run_id)) "
+            "THEN 1 ELSE 0 END"
+        )
+        pending_parameters = (case_id, case_id, case_id)
+    pending = cursor.execute(pending_query, *pending_parameters).fetchone()
     if pending is None:
         raise ContentFreeError("refused:database-error")
     if pending[0]:
@@ -156,7 +172,7 @@ def settle(
             from_state=str(previous),
             to_state=state,
             versions={"decisionType": decision_type},
-            evidence=(),
+            evidence=evidence_hashes,
             outcome=outcome,
         ),
         unit="decision-service",

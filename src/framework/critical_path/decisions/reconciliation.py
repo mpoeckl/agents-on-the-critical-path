@@ -127,37 +127,53 @@ def classify(
         return ReconciliationOutcome.OUTCOME_UNKNOWN
 
     by_object: dict[str, dict[str, Mapping[str, Any]]] = {item: {} for item in objects}
+    incomplete = False
     for raw in candidates:
         candidate = _contract(raw)
         commit_ref = candidate.get("commitRef")
         committed_at = _time(candidate.get("committedAt"))
         before = _versions(candidate.get("versionsBefore"))
         after = _versions(candidate.get("versionsAfter"))
-        if not isinstance(commit_ref, str) or not commit_ref:
-            return ReconciliationOutcome.OUTCOME_UNKNOWN
-        if committed_at is not None and (
+        conflict = committed_at is not None and (
             committed_at > valid_until
             or (
                 superseded_at is not None and committed_at > _time(superseded_at)  # type: ignore[operator]
             )
+        )
+        if before is not None and any(
+            object_id in before and before[object_id] != base_version
+            for object_id, base_version in objects.items()
         ):
+            conflict = True
+        if conflict:
             return ReconciliationOutcome.CONFLICT
+        if not isinstance(commit_ref, str) or not commit_ref:
+            incomplete = True
+            continue
         if (
             committed_at is None
             or not isinstance(candidate.get("author"), str)
             or not candidate["author"]
         ):
-            return ReconciliationOutcome.OUTCOME_UNKNOWN
+            incomplete = True
+            continue
         if before is None or after is None:
-            return ReconciliationOutcome.OUTCOME_UNKNOWN
-        for object_id, base_version in objects.items():
+            incomplete = True
+            continue
+        relevant = False
+        for object_id, _base_version in objects.items():
             if object_id not in before or object_id not in after:
                 continue
-            if before[object_id] != base_version:
-                return ReconciliationOutcome.CONFLICT
+            relevant = True
             if before[object_id] == after[object_id]:
-                return ReconciliationOutcome.OUTCOME_UNKNOWN
+                incomplete = True
+                continue
             by_object[object_id][commit_ref] = candidate
+        if not relevant:
+            incomplete = True
+
+    if incomplete:
+        return ReconciliationOutcome.OUTCOME_UNKNOWN
 
     for found in by_object.values():
         if len(found) > 1:
