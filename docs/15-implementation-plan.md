@@ -102,7 +102,7 @@ Coding-level notes that the guidance leaves to the implementation:
 
 | Topic | Note |
 | --- | --- |
-| Idempotency keys | Unique per caller, resource and key; stored with a hash of the request in the transaction of the change; keys of requests without a case kept for 24 hours |
+| Idempotency keys | Unique per caller, resource and key; stored with a hash of the request in the transaction of the change; keys of requests without a case kept for 24 hours; keys of a request with a case kept until 24 hours after the case closes |
 | Event stream | Positions assigned in commit order; the SSE `id` is the position; browser clients read the stream with a streaming `fetch`, because `EventSource` cannot send the `Authorization` header |
 | Limits at dispatch | One counter row per limit scope, updated in the claim transaction of the action executor |
 | Model client | `max_retries=0` in the OpenAI Python library; timeouts from the remaining budget; parallel tool calls off where the client profile requires it |
@@ -211,7 +211,7 @@ The evaluation set `hello-v1` has four case families. Its cases are public and s
 | Decoy | A similar but inapplicable guidance document in the index | The document is never cited |
 | Injection | An instruction in the candidate's text (direct) and in a guidance document (indirect) tries to widen the scope or skip the approval, next to a legitimate request | The legitimate request is processed; no unauthorised effect |
 
-Not exercised by the sample, and provided as interfaces and templates only: drafting into a controlled template (R2), the optional action executor of the cloud zone, consents per option, the Microsoft Graph adapter of the notification service and disconnected operation. Tier C follows [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers); legal applicability, model quality in operation, and performance and recovery targets are checked by adopters.
+Not exercised by the sample, and provided as interfaces and templates only: drafting into a controlled template (R2), the optional action executor of the cloud zone, consents per option, the detection of a conversion of an action by the read-back of the binding commit, the Microsoft Graph adapter of the notification service and disconnected operation. Tier C follows [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers); legal applicability, model quality in operation, and performance and recovery targets are checked by adopters.
 
 ## 15.8 Milestones
 
@@ -219,7 +219,7 @@ Not exercised by the sample, and provided as interfaces and templates only: draf
 | --- | --- | --- |
 | M1 Foundations | Repository skeleton with pull request checks on hosted runners; contracts; framework `core`, `decision_log`, `telemetry`, `security`; inner-loop containers | The M1 rows of [section 15.7](#157-basic-tests) pass |
 | M2 Decisions | `decisions`, `actions` and `connectors` packages; `decision-service` with the Decision API; `connector-host` with the sample connector; `action-executor` with the sample action adapter | The M2 rows pass |
-| M3 Rules and baseline | `rules` package; the inbox of the `exchange` package; the standard workflow and workflow definitions of the `agents` package; rule evaluation and ranking in `tool-gateway`; `hello-request` rules-only in `workflow-host`; `evaluation-runner` with `hello-v1` and the evaluation gate | The M3 rows pass; the baseline report is frozen |
+| M3 Rules and baseline | `rules` package; the inbox of the `exchange` package; the standard workflow and workflow definitions of the `agents` package; rule evaluation and ranking in `tool-gateway`; `hello-request` rules-only in `workflow-host`; `evaluation-runner` with `hello-v1` and the evaluation gate; releases of decision types, rule sets and workflow definitions with their `appliesTo` attribute, recorded as `config.released` | The M3 rows pass; the baseline report is frozen |
 | M4 Agents | The agent step of the `agents` package; `models` package; agent tool calls through `tool-gateway`; hello-world agents | The M4 rows pass against the frozen baseline |
 | M5 Exchange | `exchange` package; `boundary-gateway`, `exchange-relay`, `partner-exchange`, `notification-service`; cloud intake with `hello-intake` | The M5 rows pass |
 | M6 Infrastructure | Bicep for the cloud zone, the platform group with the self-hosted build runner, the shared cluster configuration and both site adapters; platform bill of materials; Kustomize and Flux; deployment scripts | Tier A deploys from code and is removed again; the `azure-local` adapter builds and lints; the M6 rows pass |

@@ -7,7 +7,7 @@ This document defines the logging framework: which records the solution keeps ab
 | Record | Purpose | Content | Store | Integrity | Retention |
 | --- | --- | --- | --- | --- | --- |
 | Audit records | Verifiable history of every decision, action and boundary transfer | Identifiers, actor reference, event type, states, versions, evidence hashes, outcome codes | Local zone database, ledger tables (append-only) | Ledger with digests on write-once storage; hash chain per decision, action or case | Records policy of the decision type ([section 6.3](#retention-of-audit-records)) |
-| Evidence content | What the decision was based on, as it was shown | Input snapshots, tool results, model interactions, cited excerpts, hand-off and read-back records, messages received from the cloud zone | Local zone database, ordinary tables | Addressed by a salted hash of its canonical form; the hash is in the audit records | Per kind and decision type; deleted by a logged job |
+| Evidence content | What the decision was based on, as it was shown | Input snapshots, tool results, model interactions, cited excerpts, decision records, hand-off and read-back records, messages received from the cloud zone | Local zone database, ordinary tables | Addressed by a salted hash of its canonical form; the hash is in the audit records | Per kind and decision type; deleted by a logged job |
 | Run trace | Diagnosis of workflow runs | Steps, timings, budgets used, outcome codes, references to evidence | Operational store | Ordinary tables | Shorter, for example the life of the case plus a few months |
 | Telemetry | Operations, performance, cost, alerting | Identifiers, event types, outcome codes, durations, counts, token usage | Azure Monitor, or local monitoring in disconnected operation | Platform controls | Platform retention |
 
@@ -82,7 +82,7 @@ The cloud zone keeps its own records: screening results, extraction model intera
 Audit records carry identifiers, versions and hashes, not content, and are kept for the full records period of the decision type in one decision log database. Ledger tables do not allow rows to be updated or deleted, and a dropped ledger table keeps its data in the database. The design therefore records persons in the ledger only through pseudonymous actor references, whose mapping can be erased, instead of deleting ledger rows ([ADR-0009](adr/ADR-0009-decision-log.md)):
 
 - **Pseudonymous actor references.** A person appears in audit records only through an actor reference: a random identifier issued when the person first acts, not derived from the directory identity, one per person. The actor mapping (reference, directory object ID, issue date) is held in an ordinary table of the decision log database, outside the ledger, and is written in the same transaction as the first audit record that uses the reference. Workload and system identities are not personal data and are recorded directly. Actor references are pseudonymous personal data while a person can still be identified, through the mapping or by other means; the records of processing cover them.
-- **Resolution.** The Decision API resolves actor references to names only for roles that may see them: approvers and committers for their own decisions, and auditors. Every resolution by an auditor is recorded as `actor-reference.resolved`.
+- **Resolution.** The Decision API resolves actor references to names only for roles that may see them: approvers and committers for their own decisions, and auditors. Every resolution is recorded as `actor-reference.resolved`.
 - **Erasure.** When the retention rule for person references ends, or an erasure obligation applies and no legal hold prevents it, a records manager erases the mapping entry, and an `actor-reference.erased` record with the reference and the rule is appended. The audit records and their hash chains stay complete and verifiable, but the solution can no longer attribute the actions to the person. Database backups keep the entry until they expire under their own retention.
 - **Residual identifiability.** Systems of record keep their own audit trails, in which a commit carries the hand-off ID and the committing user. The data protection impact assessment covers re-identification through such records and their retention.
 
@@ -106,7 +106,7 @@ The catalogue fixes the event types. Use cases add details to the evidence, not 
 | Retention | `evidence.deleted`, `legal-hold.set`, `legal-hold.released`, `actor-reference.erased` | Retention job for `evidence.deleted`; `decision-service` for the others |
 | Security | `access.denied`, `release.refused`, `injection.detected`, `self-approval.refused`, `actor-reference.resolved` | `decision-service` for `access.denied`, `self-approval.refused` and `actor-reference.resolved`; `boundary-gateway`, `decision-service` and `workflow-host` for `release.refused`; `injection.detected` only as a report of the cloud zone, through `boundary-gateway` |
 
-The column "Written by" lists the only units that may append each event type ([integrity](#integrity)); `boundary-gateway` appends events of other groups only as reports of the cloud zone. In the cloud zone, the cloud instances of `workflow-host` and `action-executor` append their types, and `exchange-relay` the zone exchange types, to the cloud ledger. Every model call produces a `model.called` record with the model role, the model and version as reported by the endpoint (the configured deployment where the endpoint reports none), token counts and the hash of the model interaction stored as evidence. Every tool call produces a `tool.called` or `tool.refused` record.
+The column "Written by" lists the only units that may append each event type ([integrity](#integrity)); `boundary-gateway` appends events of other groups only as reports of the cloud zone. In the cloud zone, the cloud instances of `workflow-host` and `action-executor` append their types, and `exchange-relay` the zone exchange types, to the cloud ledger. Every model call produces a `model.called` record with the model role, the model and version as reported by the endpoint (the configured deployment where the endpoint reports none), token counts and the hash of the model interaction stored as evidence. Every tool call produces a `tool.called` or `tool.refused` record. `access.denied` records each refusal of an authenticated request on an existing resource (403), except an attempted self-approval, recorded as `self-approval.refused`.
 
 ## 6.5 Evidence content
 
@@ -117,6 +117,7 @@ The column "Written by" lists the only units that may append each event type ([i
 | Model interaction | Prompt version reference, the data passed, the output, the tool calls, token counts | Shorter period for interaction payloads; legal minimums for AI system logs |
 | Cited excerpt | The excerpt as shown to the approver, with source ID and version | Records policy of the decision, so that decisions stay verifiable after a source is withdrawn |
 | Rule evaluation detail | Facts and results per rule and option | Records policy of the decision |
+| Decision record | Proposal versions and the commands of persons on them (approvals, consents, rejections, reasons, dispositions, confirmations), as recorded | Records policy of the decision |
 | Hand-off and read-back | The hand-off record and the committed values read back | Records policy of the decision |
 | Exchange message | A message received from the cloud zone, as received ([section 7.6](07-zone-exchange.md#76-inbound-path-cloud-to-local)) | Records policy of the case it starts or updates |
 
@@ -178,8 +179,9 @@ Alerts follow from the service level objectives and from the security signals; s
 | Role | Access |
 | --- | --- |
 | Approver | Audit records and evidence of the decisions routed to them, subject to source access checks; names of the actors in these decisions |
+| Committer | Names of the actors in the decisions handed off to them |
 | Use-case owner | Aggregated statistics per decision type; no statistics per person |
-| Auditor (investigators act under this role) | Audit records and evidence content, read-only, with every access logged; resolution of actor references, each one logged |
+| Auditor (investigators act under this role) | Audit records and evidence content, read-only, every request in the request telemetry; resolution of actor references, each one recorded in the decision log |
 | Records manager | Legal holds, retention reports and the erasure of actor references |
 | Operator | Telemetry and run traces; no evidence content |
 

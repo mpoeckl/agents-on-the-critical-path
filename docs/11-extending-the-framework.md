@@ -104,7 +104,7 @@ A read connector offers three capabilities. Each is optional, but a decision typ
 | --- | --- |
 | Read | Queries with typed parameters; results with source ID and version; access scope applied |
 | Change feed | Changes since a position (polling or change data capture); processed through an inbox for idempotency; each change carries its source version |
-| Read-back | Finds committed changes by the hand-off ID in a reference field, or by object, user and time window, never by values; returns every candidate as a `CommittedChange` ([read-back](05-decision-and-action-protocol.md#54-read-back-and-reconciliation)) |
+| Read-back | Finds committed changes by the hand-off ID in a reference field, or by object and time window, optionally with the committing user, never by values; returns every candidate as a `CommittedChange` ([read-back](05-decision-and-action-protocol.md#54-read-back-and-reconciliation)) |
 
 ```python
 class ReadConnector(Protocol):

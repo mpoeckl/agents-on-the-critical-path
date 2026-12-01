@@ -82,7 +82,7 @@ sequenceDiagram
     WF->>M: Explain the ranking
     M-->>WF: Rationale with citations
     WF->>WF: Validate schema, citations, numbers, origin labels
-    WF->>DS: Proposal version with content hash
+    WF->>DS: Proposal version
     DS->>L: proposal.versioned
 ```
 
@@ -97,7 +97,7 @@ sequenceDiagram
 | Act within limits | Workflow and action executor | Only if R3 is switched on for the decision type and the limits rule set passes ([protocol](05-decision-and-action-protocol.md#55-non-binding-actions)). |
 | Explain | Agent | Rationale and texts cite option IDs and source IDs; values are referenced, not restated as free numbers. |
 | Validate | Workflow | Output schema, citations, numbers from tools, origin labels. One bounded repair attempt for an invalid output. |
-| Submit | Workflow | A proposal version with a content hash goes to the decision service, which accepts one version per run and only from the most recent run of the decision. |
+| Submit | Workflow | A proposal version goes to the decision service, which numbers it, sets its label and content hash, and accepts one version per run and only from the most recent run of the decision. |
 
 ### Outcomes of a run
 

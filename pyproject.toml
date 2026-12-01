@@ -5,10 +5,11 @@ requires-python = ">=3.12"
 dependencies = ["critical-path-framework"]
 
 [tool.uv.workspace]
-members = ["src/framework"]
+members = ["src/framework", "src/services/decision-service"]
 
 [tool.uv.sources]
 critical-path-framework = { workspace = true }
+decision-service = { workspace = true }
 
 [tool.ruff]
 target-version = "py312"
@@ -22,7 +23,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "N", "S"]
 "tests/**" = ["S101"]
 
 [tool.mypy]
-files = ["src/framework"]
+files = ["src/framework", "src/services"]
 strict = true
 
 [tool.pytest.ini_options]
@@ -33,6 +34,7 @@ markers = ["integration: tests that need containers"]
 [dependency-groups]
 dev = [
     "azure-servicebus>=7.15.0",
+    "decision-service",
     "jsonschema>=4.26.0",
     "mssql-python>=1.19.0",
     "mypy>=2.4.1",

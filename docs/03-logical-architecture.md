@@ -112,7 +112,7 @@ erDiagram
 | --- | --- | --- | --- |
 | Plans, orders, resources, assets, contracts, documents | Their systems of record | References with versions; values used by a run in its input snapshot | Changed by people in the system of record; non-binding actions are the only writes of the solution |
 | Signal, candidate event, validated event | The solution (signal intake) | Operational store; original partner messages in the cloud message archive | Signal and candidate are immutable; only a validated event starts a workflow |
-| Case | The solution (workflow host) | Operational store | Status changes; one case per issue |
+| Case | The solution: opened and updated by the workflow host, escalated and closed by the decision service | Operational store | Status changes; one case per issue |
 | Run and input snapshot | The solution | Operational store; hash in the decision log | Immutable |
 | Option and rule results | The solution | Operational store and decision log | Immutable per run |
 | Proposal version | The solution (decision service) | Each version in the decision log; current status in the operational store | Versions are immutable; the current proposal is the latest version that is not superseded |
@@ -120,7 +120,7 @@ erDiagram
 | Non-binding action | The solution and the counterparty | State in the store of the executing zone; every transition in the decision log | One idempotency key per action |
 | Evidence item | The owner of the source; the excerpt as shown is kept by the solution | Evidence content of the decision log, addressed by hash | Immutable; deleted when its retention ends, with a deletion record |
 
-**Concurrent cases.** Several cases can affect the same objects. Each proposal records the base versions of the objects it would change. When a decision on those objects is committed and reconciled, every open proposal version that relies on an older base version is superseded and recalculated; proposals on other objects continue.
+**Concurrent cases.** Several cases can affect the same objects. Each proposal records the base versions of the objects it would change. When the read-back observes the commit of a decision on those objects, every open proposal version that relies on an older base version and has no reconciliation outcome yet is superseded and recalculated; proposals on other objects continue.
 
 ## 3.7 End-to-end flow
 
@@ -147,7 +147,7 @@ sequenceDiagram
     WF->>TG: Check references and sender against the system of record
     WF->>TG: Agent step: tool calls within the manifest
     WF->>TG: Evaluate nominated options and rank them
-    WF->>DS: Proposal version with evidence and hash
+    WF->>DS: Proposal version with evidence
 ```
 
 ```mermaid

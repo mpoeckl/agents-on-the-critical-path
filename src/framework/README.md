@@ -1,7 +1,7 @@
 # Framework packages
 
 The `critical-path-framework` distribution provides the `critical_path` import package.
-The initial skeleton contains `core`, `decision_log`, `telemetry` and `security`.
+The initial skeleton contains `core`, `decision_log`, `telemetry`, `security` and `service`.
 Their responsibilities and the packages planned for later milestones are listed in
 [section 15.4](../../docs/15-implementation-plan.md#154-framework-packages).
 
@@ -19,6 +19,15 @@ Alternatively, run `bash scripts/ci.sh` for the same checks. The diagram generat
 scripts in `tools/diagrams` are excluded from Ruff checks. Workspace members are listed
 explicitly in the root `pyproject.toml`: the work package that creates a deployment unit
 in `src/services` adds its folder to `members`.
+
+## HTTP services
+
+`critical_path.service.create_app` mounts supplied routers under `/api/v1` and
+provides unauthenticated health and readiness endpoints. Routes must declare
+`require_user`, `require_roles` or `require_service` dependencies as appropriate;
+there is no implicit authorisation for supplied routers. Register each reviewed
+route template and its HTTP span name in `config/telemetry/allowlist.yaml` when
+adding a route, or the telemetry filter replaces or drops them.
 
 ## Decision log
 

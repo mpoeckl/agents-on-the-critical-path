@@ -17,7 +17,21 @@ Holds the authoritative state of every decision and offers the Decision API and 
 - Labels of generated content from every input of its run; audit exports with scope, as-of time, chain heads and ledger anchor
 - Event stream for client applications; notification requests through the outbox
 
-Planned for the implementation phase; the hello-world behaviour is described in the [implementation plan](../../../docs/15-implementation-plan.md#155-services-and-their-hello-world-behaviour).
+## Starting the skeleton
+
+Run `uv run --package decision-service python -m decision_service` from the repository
+root. `PORT` sets the listening port (default `8000`). `/healthz` reports process
+health and `/readyz` checks the database when `DATABASE_CONNECTION_STRING` is set;
+there is no default connection string. Supply it securely through the environment
+and use an identity-based database connection. The Decision API router is empty.
+`DATABASE_LOGIN_TIMEOUT_SECONDS` sets the positive login timeout in seconds
+(default `5`); invalid values cause the readiness check to fail.
+
+Telemetry uses `DEPLOYMENT_ENVIRONMENT` (default `development`), `DEPLOYMENT_ZONE`
+(default `local`), `OTEL_EXPORTER_OTLP_ENDPOINT` (default `http://localhost:4318`)
+and `TELEMETRY_ALLOWLIST_PATH` (default `config/telemetry/allowlist.yaml`).
+The collector is the only telemetry exporter.
+`PROBLEM_BASE_URI` optionally changes the base URI for problem types.
 
 ---
 
