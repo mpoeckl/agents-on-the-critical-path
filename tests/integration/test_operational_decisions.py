@@ -17,9 +17,20 @@ from critical_path.core.ids import new_id
 from critical_path.decision_log import evidence
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
-from critical_path.decisions import cases, events, proposals, runs, switches, transitions
+from critical_path.decisions import (
+    approvals,
+    cases,
+    events,
+    expiry,
+    proposals,
+    runs,
+    supersession,
+    switches,
+    transitions,
+)
 from critical_path.decisions.config import load_decision_types
 from critical_path.security.run_tokens import LocalRunTokenKeys
+from critical_path.security.user_tokens import UserIdentity
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
@@ -58,6 +69,8 @@ def decision_types() -> dict[tuple[str, int], dict[str, Any]]:
 
 def _new_case(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    *,
+    requesters: list[tuple[str, str]] | None = None,
 ) -> str:
     connection = unit_sql_connections["workflow-host"]()
     clock = ManualClock(NOW)
@@ -68,7 +81,7 @@ def _new_case(
         "hello-decision@1",
         "unit-7",
         new_id("cor"),
-        [("opener-1", "opener")],
+        requesters if requesters is not None else [("opener-1", "opener")],
         {"type": "system", "ref": "workflow-host"},
     )
     connection.commit()
@@ -708,12 +721,76 @@ def _reject(
 def _queued_decision(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
     decision_types: dict[tuple[str, int], dict[str, Any]],
+    *,
+    requesters: list[tuple[str, str]] | None = None,
+    submission: dict[str, Any] | None = None,
+    input_label: str | None = None,
 ) -> tuple[str, str]:
-    case_id = _new_case(unit_sql_connections)
+    case_id = _new_case(unit_sql_connections, requesters=requesters)
     connection = unit_sql_connections["decision-service"]()
     run_id = _open_run(connection, case_id, decision_types[("hello-decision", 1)])
-    proposal = _submit(connection, run_id, _proposal(), decision_types, Cancellations())
+    if input_label is not None:
+        gateway = unit_sql_connections["tool-gateway"]()
+        gateway.cursor().execute(
+            "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) "
+            "VALUES (?, ?, '[]')",
+            run_id,
+            input_label,
+        )
+        gateway.commit()
+    proposal = _submit(
+        connection, run_id, submission or _proposal(), decision_types, Cancellations()
+    )
     return case_id, proposal["decisionId"]
+
+
+def _person(
+    object_id: str,
+    role: str = "HelloApprover",
+    *,
+    unit: str = "unit-7",
+    clearance: str = "DC2",
+) -> UserIdentity:
+    return UserIdentity(
+        object_id,
+        frozenset({role}),
+        {"unit": unit, "clearance": clearance},
+    )
+
+
+def _approval_request(proposal: dict[str, Any], *, option: str = "OPT-1") -> dict[str, Any]:
+    return {
+        "version": proposal["version"],
+        "contentHash": proposal["contentHash"],
+        "selectedOption": option,
+        "acknowledgements": [],
+        "reason": "The selected option is appropriate.",
+    }
+
+
+def _approve(
+    connection: mssql_python.Connection,
+    decision_id: str,
+    proposal: dict[str, Any],
+    identity: UserIdentity,
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    *,
+    now: datetime = NOW,
+    request: dict[str, Any] | None = None,
+    kind: str = "approval",
+) -> dict[str, Any]:
+    command = approvals.consent if kind == "consent" else approvals.approve
+    return command(
+        connection,
+        decision_id=decision_id,
+        request=request or _approval_request(proposal),
+        identity=identity,
+        decision_types=decision_types,
+        contracts_dir=CONTRACTS,
+        writer=AuditWriter(ManualClock(now)),
+        clock=ManualClock(now),
+        cancellations=Cancellations(),
+    )
 
 
 def test_decision_transition_audit_and_event_roll_back_together(
@@ -775,6 +852,569 @@ def test_decision_commands_are_serialised(
         finally:
             first.commit()
         future.result(timeout=10)
+
+
+def test_approval_is_bound_to_current_version_hash_and_option(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Only approve the current proposal version and content hash (ADR-0008)."""
+    _case_id, decision_id = _queued_decision(unit_sql_connections, decision_types)
+    connection = unit_sql_connections["decision-service"]()
+    initial = _queued_proposal(connection, decision_id)
+    request_id = supersession.supersede(
+        connection,
+        decision_id=decision_id,
+        reason="supersession",
+        writer=AuditWriter(ManualClock(NOW)),
+        clock=ManualClock(NOW),
+        cancellations=Cancellations(),
+    )
+    run_id = _open_run(
+        connection,
+        _case_id,
+        decision_types[("hello-decision", 1)],
+        request_id=request_id,
+    )
+    revised = _proposal()
+    revised["rankingObjective"] = "revised-objective"
+    current = _submit(connection, run_id, revised, decision_types, Cancellations())
+
+    identity = _person("approver-version")
+    with pytest.raises(ContentFreeError) as error:
+        _approve(
+            connection,
+            decision_id,
+            current,
+            identity,
+            decision_types,
+            request=_approval_request(initial),
+        )
+    assert error.value.code == "superseded"
+    wrong_hash = _approval_request(current)
+    wrong_hash["contentHash"] = "sha256:" + "0" * 64
+    with pytest.raises(ContentFreeError) as error:
+        _approve(
+            connection,
+            decision_id,
+            current,
+            identity,
+            decision_types,
+            request=wrong_hash,
+        )
+    assert error.value.code == "hash-mismatch"
+    recorded = _approve(connection, decision_id, current, identity, decision_types)
+    assert recorded["version"] == current["version"] == 2
+    assert recorded["contentHash"] == current["contentHash"]
+    cursor = sql_connections().cursor()
+    state = cursor.execute(
+        "SELECT state FROM ops.decision WHERE decision_id = ?", decision_id
+    ).fetchone()[0]
+    assert state == "Approved"
+
+
+def test_approval_quorum_is_option_bound_and_replaces_the_actor_record(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Build quorum only from one option and distinct people (section 5.2)."""
+    config = decision_types[("hello-decision", 1)]
+    config["approverMapping"]["consents"] = [
+        {"ruleReason": "review-required", "role": "HelloReviewer"}
+    ]
+    proposal = _proposal()
+    option_a = copy.deepcopy(proposal["options"][0])
+    option_b = copy.deepcopy(option_a)
+    option_b["optionId"] = "OPT-2"
+    option_b["rank"] = 2
+    for option in (option_a, option_b):
+        option["ruleResults"].append(
+            {
+                "ruleSet": "hello-limits@1.2.0",
+                "rule": "review",
+                "result": "warning",
+                "reason": "review-required",
+            }
+        )
+    proposal["options"] = [option_a, option_b]
+    _case_id, decision_id = _queued_decision(
+        unit_sql_connections, decision_types, submission=proposal
+    )
+    connection = unit_sql_connections["decision-service"]()
+    first = _queued_proposal(connection, decision_id)
+    acknowledgement = _approval_request(first)
+    acknowledgement["acknowledgements"] = ["review-required"]
+    _approve(
+        connection,
+        decision_id,
+        first,
+        _person("approver-a"),
+        decision_types,
+        request=acknowledgement,
+    )
+    consent_other = _approval_request(first, option="OPT-2")
+    consent_other["acknowledgements"] = ["review-required"]
+    _approve(
+        connection,
+        decision_id,
+        first,
+        _person("reviewer-b", "HelloReviewer"),
+        decision_types,
+        request=consent_other,
+        kind="consent",
+    )
+    cursor = sql_connections().cursor()
+    assert (
+        cursor.execute(
+            "SELECT state FROM ops.decision WHERE decision_id = ?", decision_id
+        ).fetchone()[0]
+        == "AwaitingDecision"
+    )
+    consent_first = _approval_request(first)
+    consent_first["acknowledgements"] = ["review-required"]
+    _approve(
+        connection,
+        decision_id,
+        first,
+        _person("reviewer-b", "HelloReviewer"),
+        decision_types,
+        request=consent_first,
+        kind="consent",
+    )
+    assert (
+        cursor.execute(
+            "SELECT state FROM ops.decision WHERE decision_id = ?", decision_id
+        ).fetchone()[0]
+        == "Approved"
+    )
+    assert (
+        cursor.execute(
+            "SELECT COUNT(*) FROM ops.decision_event WHERE decision_id = ? "
+            "AND event_type = 'decision.consented' AND state = 'Approved'",
+            decision_id,
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        cursor.execute(
+            "SELECT COUNT(*) FROM ops.approval WHERE decision_id = ? AND actor_ref = "
+            "(SELECT actor_ref FROM ops.approval WHERE decision_id = ? "
+            "AND selected_option = 'OPT-1' "
+            "AND kind = 'consent' AND replaced_at IS NULL) AND replaced_at IS NOT NULL",
+            decision_id,
+            decision_id,
+        ).fetchone()[0]
+        == 1
+    )
+
+
+def _queued_proposal(connection: mssql_python.Connection, decision_id: str) -> dict[str, Any]:
+    row = (
+        connection.cursor()
+        .execute(
+            "SELECT evidence_hash FROM ops.proposal_version WHERE decision_id = ? "
+            "AND status = 'current'",
+            decision_id,
+        )
+        .fetchone()
+    )
+    item = evidence.get(connection.cursor(), row[0])
+    assert item is not None and isinstance(item.content, dict)
+    return item.content
+
+
+@pytest.mark.parametrize("requester_kind", ["opener", "trigger"])
+def test_self_approval_of_case_requester_is_audited_without_state_change(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    requester_kind: str,
+) -> None:
+    """Refuse and audit both requester types without advancing state (section 5.2)."""
+    requesters = [("approver-self", requester_kind)]
+    if requester_kind == "trigger":
+        requesters.append(("opener-1", "opener"))
+    _case_id, decision_id = _queued_decision(
+        unit_sql_connections, decision_types, requesters=requesters
+    )
+    connection = unit_sql_connections["decision-service"]()
+    proposal = _queued_proposal(connection, decision_id)
+    with pytest.raises(ContentFreeError) as error:
+        _approve(
+            connection,
+            decision_id,
+            proposal,
+            _person("approver-self"),
+            decision_types,
+        )
+    assert error.value.code == "self-approval"
+    cursor = sql_connections().cursor()
+    assert tuple(
+        cursor.execute(
+            "SELECT state, state_sequence FROM ops.decision WHERE decision_id = ?",
+            decision_id,
+        ).fetchone()
+    ) == ("AwaitingDecision", 2)
+    assert (
+        cursor.execute(
+            "SELECT COUNT(*) FROM log.audit_record WHERE decision_id = ? "
+            "AND event_type = 'self-approval.refused'",
+            decision_id,
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        cursor.execute(
+            "SELECT JSON_VALUE(versions, '$.decisionType') FROM log.audit_record "
+            "WHERE decision_id = ? AND event_type = 'self-approval.refused'",
+            decision_id,
+        ).fetchone()[0]
+        == "hello-decision@1"
+    )
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        _person("reader-only", "Reader"),
+        _person("wrong-unit", unit="unit-8"),
+        _person("low-clearance", clearance="DC1"),
+    ],
+)
+def test_approval_requires_role_unit_and_label_clearance(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    identity: UserIdentity,
+) -> None:
+    """Record an access denial for each ineligible approval request (section 6.4)."""
+    _case_id, decision_id = _queued_decision(
+        unit_sql_connections, decision_types, input_label="DC2"
+    )
+    connection = unit_sql_connections["decision-service"]()
+    proposal = _queued_proposal(connection, decision_id)
+    with pytest.raises(ContentFreeError) as error:
+        _approve(connection, decision_id, proposal, identity, decision_types)
+    assert error.value.code == "not-eligible"
+    cursor = sql_connections().cursor()
+    assert (
+        cursor.execute(
+            "SELECT COUNT(*) FROM log.audit_record WHERE decision_id = ? "
+            "AND event_type = 'access.denied'",
+            decision_id,
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        cursor.execute(
+            "SELECT JSON_VALUE(versions, '$.decisionType') FROM log.audit_record "
+            "WHERE decision_id = ? AND event_type = 'access.denied'",
+            decision_id,
+        ).fetchone()[0]
+        == "hello-decision@1"
+    )
+
+
+def test_expired_decisions_and_approvals_are_settled(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Expire decisions on deadline and approvals after their validity (section 5.2)."""
+    _case_id, waiting_id = _queued_decision(unit_sql_connections, decision_types)
+    waiting_connection = unit_sql_connections["decision-service"]()
+    waiting = _queued_proposal(waiting_connection, waiting_id)
+    with pytest.raises(ContentFreeError) as error:
+        _approve(
+            waiting_connection,
+            waiting_id,
+            waiting,
+            _person("late-approver"),
+            decision_types,
+            now=NOW + timedelta(days=2),
+        )
+    assert error.value.code == "expired"
+    cursor = sql_connections().cursor()
+    assert (
+        cursor.execute(
+            "SELECT state FROM ops.decision WHERE decision_id = ?", waiting_id
+        ).fetchone()[0]
+        == "Expired"
+    )
+
+    _case_id, approved_id = _queued_decision(unit_sql_connections, decision_types)
+    approved_connection = unit_sql_connections["decision-service"]()
+    approved = _queued_proposal(approved_connection, approved_id)
+    _approve(
+        approved_connection,
+        approved_id,
+        approved,
+        _person("valid-approver"),
+        decision_types,
+    )
+    assert (
+        expiry.expire_due(
+            approved_connection,
+            AuditWriter(ManualClock(NOW + timedelta(hours=2))),
+            NOW + timedelta(hours=2),
+            Cancellations(),
+        )
+        >= 1
+    )
+    assert (
+        cursor.execute(
+            "SELECT state FROM ops.decision WHERE decision_id = ?", approved_id
+        ).fetchone()[0]
+        == "Expired"
+    )
+
+    _case_id, proposed_id = _queued_decision(unit_sql_connections, decision_types)
+    proposed_connection = unit_sql_connections["decision-service"]()
+    supersession.supersede(
+        proposed_connection,
+        decision_id=proposed_id,
+        reason="supersession",
+        writer=AuditWriter(ManualClock(NOW)),
+        clock=ManualClock(NOW),
+        cancellations=Cancellations(),
+    )
+    assert (
+        expiry.expire_due(
+            proposed_connection,
+            AuditWriter(ManualClock(NOW + timedelta(days=2))),
+            NOW + timedelta(days=2),
+            Cancellations(),
+        )
+        >= 1
+    )
+    assert (
+        cursor.execute(
+            "SELECT state FROM ops.decision WHERE decision_id = ?", proposed_id
+        ).fetchone()[0]
+        == "Expired"
+    )
+    assert (
+        cursor.execute("SELECT state FROM ops.[case] WHERE case_id = ?", _case_id).fetchone()[0]
+        == "Escalated"
+    )
+    assert runs.open_requests(cursor, _case_id) == []
+
+
+def test_expiry_pages_past_not_due_approved_candidate(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Continue paging when an expired extra approval does not break quorum."""
+    first_case, first_id = _queued_decision(unit_sql_connections, decision_types)
+    service = unit_sql_connections["decision-service"]()
+    first_proposal = _queued_proposal(service, first_id)
+    first_approval = _approve(
+        service, first_id, first_proposal, _person("still-valid"), decision_types
+    )
+    first_row = (
+        service.cursor()
+        .execute(
+            "SELECT decision_id, version, content_hash, selected_option, kind, requirement, "
+            "actor_ref, access_scope, recorded_at, evidence_hash FROM ops.approval "
+            "WHERE approval_id = ?",
+            first_approval["approvalId"],
+        )
+        .fetchone()
+    )
+    assert first_row is not None
+    service.cursor().execute(
+        "UPDATE ops.decision SET deadline = ? WHERE decision_id = ?",
+        (NOW - timedelta(days=2)).isoformat(),
+        first_id,
+    )
+    service.cursor().execute(
+        "UPDATE ops.approval SET valid_until = ? WHERE approval_id = ?",
+        (NOW + timedelta(days=1)).isoformat(),
+        first_approval["approvalId"],
+    )
+    service.cursor().execute(
+        "INSERT INTO ops.approval (approval_id, decision_id, version, content_hash, "
+        "selected_option, kind, requirement, actor_ref, access_scope, recorded_at, valid_until, "
+        "replaced_at, evidence_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+        new_id("apr"),
+        *first_row[:9],
+        (NOW - timedelta(minutes=1)).isoformat(),
+        first_row[9],
+    )
+    service.commit()
+
+    second_case, second_id = _queued_decision(unit_sql_connections, decision_types)
+    second_proposal = _queued_proposal(service, second_id)
+    _approve(service, second_id, second_proposal, _person("expires"), decision_types)
+    service.cursor().execute(
+        "UPDATE ops.decision SET deadline = ? WHERE decision_id = ?",
+        (NOW - timedelta(days=1)).isoformat(),
+        second_id,
+    )
+    service.commit()
+
+    assert (
+        expiry.expire_due(
+            service,
+            AuditWriter(ManualClock(NOW + timedelta(hours=2))),
+            NOW + timedelta(hours=2),
+            Cancellations(),
+            limit=1,
+        )
+        == 1
+    )
+    cursor = sql_connections().cursor()
+    assert (
+        cursor.execute("SELECT state FROM ops.decision WHERE decision_id = ?", first_id).fetchone()[
+            0
+        ]
+        == "Approved"
+    )
+    assert (
+        cursor.execute(
+            "SELECT state FROM ops.decision WHERE decision_id = ?", second_id
+        ).fetchone()[0]
+        == "Expired"
+    )
+    assert (
+        cursor.execute("SELECT state FROM ops.[case] WHERE case_id = ?", second_case).fetchone()[0]
+        == "Escalated"
+    )
+    assert (
+        cursor.execute("SELECT state FROM ops.[case] WHERE case_id = ?", first_case).fetchone()[0]
+        == "Open"
+    )
+
+
+def test_missing_warning_acknowledgement_is_refused(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Require acknowledgement of every warning reason for the selected option."""
+    submission = _proposal()
+    submission["options"][0]["ruleResults"].append(
+        {
+            "ruleSet": "hello-limits@1.2.0",
+            "rule": "review",
+            "result": "warning",
+            "reason": "review-required",
+        }
+    )
+    _case_id, decision_id = _queued_decision(
+        unit_sql_connections, decision_types, submission=submission
+    )
+    connection = unit_sql_connections["decision-service"]()
+    proposal = _queued_proposal(connection, decision_id)
+    with pytest.raises(ContentFreeError) as error:
+        _approve(connection, decision_id, proposal, _person("missing-ack"), decision_types)
+    assert error.value.code == "validation"
+    cursor = sql_connections().cursor()
+    assert tuple(
+        cursor.execute(
+            "SELECT state, state_sequence FROM ops.decision WHERE decision_id = ?",
+            decision_id,
+        ).fetchone()
+    ) == ("AwaitingDecision", 2)
+
+
+def test_concurrent_approvals_are_serialised(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Serialise concurrent approval commands on the decision row (section 5.2)."""
+    _case_id, decision_id = _queued_decision(unit_sql_connections, decision_types)
+    read_connection = unit_sql_connections["decision-service"]()
+    proposal = _queued_proposal(read_connection, decision_id)
+    barrier = threading.Barrier(2)
+
+    def command(object_id: str) -> str:
+        connection = unit_sql_connections["decision-service"]()
+        barrier.wait()
+        try:
+            _approve(connection, decision_id, proposal, _person(object_id), decision_types)
+            return "approved"
+        except ContentFreeError as error:
+            return error.code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(command, ("approver-concurrent-a", "approver-concurrent-b")))
+    assert sorted(results) == ["approved", "state-conflict"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "request_new_run", "case_state"),
+    [
+        ("rejected", False, "Escalated"),
+        ("rejected", True, "Open"),
+        ("no-change-needed", False, "Closed"),
+    ],
+)
+def test_rejection_settles_case_or_records_run_request(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    outcome: str,
+    request_new_run: bool,
+    case_state: str,
+) -> None:
+    """Reject or close a decision and settle its case under sections 5.2 and 5.6."""
+    case_id, decision_id = _queued_decision(unit_sql_connections, decision_types)
+    connection = unit_sql_connections["decision-service"]()
+    proposal = _queued_proposal(connection, decision_id)
+    approvals.reject(
+        connection,
+        decision_id=decision_id,
+        request={
+            "version": proposal["version"],
+            "contentHash": proposal["contentHash"],
+            "outcome": outcome,
+            "reason": "No further change is required.",
+            "requestNewRun": request_new_run,
+        },
+        identity=_person("eligible-rejector"),
+        decision_types=decision_types,
+        contracts_dir=CONTRACTS,
+        writer=AuditWriter(ManualClock(NOW)),
+        clock=ManualClock(NOW),
+        cancellations=Cancellations(),
+    )
+    cursor = sql_connections().cursor()
+    assert (
+        cursor.execute("SELECT state FROM ops.[case] WHERE case_id = ?", case_id).fetchone()[0]
+        == case_state
+    )
+    assert cursor.execute(
+        "SELECT COUNT(*) FROM ops.run_request WHERE case_id = ?", case_id
+    ).fetchone()[0] == int(request_new_run)
+    if request_new_run:
+        request = runs.open_requests(connection.cursor(), case_id)[0]
+        assert request.decision_id is None
+        run_id = _open_run(
+            connection,
+            case_id,
+            decision_types[("hello-decision", 1)],
+            request_id=request.request_id,
+        )
+        new_proposal = _submit(
+            connection,
+            run_id,
+            _proposal(),
+            decision_types,
+            Cancellations(),
+        )
+        assert new_proposal["decisionId"] != decision_id
+        assert new_proposal["version"] == 1
+        assert (
+            cursor.execute(
+                "SELECT case_id FROM ops.decision WHERE decision_id = ?",
+                new_proposal["decisionId"],
+            ).fetchone()[0]
+            == case_id
+        )
 
 
 @pytest.mark.parametrize("outcome_first", [False, True])

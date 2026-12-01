@@ -137,6 +137,7 @@ def transition_command(
     expected_sequence: int | None = None,
     expected_version: int | None = None,
     selected_option: str | None = None,
+    evidence_hashes: tuple[str, ...] = (),
 ) -> int:
     """Apply a guarded state change, audit and cancellations in one transaction, section 5.2.
 
@@ -211,7 +212,12 @@ def transition_command(
             decision_id,
             version,
         ).fetchone()
-        if proposal is None or proposal[1] != "current" or not isinstance(proposal[0], str):
+        if (
+            proposal is None
+            or proposal[1] != "current"
+            and not (target == DecisionState.EXPIRED and proposal[1] == "superseded")
+            or not isinstance(proposal[0], str)
+        ):
             raise ContentFreeError("state-conflict")
         item = evidence.get(cursor, proposal[0])
         if item is None or not isinstance(item.content, dict):
@@ -272,7 +278,7 @@ def transition_command(
             from_state=state.value,
             to_state=target.value,
             versions=versions,
-            evidence=(),
+            evidence=evidence_hashes,
             outcome=outcome,
         ),
         unit="decision-service",
