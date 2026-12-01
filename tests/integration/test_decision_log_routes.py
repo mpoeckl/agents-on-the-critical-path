@@ -11,13 +11,21 @@ import pytest
 from critical_path.core.clock import SystemClock
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log import actors, evidence, holds
+from critical_path.decision_log.digests import FileDigestStore, generate_digest
+from critical_path.decision_log.export import verify_bundle
+from critical_path.decision_log.verification import store_result, verify
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases, proposals, runs
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.user_tokens import UserIdentity
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from decision_service import app as decision_service_app
-from decision_service.routes import _NoActionCancellations
+from decision_service import routes as decision_service_routes
+from decision_service.routes import _NoActionCancellations, audit_export_pass
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[2]
 _DECISION_ACTOR = {"type": "system", "ref": "decision-service"}
@@ -528,6 +536,95 @@ def test_hidden_citation_masks_proposal_content_and_blocks_eligibility(
         audit.close()
 
 
+def _create_proposed_decision(
+    unit: str,
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> tuple[str, str]:
+    decision_types = decision_service_app.create().state.decision_types
+    config = decision_types[("hello-decision", 1)]
+    correlation_id = new_id(IdPrefix.CORRELATION)
+    workflow = workflow_host_sql_connections()
+    try:
+        case_id = cases.open_case(
+            workflow.cursor(),
+            AuditWriter(SystemClock()),
+            SystemClock(),
+            "hello-decision@1",
+            unit,
+            correlation_id,
+            (),
+            {"type": "workload", "ref": "workflow-host"},
+        )
+        workflow.commit()
+    finally:
+        workflow.close()
+
+    service = decision_service_sql_connections()
+    try:
+        run_id, _token = runs.open_run(
+            service.cursor(),
+            AuditWriter(SystemClock()),
+            SystemClock(),
+            LocalRunTokenKeys.generate("local", "integration"),
+            case_id,
+            config,
+            "hello-request@1",
+            "hello-explorer@1",
+            {},
+            _DECISION_ACTOR,
+            decision_types=decision_types,
+        )
+        service.commit()
+    finally:
+        service.close()
+
+    gateway = unit_sql_connections["tool-gateway"]()
+    try:
+        gateway.cursor().execute(
+            "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) "
+            "VALUES (?, N'DC2', N'[]')",
+            run_id,
+        )
+        gateway.commit()
+    finally:
+        gateway.close()
+
+    submission = json.loads(
+        (ROOT / "contracts/decision/examples/proposal-version.json").read_text(encoding="utf-8")
+    )
+    for field in ("decisionId", "runId", "version", "contentHash", "label", "status"):
+        submission.pop(field, None)
+    citation = submission["citations"][0]
+    evidence_connection = decision_service_sql_connections()
+    try:
+        citation["hash"] = evidence.put(
+            evidence_connection.cursor(),
+            content={"source": citation["source"]},
+            kind="cited-excerpt",
+            data_class="DC1",
+            access_attributes={"unit": unit, "restrictions": []},
+            case_id=case_id,
+            decision_type="hello-decision",
+            retention_rule="integration-retention",
+            retain_until=datetime.now(UTC) + timedelta(days=1),
+        )
+        proposal = proposals.submit(
+            evidence_connection,
+            run_id=run_id,
+            submission=submission,
+            decision_types=decision_types,
+            contracts_dir=ROOT / "contracts",
+            writer=AuditWriter(SystemClock()),
+            clock=SystemClock(),
+            cancellations=_NoActionCancellations(),
+        )
+    finally:
+        evidence_connection.close()
+    return case_id, str(proposal["decisionId"])
+
+
 @pytest.mark.integration
 def test_approver_lists_records_only_for_eligible_decisions(
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
@@ -535,8 +632,6 @@ def test_approver_lists_records_only_for_eligible_decisions(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
 ) -> None:
     client = TestClient(decision_service_app.create())
-    decision_types = client.app.state.decision_types
-    config = decision_types[("hello-decision", 1)]
     client.app.state.connection_factory = decision_service_sql_connections
     approver_id = str(uuid4())
 
@@ -550,90 +645,18 @@ def test_approver_lists_records_only_for_eligible_decisions(
             )
 
     client.app.state.user_validator = Approver()
-
-    def submit_decision(unit: str) -> str:
-        correlation_id = new_id(IdPrefix.CORRELATION)
-        workflow = workflow_host_sql_connections()
-        try:
-            case_id = cases.open_case(
-                workflow.cursor(),
-                AuditWriter(SystemClock()),
-                SystemClock(),
-                "hello-decision@1",
-                unit,
-                correlation_id,
-                (),
-                {"type": "workload", "ref": "workflow-host"},
-            )
-            workflow.commit()
-        finally:
-            workflow.close()
-
-        service = decision_service_sql_connections()
-        try:
-            run_id, _token = runs.open_run(
-                service.cursor(),
-                AuditWriter(SystemClock()),
-                SystemClock(),
-                LocalRunTokenKeys.generate("local", "integration"),
-                case_id,
-                config,
-                "hello-request@1",
-                "hello-explorer@1",
-                {},
-                _DECISION_ACTOR,
-                decision_types=decision_types,
-            )
-            service.commit()
-        finally:
-            service.close()
-
-        gateway = unit_sql_connections["tool-gateway"]()
-        try:
-            gateway.cursor().execute(
-                "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) "
-                "VALUES (?, N'DC2', N'[]')",
-                run_id,
-            )
-            gateway.commit()
-        finally:
-            gateway.close()
-
-        submission = json.loads(
-            (ROOT / "contracts/decision/examples/proposal-version.json").read_text(encoding="utf-8")
-        )
-        for field in ("decisionId", "runId", "version", "contentHash", "label", "status"):
-            submission.pop(field, None)
-        citation = submission["citations"][0]
-        evidence_connection = decision_service_sql_connections()
-        try:
-            citation["hash"] = evidence.put(
-                evidence_connection.cursor(),
-                content={"source": citation["source"]},
-                kind="cited-excerpt",
-                data_class="DC1",
-                access_attributes={"unit": unit, "restrictions": []},
-                case_id=case_id,
-                decision_type="hello-decision",
-                retention_rule="integration-retention",
-                retain_until=datetime.now(UTC) + timedelta(days=1),
-            )
-            proposal = proposals.submit(
-                evidence_connection,
-                run_id=run_id,
-                submission=submission,
-                decision_types=decision_types,
-                contracts_dir=ROOT / "contracts",
-                writer=AuditWriter(SystemClock()),
-                clock=SystemClock(),
-                cancellations=_NoActionCancellations(),
-            )
-        finally:
-            evidence_connection.close()
-        return str(proposal["decisionId"])
-
-    own_decision = submit_decision("unit-a")
-    other_decision = submit_decision("unit-b")
+    _case_id, own_decision = _create_proposed_decision(
+        "unit-a",
+        decision_service_sql_connections,
+        workflow_host_sql_connections,
+        unit_sql_connections,
+    )
+    _other_case_id, other_decision = _create_proposed_decision(
+        "unit-b",
+        decision_service_sql_connections,
+        workflow_host_sql_connections,
+        unit_sql_connections,
+    )
     own_records = client.get(
         "/api/v1/log/records",
         headers={"Authorization": "Bearer " + "approver"},
@@ -650,3 +673,135 @@ def test_approver_lists_records_only_for_eligible_decisions(
     )
     assert other_records.status_code == 200
     assert other_records.json()["items"] == []
+
+
+@pytest.mark.integration
+def test_case_export_completes_with_verified_signed_bundle(
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    verifier_sql_connection: mssql_python.Connection,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case_id, _decision_id = _create_proposed_decision(
+        "unit-a",
+        decision_service_sql_connections,
+        workflow_host_sql_connections,
+        unit_sql_connections,
+    )
+    digest_directory = tmp_path / "digests"
+    digest_store = FileDigestStore(digest_directory)
+    database = sql_connections()
+    try:
+        digest_store.put(generate_digest(database.cursor()))
+    finally:
+        database.close()
+    verification = verify(verifier_sql_connection.cursor(), digest_store, SystemClock())
+    assert verification.passed
+    store_result(verifier_sql_connection.cursor(), verification)
+
+    private_key = Ed25519PrivateKey.generate()
+    key_path = tmp_path / "audit-export-key"
+    key_path.write_bytes(
+        private_key.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+    )
+    monkeypatch.setenv("DIGEST_STORE_DIRECTORY", str(digest_directory))
+    monkeypatch.setenv("AUDIT_EXPORT_KEY_FILE", str(key_path))
+    monkeypatch.setenv("AUDIT_EXPORT_KEY_ID", "integration-key")
+
+    client = TestClient(decision_service_app.create())
+    client.app.state.connection_factory = decision_service_sql_connections
+
+    class Auditor:
+        def validate(self, token: str) -> UserIdentity:
+            return UserIdentity(
+                "export-auditor",
+                frozenset({"Auditor"}),
+                {"unit": ("unit-a",), "clearance": "DC4"},
+                datetime.now(UTC) + timedelta(minutes=2),
+            )
+
+    client.app.state.user_validator = Auditor()
+    started = client.post(
+        "/api/v1/log/exports",
+        headers={
+            "Authorization": "Bearer " + "auditor",
+            "Idempotency-Key": "completed-export-" + uuid4().hex,
+        },
+        json={"scope": {"caseId": case_id}},
+    )
+    assert started.status_code == 202
+    export_id = started.json()["exportId"]
+
+    for _ in range(10):
+        audit_export_pass(client.app)
+        exported = client.get(
+            f"/api/v1/log/exports/{export_id}",
+            headers={"Authorization": "Bearer " + "auditor"},
+        )
+        if exported.json()["status"] != "pending":
+            break
+    assert exported.json()["status"] == "completed"
+    bundle = exported.json()["bundle"]
+    schemas = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in (ROOT / "contracts").rglob("*.schema.json")
+    ]
+    registry = Registry().with_resources(
+        (schema["$id"], Resource.from_contents(schema)) for schema in schemas
+    )
+    export_schema = next(
+        schema for schema in schemas if schema["$id"] == "urn:schema:audit-export:1"
+    )
+    Draft202012Validator(export_schema, registry=registry).validate(bundle)
+    assert verify_bundle(bundle, private_key.public_key()) == []
+
+
+@pytest.mark.integration
+def test_export_fails_when_verification_is_unavailable(
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(decision_service_routes, "latest_result", lambda cursor: None)
+    client = TestClient(decision_service_app.create())
+    client.app.state.connection_factory = decision_service_sql_connections
+
+    class Auditor:
+        def validate(self, token: str) -> UserIdentity:
+            return UserIdentity(
+                "unverified-export-auditor",
+                frozenset({"Auditor"}),
+                {"unit": ("unit-a",), "clearance": "DC4"},
+                datetime.now(UTC) + timedelta(minutes=2),
+            )
+
+    client.app.state.user_validator = Auditor()
+    started = client.post(
+        "/api/v1/log/exports",
+        headers={
+            "Authorization": "Bearer " + "auditor",
+            "Idempotency-Key": "unverified-export-" + uuid4().hex,
+        },
+        json={"scope": {"caseId": new_id(IdPrefix.CASE)}},
+    )
+    assert started.status_code == 202
+    export_id = started.json()["exportId"]
+
+    for _ in range(10):
+        audit_export_pass(client.app)
+        exported = client.get(
+            f"/api/v1/log/exports/{export_id}",
+            headers={"Authorization": "Bearer " + "auditor"},
+        )
+        if exported.json()["status"] != "pending":
+            break
+    assert exported.json() == {
+        "status": "failed",
+        "failure": "verification-unavailable",
+    }
