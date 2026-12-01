@@ -1,4 +1,8 @@
-"""Transactional run outcomes and traces under sections 4.4 and 6.6."""
+"""Record run outcomes and traces under sections 4.4 and 6.6.
+
+Workflow-host removes checkpoints in the outcome transaction; evaluation-runner
+does not touch them.
+"""
 
 import math
 import re
@@ -62,7 +66,7 @@ def record_outcome(
     input_snapshot_hash: str | None,
     trace: list[TraceStep],
 ) -> None:
-    """Persist run outcome and trace in the caller's transaction, sections 4.4 and 6.6."""
+    """Persist outcome, trace and checkpoint cleanup in one transaction, sections 4.4 and 6.6."""
     if not isinstance(unit, str) or unit not in _WRITERS:
         raise ContentFreeError("refused:invalid-arguments")
     if (
@@ -107,6 +111,9 @@ def record_outcome(
             step.outcome,
             canonical_json(step.evidence_hashes).decode("utf-8"),
         )
+
+    if unit == "workflow-host":
+        cursor.execute("DELETE FROM ops.workflow_checkpoint WHERE run_id = ?", run_id)
 
     writer.append(
         cursor,
