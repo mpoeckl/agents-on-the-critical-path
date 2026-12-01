@@ -1,5 +1,6 @@
 """Rule evaluation and ranking routes under sections 4.7 and 10.7."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -93,7 +94,6 @@ def _facts(body: _EvaluationRequest) -> list[Fact]:
 def _record_evaluation(
     request: Request,
     claims: RunTokenClaims,
-    body: _EvaluationRequest,
     rule_sets: tuple[str, ...],
     evaluations: list[OptionEvaluation],
     result: dict[str, Any],
@@ -119,19 +119,24 @@ def _record_evaluation(
             connection.rollback()
             _refuse(connection, run, "refused:run-ended", "refused:run-ended")
 
+        recorded_labels = cursor.execute(
+            "SELECT data_class, restrictions FROM ops.run_input_label WHERE run_id = ?",
+            claims.run_id,
+        ).fetchall()
+        if not recorded_labels:
+            connection.rollback()
+            raise ContentFreeError("refused:unlabelled-run")
         try:
             labels = [
                 Label(
-                    DataClass[record.data_class]
-                    if record.data_class is not None
-                    else DataClass.DC1,
-                    frozenset(record.restrictions or ()),
+                    DataClass[row[0]],
+                    frozenset(json.loads(row[1])),
                 )
-                for record in body.records
+                for row in recorded_labels
             ]
         except (KeyError, TypeError, ValueError):
-            raise ContentFreeError("validation") from None
-        label = combine(labels) if labels else Label(DataClass.DC1, frozenset())
+            raise ContentFreeError("refused:database-error") from None
+        label = combine(labels)
         label = Label(label.data_class, label.restrictions | {run.unit})
         try:
             type_id, separator, version = claims.decision_type.partition("@")
@@ -286,7 +291,6 @@ def _evaluate(
         _record_evaluation(
             request,
             claims,
-            body,
             tuple(f"{release.identifier}@{release.version}" for release in chosen),
             [evaluation for group in per_release for evaluation in group],
             result,

@@ -1,5 +1,6 @@
 """Exercise rule audit and candidate validation against the inner loop."""
 
+import copy
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -124,10 +125,21 @@ def test_run_rule_calls_record_evidence_and_recheck_records_nothing(
     decision_types: dict[tuple[str, int], dict[str, Any]],
 ) -> None:
     object_id = f"validation:{uuid4().hex}"
-    seed_hello_record(sql_connections, object_id)
-    case_id, run_id, token = _open_run(unit_sql_connections, run_token_keys, decision_types)
+    seed_hello_record(sql_connections, object_id, data_class=3, restrictions=("rule-input",))
+    run_config = copy.deepcopy(decision_types)
+    run_config[("hello-decision", 1)]["approverMapping"]["clearance"] = "DC3"
+    run_config[("hello-decision", 1)]["approverMapping"]["restrictions"] = ["rule-input"]
+    case_id, run_id, token = _open_run(unit_sql_connections, run_token_keys, run_config)
     headers = {**_auth("workflow-host"), "Run-Token": token}
+    tool_result = gateway.post(
+        "/internal/v1/tools/get_reference_record",
+        headers=headers,
+        json={"arguments": {"objectIds": [object_id]}},
+    )
+    assert tool_result.status_code == 200
     body = _rule_body(object_id)
+    body["records"][0]["dataClass"] = "DC1"
+    body["records"][0]["restrictions"] = ["body-only"]
 
     evaluation = gateway.post("/internal/v1/rules/evaluations", json=body, headers=headers)
     ranking = gateway.post("/internal/v1/rules/rankings", json=body, headers=headers)
@@ -160,10 +172,16 @@ def test_run_rule_calls_record_evidence_and_recheck_records_nothing(
             hashes = json.loads(row[5])
             assert len(hashes) == 1
             item = cursor.execute(
-                "SELECT kind, content FROM log.evidence_item WHERE hash = ?", hashes[0]
+                "SELECT kind, data_class, access_attributes, content "
+                "FROM log.evidence_item WHERE hash = ?",
+                hashes[0],
             ).fetchone()
-            assert item is not None and item[0] == "rule-evaluation"
-            detail = json.loads(item[1])
+            assert item is not None and tuple(item[0:2]) == ("rule-evaluation", "DC3")
+            assert json.loads(item[2]) == {
+                "unit": "unit-7",
+                "restrictions": ["rule-input", "unit-7"],
+            }
+            detail = json.loads(item[3])
             assert {entry["option"] for entry in detail["evaluations"]} == {"OPT-1", "OPT-2"}
             assert all(
                 any(fact["name"] == "effortHours" for fact in result["facts"])
@@ -215,6 +233,44 @@ def test_run_rule_calls_record_evidence_and_recheck_records_nothing(
     ended = gateway.post("/internal/v1/rules/evaluations", json=body, headers=headers)
     assert ended.status_code == 409
     assert ended.json()["type"] == "urn:problem:refused:run-ended"
+
+
+def test_unlabelled_run_refuses_rule_evaluation_without_gateway_records(
+    gateway: TestClient,
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+    run_token_keys: LocalRunTokenKeys,
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    object_id = f"validation:{uuid4().hex}"
+    _, run_id, token = _open_run(unit_sql_connections, run_token_keys, decision_types)
+    response = gateway.post(
+        "/internal/v1/rules/evaluations",
+        headers={**_auth("workflow-host"), "Run-Token": token},
+        json=_rule_body(object_id),
+    )
+    assert response.status_code == 409
+    assert response.json()["type"] == "urn:problem:refused:unlabelled-run"
+    connection = sql_connections()
+    try:
+        rows = (
+            connection.cursor()
+            .execute(
+                "SELECT COUNT(*) FROM log.audit_record WHERE run_id = ? AND actor = ?",
+                run_id,
+                '{"ref":"tool-gateway","type":"workload"}',
+            )
+            .fetchone()
+        )
+        assert rows is not None and rows[0] == 0
+        labels = (
+            connection.cursor()
+            .execute("SELECT COUNT(*) FROM ops.run_input_label WHERE run_id = ?", run_id)
+            .fetchone()
+        )
+        assert labels is not None and labels[0] == 0
+    finally:
+        connection.close()
 
 
 def test_validation_returns_only_reference_results_and_enforces_callers(

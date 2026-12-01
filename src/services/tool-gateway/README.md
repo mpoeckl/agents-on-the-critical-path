@@ -68,7 +68,11 @@ Every evaluation or ranking with a run token appends `rules.evaluated` before an
 in the same transaction as one `rule-evaluation` evidence item. The event carries the run
 chain, tool-gateway actor, run fields, `decisionType`, `workflow` and `ruleSets`; evidence
 uses `OptionEvaluation.to_contract()` for facts and results per rule and option. A
-decision-service re-check without a run token records no gateway event.
+decision-service re-check without a run token records no gateway event. The evidence
+label combines all labels recorded for the run, including its triggering input and tool
+results, with the run's organisational-unit restriction. The request body cannot set or
+lower this label. A run with no recorded input label is refused as `refused:unlabelled-run`
+without a gateway record.
 
 ## Candidate validation API
 
