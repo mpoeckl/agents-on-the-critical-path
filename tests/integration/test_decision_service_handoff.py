@@ -218,7 +218,7 @@ def test_handoff_expiry_reconciliation_confirmation_and_role_checks(
         (
             "post",
             f"/api/v1/decisions/{decision_id}/reconciliation/dispositions",
-            {"handoffId": handoff_id, "outcome": "closed"},
+            {"handoffId": handoff_id, "outcome": "closed", "reason": "Denied disposition."},
         ),
         (
             "post",
@@ -227,12 +227,14 @@ def test_handoff_expiry_reconciliation_confirmation_and_role_checks(
         ),
         ("post", f"/api/v1/cases/{case_id}/closures", {"reason": "Denied closure."}),
     ]
-    for method, path, body in denied_requests:
+    for index, (method, path, body) in enumerate(denied_requests):
+        correlation_id = new_id(IdPrefix.CORRELATION)
         headers = _headers(
             "reader",
             **{
                 "Idempotency-Key": "role-check-" + uuid4().hex,
                 "If-Match": _decision_etag(client, decision_id, "reader"),
+                "X-Correlation-Id": correlation_id,
             },
         )
         response = (
@@ -241,6 +243,56 @@ def test_handoff_expiry_reconciliation_confirmation_and_role_checks(
             else client.post(path, headers=headers, json=body)
         )
         assert response.status_code == 403, response.text
+        assert response.json()["type"] == "urn:problem:forbidden"
+        audit = sql_connections()
+        try:
+            assert (
+                audit.cursor()
+                .execute(
+                    "SELECT 1 FROM log.audit_record WHERE event_type = N'access.denied' "
+                    "AND correlation_id = ?",
+                    correlation_id,
+                )
+                .fetchone()
+                is not None
+            ), index
+        finally:
+            audit.close()
+
+    outside_requests = [
+        ("get", f"/api/v1/decisions/{decision_id}/handoff", None),
+        ("get", f"/api/v1/decisions/{decision_id}/reconciliation", None),
+        (
+            "post",
+            f"/api/v1/decisions/{decision_id}/reconciliation/reasons",
+            {"handoffId": handoff_id, "reason": "Outside-unit reason."},
+        ),
+        (
+            "post",
+            f"/api/v1/decisions/{decision_id}/reconciliation/dispositions",
+            {"handoffId": handoff_id, "outcome": "closed", "reason": "Outside-unit disposition."},
+        ),
+        (
+            "post",
+            f"/api/v1/decisions/{decision_id}/reconciliation/confirmations",
+            {"handoffId": handoff_id, "outcome": "nothing-committed"},
+        ),
+        ("post", f"/api/v1/cases/{case_id}/closures", {"reason": "Outside-unit closure."}),
+    ]
+    for method, path, body in outside_requests:
+        headers = _headers(
+            "outside",
+            **{
+                "Idempotency-Key": "outside-unit-" + uuid4().hex,
+                "If-Match": _decision_etag(client, decision_id, "committer"),
+            },
+        )
+        response = (
+            client.get(path, headers=headers)
+            if method == "get"
+            else client.post(path, headers=headers, json=body)
+        )
+        assert response.status_code == 404, response.text
 
     now = datetime.now(UTC)
     connection = decision_service_sql_connections()
