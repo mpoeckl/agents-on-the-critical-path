@@ -92,10 +92,10 @@ and `/internal/v1/source-changes` accepts `{"sources":["<source>"]}`. Both
 return `{"superseded":<count>}`. Reports are idempotent and do not require an
 `Idempotency-Key`.
 
-`DECISION_TYPES_DIRECTORY` selects released decision types (default
-`config/decision-types`), `CONFIG_DIRECTORY` selects the configuration root
-(default `config`), and `CONTRACTS_DIRECTORY` selects the local contracts
-(default `contracts`). `RUN_TOKEN_PRIVATE_KEY_FILE`, `RUN_TOKEN_ENVIRONMENT`
+`CONFIG_DIRECTORY` selects the configuration root (default `config`), including
+`decision-types`, `rule-sets` and `workflows`. `DECISION_TYPES_DIRECTORY` can
+override the decision-type directory, and `CONTRACTS_DIRECTORY` selects the local
+contracts (default `contracts`). `RUN_TOKEN_PRIVATE_KEY_FILE`, `RUN_TOKEN_ENVIRONMENT`
 and `RUN_TOKEN_KEY_ID` configure the local run-token signing key. User token
 validation uses `ENTRA_TENANT_ID`, `USER_TOKEN_ISSUER` and
 `USER_TOKEN_AUDIENCE`. Internal token validation uses
@@ -118,9 +118,19 @@ requires both clients to read current data and evaluate the committed values;
 other dispositions do not. Successful idempotent replays do not repeat those
 calls.
 
+At startup the service records each decision-type, rule-set and workflow
+release once as `config.released`, with a hash of its content and its
+`appliesTo` value. A release applies to `new-proposals` by default; when it
+applies to `open-decisions`, the same transaction supersedes current open
+versions that use an earlier version of that artefact and requests recalculation.
+Recorded content must not change under the same version. Keep rule-set versions
+in configuration while an open decision may need them for its re-check.
+
 The service starts without a database, configuration directory or run-token key.
-Readiness remains false until the database and released configuration are
-available. Background intervals are configured by
+Readiness remains false until the database, run-token key and valid released
+configuration are available and the releases have been recorded. A changed
+recorded release is refused and keeps the service unready. The release pass is
+retried before any other background passes start. Background intervals are configured by
 `EVENT_SEQUENCE_INTERVAL_SECONDS`, `DECISION_EXPIRY_INTERVAL_SECONDS` (default
 `30` seconds), `AUDIT_EXPORT_INTERVAL_SECONDS` (default `5` seconds) and
 `PURGE_INTERVAL_SECONDS`; event retention uses `EVENT_RETENTION_DAYS`.

@@ -12,13 +12,16 @@ from typing import Any
 
 import mssql_python
 from critical_path.actions import DecisionActionCancellations
+from critical_path.agents.definitions import load_workflow_definitions
 from critical_path.agents.gateway import GatewayRuleEvaluator, ToolGatewayClient
 from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
+from critical_path.core.errors import ContentFreeError
 from critical_path.core.idempotency import purge as purge_idempotency
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import config as decision_config
-from critical_path.decisions import events, expiry, handoffs, readback, recheck
+from critical_path.decisions import events, expiry, handoffs, readback, recheck, releases
+from critical_path.rules.releases import load_rule_sets
 from critical_path.security.in_cluster import create_service_token_validator
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.service_tokens import PermissionMatrix
@@ -52,10 +55,6 @@ def _database_ready() -> bool:
         return True
     except Exception:
         return False
-
-
-def _config_ready() -> bool:
-    return Path(os.environ.get("DECISION_TYPES_DIRECTORY", "config/decision-types")).is_dir()
 
 
 def _run_background_pass(app: FastAPI, operation: str) -> None:
@@ -143,35 +142,40 @@ async def _background_loop(app: FastAPI, operation: str, interval: float) -> Non
         await asyncio.sleep(interval)
 
 
+async def _start_background_work(app: FastAPI) -> None:
+    while not app.state.releases_ready:
+        app.state.releases_ready = await asyncio.to_thread(_record_configuration, app)
+        if not app.state.releases_ready:
+            await asyncio.sleep(5)
+    sequence_interval = float(os.environ.get("EVENT_SEQUENCE_INTERVAL_SECONDS", "1"))
+    expiry_interval = float(os.environ.get("DECISION_EXPIRY_INTERVAL_SECONDS", "30"))
+    handoff_expiry_interval = float(os.environ.get("HANDOFF_EXPIRY_INTERVAL_SECONDS", "30"))
+    recheck_interval = float(os.environ.get("RECHECK_INTERVAL_SECONDS", "10"))
+    readback_interval = float(os.environ.get("READBACK_INTERVAL_SECONDS", "30"))
+    purge_interval = float(os.environ.get("PURGE_INTERVAL_SECONDS", "3600"))
+    audit_export_interval = float(os.environ.get("AUDIT_EXPORT_INTERVAL_SECONDS", "5"))
+    operations = [
+        ("sequence", sequence_interval),
+        ("decision-expiry", expiry_interval),
+        ("handoff-expiry", handoff_expiry_interval),
+        ("event-purge", purge_interval),
+        ("idempotency-purge", purge_interval),
+        ("audit-export", audit_export_interval),
+    ]
+    if app.state.connector_client is not None:
+        operations.append(("readback", readback_interval))
+        if app.state.rule_evaluator is not None:
+            operations.append(("decision-recheck", recheck_interval))
+    await asyncio.gather(
+        *(_background_loop(app, operation, interval) for operation, interval in operations)
+    )
+
+
 @asynccontextmanager
 async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
     tasks: list[asyncio.Task[None]] = []
     if app.state.connection_factory is not None:
-        sequence_interval = float(os.environ.get("EVENT_SEQUENCE_INTERVAL_SECONDS", "1"))
-        expiry_interval = float(os.environ.get("DECISION_EXPIRY_INTERVAL_SECONDS", "30"))
-        handoff_expiry_interval = float(os.environ.get("HANDOFF_EXPIRY_INTERVAL_SECONDS", "30"))
-        recheck_interval = float(os.environ.get("RECHECK_INTERVAL_SECONDS", "10"))
-        readback_interval = float(os.environ.get("READBACK_INTERVAL_SECONDS", "30"))
-        purge_interval = float(os.environ.get("PURGE_INTERVAL_SECONDS", "3600"))
-        audit_export_interval = float(os.environ.get("AUDIT_EXPORT_INTERVAL_SECONDS", "5"))
-        tasks.extend(
-            (
-                asyncio.create_task(_background_loop(app, "sequence", sequence_interval)),
-                asyncio.create_task(_background_loop(app, "decision-expiry", expiry_interval)),
-                asyncio.create_task(
-                    _background_loop(app, "handoff-expiry", handoff_expiry_interval)
-                ),
-                asyncio.create_task(_background_loop(app, "event-purge", purge_interval)),
-                asyncio.create_task(_background_loop(app, "idempotency-purge", purge_interval)),
-                asyncio.create_task(_background_loop(app, "audit-export", audit_export_interval)),
-            )
-        )
-        if app.state.connector_client is not None:
-            tasks.append(asyncio.create_task(_background_loop(app, "readback", readback_interval)))
-            if app.state.rule_evaluator is not None:
-                tasks.append(
-                    asyncio.create_task(_background_loop(app, "decision-recheck", recheck_interval))
-                )
+        tasks.append(asyncio.create_task(_start_background_work(app)))
     try:
         yield
     finally:
@@ -187,23 +191,57 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
             gateway_client.close()
 
 
-def _configuration() -> tuple[dict[tuple[str, int], dict[str, Any]], bool]:
-    directory = Path(os.environ.get("DECISION_TYPES_DIRECTORY", "config/decision-types"))
-    if not directory.is_dir():
-        return {}, False
+def _configuration() -> tuple[dict[tuple[str, int], dict[str, Any]], list[releases.Release], bool]:
+    root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
+    directory = Path(os.environ.get("DECISION_TYPES_DIRECTORY", str(root / "decision-types")))
+    if not all(path.is_dir() for path in (directory, root / "rule-sets", root / "workflows")):
+        return {}, [], False
     try:
         types = decision_config.load_decision_types(
             directory,
             Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts")),
         )
-        return types, True
-    except (OSError, ValueError):
-        return {}, False
+        rule_sets = load_rule_sets(root / "rule-sets")
+        workflows = load_workflow_definitions(
+            root / "workflows", decision_types=types, rule_sets=rule_sets
+        )
+        return types, releases.releases_of(types, rule_sets, workflows), True
+    except (OSError, ValueError, ContentFreeError):
+        return {}, [], False
+
+
+def _record_configuration(app: FastAPI) -> bool:
+    types, configuration_releases, valid = _configuration()
+    if not valid or app.state.connection_factory is None:
+        return False
+    connection = None
+    try:
+        connection = app.state.connection_factory()
+        clock = SystemClock()
+        writer = AuditWriter(clock)
+        releases.record_releases(
+            connection,
+            writer,
+            clock,
+            configuration_releases,
+            cancellations=DecisionActionCancellations(writer),
+        )
+    except ContentFreeError as error:
+        _LOGGER.error("%s", error.code)
+        return False
+    except Exception as error:
+        _LOGGER.error("Configuration release failed: %s", type(error).__name__)
+        return False
+    finally:
+        if connection is not None:
+            connection.close()
+    app.state.decision_types = types
+    return True
 
 
 def create() -> FastAPI:
     """Create routes and readiness checks while allowing a database-free startup."""
-    app_configuration, configuration_valid = _configuration()
+    app_configuration, _, _ = _configuration()
     try:
         key_file = os.environ.get("RUN_TOKEN_PRIVATE_KEY_FILE")
         run_keys = (
@@ -255,7 +293,7 @@ def create() -> FastAPI:
         internal_routers=[internal_router],
         readiness_checks=[
             _database_ready,
-            lambda: configuration_valid,
+            lambda: app.state.releases_ready,
             lambda: run_keys is not None,
         ],
         permissions=PermissionMatrix(
@@ -279,6 +317,7 @@ def create() -> FastAPI:
         _database_connection if os.environ.get("DATABASE_CONNECTION_STRING") else None
     )
     app.state.decision_types = app_configuration
+    app.state.releases_ready = False
     app.state.run_token_keys = run_keys
     app.state.config_root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     app.state.contracts_dir = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))

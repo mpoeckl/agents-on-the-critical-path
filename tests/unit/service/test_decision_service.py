@@ -1,6 +1,8 @@
 """Tests for the decision service readiness check in section 15.5."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -51,7 +53,9 @@ def test_readiness_opens_and_closes_database(monkeypatch: pytest.MonkeyPatch) ->
     connect = Mock(return_value=connection)
     monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
     monkeypatch.setattr(app.mssql_python, "connect", connect)
-    client = TestClient(app.create())
+    application = app.create()
+    application.state.releases_ready = True
+    client = TestClient(application)
     assert client.get("/readyz").status_code == 200
     connect.assert_called_once_with("configured", timeout=5)
     connection.close.assert_called_once()
@@ -63,8 +67,85 @@ def test_readiness_uses_configured_timeout(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
     monkeypatch.setenv("DATABASE_LOGIN_TIMEOUT_SECONDS", "3")
     monkeypatch.setattr(app.mssql_python, "connect", connect)
-    assert TestClient(app.create()).get("/readyz").status_code == 200
+    application = app.create()
+    application.state.releases_ready = True
+    assert TestClient(application).get("/readyz").status_code == 200
     connect.assert_called_once_with("configured", timeout=3)
+
+
+def test_readiness_waits_for_release_recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure_run_token_keys(monkeypatch)
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
+    monkeypatch.setattr(app.mssql_python, "connect", Mock())
+    application = app.create()
+
+    assert TestClient(application).get("/readyz").status_code == 503
+    application.state.releases_ready = True
+    assert TestClient(application).get("/readyz").status_code == 200
+
+
+def test_release_refusal_keeps_service_unready_and_logs_only_code(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    connection = Mock()
+    application = app.create()
+    application.state.connection_factory = Mock(return_value=connection)
+    record = Mock(side_effect=ContentFreeError("refused:release-changed"))
+    monkeypatch.setattr(app.releases, "record_releases", record)
+
+    assert not app._record_configuration(application)
+    assert not application.state.releases_ready
+    assert caplog.messages == ["refused:release-changed"]
+    connection.close.assert_called_once()
+
+
+def test_release_pass_records_all_loaded_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    connection = Mock()
+    application = app.create()
+    application.state.connection_factory = Mock(return_value=connection)
+    record = Mock()
+    monkeypatch.setattr(app.releases, "record_releases", record)
+
+    assert app._record_configuration(application)
+    assert {item.reference for item in record.call_args.args[3]} == {
+        "hello-decision@1",
+        "hello-limits@1.2.0",
+        "hello-request@1",
+    }
+    connection.close.assert_called_once()
+
+
+def test_background_passes_wait_for_release_recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    application = app.create()
+    steps: list[str] = []
+
+    def record(_application: object) -> bool:
+        steps.append("record")
+        return steps.count("record") == 2
+
+    async def sleep(_seconds: float) -> None:
+        steps.append("retry")
+
+    async def loop(_application: object, operation: str, _interval: float) -> None:
+        steps.append(operation)
+
+    monkeypatch.setattr(app, "_record_configuration", record)
+    monkeypatch.setattr(app.asyncio, "sleep", sleep)
+    monkeypatch.setattr(app, "_background_loop", loop)
+    asyncio.run(app._start_background_work(application))
+
+    assert steps[:3] == ["record", "retry", "record"]
+    assert "sequence" in steps[3:]
+    assert application.state.releases_ready
+
+
+def test_missing_workflows_prevents_configuration_loading(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "decision-types").mkdir()
+    (tmp_path / "rule-sets").mkdir()
+    monkeypatch.setenv("CONFIG_DIRECTORY", str(tmp_path))
+    assert app._configuration()[2] is False
 
 
 def test_readiness_requires_run_token_key(monkeypatch: pytest.MonkeyPatch) -> None:
