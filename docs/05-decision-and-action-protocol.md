@@ -25,7 +25,7 @@ A decision holds one current proposal version at a time. When a version is super
 ```mermaid
 stateDiagram-v2
     accTitle: Decision lifecycle
-    accDescr: State diagram of a decision. From Proposed it awaits a decision or is escalated. From Awaiting decision it is approved, rejected, closed without change or expired. An approved decision is handed off after the re-check, or returns to Proposed when the re-check fails. The read-back leads to committed as approved, committed with deviation, conflict or outcome unknown, handled as in the table of section 5.4. A superseded version returns the decision to Proposed, as stated below the diagram. Closed, rejected, expired and escalated are final.
+    accDescr: State diagram of a decision. From Proposed it awaits a decision, is escalated, or expires when its deadline passes. From Awaiting decision it is approved, rejected, closed without change or expired. An approved decision is handed off after the re-check, or returns to Proposed when the re-check fails. The read-back leads to committed as approved, committed with deviation, conflict or outcome unknown, handled as in the table of section 5.4. A superseded version returns the decision to Proposed, as stated below the diagram. Closed, rejected, expired and escalated are final.
     state "Proposed" as Proposed
     state "Awaiting decision" as Awaiting
     state "Approved" as Approved
@@ -41,6 +41,7 @@ stateDiagram-v2
     [*] --> Proposed
     Proposed --> Awaiting : approver resolved
     Proposed --> Escalated : no supported option
+    Proposed --> Expired : deadline passed
     Awaiting --> Approved : one option approved
     Awaiting --> Rejected : all options rejected
     Awaiting --> Closed : no change needed
@@ -70,11 +71,11 @@ Not shown: a superseded version returns the decision to Proposed from Awaiting d
 | Stage | Rule |
 | --- | --- |
 | Proposal | A workflow creates a proposal version with its options, evidence references (source, version, hash), input snapshot, rule results, ranking, and the versions of decision type, model, prompt and rule sets. The version receives a number and a content hash over its canonical form. The decision service accepts one version per run, only from the most recent run of the decision; a repeated submission returns the recorded version, and one from an older run is refused. |
-| Routing | The decision service resolves the accountable approver from the decision type's configuration: role, organisational scope and the clearance that the proposal's label and its cited evidence require ([access scope](04-agent-and-rules-framework.md#413-access-scope)). The person who opened the case or supplied its triggering input cannot approve it; requesting a new run does not make an approver a requester. |
+| Routing | The decision service resolves the accountable approver from the decision type's configuration: role, organisational scope and the clearance that the proposal's label and its cited evidence require ([access scope](04-agent-and-rules-framework.md#413-access-scope)). The person who opened the case or supplied its triggering input cannot approve, consent to or reject it; requesting a new run does not make an approver a requester. |
 | Decision | The approver sees the options, evidence, rule results, rejected options with reasons and the origin labels. The approver selects one option, rejects all, or decides that no change is needed, and records a reason. The approval names the decision, the version, the content hash and the option; any other version or hash is refused. The decision is approved when every approval and consent that one option requires is recorded for that option and version, each by a different person and none expired. Approvals and consents for other options do not count; a person's later approval or consent on the same version replaces the earlier one. |
-| Supersession | A validated event that changes an input, a withdrawn or changed source, or the reconciled commit of another decision on the same objects supersedes the current version of every open decision that depends on it and has no reconciliation outcome yet. The workflow recalculates: the decision continues with a new version, or it is escalated if no supported option remains. A hand-off of a superseded version becomes invalid. |
+| Supersession | A validated event that changes an input, a withdrawn or changed source, or the commit of another decision on the same objects, once its read-back has observed it, supersedes the current version of every open decision that depends on it and has no reconciliation outcome yet. The workflow recalculates: the decision continues with a new version, or it is escalated if no supported option remains. A hand-off of a superseded version becomes invalid. |
 | Configuration | A decision uses the configuration versions recorded in its current proposal version (decision type, rule sets with their parameters, ranking objective), also for the re-check. Each release states what it applies to: `new-proposals` (the default) or, if its approving owner marks it so, `open-decisions`, whose current versions it then supersedes. Switches apply at once to every decision ([deployment and operations](13-deployment-and-operations.md#134-configuration-management)). At dispatch, the executor checks the limits of the current release. Rule set versions that an open decision records stay available for its re-check. |
-| Expiry | Decisions waiting beyond their deadline and approvals older than their validity expire; an expired decision needs a new decision. A hand-off not committed within its validity becomes invalid: client applications no longer offer it, and a commit after that time is a conflict. The outcome of the decision then follows from the read-back ([section 5.4](#54-read-back-and-reconciliation)). |
+| Expiry | Decisions waiting beyond their deadline, also while a new version is being calculated, and approvals older than their validity expire; an expired decision needs a new decision. A hand-off not committed within its validity becomes invalid: client applications no longer offer it, and a commit after that time is a conflict. The outcome of the decision then follows from the read-back ([section 5.4](#54-read-back-and-reconciliation)). |
 | Re-check | Before the hand-off, the decision service re-checks the source versions of the inputs, re-runs the rules on current data and confirms that every cited source is still current and visible to the approver. A failed re-check supersedes the version. |
 | Correction | After a deviation, the approver can request a correction: the decision service supersedes the version, and the workflow recalculates on current data, including the deviating commit. The new version needs a new approval and gets its own hand-off and read-back; the deviation stays recorded with the earlier hand-off. After the deadline of the decision, the approver closes the decision instead (`closed`), with the deviation recorded, and can request a new run, as for a conflict. |
 | Late commit | A commit observed for a hand-off that is no longer valid (after its validity or the supersession of its version) is recorded as a conflict on that hand-off and never counts for another one. Until the decision reaches a reconciliation outcome, the commit supersedes its current version like any changed input; after that, or after the decision has ended, it is recorded as a validated event on the changed objects, which opens or updates a case. |
@@ -111,7 +112,7 @@ sequenceDiagram
     DS->>CM: Hand-off with its ID, approved values, base versions, conditions, validity
     CM->>SR: Commit in the system's own interface, hand-off ID in the reference field
     DS->>RC: Read back at the interval of the decision type
-    RC->>SR: Read by hand-off ID, or by object, user and time window
+    RC->>SR: Read by hand-off ID, or by object and time window
     RC-->>DS: Candidate changes with time, author and versions
     DS->>DS: Reconcile with the approved values
     alt Committed as approved
@@ -141,13 +142,13 @@ The person revalidates the change in the system of record and commits it there, 
 
 ## 5.4 Read-back and reconciliation
 
-The decision service reads the committed change back through a read connector. It polls at the interval set for the decision type, from the hand-off until a candidate is found or the read-back deadline passes. The read-back deadline lies after the end of the hand-off validity by the time that the system of record needs to show a commit. Where the commit carries the hand-off ID, the connector finds it by reference; otherwise it finds candidates by object, user and time window as defined in the decision type. Values are compared only after a candidate is found, so that a deviating commit is still found.
+The decision service reads the committed change back through a read connector. It polls at the interval set for the decision type, from the hand-off until a candidate is found for every object of the hand-off or the read-back deadline passes. The read-back deadline lies after the end of the hand-off validity by the time that the system of record needs to show a commit. Where the commit carries the hand-off ID, the connector finds it by reference; otherwise it finds candidates by object and time window and, where the decision type names it, by the committing user as the system of record records it. Values are compared only after a candidate is found, so that a deviating commit is still found.
 
 For each candidate, the connector returns a `CommittedChange`: the commit time and author recorded by the system of record, the changed fields, and the object versions before and after the commit. The decision service classifies only on this evidence:
 
 - A commit counts as made on the base version only if no other change lies between them.
 - A condition that the evidence cannot show is never assumed: unless the evidence already shows a conflict, the outcome is unknown.
-- A hand-off that changes several objects is committed as approved only when every object shows its approved change; a partial commit is a deviation.
+- A hand-off that changes several objects is committed as approved only when every object shows its approved change; a partial commit is a deviation. Candidates are counted per object of the hand-off: an object with more than one candidate leaves the outcome unknown, and an object without a candidate at the read-back deadline makes the commit partial.
 - Without a reference field, a candidate that matches the values of an earlier hand-off of the decision rather than those of the current one is a late commit of that hand-off; where this cannot be decided, the outcome is unknown.
 
 | Outcome | Condition | Handling |
@@ -155,7 +156,7 @@ For each candidate, the connector returns a `CommittedChange`: the commit time a
 | Committed as approved | The evidence shows the approved values, committed on the base versions within the validity | The decision closes |
 | Committed with deviation | The evidence shows values that differ from the approved values, for example in a quantity or a date, or a partial commit | The committer records a reason; the approver records a disposition (accepted with reason, correction requested, or closed after the deadline of the decision). A deviation is accepted only if the committed values pass the rules. The deviation stays in the decision log and in the evaluation of the decision type |
 | Conflict | The base versions changed before the commit, or the commit happened after the validity or the supersession | The approver re-assesses the impact on current data; the decision closes with the conflict recorded, and the approver can request a new run if a change is still needed |
-| Outcome unknown | No candidate by the read-back deadline, more than one candidate, or evidence that cannot show the conditions above | The committer names the record that holds the commit, which is read back and reconciled like any candidate, or confirms that nothing was committed, which ends the decision as expired. A confirmation never closes a deviation or a conflict. If the outcome stays unknown, the escalation owner closes the decision as not verified |
+| Outcome unknown | No candidate by the read-back deadline, more than one candidate for an object, or evidence that cannot show the conditions above | The committer names the record that holds the commit, which is read back and reconciled like any candidate, or confirms that nothing was committed, which ends the decision as expired. A confirmation never closes a deviation or a conflict. If the outcome stays unknown, the escalation owner closes the decision as not verified |
 
 Only "committed as approved" closes a decision without further input from a person. The read-back ends at the read-back deadline; a commit that becomes visible later is observed only through the change feed of the connector, where one exists, or by the re-check of a later decision on the same objects.
 
@@ -216,7 +217,7 @@ Client applications and records use the codes `Requested`, `Accepted`, `Refused`
 - One idempotency key per action, assigned before the first request and stored with the action record and its expiry time.
 - The executor is the enforcement point. In the transaction that claims a request for dispatch, it checks the action again. An action with a cancellation, or of a decision type whose R3 switch is off, is cancelled without being sent. An action past its expiry time, or that would exceed a limit when every action in the scope of the limit that has not ended is counted, is not sent and ends as refused (`action.refused` with the reason `expired` or `limit-exceeded`). Claims within one limit scope are serialised.
 - A request without a response has the state **outcome unknown**. The executor resolves it with a status query under the same key and never sends a request with a new key. A not-found answer does not prove that the request never arrived; the executor then resends it with the same key, which the counterparty deduplicates, but never after a cancellation or the expiry time.
-- Cancellation is final. It is written in the same transaction as the change that makes the action unnecessary: by the decision service when the decision ends without converting the action, another option is selected or the proposal version of the action is superseded, and by the workflow host when the run of the action ends without an accepted proposal version. Switching R3 off cancels every open action of the decision type. No request for a cancelled action is sent again.
+- Cancellation is final. It is written in the same transaction as the change that makes the action unnecessary: by the decision service when the decision ends without converting the action, another option is selected or the proposal version of the action is superseded, and by the workflow host when the run of the action ends without an accepted proposal version. Switching R3 off cancels every open action of the decision type in the transaction of the switch change; the executor cancels any request that it claims afterwards. No request for a cancelled action is sent again.
 - An action that was never sent is cancelled without contacting the counterparty; otherwise the executor sends the cancellation by key and, after a lost response, queries the status and repeats the cancellation while the action is accepted. A not-found status is queried again until the expiry time; the action then ends as expired.
 - Only the binding commit of a person converts an action; the executor detects a conversion by status query or the decision service by the read-back of the binding commit.
 - Every transition is recorded in the decision log. An action executed in the cloud zone (for example a hold at a partner) is committed there with an action report in the same transaction and reaches the decision log through the zone exchange ([zone exchange](07-zone-exchange.md)). The optional executor in the cloud zone follows the same rules; it receives the requests and cancellations of a case in order, in the session of the case.
@@ -228,6 +229,7 @@ Client applications and records use the codes `Requested`, `Accepted`, `Refused`
 | Closed, reconciled | A decision was committed as approved, or a deviation was accepted | Case closes when no other decision is open |
 | Closed, no action (`no-change`) | The approver decided that no change is needed, for example to accept a delay | Reason recorded; no hand-off |
 | Closed, not verified (`not-verified`) | The read-back could not establish the outcome of a hand-off, and the escalation owner closed the decision with a reason | Recorded as not verified; never counted as reconciled |
+| Closed after a conflict or a deviation (`conflict`, `deviation`) | The approver closed the decision with the conflict or deviation recorded and requested no new run | Case closes when no other decision is open |
 | Escalated | No supported option; a new case while the agent step cannot run and the fallback is not enabled ([section 5.8](#58-decision-type-configuration)); or a decision ended as rejected or expired and no new run was requested | Routed to the escalation owner of the decision type; non-binding actions are cancelled |
 | Handled outside the solution (`handled-outside`) | The escalation owner decides to continue with existing procedures | Reason recorded; open decisions close, their hand-offs become invalid and open actions are cancelled |
 
@@ -254,17 +256,17 @@ Each decision type is declared in configuration and released like code; each rel
 | --- | --- |
 | Identifier and version | Stable name of the decision type |
 | Maximum decision right | R0 to R3 |
-| Approver mapping | Role and attributes of the accountable approver; rules for required consents per option |
+| Approver mapping | Role and attributes of the accountable approver; required consents per option: an option needs the consent of a role when one of its rule results carries a reason code that the decision type maps to that role |
 | Committer role | The role that commits the approved change in the system of record; it can be the approver role |
-| Segregation of duties | Who may not approve (by default the person who opened the case or supplied its triggering input) |
+| Segregation of duties | Who may not approve, consent or reject (by default the person who opened the case or supplied its triggering input) |
 | Deadline and validity | Time to decide; how long an approval stays valid before the hand-off; how long a hand-off stays valid before the commit |
-| Hand-off template | Fields of the hand-off and their sources |
-| Read-back | Required for every decision type with a hand-off: matching rule (reference field, or object, user and time window), polling interval and read-back deadline ([section 5.4](#54-read-back-and-reconciliation)) |
-| R3 switch and limits | Whether non-binding actions are allowed; the limits rule set, with the scope of each limit (per case, per decision type or per counterparty) |
+| Hand-off template | Fields of the hand-off, each taken from a named value of the approved option, with its unit; values come from tool results, never from model text |
+| Read-back | Required for every decision type with a hand-off: matching rule (reference field, or object and time window, optionally with the committing user), polling interval and read-back deadline ([section 5.4](#54-read-back-and-reconciliation)) |
+| R3 switch and limits | Whether non-binding actions are allowed; the limits rule set, with the scope of each limit (per case, per decision type or per counterparty). A number limit counts the claimed actions of the scope that have not ended, a quantity limit adds their parameter `quantity`, a duration limit applies to the time from the request to the fixed expiry time, and the counterparty is the action adapter that serves the action type |
 | Escalation owner | Who receives escalated cases ([section 5.6](#56-case-level-outcomes)), decisions whose outcome stays unknown and partner-side items that the reconciliation between the zones cannot match |
 | Rules-only fallback | Whether the rules-only flow replaces the agent step when the agent step is switched off, a model endpoint is unavailable or a run is stopped ([rules-only flow](04-agent-and-rules-framework.md#49-the-rules-only-flow)); otherwise new cases are escalated |
 | Switches | Agent step, R3 and intake on or off, and suspension of the decision type; changed through the Decision API for an emergency stop ([deployment and operations](13-deployment-and-operations.md#134-configuration-management)) |
-| Retention class | Retention of evidence content for this decision type |
+| Retention | Retention rule and period of the evidence content of this decision type, with other periods per evidence kind where needed ([section 6.5](06-decision-log-and-observability.md#65-evidence-content)) |
 
 ---
 
