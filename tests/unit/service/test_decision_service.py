@@ -128,6 +128,28 @@ def test_decision_expiry_runs_as_a_background_pass(monkeypatch: pytest.MonkeyPat
     connection.close.assert_called_once()
 
 
+def test_decision_recheck_pass_selects_at_most_100_ordered_decisions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = Mock()
+    rows = [(f"decision-{index}",) for index in range(100)]
+    connection.cursor.return_value.execute.return_value.fetchall.return_value = rows
+    application = app.create()
+    application.state.connection_factory = Mock(return_value=connection)
+    application.state.connector_client = Mock()
+    application.state.rule_evaluator = Mock()
+    recheck = Mock()
+    monkeypatch.setattr(app.recheck, "recheck_and_hand_off", recheck)
+
+    app._run_background_pass(application, "decision-recheck")
+
+    query = connection.cursor.return_value.execute.call_args.args[0]
+    assert "SELECT TOP (100)" in query
+    assert "ORDER BY d.deadline, d.decision_id" in query
+    assert recheck.call_count == 100
+    connection.close.assert_called_once()
+
+
 def test_internal_registration_requires_service_authorisation() -> None:
     client = TestClient(app.create())
 

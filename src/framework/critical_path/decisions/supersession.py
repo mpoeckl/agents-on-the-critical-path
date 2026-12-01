@@ -13,6 +13,8 @@ from critical_path.decisions.handoffs import invalidate
 from critical_path.decisions.interfaces import ActionCancellations
 from critical_path.decisions.transitions import DecisionState, LockedDecision, transition_command
 
+_REPORT_BATCH_SIZE = 500
+
 
 def supersede(
     connection: Connection,
@@ -194,6 +196,24 @@ def supersede_dependants(
         raise ContentFreeError("refused:invalid-arguments")
     if not changed_objects and not changed_sources:
         return 0
+    object_items = tuple(changed_objects.items())
+    batch_count = max(
+        (len(object_items) + _REPORT_BATCH_SIZE - 1) // _REPORT_BATCH_SIZE,
+        (len(changed_sources) + _REPORT_BATCH_SIZE - 1) // _REPORT_BATCH_SIZE,
+    )
+    if batch_count > 1:
+        count = 0
+        for batch in range(batch_count):
+            start = batch * _REPORT_BATCH_SIZE
+            count += supersede_dependants(
+                connection,
+                writer,
+                objects=dict(object_items[start : start + _REPORT_BATCH_SIZE]),
+                sources=changed_sources[start : start + _REPORT_BATCH_SIZE],
+                clock=clock,
+                cancellations=cancellations,
+            )
+        return count
     predicates: list[str] = []
     parameters: list[object] = []
     for object_id, current_version in changed_objects.items():

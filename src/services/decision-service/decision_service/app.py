@@ -11,11 +11,13 @@ from pathlib import Path
 from typing import Any
 
 import mssql_python
+from critical_path.actions import DecisionActionCancellations
+from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.core.idempotency import purge as purge_idempotency
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import config as decision_config
-from critical_path.decisions import events, expiry
+from critical_path.decisions import events, expiry, handoffs, readback, recheck
 from critical_path.security.in_cluster import create_service_token_validator
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.service_tokens import PermissionMatrix
@@ -27,7 +29,7 @@ from critical_path.security.user_tokens import (
 from critical_path.service import create_app
 from fastapi import FastAPI
 
-from .routes import _NoActionCancellations, api_router, audit_export_pass, internal_router
+from .routes import api_router, audit_export_pass, internal_router
 
 _LOGGER = logging.getLogger("decision_service")
 
@@ -59,8 +61,17 @@ def _run_background_pass(app: FastAPI, operation: str) -> None:
     if operation == "audit-export":
         audit_export_pass(app)
         return
+    connector_client = app.state.connector_client
+    rule_evaluator = app.state.rule_evaluator
+    if operation in {"decision-recheck", "readback"} and connector_client is None:
+        return
+    if operation == "decision-recheck" and rule_evaluator is None:
+        return
     connection = app.state.connection_factory()
     try:
+        writer = AuditWriter(SystemClock())
+        cancellations = DecisionActionCancellations(writer)
+        now = SystemClock().now()
         if operation == "sequence":
             events.assign_positions(connection)
         elif operation == "event-purge":
@@ -69,9 +80,48 @@ def _run_background_pass(app: FastAPI, operation: str) -> None:
         elif operation == "decision-expiry":
             expiry.expire_due(
                 connection,
-                AuditWriter(SystemClock()),
-                SystemClock().now(),
-                _NoActionCancellations(),
+                writer,
+                now,
+                cancellations,
+            )
+        elif operation == "handoff-expiry":
+            handoffs.invalidate_expired(connection, writer, now)
+        elif operation == "decision-recheck":
+            rows = (
+                connection.cursor()
+                .execute(
+                    "SELECT TOP (100) d.decision_id FROM ops.decision AS d "
+                    "WHERE d.state = 'Approved' "
+                    "AND NOT EXISTS (SELECT 1 FROM ops.handoff AS h "
+                    "WHERE h.decision_id = d.decision_id AND h.version = d.current_version "
+                    "AND h.invalidated_at IS NULL AND h.valid_until > ?) "
+                    "ORDER BY d.deadline, d.decision_id",
+                    now,
+                )
+                .fetchall()
+            )
+            connection.rollback()
+            for row in rows:
+                try:
+                    recheck.recheck_and_hand_off(
+                        connection,
+                        writer,
+                        str(row[0]),
+                        connectors=connector_client,
+                        rules=rule_evaluator,
+                        cancellations=cancellations,
+                        now=now,
+                    )
+                except Exception as error:
+                    connection.rollback()
+                    _LOGGER.error("Background operation failed: %s", type(error).__name__)
+        elif operation == "readback":
+            readback.poll_due(
+                connection,
+                writer,
+                connectors=connector_client,
+                now=now,
+                cancellations=cancellations,
             )
         else:
             purge_idempotency(connection)
@@ -98,17 +148,29 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
     if app.state.connection_factory is not None:
         sequence_interval = float(os.environ.get("EVENT_SEQUENCE_INTERVAL_SECONDS", "1"))
         expiry_interval = float(os.environ.get("DECISION_EXPIRY_INTERVAL_SECONDS", "30"))
+        handoff_expiry_interval = float(os.environ.get("HANDOFF_EXPIRY_INTERVAL_SECONDS", "30"))
+        recheck_interval = float(os.environ.get("RECHECK_INTERVAL_SECONDS", "10"))
+        readback_interval = float(os.environ.get("READBACK_INTERVAL_SECONDS", "30"))
         purge_interval = float(os.environ.get("PURGE_INTERVAL_SECONDS", "3600"))
         audit_export_interval = float(os.environ.get("AUDIT_EXPORT_INTERVAL_SECONDS", "5"))
         tasks.extend(
             (
                 asyncio.create_task(_background_loop(app, "sequence", sequence_interval)),
                 asyncio.create_task(_background_loop(app, "decision-expiry", expiry_interval)),
+                asyncio.create_task(
+                    _background_loop(app, "handoff-expiry", handoff_expiry_interval)
+                ),
                 asyncio.create_task(_background_loop(app, "event-purge", purge_interval)),
                 asyncio.create_task(_background_loop(app, "idempotency-purge", purge_interval)),
                 asyncio.create_task(_background_loop(app, "audit-export", audit_export_interval)),
             )
         )
+        if app.state.connector_client is not None:
+            tasks.append(asyncio.create_task(_background_loop(app, "readback", readback_interval)))
+            if app.state.rule_evaluator is not None:
+                tasks.append(
+                    asyncio.create_task(_background_loop(app, "decision-recheck", recheck_interval))
+                )
     try:
         yield
     finally:
@@ -116,6 +178,9 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        connector_client = app.state.connector_client
+        if connector_client is not None:
+            connector_client.close()
 
 
 def _configuration() -> tuple[dict[tuple[str, int], dict[str, Any]], bool]:
@@ -191,7 +256,14 @@ def create() -> FastAPI:
         ],
         permissions=PermissionMatrix(
             {
-                "workflow-host": {"run.open", "run.renew", "run.submit", "run.requests"},
+                "workflow-host": {
+                    "run.open",
+                    "run.renew",
+                    "run.submit",
+                    "run.requests",
+                    "objects.report",
+                },
+                "tool-gateway": {"sources.report"},
                 "evaluation-runner": {"run.open", "run.renew", "run.submit"},
             }
         ),
@@ -206,4 +278,16 @@ def create() -> FastAPI:
     app.state.run_token_keys = run_keys
     app.state.config_root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     app.state.contracts_dir = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
+    connector_url = os.environ.get("CONNECTOR_HOST_URL")
+    connector_token_file = os.environ.get("CONNECTOR_HOST_TOKEN_FILE")
+    app.state.connector_client = (
+        ConnectorClient(
+            connector_url,
+            connector_token_file,
+            ca_path=os.environ.get("CONNECTOR_HOST_CA_FILE"),
+        )
+        if connector_url and connector_token_file
+        else None
+    )
+    app.state.rule_evaluator = None
     return app
