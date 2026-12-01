@@ -15,6 +15,7 @@ from critical_path.decisions import runs
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.user_tokens import UserIdentity
 
+from tests.integration.decision_test_support import record_run_label
 from tests.integration.test_action_executor import _executor, _new_request
 from tests.integration.test_decision_service import _validate_contract
 from tests.integration.test_decision_service_protocol import _client
@@ -53,6 +54,7 @@ def _headers(user: str) -> dict[str, str]:
 def test_action_scope_parameters_paging_and_dispatch(
     workflow_host_sql_connections: Callable[[], mssql_python.Connection],
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     action_executor_sql_connections: Callable[[], mssql_python.Connection],
     sql_connections: Callable[[], mssql_python.Connection],
     decision_types: dict[tuple[str, int], dict[str, Any]],
@@ -67,16 +69,7 @@ def test_action_scope_parameters_paging_and_dispatch(
         case_id=case_id,
         clock=clock,
     )
-    connection = sql_connections()
-    try:
-        connection.cursor().execute(
-            "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) "
-            "VALUES (?, 'DC2', '[]')",
-            run_id,
-        )
-        connection.commit()
-    finally:
-        connection.close()
+    record_run_label(tool_gateway_sql_connections, run_id, data_class="DC2")
 
     client = _client(decision_service_sql_connections, decision_types)
     client.app.state.user_validator = _Users()
@@ -205,6 +198,7 @@ def test_action_decision_version_follows_run_submission(
 def test_action_parameters_use_run_decision_type_version(
     workflow_host_sql_connections: Callable[[], mssql_python.Connection],
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     decision_types: dict[tuple[str, int], dict[str, Any]],
 ) -> None:
     case_id, _, _, clock = _new_request(
@@ -233,6 +227,7 @@ def test_action_parameters_use_run_decision_type_version(
         connection.commit()
     finally:
         connection.close()
+    record_run_label(tool_gateway_sql_connections, run_id)
     connection = workflow_host_sql_connections()
     try:
         action = request_action(

@@ -41,7 +41,11 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from tests.integration.decision_test_support import ConnectorServiceValidator, seed_protocol_record
+from tests.integration.decision_test_support import (
+    ConnectorServiceValidator,
+    record_run_label,
+    seed_protocol_record,
+)
 
 pytestmark = pytest.mark.integration
 NOW = datetime(2026, 11, 30, tzinfo=UTC)
@@ -393,6 +397,7 @@ def test_submission_cannot_downgrade_run_decision_type(
     decision_types[("hello-decision", 2)] = newer
     service = unit_sql_connections["decision-service"]()
     run_id = _open_run(service, case_id, newer)
+    record_run_label(unit_sql_connections["tool-gateway"], run_id)
     submission = _proposal()
     with pytest.raises(ContentFreeError, match="validation|state-conflict"):
         _submit(service, run_id, submission, decision_types, Cancellations())
@@ -589,6 +594,7 @@ def test_no_supported_option_escalates_and_cancels(
     case_id = _new_case(unit_sql_connections)
     connection = unit_sql_connections["decision-service"]()
     run_id = _open_run(connection, case_id, decision_types[("hello-decision", 1)])
+    record_run_label(unit_sql_connections["tool-gateway"], run_id)
     submission = _proposal()
     submission["options"] = [submission["options"][1]]
     cancellations = Cancellations()
@@ -773,15 +779,7 @@ def _queued_decision(
     case_id = _new_case(unit_sql_connections, requesters=requesters, now=now)
     connection = unit_sql_connections["decision-service"]()
     run_id = _open_run(connection, case_id, decision_types[("hello-decision", 1)], now=now)
-    if input_label is not None:
-        gateway = unit_sql_connections["tool-gateway"]()
-        gateway.cursor().execute(
-            "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) "
-            "VALUES (?, ?, '[]')",
-            run_id,
-            input_label,
-        )
-        gateway.commit()
+    record_run_label(unit_sql_connections["tool-gateway"], run_id, data_class=input_label or "DC1")
     proposal = _submit(
         connection, run_id, submission or _proposal(), decision_types, Cancellations(), now=now
     )
@@ -921,6 +919,7 @@ def test_approval_is_bound_to_current_version_hash_and_option(
         decision_types[("hello-decision", 1)],
         request_id=request_id,
     )
+    record_run_label(unit_sql_connections["tool-gateway"], run_id)
     revised = _proposal()
     revised["rankingObjective"] = "revised-objective"
     current = _submit(connection, run_id, revised, decision_types, Cancellations())
@@ -1438,6 +1437,7 @@ def test_correction_creates_a_new_version_after_deviation(
         decision_types=decision_types,
         now=clock.now(),
     )
+    record_run_label(unit_sql_connections["tool-gateway"], run_id)
     corrected = _submit(
         connection,
         run_id,
@@ -1648,6 +1648,7 @@ def test_late_commit_conflicts_with_superseded_handoff_and_supersedes_current_ve
         decision_types=decision_types,
         now=now,
     )
+    record_run_label(unit_sql_connections["tool-gateway"], run_id)
     current_proposal = _submit(
         connection,
         run_id,
@@ -2103,6 +2104,7 @@ def test_rejection_settles_case_or_records_run_request(
             decision_types[("hello-decision", 1)],
             request_id=request.request_id,
         )
+        record_run_label(unit_sql_connections["tool-gateway"], run_id)
         new_proposal = _submit(
             connection,
             run_id,
@@ -2228,6 +2230,7 @@ def test_tool_label_waits_for_submission_and_follows_transaction_outcome(
     for connection in (service, gateway):
         connection.cursor().execute("SET LOCK_TIMEOUT 5000")
     run_id = _open_run(service, case_id, decision_types[("hello-decision", 1)])
+    record_run_label(unit_sql_connections["tool-gateway"], run_id)
     clock = ManualClock(NOW)
     submission = _proposal()
     _ensure_citation_evidence(service, run_id, submission)

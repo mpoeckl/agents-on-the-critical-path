@@ -32,6 +32,8 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
+from tests.integration.decision_test_support import record_run_label
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -292,6 +294,7 @@ def test_event_stream_resumes_filters_scope_and_rejects_purged_position(
 def test_authorisation_run_registration_and_proposal_replay(
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
     workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     sql_connections: Callable[[], mssql_python.Connection],
 ) -> None:
     correlation_id = new_id(IdPrefix.CORRELATION)
@@ -465,17 +468,7 @@ def test_authorisation_run_registration_and_proposal_replay(
     assert replay.status_code == 201
     assert replay.json()["runId"] == run_id
 
-    label_connection = sql_connections()
-    try:
-        label_connection.cursor().execute(
-            "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) VALUES (?, ?, ?)",
-            run_id,
-            "DC2",
-            "[]",
-        )
-        label_connection.commit()
-    finally:
-        label_connection.close()
+    record_run_label(tool_gateway_sql_connections, run_id, data_class="DC2")
 
     proposal_path = (
         Path(__file__).resolve().parents[2]
@@ -826,6 +819,7 @@ def test_authorisation_run_registration_and_proposal_replay(
         },
     )
     assert expiry_run.status_code == 201
+    record_run_label(tool_gateway_sql_connections, expiry_run.json()["runId"])
     expiry_proposal = client.post(
         f"/internal/v1/runs/{expiry_run.json()['runId']}/proposals",
         headers=proposal_headers,

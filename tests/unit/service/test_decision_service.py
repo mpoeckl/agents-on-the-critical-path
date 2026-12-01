@@ -294,6 +294,14 @@ def test_internal_run_registration_idempotency_and_refusal_retry(
     replay_claims = verify(replay.json()["runToken"], run_keys, now=datetime.now(UTC))
     assert replay_claims.run_id == claims.run_id
 
+    forged_label = client.post(
+        "/internal/v1/runs",
+        headers={"Authorization": headers["Authorization"], "Idempotency-Key": "key-label-12345"},
+        json={**body, "inputLabel": {"dataClass": "DC1", "restrictions": []}},
+    )
+    assert forged_label.status_code == 400
+    assert forged_label.json()["type"] == "urn:problem:validation"
+
     invalid_conflict = client.post(
         "/internal/v1/runs",
         headers=headers,

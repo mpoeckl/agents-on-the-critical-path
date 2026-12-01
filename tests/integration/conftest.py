@@ -46,6 +46,14 @@ def decision_types() -> dict[tuple[str, int], dict[str, Any]]:
 
 
 @pytest.fixture
+def tool_gateway_sql_connections(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> Callable[[], mssql_python.Connection]:
+    """Provide connections under the tool gateway identity (section 4.13)."""
+    return unit_sql_connections["tool-gateway"]
+
+
+@pytest.fixture
 def protocol_connectors(
     connector_host_sql_connections: Callable[[], mssql_python.Connection],
     tmp_path: Path,

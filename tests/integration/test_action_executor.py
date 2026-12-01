@@ -29,6 +29,8 @@ from critical_path.security.run_tokens import LocalRunTokenKeys
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
+from tests.integration.decision_test_support import record_run_label
+
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / "contracts"
@@ -211,10 +213,12 @@ def _cancel_case(
 
 def _submit_first_proposal(
     connection_factory: Callable[[], mssql_python.Connection],
+    tool_gateway_connections: Callable[[], mssql_python.Connection],
     decision_types: dict[tuple[str, int], dict[str, Any]],
     run_id: str,
     clock: ManualClock,
 ) -> dict[str, Any]:
+    record_run_label(tool_gateway_connections, run_id)
     proposal = json.loads(
         (CONTRACTS / "decision" / "examples" / "proposal-version.json").read_text()
     )
@@ -421,6 +425,7 @@ def test_r3_off_prevents_dispatch_before_and_after_switch(
 def test_first_run_actions_are_cancelled_when_decision_ends(
     workflow_host_sql_connections: Callable[[], mssql_python.Connection],
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     action_executor_sql_connections: Callable[[], mssql_python.Connection],
     decision_types: dict[tuple[str, int], dict[str, Any]],
 ) -> None:
@@ -429,7 +434,11 @@ def test_first_run_actions_are_cancelled_when_decision_ends(
         workflow_host_sql_connections, decision_service_sql_connections, decision_types
     )
     proposal = _submit_first_proposal(
-        decision_service_sql_connections, decision_types, run_id, clock
+        decision_service_sql_connections,
+        tool_gateway_sql_connections,
+        decision_types,
+        run_id,
+        clock,
     )
     connection = decision_service_sql_connections()
     try:
@@ -448,6 +457,7 @@ def test_first_run_actions_are_cancelled_when_decision_ends(
 def test_first_run_actions_are_cancelled_when_version_is_superseded(
     workflow_host_sql_connections: Callable[[], mssql_python.Connection],
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     action_executor_sql_connections: Callable[[], mssql_python.Connection],
     decision_types: dict[tuple[str, int], dict[str, Any]],
 ) -> None:
@@ -456,7 +466,11 @@ def test_first_run_actions_are_cancelled_when_version_is_superseded(
         workflow_host_sql_connections, decision_service_sql_connections, decision_types
     )
     proposal = _submit_first_proposal(
-        decision_service_sql_connections, decision_types, run_id, clock
+        decision_service_sql_connections,
+        tool_gateway_sql_connections,
+        decision_types,
+        run_id,
+        clock,
     )
     connection = decision_service_sql_connections()
     try:
@@ -479,6 +493,7 @@ def test_first_run_actions_are_cancelled_when_version_is_superseded(
 def test_except_option_keeps_first_run_action(
     workflow_host_sql_connections: Callable[[], mssql_python.Connection],
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     decision_types: dict[tuple[str, int], dict[str, Any]],
 ) -> None:
     """Keep the approved option's action while cancelling other first-run actions."""
@@ -507,7 +522,11 @@ def test_except_option_keeps_first_run_action(
     other_connection.commit()
     other_connection.close()
     submitted = _submit_first_proposal(
-        decision_service_sql_connections, decision_types, run_id, clock
+        decision_service_sql_connections,
+        tool_gateway_sql_connections,
+        decision_types,
+        run_id,
+        clock,
     )
     cancellation_connection = decision_service_sql_connections()
     try:
