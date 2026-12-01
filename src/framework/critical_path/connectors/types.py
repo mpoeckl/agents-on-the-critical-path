@@ -83,6 +83,8 @@ class SourceChange(_ConnectorModel):
     version_before: str = Field(min_length=1)
     version_after: str = Field(min_length=1)
     committed_at: AwareDatetime
+    label: Label
+    reference_field: str | None = Field(default=None, min_length=1)
 
 
 class ChangeBatch(_ConnectorModel):

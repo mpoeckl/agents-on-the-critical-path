@@ -22,7 +22,8 @@ identity. Queries select object IDs and apply the organisational unit, data
 class and restrictions in the supplied access scope. Results include provenance
 and labels. The feed returns the changes after a position in bounded batches
 (500 by default), in position order, including older source versions for the
-consumer to report rather than apply. Feed processing
+consumer to report rather than apply. The workflow host consumes the feed for signal intake.
+Feed processing
 and its idempotent inbox belong to the consumer.
 
 Read-back selects commits by hand-off reference or by objects and time window,
@@ -39,12 +40,12 @@ a real system of record records the author itself.
 All routes require an audience-bound Kubernetes service account bearer token.
 The permission matrix is:
 
-| Route | decision-service | tool-gateway |
-| --- | --- | --- |
-| `POST /internal/v1/connectors/read` | Allowed | Allowed |
-| `POST /internal/v1/connectors/changes` | Allowed | Allowed |
-| `POST /internal/v1/connectors/read-back` | Allowed | Refused |
-| `POST /internal/v1/connectors/validate` | Refused | Allowed |
+| Route | decision-service | tool-gateway | workflow-host |
+| --- | --- | --- | --- |
+| `POST /internal/v1/connectors/read` | Allowed | Allowed | Refused |
+| `POST /internal/v1/connectors/changes` | Allowed | Allowed | Allowed |
+| `POST /internal/v1/connectors/read-back` | Allowed | Refused | Refused |
+| `POST /internal/v1/connectors/validate` | Refused | Allowed | Refused |
 
 Other units are refused. `/healthz` and `/readyz` are unauthenticated. Requests
 use the framework connector models: `read` accepts `query` and `scope`, `changes`
@@ -60,8 +61,8 @@ the records that the access scope passed by the caller covers: the tool gateway
 passes the scope of the run token that it verified, and the decision service passes
 the scope that it recorded for the run or the approver
 ([access scope](../../../docs/04-agent-and-rules-framework.md#413-access-scope)).
-The change feed returns object identifiers, versions and commit times, without
-field values. The read-back returns the changed fields of every candidate; only the
+The change feed returns object identifiers, versions, commit times, labels and any hand-off
+reference, without field values. The read-back returns the changed fields of every candidate; only the
 decision service calls it, under its own identity, and the Decision API applies the
 access rules of each person to what it shows
 ([design rules](../../../docs/10-api-reference.md#101-design-rules)).
