@@ -334,6 +334,8 @@ These interfaces are not offered to client applications. Extensions implement or
 | Action requests | `action-executor` | `workflow-host` and `decision-service` write action requests to a table in the operational store, in the same transaction as their state change; the executor reads them | Request with key and expiry time (`expiresAt`), cancel by key, status by key; a cancellation is final |
 | Exchange envelope | `boundary-gateway`, `exchange-relay` | Both zones | CloudEvents envelope over Service Bus ([zone exchange](07-zone-exchange.md)) |
 
+Internal interfaces answer errors with the problem details of [section 10.3](#103-decision-api). A refusal for which section 10.3 has no type, for example a run for a suspended decision type, answers `409` with the outcome code of the refusal as its type (`refused:suspended`), so that the caller can record it as the outcome of its step.
+
 ---
 
 Reviewed and curated with the help of AI.
