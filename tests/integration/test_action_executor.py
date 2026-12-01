@@ -22,6 +22,7 @@ from critical_path.actions import (
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import new_id
+from critical_path.decision_log import evidence
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases, proposals, runs, supersession, switches
 from critical_path.decisions.config import load_decision_types
@@ -226,6 +227,27 @@ def _submit_first_proposal(
     )
     connection = connection_factory()
     try:
+        cursor = connection.cursor()
+        run = cursor.execute(
+            "SELECT r.case_id, c.organisational_unit, c.decision_type "
+            "FROM ops.run r JOIN ops.[case] c ON c.case_id = r.case_id WHERE r.run_id = ?",
+            run_id,
+        ).fetchone()
+        if run is None:
+            raise AssertionError("Expected the proposal run to exist")
+        for citation in proposal["citations"]:
+            if evidence.get(cursor, citation["hash"]) is None:
+                citation["hash"] = evidence.put(
+                    cursor,
+                    content={"source": citation["source"]},
+                    kind="cited-excerpt",
+                    data_class="DC1",
+                    access_attributes={"unit": str(run[1]), "restrictions": []},
+                    case_id=str(run[0]),
+                    decision_type=str(run[2]).split("@", 1)[0],
+                    retention_rule="integration-retention",
+                    retain_until=datetime.now(UTC) + timedelta(days=3650),
+                )
         return proposals.submit(
             connection,
             run_id=run_id,

@@ -175,7 +175,7 @@ def _ensure_citation_evidence(
                 data_class="DC1",
                 access_attributes={"unit": str(run[1]), "restrictions": []},
                 case_id=str(run[0]),
-                decision_type=str(run[2]),
+                decision_type=str(run[2]).split("@", 1)[0],
                 retention_rule="integration-retention",
                 retain_until=datetime.now(UTC) + timedelta(days=3650),
             )

@@ -496,7 +496,7 @@ def test_authorisation_run_registration_and_proposal_replay(
             data_class="DC1",
             access_attributes={"unit": "unit-a", "restrictions": []},
             case_id=case_id,
-            decision_type="hello-decision@1",
+            decision_type="hello-decision",
             retention_rule="integration-retention",
             retain_until=datetime.now(UTC) + timedelta(days=1),
         )
