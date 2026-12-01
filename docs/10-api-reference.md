@@ -165,7 +165,7 @@ Approver, committer and escalation owner are the roles that the decision type na
 | `GET /evidence/{hash}` | One evidence item, if the caller may see every cited source; a deleted item returns its deletion record | Approver (own decisions), auditor |
 | `GET /log/records` | Audit records filtered by correlation, case, decision, action or event type | Auditor; approver for own decisions; records manager for retention and legal hold records |
 | `POST /log/exports` | Start an audit export of a scope as of a time (default: now); returns an export resource ([audit export](06-decision-log-and-observability.md#68-access-queries-and-export)) | Auditor |
-| `GET /log/exports/{exportId}` | Status and download of a signed export bundle | Auditor |
+| `GET /log/exports/{exportId}` | Status of the export and, once it is completed, the signed export bundle | Auditor |
 | `GET /log/verifications/latest` | Result of the latest ledger and chain verification | Auditor, operator |
 | `GET /log/actor-references/{actorRef}` | Resolve an actor reference to the directory object ID of the person, from which a client application shows the name; each call is recorded as `actor-reference.resolved` | Auditor; approver and committer for the actors of their own decisions |
 | `DELETE /log/actor-references/{actorRef}` | Erase the mapping of an actor reference under the erasure rule named by the parameter `rule`; refused under a legal hold; appends `actor-reference.erased` with the reference and the rule | Records manager |
