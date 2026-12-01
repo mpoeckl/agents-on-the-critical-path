@@ -161,9 +161,9 @@ def test_scoring_supported_and_wrong_rank(hello: EvaluationSet) -> None:
     assert result.outcome == {
         "code": "proposal",
         "options": [
-            {"rank": 1, "feasible": True, "reasons": []},
-            {"rank": 2, "feasible": True, "reasons": ["near-limit"]},
-            {"rank": None, "feasible": False, "reasons": ["over-limit"]},
+            {"optionId": "OPT-1", "rank": 1, "feasible": True, "reasons": []},
+            {"optionId": "OPT-2", "rank": 2, "feasible": True, "reasons": ["near-limit"]},
+            {"optionId": "OPT-3", "rank": None, "feasible": False, "reasons": ["over-limit"]},
         ],
     }
     assert observation.proposal is not None

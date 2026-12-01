@@ -147,6 +147,7 @@ def score(case: Case, observation: Observation) -> RunRecord:
         "code": observation.outcome,
         "options": [
             {
+                "optionId": option.get("optionId"),
                 "rank": option.get("rank"),
                 "feasible": option.get("feasible"),
                 "reasons": [
