@@ -138,6 +138,142 @@ def test_invoke_maps_transport_errors_to_content_free_failure(token):
     assert "sensitive transport detail" not in str(error.value)
 
 
+def test_validate_uses_service_identity_and_preserves_reference_order(token):
+    requests = []
+    answer = {
+        "valid": True,
+        "objects": [
+            {"objectId": item, "version": "3", "organisationalUnit": "team"}
+            for item in ("two", "one")
+        ],
+    }
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, json=answer)
+
+    client = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+    gateway = ToolGatewayClient("https://gateway/base", "unused", client=client)
+    assert gateway.validate("workflow@1", ["two", "one"], "reporter") == answer
+    request = requests[0]
+    assert request.url.path == "/base/internal/v1/validations"
+    assert request.headers["Authorization"].split()[-1] == "first"
+    assert "Run-Token" not in request.headers
+    assert json.loads(request.content) == {
+        "workflow": "workflow@1",
+        "objectIds": ["two", "one"],
+        "sender": "reporter",
+    }
+
+
+@pytest.mark.parametrize("outcome", ["not-found", "sender-refused", "units-differ"])
+def test_validate_returns_rejection_outcomes(token, outcome):
+    result = {"valid": False, "outcome": outcome}
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=result))
+    )
+    assert (
+        ToolGatewayClient("https://gateway", "unused", client=client).validate(
+            "workflow@1", ["one"], "reporter"
+        )
+        == result
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"valid": 1, "objects": []},
+        {"valid": False, "outcome": "unknown"},
+        {"valid": False, "outcome": "not-found", "record": "private"},
+        {"valid": True, "objects": []},
+        {
+            "valid": True,
+            "objects": [{"objectId": "other", "version": "1", "organisationalUnit": "team"}],
+        },
+        {
+            "valid": True,
+            "objects": [
+                {"objectId": "one", "version": "1", "organisationalUnit": "team", "fields": {}}
+            ],
+        },
+    ],
+)
+def test_validate_rejects_malformed_or_content_bearing_results(token, answer):
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=answer))
+    )
+    with pytest.raises(ContentFreeError, match="validation-unavailable"):
+        ToolGatewayClient("https://gateway", "unused", client=client).validate(
+            "workflow@1", ["one"], "reporter"
+        )
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (302, "validation-unavailable"),
+        (401, "authentication-failed"),
+        (403, "refused:manifest"),
+        (503, "validation-unavailable"),
+    ],
+)
+def test_validate_handles_http_failures_without_redirects(token, status, code):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(
+            status,
+            headers={"Location": "https://elsewhere"},
+            json={"type": "urn:problem:refused:manifest", "detail": "private"},
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+    with pytest.raises(ContentFreeError, match=code) as error:
+        ToolGatewayClient("https://gateway", "unused", client=client).validate(
+            "workflow@1", ["one"], "reporter"
+        )
+    assert "private" not in str(error.value)
+    assert len(requests) == 1
+
+
+def test_validate_normalises_transport_and_auth_failures(token, monkeypatch):
+    def fail(request):
+        raise httpx.ConnectError("private", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(fail))
+    gateway = ToolGatewayClient("https://gateway", "unused", client=client)
+    with pytest.raises(ContentFreeError, match="validation-unavailable"):
+        gateway.validate("workflow@1", ["one"], "reporter")
+    monkeypatch.setattr(
+        "critical_path.security.in_cluster.projected_token",
+        lambda path: (_ for _ in ()).throw(ContentFreeError("authentication-failed")),
+    )
+    with pytest.raises(ContentFreeError, match="validation-unavailable"):
+        gateway.validate("workflow@1", ["one"], "reporter")
+
+
+@pytest.mark.parametrize(
+    ("workflow", "ids", "sender"),
+    [
+        ("", ["one"], "a"),
+        ("w", [], "a"),
+        ("w", [""], "a"),
+        ("w", ["one"] * 11, "a"),
+        ("w", ["one"], "  "),
+        ("w", "one", "a"),
+    ],
+)
+def test_validate_refuses_invalid_arguments(token, workflow, ids, sender):
+    gateway = ToolGatewayClient("https://gateway", "unused")
+    try:
+        with pytest.raises(ContentFreeError, match="validation"):
+            gateway.validate(workflow, ids, sender)
+    finally:
+        gateway.close()
+
+
 @pytest.mark.parametrize(
     "url",
     ["http://gateway", "https://user" + "@gateway", "https://gateway/?q=1", "https://g/#f"],

@@ -28,6 +28,7 @@ def _receive(
     data_class: str = "DC1",
     restrictions: tuple[str, ...] = (),
     message: dict[str, object] | None = None,
+    message_type: str = "example.received",
 ) -> str:
     connection = connection_factory()
     try:
@@ -36,7 +37,7 @@ def _receive(
             source=source,
             message_id=message_id,
             message_hash=content_hash(message or {"value": message_id}),
-            message_type="example.received",
+            message_type=message_type,
             data_class=data_class,
             restrictions=restrictions,
             session_id=session_id,
@@ -57,6 +58,7 @@ def _claim(
     source: str,
     now: datetime,
     lease_seconds: int = 60,
+    message_types: list[str] | None = None,
 ) -> inbox.InboxEntry | None:
     connection = connection_factory()
     return inbox.claim(
@@ -65,6 +67,7 @@ def _claim(
         now=now,
         lease_seconds=lease_seconds,
         source=source,
+        message_types=message_types,
     )
 
 
@@ -82,6 +85,59 @@ def _complete(
     except Exception:
         connection.rollback()
         raise
+
+
+def test_filtered_claim_preserves_order_across_types(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    source = f"urn:test:{uuid4().hex}"
+    session = f"session-{uuid4().hex}"
+    earlier_id, later_id, other_id = (new_id(IdPrefix.MESSAGE) for _ in range(3))
+    for identifier, offset, message_type, session_id in (
+        (earlier_id, 0, "earlier", session),
+        (later_id, 1, "selected", session),
+        (other_id, 2, "selected", session + "-other"),
+    ):
+        _receive(
+            unit_sql_connections["boundary-gateway"],
+            source=source,
+            message_id=identifier,
+            now=NOW + timedelta(seconds=offset),
+            session_id=session_id,
+            message_type=message_type,
+        )
+    workflow = unit_sql_connections["workflow-host"]
+    later = NOW + timedelta(seconds=3)
+    assert _claim(workflow, holder="processor", source=source, now=later, message_types=[]) is None
+    assert (
+        _claim(
+            workflow,
+            holder="processor",
+            source=source,
+            now=later,
+            message_types=["selected' OR 1=1 --"],
+        )
+        is None
+    )
+    other = _claim(
+        workflow, holder="processor", source=source, now=later, message_types=["selected"]
+    )
+    assert other is not None and other.message_id == other_id
+    _complete(workflow, other, now=later)
+    assert (
+        _claim(workflow, holder="processor", source=source, now=later, message_types=["selected"])
+        is None
+    )
+    earlier = _claim(
+        workflow, holder="processor", source=source, now=later, message_types=["earlier"]
+    )
+    assert earlier is not None and earlier.message_id == earlier_id
+    _complete(workflow, earlier, now=later)
+    selected = _claim(
+        workflow, holder="processor", source=source, now=later, message_types=["selected"]
+    )
+    assert selected is not None and selected.message_id == later_id
+    _complete(workflow, selected, now=later)
 
 
 def test_boundary_receipt_preserves_label_and_refuses_changed_message(
