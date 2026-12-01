@@ -39,28 +39,6 @@ BEGIN
 END
 GO
 
--- Run insertion and trigger insertion serialise on the case, including direct SQL inserts.
-CREATE OR ALTER TRIGGER ops.insert_run ON ops.run
-WITH EXECUTE AS OWNER
-INSTEAD OF INSERT
-AS
-BEGIN
-    SET NOCOUNT ON;
-    DECLARE @locked bigint;
-    SELECT @locked = COUNT_BIG(*)
-    FROM ops.[case] AS c WITH (UPDLOCK, HOLDLOCK)
-    INNER JOIN inserted AS i ON i.case_id = c.case_id;
-
-    INSERT INTO ops.run (
-        run_id, case_id, decision_type, decision_id, workflow, agent, access_scope, budgets,
-        run_request_id, input_snapshot_hash, started_at
-    )
-    SELECT run_id, case_id, decision_type, decision_id, workflow, agent, access_scope, budgets,
-           run_request_id, input_snapshot_hash, started_at
-    FROM inserted;
-END
-GO
-
 CREATE OR ALTER TRIGGER ops.insert_case_trigger ON ops.case_trigger
 WITH EXECUTE AS OWNER
 INSTEAD OF INSERT

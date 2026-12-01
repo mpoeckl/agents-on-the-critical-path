@@ -163,6 +163,7 @@ def open_run(
         )
     except (KeyError, TypeError, ValueError):
         raise ContentFreeError("validation") from None
+    # Serialise run opening with insertion of a case trigger.
     case = _lock_case(cursor, case_id)
     if case[0] == "Closed":
         raise ContentFreeError("state-conflict")
