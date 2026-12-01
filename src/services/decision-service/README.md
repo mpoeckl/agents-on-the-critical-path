@@ -21,9 +21,11 @@ Holds the authoritative state of every decision and offers the Decision API and 
 
 The user-facing Decision API includes decision listing, detail and proposal
 version reads, approval, consent and rejection commands, person-scoped run
-requests, and run traces. Commands require `If-Match` and an `Idempotency-Key`.
-Proposal versions and trace evidence references are returned only to callers
-with the required roles and access scope.
+requests, run traces, evidence reads, audit record queries and exports,
+verification results, actor reference resolution and erasure, and legal holds.
+Commands require `If-Match` and an `Idempotency-Key` where specified. Proposal
+versions withhold inaccessible elements, and evidence content is returned only
+to callers with the required roles and current access scope.
 
 | Method | Route |
 | --- | --- |
@@ -35,6 +37,15 @@ with the required roles and access scope.
 | `POST` | `/api/v1/decisions/{decisionId}/rejections` |
 | `POST` | `/api/v1/cases/{caseId}/runs` |
 | `GET` | `/api/v1/runs/{runId}/trace` |
+| `GET` | `/api/v1/evidence/{hash}` |
+| `GET` | `/api/v1/log/records` |
+| `POST` | `/api/v1/log/exports` |
+| `GET` | `/api/v1/log/exports/{exportId}` |
+| `GET` | `/api/v1/log/verifications/latest` |
+| `GET` | `/api/v1/log/actor-references/{actorRef}` |
+| `DELETE` | `/api/v1/log/actor-references/{actorRef}?rule={rule}` |
+| `POST` | `/api/v1/log/legal-holds` |
+| `DELETE` | `/api/v1/log/legal-holds/{holdId}` |
 
 ## Decision API foundations
 
@@ -65,8 +76,11 @@ The service starts without a database, configuration directory or run-token key.
 Readiness remains false until the database and released configuration are
 available. Background intervals are configured by
 `EVENT_SEQUENCE_INTERVAL_SECONDS`, `DECISION_EXPIRY_INTERVAL_SECONDS` (default
-`30` seconds) and `PURGE_INTERVAL_SECONDS`; event retention uses
-`EVENT_RETENTION_DAYS`.
+`30` seconds), `AUDIT_EXPORT_INTERVAL_SECONDS` (default `5` seconds) and
+`PURGE_INTERVAL_SECONDS`; event retention uses `EVENT_RETENTION_DAYS`.
+Audit exports use the latest stored verification result, `DIGEST_STORE_DIRECTORY`,
+`AUDIT_EXPORT_KEY_FILE` and `AUDIT_EXPORT_KEY_ID`. Missing verification results,
+signing keys or digest storage fail an export without affecting readiness.
 
 Run `uv run --package decision-service python -m decision_service` from the repository
 root. `PORT` sets the listening port (default `8000`). `/healthz` reports process

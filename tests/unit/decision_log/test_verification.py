@@ -13,7 +13,9 @@ from critical_path.decision_log.export import Ed25519Signer, export_bundle, veri
 from critical_path.decision_log.records import AuditRecord, record_hash
 from critical_path.decision_log.verification import (
     VerificationResult,
+    latest_result,
     records_from_rows,
+    store_result,
     verify_chain,
 )
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -131,6 +133,53 @@ class FakeDigestCursor:
 
     def fetchone(self) -> tuple[object, ...]:
         return (self.digest,)
+
+
+class FakeResultCursor:
+    def __init__(self) -> None:
+        self.row: tuple[object, ...] | None = None
+        self.parameters: tuple[object, ...] = ()
+        self.operation = ""
+
+    def execute(self, operation: str, *parameters: object) -> FakeResultCursor:
+        self.operation = operation
+        self.parameters = parameters
+        return self
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        return self.row
+
+
+def test_verification_result_store_and_latest_read_only_metadata() -> None:
+    cursor = FakeResultCursor()
+    result = VerificationResult(
+        False,
+        12,
+        3,
+        ("changed-record",),
+        ("case-00000000000000000000000000",),
+        "2026-11-30T09:41:07.000Z",
+    )
+
+    store_result(cursor, result)
+
+    assert "INSERT INTO log.verification_result" in cursor.operation
+    assert cursor.parameters[1:4] == (False, 12, 3)
+    assert cursor.parameters[4:] == (
+        '["changed-record"]',
+        '["case-00000000000000000000000000"]',
+    )
+    cursor.row = (
+        "2026-11-30T09:41:07+00:00",
+        False,
+        12,
+        3,
+        '["changed-record"]',
+        '["case-00000000000000000000000000"]',
+    )
+
+    assert latest_result(cursor) == result
+    assert "ORDER BY verification_id DESC" in cursor.operation
 
 
 def test_verify_chain_accepts_valid_chain_and_reports_mutation_gap_and_fork() -> None:

@@ -409,6 +409,11 @@ def _approver_authorised(
     try:
         label_data = proposal["label"]
         label = Label(DataClass[label_data["dataClass"]], frozenset(label_data["restrictions"]))
+        citations = proposal["citations"]
+        if not isinstance(citations, list) or not all(
+            isinstance(item, dict) and isinstance(item.get("hash"), str) for item in citations
+        ):
+            return False
     except (KeyError, TypeError, ValueError):
         return False
     return eligible(
@@ -419,6 +424,7 @@ def _approver_authorised(
         label=label,
         decision_type=config,
         role=config["approverMapping"]["role"],
+        cited_hashes=tuple(item["hash"] for item in citations),
     )
 
 

@@ -1,7 +1,8 @@
 """Tests for the decision service readiness check in section 15.5."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from critical_path.core.errors import ContentFreeError
@@ -10,6 +11,7 @@ from critical_path.security.labels import DataClass
 from critical_path.security.run_tokens import LocalRunTokenKeys, RunTokenClaims, issue, verify
 from critical_path.security.scope import AccessScope
 from critical_path.security.service_tokens import ServiceIdentity
+from critical_path.security.user_tokens import UserIdentity
 from decision_service import app, routes
 from fastapi.testclient import TestClient
 
@@ -306,3 +308,152 @@ def test_internal_run_registration_idempotency_and_refusal_retry(
     monkeypatch.setattr(routes.runs, "open_run", open_run)
     retried = client.post("/internal/v1/runs", headers=refused_key, json=body)
     assert retried.status_code == 201
+
+
+def _client_for_roles(roles: frozenset[str]) -> TestClient:
+    class FakeUserValidator:
+        def validate(self, token: str) -> UserIdentity:
+            return UserIdentity(
+                "person-id",
+                roles,
+                {"unit": ("unit-a",), "clearance": "DC4"},
+                datetime.now(UTC) + timedelta(minutes=2),
+            )
+
+    client = TestClient(app.create())
+    client.app.state.user_validator = FakeUserValidator()
+    return client
+
+
+def test_committer_role_does_not_authorise_audit_record_listing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _client_for_roles(frozenset({"HelloCommitter"}))
+    for config in client.app.state.decision_types.values():
+        config["committerRole"] = "HelloCommitter"
+    connection = Mock()
+    client.app.state.connection_factory = Mock(return_value=connection)
+    access_denied = Mock()
+    monkeypatch.setattr(routes, "_access_denied", access_denied)
+
+    response = client.get(
+        "/api/v1/log/records",
+        headers={"Authorization": "Bearer " + "test-token"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["type"] == "urn:problem:forbidden"
+    access_denied.assert_called_once()
+    connection.commit.assert_called_once()
+
+
+def test_actor_erasure_rejects_an_invalid_rule_before_database_access() -> None:
+    client = _client_for_roles(frozenset({"RecordsManager"}))
+    connection_factory = Mock()
+    client.app.state.connection_factory = connection_factory
+    actor_ref = new_id(IdPrefix.ACTOR_REFERENCE)
+
+    response = client.delete(
+        f"/api/v1/log/actor-references/{actor_ref}",
+        headers={"Authorization": "Bearer " + "test-token"},
+        params={"rule": "INVALID"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["type"] == "urn:problem:validation"
+    connection_factory.assert_not_called()
+
+
+def test_audit_record_page_bounds_examined_rows_and_returns_continuation() -> None:
+    class BatchCursor:
+        def __init__(self) -> None:
+            self.batches = [
+                [_audit_row(sequence) for sequence in range(start, start + 200)]
+                for start in range(1, 1001, 200)
+            ]
+            self.calls: list[tuple[str, tuple[object, ...]]] = []
+
+        def execute(self, query: str, *parameters: object) -> "BatchCursor":
+            self.calls.append((query, parameters))
+            return self
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return self.batches.pop(0)
+
+    class BatchConnection:
+        def __init__(self) -> None:
+            self.db_cursor = BatchCursor()
+
+        def cursor(self) -> BatchCursor:
+            return self.db_cursor
+
+        def close(self) -> None:
+            return None
+
+    client = _client_for_roles(frozenset({"HelloApprover"}))
+    connection = BatchConnection()
+    client.app.state.connection_factory = lambda: connection
+
+    response = client.get(
+        "/api/v1/log/records",
+        headers={"Authorization": "Bearer " + "test-token"},
+        params={"limit": 50},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert len(connection.db_cursor.calls) == 5
+    assert all("SELECT TOP (?)" in query for query, _ in connection.db_cursor.calls)
+    assert all(
+        parameters[0] == routes._AUDIT_RECORD_BATCH_SIZE
+        for _, parameters in connection.db_cursor.calls
+    )
+    assert [parameters[1] for _, parameters in connection.db_cursor.calls] == [
+        0,
+        200,
+        400,
+        600,
+        800,
+    ]
+    continuation = parse_qs(urlsplit(response.json()["next"]).query)["cursor"][0]
+    filters = {
+        "correlationId": None,
+        "caseId": None,
+        "decisionId": None,
+        "actionId": None,
+        "eventType": None,
+    }
+    assert (
+        routes.decode_cursor(continuation, routes.filter_digest(filters, "record_sequence"))
+        == "1000"
+    )
+
+
+def _audit_row(sequence: int) -> tuple[object, ...]:
+    return (
+        sequence,
+        f"ar-{sequence:026d}",
+        "unit:decision-service",
+        "2026-11-30T00:00:00.000Z",
+        None,
+        None,
+        "test.event",
+        "local",
+        "cor-test",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        '{"type":"system","ref":"system"}',
+        None,
+        None,
+        "{}",
+        "[]",
+        "recorded",
+        None,
+        None,
+        None,
+    )

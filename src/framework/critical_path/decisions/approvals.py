@@ -503,6 +503,7 @@ def record_approval(
                 label=label,
                 decision_type=config,
                 role=requirement["role"],
+                cited_hashes=tuple(citation["hash"] for citation in proposal.get("citations", [])),
             ):
                 selected = requirement, kind
                 break
@@ -806,6 +807,7 @@ def record_rejection(
         label=label,
         decision_type=config,
         role=role,
+        cited_hashes=tuple(citation["hash"] for citation in proposal.get("citations", [])),
     ):
         _security_refusal(
             cursor,

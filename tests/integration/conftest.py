@@ -13,7 +13,13 @@ from uuid import uuid4
 import mssql_python
 import pytest
 from azure.servicebus import ServiceBusClient
+from connector_host.app import create as create_connector_app
+from connector_host.sample import SqlReadConnector
+from critical_path.connectors import ConnectorClient
 from critical_path.core.migrations import apply_migrations
+from fastapi.testclient import TestClient
+
+from tests.integration.decision_test_support import ConnectorServiceValidator
 
 ENV_FILE = Path(__file__).resolve().parents[2] / "deploy" / "inner-loop" / ".env"
 MIGRATION_DIRECTORY = Path(__file__).resolve().parents[2] / "db" / "local"
@@ -29,6 +35,26 @@ EMULATOR_CONNECTION = (
     "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;"
     "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
 )
+
+
+@pytest.fixture
+def protocol_connectors(
+    connector_host_sql_connections: Callable[[], mssql_python.Connection],
+    tmp_path: Path,
+) -> Iterator[ConnectorClient]:
+    """Provide the sample protocol connector for hand-off integration tests."""
+    token_file = tmp_path / "connector-token"
+    token_file.write_text("service-token", encoding="utf-8")
+    app = create_connector_app(
+        connector=SqlReadConnector(connector_host_sql_connections),
+        service_validator=ConnectorServiceValidator(),
+    )
+    with TestClient(app, base_url="https://connector-host") as client:
+        connector_client = ConnectorClient("https://connector-host", token_file, client=client)
+        try:
+            yield connector_client
+        finally:
+            connector_client.close()
 
 
 @pytest.fixture(scope="session")

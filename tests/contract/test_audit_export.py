@@ -150,7 +150,9 @@ def validator() -> Draft202012Validator:
                 {
                     "database_name": "test-database",
                     "block_id": 1,
-                    "hash": "a" * 64,
+                    "hash": "0x" + "a" * 64,
+                    "last_transaction_commit_time": "2026-11-30T09:40:00Z",
+                    "digest_time": "2026-11-30T09:41:00Z",
                     "location": "file:///digests/1.json",
                 }
             ],
@@ -160,14 +162,22 @@ def validator() -> Draft202012Validator:
             True,
         ),
         (
-            [{"database_name": "test-database", "block_id": "1", "hash": "a" * 64}],
+            [
+                {
+                    "database_name": "test-database",
+                    "block_id": "1",
+                    "hash": "0x" + "a" * 64,
+                    "last_transaction_commit_time": "2026-11-30T09:40:00Z",
+                    "digest_time": "2026-11-30T09:41:00Z",
+                }
+            ],
             2,
             False,
             True,
             False,
         ),
         (
-            [{"database_name": "test-database", "block_id": 1}],
+            [],
             None,
             False,
             False,
@@ -242,9 +252,28 @@ def test_export_truncated_chain_fails_verification(validator: Draft202012Validat
 def test_export_uses_latest_digest_of_its_database(validator: Draft202012Validator) -> None:
     bundle, _ = make_bundle(
         [
-            {"database_name": "test-database", "block_id": 1},
-            {"database_name": "another-database", "block_id": 10},
-            {"database_name": "test-database", "block_id": 2, "location": "memory://2"},
+            {
+                "database_name": "test-database",
+                "block_id": 1,
+                "hash": "0x" + "a" * 64,
+                "last_transaction_commit_time": "2026-11-30T09:40:00Z",
+                "digest_time": "2026-11-30T09:41:00Z",
+            },
+            {
+                "database_name": "another-database",
+                "block_id": 10,
+                "hash": "0x" + "b" * 64,
+                "last_transaction_commit_time": "2026-11-30T09:40:00Z",
+                "digest_time": "2026-11-30T09:41:00Z",
+            },
+            {
+                "database_name": "test-database",
+                "block_id": 2,
+                "hash": "0x" + "c" * 64,
+                "last_transaction_commit_time": "2026-11-30T09:40:00Z",
+                "digest_time": "2026-11-30T09:41:00Z",
+                "location": "memory://2",
+            },
         ],
         block_id=2,
     )
@@ -255,20 +284,23 @@ def test_export_uses_latest_digest_of_its_database(validator: Draft202012Validat
     assert bundle["ledgerAnchor"]["notYetCovered"] == []
 
 
-def test_export_rejects_unknown_digest_fields(validator: Draft202012Validator) -> None:
+def test_export_allows_digest_extensions_and_requires_every_ledger_field(
+    validator: Draft202012Validator,
+) -> None:
     bundle, _ = make_bundle(
         [
             {
                 "database_name": "test-database",
                 "block_id": 1,
                 "hash": "0x" + "A" * 64,
-                "last_transaction_commit_time": "2026-11-30T09:40:00.0000000",
-                "digest_time": "2026-11-30T09:41:00.0000000",
+                "last_transaction_commit_time": "2026-11-30T09:40:00Z",
+                "digest_time": "2026-11-30T09:41:00Z",
+                "future_field": "ledger-defined",
             }
         ]
     )
     validator.validate(bundle)
-    unexpected, _ = make_bundle(
+    missing_hash, _ = make_bundle(
         [{"database_name": "test-database", "block_id": 1, "unexpected": "not permitted"}]
     )
-    assert not validator.is_valid(unexpected)
+    assert not validator.is_valid(missing_hash)

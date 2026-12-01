@@ -8,6 +8,7 @@ def test_generated_ids_match_format_and_prefix() -> None:
     assert is_generated_id(value, IdPrefix.CASE)
     assert not is_generated_id(value, IdPrefix.RUN)
     assert len(value.split("-", maxsplit=1)[1]) == 26
+    assert is_generated_id(new_id(IdPrefix.AUDIT_EXPORT), IdPrefix.AUDIT_EXPORT)
 
 
 def test_one_thousand_generated_ids_are_distinct() -> None:

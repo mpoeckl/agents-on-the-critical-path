@@ -60,6 +60,7 @@ def check(
     *,
     cursor: RequesterCursor | None = None,
     config: dict[str, Any] | None = None,
+    cited_hashes: tuple[str, ...] = (),
 ) -> bool:
     return eligible(
         cursor or RequesterCursor(),
@@ -69,6 +70,7 @@ def check(
         label=Label(DataClass.DC2, frozenset({"restricted"})),
         decision_type=config or BASE_CONFIG,
         role="Approver",
+        cited_hashes=cited_hashes,
     )
 
 
@@ -98,3 +100,8 @@ def test_attributes_can_be_disabled_but_mapping_clearance_and_restrictions_still
         "approverMapping": {**BASE_CONFIG["approverMapping"], "attributes": []},
     }
     assert check(person(units=(), clearance="DC2", restrictions=("restricted",)), config=config)
+
+
+def test_eligibility_requires_visibility_of_every_cited_evidence_item() -> None:
+    assert check(person(), cited_hashes=())
+    assert not check(person(), cited_hashes=("sha256:" + "1" * 64,))

@@ -332,6 +332,7 @@ paths:
       x-roles: [Auditor, Operator]
       responses:
         '200': { $ref: '#/components/responses/Verification' }
+        '404': { $ref: '#/components/responses/NotFound' }
         <<: *authenticated-errors
   /log/actor-references/{actorRef}:
     parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/ActorRef' } ]
@@ -347,6 +348,11 @@ paths:
     delete:
       operationId: eraseActorReference
       x-roles: [Records manager]
+      parameters:
+        - name: rule
+          in: query
+          required: true
+          schema: { $ref: '../common.schema.json#/$defs/outcomeCode' }
       description: Refused under a legal hold; records actor-reference.erased.
       responses:
         '204': { $ref: '#/components/responses/NoContent' }
@@ -515,7 +521,7 @@ components:
     Version: { name: version, in: path, required: true, schema: { type: integer, minimum: 1 } }
     ActionId: { name: actionId, in: path, required: true, schema: { type: string } }
     Hash: { name: hash, in: path, required: true, schema: { $ref: '../common.schema.json#/$defs/digest' } }
-    ExportId: { name: exportId, in: path, required: true, schema: { type: string } }
+    ExportId: { name: exportId, in: path, required: true, schema: { type: string, pattern: '^exp-[0-9A-HJKMNP-TV-Z]{26}$' } }
     ActorRef: { name: actorRef, in: path, required: true, schema: { type: string } }
     HoldId: { name: holdId, in: path, required: true, schema: { type: string } }
     DecisionTypeId: { name: id, in: path, required: true, schema: { type: string } }
@@ -662,12 +668,10 @@ components:
                   caseId: { type: string }
                   decisionId: { type: string }
                   actionId: { type: string }
-                  correlationId: { type: string }
                 oneOf:
                   - { required: [caseId] }
                   - { required: [decisionId] }
                   - { required: [actionId] }
-                  - { required: [correlationId] }
                 additionalProperties: false
               asOf: { type: string, format: date-time }
             additionalProperties: false
@@ -750,7 +754,7 @@ components:
       headers: *correlation-header
       content: { application/json: { schema: { $ref: '#/components/schemas/AuditRecordPage' } } }
     AuditExport:
-      description: Export status and, when available, the signed bundle or its download link.
+      description: Export status and, when available, the signed bundle.
       headers: *correlation-header
       content:
         application/json:
@@ -758,9 +762,15 @@ components:
             type: object
             required: [status]
             properties:
-              status: { type: string }
+              status: { type: string, enum: [pending, completed, failed] }
+              failure: { $ref: '../common.schema.json#/$defs/outcomeCode' }
               bundle: { $ref: '#/components/schemas/AuditExport' }
-              download: { type: string, format: uri-reference }
+            allOf:
+              - if: { properties: { status: { const: completed } }, required: [status] }
+                then: { required: [bundle] }
+              - if: { properties: { status: { const: failed } }, required: [status] }
+                then: { required: [failure] }
+            additionalProperties: false
     AuditExportAccepted:
       description: Export accepted; poll the resource identified by Location.
       headers:
@@ -770,9 +780,11 @@ components:
         application/json:
           schema:
             type: object
-            required: [status]
+            required: [exportId, status]
             properties:
-              status: { type: string }
+              exportId: { type: string, pattern: '^exp-[0-9A-HJKMNP-TV-Z]{26}$' }
+              status: { type: string, enum: [pending, completed, failed] }
+            additionalProperties: false
     DecisionType:
       description: Released decision type and current switches.
       headers: *correlation-header
@@ -788,15 +800,51 @@ components:
     Verification:
       description: Latest ledger and chain verification result.
       headers: *correlation-header
-      content: { application/json: { schema: { type: object } } }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [passed, recordCount, chainCount, failureCodes, failedChains, verifiedAt]
+            properties:
+              passed: { type: boolean }
+              recordCount: { type: integer, minimum: 0 }
+              chainCount: { type: integer, minimum: 0 }
+              failureCodes:
+                type: array
+                items: { $ref: '../common.schema.json#/$defs/outcomeCode' }
+              failedChains:
+                type: array
+                items: { type: string, minLength: 1 }
+              verifiedAt: { type: string, format: date-time }
+            additionalProperties: false
     ActorReference:
       description: Resolved identity.
       headers: *correlation-header
-      content: { application/json: { schema: { type: object } } }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [actorRef, directoryObjectId]
+            properties:
+              actorRef: { type: string, minLength: 1 }
+              directoryObjectId: { type: string, minLength: 1 }
+            additionalProperties: false
     LegalHold:
       description: Legal hold on a case or decision type.
       headers: *correlation-header
-      content: { application/json: { schema: { type: object } } }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [holdId]
+            properties:
+              holdId: { type: string, pattern: '^lh-[0-9A-HJKMNP-TV-Z]{26}$' }
+              caseId: { type: string, pattern: '^case-[0-9A-HJKMNP-TV-Z]{26}$' }
+              decisionType: { type: string, minLength: 1 }
+            oneOf:
+              - { required: [holdId, caseId] }
+              - { required: [holdId, decisionType] }
+            additionalProperties: false
     Agents:
       description: Released agent specifications and versions.
       headers: *correlation-header

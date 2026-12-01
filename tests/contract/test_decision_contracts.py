@@ -7,6 +7,9 @@ from typing import Any
 import pytest
 import yaml
 from critical_path.core.canonical import proposal_content_hash
+from critical_path.decision_log.access import proposal_for_caller
+from critical_path.security.labels import DataClass
+from critical_path.security.scope import AccessScope
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
@@ -305,6 +308,23 @@ def test_withheld_proposal_elements_are_marked(registry: Registry[Any]) -> None:
     assert check.is_valid(proposal)
     proposal["options"][0]["rationale"]["text"] = "Not withheld"
     assert not check.is_valid(proposal)
+
+
+def test_caller_proposal_representations_validate_against_the_contract(
+    registry: Registry[Any],
+) -> None:
+    proposal = load_json(DECISION / "examples/proposal-version.json")
+    check = validator("proposal-version", registry)
+    low_clearance = AccessScope(frozenset(), DataClass.DC1, frozenset())
+    hidden_label = proposal_for_caller(proposal, low_clearance, lambda _hash: None)
+    assert check.is_valid(hidden_label)
+    assert hidden_label["contentHash"] == proposal["contentHash"]
+
+    visible_label = AccessScope(frozenset(), DataClass.DC2, frozenset())
+    hidden_source = proposal_for_caller(proposal, visible_label, lambda _hash: None)
+    assert check.is_valid(hidden_source)
+    assert hidden_source["options"][0]["rationale"] == {"withheld": True}
+    assert hidden_source["contentHash"] == proposal["contentHash"]
 
 
 def test_rules_only_proposal_without_model_versions(registry: Registry[Any]) -> None:

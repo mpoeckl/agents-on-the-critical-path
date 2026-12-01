@@ -20,6 +20,7 @@ from critical_path.core.idempotency import (
     store_response,
 )
 from critical_path.core.ids import IdPrefix, new_id
+from critical_path.decision_log import evidence
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases, events
 from critical_path.security.run_tokens import LocalRunTokenKeys, verify
@@ -140,6 +141,7 @@ def test_event_stream_resumes_filters_scope_and_rejects_purged_position(
 ) -> None:
     service_connection = decision_service_sql_connections()
     try:
+        events.assign_positions(service_connection)
         start = events.head(service_connection.cursor())
     finally:
         service_connection.close()
@@ -381,6 +383,7 @@ def test_authorisation_run_registration_and_proposal_replay(
         )
     finally:
         state_connection.close()
+
     reader_headers = {"Authorization": "Bearer " + "reader"}
     current_switches = client.get(
         "/api/v1/decision-types/hello-decision", headers=reader_headers
@@ -485,6 +488,22 @@ def test_authorisation_run_registration_and_proposal_replay(
     for field in ("decisionId", "runId", "version", "contentHash", "label", "status"):
         submission.pop(field, None)
     submission["versions"].pop("agent", None)
+    evidence_connection = decision_service_sql_connections()
+    try:
+        submission["citations"][0]["hash"] = evidence.put(
+            evidence_connection.cursor(),
+            content={"source": "integration"},
+            kind="cited-excerpt",
+            data_class="DC1",
+            access_attributes={"unit": "unit-a", "restrictions": []},
+            case_id=case_id,
+            decision_type="hello-decision",
+            retention_rule="integration-retention",
+            retain_until=datetime.now(UTC) + timedelta(days=1),
+        )
+        evidence_connection.commit()
+    finally:
+        evidence_connection.close()
     submission["options"][0]["ruleResults"].append(
         {
             "ruleSet": "hello-limits@1.2.0",
@@ -519,14 +538,23 @@ def test_authorisation_run_registration_and_proposal_replay(
         f"{decision_path}/versions/{proposal.json()['version']}",
         headers={"Authorization": "Bearer " + "low-approver"},
     )
-    assert hidden_version.status_code == 403
-    assert hidden_version.json()["type"] == "urn:problem:evidence-not-visible"
+    assert hidden_version.status_code == 200
+    assert hidden_version.json()["options"] == [
+        {"optionId": "OPT-1", "withheld": True},
+        {"optionId": "OPT-2", "withheld": True},
+    ]
     hidden_source = client.get(
         f"{decision_path}/versions/{proposal.json()['version']}",
         headers=approver_headers,
     )
-    assert hidden_source.status_code == 403
-    assert hidden_source.json()["type"] == "urn:problem:evidence-not-visible"
+    assert hidden_source.status_code == 200
+    assert hidden_source.json()["citations"] == [
+        {
+            "source": "src:guidance-12",
+            "version": "4",
+            "hash": submission["citations"][0]["hash"],
+        }
+    ]
 
     approval_body = {
         "version": proposal.json()["version"],
@@ -865,3 +893,86 @@ def test_authorisation_run_registration_and_proposal_replay(
                 state_connection.commit()
             finally:
                 state_connection.close()
+
+
+@pytest.mark.integration
+def test_evidence_audit_records_and_idempotent_export(
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    clock = SystemClock()
+    correlation_id = new_id(IdPrefix.CORRELATION)
+    workflow_connection = workflow_host_sql_connections()
+    try:
+        case_id = cases.open_case(
+            workflow_connection.cursor(),
+            AuditWriter(clock),
+            clock,
+            "hello-decision@1",
+            "unit-a",
+            correlation_id,
+            (),
+            {"type": "workload", "ref": "workflow-host"},
+        )
+        workflow_connection.commit()
+    finally:
+        workflow_connection.close()
+
+    evidence_connection = decision_service_sql_connections()
+    try:
+        evidence_hash = evidence.put(
+            evidence_connection.cursor(),
+            content={"source": "integration"},
+            kind="input-snapshot",
+            data_class="DC1",
+            access_attributes={"unit": "unit-a", "restrictions": []},
+            case_id=None,
+            decision_type=None,
+            retention_rule="integration-retention",
+            retain_until=datetime.now(UTC) + timedelta(days=1),
+        )
+        evidence_connection.commit()
+    finally:
+        evidence_connection.close()
+
+    class FakeUserValidator:
+        def validate(self, token: str) -> UserIdentity:
+            return UserIdentity(
+                "auditor",
+                frozenset({"Auditor"}),
+                {"unit": ("unit-a",), "clearance": "DC4"},
+                datetime.now(UTC) + timedelta(minutes=2),
+            )
+
+    client = TestClient(decision_service_app.create())
+    client.app.state.connection_factory = decision_service_sql_connections
+    client.app.state.user_validator = FakeUserValidator()
+    headers = {"Authorization": "Bearer " + "auditor-token"}
+
+    evidence_response = client.get(f"/api/v1/evidence/{evidence_hash}", headers=headers)
+    assert evidence_response.status_code == 200
+    assert evidence_response.json()["content"] == {"source": "integration"}
+
+    records_response = client.get(
+        "/api/v1/log/records",
+        headers=headers,
+        params={"caseId": case_id, "eventType": "case.opened"},
+    )
+    assert records_response.status_code == 200
+    assert [record["eventType"] for record in records_response.json()["items"]] == ["case.opened"]
+
+    export_body = {"scope": {"caseId": case_id}}
+    export_headers = {
+        **headers,
+        "Idempotency-Key": "audit-export-" + uuid4().hex,
+    }
+    export_response = client.post("/api/v1/log/exports", headers=export_headers, json=export_body)
+    assert export_response.status_code == 202
+    repeated_response = client.post("/api/v1/log/exports", headers=export_headers, json=export_body)
+    assert repeated_response.status_code == 202
+    assert repeated_response.json() == export_response.json()
+
+    export_id = export_response.json()["exportId"]
+    status_response = client.get(f"/api/v1/log/exports/{export_id}", headers=headers)
+    assert status_response.status_code == 200
+    assert status_response.json() == {"status": "pending"}

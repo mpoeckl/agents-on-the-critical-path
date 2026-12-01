@@ -6,6 +6,7 @@ import json
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from critical_path.core.canonical import canonical_json
@@ -234,3 +235,65 @@ def verify(cursor: _Cursor, digest_store: DigestStore, clock: Clock) -> Verifica
         failed_chains=tuple(sorted(failed_chains)),
         verified_at=utc_timestamp(clock.now()),
     )
+
+
+def store_result(cursor: _Cursor, result: VerificationResult) -> None:
+    """Persist only content-free verification metadata for section 6.3."""
+    cursor.execute(
+        "INSERT INTO log.verification_result "
+        "(verified_at, passed, record_count, chain_count, failure_codes, failed_chains) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        result.verified_at,
+        result.passed,
+        result.record_count,
+        result.chain_count,
+        json.dumps(list(result.failure_codes), separators=(",", ":")),
+        json.dumps(list(result.failed_chains), separators=(",", ":")),
+    )
+
+
+def latest_result(cursor: _Cursor) -> VerificationResult | None:
+    """Read the latest content-free verification result for sections 6.3 and 6.8."""
+    row = cursor.execute(
+        "SELECT TOP (1) verified_at, passed, record_count, chain_count, "
+        "failure_codes, failed_chains FROM log.verification_result "
+        "ORDER BY verification_id DESC"
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        failure_codes = _json_value(row[4])
+        failed_chains = _json_value(row[5])
+        if (
+            not isinstance(failure_codes, list)
+            or not all(isinstance(value, str) for value in failure_codes)
+            or not isinstance(failed_chains, list)
+            or not all(isinstance(value, str) for value in failed_chains)
+        ):
+            raise ValueError
+        stored_time = row[0]
+        if isinstance(stored_time, str):
+            stored_time = datetime.fromisoformat(stored_time.replace("Z", "+00:00"))
+        if not isinstance(stored_time, datetime):
+            raise ValueError
+        verified_at = utc_timestamp(stored_time)
+        record_count = _optional_integer(row[2])
+        chain_count = _optional_integer(row[3])
+        if (
+            not isinstance(verified_at, str)
+            or not isinstance(row[1], bool | int)
+            or row[1] not in (0, 1)
+            or record_count is None
+            or chain_count is None
+        ):
+            raise ValueError
+        return VerificationResult(
+            passed=bool(row[1]),
+            record_count=record_count,
+            chain_count=chain_count,
+            failure_codes=tuple(failure_codes),
+            failed_chains=tuple(failed_chains),
+            verified_at=verified_at,
+        )
+    except (TypeError, ValueError):
+        raise ValueError("Invalid stored verification result") from None
