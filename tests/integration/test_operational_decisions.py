@@ -991,6 +991,14 @@ def test_approval_quorum_is_option_bound_and_replaces_the_actor_record(
     )
     assert (
         cursor.execute(
+            "SELECT COUNT(*) FROM ops.decision_event WHERE decision_id = ? "
+            "AND event_type = 'decision.consented' AND state = 'Approved'",
+            decision_id,
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        cursor.execute(
             "SELECT COUNT(*) FROM ops.approval WHERE decision_id = ? AND actor_ref = "
             "(SELECT actor_ref FROM ops.approval WHERE decision_id = ? "
             "AND selected_option = 'OPT-1' "
@@ -1057,6 +1065,14 @@ def test_self_approval_of_case_requester_is_audited_without_state_change(
         ).fetchone()[0]
         == 1
     )
+    assert (
+        cursor.execute(
+            "SELECT JSON_VALUE(versions, '$.decisionType') FROM log.audit_record "
+            "WHERE decision_id = ? AND event_type = 'self-approval.refused'",
+            decision_id,
+        ).fetchone()[0]
+        == "hello-decision@1"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1090,6 +1106,14 @@ def test_approval_requires_role_unit_and_label_clearance(
             decision_id,
         ).fetchone()[0]
         == 1
+    )
+    assert (
+        cursor.execute(
+            "SELECT JSON_VALUE(versions, '$.decisionType') FROM log.audit_record "
+            "WHERE decision_id = ? AND event_type = 'access.denied'",
+            decision_id,
+        ).fetchone()[0]
+        == "hello-decision@1"
     )
 
 
@@ -1170,6 +1194,98 @@ def test_expired_decisions_and_approvals_are_settled(
             "SELECT state FROM ops.decision WHERE decision_id = ?", proposed_id
         ).fetchone()[0]
         == "Expired"
+    )
+    assert (
+        cursor.execute("SELECT state FROM ops.[case] WHERE case_id = ?", _case_id).fetchone()[0]
+        == "Escalated"
+    )
+    assert runs.open_requests(cursor, _case_id) == []
+
+
+def test_expiry_pages_past_not_due_approved_candidate(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Continue paging when an expired extra approval does not break quorum."""
+    first_case, first_id = _queued_decision(unit_sql_connections, decision_types)
+    service = unit_sql_connections["decision-service"]()
+    first_proposal = _queued_proposal(service, first_id)
+    first_approval = _approve(
+        service, first_id, first_proposal, _person("still-valid"), decision_types
+    )
+    first_row = (
+        service.cursor()
+        .execute(
+            "SELECT decision_id, version, content_hash, selected_option, kind, requirement, "
+            "actor_ref, access_scope, recorded_at, evidence_hash FROM ops.approval "
+            "WHERE approval_id = ?",
+            first_approval["approvalId"],
+        )
+        .fetchone()
+    )
+    assert first_row is not None
+    service.cursor().execute(
+        "UPDATE ops.decision SET deadline = ? WHERE decision_id = ?",
+        (NOW - timedelta(days=2)).isoformat(),
+        first_id,
+    )
+    service.cursor().execute(
+        "UPDATE ops.approval SET valid_until = ? WHERE approval_id = ?",
+        (NOW + timedelta(days=1)).isoformat(),
+        first_approval["approvalId"],
+    )
+    service.cursor().execute(
+        "INSERT INTO ops.approval (approval_id, decision_id, version, content_hash, "
+        "selected_option, kind, requirement, actor_ref, access_scope, recorded_at, valid_until, "
+        "replaced_at, evidence_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+        new_id("apr"),
+        *first_row[:9],
+        (NOW - timedelta(minutes=1)).isoformat(),
+        first_row[9],
+    )
+    service.commit()
+
+    second_case, second_id = _queued_decision(unit_sql_connections, decision_types)
+    second_proposal = _queued_proposal(service, second_id)
+    _approve(service, second_id, second_proposal, _person("expires"), decision_types)
+    service.cursor().execute(
+        "UPDATE ops.decision SET deadline = ? WHERE decision_id = ?",
+        (NOW - timedelta(days=1)).isoformat(),
+        second_id,
+    )
+    service.commit()
+
+    assert (
+        expiry.expire_due(
+            service,
+            AuditWriter(ManualClock(NOW + timedelta(hours=2))),
+            NOW + timedelta(hours=2),
+            Cancellations(),
+            limit=1,
+        )
+        == 1
+    )
+    cursor = sql_connections().cursor()
+    assert (
+        cursor.execute("SELECT state FROM ops.decision WHERE decision_id = ?", first_id).fetchone()[
+            0
+        ]
+        == "Approved"
+    )
+    assert (
+        cursor.execute(
+            "SELECT state FROM ops.decision WHERE decision_id = ?", second_id
+        ).fetchone()[0]
+        == "Expired"
+    )
+    assert (
+        cursor.execute("SELECT state FROM ops.[case] WHERE case_id = ?", second_case).fetchone()[0]
+        == "Escalated"
+    )
+    assert (
+        cursor.execute("SELECT state FROM ops.[case] WHERE case_id = ?", first_case).fetchone()[0]
+        == "Open"
     )
 
 
@@ -1274,6 +1390,31 @@ def test_rejection_settles_case_or_records_run_request(
     assert cursor.execute(
         "SELECT COUNT(*) FROM ops.run_request WHERE case_id = ?", case_id
     ).fetchone()[0] == int(request_new_run)
+    if request_new_run:
+        request = runs.open_requests(connection.cursor(), case_id)[0]
+        assert request.decision_id is None
+        run_id = _open_run(
+            connection,
+            case_id,
+            decision_types[("hello-decision", 1)],
+            request_id=request.request_id,
+        )
+        new_proposal = _submit(
+            connection,
+            run_id,
+            _proposal(),
+            decision_types,
+            Cancellations(),
+        )
+        assert new_proposal["decisionId"] != decision_id
+        assert new_proposal["version"] == 1
+        assert (
+            cursor.execute(
+                "SELECT case_id FROM ops.decision WHERE decision_id = ?",
+                new_proposal["decisionId"],
+            ).fetchone()[0]
+            == case_id
+        )
 
 
 @pytest.mark.parametrize("outcome_first", [False, True])

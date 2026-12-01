@@ -156,6 +156,7 @@ def _security_refusal(
     decision_id: str,
     correlation_id: str,
     version: int,
+    versions: dict[str, Any],
     outcome: str,
 ) -> None:
     actor_ref = actors.reference_for(cursor, identity.object_id)
@@ -170,7 +171,7 @@ def _security_refusal(
             decision_id=decision_id,
             version=version,
             actor={"type": "person", "ref": actor_ref},
-            versions={},
+            versions=versions,
             evidence=(),
             outcome=outcome,
         ),
@@ -464,6 +465,7 @@ def approve(
                 decision_id=decision_id,
                 correlation_id=correlation_id,
                 version=version,
+                versions=proposal["versions"],
                 outcome="self-approval",
             )
             connection.commit()
@@ -515,6 +517,7 @@ def approve(
                 decision_id=decision_id,
                 correlation_id=correlation_id,
                 version=version,
+                versions=proposal["versions"],
                 outcome="not-eligible",
             )
             connection.commit()
@@ -591,8 +594,8 @@ def approve(
                 case_id=case_id,
                 decision_id=decision_id,
                 target=DecisionState.APPROVED,
-                event_type="decision.approved",
-                outcome="approved",
+                event_type="decision.approved" if kind == "approval" else "decision.consented",
+                outcome="approved" if kind == "approval" else "consented",
                 guard=guard,
                 actor={"type": "person", "ref": actor_ref},
                 person_directory_id=identity.object_id,
@@ -749,6 +752,7 @@ def reject(
                 decision_id=decision_id,
                 correlation_id=correlation_id,
                 version=version,
+                versions=proposal["versions"],
                 outcome="self-approval",
             )
             connection.commit()
@@ -772,6 +776,7 @@ def reject(
                 decision_id=decision_id,
                 correlation_id=correlation_id,
                 version=version,
+                versions=proposal["versions"],
                 outcome="not-eligible",
             )
             connection.commit()
@@ -798,7 +803,6 @@ def reject(
                 clock,
                 case_id,
                 "person-request",
-                decision_id=decision_id,
                 requesting_scope=scope,
             )
         no_change = body["outcome"] == "no-change-needed"

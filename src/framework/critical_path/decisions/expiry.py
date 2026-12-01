@@ -2,21 +2,13 @@
 
 from datetime import datetime
 
-from critical_path.core.clock import Clock, utc_timestamp
+from critical_path.core.clock import ManualClock, utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log._database import Connection, Cursor
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases
 from critical_path.decisions.interfaces import ActionCancellations
 from critical_path.decisions.transitions import DecisionState, LockedDecision, transition_command
-
-
-class _ManualClock:
-    def __init__(self, value: datetime) -> None:
-        self._value = value
-
-    def now(self) -> datetime:
-        return self._value
 
 
 def _due(cursor: Cursor, decision_id: str, now: datetime) -> bool:
@@ -60,96 +52,116 @@ def expire_due(
     ):
         raise ContentFreeError("refused:invalid-arguments")
     timestamp = utc_timestamp(now)
-    try:
-        rows = (
-            connection.cursor()
-            .execute(
-                "SELECT TOP (?) decision_id FROM ops.decision WHERE "
-                "(state IN ('Proposed', 'AwaitingDecision') AND deadline <= ?) "
-                "OR (state = 'Approved' AND EXISTS (SELECT 1 FROM ops.approval AS a "
-                "WHERE a.decision_id = ops.decision.decision_id AND a.replaced_at IS NULL "
-                "AND a.valid_until <= ?)) ORDER BY deadline, decision_id",
-                limit,
-                timestamp,
-                timestamp,
-            )
-            .fetchall()
-        )
-        decision_ids = [str(row[0]) for row in rows]
-        connection.rollback()
-    except Exception:
-        connection.rollback()
-        raise
     expired_count = 0
-    clock: Clock = _ManualClock(now)
-    for decision_id in decision_ids:
-        cursor = connection.cursor()
+    clock = ManualClock(now)
+    last_deadline: datetime | None = None
+    last_decision_id: str | None = None
+    while True:
         try:
-            identity = cursor.execute(
-                "SELECT case_id FROM ops.decision WHERE decision_id = ?", decision_id
-            ).fetchone()
-            if identity is None:
-                connection.rollback()
-                continue
-            case_id = str(identity[0])
-            case = cursor.execute(
-                "SELECT correlation_id, state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) "
-                "WHERE case_id = ?",
-                case_id,
-            ).fetchone()
-            row = cursor.execute(
-                "SELECT state, state_sequence, current_version FROM ops.decision "
-                "WITH (UPDLOCK, HOLDLOCK) WHERE decision_id = ? AND case_id = ?",
-                decision_id,
-                case_id,
-            ).fetchone()
-            if case is None or row is None:
-                connection.rollback()
-                continue
-            state, sequence, version = row
-            if (
-                not isinstance(state, str)
-                or not isinstance(sequence, int)
-                or not isinstance(version, int)
-            ):
-                raise ContentFreeError("refused:database-error")
-            if not _due(cursor, decision_id, now):
-                connection.rollback()
-                continue
-
-            def guard(
-                locked_cursor: Cursor,
-                _locked: LockedDecision,
-                current_decision_id: str = decision_id,
-            ) -> None:
-                if not _due(locked_cursor, current_decision_id, now):
-                    raise ContentFreeError("state-conflict")
-
-            actor = {"type": "system", "ref": "decision-service"}
-            transition_command(
-                cursor,
-                writer,
-                clock,
-                cancellations,
-                case_id=case_id,
-                decision_id=decision_id,
-                target=DecisionState.EXPIRED,
-                event_type="decision.expired",
-                outcome="expired",
-                guard=guard,
-                actor=actor,
-                expected_sequence=sequence,
-                expected_version=version,
+            cursor = connection.cursor()
+            candidate_query = (
+                "SELECT TOP (?) d.decision_id, d.deadline FROM ops.decision AS d WHERE "
+                "((d.state IN ('Proposed', 'AwaitingDecision') AND d.deadline <= ?) "
+                "OR (d.state = 'Approved' AND EXISTS (SELECT 1 FROM ops.approval AS a "
+                "WHERE a.decision_id = d.decision_id AND a.version = d.current_version "
+                "AND a.replaced_at IS NULL AND a.valid_until <= ?)))"
             )
-            cases.settle(cursor, writer, clock, case_id, "Expired", "expired", actor)
-            connection.commit()
-            expired_count += 1
-        except ContentFreeError as error:
+            parameters: tuple[object, ...] = (limit, timestamp, timestamp)
+            if last_deadline is not None and last_decision_id is not None:
+                candidate_query += " AND (d.deadline > ? OR (d.deadline = ? AND d.decision_id > ?))"
+                parameters += (
+                    utc_timestamp(last_deadline),
+                    utc_timestamp(last_deadline),
+                    last_decision_id,
+                )
+            rows = cursor.execute(
+                candidate_query + " ORDER BY d.deadline, d.decision_id", *parameters
+            ).fetchall()
             connection.rollback()
-            if error.code == "state-conflict":
-                continue
-            raise
         except Exception:
             connection.rollback()
             raise
+        if not rows:
+            break
+        try:
+            candidate_deadline = rows[-1][1]
+            if not isinstance(candidate_deadline, datetime) or candidate_deadline.tzinfo is None:
+                raise ContentFreeError("refused:database-error")
+            last_deadline = candidate_deadline
+            last_decision_id = str(rows[-1][0])
+        except (IndexError, TypeError):
+            raise ContentFreeError("refused:database-error") from None
+        for candidate in rows:
+            decision_id = str(candidate[0])
+            cursor = connection.cursor()
+            try:
+                identity = cursor.execute(
+                    "SELECT case_id FROM ops.decision WHERE decision_id = ?", decision_id
+                ).fetchone()
+                if identity is None:
+                    connection.rollback()
+                    continue
+                case_id = str(identity[0])
+                case = cursor.execute(
+                    "SELECT correlation_id, state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) "
+                    "WHERE case_id = ?",
+                    case_id,
+                ).fetchone()
+                row = cursor.execute(
+                    "SELECT state, state_sequence, current_version FROM ops.decision "
+                    "WITH (UPDLOCK, HOLDLOCK) WHERE decision_id = ? AND case_id = ?",
+                    decision_id,
+                    case_id,
+                ).fetchone()
+                if case is None or row is None:
+                    connection.rollback()
+                    continue
+                state, sequence, version = row
+                if (
+                    not isinstance(state, str)
+                    or not isinstance(sequence, int)
+                    or not isinstance(version, int)
+                ):
+                    raise ContentFreeError("refused:database-error")
+                if not _due(cursor, decision_id, now):
+                    connection.rollback()
+                    continue
+
+                def guard(
+                    locked_cursor: Cursor,
+                    _locked: LockedDecision,
+                    current_decision_id: str = decision_id,
+                ) -> None:
+                    if not _due(locked_cursor, current_decision_id, now):
+                        raise ContentFreeError("state-conflict")
+
+                actor = {"type": "system", "ref": "decision-service"}
+                transition_command(
+                    cursor,
+                    writer,
+                    clock,
+                    cancellations,
+                    case_id=case_id,
+                    decision_id=decision_id,
+                    target=DecisionState.EXPIRED,
+                    event_type="decision.expired",
+                    outcome="expired",
+                    guard=guard,
+                    actor=actor,
+                    expected_sequence=sequence,
+                    expected_version=version,
+                )
+                cases.settle(cursor, writer, clock, case_id, "Expired", "expired", actor)
+                connection.commit()
+                expired_count += 1
+            except ContentFreeError as error:
+                connection.rollback()
+                if error.code == "state-conflict":
+                    continue
+                raise
+            except Exception:
+                connection.rollback()
+                raise
+        if len(rows) < limit:
+            break
     return expired_count
