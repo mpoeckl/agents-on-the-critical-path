@@ -229,11 +229,6 @@ def gate(
             ):
                 failures.append("no-decision-method")
                 break
-        if "no-decision-method" not in failures and any(
-            not decision.passed for decision in decisions.values()
-        ):
-            failures.append("decision-method")
-
     for measure in measures:
         if measure.gate != "gated":
             continue

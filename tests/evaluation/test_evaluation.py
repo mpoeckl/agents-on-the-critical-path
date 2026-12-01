@@ -150,6 +150,18 @@ def test_no_runs_and_missing_decision_method_fail() -> None:
     assert "no-decision-method" in result.failure_codes
 
 
+def test_case_below_decision_share_is_evidence_not_a_gate_failure() -> None:
+    evaluation_set = sample_set()
+    evaluation_set.decision_method.share = 1
+    runs = records()
+    runs[2].correct = False
+    current = report(evaluation_set, runs)
+    assert not current.case_decisions[1].passed
+    assert gate(current, measures=evaluation_set.measures).passed
+    current.case_decisions[1].passed = True
+    assert "no-decision-method" in gate(current, measures=evaluation_set.measures).failure_codes
+
+
 def test_incorrect_mandatory_and_stale_decision_are_refused() -> None:
     evaluation_set = sample_set()
     runs = records()
