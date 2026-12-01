@@ -1,6 +1,7 @@
 """Focused tests for the connector contracts and client."""
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -174,3 +175,108 @@ def test_client_invalid_transport_and_response(tmp_path: Path) -> None:
             client.read_back(MatchRule.by_reference("private"))
     assert error.value.code == "source-unavailable"
     assert "private" not in str(error.value)
+
+
+class _Chunks(httpx.SyncByteStream):
+    def __init__(self, chunks: list[bytes]) -> None:
+        self.chunks = chunks
+        self.closed = False
+
+    def __iter__(self):
+        yield from self.chunks
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_bounded_client_streams_and_closes_at_byte_limit(tmp_path: Path) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text("token")
+    stream = _Chunks([b"[", b" " * 8, b"private", b"]"])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["accept-encoding"] == "identity"
+        assert request.extensions["timeout"]["read"] <= 1
+        return httpx.Response(200, stream=stream)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+        client = ConnectorClient("https://connector", token_file, client=transport).with_limits(
+            max_response_bytes=10, deadline=time.monotonic() + 1
+        )
+        with pytest.raises(ContentFreeError) as error:
+            client.read_back(MatchRule.by_reference("private"))
+    assert error.value.code == "source-unavailable"
+    assert "private" not in str(error.value)
+    assert stream.closed
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"content-encoding": "gzip"},
+        {"content-encoding": "identity, gzip"},
+        {"content-length": "11"},
+        {"content-length": "invalid"},
+    ],
+)
+def test_bounded_client_rejects_encoding_and_length_before_read(
+    tmp_path: Path, headers: dict[str, str]
+) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text("token")
+    stream = _Chunks([b"[]"])
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, headers=headers, stream=stream)
+        )
+    ) as transport:
+        client = ConnectorClient("https://connector", token_file, client=transport).with_limits(
+            max_response_bytes=10, deadline=time.monotonic() + 1
+        )
+        with pytest.raises(ContentFreeError) as error:
+            client.read_back(MatchRule.by_reference("h"))
+    assert error.value.code == "source-unavailable"
+    assert stream.closed
+
+
+def test_bounded_client_stops_trickling_stream_at_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text("token")
+    now = [0.0]
+    monkeypatch.setattr("critical_path.connectors.client.time.monotonic", lambda: now[0])
+
+    class Trickle(_Chunks):
+        def __iter__(self):
+            while True:
+                now[0] += 0.4
+                yield b" "
+
+    stream = Trickle([])
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=stream))
+    ) as transport:
+        client = ConnectorClient("https://connector", token_file, client=transport).with_limits(
+            max_response_bytes=100, deadline=1
+        )
+        with pytest.raises(ContentFreeError) as error:
+            client.read_back(MatchRule.by_reference("h"))
+    assert error.value.code == "source-unavailable"
+    assert stream.closed
+    assert now[0] == pytest.approx(1.2)
+
+
+def test_bounded_client_shares_byte_budget_between_requests(tmp_path: Path) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text("token")
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=b"[]"))
+    ) as transport:
+        client = ConnectorClient("https://connector", token_file, client=transport).with_limits(
+            max_response_bytes=3, deadline=time.monotonic() + 1
+        )
+        assert client.read_back(MatchRule.by_reference("h")) == []
+        with pytest.raises(ContentFreeError) as error:
+            client.read_back(MatchRule.by_reference("h"))
+    assert error.value.code == "source-unavailable"
