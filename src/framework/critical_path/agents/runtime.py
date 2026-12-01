@@ -14,13 +14,13 @@ from agent_framework import (
 
 from critical_path.agents.definitions import WorkflowDefinition, reference
 from critical_path.agents.workflow import (
-    STEPS,
     Ports,
     RunInput,
     RunResult,
     execute_step,
     initial_state,
     result_from_state,
+    steps,
 )
 
 _TERMINAL_STATE = "critical_path_terminal_result"
@@ -89,7 +89,7 @@ def build_workflow(
         if checkpoint_storage is not None
         else None
     )
-    executors = [_StepExecutor(step, definition, ports, guard) for step in STEPS]
+    executors = [_StepExecutor(step, definition, ports, guard) for step in steps(definition)]
     builder = WorkflowBuilder(
         start_executor=executors[0],
         checkpoint_storage=guard,

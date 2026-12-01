@@ -7,11 +7,12 @@ from typing import Any
 
 import pytest
 from agent_framework import InMemoryCheckpointStorage
-from critical_path.agents.definitions import load_workflow_definitions
+from critical_path.agents.definitions import WorkflowActionDefinition, load_workflow_definitions
 from critical_path.agents.runtime import resume, run
 from critical_path.agents.workflow import (
     Ports,
     RunInput,
+    RunResult,
     candidates,
     context,
     execute_step,
@@ -149,6 +150,33 @@ class Submitter:
         return {**deepcopy(proposal), "version": 1}
 
 
+class Actions:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any], int]] = []
+        self.error = False
+        self.response = {"outcome": "requested", "actionId": "act-1"}
+
+    def request(
+        self, option_id: str, parameters: dict[str, Any], validity_seconds: int
+    ) -> dict[str, Any]:
+        if self.error:
+            raise ContentFreeError("source-unavailable")
+        self.calls.append((option_id, deepcopy(parameters), validity_seconds))
+        return self.response
+
+
+def _with_action(run_input: RunInput, ports: Ports) -> tuple[RunInput, Actions, Ports]:
+    action = WorkflowActionDefinition(
+        action_type="sample-hold",
+        parameters={"quantity": "effortHours"},
+        validity_seconds=1800,
+        limits_rule_set="hello-limits@1.2.0",
+    )
+    run_input = replace(run_input, workflow=replace(run_input.workflow, action=action))
+    actions = Actions()
+    return run_input, actions, replace(ports, actions=actions)
+
+
 @pytest.fixture
 def setup() -> tuple[RunInput, Tools, Rules, Snapshots, Submitter, Ports]:
     definition = load_workflow_definitions(
@@ -241,6 +269,147 @@ def test_rules_only_proposal_and_snapshot(setup: Any) -> None:
             "contentHash": HASH,
         }
     )
+
+
+@pytest.mark.parametrize("framework", [False, True])
+def test_action_requests_first_ranked_option(setup: Any, framework: bool) -> None:
+    run_input, _, _, _, _, ports = setup
+    run_input, actions, ports = _with_action(run_input, ports)
+    result = (
+        asyncio.run(run(run_input.workflow, run_input, ports))
+        if framework
+        else run_steps(run_input, ports)
+    )
+    assert result.outcome == "proposal"
+    assert actions.calls == [("OPT-1", {"quantity": 6}, 1800)]
+    assert [step.name for step in result.trace][3:5] == ["act", "explain"]
+    assert result.trace[3].outcome == "requested"
+
+
+def test_action_port_switch_off_is_traced(setup: Any) -> None:
+    run_input, _, _, _, _, ports = setup
+    run_input, actions, ports = _with_action(run_input, ports)
+    actions.response = {"outcome": "r3-off"}
+    result = run_steps(run_input, ports)
+    assert result.outcome == "proposal"
+    assert result.trace[3].outcome == "r3-off"
+
+
+def test_action_uses_rank_not_candidate_order(setup: Any) -> None:
+    run_input, _, rules, _, _, ports = setup
+    run_input, actions, ports = _with_action(run_input, ports)
+    original_rank = rules.rank
+
+    def swapped_rank(
+        options: list[dict[str, Any]], records: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        answer = original_rank(options, records)
+        answer["ranking"][0]["rank"] = 2
+        answer["ranking"][1]["rank"] = 1
+        answer["evaluations"][1]["ruleResults"][0] = {
+            "ruleSet": "hello-limits@1.2.0",
+            "rule": "within-limit",
+            "result": "pass",
+        }
+        return answer
+
+    rules.rank = swapped_rank
+    result = run_steps(run_input, ports)
+    assert result.outcome == "proposal"
+    assert actions.calls == [("OPT-2", {"quantity": 9}, 1800)]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "no-action",
+        "no-port",
+        "no-feasible",
+        "no-first-rank",
+        "missing-limits",
+        "no-limit-results",
+        "warning",
+        "fail",
+        "not_assessed",
+    ],
+)
+def test_action_is_skipped_when_not_permitted(setup: Any, change: str) -> None:
+    run_input, _, rules, _, _, ports = setup
+    run_input, actions, ports = _with_action(run_input, ports)
+    if change == "no-action":
+        run_input = replace(run_input, workflow=replace(run_input.workflow, action=None))
+    elif change == "no-port":
+        ports = replace(ports, actions=None)
+    elif change == "no-feasible":
+        rules.no_feasible = True
+    elif change == "missing-limits":
+        action = replace(run_input.workflow.action, limits_rule_set="other@1")
+        run_input = replace(run_input, workflow=replace(run_input.workflow, action=action))
+    else:
+        original_rank = rules.rank
+
+        def rank_with_nonpassing_limit(
+            options: list[dict[str, Any]], records: list[dict[str, Any]]
+        ) -> dict[str, Any]:
+            answer = original_rank(options, records)
+            if change == "no-first-rank":
+                answer["ranking"][0]["rank"] = 3
+            elif change == "no-limit-results":
+                answer["evaluations"][0]["ruleResults"] = []
+            else:
+                answer["evaluations"][0]["ruleResults"][0].update(
+                    result=change, reason="over-limit"
+                )
+            return answer
+
+        rules.rank = rank_with_nonpassing_limit
+    result = run_steps(run_input, ports)
+    assert result.outcome == ("no-supported-option" if change == "no-feasible" else "proposal")
+    assert not actions.calls
+    if change != "no-action":
+        expected = (
+            "actions-disabled"
+            if change == "no-port"
+            else "no-ranked-option"
+            if change in {"no-feasible", "no-first-rank"}
+            else "limits-not-passed"
+        )
+        assert result.trace[3].outcome == expected
+    else:
+        assert all(step.name != "act" for step in result.trace)
+
+
+@pytest.mark.parametrize(
+    "change", ["missing-value", "ambiguous-first", "invalid-value", "error", "invalid-response"]
+)
+def test_action_refuses_invalid_inputs_and_port_errors(setup: Any, change: str) -> None:
+    run_input, _, rules, _, submitter, ports = setup
+    run_input, actions, ports = _with_action(run_input, ports)
+    if change == "missing-value":
+        action = replace(run_input.workflow.action, parameters={"quantity": "missing"})
+        run_input = replace(run_input, workflow=replace(run_input.workflow, action=action))
+    elif change == "error":
+        actions.error = True
+    elif change == "invalid-response":
+        actions.response = {"outcome": "requested"}
+    else:
+        original_rank = rules.rank
+
+        def rank_with_invalid_output(
+            options: list[dict[str, Any]], records: list[dict[str, Any]]
+        ) -> dict[str, Any]:
+            answer = original_rank(options, records)
+            if change == "ambiguous-first":
+                answer["ranking"][1]["rank"] = 1
+            else:
+                answer["evaluations"][0]["ruleResults"][0]["result"] = "invalid"
+            return answer
+
+        rules.rank = rank_with_invalid_output
+    result = run_steps(run_input, ports)
+    assert result.outcome == ("source-unavailable" if change == "error" else "output-invalid")
+    assert bool(actions.calls) == (change == "invalid-response")
+    assert not submitter.proposals
 
 
 def test_no_supported_option_is_submitted(setup: Any) -> None:
@@ -451,6 +620,31 @@ class RunScopedStorage(InMemoryCheckpointStorage):
             self.interrupt_at = None
             raise RuntimeError("interrupted")
         return checkpoint_id
+
+
+def test_action_step_retries_after_checkpoint_failure(setup: Any) -> None:
+    run_input, _, _, _, _, ports = setup
+    run_input, actions, ports = _with_action(run_input, ports)
+
+    class FailBeforeSavingAct(RunScopedStorage):
+        async def save(self, checkpoint: Any) -> str:
+            if checkpoint.iteration_count == 4 and self.interrupt_at is not None:
+                self.interrupt_at = None
+                raise RuntimeError("interrupted")
+            return await super().save(checkpoint)
+
+    async def execute() -> RunResult:
+        storage = FailBeforeSavingAct(run_input.run_id, "hello-request@1")
+        storage.interrupt_at = 4
+        with pytest.raises(RuntimeError, match="Checkpoint persistence failed"):
+            await run(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+        assert actions.calls == [("OPT-1", {"quantity": 6}, 1800)]
+        return await resume(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+
+    result = asyncio.run(execute())
+    assert result.outcome == "proposal"
+    assert actions.calls == [("OPT-1", {"quantity": 6}, 1800)] * 2
+    assert result.trace[3].outcome == "requested"
 
 
 @pytest.mark.parametrize("iteration", [1, 6])

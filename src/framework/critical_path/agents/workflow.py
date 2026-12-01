@@ -40,6 +40,14 @@ class SubmitPort(Protocol):
     def submit(self, proposal: dict[str, Any]) -> dict[str, Any]: ...
 
 
+class ActionPort(Protocol):
+    """Request a non-binding action under sections 4.4 and 5.5."""
+
+    def request(
+        self, option_id: str, parameters: dict[str, Any], validity_seconds: int
+    ) -> dict[str, Any]: ...
+
+
 @dataclass(frozen=True)
 class Ports:
     """Services available to the workflow under section 4.15."""
@@ -48,6 +56,7 @@ class Ports:
     rules: RulesPort
     snapshots: SnapshotPort
     submitter: SubmitPort
+    actions: ActionPort | None = None
 
 
 @dataclass(frozen=True)
@@ -214,6 +223,13 @@ def explain(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports)
 
 def validate(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
     """Reject ungrounded values and non-calculated origins under sections 4.4 and 4.14."""
+    _validate_options(state, definition, rationale=True)
+    return []
+
+
+def _validate_options(
+    state: dict[str, Any], definition: WorkflowDefinition, *, rationale: bool
+) -> None:
     if (
         not isinstance(state["rankingObjective"], str)
         or not state["rankingObjective"]
@@ -277,13 +293,69 @@ def validate(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports
                 or isinstance(record["fields"][value["name"]], bool)
             ):
                 raise ContentFreeError("output-invalid")
-        if (
+        if rationale and (
             not isinstance(option["rationale"]["text"], str)
             or not option["rationale"]["text"]
             or option["rationale"]["origin"] != "calculated"
             or option["rationale"]["citations"] != []
         ):
             raise ContentFreeError("output-invalid")
+
+
+def act(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
+    """Request the first-ranked action only after the limits pass, sections 4.4 and 5.5."""
+    action = definition.action
+    if action is None:
+        return []
+    if ports.actions is None:
+        state["_stepOutcome"] = "actions-disabled"
+        return []
+    _validate_options(state, definition, rationale=False)
+    feasible = [option for option in state["options"] if option["feasible"]]
+    if not feasible:
+        state["_stepOutcome"] = "no-ranked-option"
+        return []
+    first = [option for option in feasible if option["rank"] == 1]
+    if not first:
+        state["_stepOutcome"] = "no-ranked-option"
+        return []
+    if len(first) > 1:
+        raise ContentFreeError("output-invalid")
+    option = first[0]
+    limits = action.limits_rule_set
+    if not isinstance(limits, str) or not limits:
+        state["_stepOutcome"] = "limits-not-passed"
+        return []
+    references = [
+        item
+        for item in state["ruleSets"]
+        if item == limits or ("@" not in limits and item.startswith(limits + "@"))
+    ]
+    if len(references) != 1:
+        state["_stepOutcome"] = "limits-not-passed"
+        return []
+    results = [rule for rule in option["ruleResults"] if rule["ruleSet"] == references[0]]
+    if not results or any(rule["result"] != "pass" for rule in results):
+        state["_stepOutcome"] = "limits-not-passed"
+        return []
+    values = {value["name"]: value["value"] for value in option["values"]}
+    if len(values) != len(option["values"]):
+        raise ContentFreeError("output-invalid")
+    try:
+        parameters = {name: values[source] for name, source in action.parameters.items()}
+    except KeyError:
+        raise ContentFreeError("output-invalid") from None
+    response = ports.actions.request(option["optionId"], parameters, action.validity_seconds)
+    if (
+        not isinstance(response, dict)
+        or (
+            response.get("outcome") == "requested"
+            and (not isinstance(response.get("actionId"), str) or not response["actionId"])
+        )
+        or response.get("outcome") not in {"requested", "r3-off"}
+    ):
+        raise ContentFreeError("output-invalid")
+    state["_stepOutcome"] = response["outcome"]
     return []
 
 
@@ -310,7 +382,12 @@ def submit(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) 
     return []
 
 
-STEPS = (context, candidates, rank, explain, validate, submit)
+STEPS = (context, candidates, rank, act, explain, validate, submit)
+
+
+def steps(definition: WorkflowDefinition) -> tuple[Any, ...]:
+    """Include the optional act step only for configured workflows under section 4.4."""
+    return STEPS if definition.action is not None else tuple(step for step in STEPS if step != act)
 
 
 def execute_step(
@@ -323,6 +400,7 @@ def execute_step(
     outcome = "ok"
     try:
         hashes = step(state, definition, ports)
+        outcome = state.pop("_stepOutcome", "ok")
     except ContentFreeError as exc:
         outcome = exc.code
         state["outcome"] = outcome
@@ -353,7 +431,7 @@ def result_from_state(state: dict[str, Any]) -> RunResult:
 def run_steps(run_input: RunInput, ports: Ports) -> RunResult:
     """Run the same plain steps without Agent Framework under section 4.9."""
     state = initial_state(run_input)
-    for step in STEPS:
+    for step in steps(run_input.workflow):
         execute_step(step, state, run_input.workflow, ports)
         if state["outcome"] is not None:
             break

@@ -1,9 +1,11 @@
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from critical_path.agents import execution
-from critical_path.agents.definitions import WorkflowDefinition
+from critical_path.agents.definitions import WorkflowActionDefinition, WorkflowDefinition
 from critical_path.agents.workflow import RunResult
 from critical_path.core.canonical import canonical_json
 from critical_path.core.clock import ManualClock
@@ -28,7 +30,7 @@ class _Cursor:
         elif "SELECT outcome FROM ops.run_outcome" in query:
             self.row = (self.completed_outcome,) if self.completed_outcome else None
         elif "SELECT organisational_unit" in query:
-            self.row = ("unit-7",)
+            self.row = ("unit-7", "correlation-1")
         else:
             self.row = None
         return self
@@ -280,6 +282,146 @@ def test_first_run_and_request_use_distinct_stable_idempotency_keys(monkeypatch)
     assert request["request_id"] == retry["request_id"] == "request-1"
     assert first["idempotency_key"] != request["idempotency_key"]
     assert request["idempotency_key"] == retry["idempotency_key"]
+
+
+@pytest.mark.parametrize(
+    ("allowed", "switch_on", "right", "expected"),
+    [
+        (True, True, "R3", "requested"),
+        (True, False, "R3", "r3-off"),
+        (False, True, "R3", "r3-off"),
+        (True, True, "R2", "r3-off"),
+    ],
+)
+def test_action_port_binds_request_and_checks_r3(
+    monkeypatch, allowed: bool, switch_on: bool, right: str, expected: str
+) -> None:
+    definition = replace(
+        _definition(),
+        action=WorkflowActionDefinition(
+            action_type="sample-hold",
+            parameters={"effort": "effortHours"},
+            validity_seconds=1800,
+            limits_rule_set="hello-limits@1.2.0",
+        ),
+    )
+    decision_types = _decision_types()
+    decision_types[("hello-decision", 1)]["maximumDecisionRight"] = right
+    decision_types[("hello-decision", 1)]["r3"] = {
+        "allowed": allowed,
+        "limitsRuleSet": "hello-limits@1.2.0",
+        "limits": [{"kind": "duration", "maximum": 1800}],
+    }
+    clock = ManualClock(datetime(2026, 1, 1, tzinfo=UTC))
+    calls: list[dict[str, Any]] = []
+    lock_checks: list[bool] = []
+    monkeypatch.setattr(execution, "record_outcome", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        execution.switches,
+        "get",
+        lambda cursor, configuration, *, lock: (
+            lock_checks.append(lock) or SimpleNamespace(r3=switch_on)
+        ),
+    )
+    monkeypatch.setattr(
+        execution,
+        "request_action",
+        lambda cursor, writer, **kwargs: (
+            calls.append(kwargs) or SimpleNamespace(action_id="action-1")
+        ),
+    )
+
+    async def run(definition, run_input, ports, *, checkpoint_storage=None):
+        assert definition.action.limits_rule_set == "hello-limits@1.2.0"
+        assert ports.actions is not None
+        response = ports.actions.request("option-1", {"effort": 3}, 1800)
+        assert response == (
+            {"outcome": "requested", "actionId": "action-1"}
+            if expected == "requested"
+            else {"outcome": "r3-off"}
+        )
+        return RunResult("proposal", None, None, [])
+
+    monkeypatch.setattr(execution.runtime, "run", run)
+    execution.execute_run(
+        unit="workflow-host",
+        connection_factory=_Connection,
+        registration=_Registration(),
+        gateway=_Gateway(),
+        definition=definition,
+        decision_types=decision_types,
+        case_id="case-1",
+        subjects=[],
+        clock=clock,
+    )
+    assert lock_checks == [True]
+    if expected == "requested":
+        assert len(calls) == 1
+        assert calls[0]["run_id"] == "run-1"
+        assert calls[0]["option_id"] == "option-1"
+        assert calls[0]["action_type"] == "sample-hold"
+        assert calls[0]["parameters"] == {"effort": 3}
+        assert calls[0]["expires_at"] == clock.now() + timedelta(seconds=1800)
+        assert calls[0]["correlation_id"] == "correlation-1"
+    else:
+        assert calls == []
+
+
+def test_action_request_failure_rolls_back_its_transaction(monkeypatch) -> None:
+    definition = replace(
+        _definition(),
+        action=WorkflowActionDefinition(
+            action_type="sample-hold",
+            parameters={"effort": "effortHours"},
+            validity_seconds=1800,
+            limits_rule_set="hello-limits@1.2.0",
+        ),
+    )
+    decision_types = _decision_types()
+    decision_types[("hello-decision", 1)].update(
+        maximumDecisionRight="R3",
+        r3={
+            "allowed": True,
+            "limitsRuleSet": "hello-limits@1.2.0",
+            "limits": [{"kind": "duration", "maximum": 1800}],
+        },
+    )
+    connections: list[Any] = []
+
+    class Connection(_Connection):
+        def __init__(self) -> None:
+            super().__init__()
+            self.rolled_back = False
+            connections.append(self)
+
+        def rollback(self) -> None:
+            self.rolled_back = True
+
+    monkeypatch.setattr(execution.switches, "get", lambda *args, **kwargs: SimpleNamespace(r3=True))
+
+    def fail_request(*args, **kwargs):
+        raise RuntimeError("request failure")
+
+    monkeypatch.setattr(execution, "request_action", fail_request)
+
+    async def run(definition, run_input, ports, *, checkpoint_storage=None):
+        ports.actions.request("option-1", {"effort": 3}, 1800)
+
+    monkeypatch.setattr(execution.runtime, "run", run)
+    with pytest.raises(RuntimeError, match="request failure"):
+        execution.execute_run(
+            unit="workflow-host",
+            connection_factory=Connection,
+            registration=_Registration(),
+            gateway=_Gateway(),
+            definition=definition,
+            decision_types=decision_types,
+            case_id="case-1",
+            subjects=[],
+            clock=ManualClock(datetime(2026, 1, 1, tzinfo=UTC)),
+        )
+    assert sum(connection.rolled_back for connection in connections) == 1
+    assert all(connection.closed for connection in connections)
 
 
 def test_run_requests_pass_continues_after_a_case_error(caplog):

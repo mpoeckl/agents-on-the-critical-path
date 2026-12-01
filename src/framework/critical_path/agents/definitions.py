@@ -2,13 +2,16 @@
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
 from critical_path.core.errors import ContentFreeError
 from critical_path.rules.ranking import Objective, parse_objective
+from critical_path.rules.releases import _semantic_version_key
 
 _FIELDS = {
     "workflow",
@@ -39,6 +42,16 @@ class _UniqueKeyLoader(yaml.SafeLoader):  # type: ignore[misc]
 
 
 @dataclass(frozen=True)
+class WorkflowActionDefinition:
+    """The optional non-binding action binding under section 11.2."""
+
+    action_type: str
+    parameters: Mapping[str, str]
+    validity_seconds: int
+    limits_rule_set: str
+
+
+@dataclass(frozen=True)
 class WorkflowDefinition:
     """A released standard workflow binding under section 11.2."""
 
@@ -52,6 +65,7 @@ class WorkflowDefinition:
     candidate_provider: str
     rule_sets: tuple[str, ...]
     ranking_objective: Objective
+    action: WorkflowActionDefinition | None = None
 
 
 def _nonempty_string(value: object) -> bool:
@@ -75,8 +89,96 @@ def _has_release(release_keys: Iterable[object], identifier: str) -> bool:
     )
 
 
-def _load_definition(data: object, filename: str) -> WorkflowDefinition:
-    if not isinstance(data, dict) or set(data) - (_FIELDS | {"agent"}) or not set(data) >= _FIELDS:
+def _action_definition(
+    value: object,
+    decision_type: str,
+    decision_types: Mapping[tuple[str, int], object],
+    rule_sets: Mapping[tuple[str, str], object],
+    workflow_rule_sets: tuple[str, ...],
+) -> WorkflowActionDefinition:
+    if not isinstance(value, dict) or set(value) != {
+        "actionType",
+        "parameters",
+        "validitySeconds",
+    }:
+        raise ValueError
+    action_type = value["actionType"]
+    parameters = value["parameters"]
+    validity = value["validitySeconds"]
+    if (
+        not _nonempty_string(action_type)
+        or not isinstance(parameters, dict)
+        or not 1 <= len(parameters) <= 10
+        or any(
+            not _nonempty_string(name) or not _nonempty_string(option_value)
+            for name, option_value in parameters.items()
+        )
+        or not isinstance(validity, int)
+        or isinstance(validity, bool)
+        or validity < 1
+    ):
+        raise ValueError
+    releases = [
+        (version, configuration)
+        for (identifier, version), configuration in decision_types.items()
+        if identifier == decision_type
+    ]
+    if not releases:
+        raise ValueError
+    configuration = max(releases, key=lambda release: release[0])[1]
+    if not isinstance(configuration, Mapping) or not isinstance(configuration.get("r3"), Mapping):
+        raise ValueError
+    r3 = configuration["r3"]
+    if configuration.get("maximumDecisionRight") != "R3" or r3.get("allowed") is not True:
+        raise ValueError
+    configured_limits = r3.get("limits")
+    if not isinstance(configured_limits, list):
+        raise ValueError
+    duration_limits = [
+        limit.get("maximum")
+        for limit in configured_limits
+        if isinstance(limit, Mapping) and limit.get("kind") == "duration"
+    ]
+    if not duration_limits or any(
+        isinstance(maximum, bool)
+        or not isinstance(maximum, (int, float))
+        or isinstance(maximum, float)
+        and not isfinite(maximum)
+        or validity > maximum
+        for maximum in duration_limits
+    ):
+        raise ValueError
+    limits = r3.get("limitsRuleSet")
+    if not isinstance(limits, str) or limits.count("@") != 1:
+        raise ValueError
+    identifier, version = limits.split("@")
+    versions = [item_version for name, item_version in rule_sets if name == identifier]
+    if (
+        identifier not in workflow_rule_sets
+        or not versions
+        or (identifier, version) not in rule_sets
+        or version != max(versions, key=_semantic_version_key)
+    ):
+        raise ValueError
+    return WorkflowActionDefinition(
+        action_type=action_type,
+        parameters=MappingProxyType(parameters.copy()),
+        validity_seconds=validity,
+        limits_rule_set=limits,
+    )
+
+
+def _load_definition(
+    data: object,
+    filename: str,
+    decision_types: Mapping[tuple[str, int], object],
+    released_rule_sets: Mapping[tuple[str, str], object],
+) -> WorkflowDefinition:
+    if (
+        not isinstance(data, dict)
+        or set(data) - (_FIELDS | {"agent", "action"})
+        or not set(data) >= _FIELDS
+    ):
         raise ValueError
     workflow = data["workflow"]
     version = data["version"]
@@ -117,6 +219,13 @@ def _load_definition(data: object, filename: str) -> WorkflowDefinition:
         candidate_provider=candidate_provider,
         rule_sets=rule_sets,
         ranking_objective=ranking_objective,
+        action=(
+            _action_definition(
+                data["action"], decision_type, decision_types, released_rule_sets, rule_sets
+            )
+            if "action" in data
+            else None
+        ),
     )
 
 
@@ -132,7 +241,7 @@ def load_workflow_definitions(
     for path in sorted(Path(directory).glob("*.yaml")):
         try:
             data = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)  # noqa: S506
-            definition = _load_definition(data, path.name)
+            definition = _load_definition(data, path.name, decision_types, rule_sets)
             key = (definition.workflow, definition.version)
             if (
                 key in definitions

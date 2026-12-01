@@ -13,6 +13,7 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 
 - Registers each supported case in `ops.workflow_case` and runs the active, released standard workflow for that case; holds no use-case code ([workflow definition](../../../docs/11-extending-the-framework.md#workflow-definition)).
 - Opens each run through `decision-service`, binds tool and rule calls to its run token, stores the labelled input snapshot as evidence, submits the proposal and records the outcome and trace.
+- For a configured non-binding action, requests it for the first-ranked option only when the limits rules pass and R3 is allowed and switched on. The workflow definition specifies the action type, its parameters mapped from option values, and its validity in seconds. The act trace records `requested`, `r3-off`, `actions-disabled`, `no-ranked-option` or `limits-not-passed` without the action identifier. The action executor performs the request; stopped runs cancel their actions in the outcome transaction.
 - Polls open run requests for registered, non-closed cases so supersession, correction and person-request runs use current configuration releases.
 - Uses SQL checkpoints for workflow-host runs and holds a run-scoped application lock while a run executes. Independently resumes abandoned checkpointed runs under the active workflow version, or stops them with `workflow-version-changed`.
 - Takes candidate events from the inbox as untrusted input and validates their references and sender through the tool gateway before opening a run.
