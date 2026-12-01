@@ -11,7 +11,7 @@ Copy-and-adapt templates for the extension points of the framework. The connecto
 | `rule-set/` | Capability contract, rule set implementation stub composed from the generic building blocks, parameters, golden tests |
 | `calculation-adapter/` | Adapter stub for a domain engine on scenario copies, with not-assessable handling |
 | [`connector/`](connector/README.md) | Read connector stub and reusable tests for scope, change feed, read-back evidence, read-only credentials and stale versions |
-| `action-adapter/` | Non-binding action stub with request (with a fixed expiry time), cancel and status by key; qualification checklist including deduplication by key |
+| [`action-adapter/`](action-adapter/README.md) | Non-binding action stub with request (with a fixed expiry time), cancel and status by key; qualification checklist and reusable tests |
 | `message-type/` | Payload schema, release contract, queue settings, refusal tests |
 | `decision-type/` | Decision type configuration, hand-off template, read-back matching rule, protocol tests |
 | `model-role/` | Role mapping per zone, client profile and model register entry with the pinned model version |

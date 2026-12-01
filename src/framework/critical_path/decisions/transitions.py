@@ -88,8 +88,19 @@ TRANSITIONS = MappingProxyType(
 
 TRANSITION_OUTCOMES = MappingProxyType(
     {
-        (state, DecisionState.CLOSED): frozenset({"handled-outside"})
-        for state in (DecisionState.PROPOSED, DecisionState.APPROVED, DecisionState.HANDED_OFF)
+        (DecisionState.PROPOSED, DecisionState.CLOSED): frozenset({"handled-outside"}),
+        (DecisionState.APPROVED, DecisionState.CLOSED): frozenset({"handled-outside"}),
+        (DecisionState.HANDED_OFF, DecisionState.CLOSED): frozenset({"handled-outside"}),
+        (DecisionState.COMMITTED_AS_APPROVED, DecisionState.CLOSED): frozenset(
+            {"reconciled", "handled-outside"}
+        ),
+        (DecisionState.COMMITTED_WITH_DEVIATION, DecisionState.CLOSED): frozenset(
+            {"reconciled", "deviation", "handled-outside"}
+        ),
+        (DecisionState.CONFLICT, DecisionState.CLOSED): frozenset({"conflict", "handled-outside"}),
+        (DecisionState.OUTCOME_UNKNOWN, DecisionState.CLOSED): frozenset(
+            {"not-verified", "handled-outside"}
+        ),
     }
 )
 
@@ -137,6 +148,7 @@ def transition_command(
     expected_sequence: int | None = None,
     expected_version: int | None = None,
     selected_option: str | None = None,
+    handoff_id: str | None = None,
     evidence_hashes: tuple[str, ...] = (),
 ) -> int:
     """Apply a guarded state change, audit and cancellations in one transaction, section 5.2.
@@ -215,7 +227,14 @@ def transition_command(
         if (
             proposal is None
             or proposal[1] != "current"
-            and not (target == DecisionState.EXPIRED and proposal[1] == "superseded")
+            and not (
+                proposal[1] == "superseded"
+                and (
+                    target == DecisionState.EXPIRED
+                    or target == DecisionState.CLOSED
+                    and outcome == "handled-outside"
+                )
+            )
             or not isinstance(proposal[0], str)
         ):
             raise ContentFreeError("state-conflict")
@@ -283,5 +302,6 @@ def transition_command(
         ),
         unit="decision-service",
         state_sequence=next_sequence,
+        handoff_id=handoff_id,
     )
     return next_sequence

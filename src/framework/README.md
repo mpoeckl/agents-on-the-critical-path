@@ -83,6 +83,38 @@ retention deadline with that time and does not independently read a clock.
 Known database refusals 51010 to 51015 become content-free errors; other database
 errors propagate unchanged and must not be logged with their messages.
 
+## Decisions
+
+`critical_path.decisions` implements case and decision transactions, proposal
+versioning, approval routing, run registration and the hand-off protocol. Run
+requests are taken once by `runs.open_run`; the returned signed run token binds
+the run to its case, decision type, workflow, agent and access scope. Token
+renewal is limited to open runs without a submitted outcome or proposal. Proposal
+submission records dependency versions and the run's access scope for later
+re-checks. Supersession records a new run request and invalidates a hand-off in
+the same transaction.
+
+After approval, `recheck.recheck_and_hand_off` reads the recorded dependencies
+through `ConnectorClient` under the original run scope and re-evaluates the
+released rules before issuing a hand-off. `readback.poll_due` records connector
+commit evidence and classifies it through `reconciliation.classify`; only a
+commit shown as approved closes without a person. Person commands for reasons,
+dispositions and confirmations are in `reconciliation_commands`, and
+`closures.close_case_handled_outside` handles externally completed cases.
+Decision audit events are appended in the same transaction as their state
+change. `events.assign_positions` assigns monotonically increasing stream
+positions to committed events; clients resume with `events.read_after`, and
+purging advances the cursor-expiry watermark.
+
+## Connectors
+
+`critical_path.connectors` defines typed queries, source records, versioned
+change batches and committed-change evidence. `ConnectorClient` provides the
+HTTPS service client for reads, change-feed polling and read-back. Reads always
+carry the supplied `AccessScope`; the connector host validates the service token
+and enforces that scope. Read-back matching uses either a hand-off reference or
+an object and time window, never proposed values.
+
 `digests.generate_digest(cursor)` returns a database ledger digest. Store each
 digest outside the database through the `DigestStore` interface: `FileDigestStore`
 writes each digest once to a file named by its block ID and serves the inner loop
