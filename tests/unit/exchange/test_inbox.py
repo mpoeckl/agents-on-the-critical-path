@@ -148,7 +148,9 @@ def test_claim_parameterises_message_type_filter_and_keeps_session_ordering() ->
     hostile = "sample') OR 1=1 --"
     assert inbox.claim(connection, holder="processor", now=NOW, message_types=[hostile]) is None
     sql, parameters = cursor.operations[0]
-    assert "entry.message_type IN (SELECT value FROM OPENJSON(?))" in sql
+    assert "SELECT 1 FROM OPENJSON(?) AS accepted" in sql
+    assert "entry.message_type COLLATE Latin1_General_100_BIN2" in sql
+    assert "DATALENGTH(entry.message_type) = DATALENGTH(accepted.value)" in sql
     assert hostile not in sql
     assert json.loads(str(parameters[3])) == [hostile]
     assert "earlier.message_type" not in sql

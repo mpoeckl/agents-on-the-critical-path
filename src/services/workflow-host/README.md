@@ -15,14 +15,17 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 - Opens each run through `decision-service`, binds tool and rule calls to its run token, stores the labelled input snapshot as evidence, submits the proposal and records the outcome and trace.
 - Polls open run requests for registered, non-closed cases so supersession, correction and person-request runs use current configuration releases.
 - Uses SQL checkpoints for workflow-host runs and holds a run-scoped application lock while a run executes.
-- Validates candidate events from the inbox in one transaction with their effect, and consumes connector change feeds for signal intake in the local zone.
+- Takes candidate events from the inbox as untrusted input and validates their references and sender through the tool gateway before opening a run.
+- Records stale reports without applying them. A newer validated report opens a case with its labelled inbox trigger or updates the existing case for the same workflow and subjects, without starting another run.
+- Commits the case effect, watermark, audit records and inbox status together; retries failed validation and dead-letters after five attempts. The `intake` switch pauses candidate processing for its decision type.
+- Consumes connector change feeds for signal intake in the local zone.
 - Screens and extracts partner messages in the cloud zone.
 
 ## Settings and run command
 
 `DATABASE_CONNECTION_STRING` configures the operational store. `CONFIG_DIRECTORY` selects the configuration root and defaults to `config`; `CONTRACTS_DIRECTORY` selects the contracts and defaults to `contracts`. Readiness requires the decision types, rule sets and workflow definitions to load.
 
-`DECISION_SERVICE_URL` and `DECISION_SERVICE_TOKEN_FILE` configure run registration. `TOOL_GATEWAY_URL` and `TOOL_GATEWAY_TOKEN_FILE` configure run-bound tools and rules. Each client also accepts an optional `DECISION_SERVICE_CA_FILE` or `TOOL_GATEWAY_CA_FILE`. The run-request worker starts only when the database and both clients are configured. `RUN_REQUESTS_INTERVAL_SECONDS` sets its polling interval and defaults to `10`.
+`DECISION_SERVICE_URL` and `DECISION_SERVICE_TOKEN_FILE` configure run registration. `TOOL_GATEWAY_URL` and `TOOL_GATEWAY_TOKEN_FILE` configure validation, run-bound tools and rules. Each client also accepts an optional `DECISION_SERVICE_CA_FILE` or `TOOL_GATEWAY_CA_FILE`. The workers start only when the database and both clients are configured. `RUN_REQUESTS_INTERVAL_SECONDS` sets the run-request polling interval and defaults to `10`. `INTAKE_INTERVAL_SECONDS` sets the candidate intake interval and defaults to `2`; each pass processes at most 20 entries.
 
 The database, both clients and configuration may be omitted for local health checks. `PORT` selects the HTTP port and defaults to `8000`.
 

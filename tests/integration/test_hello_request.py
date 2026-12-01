@@ -9,7 +9,8 @@ from uuid import uuid4
 
 import mssql_python
 import pytest
-from critical_path.agents.intake import process_next_entry
+from critical_path.agents.definitions import active
+from critical_path.agents.intake import _existing_case, process_next_entry
 from critical_path.core.canonical import content_hash
 from critical_path.core.clock import ManualClock, SystemClock
 from critical_path.core.errors import ContentFreeError
@@ -211,6 +212,51 @@ def test_candidate_opens_ranked_proposal_and_updates_same_subjects(
         )
         == 1
     )
+
+
+def test_existing_case_is_locked_until_intake_transaction_ends(
+    workflow_services: Callable[[str, Path | None], WorkflowServices],
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    services = workflow_services("workflow-host")
+    clock = ManualClock(datetime.now(UTC))
+    source = f"urn:test:{uuid4().hex}"
+    subject = f"intake:{uuid4().hex}"
+    seed_hello_record(sql_connections, subject)
+    message_id = _receive(
+        unit_sql_connections, source, _data([subject], "2026-01-15T10:00:00Z"), clock
+    )
+    assert _process(services, source, clock) == "applied"
+    case_id = str(
+        _rows(
+            sql_connections,
+            "SELECT case_id FROM ops.case_trigger WHERE source = ? AND message_id = ?",
+            source,
+            message_id,
+        )[0][0]
+    )
+    definition = active(services.definitions, TRIGGER)
+    assert definition is not None
+    intake_connection = services.connection_factory()
+    closer = sql_connections()
+    try:
+        selected = _existing_case(intake_connection.cursor(), definition, [subject])
+        assert selected is not None and selected[0] == case_id
+        cursor = closer.cursor()
+        cursor.execute("SET LOCK_TIMEOUT 500")
+        with pytest.raises(Exception, match="(?i)lock request time out"):
+            cursor.execute("UPDATE ops.[case] SET state = 'Closed' WHERE case_id = ?", case_id)
+        closer.rollback()
+        intake_connection.commit()
+        cursor.execute("UPDATE ops.[case] SET state = 'Closed' WHERE case_id = ?", case_id)
+        assert cursor.rowcount == 1
+        closer.rollback()
+    finally:
+        intake_connection.rollback()
+        intake_connection.close()
+        closer.rollback()
+        closer.close()
 
 
 @pytest.mark.parametrize(

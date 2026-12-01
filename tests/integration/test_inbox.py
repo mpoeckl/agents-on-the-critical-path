@@ -140,6 +140,41 @@ def test_filtered_claim_preserves_order_across_types(
     _complete(workflow, selected, now=later)
 
 
+@pytest.mark.parametrize(
+    ("stored", "different"),
+    [
+        ("example.received", "EXAMPLE.RECEIVED"),
+        ("example.received", "example.received "),
+        ("example.received ", "example.received"),
+        ("example.café", "example.cafe"),
+    ],
+)
+def test_filtered_claim_requires_exact_message_type(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    stored: str,
+    different: str,
+) -> None:
+    source = f"urn:test:{uuid4().hex}"
+    message_id = new_id(IdPrefix.MESSAGE)
+    _receive(
+        unit_sql_connections["boundary-gateway"],
+        source=source,
+        message_id=message_id,
+        message_type=stored,
+        now=NOW,
+    )
+    workflow = unit_sql_connections["workflow-host"]
+    assert (
+        _claim(workflow, holder="processor", source=source, now=NOW, message_types=[different])
+        is None
+    )
+    entry = _claim(
+        workflow, holder="processor", source=source, now=NOW, message_types=[different, stored]
+    )
+    assert entry is not None and entry.message_id == message_id
+    _complete(workflow, entry)
+
+
 def test_boundary_receipt_preserves_label_and_refuses_changed_message(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
 ) -> None:
