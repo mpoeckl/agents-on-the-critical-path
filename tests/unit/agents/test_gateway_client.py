@@ -1,0 +1,249 @@
+import json
+
+import httpx
+import pytest
+from critical_path.agents.gateway import GatewayRuleEvaluator, ToolGatewayClient
+from critical_path.core.errors import ContentFreeError
+from critical_path.security.labels import DC2
+from critical_path.security.scope import AccessScope
+
+
+def _answer(ids=("one", "two")):
+    return {
+        "ruleSets": ["hello@1"],
+        "evaluations": [
+            {
+                "optionId": option_id,
+                "feasible": True,
+                "ruleResults": [{"ruleSet": "hello@1", "rule": "limit", "result": "pass"}],
+                "acknowledgementsRequired": [],
+            }
+            for option_id in ids
+        ],
+    }
+
+
+def _options():
+    return [{"optionId": "one", "values": []}, {"optionId": "two", "values": []}]
+
+
+@pytest.fixture
+def token(monkeypatch):
+    current = ["first"]
+    monkeypatch.setattr(
+        "critical_path.security.in_cluster.projected_token", lambda path: current[0]
+    )
+    return current
+
+
+def test_evaluate_and_rank_carry_distinct_bindings_and_rotating_tokens(token):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        answer = _answer()
+        if request.url.path.endswith("/rankings"):
+            answer.update(
+                ranking=[{"optionId": "one", "rank": 1}, {"optionId": "two", "rank": 2}],
+                rankingObjective="option_id",
+            )
+        return httpx.Response(200, json=answer)
+
+    transport = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+    gateway = ToolGatewayClient("https://gateway/base/", "unused", client=transport)
+    run_token = "test-run"  # noqa: S105
+    gateway.evaluate(_options(), [], run_token=run_token)
+    token[0] = "second"
+    gateway.evaluate(_options(), [], rule_sets=["hello@1"])
+    gateway.rank(_options(), [], run_token=run_token)
+    assert [request.url.path for request in requests] == [
+        "/base/internal/v1/rules/evaluations",
+        "/base/internal/v1/rules/evaluations",
+        "/base/internal/v1/rules/rankings",
+    ]
+    assert [request.headers["Authorization"].split()[-1] for request in requests] == [
+        "first",
+        "second",
+        "second",
+    ]
+    assert requests[0].headers["Run-Token"] == run_token
+    assert "Run-Token" not in requests[1].headers
+    assert "ruleSets" not in json.loads(requests[0].content)
+    assert json.loads(requests[1].content)["ruleSets"] == ["hello@1"]
+    assert "ruleSets" not in json.loads(requests[2].content)
+    gateway.close()
+    assert not transport.is_closed
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://gateway", "https://user" + "@gateway", "https://gateway/?q=1", "https://g/#f"],
+)
+def test_rejects_unsafe_urls(url):
+    with pytest.raises(ValueError):
+        ToolGatewayClient(url, "unused")
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (302, "rules-unavailable"),
+        (400, "rules-failed"),
+        (401, "rules-unavailable"),
+        (403, "rules-unavailable"),
+        (503, "rules-unavailable"),
+    ],
+)
+def test_content_free_errors_and_no_redirects(token, status, code):
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(status, headers={"Location": "https://other/"}, text="private data")
+
+    client = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+    gateway = ToolGatewayClient("https://gateway", "unused", client=client)
+    with pytest.raises(ContentFreeError) as error:
+        gateway.evaluate(_options(), [], rule_sets=["hello@1"])
+    assert error.value.code == code
+    assert "private data" not in str(error.value)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        b"not-json",
+        b"[]",
+    ],
+)
+def test_malformed_responses_fail_closed(token, response):
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=response))
+    )
+    gateway = ToolGatewayClient("https://gateway", "unused", client=client)
+    with pytest.raises(ContentFreeError) as error:
+        gateway.evaluate(_options(), [], rule_sets=["hello@1"])
+    assert error.value.code == "rules-unavailable"
+
+
+def test_adapter_converts_records_and_preserves_option_order(token):
+    requests = []
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=_answer(("two", "one")))
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    evaluator = GatewayRuleEvaluator(ToolGatewayClient("https://gateway", "unused", client=client))
+    proposal = {
+        "versions": {"ruleSets": ["hello@1"]},
+        "currentData": [
+            {
+                "source_system": "sample-record",
+                "source_id": "record",
+                "source_version": "3",
+                "retrieved_at": "2026-01-01T00:00:00Z",
+                "fields": {"asOf": "2026-01-01T00:00:00Z"},
+            }
+        ],
+    }
+    options = [
+        {"optionId": "one", "values": [], "rank": 2, "feasible": False},
+        {"optionId": "two", "rank": 1, "rationale": "original"},
+    ]
+    result = evaluator.evaluate(
+        proposal, options, AccessScope(frozenset({"unit"}), DC2, frozenset())
+    )
+    assert [item["optionId"] for item in result] == ["one", "two"]
+    assert result[0]["feasible"] is True
+    assert set(result[1]) == {"optionId", "feasible", "ruleResults"}
+    assert requests[0]["options"] == _options()
+    assert requests[0]["ruleSets"] == ["hello@1"]
+    record = requests[0]["records"][0]
+    assert record["source"] == "sample-record"
+    assert record["sourceId"] == "record"
+    assert record["sourceVersion"] == "3"
+    assert record["fields"] == proposal["currentData"][0]["fields"]
+
+
+def test_adapter_rejects_changed_rule_releases(token):
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=_answer()))
+    )
+    evaluator = GatewayRuleEvaluator(ToolGatewayClient("https://gateway", "unused", client=client))
+    with pytest.raises(ContentFreeError) as error:
+        evaluator.evaluate(
+            {"versions": {"ruleSets": ["other@1"]}, "currentData": []},
+            _options(),
+            AccessScope(frozenset({"unit"}), DC2, frozenset()),
+        )
+    assert error.value.code == "rules-unavailable"
+
+
+def test_problem_type_and_generic_response(token):
+    replies = iter(
+        [
+            httpx.Response(400, json={"type": "urn:problem:validation", "detail": "private"}),
+            httpx.Response(
+                400, json={"type": "https://gateway.test/problems/validation", "detail": "private"}
+            ),
+            httpx.Response(400, json={"type": "https://gateway.test/problems/private-data"}),
+            httpx.Response(200, json={"custom": "response"}),
+        ]
+    )
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: next(replies)))
+    gateway = ToolGatewayClient("https://gateway", "unused", client=client)
+    with pytest.raises(ContentFreeError) as error:
+        gateway.evaluate(_options(), [])
+    assert error.value.code == "validation"
+    assert "private" not in str(error.value)
+    with pytest.raises(ContentFreeError) as error:
+        gateway.evaluate(_options(), [])
+    assert error.value.code == "validation"
+    with pytest.raises(ContentFreeError) as error:
+        gateway.evaluate(_options(), [])
+    assert error.value.code == "rules-failed"
+    assert gateway.evaluate(_options(), []) == {"custom": "response"}
+
+
+@pytest.mark.parametrize(
+    ("problem_type", "code"),
+    [
+        ("https://gateway.test/problems#validation", "validation"),
+        ("urn:example:custom:validation", "validation"),
+        ("https://gateway.test/problems#private-data", "rules-failed"),
+        ("urn:example:custom:private-data", "rules-failed"),
+        ("https://gateway.test/problems/validation?private", "rules-failed"),
+    ],
+)
+def test_problem_type_suffixes_are_allowlisted(token, problem_type, code):
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(400, json={"type": problem_type, "detail": "private"})
+        )
+    )
+    gateway = ToolGatewayClient("https://gateway", "unused", client=client)
+    with pytest.raises(ContentFreeError) as error:
+        gateway.evaluate(_options(), [])
+    assert error.value.code == code
+    assert "private" not in str(error.value)
+
+
+def test_adapter_missing_current_data_and_incomplete_response(token):
+    requests = []
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=_answer(("one",)))
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    evaluator = GatewayRuleEvaluator(ToolGatewayClient("https://gateway", "unused", client=client))
+    with pytest.raises(ContentFreeError) as error:
+        evaluator.evaluate(
+            {"versions": {"ruleSets": ["hello@1"]}},
+            _options(),
+            AccessScope(frozenset({"unit"}), DC2, frozenset()),
+        )
+    assert error.value.code == "rules-unavailable"
+    assert requests[0]["records"] == []
