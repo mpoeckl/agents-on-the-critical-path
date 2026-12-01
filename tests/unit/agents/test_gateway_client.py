@@ -188,7 +188,7 @@ def test_problem_type_and_generic_response(token):
             httpx.Response(
                 400, json={"type": "https://gateway.test/problems/validation", "detail": "private"}
             ),
-            httpx.Response(400, json={"type": "https://gateway.test/problems/private-data"}),
+            httpx.Response(400, json={"type": "https://gateway.test/problems/private%20data"}),
             httpx.Response(200, json={"custom": "response"}),
         ]
     )
@@ -211,13 +211,24 @@ def test_problem_type_and_generic_response(token):
     ("problem_type", "code"),
     [
         ("https://gateway.test/problems#validation", "validation"),
+        ("http://gateway.test/problems/validation", "validation"),
+        ("http://gateway.test/problems#refused:suspended", "refused:suspended"),
+        ("http://gateway.test/problems/invalid%20code", "rules-failed"),
         ("urn:example:custom:validation", "validation"),
-        ("https://gateway.test/problems#private-data", "rules-failed"),
-        ("urn:example:custom:private-data", "rules-failed"),
+        ("https://gateway.test/problems#custom-code", "custom-code"),
+        ("urn:example:custom:custom-code", "custom-code"),
+        ("urn:problem:refused:suspended", "refused:suspended"),
+        ("urn:example:custom:refused:suspended", "refused:suspended"),
+        ("https://gateway.test/problems/refused:suspended", "refused:suspended"),
+        ("https://gateway.test/problems#refused:suspended", "refused:suspended"),
+        ("https://gateway.test/problems#private%20data", "rules-failed"),
+        ("urn:example:custom:private%20data", "rules-failed"),
+        ("urn:problem:INVALID", "rules-failed"),
+        ("urn:problem:bad code", "rules-failed"),
         ("https://gateway.test/problems/validation?private", "rules-failed"),
     ],
 )
-def test_problem_type_suffixes_are_allowlisted(token, problem_type, code):
+def test_problem_type_suffixes_are_validated(token, problem_type, code):
     client = httpx.Client(
         transport=httpx.MockTransport(
             lambda request: httpx.Response(400, json={"type": problem_type, "detail": "private"})

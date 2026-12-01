@@ -7,7 +7,8 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
-from critical_path.core.errors import ContentFreeError, ProblemType
+from critical_path.core.errors import ContentFreeError
+from critical_path.core.outcomes import is_outcome_code
 from critical_path.security.in_cluster import ProjectedTokenAuth
 from critical_path.security.scope import AccessScope
 
@@ -93,11 +94,20 @@ class ToolGatewayClient:
                     problem = response.json()
                     problem_type = problem.get("type") if isinstance(problem, dict) else None
                     suffix = ""
-                    if isinstance(problem_type, str):
+                    if isinstance(problem_type, str) and not any(
+                        character.isspace() or ord(character) < 32 for character in problem_type
+                    ):
                         uri = urlsplit(problem_type)
-                        if uri.scheme in {"https", "urn"} and not uri.query:
-                            suffix = uri.fragment or uri.path.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-                    code = ProblemType(suffix).value
+                        if uri.scheme in {"http", "https", "urn"} and not uri.query:
+                            suffix = uri.fragment or uri.path.rsplit("/", 1)[-1]
+                            if uri.scheme == "urn" and not uri.fragment:
+                                parts = suffix.split(":")
+                                suffix = (
+                                    ":".join(parts[-2:])
+                                    if parts[-2:-1] == ["refused"]
+                                    else parts[-1]
+                                )
+                    code = suffix if is_outcome_code(suffix) else "rules-failed"
                 except (ValueError, TypeError):
                     code = "rules-failed"
                 raise ContentFreeError(code)
