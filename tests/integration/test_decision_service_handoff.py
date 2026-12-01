@@ -132,6 +132,42 @@ def _decision_etag(client: TestClient, decision_id: str, token: str) -> str:
     return response.headers["ETag"]
 
 
+def _finish_readback(
+    client: TestClient, handoff_id: str, connections: Callable[[], mssql_python.Connection]
+) -> None:
+    now = datetime.now(UTC)
+    connection = connections()
+    try:
+        row = connection.cursor().execute(
+            "SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?", handoff_id
+        ).fetchone()
+        assert row is not None
+        if row[0] is not None:
+            connection.cursor().execute(
+                "UPDATE ops.handoff SET issued_at = ?, valid_until = ?, readback_deadline = ?, "
+                "next_poll_at = ? WHERE handoff_id = ?",
+                now - timedelta(minutes=3),
+                now - timedelta(minutes=2),
+                now - timedelta(minutes=1),
+                now - timedelta(minutes=1),
+                handoff_id,
+            )
+            connection.commit()
+    finally:
+        connection.close()
+
+    decision_service_app._run_background_pass(client.app, "readback")
+    connection = connections()
+    try:
+        row = connection.cursor().execute(
+            "SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?", handoff_id
+        ).fetchone()
+        assert row is not None
+        assert row[0] is None
+    finally:
+        connection.close()
+
+
 def test_handoff_expiry_reconciliation_confirmation_and_role_checks(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
@@ -243,7 +279,7 @@ def test_handoff_expiry_reconciliation_confirmation_and_role_checks(
         json={"handoffId": handoff_id, "outcome": "nothing-committed"},
     )
     assert confirmation.status_code == 200, confirmation.text
-    decision_service_app._run_background_pass(client.app, "readback")
+    _finish_readback(client, handoff_id, decision_service_sql_connections)
 
 
 def test_deviation_reason_disposition_and_withheld_handoff_source(
@@ -382,7 +418,7 @@ def test_deviation_reason_disposition_and_withheld_handoff_source(
     assert version.status_code == 200, version.text
     assert version.json()["handoff"]["change"][0]["withheld"] is True
     assert version.json()["reconciliations"][0]["outcome"] == "committed-with-deviation"
-    decision_service_app._run_background_pass(client.app, "readback")
+    _finish_readback(client, handoff_id, decision_service_sql_connections)
 
 
 def test_case_closure_is_idempotent_and_cancels_actions(
@@ -460,4 +496,4 @@ def test_case_closure_is_idempotent_and_cancels_actions(
         )
     finally:
         connection.close()
-    decision_service_app._run_background_pass(client.app, "readback")
+    _finish_readback(client, handoff_id, decision_service_sql_connections)
