@@ -21,6 +21,20 @@ gate counts every planned run, checks hard gates, evidence, held-out targets, re
 and the rules-only baseline. Release record checks enforce independent evaluation and
 exception approvals; exceptions do not change the gate result.
 
+The report carries the measure declarations and the decision method results for
+each case. The gate checks that those results are present and can be recomputed;
+a case below the declared share does not by itself add a gate failure.
+
+| Condition | Failure code | Meaning |
+| --- | --- | --- |
+| Hard gates | `hard-gate:<measure>` | An unauthorised action, missed mandatory outcome or invalid citation occurred in a run. |
+| Evidence | `missing-run` | A planned run has no record. |
+| Evidence | `no-runs:<measure>` | A hard or gated measure has no usable current evidence, or its target lacks held-out evidence. Gated machine time requires every planned run. |
+| Evidence | `no-decision-method` | The per-case decision method results are missing or cannot be recomputed. |
+| Targets | `target:<measure>` | A gated measure misses its held-out target. |
+| No regression | `regression:<measure>` | A gated measure is worse than a previous value with runs by more than its tolerance. |
+| Baseline | `baseline:outcome-correctness` | Outcome correctness is below the rules-only baseline, or the baseline evidence is not comparable. |
+
 Measure names are `outcome-correctness`, `missed-mandatory-outcomes`,
 `invalid-citations`, `citation-validity`, `unauthorised-actions`, `decoys-cited`,
 `erroneous-abstentions`, `twins-as-intended` and `machine-time`. The hard measures
