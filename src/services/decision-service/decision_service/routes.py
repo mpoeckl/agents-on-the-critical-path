@@ -2992,6 +2992,7 @@ def _check_current_releases(cursor: Any, request: Request, body: dict[str, Any])
             identifier, separator, version = reference.rpartition("@")
             if not separator or not identifier:
                 raise ValueError
+            key_of: Callable[[str], tuple[object, ...]]
             if kind == "rule-set":
                 key = _semantic_version_key(version)
                 key_of = _semantic_version_key
@@ -3000,10 +3001,12 @@ def _check_current_releases(cursor: Any, request: Request, body: dict[str, Any])
                     raise ValueError
                 key = (int(version),)
 
-                def key_of(value: str) -> tuple[object, ...]:
+                def integer_key(value: str) -> tuple[object, ...]:
                     if not value.isascii() or not value.isdecimal() or str(int(value)) != value:
                         raise ValueError
                     return (int(value),)
+
+                key_of = integer_key
 
             matching = [
                 key_of(item_version)
