@@ -7,6 +7,49 @@ span_names:
   - cp.telemetry.unlisted
   - GET /healthz
   - GET /readyz
+  - GET /api/v1/actions/{actionId}
+  - GET /api/v1/agents
+  - GET /api/v1/cases
+  - GET /api/v1/cases/{caseId}
+  - GET /api/v1/cases/{caseId}/actions
+  - GET /api/v1/decision-types
+  - GET /api/v1/decision-types/{id}
+  - GET /api/v1/decisions
+  - GET /api/v1/decisions/{decisionId}
+  - GET /api/v1/decisions/{decisionId}/handoff
+  - GET /api/v1/decisions/{decisionId}/reconciliation
+  - GET /api/v1/decisions/{decisionId}/versions/{version}
+  - GET /api/v1/events
+  - GET /api/v1/evidence/{hash}
+  - GET /api/v1/log/actor-references/{actorRef}
+  - DELETE /api/v1/log/actor-references/{actorRef}
+  - GET /api/v1/log/exports/{exportId}
+  - GET /api/v1/log/records
+  - GET /api/v1/log/verifications/latest
+  - GET /api/v1/rule-sets
+  - GET /api/v1/runs/{runId}
+  - GET /api/v1/runs/{runId}/trace
+  - POST /api/v1/cases/{caseId}/closures
+  - POST /api/v1/cases/{caseId}/runs
+  - PUT /api/v1/decision-types/{id}/switches
+  - POST /api/v1/decisions/{decisionId}/approvals
+  - POST /api/v1/decisions/{decisionId}/consents
+  - POST /api/v1/decisions/{decisionId}/rejections
+  - POST /api/v1/decisions/{decisionId}/reconciliation/confirmations
+  - POST /api/v1/decisions/{decisionId}/reconciliation/dispositions
+  - POST /api/v1/decisions/{decisionId}/reconciliation/reasons
+  - POST /api/v1/log/exports
+  - POST /api/v1/log/legal-holds
+  - DELETE /api/v1/log/legal-holds/{holdId}
+  - GET /internal/v1/cases/{caseId}/run-requests
+  - POST /internal/v1/connectors/changes
+  - POST /internal/v1/connectors/read
+  - POST /internal/v1/connectors/read-back
+  - POST /internal/v1/object-changes
+  - POST /internal/v1/runs
+  - POST /internal/v1/runs/{runId}/proposals
+  - POST /internal/v1/runs/{runId}/token
+  - POST /internal/v1/source-changes
 log_bodies:
   - cp.event
   - cp.error
@@ -114,7 +157,53 @@ attributes:
   cp.size: {type: integer}
   cp.tokens: {type: integer}
   cp.cost: {type: number}
-  http.route: {type: string, values: [/healthz, /readyz]}
+  http.route:
+    type: string
+    values:
+      - /healthz
+      - /readyz
+      - /api/v1/actions/{actionId}
+      - /api/v1/agents
+      - /api/v1/cases
+      - /api/v1/cases/{caseId}
+      - /api/v1/cases/{caseId}/actions
+      - /api/v1/cases/{caseId}/closures
+      - /api/v1/cases/{caseId}/runs
+      - /api/v1/decision-types
+      - /api/v1/decision-types/{id}
+      - /api/v1/decision-types/{id}/switches
+      - /api/v1/decisions
+      - /api/v1/decisions/{decisionId}
+      - /api/v1/decisions/{decisionId}/approvals
+      - /api/v1/decisions/{decisionId}/consents
+      - /api/v1/decisions/{decisionId}/handoff
+      - /api/v1/decisions/{decisionId}/reconciliation
+      - /api/v1/decisions/{decisionId}/reconciliation/confirmations
+      - /api/v1/decisions/{decisionId}/reconciliation/dispositions
+      - /api/v1/decisions/{decisionId}/reconciliation/reasons
+      - /api/v1/decisions/{decisionId}/rejections
+      - /api/v1/decisions/{decisionId}/versions/{version}
+      - /api/v1/events
+      - /api/v1/evidence/{hash}
+      - /api/v1/log/actor-references/{actorRef}
+      - /api/v1/log/exports
+      - /api/v1/log/exports/{exportId}
+      - /api/v1/log/legal-holds
+      - /api/v1/log/legal-holds/{holdId}
+      - /api/v1/log/records
+      - /api/v1/log/verifications/latest
+      - /api/v1/rule-sets
+      - /api/v1/runs/{runId}
+      - /api/v1/runs/{runId}/trace
+      - /internal/v1/cases/{caseId}/run-requests
+      - /internal/v1/connectors/changes
+      - /internal/v1/connectors/read
+      - /internal/v1/connectors/read-back
+      - /internal/v1/object-changes
+      - /internal/v1/runs
+      - /internal/v1/runs/{runId}/proposals
+      - /internal/v1/runs/{runId}/token
+      - /internal/v1/source-changes
   http.request.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
   http.response.status_code: {type: integer, minimum: 100, maximum: 599}
   http.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}

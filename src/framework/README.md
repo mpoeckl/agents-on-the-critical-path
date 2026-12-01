@@ -64,6 +64,12 @@ it extends the deadline if necessary and never shortens it. Other cases and
 types store their own copy. The caller is responsible for respecting this scope
 and extending the deadline before reuse.
 
+`access.evidence_visible` checks the caller's clearance, restrictions and
+organisational unit against the evidence's current access attributes.
+`access.proposal_for_caller`, `handoff_for_caller` and
+`reconciliation_candidates_for_caller` withhold inaccessible labelled or cited
+content rather than exposing it (sections 4.13 and 10.1).
+
 `holds.set_hold` and `holds.release_hold` change case or unversioned decision-type
 holds and append their audit records.
 Hold records identify the generated hold ID in `subjectRef` and identify their
@@ -126,6 +132,8 @@ with the units assigned to its event type. It returns a content-free
 `snapshot-isolation-off`. Run it on an autocommit connection of a principal in the
 `log-verifier` role: SQL Server cannot verify the ledger inside a user transaction
 and requires snapshot isolation ([database README](../../db/README.md)).
+`verification.store_result` persists a result and `latest_result` retrieves the
+latest stored result for the Decision API and audit exports.
 
 `export.export_bundle(cursor, scope, as_of, signer, digest_store, verification)`
 exports one scope, identified by `caseId`, `decisionId`, `actionId` or
@@ -136,6 +144,15 @@ and lists the records it does not yet cover. The bundle is signed through the
 and deployed environments provide a signer whose key only the export function can
 use. `export.verify_bundle(bundle, public_key)` checks the signature and the chains
 and returns failure codes.
+
+## Actions
+
+`critical_path.actions` implements the non-binding action states and transitions
+of section 5.5. `request_action` records a run and option's action request and
+audit event in the caller's transaction, reusing the request on retry.
+`DecisionActionCancellations` records cancellations for decisions, versions,
+cases and decision types in the decision transaction. `retry.retry_delay_seconds`
+provides capped exponential back-off with jitter for action retries (section 5.7).
 
 ---
 

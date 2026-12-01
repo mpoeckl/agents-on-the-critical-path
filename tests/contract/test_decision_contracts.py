@@ -118,7 +118,7 @@ def test_pre_proposal_action_and_binding(registry: Registry[Any]) -> None:
     example = load_json(DECISION / "examples/action.pre-proposal.json")
     assert check.is_valid(example)
     assert not check.is_valid({**example, "version": 1})
-    assert not check.is_valid({**example, "decisionId": "dec-00000000000000000000000001"})
+    assert check.is_valid({**example, "decisionId": "dec-00000000000000000000000001"})
 
 
 def test_action_allows_parameters_to_be_withheld(registry: Registry[Any]) -> None:

@@ -27,6 +27,13 @@ Commands require `If-Match` and an `Idempotency-Key` where specified. Proposal
 versions withhold inaccessible elements, and evidence content is returned only
 to callers with the required roles and current access scope.
 
+Case action listings and action details are available to any API role within the
+case's organisational unit. Action parameters are returned only to an auditor
+or an approver or consent role of the run's decision-type version whose scope
+satisfies the run's label. Before the executor takes a request, its state is
+`Requested` with no transitions; afterwards the state is the state of the last
+recorded transition returned in the response.
+
 The API also exposes current hand-offs, reconciliation read-backs, reconciliation
 reason, disposition and confirmation commands, and case closure as handled outside
 the solution. Reconciliation commands require both `If-Match` and
@@ -39,6 +46,8 @@ the solution. Reconciliation commands require both `If-Match` and
 | `GET` | `/api/v1/decisions/{decisionId}/versions/{version}` |
 | `GET` | `/api/v1/decisions/{decisionId}/handoff` |
 | `GET` | `/api/v1/decisions/{decisionId}/reconciliation` |
+| `GET` | `/api/v1/cases/{caseId}/actions` |
+| `GET` | `/api/v1/actions/{actionId}` |
 | `POST` | `/api/v1/decisions/{decisionId}/approvals` |
 | `POST` | `/api/v1/decisions/{decisionId}/consents` |
 | `POST` | `/api/v1/decisions/{decisionId}/rejections` |
