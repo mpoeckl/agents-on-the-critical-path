@@ -186,3 +186,17 @@ def test_evidence_reference_refuses_non_sha256_hash(
     example = load_json(CONTRACTS / "decision-log/examples/evidence-reference.json")
 
     assert not validator.is_valid({**example, "hash": "md5:" + "0" * 32})
+
+
+def test_evidence_reference_accepts_decision_record(
+    schemas_and_registry: tuple[dict[Path, dict[str, Any]], Registry[Any]],
+) -> None:
+    schemas, registry = schemas_and_registry
+    validator = Draft202012Validator(
+        schemas[CONTRACTS / "decision-log/evidence-reference.schema.json"], registry=registry
+    )
+    example = load_json(CONTRACTS / "decision-log/examples/evidence-reference.json")
+
+    assert example["kind"] == EvidenceKind.DECISION_RECORD
+    assert validator.is_valid(example)
+    assert not validator.is_valid({**example, "kind": "unknown-kind"})

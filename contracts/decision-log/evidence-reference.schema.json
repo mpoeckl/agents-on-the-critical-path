@@ -17,7 +17,8 @@
         "rule-evaluation",
         "handoff-record",
         "readback",
-        "exchange-message"
+        "exchange-message",
+        "decision-record"
       ]
     },
     "dataClass": {

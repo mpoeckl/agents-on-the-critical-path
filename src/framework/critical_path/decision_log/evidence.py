@@ -28,6 +28,7 @@ class EvidenceKind(StrEnum):
     HANDOFF_RECORD = "handoff-record"
     READBACK = "readback"
     EXCHANGE_MESSAGE = "exchange-message"
+    DECISION_RECORD = "decision-record"
 
 
 @dataclass(frozen=True, slots=True)

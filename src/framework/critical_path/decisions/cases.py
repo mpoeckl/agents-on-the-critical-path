@@ -1,0 +1,157 @@
+"""Case creation and settlement in caller-owned transactions, sections 5.2 and 5.6."""
+
+from collections.abc import Iterable
+
+from critical_path.core.clock import Clock, utc_timestamp
+from critical_path.core.errors import ContentFreeError
+from critical_path.core.ids import IdPrefix, new_id
+from critical_path.decision_log import actors
+from critical_path.decision_log._database import Cursor
+from critical_path.decision_log.records import AuditRecord
+from critical_path.decision_log.writer import AuditWriter
+
+from . import events
+
+_CLOSED_OUTCOMES = frozenset(
+    {"reconciled", "no-change", "not-verified", "conflict", "deviation", "handled-outside"}
+)
+_FINAL_STATES = frozenset({"Closed", "Rejected", "Expired", "Escalated"})
+
+
+def audit_actor(cursor: Cursor, actor: dict[str, str]) -> dict[str, str]:
+    """Resolve an authenticated person to a pseudonymous reference under section 6.3."""
+    if set(actor) != {"type", "ref"} or not actor["ref"]:
+        raise ContentFreeError("refused:invalid-arguments")
+    if actor["type"] == "person":
+        return {"type": "person", "ref": actors.reference_for(cursor, actor["ref"])}
+    if actor["type"] not in {"workload", "system"}:
+        raise ContentFreeError("refused:invalid-arguments")
+    return actor
+
+
+def open_case(
+    cursor: Cursor,
+    writer: AuditWriter,
+    clock: Clock,
+    decision_type: str,
+    organisational_unit: str,
+    correlation_id: str,
+    requesters: Iterable[tuple[str, str]],
+    actor: dict[str, str],
+) -> str:
+    """Open a case with its original requesters and audit it, sections 5.1 and 5.2."""
+    entries = tuple(requesters)
+    if (
+        not decision_type
+        or not organisational_unit
+        or actor != {"type": "workload", "ref": "workflow-host"}
+        and actor != {"type": "system", "ref": "workflow-host"}
+        or any(not person or kind not in {"opener", "trigger"} for person, kind in entries)
+        or len(set(entries)) != len(entries)
+    ):
+        raise ContentFreeError("refused:invalid-arguments")
+    case_id = new_id(IdPrefix.CASE)
+    timestamp = utc_timestamp(clock.now())
+    cursor.execute(
+        "INSERT INTO ops.[case] "
+        "(case_id, decision_type, organisational_unit, correlation_id, state, outcome, "
+        "created_at, updated_at) VALUES (?, ?, ?, ?, 'Open', NULL, ?, ?)",
+        case_id,
+        decision_type,
+        organisational_unit,
+        correlation_id,
+        timestamp,
+        timestamp,
+    )
+    for person, kind in entries:
+        cursor.execute(
+            "INSERT INTO ops.case_requester (case_id, directory_object_id, kind) VALUES (?, ?, ?)",
+            case_id,
+            person,
+            kind,
+        )
+    events.record(
+        cursor,
+        writer,
+        AuditRecord(
+            chain_id=case_id,
+            event_type="case.opened",
+            zone="local",
+            correlation_id=correlation_id,
+            case_id=case_id,
+            actor=audit_actor(cursor, actor),
+            to_state="Open",
+            versions={"decisionType": decision_type},
+            evidence=(),
+            outcome="opened",
+        ),
+        unit="workflow-host",
+    )
+    return case_id
+
+
+def settle(
+    cursor: Cursor,
+    writer: AuditWriter,
+    clock: Clock,
+    case_id: str,
+    decision_state: str,
+    outcome: str,
+    actor: dict[str, str],
+) -> bool:
+    """Settle a case only after all decisions and run requests end, section 5.6."""
+    if decision_state not in _FINAL_STATES or (
+        decision_state == "Closed" and outcome not in _CLOSED_OUTCOMES
+    ):
+        raise ContentFreeError("refused:invalid-arguments")
+    row = cursor.execute(
+        "SELECT state, decision_type, correlation_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) "
+        "WHERE case_id = ?",
+        case_id,
+    ).fetchone()
+    if row is None:
+        raise ContentFreeError("not-found")
+    previous, decision_type, correlation_id = row
+    if previous == "Closed":
+        return False
+    pending = cursor.execute(
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM ops.decision WHERE case_id = ? "
+        "AND state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated')) "
+        "OR EXISTS (SELECT 1 FROM ops.run_request WHERE case_id = ? AND run_id IS NULL) "
+        "THEN 1 ELSE 0 END",
+        case_id,
+        case_id,
+    ).fetchone()
+    if pending is None:
+        raise ContentFreeError("refused:database-error")
+    if pending[0]:
+        return False
+    state = "Closed" if decision_state == "Closed" else "Escalated"
+    if previous == state:
+        return False
+    cursor.execute(
+        "UPDATE ops.[case] SET state = ?, outcome = ?, updated_at = ? WHERE case_id = ?",
+        state,
+        outcome if state == "Closed" else None,
+        utc_timestamp(clock.now()),
+        case_id,
+    )
+    events.record(
+        cursor,
+        writer,
+        AuditRecord(
+            chain_id=case_id,
+            event_type="case.closed" if state == "Closed" else "case.escalated",
+            zone="local",
+            correlation_id=str(correlation_id),
+            case_id=case_id,
+            actor=audit_actor(cursor, actor),
+            from_state=str(previous),
+            to_state=state,
+            versions={"decisionType": decision_type},
+            evidence=(),
+            outcome=outcome,
+        ),
+        unit="decision-service",
+    )
+    return True
