@@ -16,7 +16,8 @@
     },
     "sender": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "\\S"
     },
     "reportedAt": {
       "$ref": "urn:schema:common:1#/$defs/utcTimestamp",

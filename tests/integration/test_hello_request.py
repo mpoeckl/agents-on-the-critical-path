@@ -393,6 +393,27 @@ def test_empty_options_escalate(
             decisions[0][4],
         )
     ] == [("decision.escalated", "no-supported-option")]
+    later = _receive(unit_sql_connections, source, _data([subject], "2026-01-15T10:00:01Z"), clock)
+    assert _process(services, source, clock) == "applied"
+    case_id = str(decisions[0][4])
+    assert (
+        len(
+            _rows(
+                sql_connections,
+                "SELECT record_id FROM log.audit_record WHERE case_id = ? "
+                "AND event_type = 'case.updated'",
+                case_id,
+            )
+        )
+        == 1
+    )
+    assert not _rows(
+        sql_connections,
+        "SELECT case_id FROM ops.case_trigger WHERE source = ? AND message_id = ?",
+        source,
+        later,
+    )
+    assert len(_rows(sql_connections, "SELECT run_id FROM ops.run WHERE case_id = ?", case_id)) == 1
 
 
 @pytest.mark.parametrize(

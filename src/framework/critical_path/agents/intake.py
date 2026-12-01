@@ -136,7 +136,9 @@ def _existing_case(
     cursor: Cursor, definition: WorkflowDefinition, subjects: list[str]
 ) -> tuple[str, str] | None:
     rows = cursor.execute(
-        "SELECT case_id, subjects FROM ops.workflow_case WHERE workflow = ? ORDER BY case_id",
+        "SELECT w.case_id, w.subjects FROM ops.workflow_case AS w "
+        "JOIN ops.[case] AS c ON c.case_id = w.case_id "
+        "WHERE w.workflow = ? AND c.state <> 'Closed' ORDER BY w.case_id",
         definition.workflow,
     ).fetchall()
     for case_id, encoded in rows:
@@ -144,7 +146,7 @@ def _existing_case(
         if isinstance(stored, list) and set(stored) == set(subjects):
             case = cursor.execute(
                 "SELECT correlation_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) "
-                "WHERE case_id = ? AND state = 'Open'",
+                "WHERE case_id = ? AND state <> 'Closed'",
                 case_id,
             ).fetchone()
             if case is not None:
