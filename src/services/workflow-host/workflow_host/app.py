@@ -10,13 +10,13 @@ from typing import Any
 
 import mssql_python
 from critical_path.agents.checkpoints import SqlCheckpointStorage
-from critical_path.agents.definitions import load_workflow_definitions
+from critical_path.agents.definitions import WorkflowDefinition, load_workflow_definitions
 from critical_path.agents.execution import process_run_requests
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.core.clock import SystemClock
 from critical_path.decisions.config import load_decision_types
-from critical_path.rules.releases import load_rule_sets
+from critical_path.rules.releases import RuleSetRelease, load_rule_sets
 from critical_path.service import create_app
 from fastapi import FastAPI
 
@@ -44,7 +44,12 @@ def _database_ready() -> bool:
         return False
 
 
-def _load_configuration() -> tuple[dict, dict, dict, bool]:
+def _load_configuration() -> tuple[
+    dict[tuple[str, int], dict[str, Any]],
+    dict[tuple[str, str], RuleSetRelease],
+    dict[tuple[str, int], WorkflowDefinition],
+    bool,
+]:
     root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     contracts = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
     try:
@@ -68,7 +73,7 @@ def _load_configuration() -> tuple[dict, dict, dict, bool]:
 
 
 def _configuration_ready(app: FastAPI) -> bool:
-    return app.state.configuration_valid
+    return bool(app.state.configuration_valid)
 
 
 def _run_requests_pass(app: FastAPI) -> None:
