@@ -16,7 +16,24 @@ Policy enforcement point for agent tools and home of the deterministic services.
 - Retrieval with the access filter before the search
 
 The current service implements rule evaluation and ranking with the released `hello-limits`
-rule set. Tool invocation, validation calls and audit records are not yet implemented.
+rule set, and run-scoped invocation of the sample read tools. Validation calls and rule
+evaluation audit records are not yet implemented.
+
+## Internal tools API
+
+`POST /internal/v1/tools/{tool}` permits `workflow-host` and `evaluation-runner` with
+`tools.invoke` and a `Run-Token` header. The body is `{"arguments": {"objectIds": [...]}}`,
+with one to ten unique, non-empty object identifiers. The gateway verifies the run and its
+workflow, applies the scope from the token, and permits only the workflow's context tools
+and candidate provider.
+
+`get_reference_record` returns matching source records. `list_hello_options` returns the
+options in those records in deterministic source and option order. Each result includes
+source, source ID, source version, retrieval time, data class, restrictions and fields.
+The response contains the tool name, records and stored evidence hash as `resultHash`.
+Calls and refusals are recorded in the decision log; result evidence and each result label
+are stored with the call in one transaction. Labels include all results, whether cited or
+not, and sources consumed by the candidate provider even when they have no options.
 
 ## Internal rules API
 
@@ -47,8 +64,12 @@ Set `CONFIG_DIRECTORY` (default `config`) to the directory containing `decision-
 Set `RUN_TOKEN_PUBLIC_KEY_FILE` to the Ed25519 PEM public key, and
 `RUN_TOKEN_ENVIRONMENT` and `RUN_TOKEN_KEY_ID` to its environment and key identifier
 (both default to `local`). Configure Kubernetes TokenReview with `SERVICE_TOKEN_AUDIENCE`
-and the JSON service-account-to-unit mapping in `SERVICE_ACCOUNT_UNITS`. Missing keys or
-invalid configuration make `/readyz` fail. `/healthz` remains available for liveness.
+and the JSON service-account-to-unit mapping in `SERVICE_ACCOUNT_UNITS`. Set
+`CONNECTOR_HOST_URL` and `CONNECTOR_HOST_TOKEN_FILE` for the HTTPS connector client;
+`CONNECTOR_HOST_CA_FILE` optionally specifies its CA bundle. Supply
+`DATABASE_CONNECTION_STRING` securely with an identity-based database connection. Missing
+keys, connector or database configuration, an unavailable database, or invalid configuration
+make `/readyz` fail. `/healthz` remains available for liveness.
 Configuration and keys must be mounted into the service image.
 
 Run locally with `uv run python -m tool_gateway`. The port defaults to 8000 and can be set
