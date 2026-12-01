@@ -264,8 +264,8 @@ def _versions(
         if not type_versions or any(not value for value in rule_sets.values()):
             raise ValueError("refused:missing-configuration-versions")
         return ConfigurationVersions(
-            decision_type=str(max(type_versions)),
-            workflow=str(definition.version),
+            decision_type=f"{definition.decision_type}@{max(type_versions)}",
+            workflow=f"{definition.workflow}@{definition.version}",
             rule_sets=rule_sets,
         )
     decision_type = versions.get("decisionType")
@@ -286,8 +286,8 @@ def _versions(
         return value
 
     return ConfigurationVersions(
-        decision_type=version(decision_type),
-        workflow=version(workflow),
+        decision_type=f"{decision_type.rpartition('@')[0]}@{version(decision_type)}",
+        workflow=f"{workflow.rpartition('@')[0]}@{version(workflow)}",
         rule_sets={
             cast(str, item).rpartition("@")[0]: version(cast(str, item))
             for item in proposal_rule_sets

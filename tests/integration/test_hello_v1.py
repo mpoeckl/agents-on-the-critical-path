@@ -64,8 +64,8 @@ def test_rules_only_report_matches_frozen_baseline(
     assert len(report.records) == len(report.planned_runs)
     assert len(seeded) == len(set(seeded)) == 16
     assert report.configuration_versions == ConfigurationVersions(
-        decision_type="1",
-        workflow="1",
+        decision_type="hello-decision@1",
+        workflow="hello-request@1",
         rule_sets={"hello-limits": "1.2.0"},
     )
     cases = {case.id: case for case in evaluation_set.cases}

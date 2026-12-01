@@ -51,11 +51,11 @@
   ],
   "configuration": "rules-only",
   "configurationVersions": {
-    "decisionType": "1",
+    "decisionType": "hello-decision@1",
     "ruleSets": {
       "hello-limits": "1.2.0"
     },
-    "workflow": "1"
+    "workflow": "hello-request@1"
   },
   "decisionMethod": {
     "method": "minimum-share-per-case",
