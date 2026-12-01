@@ -57,7 +57,7 @@ agents-on-the-critical-path/
 │   ├── local/                     Forward-only SQL migrations of the local zone database: operational store and decision log
 │   └── cloud/                     Forward-only SQL migrations of the exchange store
 ├── templates/                     Copy-and-adapt templates for every extension point
-├── samples/hello-world/           Hello-world agents and workflow, rule set, connector, message types, evaluation set
+├── samples/hello-world/           Hello-world agents and workflow, rule set, connector, message types, evaluation set with its frozen rules-only baseline report
 ├── infra/
 │   ├── bom.yaml                   Platform bill of materials: versions, support ends, owners, validating tier
 │   ├── cloud-zone/                Bicep: network spoke, Container Apps, SQL, Service Bus, Key Vault, registry, AI services
@@ -86,12 +86,12 @@ agents-on-the-critical-path/
 | `core` | Identifiers, canonical JSON and hashing, clock abstraction, outcome codes, errors without content, idempotency keys stored with the change they cause, runner of the forward-only SQL migrations |
 | `decision_log` | Audit record writer in the same transaction as the state change, append rights per unit, hash chains, pseudonymous actor references and their erasure, evidence store with salted hashes and retention, verification, export with scope, as-of time, chain heads and ledger anchor |
 | `telemetry` | OpenTelemetry setup, allowlist of fields and value formats, correlation propagation |
-| `exchange` | CloudEvents envelope, outbox dispatcher, inbox with processing status, Service Bus adapter, schema validation, release check against released references, expiry of requests |
+| `exchange` | CloudEvents envelope, outbox dispatcher, inbox with the label and processing status of each message, Service Bus adapter, schema validation, release check against released references, expiry of requests |
 | `rules` | Rule set interface, result model (`pass`, `warning`, `fail`, `not_assessed`), generic building blocks (threshold, date window, date order, required evidence, allowed values, input freshness), capability contracts, ranking |
 | `agents` | Standard workflow and workflow definition loader, agent specification loader, tool manifest, tool gateway client with run tokens and token renewal, budgets, structured output validation, citation check, prompt assembly with delimited data |
 | `decisions` | Decision protocol state machine with transitions serialised per decision, routing, version binding, approvals per option, configuration versions per proposal version, supersession, expiry, re-check, hand-off per version, reconciliation on change evidence, event stream |
 | `actions` | Non-binding action protocol: idempotency keys, fixed expiry times, outcome unknown, status queries, final cancellation, checks at dispatch |
-| `connectors` | Read connector and action adapter interfaces; provenance types; read-back results as `CommittedChange` |
+| `connectors` | Read connector, reference validation and action adapter interfaces; provenance types; read-back results as `CommittedChange` |
 | `models` | Model role configuration, client profiles and OpenAI-compatible client factory |
 | `security` | Token validation for users and service accounts, access scope, data class checks, labels of generated content |
 | `service` | Shared HTTP layer of the services: application factory, correlation header, problem details, authentication of users and service accounts, role checks, health endpoints, request telemetry |
@@ -107,7 +107,7 @@ Coding-level notes that the guidance leaves to the implementation:
 | Limits at dispatch | One counter row per limit scope, updated in the claim transaction of the action executor |
 | Model client | `max_retries=0` in the OpenAI Python library; timeouts from the remaining budget; parallel tool calls off where the client profile requires it |
 | Audit append rights | One insert procedure maps the login (`ORIGINAL_LOGIN()`) to its unit and checks event type, chain and actor; a second procedure returns the head of a chain under an update lock, which serialises the writers of that chain until their transaction ends; units hold `EXECUTE` on the two procedures and no rights on the tables; a unique index on (`chainId`, `previousHash`) admits one successor per record and, because SQL Server treats nulls as equal in a unique index, one first record per chain; verification compares `principal_name` of `sys.database_ledger_transactions` (`ORIGINAL_LOGIN()`) with the catalogue |
-| Inbox | Columns `source`, `id`, `hash`, `sessionId`, `status`, `attempts`, `nextAttemptAt`; the update `WHERE status = 'received'` is the fence; one lease row per session key |
+| Inbox | Columns `source`, `id`, `hash`, `type`, `dataClass` and `restrictions` (the label of the message, set by the receiving unit), the validated message, `sessionId`, `status`, `attempts`, `nextAttemptAt`; the update `WHERE status = 'received'` is the fence; one lease row per session key; signal intake writes the changes of the change feeds of `connector-host` into the same inbox |
 | Released references | Table of reference, local object, recipient partition, message type and issue time, unique on the reference; written by the producing units `decision-service` and `workflow-host`, read by `boundary-gateway` and `workflow-host` |
 | Audit export | Canonical JSON (RFC 8785); digest from the ledger digests on write-once storage; database identity and digest block named in the anchor |
 | Telemetry | Collector processors drop attributes outside the allowlist and replace unlisted span names; `OTEL_PROPAGATORS=tracecontext`; route templates in HTTP spans; exception events without message |
@@ -121,9 +121,9 @@ Coding-level notes that the guidance leaves to the implementation:
 | Service | Zone | Hello-world behaviour |
 | --- | --- | --- |
 | `decision-service` | Local | Decision API with cases, decisions, approvals, rejections, hand-offs, reconciliation, evidence, log queries, legal holds and switches; event stream |
-| `workflow-host` | Both | Local: `hello-request` workflow, which checks the references and sender of a candidate against the sample record, then runs rules-only with `list_hello_options` or with the `hello-explorer` agent. Cloud: intake with screening and the `hello-intake` agent for extraction |
+| `workflow-host` | Both | Local: `hello-request` workflow, which checks the references and sender of a candidate against the sample record, then runs rules-only with `list_hello_options` or with the `hello-explorer` agent; signal intake from the change feed of the sample connector. Cloud: intake with screening and the `hello-intake` agent for extraction |
 | `tool-gateway` | Both | Manifest enforcement; tools `get_reference_record`, `search_guidance`, `estimate_effort` and the candidate provider `list_hello_options`; rule set `hello-limits`; ranking |
-| `connector-host` | Local | Sample read connector backed by a table, with change feed and read-back |
+| `connector-host` | Local | Sample read connector backed by a table, with validation, change feed and read-back |
 | `action-executor` | Local | Sample action adapter backed by its own table, apart from the sample record: request with a fixed expiry time, cancel and status by key, deduplicated by key; a test switch drops one response to exercise the status query |
 | `boundary-gateway` | Local | Outbox dispatch with schema validation and release check; inbound receive with inbox |
 | `exchange-relay` | Cloud | Receives local-to-cloud messages; dispatches the cloud outbox; sends the periodic report of open and recently closed sample requests |
