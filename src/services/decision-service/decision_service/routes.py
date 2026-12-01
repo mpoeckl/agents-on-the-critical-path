@@ -142,7 +142,7 @@ def _resource_config(request: Request) -> tuple[dict[str, Any], str] | None:
         cursor = connection.cursor()
         if isinstance(decision_id, str):
             row = cursor.execute(
-                "SELECT c.decision_type, c.organisational_unit FROM ops.decision d "
+                "SELECT d.decision_type, c.organisational_unit FROM ops.decision d "
                 "JOIN ops.[case] c ON c.case_id = d.case_id WHERE d.decision_id = ?",
                 decision_id,
             ).fetchone()
@@ -153,7 +153,7 @@ def _resource_config(request: Request) -> tuple[dict[str, Any], str] | None:
             ).fetchone()
         else:
             row = cursor.execute(
-                "SELECT c.decision_type, c.organisational_unit FROM ops.run r "
+                "SELECT r.decision_type, c.organisational_unit FROM ops.run r "
                 "JOIN ops.[case] c ON c.case_id = r.case_id WHERE r.run_id = ?",
                 run_id,
             ).fetchone()
@@ -196,8 +196,8 @@ def _operation_roles(operation: str, request: Request) -> tuple[str, ...]:
     if operation == "getProposalVersion":
         return (approver, *consents, config["escalationOwner"], "Auditor")
     if operation == "requestRun":
-        return (approver, "Use-case owner", config["escalationOwner"])
-    return (approver, "Auditor", "Operator")
+        return (approver, *consents, "Use-case owner", config["escalationOwner"])
+    return (approver, *consents, "Auditor", "Operator")
 
 
 def _request_correlation_id() -> str:
@@ -524,7 +524,6 @@ def list_decisions(
             if assigned_to == "me":
                 if document["state"] != "AwaitingDecision":
                     continue
-                req = document["requiredApprovals"] + document["requiredConsents"]
                 version = db_cursor.execute(
                     "SELECT label FROM ops.proposal_version WHERE decision_id = ? AND version = ?",
                     decision_id,
@@ -544,6 +543,37 @@ def list_decisions(
                 config = _types(request).get((type_name, int(version_text)))
                 if config is None:
                     raise ContentFreeError("refused:database-error")
+                now = datetime.now(UTC)
+                recorded = db_cursor.execute(
+                    "SELECT selected_option, kind, requirement, actor_ref FROM ops.approval "
+                    "WHERE decision_id = ? AND version = ? AND replaced_at IS NULL "
+                    "AND valid_until > ?",
+                    decision_id,
+                    document["currentVersion"],
+                    now,
+                ).fetchall()
+                open_requirements = []
+                used_actors: dict[str, set[str]] = {}
+                for requirement, kind in [
+                    *((item, "approval") for item in document["requiredApprovals"]),
+                    *((item, "consent") for item in document["requiredConsents"]),
+                ]:
+                    option_actors = used_actors.setdefault(requirement["optionId"], set())
+                    match = next(
+                        (
+                            item
+                            for item in recorded
+                            if str(item[0]) == requirement["optionId"]
+                            and str(item[1]) == kind
+                            and json.loads(str(item[2])) == requirement
+                            and str(item[3]) not in option_actors
+                        ),
+                        None,
+                    )
+                    if match is None:
+                        open_requirements.append((requirement, kind))
+                    else:
+                        option_actors.add(str(match[3]))
                 if not any(
                     isinstance(item, dict)
                     and routing.eligible(
@@ -555,16 +585,7 @@ def list_decisions(
                         decision_type=config,
                         role=item["role"],
                     )
-                    for item in req
-                    if not any(
-                        record["version"] == document["currentVersion"]
-                        and record["contentHash"] == document["contentHash"]
-                        and record["selectedOption"] == item["optionId"]
-                        and record["kind"]
-                        == ("consent" if item in document["requiredConsents"] else "approval")
-                        and record["validUntil"] > _utc(datetime.now(UTC))
-                        for record in (document["approvals"] + document["consents"])
-                    )
+                    for item, _kind in open_requirements
                 ):
                     continue
             eligible_rows.append((document, raw_deadline, str(decision_id)))
@@ -665,10 +686,23 @@ def _decision_command(
             )
         if if_match is None:
             raise ContentFreeError("precondition-required")
+        decision_case = db_cursor.execute(
+            "SELECT case_id FROM ops.decision WHERE decision_id = ?",
+            decision_id,
+        ).fetchone()
+        if decision_case is None:
+            raise ContentFreeError("not-found")
+        case_lock = db_cursor.execute(
+            "SELECT case_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
+            str(decision_case[0]),
+        ).fetchone()
+        if case_lock is None:
+            raise ContentFreeError("not-found")
         row = db_cursor.execute(
             "SELECT state_sequence, current_version, content_hash FROM ops.decision "
-            "WITH (UPDLOCK, HOLDLOCK) WHERE decision_id = ?",
+            "WITH (UPDLOCK, HOLDLOCK) WHERE decision_id = ? AND case_id = ?",
             decision_id,
+            str(decision_case[0]),
         ).fetchone()
         if row is None:
             raise ContentFreeError("not-found")
@@ -678,27 +712,36 @@ def _decision_command(
         etag = f'"{version}:{current_hash}:{sequence}"'
         if if_match != etag:
             raise ContentFreeError("state-conflict")
-        command = {
-            "approvals": approvals.record_approval,
-            "consents": approvals.record_approval,
-            "rejections": approvals.record_rejection,
-        }[operation]
-        command_args: dict[str, Any] = {
-            "decision_id": decision_id,
-            "request": body,
-            "identity": identity,
-            "decision_types": _types(request),
-            "contracts_dir": Path(request.app.state.contracts_dir),
-            "writer": AuditWriter(SystemClock()),
-            "clock": SystemClock(),
-            "cancellations": _NoActionCancellations(),
-            "expected_sequence": sequence,
-        }
-        if operation == "approvals":
-            command_args["kind"] = "approval"
-        elif operation == "consents":
-            command_args["kind"] = "consent"
-        command(db_cursor, **command_args)
+        writer = AuditWriter(SystemClock())
+        clock = SystemClock()
+        cancellations = _NoActionCancellations()
+        if operation == "rejections":
+            approvals.record_rejection(
+                db_cursor,
+                decision_id=decision_id,
+                request=body,
+                identity=identity,
+                decision_types=_types(request),
+                contracts_dir=Path(request.app.state.contracts_dir),
+                writer=writer,
+                clock=clock,
+                cancellations=cancellations,
+                expected_sequence=sequence,
+            )
+        else:
+            approvals.record_approval(
+                db_cursor,
+                decision_id=decision_id,
+                request=body,
+                identity=identity,
+                decision_types=_types(request),
+                contracts_dir=Path(request.app.state.contracts_dir),
+                writer=writer,
+                clock=clock,
+                cancellations=cancellations,
+                expected_sequence=sequence,
+                kind="consent" if operation == "consents" else "approval",
+            )
         document, response_etag, case_id = _decision_document(db_cursor, decision_id)
         store_response(
             db_cursor,
@@ -709,7 +752,7 @@ def _decision_command(
         connection.commit()
         return JSONResponse(document, status_code=200, headers={"ETag": response_etag})
     except RecordedRefusal:
-        release(connection.cursor(), scope)
+        release(db_cursor, scope)
         connection.commit()
         raise
     except Exception:
@@ -773,8 +816,6 @@ def request_case_run(
     identity: UserIdentity = _REQUEST_RUN_AUTH,
 ) -> JSONResponse:
     """Queue a person-scoped run request without adding requesters, sections 4.13 and 10.3."""
-    if body:
-        raise ContentFreeError("validation")
     if not isinstance(idempotency_key, str):
         raise ContentFreeError("validation")
     digest = request_hash("POST", "/cases/{caseId}/runs", body)
@@ -788,6 +829,8 @@ def request_case_run(
         if replay is not None:
             connection.rollback()
             return JSONResponse(replay.body, status_code=replay.status)
+        if body:
+            raise ContentFreeError("validation")
         case = _visible_case(db_cursor, case_id, _scope(identity))
         runs.request_run(
             db_cursor,
@@ -819,7 +862,7 @@ def get_run_trace(
     try:
         db_cursor = connection.cursor()
         run = db_cursor.execute(
-            "SELECT r.case_id, c.organisational_unit FROM ops.run r "
+            "SELECT r.case_id, c.organisational_unit, r.decision_type FROM ops.run r "
             "JOIN ops.[case] c ON c.case_id = r.case_id WHERE r.run_id = ?",
             run_id,
         ).fetchone()
@@ -830,7 +873,18 @@ def get_run_trace(
             "FROM ops.run_trace_step WHERE run_id = ? ORDER BY step",
             run_id,
         ).fetchall()
-        allow_evidence = _has_role(identity, "Approver", "Auditor")
+        type_id, separator, version = str(run[2]).rpartition("@")
+        if not separator or not version.isdigit():
+            raise ContentFreeError("refused:database-error")
+        config = _types(request).get((type_id, int(version)))
+        if config is None:
+            raise ContentFreeError("refused:database-error")
+        allow_evidence = _has_role(
+            identity,
+            config["approverMapping"]["role"],
+            *(item["role"] for item in config["approverMapping"].get("consents", [])),
+            "Auditor",
+        )
         steps = []
         for item in items:
             hashes = json.loads(str(item[5]))

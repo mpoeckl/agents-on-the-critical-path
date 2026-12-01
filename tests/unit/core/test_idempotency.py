@@ -13,6 +13,7 @@ from critical_path.core.idempotency import (
     evaluate,
     is_valid_key,
     new_idempotency_key,
+    release,
     request_hash,
     store_response,
 )
@@ -95,6 +96,18 @@ def test_persistent_claim_creates_key_and_stores_response() -> None:
     store_response(cursor, scope, StoredResponse(201, '"etag"', {"caseId": "case-id"}))
     assert "UPDATE ops.idempotency_key" in cursor.calls[-1][0]
     assert cursor.calls[-1][1][1:4] == (201, '"etag"', '{"caseId":"case-id"}')
+
+
+def test_release_only_deletes_uncompleted_key() -> None:
+    scope = IdempotencyScope(caller_hash("person"), "/decisions/one", "key-12345678")
+    cursor = _Cursor()
+
+    release(cursor, scope)
+
+    statement, parameters = cursor.calls[-1]
+    assert "DELETE FROM ops.idempotency_key" in statement
+    assert "response_status IS NULL" in statement
+    assert parameters == (scope.caller, scope.resource, scope.key)
 
 
 @pytest.mark.parametrize(
