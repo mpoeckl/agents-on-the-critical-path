@@ -21,6 +21,9 @@ export. A test therefore leaves nothing behind that such a pass would pick up
 later: it releases the legal holds that it sets and ends the read-back of the
 hand-offs that it creates.
 
+Inbox integration tests use a unique source, claim only that source and move
+every received entry to a final state before finishing.
+
 | Folder | Content |
 | --- | --- |
 | `unit/` | Framework core, rule sets, protocol state machine, release check |
