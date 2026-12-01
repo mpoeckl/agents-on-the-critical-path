@@ -11,6 +11,7 @@ from typing import Annotated, Any, cast
 from urllib.parse import urlencode
 
 import yaml  # type: ignore[import-untyped]
+from critical_path.actions import DecisionActionCancellations
 from critical_path.core.clock import SystemClock
 from critical_path.core.errors import ContentFreeError, RecordedRefusal
 from critical_path.core.idempotency import (
@@ -29,7 +30,15 @@ from critical_path.decision_log.digests import FileDigestStore
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.verification import latest_result, records_from_rows
 from critical_path.decision_log.writer import AuditWriter
-from critical_path.decisions import approvals, events, proposals, routing, runs, switches
+from critical_path.decisions import (
+    approvals,
+    events,
+    proposals,
+    routing,
+    runs,
+    supersession,
+    switches,
+)
 from critical_path.security.labels import DataClass, Label
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.scope import AccessScope, scope_from_identity
@@ -53,6 +62,8 @@ _RUN_OPEN_AUTH = Depends(require_service("run.open"))
 _RUN_RENEW_AUTH = Depends(require_service("run.renew"))
 _RUN_SUBMIT_AUTH = Depends(require_service("run.submit"))
 _RUN_REQUESTS_AUTH = Depends(require_service("run.requests"))
+_OBJECTS_REPORT_AUTH = Depends(require_service("objects.report"))
+_SOURCES_REPORT_AUTH = Depends(require_service("sources.report"))
 
 _API_ROLE_REQUIREMENTS = {
     "listCases": ("Reader",),
@@ -104,20 +115,20 @@ class SwitchesRequest(BaseModel):
     suspended: bool
 
 
-class _NoActionCancellations:
-    def cancel_decision(
-        self, cursor: Any, decision_id: str, *, reason: str, except_option: str | None = None
-    ) -> None:
-        return None
+class ObjectChangesRequest(BaseModel):
+    """Validate reported object versions under section 10.7."""
 
-    def cancel_version(self, cursor: Any, decision_id: str, version: int, *, reason: str) -> None:
-        return None
+    model_config = ConfigDict(extra="forbid")
 
-    def cancel_case(self, cursor: Any, case_id: str, *, reason: str) -> None:
-        return None
+    objects: dict[str, str]
 
-    def cancel_decision_type(self, cursor: Any, decision_type_id: str, *, reason: str) -> None:
-        return None
+
+class SourceChangesRequest(BaseModel):
+    """Validate reported source changes under section 10.7."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sources: list[str]
 
 
 def _connection(request: Request) -> Any:
@@ -1441,7 +1452,7 @@ def _decision_command(
             raise ContentFreeError("state-conflict")
         writer = AuditWriter(SystemClock())
         clock = SystemClock()
-        cancellations = _NoActionCancellations()
+        cancellations = DecisionActionCancellations(writer)
         if operation == "rejections":
             approvals.record_rejection(
                 db_cursor,
@@ -1841,13 +1852,14 @@ def update_decision_type_switches(
     try:
         cursor = connection.cursor()
         changes = switches.Switches(body.agent_step, body.r3, body.intake, body.suspended)
+        writer = AuditWriter(SystemClock())
         current = switches.set(
             cursor,
-            AuditWriter(SystemClock()),
+            writer,
             SystemClock(),
             config,
             changes,
-            _NoActionCancellations(),
+            DecisionActionCancellations(writer),
             {"type": "person", "ref": identity.object_id},
             _request_correlation_id(),
         )
@@ -2114,15 +2126,16 @@ def submit_proposal(
     """Submit the run's single proposal version through its owning transaction."""
     connection = _connection(request)
     try:
+        writer = AuditWriter(SystemClock())
         result = proposals.submit(
             connection,
             run_id=run_id,
             submission=body,
             decision_types=_types(request),
             contracts_dir=Path(request.app.state.contracts_dir),
-            writer=AuditWriter(SystemClock()),
+            writer=writer,
             clock=SystemClock(),
-            cancellations=_NoActionCancellations(),
+            cancellations=DecisionActionCancellations(writer),
         )
         return result
     finally:
@@ -2148,5 +2161,49 @@ def list_open_run_requests(
             }
             for item in values
         ]
+    finally:
+        connection.close()
+
+
+@internal_router.post("/object-changes", name="reportObjectChanges")
+def report_object_changes(
+    request: Request,
+    body: ObjectChangesRequest,
+    identity: ServiceIdentity = _OBJECTS_REPORT_AUTH,
+) -> dict[str, int]:
+    """Supersede decisions based on older validated object versions, section 10.7."""
+    connection = _connection(request)
+    try:
+        writer = AuditWriter(SystemClock())
+        count = supersession.supersede_dependants(
+            connection,
+            writer,
+            objects=body.objects,
+            clock=SystemClock(),
+            cancellations=DecisionActionCancellations(writer),
+        )
+        return {"superseded": count}
+    finally:
+        connection.close()
+
+
+@internal_router.post("/source-changes", name="reportSourceChanges")
+def report_source_changes(
+    request: Request,
+    body: SourceChangesRequest,
+    identity: ServiceIdentity = _SOURCES_REPORT_AUTH,
+) -> dict[str, int]:
+    """Supersede decisions that cite withdrawn or changed sources, section 10.7."""
+    connection = _connection(request)
+    try:
+        writer = AuditWriter(SystemClock())
+        count = supersession.supersede_dependants(
+            connection,
+            writer,
+            sources=body.sources,
+            clock=SystemClock(),
+            cancellations=DecisionActionCancellations(writer),
+        )
+        return {"superseded": count}
     finally:
         connection.close()

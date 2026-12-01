@@ -61,6 +61,13 @@ renewing and submitting runs; only `workflow-host` can read open run requests.
 | `POST` | `/internal/v1/runs/{runId}/token` | `workflow-host`, `evaluation-runner` |
 | `POST` | `/internal/v1/runs/{runId}/proposals` | `workflow-host`, `evaluation-runner` |
 | `GET` | `/internal/v1/cases/{caseId}/run-requests` | `workflow-host` |
+| `POST` | `/internal/v1/object-changes` | `workflow-host` (`objects.report`) |
+| `POST` | `/internal/v1/source-changes` | `tool-gateway` (`sources.report`) |
+
+`/internal/v1/object-changes` accepts `{"objects":{"<object ID>":"<version>"}}`
+and `/internal/v1/source-changes` accepts `{"sources":["<source>"]}`. Both
+return `{"superseded":<count>}`. Reports are idempotent and do not require an
+`Idempotency-Key`.
 
 `DECISION_TYPES_DIRECTORY` selects released decision types (default
 `config/decision-types`), `CONFIG_DIRECTORY` selects the configuration root
@@ -71,6 +78,18 @@ validation uses `ENTRA_TENANT_ID`, `USER_TOKEN_ISSUER` and
 `USER_TOKEN_AUDIENCE`. Internal token validation uses
 `SERVICE_TOKEN_AUDIENCE` and `SERVICE_ACCOUNT_UNITS`, a JSON object mapping
 fully qualified Kubernetes service-account names to deployment units.
+
+Background passes run event sequencing, decision expiry, hand-off expiry,
+read-back and, when a rule evaluator is configured, decision re-check and
+hand-off. `RECHECK_INTERVAL_SECONDS` (default `10`),
+`HANDOFF_EXPIRY_INTERVAL_SECONDS` (default `30`) and
+`READBACK_INTERVAL_SECONDS` (default `30`) set the protocol pass intervals.
+`CONNECTOR_HOST_URL` and `CONNECTOR_HOST_TOKEN_FILE` configure the connector
+client used by re-check and read-back; `CONNECTOR_HOST_CA_FILE` optionally
+specifies its CA file. Without both URL and token file, those passes do not run
+and readiness is unaffected. Until the tool-gateway rule-evaluation client is
+available, approved decisions wait for re-check and expire when their approvals
+expire.
 
 The service starts without a database, configuration directory or run-token key.
 Readiness remains false until the database and released configuration are

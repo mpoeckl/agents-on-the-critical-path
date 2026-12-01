@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import mssql_python
 import pytest
+from critical_path.actions import DecisionActionCancellations
 from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.core.ids import IdPrefix, new_id
@@ -23,7 +24,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from decision_service import app as decision_service_app
 from decision_service import routes as decision_service_routes
-from decision_service.routes import _NoActionCancellations, audit_export_pass
+from decision_service.routes import audit_export_pass
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
@@ -471,7 +472,7 @@ def test_hidden_citation_masks_proposal_content_and_blocks_eligibility(
             contracts_dir=ROOT / "contracts",
             writer=AuditWriter(SystemClock()),
             clock=SystemClock(),
-            cancellations=_NoActionCancellations(),
+            cancellations=DecisionActionCancellations(AuditWriter(SystemClock())),
         )
     finally:
         evidence_connection.close()
@@ -622,7 +623,7 @@ def _create_proposed_decision(
             contracts_dir=ROOT / "contracts",
             writer=AuditWriter(SystemClock()),
             clock=SystemClock(),
-            cancellations=_NoActionCancellations(),
+            cancellations=DecisionActionCancellations(AuditWriter(SystemClock())),
         )
     finally:
         evidence_connection.close()
