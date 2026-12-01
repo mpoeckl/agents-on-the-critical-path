@@ -167,8 +167,8 @@ Approver, committer and escalation owner are the roles that the decision type na
 | `POST /log/exports` | Start an audit export of a scope as of a time (default: now); returns an export resource ([audit export](06-decision-log-and-observability.md#68-access-queries-and-export)) | Auditor |
 | `GET /log/exports/{exportId}` | Status and download of a signed export bundle | Auditor |
 | `GET /log/verifications/latest` | Result of the latest ledger and chain verification | Auditor, operator |
-| `GET /log/actor-references/{actorRef}` | Resolve an actor reference to the person; each call is recorded as `actor-reference.resolved` | Auditor; approver and committer for the actors of their own decisions |
-| `DELETE /log/actor-references/{actorRef}` | Erase the mapping of an actor reference; refused under a legal hold; appends `actor-reference.erased` | Records manager |
+| `GET /log/actor-references/{actorRef}` | Resolve an actor reference to the directory object ID of the person, from which a client application shows the name; each call is recorded as `actor-reference.resolved` | Auditor; approver and committer for the actors of their own decisions |
+| `DELETE /log/actor-references/{actorRef}` | Erase the mapping of an actor reference under the erasure rule named by the parameter `rule`; refused under a legal hold; appends `actor-reference.erased` with the reference and the rule | Records manager |
 | `POST /log/legal-holds` | Set a legal hold on a case or a decision type; appends `legal-hold.set` | Records manager |
 | `DELETE /log/legal-holds/{holdId}` | Release a legal hold; appends `legal-hold.released` | Records manager |
 

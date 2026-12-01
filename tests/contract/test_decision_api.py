@@ -166,6 +166,14 @@ def test_implemented_foundation_routes_match_openapi_roles() -> None:
         "listCases",
         "getCase",
         "getRun",
+        "getRunTrace",
+        "listDecisions",
+        "getDecision",
+        "getProposalVersion",
+        "approveDecision",
+        "consentDecision",
+        "rejectDecision",
+        "requestRun",
         "listDecisionTypes",
         "getDecisionType",
         "updateDecisionTypeSwitches",
@@ -199,6 +207,22 @@ def test_implemented_foundation_routes_match_openapi_roles() -> None:
         else:
             assert operation["security"] == []
             assert route.dependant.dependencies == []
+
+
+def test_run_request_is_empty_and_returns_case(api: dict[str, Any]) -> None:
+    operation = api["paths"]["/cases/{caseId}/runs"]["post"]
+    body = dereference_local(operation["requestBody"]["$ref"], api)
+    schema = (
+        dereference_local(body["content"]["application/json"]["schema"]["$ref"], api)
+        if "$ref" in body["content"]["application/json"]["schema"]
+        else body["content"]["application/json"]["schema"]
+    )
+    assert schema == {"type": "object", "maxProperties": 0, "additionalProperties": False}
+    response = dereference_local(operation["responses"]["202"]["$ref"], api)
+    response_schema = dereference_local(
+        response["content"]["application/json"]["schema"]["$ref"], api
+    )
+    assert response_schema == api["components"]["schemas"]["Case"]
 
 
 def dereference_local(reference: str, api: dict[str, Any]) -> Any:
