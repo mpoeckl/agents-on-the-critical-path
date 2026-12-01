@@ -46,8 +46,9 @@ def open_case(
     if (
         not decision_type
         or not organisational_unit
-        or actor != {"type": "workload", "ref": "workflow-host"}
-        and actor != {"type": "system", "ref": "workflow-host"}
+        or set(actor) != {"type", "ref"}
+        or actor["type"] not in {"workload", "system"}
+        or actor["ref"] not in {"workflow-host", "evaluation-runner"}
         or any(not person or kind not in {"opener", "trigger"} for person, kind in entries)
         or len(set(entries)) != len(entries)
     ):
@@ -87,7 +88,7 @@ def open_case(
             evidence=(),
             outcome="opened",
         ),
-        unit="workflow-host",
+        unit=actor["ref"],
     )
     return case_id
 

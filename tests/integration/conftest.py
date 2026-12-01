@@ -33,6 +33,7 @@ WRITING_UNITS = (
     "action-executor",
     "boundary-gateway",
     "retention-job",
+    "evaluation-runner",
 )
 EMULATOR_CONNECTION = (
     "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;"
@@ -83,6 +84,14 @@ def tool_gateway_sql_connections(
 ) -> Callable[[], mssql_python.Connection]:
     """Provide connections under the tool gateway identity (section 4.13)."""
     return unit_sql_connections["tool-gateway"]
+
+
+@pytest.fixture
+def evaluation_runner_sql_connections(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> Callable[[], mssql_python.Connection]:
+    """Provide connections under the evaluation runner identity (section 9.3)."""
+    return unit_sql_connections["evaluation-runner"]
 
 
 @pytest.fixture

@@ -93,6 +93,54 @@ def test_case_open_records_requesters_and_event(clock: ManualClock, monkeypatch:
     assert cursor.calls[1][1] == (case_id, "person-1", "opener")
     assert cursor.calls[2][1] == (case_id, "person-2", "trigger")
     assert record.call_args.args[2].event_type == "case.opened"
+    assert record.call_args.kwargs["unit"] == "workflow-host"
+
+
+@pytest.mark.parametrize("actor_type", ["system", "workload"])
+def test_evaluation_runner_opens_case_as_its_own_unit(
+    clock: ManualClock, monkeypatch: Any, actor_type: str
+) -> None:
+    record = Mock()
+    monkeypatch.setattr(cases.events, "record", record)
+    actor = {"type": actor_type, "ref": "evaluation-runner"}
+    cases.open_case(
+        Cursor([]),
+        AuditWriter(clock),
+        clock,
+        "hello-decision@1",
+        "unit-a",
+        new_id(IdPrefix.CORRELATION),
+        (),
+        actor,
+    )
+    assert record.call_args.args[2].actor == actor
+    assert record.call_args.kwargs["unit"] == "evaluation-runner"
+
+
+@pytest.mark.parametrize(
+    "actor",
+    [
+        {"type": "person", "ref": "evaluation-runner"},
+        {"type": "system", "ref": "decision-service"},
+        {"type": "workload", "ref": "other"},
+        {"type": "system"},
+        {"type": "system", "ref": "evaluation-runner", "extra": "value"},
+    ],
+)
+def test_case_open_refuses_other_actors(clock: ManualClock, actor: dict[str, str]) -> None:
+    cursor = Cursor([])
+    with pytest.raises(ContentFreeError, match="refused:invalid-arguments"):
+        cases.open_case(
+            cursor,
+            AuditWriter(clock),
+            clock,
+            "hello-decision@1",
+            "unit-a",
+            new_id(IdPrefix.CORRELATION),
+            (),
+            actor,
+        )
+    assert not cursor.calls
 
 
 def test_record_trigger_names_only_the_inbox_entry() -> None:
