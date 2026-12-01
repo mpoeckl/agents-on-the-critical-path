@@ -175,6 +175,20 @@ def test_health_and_readiness(client: TestClient) -> None:
     assert response.headers["allow"] == "GET, TRACE"
 
 
+def test_internal_routers_have_separate_prefix() -> None:
+    router = APIRouter()
+
+    @router.get("/connector")
+    def connector() -> str:
+        return "ok"
+
+    client = TestClient(
+        create_app("test", routers=[], internal_routers=[router], readiness_checks=[])
+    )
+    assert client.get("/internal/v1/connector").json() == "ok"
+    assert client.get("/api/v1/connector").status_code == 404
+
+
 @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
 def test_generated_documentation_is_disabled(client: TestClient, path: str) -> None:
     response = client.get(path)

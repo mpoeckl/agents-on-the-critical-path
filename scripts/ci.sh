@@ -16,27 +16,29 @@ if [ -f pyproject.toml ]; then
   uv run pytest -m "not integration" -q
 
   if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
-    echo "Decision service image"
-    docker build -f src/services/Dockerfile --build-arg SERVICE=decision-service \
-      -t critical-path-decision-service-ci .
-    container=$(docker run -d --rm critical-path-decision-service-ci)
-    trap 'docker rm -f "$container" > /dev/null 2>&1 || true' EXIT
-    ready=false
-    for _ in {1..20}; do
-      if docker exec "$container" python -c \
-        'import urllib.request; assert urllib.request.urlopen("http://127.0.0.1:8000/healthz", timeout=1).status == 200' \
-        > /dev/null 2>&1; then
-        ready=true
-        break
-      fi
-      sleep 1
+    for service in decision-service connector-host; do
+      echo "$service image"
+      docker build -f src/services/Dockerfile --build-arg SERVICE="$service" \
+        -t "critical-path-$service-ci" .
+      container=$(docker run -d --rm "critical-path-$service-ci")
+      trap 'docker rm -f "$container" > /dev/null 2>&1 || true' EXIT
+      ready=false
+      for _ in {1..20}; do
+        if docker exec "$container" python -c \
+          'import urllib.request; assert urllib.request.urlopen("http://127.0.0.1:8000/healthz", timeout=1).status == 200' \
+          > /dev/null 2>&1; then
+          ready=true
+          break
+        fi
+        sleep 1
+      done
+      "$ready"
+      test "$(docker exec "$container" id -u)" -ne 0
+      docker rm -f "$container" > /dev/null
+      trap - EXIT
     done
-    "$ready"
-    test "$(docker exec "$container" id -u)" -ne 0
-    docker rm -f "$container" > /dev/null
-    trap - EXIT
   else
-    echo "Docker unavailable; decision service image check skipped."
+    echo "Docker unavailable; service image checks skipped."
   fi
 
   if [ -f deploy/inner-loop/compose.yaml ] && command -v docker > /dev/null 2>&1 &&
