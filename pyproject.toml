@@ -12,6 +12,7 @@ members = [
     "src/services/action-executor",
     "src/services/evaluation-runner",
     "src/services/tool-gateway",
+    "src/services/workflow-host",
 ]
 
 [tool.uv.sources]
@@ -21,6 +22,7 @@ connector-host = { workspace = true }
 action-executor = { workspace = true }
 evaluation-runner = { workspace = true }
 tool-gateway = { workspace = true }
+workflow-host = { workspace = true }
 
 [tool.ruff]
 target-version = "py312"
@@ -52,6 +54,7 @@ dev = [
     "action-executor",
     "evaluation-runner",
     "tool-gateway",
+    "workflow-host",
     "jsonschema>=4.26.0",
     "mssql-python>=1.19.0",
     "mypy>=2.4.1",
