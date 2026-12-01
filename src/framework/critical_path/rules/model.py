@@ -1,10 +1,11 @@
 """Rule results, facts and capability contracts from section 4.7."""
 
+import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, cast
 
 from critical_path.core.canonical import canonical_json
 from critical_path.core.errors import ContentFreeError
@@ -22,25 +23,46 @@ class RuleOutcome(StrEnum):
     NOT_ASSESSED = "not_assessed"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Fact:
     """A value with its source and option scope under section 4.7."""
 
     name: str
-    value: JSONValue
+    _value_json: bytes = field(repr=False)
     source: str
     source_id: str | None = None
     source_version: str | None = None
     observed_at: datetime | None = None
     option_id: str | None = None
 
-    def __post_init__(self) -> None:
-        """Reject invalid JSON and naive observation times under section 4.7."""
-        canonical_json(self.value)
-        if self.observed_at is not None and (
-            self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None
+    def __init__(
+        self,
+        name: str,
+        value: JSONValue,
+        source: str,
+        source_id: str | None = None,
+        source_version: str | None = None,
+        observed_at: datetime | None = None,
+        option_id: str | None = None,
+    ) -> None:
+        """Snapshot JSON and reject naive observation times under section 4.7."""
+        encoded = canonical_json(value)
+        if observed_at is not None and (
+            observed_at.tzinfo is None or observed_at.utcoffset() is None
         ):
             raise ContentFreeError(OutcomeCode.INVALID_ARGUMENTS)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "_value_json", encoded)
+        object.__setattr__(self, "source", source)
+        object.__setattr__(self, "source_id", source_id)
+        object.__setattr__(self, "source_version", source_version)
+        object.__setattr__(self, "observed_at", observed_at)
+        object.__setattr__(self, "option_id", option_id)
+
+    @property
+    def value(self) -> JSONValue:
+        """Return a copy of the captured JSON value under section 4.7."""
+        return cast(JSONValue, json.loads(self._value_json))
 
 
 @dataclass(frozen=True)

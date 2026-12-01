@@ -15,6 +15,7 @@ from critical_path.rules.model import Fact, RuleOutcome
 
 NOW = datetime(2026, 1, 10, tzinfo=UTC)
 SOURCES = {"value": ["records"], "first": ["records"], "second": ["records"]}
+FRESHNESS = Freshness(NOW, {"records": timedelta(days=1)})
 
 
 @pytest.mark.parametrize(
@@ -33,7 +34,7 @@ SOURCES = {"value": ["records"], "first": ["records"], "second": ["records"]}
     ],
 )
 def test_threshold_golden(value, result, reason):
-    fact = Fact("value", value, "records")
+    fact = Fact("value", value, "records", observed_at=NOW)
     actual = threshold(
         [fact],
         "threshold",
@@ -43,6 +44,7 @@ def test_threshold_golden(value, result, reason):
         upper=20,
         warning_band=2,
         unit="unit",
+        freshness=FRESHNESS,
     )
     assert (actual.result, actual.reason, actual.facts) == (result, reason, (fact,))
 
@@ -63,13 +65,14 @@ def test_threshold_golden(value, result, reason):
 )
 def test_date_window_golden(value, result, reason):
     actual = date_window(
-        [Fact("value", value, "records")],
+        [Fact("value", value, "records", observed_at=NOW)],
         "window",
         name="value",
         accepted_sources=SOURCES,
         start=date(2026, 1, 10),
         end=date(2026, 1, 20),
         tolerance=timedelta(days=2),
+        freshness=FRESHNESS,
     )
     assert (actual.result, actual.reason) == (result, reason)
 
@@ -89,13 +92,17 @@ def test_date_window_golden(value, result, reason):
 )
 def test_date_order_golden(first, second, non_working, result, reason):
     actual = date_order(
-        [Fact("first", first, "records"), Fact("second", second, "records")],
+        [
+            Fact("first", first, "records", observed_at=NOW),
+            Fact("second", second, "records", observed_at=NOW),
+        ],
         "order",
         earlier="first",
         later="second",
         accepted_sources=SOURCES,
         minimum_gap=2,
         non_working_dates=non_working,
+        freshness=FRESHNESS,
     )
     assert (actual.result, actual.reason) == (result, reason)
 
@@ -133,12 +140,16 @@ def test_date_order_golden(first, second, non_working, result, reason):
 )
 def test_required_evidence_golden(items, when, result, reason):
     actual = required_evidence(
-        [Fact("first", items, "records"), Fact("second", when, "records")],
+        [
+            Fact("first", items, "records", observed_at=NOW),
+            Fact("second", when, "records", observed_at=NOW),
+        ],
         "evidence",
         evidence="first",
         relevant_date="second",
         accepted_sources=SOURCES,
         required_kinds=["permit"],
+        freshness=FRESHNESS,
     )
     assert (actual.result, actual.reason) == (result, reason)
 
@@ -155,7 +166,7 @@ def test_required_evidence_golden(items, when, result, reason):
 )
 def test_allowed_values_golden(value, allowed, denied, result, reason):
     actual = allowed_values(
-        [Fact("value", value, "records")],
+        [Fact("value", value, "records", observed_at=NOW)],
         "values",
         name="value",
         accepted_sources=SOURCES,
@@ -163,6 +174,7 @@ def test_allowed_values_golden(value, allowed, denied, result, reason):
         list_version="1",
         allowed=allowed,
         denied=denied,
+        freshness=FRESHNESS,
     )
     assert (actual.result, actual.reason) == (result, reason)
 
@@ -269,4 +281,106 @@ def test_duplicate_observation_cannot_hide_staleness():
 
 def test_invalid_configuration_has_content_free_error():
     with pytest.raises(ContentFreeError):
-        threshold([], "r", name="value", accepted_sources=SOURCES, lower=2, upper=1, unit="u")
+        threshold(
+            [],
+            "r",
+            name="value",
+            accepted_sources=SOURCES,
+            lower=2,
+            upper=1,
+            unit="u",
+            freshness=FRESHNESS,
+        )
+
+
+def test_mixed_case_and_option_facts():
+    facts = [
+        Fact("first", "2026-01-10", "records", observed_at=NOW),
+        Fact("second", "2026-01-12", "records", observed_at=NOW, option_id="option"),
+    ]
+    result = date_order(
+        facts,
+        "order",
+        earlier="first",
+        later="second",
+        minimum_gap=2,
+        accepted_sources=SOURCES,
+        freshness=FRESHNESS,
+        option_id="option",
+        input_options={"first": None},
+    )
+    assert result.result == RuleOutcome.PASS
+    result = input_freshness(
+        facts,
+        "fresh",
+        names=["first", "second"],
+        accepted_sources=SOURCES,
+        freshness=FRESHNESS,
+        option_id="option",
+        input_options={"first": None},
+    )
+    assert result.result == RuleOutcome.PASS
+
+
+def test_evidence_from_case_with_option_date():
+    facts = [
+        Fact(
+            "first",
+            [{"kind": "permit", "validFrom": "2026-01-01", "validUntil": "2026-01-31"}],
+            "records",
+            observed_at=NOW,
+        ),
+        Fact("second", "2026-01-12", "records", observed_at=NOW, option_id="option"),
+    ]
+    result = required_evidence(
+        facts,
+        "evidence",
+        evidence="first",
+        relevant_date="second",
+        required_kinds=["permit"],
+        accepted_sources=SOURCES,
+        freshness=FRESHNESS,
+        option_id="option",
+        input_options={"first": None},
+    )
+    assert result.result == RuleOutcome.PASS
+
+
+def test_null_fact_is_not_fresh():
+    result = input_freshness(
+        [Fact("value", None, "records", observed_at=NOW)],
+        "fresh",
+        names=["value"],
+        accepted_sources=SOURCES,
+        freshness=FRESHNESS,
+    )
+    assert (result.result, result.reason) == (RuleOutcome.NOT_ASSESSED, "input-missing")
+
+
+@pytest.mark.parametrize("observed,limits", [(None, {"records": timedelta(days=1)}), (NOW, {})])
+def test_missing_freshness_metadata_does_not_pass(observed, limits):
+    result = threshold(
+        [Fact("value", 12, "records", observed_at=observed)],
+        "threshold",
+        name="value",
+        accepted_sources=SOURCES,
+        lower=10,
+        unit="unit",
+        freshness=Freshness(NOW, limits),
+    )
+    assert (result.result, result.reason) == (RuleOutcome.NOT_ASSESSED, "input-missing")
+
+
+@pytest.mark.parametrize("lower,upper,value", [(10, None, 10), (None, 20, 20)])
+def test_threshold_one_sided_limits_are_inclusive(lower, upper, value):
+    result = threshold(
+        [Fact("value", value, "records", observed_at=NOW)],
+        "threshold",
+        name="value",
+        accepted_sources=SOURCES,
+        lower=lower,
+        upper=upper,
+        unit="unit",
+        freshness=FRESHNESS,
+    )
+    assert result.result == RuleOutcome.PASS

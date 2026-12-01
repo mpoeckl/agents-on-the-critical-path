@@ -19,7 +19,7 @@ from critical_path.rules.model import (
 
 @dataclass(frozen=True)
 class Freshness:
-    """Source age limits and evaluation time for section 4.7."""
+    """Source age limits and evaluation time for every block under section 4.7."""
 
     now: datetime
     max_age_by_source: Mapping[str, timedelta]
@@ -45,22 +45,22 @@ def _inputs(
     names: Sequence[str],
     accepted_sources: Mapping[str, Sequence[str]],
     option_id: str | None,
-    freshness: Freshness | None,
+    freshness: Freshness,
     rule: str,
     mandatory: bool,
+    input_options: Mapping[str, str | None] | None = None,
 ) -> tuple[list[Fact], RuleResult | None]:
     selected: list[Fact] = []
     missing = False
     contradictory = False
     for name in names:
+        scope = input_options.get(name, option_id) if input_options is not None else option_id
         sources = accepted_sources.get(name, ())
-        fact = select(facts, name, accepted_sources=sources, option_id=option_id)
+        fact = select(facts, name, accepted_sources=sources, option_id=scope)
         if fact == CONTRADICTORY:
             contradictory = True
             selected.extend(
-                f
-                for f in facts
-                if f.name == name and f.option_id == option_id and f.source in sources
+                f for f in facts if f.name == name and f.option_id == scope and f.source in sources
             )
         elif fact == MISSING:
             missing = True
@@ -70,28 +70,28 @@ def _inputs(
         return selected, _result(
             rule, RuleOutcome.NOT_ASSESSED, "input-contradictory", selected, mandatory
         )
-    if missing:
+    if missing or any(fact.value is None for fact in selected):
         return selected, _result(
             rule, RuleOutcome.NOT_ASSESSED, "input-missing", selected, mandatory
         )
-    if freshness is not None:
-        observations = [
-            fact
-            for fact in facts
-            if fact.name in names
-            and fact.option_id == option_id
-            and fact.source in accepted_sources.get(fact.name, ())
-        ]
-        for fact in observations:
-            age_limit = freshness.max_age_by_source.get(fact.source)
-            if fact.observed_at is None or age_limit is None or fact.observed_at > freshness.now:
-                return selected, _result(
-                    rule, RuleOutcome.NOT_ASSESSED, "input-missing", observations, mandatory
-                )
-            if freshness.now - fact.observed_at > age_limit:
-                return selected, _result(
-                    rule, RuleOutcome.NOT_ASSESSED, "input-stale", observations, mandatory
-                )
+    observations = [
+        fact
+        for fact in facts
+        if fact.name in names
+        and fact.option_id
+        == (input_options.get(fact.name, option_id) if input_options is not None else option_id)
+        and fact.source in accepted_sources.get(fact.name, ())
+    ]
+    for fact in observations:
+        age_limit = freshness.max_age_by_source.get(fact.source)
+        if fact.observed_at is None or age_limit is None or fact.observed_at > freshness.now:
+            return selected, _result(
+                rule, RuleOutcome.NOT_ASSESSED, "input-missing", observations, mandatory
+            )
+        if freshness.now - fact.observed_at > age_limit:
+            return selected, _result(
+                rule, RuleOutcome.NOT_ASSESSED, "input-stale", observations, mandatory
+            )
     return selected, None
 
 
@@ -116,11 +116,11 @@ def threshold(
     name: str,
     accepted_sources: Mapping[str, Sequence[str]],
     unit: str,
+    freshness: Freshness,
     lower: float | None = None,
     upper: float | None = None,
     warning_band: float = 0,
     option_id: str | None = None,
-    freshness: Freshness | None = None,
     mandatory: bool = True,
 ) -> RuleResult:
     """Check inclusive limits and their inner warning bands under section 4.7."""
@@ -158,9 +158,9 @@ def date_window(
     accepted_sources: Mapping[str, Sequence[str]],
     start: date,
     end: date,
+    freshness: Freshness,
     tolerance: timedelta = timedelta(0),
     option_id: str | None = None,
-    freshness: Freshness | None = None,
     mandatory: bool = True,
 ) -> RuleResult:
     """Check inclusive window and outside tolerance under section 4.7."""
@@ -188,16 +188,24 @@ def date_order(
     later: str,
     accepted_sources: Mapping[str, Sequence[str]],
     minimum_gap: int,
+    freshness: Freshness,
     non_working_dates: set[date] | frozenset[date] | None = None,
     option_id: str | None = None,
-    freshness: Freshness | None = None,
+    input_options: Mapping[str, str | None] | None = None,
     mandatory: bool = True,
 ) -> RuleResult:
-    """Check strict order and the gap in calendar or working days under section 4.7."""
+    """Check order and gap under section 4.7, counting days after the earlier date."""
     if minimum_gap < 0:
         _invalid()
     used, unknown = _inputs(
-        facts, [earlier, later], accepted_sources, option_id, freshness, rule, mandatory
+        facts,
+        [earlier, later],
+        accepted_sources,
+        option_id,
+        freshness,
+        rule,
+        mandatory,
+        input_options,
     )
     if unknown:
         return unknown
@@ -222,13 +230,24 @@ def required_evidence(
     relevant_date: str,
     accepted_sources: Mapping[str, Sequence[str]],
     required_kinds: Sequence[str],
+    freshness: Freshness,
     option_id: str | None = None,
-    freshness: Freshness | None = None,
+    input_options: Mapping[str, str | None] | None = None,
     mandatory: bool = True,
 ) -> RuleResult:
-    """Check each evidence kind is present and valid on the date under section 4.7."""
+    """Check each kind on an inclusive date interval under section 4.7.
+
+    Evidence is a JSON list with kind, validFrom and validUntil fields.
+    """
     used, unknown = _inputs(
-        facts, [evidence, relevant_date], accepted_sources, option_id, freshness, rule, mandatory
+        facts,
+        [evidence, relevant_date],
+        accepted_sources,
+        option_id,
+        freshness,
+        rule,
+        mandatory,
+        input_options,
     )
     if unknown:
         return unknown
@@ -263,10 +282,10 @@ def allowed_values(
     accepted_sources: Mapping[str, Sequence[str]],
     list_reference: str,
     list_version: str,
+    freshness: Freshness,
     allowed: Sequence[str] | None = None,
     denied: Sequence[str] | None = None,
     option_id: str | None = None,
-    freshness: Freshness | None = None,
     mandatory: bool = True,
 ) -> RuleResult:
     """Check an exact value against a versioned allow or deny list under section 4.7."""
@@ -294,7 +313,13 @@ def input_freshness(
     freshness: Freshness,
     option_id: str | None = None,
     mandatory: bool = True,
+    input_options: Mapping[str, str | None] | None = None,
 ) -> RuleResult:
-    """Check every required input against its source age limit under section 4.7."""
-    used, unknown = _inputs(facts, names, accepted_sources, option_id, freshness, rule, mandatory)
+    """Check every required input against its source age limit under section 4.7.
+
+    Input options override the default option scope by fact name; None means the case.
+    """
+    used, unknown = _inputs(
+        facts, names, accepted_sources, option_id, freshness, rule, mandatory, input_options
+    )
     return unknown or _result(rule, RuleOutcome.PASS, None, used, mandatory)

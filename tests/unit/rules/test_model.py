@@ -109,3 +109,19 @@ def test_invalid_model_values_are_content_free():
     for outcome, reason in [(RuleOutcome.PASS, "wrong"), (RuleOutcome.FAIL, None)]:
         with pytest.raises(ContentFreeError):
             RuleResult("r", outcome, reason)
+
+
+def test_fact_snapshots_mutable_values():
+    value = [{"kind": "permit"}]
+    fact = Fact("evidence", value, "records")
+    result = RuleResult("r", RuleOutcome.PASS, facts=(fact,))
+    value.clear()
+    copied_value = fact.value
+    assert isinstance(copied_value, list)
+    copied_value.clear()
+    evaluation = OptionEvaluation("rules", "1.0", "option", [result])
+    contract = evaluation.to_contract()
+    contract_facts = contract["results"][0]["facts"]
+    assert contract_facts[0]["value"] == [{"kind": "permit"}]
+    contract_facts[0]["value"].clear()
+    assert fact.value == [{"kind": "permit"}]
