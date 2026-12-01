@@ -1,16 +1,20 @@
 from uuid import UUID
 
 import pytest
-from critical_path.core.errors import ProblemType
+from critical_path.core.errors import ContentFreeError, ProblemType
 from critical_path.core.idempotency import (
     IdempotencyOutcome,
     IdempotencyScope,
     StoredRequest,
     StoredRequestState,
+    StoredResponse,
+    caller_hash,
+    claim,
     evaluate,
     is_valid_key,
     new_idempotency_key,
     request_hash,
+    store_response,
 )
 
 
@@ -64,3 +68,50 @@ def test_request_hash_ignores_body_mapping_order() -> None:
         "/cases/{caseId}",
         {"b": 2, "a": 1},
     )
+
+
+class _Cursor:
+    def __init__(self, row: tuple[object, ...] | None = None) -> None:
+        self.row = row
+        self.calls: list[tuple[str, tuple[object, ...]]] = []
+
+    def execute(self, operation: str, *parameters: object) -> "_Cursor":
+        self.calls.append((operation, parameters))
+        return self
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        return self.row
+
+
+def test_persistent_claim_creates_key_and_stores_response() -> None:
+    scope = IdempotencyScope(caller_hash("person"), "/cases", "key-12345678")
+    cursor = _Cursor()
+    digest = request_hash("POST", "/cases", {"value": 1})
+
+    assert claim(cursor, scope, digest) is None
+    assert "SET LOCK_TIMEOUT 0" in cursor.calls[0][0]
+    assert "INSERT INTO ops.idempotency_key" in cursor.calls[2][0]
+
+    store_response(cursor, scope, StoredResponse(201, '"etag"', {"caseId": "case-id"}))
+    assert "UPDATE ops.idempotency_key" in cursor.calls[-1][0]
+    assert cursor.calls[-1][1][1:4] == (201, '"etag"', '{"caseId":"case-id"}')
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (("sha256:" + "a" * 64, 201, '"etag"', '{"caseId":"case-id"}'), "replay"),
+        (("sha256:" + "a" * 64, None, None, None), "request-in-progress"),
+        (("sha256:" + "b" * 64, 201, '"etag"', '{"caseId":"case-id"}'), "idempotency-conflict"),
+    ],
+)
+def test_persistent_claim_handles_existing_key(row: tuple[object, ...], expected: str) -> None:
+    scope = IdempotencyScope(caller_hash("service"), "/runs", "key-12345678")
+    cursor = _Cursor(row)
+    digest = "sha256:" + "a" * 64
+
+    if expected == "replay":
+        assert claim(cursor, scope, digest) == StoredResponse(201, '"etag"', {"caseId": "case-id"})
+    else:
+        with pytest.raises(ContentFreeError, match=expected):
+            claim(cursor, scope, digest)

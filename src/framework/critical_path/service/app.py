@@ -3,7 +3,7 @@
 import os
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from threading import Lock
 
 from fastapi import APIRouter, FastAPI, Request
@@ -117,13 +117,18 @@ def create_app(
     user_validator: UserTokenValidator | None = None,
     service_validator: ServiceTokenValidator | None = None,
     permissions: PermissionMatrix | None = None,
+    lifespan_context: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None,
 ) -> FastAPI:
     """Build the shared service boundary required by sections 6.7 and 10.1."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         _configure(name)
-        yield
+        if lifespan_context is None:
+            yield
+        else:
+            async with lifespan_context(app):
+                yield
 
     app = FastAPI(title=name, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.user_validator = user_validator
@@ -133,6 +138,20 @@ def create_app(
 
     @app.exception_handler(ContentFreeError)
     async def content_free_handler(request: Request, error: ContentFreeError) -> JSONResponse:
+        if request.url.path.startswith("/internal/v1/") and error.code.startswith("refused:"):
+            if error.code == "refused:invalid-arguments":
+                return _problem(ProblemType.VALIDATION)
+            if error.code == "refused:database-error":
+                return _problem(ProblemType.INTERNAL_ERROR)
+            return JSONResponse(
+                {
+                    "type": f"{os.environ.get('PROBLEM_BASE_URI', 'urn:problem:')}{error.code}",
+                    "title": "Refused",
+                    "status": 409,
+                },
+                status_code=409,
+                media_type="application/problem+json",
+            )
         return _content_free(error)
 
     @app.exception_handler(RequestValidationError)
@@ -153,11 +172,11 @@ def create_app(
                 response.headers["Allow"] = ", ".join(methods)
         return response
 
-    @app.get("/healthz")
+    @app.get("/healthz", name="liveness")
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/readyz", response_model=None)
+    @app.get("/readyz", name="readiness", response_model=None)
     def ready() -> Response | dict[str, str]:
         try:
             if all(check() for check in readiness_checks):
@@ -165,6 +184,9 @@ def create_app(
         except Exception:
             return _problem(ProblemType.NOT_READY)
         return _problem(ProblemType.NOT_READY)
+
+    health.__required_roles__ = ("Platform",)  # type: ignore[attr-defined]
+    ready.__required_roles__ = ("Platform",)  # type: ignore[attr-defined]
 
     for router in routers:
         app.include_router(router, prefix="/api/v1")

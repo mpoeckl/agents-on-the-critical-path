@@ -74,6 +74,7 @@ def test_valid_token_returns_identity_roles_and_scope_attributes(key_pair: tuple
     assert identity.object_id == "object-123"
     assert identity.app_roles == {"Approver", "Reader"}
     assert identity.scope_attributes == {"organisational_units": ("unit-a", "unit-b")}
+    assert identity.expires_at is not None and identity.expires_at > datetime.now(UTC)
 
 
 def test_tenant_keys_are_fetched_and_cached(key_pair: tuple[Any, Any]) -> None:

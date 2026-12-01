@@ -1,27 +1,188 @@
-"""Decision service application skeleton from section 15.5."""
+"""Decision service routes and background work, sections 10.3, 10.5 and 15.5."""
 
+import asyncio
+import json
+import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import mssql_python
+from critical_path.core.idempotency import purge as purge_idempotency
+from critical_path.decisions import config as decision_config
+from critical_path.decisions import events
+from critical_path.security.in_cluster import create_service_token_validator
+from critical_path.security.run_tokens import LocalRunTokenKeys
+from critical_path.security.service_tokens import PermissionMatrix
+from critical_path.security.user_tokens import (
+    TenantJwksKeySource,
+    UserTokenClaims,
+    UserTokenValidator,
+)
 from critical_path.service import create_app
-from fastapi import APIRouter, FastAPI
+from fastapi import FastAPI
+
+from .routes import api_router, internal_router
+
+_LOGGER = logging.getLogger("decision_service")
+
+
+def _database_connection() -> Any:
+    connection_string = os.environ.get("DATABASE_CONNECTION_STRING")
+    if not connection_string:
+        raise RuntimeError("Database is not configured")
+    timeout = int(os.environ.get("DATABASE_LOGIN_TIMEOUT_SECONDS", "5"))
+    if timeout <= 0:
+        raise RuntimeError("Database timeout is invalid")
+    return mssql_python.connect(connection_string, timeout=timeout)
 
 
 def _database_ready() -> bool:
-    connection_string = os.environ.get("DATABASE_CONNECTION_STRING")
-    if connection_string:
-        timeout = int(os.environ.get("DATABASE_LOGIN_TIMEOUT_SECONDS", "5"))
-        if timeout <= 0:
-            return False
-        connection = mssql_python.connect(connection_string, timeout=timeout)
+    try:
+        connection = _database_connection()
         connection.close()
-    return True
+        return True
+    except Exception:
+        return False
+
+
+def _config_ready() -> bool:
+    return Path(os.environ.get("DECISION_TYPES_DIRECTORY", "config/decision-types")).is_dir()
+
+
+async def _background_pass(
+    app: FastAPI,
+    operation: str,
+) -> None:
+    try:
+        connection = app.state.connection_factory()
+        try:
+            if operation == "sequence":
+                events.assign_positions(connection)
+            elif operation == "event-purge":
+                days = int(os.environ.get("EVENT_RETENTION_DAYS", "90"))
+                events.purge(connection, datetime.now(UTC) - timedelta(days=days))
+            else:
+                purge_idempotency(connection)
+        finally:
+            connection.close()
+    except Exception as error:
+        _LOGGER.error("Background operation failed: %s", type(error).__name__)
+
+
+async def _background_loop(app: FastAPI, operation: str, interval: float) -> None:
+    while True:
+        await _background_pass(app, operation)
+        await asyncio.sleep(interval)
+
+
+@asynccontextmanager
+async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
+    tasks: list[asyncio.Task[None]] = []
+    if app.state.connection_factory is not None:
+        sequence_interval = float(os.environ.get("EVENT_SEQUENCE_INTERVAL_SECONDS", "1"))
+        purge_interval = float(os.environ.get("PURGE_INTERVAL_SECONDS", "3600"))
+        tasks.extend(
+            (
+                asyncio.create_task(_background_loop(app, "sequence", sequence_interval)),
+                asyncio.create_task(_background_loop(app, "event-purge", purge_interval)),
+                asyncio.create_task(_background_loop(app, "idempotency-purge", purge_interval)),
+            )
+        )
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _configuration() -> tuple[dict[tuple[str, int], dict[str, Any]], bool]:
+    directory = Path(os.environ.get("DECISION_TYPES_DIRECTORY", "config/decision-types"))
+    if not directory.is_dir():
+        return {}, False
+    try:
+        types = decision_config.load_decision_types(
+            directory,
+            Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts")),
+        )
+        return types, True
+    except (OSError, ValueError):
+        return {}, False
 
 
 def create() -> FastAPI:
-    """Create the Decision API skeleton and database readiness check (section 15.5)."""
-    return create_app(
+    """Create routes and readiness checks while allowing a database-free startup."""
+    app_configuration, configuration_valid = _configuration()
+    try:
+        key_file = os.environ.get("RUN_TOKEN_PRIVATE_KEY_FILE")
+        run_keys = (
+            LocalRunTokenKeys.from_pem(
+                os.environ.get("RUN_TOKEN_ENVIRONMENT", "local"),
+                os.environ.get("RUN_TOKEN_KEY_ID", "local"),
+                key_file,
+            )
+            if key_file
+            else None
+        )
+    except (OSError, ValueError):
+        run_keys = None
+    user_validator = None
+    issuer = os.environ.get("USER_TOKEN_ISSUER")
+    audience = os.environ.get("USER_TOKEN_AUDIENCE")
+    tenant_id = os.environ.get("ENTRA_TENANT_ID")
+    if issuer and audience and tenant_id:
+        user_validator = UserTokenValidator(
+            issuer=issuer,
+            audience=audience,
+            key_source=TenantJwksKeySource(tenant_id),
+            claims=UserTokenClaims(
+                scope_attributes={
+                    "unit": os.environ.get("USER_UNIT_CLAIM", "unit"),
+                    "clearance": os.environ.get("USER_CLEARANCE_CLAIM", "clearance"),
+                    "restrictions": os.environ.get("USER_RESTRICTIONS_CLAIM", "restrictions"),
+                }
+            ),
+        )
+    service_validator = None
+    service_accounts = os.environ.get("SERVICE_ACCOUNT_UNITS")
+    service_audience = os.environ.get("SERVICE_TOKEN_AUDIENCE")
+    if service_accounts and service_audience:
+        try:
+            mapping = json.loads(service_accounts)
+            if isinstance(mapping, dict) and all(
+                isinstance(key, str) and isinstance(value, str) for key, value in mapping.items()
+            ):
+                service_validator = create_service_token_validator(
+                    audience=service_audience,
+                    service_account_units=mapping,
+                )
+        except (OSError, ValueError):
+            service_validator = None
+    app = create_app(
         "decision-service",
-        routers=[APIRouter()],
-        readiness_checks=[_database_ready],
+        routers=[api_router],
+        internal_routers=[internal_router],
+        readiness_checks=[_database_ready, lambda: configuration_valid],
+        permissions=PermissionMatrix(
+            {
+                "workflow-host": {"run.open", "run.renew", "run.submit", "run.requests"},
+                "evaluation-runner": {"run.open", "run.renew", "run.submit"},
+            }
+        ),
+        user_validator=user_validator,
+        service_validator=service_validator,
+        lifespan_context=_service_lifespan,
     )
+    app.state.connection_factory = (
+        _database_connection if os.environ.get("DATABASE_CONNECTION_STRING") else None
+    )
+    app.state.decision_types = app_configuration
+    app.state.run_token_keys = run_keys
+    app.state.config_root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
+    app.state.contracts_dir = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
+    return app

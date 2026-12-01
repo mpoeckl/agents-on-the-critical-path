@@ -3,6 +3,7 @@
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from threading import Lock
 from types import MappingProxyType
 from typing import Any, Protocol
@@ -99,6 +100,7 @@ class UserIdentity:
     object_id: str
     app_roles: frozenset[str]
     scope_attributes: Mapping[str, str | tuple[str, ...]]
+    expires_at: datetime | None = None
 
 
 class UserTokenValidator:
@@ -174,4 +176,5 @@ class UserTokenValidator:
             object_id=object_id,
             app_roles=frozenset(roles),
             scope_attributes=MappingProxyType(attributes),
+            expires_at=datetime.fromtimestamp(payload["exp"], UTC),
         )

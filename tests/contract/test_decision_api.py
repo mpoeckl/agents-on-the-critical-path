@@ -157,6 +157,43 @@ def api() -> dict[str, Any]:
     return yaml.safe_load(API.read_text(encoding="utf-8"))
 
 
+def test_implemented_foundation_routes_match_openapi_roles() -> None:
+    from decision_service.app import create
+    from decision_service.routes import api_router
+    from fastapi.routing import APIRoute
+
+    expected_names = {
+        "listCases",
+        "getCase",
+        "getRun",
+        "listDecisionTypes",
+        "getDecisionType",
+        "updateDecisionTypeSwitches",
+        "listAgents",
+        "listRuleSets",
+        "streamEvents",
+        "liveness",
+        "readiness",
+    }
+    spec = yaml.safe_load(API.read_text())
+    app_routes = create().routes
+    routes = {
+        route.name: route
+        for route in [*api_router.routes, *app_routes]
+        if isinstance(route, APIRoute) and route.name in expected_names
+    }
+
+    assert set(routes) == expected_names
+    for operation_name, route in routes.items():
+        path = route.path.removeprefix("/api/v1")
+        method = next(iter(route.methods)).lower()
+        operation = spec["paths"][path][method]
+        assert operation["operationId"] == operation_name
+        assert tuple(getattr(route.endpoint, "__required_roles__", ())) == tuple(
+            operation["x-roles"]
+        )
+
+
 def dereference_local(reference: str, api: dict[str, Any]) -> Any:
     """Resolve a component reference in the OpenAPI document."""
     assert reference.startswith("#/")
