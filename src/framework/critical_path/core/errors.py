@@ -47,6 +47,13 @@ class ContentFreeError(Exception):
 class ProblemType(StrEnum):
     """Stable problem types and statuses from section 10.3."""
 
+    AUTHENTICATION_FAILED = "authentication-failed"
+    FORBIDDEN = "forbidden"
+    NOT_FOUND = "not-found"
+    METHOD_NOT_ALLOWED = "method-not-allowed"
+    LEGAL_HOLD = "legal-hold"
+    INTERNAL_ERROR = "internal-error"
+    NOT_READY = "not-ready"
     SUPERSEDED = "superseded"
     EXPIRED = "expired"
     HASH_MISMATCH = "hash-mismatch"
@@ -68,6 +75,13 @@ class ProblemType(StrEnum):
 
 
 _PROBLEM_TITLES_AND_STATUSES: dict[ProblemType, tuple[str, int]] = {
+    ProblemType.AUTHENTICATION_FAILED: ("Authentication failed", 401),
+    ProblemType.FORBIDDEN: ("Forbidden", 403),
+    ProblemType.NOT_FOUND: ("Not found", 404),
+    ProblemType.METHOD_NOT_ALLOWED: ("Method not allowed", 405),
+    ProblemType.LEGAL_HOLD: ("Legal hold", 409),
+    ProblemType.INTERNAL_ERROR: ("Internal server error", 500),
+    ProblemType.NOT_READY: ("Not ready", 503),
     ProblemType.SUPERSEDED: ("Superseded", 409),
     ProblemType.EXPIRED: ("Expired", 409),
     ProblemType.HASH_MISMATCH: ("Hash mismatch", 409),

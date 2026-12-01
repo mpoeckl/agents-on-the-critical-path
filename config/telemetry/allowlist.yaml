@@ -5,6 +5,8 @@ span_names:
   - cp.model.call
   - cp.tool.call
   - cp.telemetry.unlisted
+  - GET /healthz
+  - GET /readyz
 log_bodies:
   - cp.event
   - cp.error
@@ -115,5 +117,7 @@ attributes:
   http.route: {type: string, values: [/healthz, /readyz]}
   http.request.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
   http.response.status_code: {type: integer, minimum: 100, maximum: 599}
+  http.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
+  http.status_code: {type: integer, minimum: 100, maximum: 599}
   error.type: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,127}$'}
   db.operation.name: {type: string, values: [SELECT, INSERT, UPDATE, DELETE, EXECUTE]}
