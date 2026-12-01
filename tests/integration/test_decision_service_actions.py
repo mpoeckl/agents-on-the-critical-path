@@ -1,5 +1,6 @@
 """Exercise the scoped action routes against the inner-loop database."""
 
+import copy
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -10,6 +11,8 @@ from critical_path.actions import request_action
 from critical_path.core.clock import SystemClock
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log.writer import AuditWriter
+from critical_path.decisions import runs
+from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.user_tokens import UserIdentity
 
 from tests.integration.test_action_executor import _executor, _new_request
@@ -29,6 +32,8 @@ class _Users:
             "low": ("HelloApprover",),
             "committer": ("HelloCommitter",),
             "outside": ("Auditor",),
+            "new-approver": ("NewApprover",),
+            "new-consent": ("NewConsent",),
         }
         return UserIdentity(
             "action-" + user,
@@ -195,3 +200,121 @@ def test_action_decision_version_follows_run_submission(
     assert opened.json()["decisionId"] == decision_id
     assert "version" not in opened.json()
     _validate_contract("action", opened.json())
+
+
+def test_action_parameters_use_run_decision_type_version(
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    case_id, _, _, clock = _new_request(
+        workflow_host_sql_connections, decision_service_sql_connections, decision_types
+    )
+    new_type = copy.deepcopy(decision_types[("hello-decision", 1)])
+    new_type["version"] = 2
+    new_type["approverMapping"]["role"] = "NewApprover"
+    new_type["approverMapping"]["consents"] = [{"role": "NewConsent"}]
+    decision_types[("hello-decision", 2)] = new_type
+    connection = decision_service_sql_connections()
+    try:
+        run_id, _ = runs.open_run(
+            connection.cursor(),
+            AuditWriter(clock),
+            clock,
+            LocalRunTokenKeys.generate("test", "test-key"),
+            case_id,
+            new_type,
+            "hello-request@1",
+            "hello-explorer@1",
+            {},
+            {"type": "system", "ref": "decision-service"},
+            decision_types=decision_types,
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    connection = workflow_host_sql_connections()
+    try:
+        action = request_action(
+            connection.cursor(),
+            AuditWriter(clock),
+            run_id=run_id,
+            option_id="new-version",
+            action_type="sample-hold",
+            parameters={"quantity": 1},
+            expires_at=clock.now() + timedelta(minutes=5),
+            clock=clock,
+            correlation_id=new_id(IdPrefix.CORRELATION),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    client = _client(decision_service_sql_connections, decision_types)
+    client.app.state.user_validator = _Users()
+    paths = (f"/api/v1/actions/{action.action_id}", f"/api/v1/cases/{case_id}/actions")
+    for path in paths:
+        for user, visible in (
+            ("approver", False),
+            ("new-approver", True),
+            ("new-consent", True),
+            ("auditor", True),
+        ):
+            response = client.get(path, headers=_headers(user))
+            assert response.status_code == 200, response.text
+            value = response.json()
+            if "items" in value:
+                value = next(
+                    item for item in value["items"] if item["actionId"] == action.action_id
+                )
+            assert ("parameters" in value) is visible
+
+
+def test_action_state_matches_transitions_when_dispatch_interleaves_read(
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    action_executor_sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    _, _, action, clock = _new_request(
+        workflow_host_sql_connections, decision_service_sql_connections, decision_types
+    )
+    executor, _ = _executor(action_executor_sql_connections, decision_types, clock)
+    dispatched = False
+
+    class _Cursor:
+        def __init__(self, cursor: Any) -> None:
+            self.cursor = cursor
+
+        def execute(self, statement: str, *parameters: Any) -> "_Cursor":
+            nonlocal dispatched
+            if statement.startswith("SELECT state, occurred_at, outcome") and not dispatched:
+                dispatched = True
+                work = executor._claim(action.action_id)
+                assert work is not None
+                executor._perform(work)
+            self.cursor.execute(statement, *parameters)
+            return self
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.cursor, name)
+
+    class _Connection:
+        def __init__(self) -> None:
+            self.connection = decision_service_sql_connections()
+
+        def cursor(self) -> _Cursor:
+            return _Cursor(self.connection.cursor())
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.connection, name)
+
+    client = _client(decision_service_sql_connections, decision_types)
+    client.app.state.user_validator = _Users()
+    client.app.state.connection_factory = _Connection
+    response = client.get(f"/api/v1/actions/{action.action_id}", headers=_headers("auditor"))
+    assert response.status_code == 200, response.text
+    assert dispatched
+    result = response.json()
+    assert [item["state"] for item in result["transitions"]] == ["Requested", "Accepted"]
+    assert result["state"] == result["transitions"][-1]["state"]

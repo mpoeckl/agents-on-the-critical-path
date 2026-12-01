@@ -29,9 +29,10 @@ to callers with the required roles and current access scope.
 
 Case action listings and action details are available to any API role within the
 case's organisational unit. Action parameters are returned only to an auditor
-or an approver or consent role of the decision type whose scope satisfies the
-run's label. Before the executor takes a request, its state is `Requested` with
-no transitions; afterwards the response contains its recorded transitions.
+or an approver or consent role of the run's decision-type version whose scope
+satisfies the run's label. Before the executor takes a request, its state is
+`Requested` with no transitions; afterwards the state is the state of the last
+recorded transition returned in the response.
 
 The API also exposes current hand-offs, reconciliation read-backs, reconciliation
 reason, disposition and confirmation commands, and case closure as handled outside

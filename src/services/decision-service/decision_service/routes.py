@@ -2197,10 +2197,9 @@ def _action_document(
 ) -> dict[str, Any]:
     row = cursor.execute(
         "SELECT a.action_id, r.case_id, a.run_id, a.option_id, a.action_type, "
-        "a.idempotency_key, a.expires_at, a.parameters, s.state, "
+        "a.idempotency_key, a.expires_at, a.parameters, r.decision_type, "
         "p.decision_id, p.version, r.decision_id "
         "FROM ops.action_request a JOIN ops.run r ON r.run_id = a.run_id "
-        "LEFT JOIN ops.action s ON s.action_id = a.action_id "
         "LEFT JOIN ops.proposal_version p ON p.run_id = r.run_id "
         "WHERE a.action_id = ?",
         action_id,
@@ -2209,8 +2208,15 @@ def _action_document(
         raise ContentFreeError("not-found")
     scope = _scope(identity)
     case = _visible_case(cursor, str(row[1]), scope)
-    type_id, separator, version = str(case[1]).rpartition("@")
-    if not separator or not version.isdigit():
+    case_type, case_separator, case_version = str(case[1]).rpartition("@")
+    type_id, separator, version = str(row[8]).rpartition("@")
+    if (
+        not case_separator
+        or not case_version.isdigit()
+        or not separator
+        or not version.isdigit()
+        or case_type != type_id
+    ):
         raise ContentFreeError("refused:database-error")
     config = _types(request).get((type_id, int(version)))
     if config is None:
@@ -2228,7 +2234,7 @@ def _action_document(
         "actionType": str(row[4]),
         "idempotencyKey": str(row[5]),
         "expiresAt": _utc(row[6]),
-        "state": str(row[8]) if row[8] is not None else "Requested",
+        "state": str(transitions[-1][0]) if transitions else "Requested",
         "transitions": [
             {"state": str(item[0]), "time": _utc(item[1]), "outcome": str(item[2])}
             for item in transitions
