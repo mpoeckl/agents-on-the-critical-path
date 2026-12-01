@@ -363,11 +363,13 @@ def test_current_release_switches_apply_to_older_run_version(
     newer["version"] = 2
     newer["switches"]["suspended"] = True
     decision_types[("hello-decision", 2)] = newer
-    with pytest.raises(ContentFreeError, match="^refused:suspended$"):
+    with pytest.raises(ContentFreeError) as exc:
         _open_run(service, case_id, older, decision_types=decision_types)
+    assert exc.value.code == "refused:suspended"
     service.rollback()
-    with pytest.raises(ContentFreeError, match="^refused:suspended$"):
+    with pytest.raises(ContentFreeError) as exc:
         _submit(service, run_id, _proposal(), decision_types, Cancellations())
+    assert exc.value.code == "refused:suspended"
 
 
 def test_case_settlement_waits_for_taken_inflight_run(
@@ -671,8 +673,9 @@ def test_switches_cancel_r3_and_suspended_run_is_refused(
         )
         assert json.loads(audit[0])["decisionType"] == "hello-decision@1"
         admin.rollback()
-        with pytest.raises(ContentFreeError, match="suspended"):
+        with pytest.raises(ContentFreeError) as exc:
             _open_run(connection, case_id, config)
+        assert exc.value.code == "refused:suspended"
         connection.rollback()
     finally:
         admin = sql_connections()
