@@ -1,0 +1,56 @@
+# Stable rule-set identifier; the release filename includes this id and version.
+id: example-limits
+# Semantic release version.
+version: 1.0.0
+# Choose new-proposals or open-decisions.
+appliesTo: new-proposals
+# Owning business function.
+owner: ExampleOwner
+# Safety classification determines deployment and qualification requirements.
+safetyRelevant: false
+# Capability contract: inputs, method and owner, output, unknown behaviour and tests.
+contract:
+  # Required input facts and their accepted sources.
+  inputs:
+    - name: exampleValue
+      acceptedSources: [example-source, example-estimate]
+      required: true
+    - name: asOf
+      acceptedSources: [example-source]
+      required: true
+  # Deterministic method.
+  method: Compare each option value with the configured upper limit and check input freshness.
+  # Owner responsible for approving rule changes.
+  owner: ExampleOwner
+  # Result and its unit.
+  output: Option feasibility and acknowledgement requirements
+  unit: units
+  # Behaviour for missing inputs.
+  whenMissing: not-assessed
+  # Behaviour for stale inputs.
+  whenStale: not-assessed
+  # Behaviour for contradictory inputs.
+  whenContradictory: not-assessed
+  # Golden-case suite name.
+  goldenTests: example-limits-golden-cases
+# Stable rule identifiers and mandatory status.
+rules:
+  - id: within-limit
+    mandatory: true
+  - id: input-fresh
+    mandatory: true
+# Versioned parameters for the generic building blocks.
+parameters:
+  maxAgeSeconds:
+    example-source: 2592000
+  withinLimit:
+    name: exampleValue
+    acceptedSources:
+      exampleValue: [example-source, example-estimate]
+    upper: 10
+    warningBand: 1
+    unit: units
+  inputFresh:
+    names: [asOf]
+    acceptedSources:
+      asOf: [example-source]

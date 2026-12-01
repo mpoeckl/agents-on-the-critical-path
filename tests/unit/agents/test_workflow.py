@@ -1,13 +1,14 @@
 import asyncio
 import json
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from agent_framework import InMemoryCheckpointStorage
 from critical_path.agents.definitions import load_workflow_definitions
-from critical_path.agents.runtime import run
+from critical_path.agents.runtime import resume, run
 from critical_path.agents.workflow import (
     Ports,
     RunInput,
@@ -431,3 +432,148 @@ def test_framework_stops_on_port_error(setup: Any) -> None:
     assert result.outcome == "source-unavailable"
     assert [step.name for step in result.trace] == ["context", "candidates"]
     assert not submitter.proposals
+
+
+class RunScopedStorage(InMemoryCheckpointStorage):
+    def __init__(self, run_id: str, workflow: str) -> None:
+        super().__init__()
+        self.run_id = run_id
+        self.workflow = workflow
+        self.interrupt_at: int | None = None
+
+    async def latest_for_run(self) -> Any:
+        checkpoint = await self.get_latest(workflow_name=self.workflow)
+        return (checkpoint, self.workflow) if checkpoint else None
+
+    async def save(self, checkpoint: Any) -> str:
+        checkpoint_id = await super().save(checkpoint)
+        if checkpoint.iteration_count == self.interrupt_at:
+            self.interrupt_at = None
+            raise RuntimeError("interrupted")
+        return checkpoint_id
+
+
+@pytest.mark.parametrize("iteration", [1, 6])
+def test_framework_resumes_without_repeating_checkpointed_steps(setup: Any, iteration: int) -> None:
+    run_input, tools, _, snapshots, submitter, ports = setup
+
+    async def execute() -> Any:
+        storage = RunScopedStorage(run_input.run_id, "hello-request@1")
+        storage.interrupt_at = iteration
+        with pytest.raises(RuntimeError, match="Checkpoint persistence failed"):
+            await run(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+        calls = deepcopy(tools.calls)
+        snapshot = snapshots.content
+        submissions = len(submitter.proposals)
+        result = await resume(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+        return result, calls, snapshot, submissions
+
+    result, calls, snapshot, submissions = asyncio.run(execute())
+    assert result.outcome == "proposal"
+    assert len(submitter.proposals) == 1
+    assert tools.calls[: len(calls)] == calls
+    assert [name for name, _ in tools.calls].count("get_reference_record") == 1
+    assert snapshots.content == snapshot
+    assert submissions == (1 if iteration == 6 else 0)
+    assert [step.name for step in result.trace] == [
+        "context",
+        "candidates",
+        "rank",
+        "explain",
+        "validate",
+        "submit",
+    ]
+
+
+@pytest.mark.parametrize("terminal", [None, [], "invalid", 1])
+def test_resume_rejects_non_object_terminal_checkpoint(setup: Any, terminal: Any) -> None:
+    run_input, tools, _, _, submitter, ports = setup
+
+    async def execute() -> None:
+        storage = RunScopedStorage(run_input.run_id, "hello-request@1")
+        await run(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+        checkpoint = await storage.get_latest(workflow_name=storage.workflow)
+        assert checkpoint is not None
+        checkpoint.state["critical_path_terminal_result"] = terminal
+        await storage.save(checkpoint)
+        calls = deepcopy(tools.calls)
+        with pytest.raises(RuntimeError, match="Invalid terminal checkpoint"):
+            await resume(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+        assert tools.calls == calls
+
+    asyncio.run(execute())
+    assert len(submitter.proposals) == 1
+
+
+def test_framework_refuses_checkpoint_of_another_version(setup: Any) -> None:
+    run_input, tools, _, _, submitter, ports = setup
+
+    async def execute() -> Any:
+        storage = RunScopedStorage(run_input.run_id, "hello-request@1")
+        storage.interrupt_at = 1
+        with pytest.raises(RuntimeError, match="Checkpoint persistence failed"):
+            await run(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+        calls = deepcopy(tools.calls)
+        changed = replace(run_input.workflow, version=2)
+        result = await resume(
+            changed, replace(run_input, workflow=changed), ports, checkpoint_storage=storage
+        )
+        return result, calls
+
+    result, calls = asyncio.run(execute())
+    assert result.outcome == "workflow-version-changed"
+    assert result.proposal is None
+    assert result.trace == []
+    assert tools.calls == calls
+    assert not submitter.proposals
+
+
+@pytest.mark.parametrize("iteration", [0, 1, 5])
+def test_checkpoint_failure_stops_before_next_step(setup: Any, iteration: int, caplog: Any) -> None:
+    run_input, tools, _, _, submitter, ports = setup
+    storage = RunScopedStorage(run_input.run_id, "hello-request@1")
+    storage.interrupt_at = iteration
+    with pytest.raises(RuntimeError, match="Checkpoint persistence failed"):
+        asyncio.run(run(run_input.workflow, run_input, ports, checkpoint_storage=storage))
+    assert len(tools.calls) == min(iteration, 2)
+    assert not submitter.proposals
+    assert "interrupted" not in caplog.text
+
+
+def test_run_rejects_storage_for_another_run(setup: Any) -> None:
+    run_input, tools, _, _, _, ports = setup
+    storage = RunScopedStorage("another-run", "hello-request@1")
+    with pytest.raises(ValueError, match="Checkpoint storage does not match run input"):
+        asyncio.run(run(run_input.workflow, run_input, ports, checkpoint_storage=storage))
+    assert not tools.calls
+
+
+def test_run_remains_fresh_when_checkpoints_exist(setup: Any) -> None:
+    run_input, tools, _, _, submitter, ports = setup
+
+    async def execute() -> None:
+        storage = RunScopedStorage(run_input.run_id, "hello-request@1")
+        await run(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+        await run(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+
+    asyncio.run(execute())
+    assert [name for name, _ in tools.calls].count("get_reference_record") == 2
+    assert len(submitter.proposals) == 2
+
+
+def test_resume_starts_when_there_is_no_checkpoint(setup: Any) -> None:
+    run_input, tools, _, _, submitter, ports = setup
+    storage = RunScopedStorage(run_input.run_id, "hello-request@1")
+    result = asyncio.run(resume(run_input.workflow, run_input, ports, checkpoint_storage=storage))
+    assert result.outcome == "proposal"
+    assert tools.calls
+    assert len(submitter.proposals) == 1
+
+
+@pytest.mark.parametrize("operation", [run, resume])
+def test_empty_storage_for_another_workflow_is_rejected(setup: Any, operation: Any) -> None:
+    run_input, tools, _, _, _, ports = setup
+    storage = RunScopedStorage(run_input.run_id, "hello-request@2")
+    with pytest.raises(ValueError, match="Checkpoint storage does not match workflow definition"):
+        asyncio.run(operation(run_input.workflow, run_input, ports, checkpoint_storage=storage))
+    assert not tools.calls

@@ -1,0 +1,79 @@
+# Stable decision type identifier.
+id: example-decision
+# Positive release version.
+version: 1
+# Choose new-proposals or open-decisions.
+appliesTo: new-proposals
+# Highest permitted decision right.
+maximumDecisionRight: R1
+# Routing and per-option consent requirements.
+approverMapping:
+  # Accountable approver role.
+  role: ExampleApprover
+  # Required organisational and clearance attributes.
+  attributes: [unit, clearance]
+  # Minimum clearance for proposal labels and cited evidence.
+  clearance: DC1
+  # Required access restrictions.
+  restrictions: []
+  # A reason code that requires consent from the mapped role.
+  consents:
+    - ruleReason: review-required
+      role: ExampleReviewer
+# Role that commits an approved change.
+committerRole: ExampleCommitter
+# Requesters are always excluded from approval and consent.
+segregationOfDuties:
+  # Exclude the person who opened the case.
+  excludeCaseOpener: true
+  # Exclude the person who supplied the triggering input.
+  excludeTriggerSupplier: true
+# Positive time allowed to decide.
+deadlineSeconds: 86400
+# Approval validity must not exceed deadlineSeconds.
+approvalValiditySeconds: 3600
+# Positive time allowed to commit after hand-off.
+handoffValiditySeconds: 1800
+# Map hand-off fields to values from an approved option.
+handoffTemplate:
+  - field: exampleField
+    optionValue: exampleValue
+    unit: units
+# Matching and polling requirements for system-of-record read-back.
+readBack:
+  # Choose reference-field or object-user-time-window.
+  matchingRule: reference-field
+  # Required only for reference-field matching.
+  referenceField: handoffId
+  # Positive polling interval.
+  pollingIntervalSeconds: 60
+  # Must exceed handoffValiditySeconds.
+  deadlineSeconds: 3600
+# Non-binding action configuration.
+r3:
+  # Enable only after qualification and approval.
+  allowed: false
+  # Versioned rule set used to check action limits.
+  limitsRuleSet: example-limits@1.0.0
+  # Limits are required when R3 actions are allowed.
+  limits: []
+# Owner for escalated and unknown outcomes.
+escalationOwner: ExampleOwner
+# Whether rules-only evaluation replaces the agent step.
+rulesOnlyFallback: true
+# Initial emergency and operational switches.
+switches:
+  # Enable or disable the agent step.
+  agentStep: true
+  # Enable or disable non-binding actions.
+  r3: false
+  # Enable or disable intake.
+  intake: true
+  # Suspend this decision type.
+  suspended: false
+# Default evidence retention rule and period.
+retention:
+  # Retention rule identifier.
+  rule: example-evidence
+  # Positive retention period in days.
+  days: 365

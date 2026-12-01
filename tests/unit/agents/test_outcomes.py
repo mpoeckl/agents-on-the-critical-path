@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
@@ -133,3 +135,107 @@ def test_second_outcome_is_refused() -> None:
 
     assert raised.value.code == "state-conflict"
     assert writer.records == []
+    assert not any("DELETE FROM ops.workflow_checkpoint" in call[0] for call in cursor.calls)
+
+
+class SqliteCursor:
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.cursor = connection.cursor()
+
+    def execute(self, operation: str, *parameters: object) -> SqliteCursor:
+        self.cursor.execute(operation, parameters)
+        return self
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        return self.cursor.fetchone()
+
+
+class TransactionalWriter:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+
+    def append(self, cursor: SqliteCursor, draft: AuditRecord) -> AuditRecord:
+        cursor.execute("INSERT INTO ops.audit (event_type) VALUES (?)", draft.event_type)
+        if self.fail:
+            raise RuntimeError("audit failure")
+        return draft
+
+
+@pytest.fixture
+def outcome_database() -> Iterator[sqlite3.Connection]:
+    connection = sqlite3.connect(":memory:")
+    connection.execute("ATTACH DATABASE ':memory:' AS ops")
+    connection.executescript(
+        """
+        CREATE TABLE ops.[case] (case_id TEXT PRIMARY KEY, correlation_id TEXT);
+        CREATE TABLE ops.run_outcome
+            (run_id TEXT PRIMARY KEY, outcome TEXT, ended_at TEXT, input_snapshot_hash TEXT);
+        CREATE TABLE ops.run_trace_step
+            (run_id TEXT, step INTEGER, name TEXT, started_at TEXT, duration_ms INTEGER,
+             outcome TEXT, evidence_hashes TEXT);
+        CREATE TABLE ops.workflow_checkpoint (run_id TEXT, checkpoint_id TEXT);
+        CREATE TABLE ops.audit (event_type TEXT);
+        INSERT INTO ops.[case] VALUES ('case-id', 'correlation-id');
+        INSERT INTO ops.workflow_checkpoint VALUES ('run-id', 'first'), ('run-id', 'second'),
+                                                   ('other-run', 'other');
+        """
+    )
+    yield connection
+    connection.close()
+
+
+@pytest.mark.parametrize(
+    ("unit", "remaining"),
+    [
+        ("workflow-host", [("other-run", "other")]),
+        ("evaluation-runner", [("other-run", "other"), ("run-id", "first"), ("run-id", "second")]),
+    ],
+)
+def test_checkpoint_cleanup_is_scoped_to_workflow_host_and_run(
+    outcome_database: sqlite3.Connection, unit: str, remaining: list[tuple[str, str]]
+) -> None:
+    record_outcome(
+        SqliteCursor(outcome_database),
+        TransactionalWriter(),
+        ManualClock(datetime(2026, 1, 2, tzinfo=UTC)),
+        unit=unit,
+        **_arguments(),
+    )
+
+    assert outcome_database.in_transaction
+    assert (
+        outcome_database.execute(
+            "SELECT run_id, checkpoint_id FROM ops.workflow_checkpoint "
+            "ORDER BY run_id, checkpoint_id"
+        ).fetchall()
+        == remaining
+    )
+    assert outcome_database.execute("SELECT event_type FROM ops.audit").fetchall() == [
+        ("run.completed",)
+    ]
+
+
+@pytest.mark.parametrize("failure", ["delete", "audit"])
+def test_checkpoint_cleanup_and_outcome_roll_back_together(
+    outcome_database: sqlite3.Connection, failure: str
+) -> None:
+    if failure == "delete":
+        outcome_database.execute(
+            "CREATE TRIGGER ops.reject_checkpoint_delete BEFORE DELETE ON workflow_checkpoint "
+            "BEGIN SELECT RAISE(FAIL, 'delete failure'); END"
+        )
+    with pytest.raises((sqlite3.IntegrityError, RuntimeError)):
+        record_outcome(
+            SqliteCursor(outcome_database),
+            TransactionalWriter(fail=failure == "audit"),
+            ManualClock(datetime(2026, 1, 2, tzinfo=UTC)),
+            **_arguments(),
+        )
+    outcome_database.rollback()
+
+    assert outcome_database.execute("SELECT COUNT(*) FROM ops.run_outcome").fetchone() == (0,)
+    assert outcome_database.execute("SELECT COUNT(*) FROM ops.run_trace_step").fetchone() == (0,)
+    assert outcome_database.execute("SELECT COUNT(*) FROM ops.audit").fetchone() == (0,)
+    assert outcome_database.execute("SELECT COUNT(*) FROM ops.workflow_checkpoint").fetchone() == (
+        3,
+    )
