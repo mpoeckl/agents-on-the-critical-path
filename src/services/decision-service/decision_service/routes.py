@@ -1450,7 +1450,13 @@ def _handoff_for_version(
     )
 
 
-def _reconciliations_for_handoff(cursor: Any, handoff_id: str) -> list[dict[str, Any]]:
+def _reconciliations_for_handoff(
+    cursor: Any,
+    handoff_id: str,
+    handoff: dict[str, Any],
+    proposal: dict[str, Any],
+    scope: AccessScope,
+) -> list[dict[str, Any]]:
     rows = cursor.execute(
         "SELECT outcome, candidates, committer_reason, disposition FROM ops.reconciliation "
         "WHERE handoff_id = ? ORDER BY recorded_at, reconciliation_id",
@@ -1462,7 +1468,15 @@ def _reconciliations_for_handoff(cursor: Any, handoff_id: str) -> list[dict[str,
             document: dict[str, Any] = {
                 "handoffId": handoff_id,
                 "outcome": str(outcome),
-                "candidates": json.loads(str(candidates)),
+                "candidates": access.reconciliation_candidates_for_caller(
+                    json.loads(str(candidates)),
+                    handoff,
+                    proposal,
+                    scope,
+                    lambda hash_value: (
+                        evidence.get(cursor, hash_value) if isinstance(hash_value, str) else None
+                    ),
+                ),
             }
             if reason is not None:
                 document["committerReason"] = str(reason)
@@ -1531,19 +1545,21 @@ def get_reconciliation(
     identity: UserIdentity = _GET_RECONCILIATION_AUTH,
 ) -> dict[str, Any]:
     """Return read-back candidates and outcomes for the current hand-off, section 5.4."""
+    scope = _scope(identity)
     connection = _connection(request)
     try:
         cursor = connection.cursor()
         decision, _etag, case_id = _decision_document(cursor, decision_id)
-        _visible_case(cursor, case_id, _scope(identity))
-        handoff = cursor.execute(
-            "SELECT handoff_id FROM ops.handoff WHERE decision_id = ? AND version = ?",
-            decision_id,
-            decision["currentVersion"],
-        ).fetchone()
+        _visible_case(cursor, case_id, scope)
+        proposal = _decision_version(cursor, decision_id, decision["currentVersion"])
+        handoff = _handoff_for_version(
+            cursor, decision_id, decision["currentVersion"], proposal, scope
+        )
         if handoff is None:
             raise ContentFreeError("not-found")
-        documents = _reconciliations_for_handoff(cursor, str(handoff[0]))
+        documents = _reconciliations_for_handoff(
+            cursor, str(handoff["handoffId"]), handoff, proposal, scope
+        )
         if not documents:
             raise ContentFreeError("not-found")
         return documents[-1]
@@ -1577,7 +1593,7 @@ def get_proposal_version(
         if handoff is not None:
             result["handoff"] = handoff
             result["reconciliations"] = _reconciliations_for_handoff(
-                db_cursor, str(handoff["handoffId"])
+                db_cursor, str(handoff["handoffId"]), handoff, proposal, scope
             )
         return result
     finally:

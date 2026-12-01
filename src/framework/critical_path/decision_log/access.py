@@ -39,7 +39,9 @@ def proposal_for_caller(
 ) -> dict[str, Any]:
     """Withhold labelled or source-restricted proposal elements under sections 4.13 and 4.14."""
     result = deepcopy(proposal)
-    label_visible, withheld_refs = proposal_visibility(proposal, scope, evidence_lookup)
+    label_visible, withheld_refs, withheld_citations = proposal_visibility(
+        proposal, scope, evidence_lookup
+    )
     citations = proposal.get("citations", [])
     if not label_visible:
         result["options"] = [
@@ -50,10 +52,8 @@ def proposal_for_caller(
         return result
 
     represented_citations = []
-    for citation in citations:
-        if not isinstance(citation, dict) or (
-            f"{citation.get('source')}@{citation.get('version')}" in withheld_refs
-        ):
+    for index, citation in enumerate(citations):
+        if index in withheld_citations:
             represented_citations.append({"withheld": True})
         else:
             represented_citations.append(deepcopy(citation))
@@ -85,8 +85,34 @@ def proposal_visibility(
     proposal: dict[str, Any],
     scope: AccessScope,
     evidence_lookup: Any,
-) -> tuple[bool, set[str]]:
+) -> tuple[bool, set[str], set[int]]:
     """Return proposal-label visibility and withheld citation references, sections 4.13 and 4.14."""
+    label_visible = _proposal_label_visible(proposal, scope)
+    citations = proposal.get("citations", [])
+    if not isinstance(citations, list):
+        citations = []
+    withheld_refs: set[str] = set()
+    withheld_citations: set[int] = set()
+    if not label_visible:
+        return False, withheld_refs, set(range(len(citations)))
+
+    for index, citation in enumerate(citations):
+        if not isinstance(citation, dict) or not evidence_visible(
+            scope, evidence_lookup(citation.get("hash"))
+        ):
+            withheld_citations.add(index)
+            if not isinstance(citation, dict):
+                continue
+            source = citation.get("source")
+            version = citation.get("version")
+            if isinstance(source, str):
+                withheld_refs.add(source)
+                if isinstance(version, str):
+                    withheld_refs.add(f"{source}@{version}")
+    return True, withheld_refs, withheld_citations
+
+
+def _proposal_label_visible(proposal: dict[str, Any], scope: AccessScope) -> bool:
     label_data = proposal.get("label")
     try:
         if not isinstance(label_data, dict):
@@ -98,31 +124,7 @@ def proposal_visibility(
         label_visible = can_see(scope, label)
     except (KeyError, TypeError, ValueError):
         label_visible = False
-
-    citations = proposal.get("citations", [])
-    withheld_refs: set[str] = set()
-    if not label_visible:
-        for citation in citations:
-            if isinstance(citation, dict) and isinstance(citation.get("source"), str):
-                source = citation["source"]
-                version = citation.get("version")
-                withheld_refs.add(source)
-                if isinstance(version, str):
-                    withheld_refs.add(f"{source}@{version}")
-        return False, withheld_refs
-
-    for citation in citations:
-        if not isinstance(citation, dict):
-            continue
-        item = evidence_lookup(citation.get("hash"))
-        if not evidence_visible(scope, item):
-            source = citation.get("source")
-            version = citation.get("version")
-            if isinstance(source, str):
-                withheld_refs.add(source)
-                if isinstance(version, str):
-                    withheld_refs.add(f"{source}@{version}")
-    return True, withheld_refs
+    return label_visible
 
 
 def handoff_for_caller(
@@ -133,11 +135,41 @@ def handoff_for_caller(
 ) -> dict[str, Any]:
     """Withhold hand-off values using proposal access, sections 4.13 and 10.1."""
     result = deepcopy(handoff)
-    label_visible, withheld_refs = proposal_visibility(proposal, scope, evidence_lookup)
+    label_visible, withheld_refs, _ = proposal_visibility(proposal, scope, evidence_lookup)
     result["change"] = [
         {"object": item["object"], "field": item["field"], "withheld": True}
         if not label_visible or item.get("source") in withheld_refs
         else item
         for item in result.get("change", [])
     ]
+    return result
+
+
+def reconciliation_candidates_for_caller(
+    candidates: list[dict[str, Any]],
+    handoff: dict[str, Any],
+    proposal: dict[str, Any],
+    scope: AccessScope,
+    evidence_lookup: Any,
+) -> list[dict[str, Any]]:
+    """Withhold committed values using hand-off visibility, section 10.1."""
+    result = deepcopy(candidates)
+    visible_handoff = handoff_for_caller(handoff, proposal, scope, evidence_lookup)
+    hidden_fields = {
+        (item.get("object"), item.get("field"))
+        for item in visible_handoff.get("change", [])
+        if isinstance(item, dict) and item.get("withheld") is True
+    }
+    label_visible = _proposal_label_visible(proposal, scope)
+    for candidate in result:
+        changed_fields = candidate.get("changedFields")
+        if not isinstance(changed_fields, list):
+            continue
+        candidate["changedFields"] = [
+            {"object": item["object"], "field": item["field"], "withheld": True}
+            if isinstance(item, dict)
+            and (not label_visible or (item.get("object"), item.get("field")) in hidden_fields)
+            else item
+            for item in changed_fields
+        ]
     return result

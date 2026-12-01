@@ -452,6 +452,19 @@ def test_committed_change_requires_reference(name: str, registry: Registry[Any])
     assert not check.is_valid(example)
 
 
+def test_committed_change_allows_withheld_changed_fields(registry: Registry[Any]) -> None:
+    example = load_json(DECISION / "examples/committed-change.json")
+    check = validator("committed-change", registry)
+    assert check.is_valid(example)
+
+    changed_field = example["changedFields"][0]
+    changed_field["withheld"] = False
+    assert not check.is_valid(example)
+    changed_field["withheld"] = True
+    changed_field["value"] = 6
+    assert not check.is_valid(example)
+
+
 def test_readback_reference_descriptions() -> None:
     committed = load_json(DECISION / "committed-change.schema.json")
     reconciliation = load_json(DECISION / "reconciliation.schema.json")

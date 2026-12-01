@@ -138,9 +138,11 @@ def _finish_readback(
     now = datetime.now(UTC)
     connection = connections()
     try:
-        row = connection.cursor().execute(
-            "SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?", handoff_id
-        ).fetchone()
+        row = (
+            connection.cursor()
+            .execute("SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?", handoff_id)
+            .fetchone()
+        )
         assert row is not None
         if row[0] is not None:
             connection.cursor().execute(
@@ -159,9 +161,11 @@ def _finish_readback(
     decision_service_app._run_background_pass(client.app, "readback")
     connection = connections()
     try:
-        row = connection.cursor().execute(
-            "SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?", handoff_id
-        ).fetchone()
+        row = (
+            connection.cursor()
+            .execute("SELECT next_poll_at FROM ops.handoff WHERE handoff_id = ?", handoff_id)
+            .fetchone()
+        )
         assert row is not None
         assert row[0] is None
     finally:
@@ -368,6 +372,11 @@ def test_deviation_reason_disposition_and_withheld_handoff_source(
     )
     assert reconciliation.status_code == 200, reconciliation.text
     assert reconciliation.json()["outcome"] == "committed-with-deviation"
+    assert reconciliation.json()["candidates"][0]["changedFields"][0] == {
+        "object": object_id,
+        "field": "plannedEffort",
+        "withheld": True,
+    }
 
     reason = client.post(
         f"/api/v1/decisions/{decision_id}/reconciliation/reasons",
@@ -418,6 +427,11 @@ def test_deviation_reason_disposition_and_withheld_handoff_source(
     assert version.status_code == 200, version.text
     assert version.json()["handoff"]["change"][0]["withheld"] is True
     assert version.json()["reconciliations"][0]["outcome"] == "committed-with-deviation"
+    assert version.json()["reconciliations"][0]["candidates"][0]["changedFields"][0] == {
+        "object": object_id,
+        "field": "plannedEffort",
+        "withheld": True,
+    }
     _finish_readback(client, handoff_id, decision_service_sql_connections)
 
 
