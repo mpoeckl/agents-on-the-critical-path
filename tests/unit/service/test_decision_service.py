@@ -112,6 +112,20 @@ def test_readiness_hides_database_failure(monkeypatch: pytest.MonkeyPatch) -> No
     assert "canary" not in response.text
 
 
+def test_decision_expiry_runs_as_a_background_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    connection = Mock()
+    application = app.create()
+    application.state.connection_factory = Mock(return_value=connection)
+    expire_due = Mock()
+    monkeypatch.setattr(app.expiry, "expire_due", expire_due)
+
+    app._run_background_pass(application, "decision-expiry")
+
+    expire_due.assert_called_once()
+    assert expire_due.call_args.args[0] is connection
+    connection.close.assert_called_once()
+
+
 def test_internal_registration_requires_service_authorisation() -> None:
     client = TestClient(app.create())
 

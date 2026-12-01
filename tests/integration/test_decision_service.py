@@ -28,6 +28,20 @@ from critical_path.security.user_tokens import UserIdentity
 from decision_service import app as decision_service_app
 from decision_service.paging import encode_cursor, filter_digest
 from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _validate_contract(name: str, value: object) -> None:
+    resources = []
+    for path in (ROOT / "contracts").rglob("*.schema.json"):
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        resources.append((schema["$id"], Resource.from_contents(schema)))
+    schema = json.loads((ROOT / "contracts" / "decision" / f"{name}.schema.json").read_text())
+    validator = Draft202012Validator(schema, registry=Registry().with_resources(resources))
+    assert validator.is_valid(value)
 
 
 @pytest.mark.integration
@@ -297,14 +311,44 @@ def test_authorisation_run_registration_and_proposal_replay(
 
     reader_id = str(uuid4())
     owner_id = str(uuid4())
+    approver_id = str(uuid4())
+    self_approver_id = str(uuid4())
+    reviewer_id = str(uuid4())
 
     class FakeUserValidator:
         def validate(self, bearer: str) -> UserIdentity:
             is_owner = bearer == "owner"
+            is_approver = bearer in {"approver", "low-approver"}
+            is_operator = bearer == "operator"
+            is_self_approver = bearer == "self-approver"
+            is_reviewer = bearer == "reviewer"
+            object_id = (
+                owner_id
+                if is_owner
+                else approver_id
+                if is_approver
+                else self_approver_id
+                if is_self_approver
+                else reviewer_id
+                if is_reviewer
+                else reader_id
+            )
+            roles = (
+                {"UseCaseOwner"}
+                if is_owner
+                else {"HelloApprover"}
+                if is_approver or is_self_approver
+                else {"HelloReviewer"}
+                if is_reviewer
+                else {"Operator"}
+                if is_operator
+                else {"Reader"}
+            )
+            clearance = "DC1" if bearer == "low-approver" else "DC2"
             return UserIdentity(
-                owner_id if is_owner else reader_id,
-                frozenset({"UseCaseOwner"} if is_owner else {"Reader"}),
-                {"unit": ("unit-a",), "clearance": "DC1"},
+                object_id,
+                frozenset(roles),
+                {"unit": ("unit-a",), "clearance": clearance},
                 datetime.now(UTC) + timedelta(minutes=2),
             )
 
@@ -318,6 +362,10 @@ def test_authorisation_run_registration_and_proposal_replay(
     client.app.state.user_validator = FakeUserValidator()
     client.app.state.service_validator = WorkflowHostValidator()
     client.app.state.run_token_keys = run_keys
+    hello_type = client.app.state.decision_types[("hello-decision", 1)]
+    hello_type["approverMapping"]["consents"] = [
+        {"ruleReason": "needs-consent", "role": "HelloReviewer"}
+    ]
 
     switch_path = "/api/v1/decision-types/hello-decision/switches"
     state_connection = sql_connections()
@@ -414,6 +462,18 @@ def test_authorisation_run_registration_and_proposal_replay(
     assert replay.status_code == 201
     assert replay.json()["runId"] == run_id
 
+    label_connection = sql_connections()
+    try:
+        label_connection.cursor().execute(
+            "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) VALUES (?, ?, ?)",
+            run_id,
+            "DC2",
+            "[]",
+        )
+        label_connection.commit()
+    finally:
+        label_connection.close()
+
     proposal_path = (
         Path(__file__).resolve().parents[2]
         / "contracts"
@@ -425,6 +485,14 @@ def test_authorisation_run_registration_and_proposal_replay(
     for field in ("decisionId", "runId", "version", "contentHash", "label", "status"):
         submission.pop(field, None)
     submission["versions"].pop("agent", None)
+    submission["options"][0]["ruleResults"].append(
+        {
+            "ruleSet": "hello-limits@1.2.0",
+            "rule": "consent-test",
+            "result": "warning",
+            "reason": "needs-consent",
+        }
+    )
     proposal_url = f"/internal/v1/runs/{run_id}/proposals"
     proposal_headers = {"Authorization": "Bearer " + "workflow-token"}
     proposal = client.post(proposal_url, headers=proposal_headers, json=submission)
@@ -432,6 +500,318 @@ def test_authorisation_run_registration_and_proposal_replay(
     assert proposal.status_code == 200
     assert repeated_proposal.status_code == 200
     assert repeated_proposal.json() == proposal.json()
+
+    decision_id = proposal.json()["decisionId"]
+    decision_path = f"/api/v1/decisions/{decision_id}"
+    approval_path = f"{decision_path}/approvals"
+    approver_headers = {"Authorization": "Bearer " + "approver"}
+    decision = client.get(decision_path, headers=approver_headers)
+    assert decision.status_code == 200
+    _validate_contract("decision", decision.json())
+    initial_etag = decision.headers["ETag"]
+    assert initial_etag == (
+        f'"{proposal.json()["version"]}:{proposal.json()["contentHash"]}:'
+        f'{decision.json()["stateSequence"]}"'
+    )
+    assigned = client.get("/api/v1/decisions?assignedTo=me", headers=approver_headers)
+    assert decision_id in {item["decisionId"] for item in assigned.json()["items"]}
+    hidden_version = client.get(
+        f"{decision_path}/versions/{proposal.json()['version']}",
+        headers={"Authorization": "Bearer " + "low-approver"},
+    )
+    assert hidden_version.status_code == 403
+    assert hidden_version.json()["type"] == "urn:problem:evidence-not-visible"
+    hidden_source = client.get(
+        f"{decision_path}/versions/{proposal.json()['version']}",
+        headers=approver_headers,
+    )
+    assert hidden_source.status_code == 403
+    assert hidden_source.json()["type"] == "urn:problem:evidence-not-visible"
+
+    approval_body = {
+        "version": proposal.json()["version"],
+        "contentHash": proposal.json()["contentHash"],
+        "selectedOption": "OPT-1",
+        "acknowledgements": ["needs-consent"],
+        "reason": "Selected the feasible option.",
+    }
+    unknown_correlation = new_id(IdPrefix.CORRELATION)
+    unknown_decision = client.post(
+        f"/api/v1/decisions/{new_id(IdPrefix.DECISION)}/approvals",
+        headers={
+            **approver_headers,
+            "Idempotency-Key": "decision-unknown-12345678",
+            "If-Match": initial_etag,
+            "X-Correlation-Id": unknown_correlation,
+        },
+        json=approval_body,
+    )
+    assert unknown_decision.status_code == 404
+    unknown_audit = sql_connections()
+    try:
+        assert (
+            unknown_audit.cursor()
+            .execute(
+                "SELECT 1 FROM log.audit_record WHERE event_type = 'access.denied' "
+                "AND correlation_id = ?",
+                unknown_correlation,
+            )
+            .fetchone()
+            is None
+        )
+    finally:
+        unknown_audit.close()
+
+    low_eligibility = client.get(
+        "/api/v1/decisions?assignedTo=me",
+        headers={"Authorization": "Bearer " + "low-approver"},
+    )
+    assert decision_id not in {item["decisionId"] for item in low_eligibility.json()["items"]}
+
+    self_requester = sql_connections()
+    try:
+        self_requester.cursor().execute(
+            "INSERT INTO ops.case_requester (case_id, directory_object_id, kind) "
+            "VALUES (?, ?, 'opener')",
+            case_id,
+            self_approver_id,
+        )
+        self_requester.commit()
+    finally:
+        self_requester.close()
+    self_refusal = client.post(
+        approval_path,
+        headers={
+            "Authorization": "Bearer " + "self-approver",
+            "Idempotency-Key": "decision-self-12345678",
+            "If-Match": initial_etag,
+        },
+        json=approval_body,
+    )
+    assert self_refusal.status_code == 403
+    assert self_refusal.json()["type"] == "urn:problem:self-approval"
+    audit = sql_connections()
+    try:
+        assert (
+            audit.cursor()
+            .execute(
+                "SELECT 1 FROM log.audit_record WHERE event_type = 'self-approval.refused' "
+                "AND decision_id = ?",
+                decision_id,
+            )
+            .fetchone()
+            is not None
+        )
+    finally:
+        audit.close()
+    self_requester = sql_connections()
+    try:
+        self_requester.cursor().execute(
+            "DELETE FROM ops.case_requester WHERE case_id = ? AND directory_object_id = ?",
+            case_id,
+            self_approver_id,
+        )
+        self_requester.commit()
+    finally:
+        self_requester.close()
+
+    ineligible = client.post(
+        approval_path,
+        headers={
+            "Authorization": "Bearer " + "low-approver",
+            "Idempotency-Key": "decision-ineligible-12345678",
+            "If-Match": initial_etag,
+        },
+        json=approval_body,
+    )
+    assert ineligible.status_code == 403
+    assert ineligible.json()["type"] == "urn:problem:not-eligible"
+    audit = sql_connections()
+    try:
+        assert (
+            audit.cursor()
+            .execute(
+                "SELECT 1 FROM log.audit_record WHERE event_type = 'access.denied' "
+                "AND decision_id = ? AND outcome = 'not-eligible'",
+                decision_id,
+            )
+            .fetchone()
+            is not None
+        )
+    finally:
+        audit.close()
+
+    consent_body = {**approval_body, "reason": "Acknowledged the consent requirement."}
+    consent = client.post(
+        f"{decision_path}/consents",
+        headers={
+            "Authorization": "Bearer " + "reviewer",
+            "Idempotency-Key": "decision-consent-12345678",
+            "If-Match": initial_etag,
+        },
+        json=consent_body,
+    )
+    assert consent.status_code == 200
+    _validate_contract("decision", consent.json())
+    consent_etag = consent.headers["ETag"]
+
+    approval_headers = {
+        **approver_headers,
+        "Idempotency-Key": "decision-approve-12345678",
+        "If-Match": consent_etag,
+    }
+    approved = client.post(approval_path, headers=approval_headers, json=approval_body)
+    assert approved.status_code == 200, approved.json()
+    _validate_contract("decision", approved.json())
+    retry = client.post(approval_path, headers=approval_headers, json=approval_body)
+    assert retry.status_code == approved.status_code
+    assert retry.headers["ETag"] == approved.headers["ETag"]
+    assert retry.json() == approved.json()
+
+    stale = client.post(
+        approval_path,
+        headers={
+            **approval_headers,
+            "Idempotency-Key": "decision-stale-12345678",
+        },
+        json=approval_body,
+    )
+    assert stale.status_code == 412
+    assert stale.json()["type"] == "urn:problem:state-conflict"
+    missing_precondition = client.post(
+        approval_path,
+        headers={
+            "Authorization": "Bearer " + "approver",
+            "Idempotency-Key": "decision-missing-12345678",
+        },
+        json=approval_body,
+    )
+    assert missing_precondition.status_code == 428
+    assert missing_precondition.json()["type"] == "urn:problem:precondition-required"
+
+    rejection = client.post(
+        f"{decision_path}/rejections",
+        headers={
+            **approver_headers,
+            "Idempotency-Key": "decision-reject-12345678",
+            "If-Match": approved.headers["ETag"],
+        },
+        json={
+            "version": proposal.json()["version"],
+            "contentHash": proposal.json()["contentHash"],
+            "outcome": "rejected",
+            "reason": "Already approved state.",
+        },
+    )
+    assert rejection.status_code == 412
+
+    requesters_before = sql_connections()
+    try:
+        requester_count = (
+            requesters_before.cursor()
+            .execute("SELECT COUNT(*) FROM ops.case_requester WHERE case_id = ?", case_id)
+            .fetchone()[0]
+        )
+        assert requester_count == 0
+    finally:
+        requesters_before.close()
+    run_request = client.post(
+        f"/api/v1/cases/{case_id}/runs",
+        headers={
+            "Authorization": "Bearer " + "owner",
+            "Idempotency-Key": "decision-runreq-12345678",
+        },
+        json={},
+    )
+    assert run_request.status_code == 202
+    _validate_contract("case", run_request.json())
+    assert run_request.json()["caseId"] == case_id
+    requesters_after = sql_connections()
+    try:
+        requester_count = (
+            requesters_after.cursor()
+            .execute("SELECT COUNT(*) FROM ops.case_requester WHERE case_id = ?", case_id)
+            .fetchone()[0]
+        )
+        assert requester_count == 0
+    finally:
+        requesters_after.close()
+
+    trace_writer = workflow_host_sql_connections()
+    try:
+        trace_writer.cursor().execute(
+            "INSERT INTO ops.run_trace_step "
+            "(run_id, step, name, started_at, duration_ms, outcome, evidence_hashes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            run_id,
+            1,
+            "proposal",
+            datetime.now(UTC),
+            1,
+            "completed",
+            '["sha256:' + "1" * 64 + '"]',
+        )
+        trace_writer.commit()
+    finally:
+        trace_writer.close()
+    trace = client.get(
+        f"/api/v1/runs/{run_id}/trace",
+        headers={"Authorization": "Bearer " + "operator"},
+    )
+    assert trace.status_code == 200
+    assert trace.json()["steps"][0]["evidenceReferences"] == []
+
+    pending_requests = client.get(
+        f"/internal/v1/cases/{case_id}/run-requests",
+        headers={"Authorization": "Bearer " + "workflow-token"},
+    )
+    assert pending_requests.status_code == 200
+    run_request_id = pending_requests.json()[0]["requestId"]
+    expiry_run = client.post(
+        "/internal/v1/runs",
+        headers={
+            "Authorization": "Bearer " + "workflow-token",
+            "Idempotency-Key": "decision-expiry-run-12345678",
+        },
+        json={
+            "caseId": case_id,
+            "decisionType": "hello-decision@1",
+            "workflow": "hello-request@1",
+            "requestId": run_request_id,
+        },
+    )
+    assert expiry_run.status_code == 201
+    expiry_proposal = client.post(
+        f"/internal/v1/runs/{expiry_run.json()['runId']}/proposals",
+        headers=proposal_headers,
+        json=submission,
+    )
+    assert expiry_proposal.status_code == 200
+    expiry_decision_id = expiry_proposal.json()["decisionId"]
+    expired_deadline = sql_connections()
+    try:
+        expired_deadline.cursor().execute(
+            "UPDATE ops.decision SET deadline = ? WHERE decision_id = ?",
+            datetime.now(UTC) - timedelta(seconds=1),
+            expiry_decision_id,
+        )
+        expired_deadline.commit()
+    finally:
+        expired_deadline.close()
+    decision_service_app._run_background_pass(client.app, "decision-expiry")
+    expired_state = sql_connections()
+    try:
+        state = (
+            expired_state.cursor()
+            .execute(
+                "SELECT state FROM ops.decision WHERE decision_id = ?",
+                expiry_decision_id,
+            )
+            .fetchone()
+        )
+        assert state is not None and state[0] == "Expired"
+    finally:
+        expired_state.close()
 
     owner_switch = client.put(switch_path, headers=owner_headers, json=switch_body)
     assert owner_switch.status_code == 200

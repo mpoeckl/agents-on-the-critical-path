@@ -17,6 +17,25 @@ Holds the authoritative state of every decision and offers the Decision API and 
 - Labels of generated content from every input of its run; audit exports with scope, as-of time, chain heads and ledger anchor
 - Event stream for client applications; notification requests through the outbox
 
+## Decision API
+
+The user-facing Decision API includes decision listing, detail and proposal
+version reads, approval, consent and rejection commands, person-scoped run
+requests, and run traces. Commands require `If-Match` and an `Idempotency-Key`.
+Proposal versions and trace evidence references are returned only to callers
+with the required roles and access scope.
+
+| Method | Route |
+| --- | --- |
+| `GET` | `/api/v1/decisions` |
+| `GET` | `/api/v1/decisions/{decisionId}` |
+| `GET` | `/api/v1/decisions/{decisionId}/versions/{version}` |
+| `POST` | `/api/v1/decisions/{decisionId}/approvals` |
+| `POST` | `/api/v1/decisions/{decisionId}/consents` |
+| `POST` | `/api/v1/decisions/{decisionId}/rejections` |
+| `POST` | `/api/v1/cases/{caseId}/runs` |
+| `GET` | `/api/v1/runs/{runId}/trace` |
+
 ## Decision API foundations
 
 The Decision API provides scoped case and run reads, released decision type
@@ -45,8 +64,9 @@ fully qualified Kubernetes service-account names to deployment units.
 The service starts without a database, configuration directory or run-token key.
 Readiness remains false until the database and released configuration are
 available. Background intervals are configured by
-`EVENT_SEQUENCE_INTERVAL_SECONDS` and `PURGE_INTERVAL_SECONDS`; event retention
-uses `EVENT_RETENTION_DAYS`.
+`EVENT_SEQUENCE_INTERVAL_SECONDS`, `DECISION_EXPIRY_INTERVAL_SECONDS` (default
+`30` seconds) and `PURGE_INTERVAL_SECONDS`; event retention uses
+`EVENT_RETENTION_DAYS`.
 
 Run `uv run --package decision-service python -m decision_service` from the repository
 root. `PORT` sets the listening port (default `8000`). `/healthz` reports process

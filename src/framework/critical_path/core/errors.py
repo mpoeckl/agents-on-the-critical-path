@@ -44,6 +44,10 @@ class ContentFreeError(Exception):
         return f"ContentFreeError(code={self.code!r}, identifiers={dict(self.identifiers)!r})"
 
 
+class RecordedRefusal(ContentFreeError):  # noqa: N818
+    """A refusal whose audit record must commit with it under sections 5.2 and 6.4."""
+
+
 class ProblemType(StrEnum):
     """Stable problem types and statuses from section 10.3."""
 

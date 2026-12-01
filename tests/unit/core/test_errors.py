@@ -1,5 +1,10 @@
 import pytest
-from critical_path.core.errors import ContentFreeError, ProblemType, problem_details
+from critical_path.core.errors import (
+    ContentFreeError,
+    ProblemType,
+    RecordedRefusal,
+    problem_details,
+)
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.core.outcomes import OutcomeCode
 
@@ -15,6 +20,14 @@ def test_content_free_error_contains_only_code_and_identifiers() -> None:
 def test_content_free_error_refuses_non_generated_identifier() -> None:
     with pytest.raises(ValueError, match="Invalid identifier"):
         ContentFreeError(OutcomeCode.NOT_FOUND, {"caseId": "untrusted"})
+
+
+def test_recorded_refusal_is_a_content_free_error() -> None:
+    refusal = RecordedRefusal("self-approval")
+
+    assert isinstance(refusal, ContentFreeError)
+    assert refusal.code == "self-approval"
+    assert str(refusal) == "self-approval {}"
 
 
 @pytest.mark.parametrize(
