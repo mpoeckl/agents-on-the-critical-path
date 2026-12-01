@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -22,6 +23,7 @@ from critical_path.decision_log.writer import AuditWriter
 
 _PASS_INTERVAL = timedelta(seconds=30)
 _UNITS = frozenset({"workflow-host", "evaluation-runner"})
+_LOGGER = logging.getLogger(__name__)
 
 
 class _Connection(Protocol):
@@ -345,88 +347,92 @@ def process_run_requests(
     for row in cases:
         case_id, workflow_name = str(row[0]), str(row[1])
         try:
-            subjects = json.loads(str(row[2]))
-        except (ValueError, TypeError):
-            raise ContentFreeError("refused:database-error") from None
-        if not isinstance(subjects, list) or any(
-            not isinstance(subject, str) or not subject for subject in subjects
-        ):
-            raise ContentFreeError("refused:database-error")
-        versions = [
-            definition for (name, _), definition in definitions.items() if name == workflow_name
-        ]
-        if not versions:
-            continue
-        definition = max(versions, key=lambda item: item.version)
-        requests = registration.open_requests(case_id)
-        connection = connection_factory()
-        try:
-            has_runs = (
-                connection.cursor()
-                .execute("SELECT TOP (1) run_id FROM ops.run WHERE case_id = ?", case_id)
-                .fetchone()
-                is not None
-            )
-        finally:
-            connection.close()
-        if not has_runs:
-            result = execute_run(
-                unit="workflow-host",
-                connection_factory=connection_factory,
-                registration=registration,
-                gateway=gateway,
-                definition=definition,
-                decision_types=decision_types,
-                case_id=case_id,
-                subjects=subjects,
-                clock=clock,
-                checkpoint_storage_factory=checkpoint_storage_factory,
-            )
-            if result.outcome != "run-in-progress" and result.outcome not in {
-                "refused:suspended",
-                "state-conflict",
-                "registration-unavailable",
-                "request-in-progress",
-            }:
-                executed += 1
-        for request in requests:
-            request_id = request.get("requestId")
-            if not isinstance(request_id, str) or not request_id:
+            try:
+                subjects = json.loads(str(row[2]))
+            except (ValueError, TypeError):
+                raise ContentFreeError("refused:database-error") from None
+            if not isinstance(subjects, list) or any(
+                not isinstance(subject, str) or not subject for subject in subjects
+            ):
+                raise ContentFreeError("refused:database-error")
+            versions = [
+                definition for (name, _), definition in definitions.items() if name == workflow_name
+            ]
+            if not versions:
                 continue
-            result = execute_run(
-                unit="workflow-host",
-                connection_factory=connection_factory,
-                registration=registration,
-                gateway=gateway,
-                definition=definition,
-                decision_types=decision_types,
-                case_id=case_id,
-                subjects=subjects,
-                clock=clock,
-                request_id=request_id,
-                checkpoint_storage_factory=checkpoint_storage_factory,
-            )
-            if result.outcome != "run-in-progress" and result.outcome not in {
-                "refused:suspended",
-                "state-conflict",
-                "registration-unavailable",
-                "request-in-progress",
-            }:
-                executed += 1
-
-        connection = connection_factory()
-        try:
-            next_check_at = utc_timestamp(clock.now() + _PASS_INTERVAL)
-            connection.cursor().execute(
-                "UPDATE ops.workflow_case SET next_check_at = ?, updated_at = ? WHERE case_id = ?",
-                next_check_at,
-                utc_timestamp(clock.now()),
-                case_id,
-            )
-            connection.commit()
-        except BaseException:
-            connection.rollback()
-            raise
+            definition = max(versions, key=lambda item: item.version)
+            requests = registration.open_requests(case_id)
+            connection = connection_factory()
+            try:
+                has_runs = (
+                    connection.cursor()
+                    .execute("SELECT TOP (1) run_id FROM ops.run WHERE case_id = ?", case_id)
+                    .fetchone()
+                    is not None
+                )
+            finally:
+                connection.close()
+            if not has_runs:
+                result = execute_run(
+                    unit="workflow-host",
+                    connection_factory=connection_factory,
+                    registration=registration,
+                    gateway=gateway,
+                    definition=definition,
+                    decision_types=decision_types,
+                    case_id=case_id,
+                    subjects=subjects,
+                    clock=clock,
+                    checkpoint_storage_factory=checkpoint_storage_factory,
+                )
+                if result.outcome != "run-in-progress" and result.outcome not in {
+                    "refused:suspended",
+                    "state-conflict",
+                    "registration-unavailable",
+                    "request-in-progress",
+                }:
+                    executed += 1
+            for request in requests:
+                request_id = request.get("requestId")
+                if not isinstance(request_id, str) or not request_id:
+                    continue
+                result = execute_run(
+                    unit="workflow-host",
+                    connection_factory=connection_factory,
+                    registration=registration,
+                    gateway=gateway,
+                    definition=definition,
+                    decision_types=decision_types,
+                    case_id=case_id,
+                    subjects=subjects,
+                    clock=clock,
+                    request_id=request_id,
+                    checkpoint_storage_factory=checkpoint_storage_factory,
+                )
+                if result.outcome != "run-in-progress" and result.outcome not in {
+                    "refused:suspended",
+                    "state-conflict",
+                    "registration-unavailable",
+                    "request-in-progress",
+                }:
+                    executed += 1
+        except ContentFreeError as error:
+            _LOGGER.warning("Run requests case failed: %s", error.code)
         finally:
-            connection.close()
+            connection = connection_factory()
+            try:
+                next_check_at = utc_timestamp(clock.now() + _PASS_INTERVAL)
+                connection.cursor().execute(
+                    "UPDATE ops.workflow_case SET next_check_at = ?, updated_at = ? "
+                    "WHERE case_id = ?",
+                    next_check_at,
+                    utc_timestamp(clock.now()),
+                    case_id,
+                )
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+            finally:
+                connection.close()
     return executed

@@ -280,3 +280,70 @@ def test_first_run_and_request_use_distinct_stable_idempotency_keys(monkeypatch)
     assert request["request_id"] == retry["request_id"] == "request-1"
     assert first["idempotency_key"] != request["idempotency_key"]
     assert request["idempotency_key"] == retry["idempotency_key"]
+
+
+def test_run_requests_pass_continues_after_a_case_error(caplog):
+    class PassCursor:
+        def __init__(self) -> None:
+            self.rows: list[tuple[str, str, str]] = []
+            self.row: tuple[str, ...] | None = None
+
+        def execute(self, query: str, *parameters: object) -> "PassCursor":
+            if "FROM ops.workflow_case AS wc" in query:
+                self.rows = [
+                    ("case-1", "hello-request", '["object-1"]'),
+                    ("case-2", "hello-request", '["object-2"]'),
+                ]
+            elif "SELECT TOP (1) run_id FROM ops.run" in query:
+                self.row = ("existing-run",)
+            elif "UPDATE ops.workflow_case" in query:
+                updated_cases.append(str(parameters[-1]))
+            return self
+
+        def fetchall(self) -> list[tuple[str, str, str]]:
+            return self.rows
+
+        def fetchone(self) -> tuple[str, ...] | None:
+            return self.row
+
+    class PassConnection:
+        def cursor(self) -> PassCursor:
+            return PassCursor()
+
+        def commit(self) -> None:
+            pass
+
+        def rollback(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class PassRegistration:
+        def __init__(self) -> None:
+            self.requested_cases: list[str] = []
+
+        def open_requests(self, case_id: str) -> list[dict[str, Any]]:
+            self.requested_cases.append(case_id)
+            if case_id == "case-1":
+                raise ContentFreeError("registration-unavailable")
+            return []
+
+    updated_cases: list[str] = []
+    registration = PassRegistration()
+
+    executed = execution.process_run_requests(
+        connection_factory=PassConnection,
+        registration=registration,
+        gateway=_Gateway(),
+        definitions={("hello-request", 1): _definition()},
+        decision_types=_decision_types(),
+        clock=ManualClock(datetime(2026, 1, 1, tzinfo=UTC)),
+    )
+
+    assert executed == 0
+    assert registration.requested_cases == ["case-1", "case-2"]
+    assert updated_cases == ["case-1", "case-2"]
+    assert [record.getMessage() for record in caplog.records] == [
+        "Run requests case failed: registration-unavailable"
+    ]
