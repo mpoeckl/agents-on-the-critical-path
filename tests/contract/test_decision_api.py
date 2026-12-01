@@ -16,55 +16,133 @@ ROOT = Path(__file__).parents[2]
 CONTRACTS = ROOT / "contracts"
 API = CONTRACTS / "api/decision-api.openapi.yaml"
 ROUTES = {
-    "/cases": {"get": ["Any role"]},
-    "/cases/{caseId}": {"get": ["Any role"]},
+    "/cases": {"get": ["Reader"]},
+    "/cases/{caseId}": {"get": ["Reader"]},
     "/cases/{caseId}/runs": {"post": ["Approver", "Use-case owner", "Escalation owner"]},
     "/cases/{caseId}/closures": {"post": ["Escalation owner"]},
-    "/runs/{runId}": {"get": ["Any role"]},
+    "/runs/{runId}": {"get": ["Reader"]},
     "/runs/{runId}/trace": {"get": ["Approver", "Auditor", "Operator"]},
-    "/decisions": {"get": ["Any role"]},
-    "/decisions/{decisionId}": {"get": ["Any role"]},
+    "/decisions": {"get": ["Reader"]},
+    "/decisions/{decisionId}": {"get": ["Reader"]},
     "/decisions/{decisionId}/versions/{version}": {
         "get": ["Approver", "Escalation owner", "Auditor"]
     },
-    "/decisions/{decisionId}/approvals": {"post": ["Eligible approver"]},
-    "/decisions/{decisionId}/consents": {"post": ["Eligible consenting role"]},
-    "/decisions/{decisionId}/rejections": {"post": ["Eligible approver"]},
+    "/decisions/{decisionId}/approvals": {"post": ["Approver"]},
+    "/decisions/{decisionId}/consents": {"post": ["Approver"]},
+    "/decisions/{decisionId}/rejections": {"post": ["Approver"]},
     "/decisions/{decisionId}/handoff": {"get": ["Committer", "Approver"]},
     "/decisions/{decisionId}/reconciliation": {
         "get": ["Committer", "Approver", "Escalation owner", "Auditor"]
     },
     "/decisions/{decisionId}/reconciliation/reasons": {"post": ["Committer"]},
     "/decisions/{decisionId}/reconciliation/dispositions": {
-        "post": ["Approver", "Escalation owner for not-verified"]
+        "post": ["Approver", "Escalation owner"]
     },
     "/decisions/{decisionId}/reconciliation/confirmations": {"post": ["Committer"]},
-    "/cases/{caseId}/actions": {"get": ["Any role"]},
-    "/actions/{actionId}": {"get": ["Any role"]},
-    "/evidence/{hash}": {"get": ["Approver for own decisions", "Auditor"]},
-    "/log/records": {
-        "get": [
-            "Auditor",
-            "Approver for own decisions",
-            "Records manager for retention and legal hold records",
-        ]
-    },
+    "/cases/{caseId}/actions": {"get": ["Reader"]},
+    "/actions/{actionId}": {"get": ["Reader"]},
+    "/evidence/{hash}": {"get": ["Approver", "Auditor"]},
+    "/log/records": {"get": ["Auditor", "Approver", "Records manager"]},
     "/log/exports": {"post": ["Auditor"]},
     "/log/exports/{exportId}": {"get": ["Auditor"]},
     "/log/verifications/latest": {"get": ["Auditor", "Operator"]},
     "/log/actor-references/{actorRef}": {"get": ["Auditor"], "delete": ["Records manager"]},
     "/log/legal-holds": {"post": ["Records manager"]},
     "/log/legal-holds/{holdId}": {"delete": ["Records manager"]},
-    "/decision-types": {"get": ["Any role"]},
-    "/decision-types/{id}": {"get": ["Any role"]},
+    "/decision-types": {"get": ["Reader"]},
+    "/decision-types/{id}": {"get": ["Reader"]},
     "/decision-types/{id}/switches": {"put": ["Use-case owner", "Security operations"]},
     "/agents": {"get": ["Use-case owner", "Auditor"]},
     "/rule-sets": {"get": ["Use-case owner", "Auditor"]},
     "/healthz": {"get": ["Platform"]},
     "/readyz": {"get": ["Platform"]},
-    "/events": {"get": ["Any role"]},
+    "/events": {"get": ["Reader"]},
 }
 METHODS = {"get", "post", "put", "patch", "delete", "options", "head", "trace"}
+PROBLEM_TYPES = {
+    "validation": 400,
+    "authentication-failed": 401,
+    "forbidden": 403,
+    "not-eligible": 403,
+    "self-approval": 403,
+    "evidence-not-visible": 403,
+    "not-found": 404,
+    "method-not-allowed": 405,
+    "superseded": 409,
+    "expired": 409,
+    "hash-mismatch": 409,
+    "request-in-progress": 409,
+    "legal-hold": 409,
+    "cursor-expired": 410,
+    "state-conflict": 412,
+    "idempotency-conflict": 422,
+    "rules-failed": 422,
+    "precondition-required": 428,
+    "internal-error": 500,
+    "not-ready": 503,
+}
+BASE = {"401", "403", "default"}
+READ = BASE | {"200", "404"}
+PAGED = BASE | {"200", "400", "410"}
+POST = BASE | {"400", "409", "422"}
+COMMAND = POST | {"200", "404", "412", "428"}
+RESPONSES = {
+    ("/cases", "get"): PAGED,
+    ("/cases/{caseId}", "get"): READ,
+    ("/cases/{caseId}/runs", "post"): POST | {"202", "404"},
+    ("/cases/{caseId}/closures", "post"): POST | {"200", "404"},
+    ("/runs/{runId}", "get"): READ,
+    ("/runs/{runId}/trace", "get"): READ,
+    ("/decisions", "get"): PAGED,
+    ("/decisions/{decisionId}", "get"): READ,
+    ("/decisions/{decisionId}/versions/{version}", "get"): READ,
+    ("/decisions/{decisionId}/approvals", "post"): COMMAND,
+    ("/decisions/{decisionId}/consents", "post"): COMMAND,
+    ("/decisions/{decisionId}/rejections", "post"): COMMAND,
+    ("/decisions/{decisionId}/handoff", "get"): READ,
+    ("/decisions/{decisionId}/reconciliation", "get"): READ,
+    ("/decisions/{decisionId}/reconciliation/reasons", "post"): COMMAND,
+    ("/decisions/{decisionId}/reconciliation/dispositions", "post"): COMMAND,
+    ("/decisions/{decisionId}/reconciliation/confirmations", "post"): COMMAND,
+    ("/cases/{caseId}/actions", "get"): PAGED | {"404"},
+    ("/actions/{actionId}", "get"): READ,
+    ("/evidence/{hash}", "get"): READ,
+    ("/log/records", "get"): PAGED,
+    ("/log/exports", "post"): POST | {"202"},
+    ("/log/exports/{exportId}", "get"): READ,
+    ("/log/verifications/latest", "get"): BASE | {"200"},
+    ("/log/actor-references/{actorRef}", "get"): READ,
+    ("/log/actor-references/{actorRef}", "delete"): BASE | {"204", "404", "409"},
+    ("/log/legal-holds", "post"): POST | {"201"},
+    ("/log/legal-holds/{holdId}", "delete"): BASE | {"204", "404"},
+    ("/decision-types", "get"): PAGED,
+    ("/decision-types/{id}", "get"): READ,
+    ("/decision-types/{id}/switches", "put"): READ | {"400"},
+    ("/agents", "get"): PAGED,
+    ("/rule-sets", "get"): PAGED,
+    ("/healthz", "get"): {"200"},
+    ("/readyz", "get"): {"200", "503"},
+    ("/events", "get"): BASE | {"200", "410"},
+}
+ROLE_CONDITIONS = {
+    ("/runs/{runId}/trace", "get"): ("Operator", "no evidence"),
+    ("/decisions/{decisionId}/approvals", "post"): ("Approver", "eligible"),
+    ("/decisions/{decisionId}/consents", "post"): (
+        "eligible",
+        "consenting role",
+        "configured",
+        "need not be the accountable approver role",
+    ),
+    ("/decisions/{decisionId}/rejections", "post"): ("Approver", "eligible"),
+    ("/decisions/{decisionId}/reconciliation/dispositions", "post"): (
+        "Escalation owner",
+        "not-verified",
+    ),
+    ("/cases/{caseId}/actions", "get"): ("parameters", "Approver", "Auditor"),
+    ("/actions/{actionId}", "get"): ("parameters", "Approver", "Auditor"),
+    ("/evidence/{hash}", "get"): ("own decisions", "every cited source"),
+    ("/log/records", "get"): ("own decisions", "retention", "legal hold"),
+}
 
 
 @pytest.fixture(scope="module")
@@ -168,13 +246,24 @@ def test_all_references_resolve_locally(api: dict[str, Any]) -> None:
 def test_route_methods_roles_and_security(api: dict[str, Any]) -> None:
     assert set(api["paths"]) == set(ROUTES)
     assert api["security"] == [{"entra": []}]
-    assert api["components"]["securitySchemes"]["entra"]["type"] == "oauth2"
+    scheme = api["components"]["securitySchemes"]["entra"]
+    assert scheme["type"] == "http"
+    assert scheme["scheme"] == "bearer"
+    assert scheme["bearerFormat"] == "JWT"
+    assert "Microsoft Entra ID access token" in scheme["description"]
+    assert "signed-in user" in scheme["description"]
+    assert "flows" not in scheme
     for path, expected in ROUTES.items():
         path_item = api["paths"][path]
         assert METHODS.intersection(path_item) == set(expected)
         for method, roles in expected.items():
             operation = path_item[method]
             assert operation["x-roles"] == roles
+            conditions = ROLE_CONDITIONS.get((path, method))
+            if conditions:
+                assert all(text in operation["x-role-conditions"] for text in conditions)
+            else:
+                assert "x-role-conditions" not in operation
             assert operation.get("security", api["security"]) == (
                 [] if path in {"/healthz", "/readyz"} else api["security"]
             )
@@ -185,6 +274,9 @@ def test_route_methods_roles_and_security(api: dict[str, Any]) -> None:
 
 
 def test_headers_problem_responses_and_commands(api: dict[str, Any]) -> None:
+    assert set(RESPONSES) == {
+        (path, method) for path, methods in ROUTES.items() for method in methods
+    }
     for path, path_item in api["paths"].items():
         inherited = [dereference_local(p["$ref"], api) for p in path_item.get("parameters", [])]
         assert any(p["name"] == "X-Correlation-Id" for p in inherited)
@@ -199,14 +291,62 @@ def test_headers_problem_responses_and_commands(api: dict[str, Any]) -> None:
                 assert headers["Idempotency-Key"]["required"]
             if method == "post" and path.startswith("/decisions/"):
                 assert headers["If-Match"]["required"]
+            assert set(operation["responses"]) == RESPONSES[path, method]
             for status, response in operation["responses"].items():
                 resolved = dereference_local(response["$ref"], api)
                 assert "X-Correlation-Id" in resolved["headers"]
-                if status in {"400", "403", "409", "410", "412", "422", "428", "default"}:
+                if status == "401":
+                    challenge = dereference_local(
+                        resolved["headers"]["WWW-Authenticate"]["$ref"], api
+                    )
+                    assert challenge["required"] is True
+                    validator = Draft202012Validator(challenge["schema"])
+                    assert validator.is_valid("Bearer")
+                    assert not validator.is_valid("Basic")
+                if status == "default" or int(status) >= 400:
                     assert "application/problem+json" in resolved["content"]
-            assert {"400", "403", "409", "410", "412", "422", "428"} <= set(operation["responses"])
     assert "ETag" in api["components"]["responses"]["Decision"]["headers"]
-    assert "404" in api["paths"]["/decisions/{decisionId}/handoff"]["get"]["responses"]
+
+
+def test_error_response_types_are_specific(api: dict[str, Any]) -> None:
+    """Check response-specific type and status constraints under sections 10.1 and 10.3."""
+    for (path, method), expected_statuses in RESPONSES.items():
+        for status in expected_statuses:
+            if status != "default" and int(status) < 400:
+                continue
+            response = api["paths"][path][method]["responses"][status]
+            component = dereference_local(response["$ref"], api)
+            schema = copy.deepcopy(component["content"]["application/problem+json"]["schema"])
+            schema["allOf"][0] = api["components"]["schemas"]["Problem"]
+            validator = Draft202012Validator(schema)
+            allowed = {
+                name
+                for name, code in PROBLEM_TYPES.items()
+                if code == (500 if status == "default" else int(status))
+            }
+            if status == "409":
+                if method == "delete":
+                    allowed = {"legal-hold"}
+                elif path.startswith("/decisions/"):
+                    allowed = {"superseded", "expired", "hash-mismatch", "request-in-progress"}
+                else:
+                    allowed = {"request-in-progress"}
+            if status == "422" and not path.endswith("/dispositions"):
+                allowed = {"idempotency-conflict"}
+            for name, code in PROBLEM_TYPES.items():
+                value = {"type": f"urn:problem:{name}", "title": "Title", "status": code}
+                assert validator.is_valid(value) == (name in allowed), (path, method, status, name)
+            assert not validator.is_valid(
+                {"type": "urn:problem:unknown", "title": "Title", "status": 500}
+            )
+            assert not validator.is_valid(
+                {
+                    "type": "urn:problem:internal-error",
+                    "title": "Title",
+                    "status": 500,
+                    "detail": "content",
+                }
+            )
 
 
 @pytest.mark.parametrize(
@@ -305,10 +445,30 @@ def test_etag_page_limit_and_problem_types(api: dict[str, Any]) -> None:
     assert not page_size.is_valid(101)
     assert not page_size.is_valid(0)
     problem = Draft202012Validator(api["components"]["schemas"]["Problem"])
+    schema = api["components"]["schemas"]["Problem"]
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == {"type", "title", "status"}
+    assert set(schema["required"]) == {"type", "title", "status"}
+    patterns = {
+        entry["properties"]["type"]["pattern"].removeprefix("(^|[/#:])").removesuffix("$"): entry[
+            "properties"
+        ]["status"]["const"]
+        for entry in schema["oneOf"]
+    }
+    assert len(schema["oneOf"]) == len(PROBLEM_TYPES) == 20
+    assert patterns == PROBLEM_TYPES
+    assert {member.value for member in ProblemType} <= PROBLEM_TYPES.keys()
     for problem_type in ProblemType:
         details = problem_details(problem_type)
-        assert details["status"] == problem_type.status_code
+        assert details["status"] == PROBLEM_TYPES[problem_type.value] == problem_type.status_code
         assert problem.is_valid(details)
-        for wrong_status in (400, 403, 409, 410, 412, 422, 428, 500):
-            if wrong_status != problem_type.status_code:
-                assert not problem.is_valid({**details, "status": wrong_status})
+    for name, status in PROBLEM_TYPES.items():
+        value = {"type": f"urn:problem:{name}", "title": "Title", "status": status}
+        assert problem.is_valid(value)
+        for wrong_status in set(PROBLEM_TYPES.values()) - {status}:
+            assert not problem.is_valid({**value, "status": wrong_status})
+        assert not problem.is_valid({**value, "detail": "content"})
+        assert not problem.is_valid({**value, "instance": "urn:example:1"})
+        assert not problem.is_valid({**value, "other": "content"})
+        assert not problem.is_valid({"type": value["type"], "status": status})
+    assert not problem.is_valid({"type": "urn:problem:unknown", "title": "Title", "status": 500})

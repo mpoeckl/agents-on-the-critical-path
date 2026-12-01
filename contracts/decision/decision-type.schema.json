@@ -13,17 +13,18 @@
       "properties": {
         "role": {"type": "string", "minLength": 1},
         "attributes": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
-        "consentsPerOption": {
+        "consents": {
+          "description": "An option requires consent from the role when any of its rule results has the matching ruleReason.",
           "type": "array",
           "items": {
             "type": "object",
-            "properties": {"condition": {"type": "string", "minLength": 1}, "roles": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}},
-            "required": ["condition", "roles"],
+            "properties": {"ruleReason": {"$ref": "urn:schema:common:1#/$defs/outcomeCode"}, "role": {"type": "string", "minLength": 1}},
+            "required": ["ruleReason", "role"],
             "additionalProperties": false
           }
         }
       },
-      "required": ["role", "attributes", "consentsPerOption"],
+      "required": ["role", "attributes", "consents"],
       "additionalProperties": false
     },
     "committerRole": {"type": "string", "minLength": 1},
@@ -37,11 +38,12 @@
     "approvalValiditySeconds": {"type": "integer", "minimum": 1},
     "handoffValiditySeconds": {"type": "integer", "minimum": 1},
     "handoffTemplate": {
+      "description": "Each hand-off field takes the named value from the approved option. Mapped values originate from tool results, never from model text.",
       "type": "array",
       "items": {
         "type": "object",
-        "properties": {"field": {"type": "string", "minLength": 1}, "source": {"type": "string", "minLength": 1}},
-        "required": ["field", "source"],
+        "properties": {"field": {"type": "string", "minLength": 1}, "optionValue": {"type": "string", "minLength": 1}, "unit": {"type": "string", "minLength": 1}},
+        "required": ["field", "optionValue"],
         "additionalProperties": false
       }
     },
@@ -95,9 +97,23 @@
     "escalationOwner": {"type": "string", "minLength": 1},
     "rulesOnlyFallback": {"type": "boolean"},
     "switches": {"$ref": "#/$defs/switches"},
-    "retentionClass": {"type": "string", "minLength": 1}
+    "retention": {
+      "description": "Default retention period in days, with optional per-kind overrides under section 6.5.",
+      "type": "object",
+      "properties": {
+        "rule": {"$ref": "urn:schema:common:1#/$defs/outcomeCode", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"},
+        "days": {"type": "integer", "minimum": 1},
+        "kinds": {
+          "type": "object",
+          "propertyNames": {"$ref": "urn:schema:evidence-reference:1#/properties/kind"},
+          "additionalProperties": {"type": "integer", "minimum": 1}
+        }
+      },
+      "required": ["rule", "days"],
+      "additionalProperties": false
+    }
   },
-  "required": ["id", "version", "appliesTo", "maximumDecisionRight", "approverMapping", "committerRole", "segregationOfDuties", "deadlineSeconds", "approvalValiditySeconds", "handoffValiditySeconds", "handoffTemplate", "readBack", "r3", "escalationOwner", "rulesOnlyFallback", "switches", "retentionClass"],
+  "required": ["id", "version", "appliesTo", "maximumDecisionRight", "approverMapping", "committerRole", "segregationOfDuties", "deadlineSeconds", "approvalValiditySeconds", "handoffValiditySeconds", "handoffTemplate", "readBack", "r3", "escalationOwner", "rulesOnlyFallback", "switches", "retention"],
   "additionalProperties": false,
   "$defs": {
     "switches": {

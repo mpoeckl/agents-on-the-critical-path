@@ -1,7 +1,6 @@
 """Verify decision contracts against sections 5.2 to 5.8 and 10.4 to 10.5."""
 
 import json
-from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -309,9 +308,117 @@ def test_rules_only_proposal_without_model_versions(registry: Registry[Any]) -> 
     assert not validator("proposal-version", registry).is_valid(proposal)
 
 
-def test_consent_mapping_condition(registry: Registry[Any]) -> None:
-    config = deepcopy(load_json(DECISION / "examples/decision-type.json"))
-    config["approverMapping"]["consentsPerOption"] = [
-        {"condition": "requires-additional-consent", "roles": ["HelloReviewer"]}
-    ]
-    assert validator("decision-type", registry).is_valid(config)
+def test_consent_mapping_rules(registry: Registry[Any]) -> None:
+    config = load_json(DECISION / "examples/decision-type.json")
+    check = validator("decision-type", registry)
+    consent = {"ruleReason": "requires-consent:review", "role": "HelloReviewer"}
+    config["approverMapping"]["consents"] = [consent]
+    assert check.is_valid(config)
+    for invalid in (
+        {"ruleReason": "Bad Reason", "role": "HelloReviewer"},
+        {"ruleReason": "requires-consent"},
+        {"role": "HelloReviewer"},
+        {"ruleReason": "requires-consent", "role": ""},
+        {"condition": "requires-consent", "roles": ["HelloReviewer"]},
+        {**consent, "extra": True},
+    ):
+        config["approverMapping"]["consents"] = [invalid]
+        assert not check.is_valid(config)
+    del config["approverMapping"]["consents"]
+    config["approverMapping"]["consentsPerOption"] = []
+    assert not check.is_valid(config)
+
+
+def test_handoff_template_sources(registry: Registry[Any]) -> None:
+    config = load_json(DECISION / "examples/decision-type.json")
+    check = validator("decision-type", registry)
+    item = config["handoffTemplate"][0]
+    assert check.is_valid(config)
+    del item["unit"]
+    assert check.is_valid(config)
+    for invalid in (
+        {"field": "plannedEffort"},
+        {"optionValue": "effortHours"},
+        {"field": "plannedEffort", "source": "decision-record"},
+        {"field": "plannedEffort", "optionValue": "effortHours", "unit": ""},
+    ):
+        config["handoffTemplate"] = [invalid]
+        assert not check.is_valid(config)
+
+
+def test_retention_rules_and_known_kinds(registry: Registry[Any]) -> None:
+    config = load_json(DECISION / "examples/decision-type.json")
+    check = validator("decision-type", registry)
+    kinds = load_json(CONTRACTS / "decision-log/evidence-reference.schema.json")["properties"][
+        "kind"
+    ]["enum"]
+    config["retention"]["kinds"] = dict.fromkeys(kinds, 30)
+    assert check.is_valid(config)
+    for invalid in (
+        {"rule": "hello-records", "days": 0},
+        {"rule": "hello-records", "days": 1.5},
+        {"rule": "hello-records:detail", "days": 1},
+        {"rule": "Hello", "days": 1},
+        {"days": 1},
+        {"rule": "hello-records"},
+        {"rule": "hello-records", "days": 1, "kinds": {"unknown": 1}},
+        {"rule": "hello-records", "days": 1, "kinds": {"readback": 0}},
+        {"rule": "hello-records", "days": 1, "kinds": {"readback": 1.5}},
+        {"rule": "hello-records", "days": 1, "extra": True},
+    ):
+        config["retention"] = invalid
+        assert not check.is_valid(config)
+    del config["retention"]
+    config["retentionClass"] = "standard"
+    assert not check.is_valid(config)
+
+
+@pytest.mark.parametrize("name", ["committed-change", "reconciliation"])
+def test_committed_change_requires_reference(name: str, registry: Registry[Any]) -> None:
+    example = load_json(DECISION / f"examples/{name}.json")
+    candidate = example if name == "committed-change" else example["candidates"][0]
+    check = validator(name, registry)
+    assert check.is_valid(example)
+    candidate["commitRef"] = ""
+    assert not check.is_valid(example)
+    del candidate["commitRef"]
+    assert not check.is_valid(example)
+
+
+@pytest.mark.parametrize(
+    ("state", "outcome", "valid"),
+    [
+        ("Open", None, True),
+        ("Open", "reconciled", False),
+        ("Closed", None, False),
+        ("Closed", "reconciled", True),
+        ("Closed", "no-change", True),
+        ("Closed", "not-verified", True),
+        ("Closed", "handled-outside", True),
+        ("Closed", "conflict", True),
+        ("Closed", "deviation", True),
+        ("Closed", "Invalid outcome", False),
+        ("Escalated", None, True),
+        ("Escalated", "no-supported-option", True),
+        ("Escalated", "Invalid outcome", False),
+    ],
+)
+def test_case_outcome_by_state(
+    state: str, outcome: str | None, valid: bool, registry: Registry[Any]
+) -> None:
+    case = load_json(DECISION / "examples/case.json")
+    case["state"] = state
+    if outcome is not None:
+        case["outcome"] = outcome
+    assert validator("case", registry).is_valid(case) is valid
+
+
+@pytest.mark.parametrize("filename", ["run.json", "run.rules-only.json"])
+def test_run_requires_decision_type(filename: str, registry: Registry[Any]) -> None:
+    run = load_json(DECISION / f"examples/{filename}")
+    check = validator("run", registry)
+    assert check.is_valid(run)
+    run["decisionType"] = ""
+    assert not check.is_valid(run)
+    del run["decisionType"]
+    assert not check.is_valid(run)

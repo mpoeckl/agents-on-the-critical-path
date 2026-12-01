@@ -4,6 +4,7 @@
   "title": "Committed change",
   "type": "object",
   "properties": {
+    "commitRef": {"type": "string", "minLength": 1, "description": "System of record identifier for the commit or changed record version, used to deduplicate candidates and identify confirmed records."},
     "committedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
     "author": {"type": "string", "minLength": 1},
     "changedFields": {
@@ -19,6 +20,6 @@
     "versionsAfter": {"type": "array", "items": {"$ref": "urn:schema:common:1#/$defs/objectVersion"}},
     "referenceField": {"type": "string", "minLength": 1}
   },
-  "required": ["committedAt", "author", "changedFields", "versionsBefore", "versionsAfter"],
+  "required": ["commitRef", "committedAt", "author", "changedFields", "versionsBefore", "versionsAfter"],
   "additionalProperties": false
 }

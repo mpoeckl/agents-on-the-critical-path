@@ -5,7 +5,7 @@ maximumDecisionRight: R3
 approverMapping:
   role: HelloApprover
   attributes: [unit, clearance]
-  consentsPerOption: []
+  consents: []
 committerRole: HelloCommitter
 segregationOfDuties:
   excludeCaseOpener: true
@@ -15,7 +15,8 @@ approvalValiditySeconds: 3600
 handoffValiditySeconds: 3600
 handoffTemplate:
   - field: plannedEffort
-    source: decision-record
+    optionValue: effortHours
+    unit: h
 readBack:
   matchingRule: reference-field
   referenceField: handoffId
@@ -41,4 +42,6 @@ switches:
   r3: true
   intake: true
   suspended: false
-retentionClass: standard
+retention:
+  rule: hello-records
+  days: 365

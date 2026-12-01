@@ -6,6 +6,7 @@
   "properties": {
     "runId": {"type": "string", "pattern": "^run-[0-9A-HJKMNP-TV-Z]{26}$"},
     "caseId": {"type": "string", "pattern": "^case-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "decisionType": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
     "workflow": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
     "agent": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
     "outcome": {"$ref": "urn:schema:common:1#/$defs/outcomeCode"},
@@ -13,7 +14,7 @@
     "startedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
     "endedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"}
   },
-  "required": ["runId", "caseId", "workflow", "inputSnapshotHash", "startedAt"],
+  "required": ["runId", "caseId", "decisionType", "workflow", "inputSnapshotHash", "startedAt"],
   "dependentRequired": {"outcome": ["endedAt"], "endedAt": ["outcome"]},
   "additionalProperties": false
 }

@@ -6,11 +6,16 @@
   "properties": {
     "caseId": {"type": "string", "pattern": "^case-[0-9A-HJKMNP-TV-Z]{26}$"},
     "state": {"type": "string", "enum": ["Open", "Closed", "Escalated"]},
+    "outcome": {"$ref": "urn:schema:common:1#/$defs/outcomeCode", "description": "Case-level outcomes in section 5.6 include reconciled, no-change, not-verified, handled-outside, conflict and deviation."},
     "decisionType": {"$ref": "urn:schema:common:1#/$defs/versionRef"},
     "correlationId": {"type": "string", "pattern": "^cor-[0-9A-HJKMNP-TV-Z]{26}$"},
     "decisions": {"type": "array", "items": {"type": "string", "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"}},
     "actions": {"type": "array", "items": {"type": "string", "pattern": "^act-[0-9A-HJKMNP-TV-Z]{26}$"}}
   },
   "required": ["caseId", "state", "decisionType", "correlationId", "decisions", "actions"],
+  "allOf": [
+    {"if": {"properties": {"state": {"const": "Closed"}}, "required": ["state"]}, "then": {"required": ["outcome"]}},
+    {"if": {"properties": {"state": {"const": "Open"}}, "required": ["state"]}, "then": {"not": {"required": ["outcome"]}}}
+  ],
   "additionalProperties": false
 }
