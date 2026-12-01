@@ -117,7 +117,10 @@ def settle(
     pending = cursor.execute(
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM ops.decision WHERE case_id = ? "
         "AND state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated')) "
-        "OR EXISTS (SELECT 1 FROM ops.run_request WHERE case_id = ? AND run_id IS NULL) "
+        "OR EXISTS (SELECT 1 FROM ops.run_request AS rr WHERE rr.case_id = ? "
+        "AND rr.run_id IS NULL AND (rr.decision_id IS NULL OR EXISTS ("
+        "SELECT 1 FROM ops.decision AS rd WHERE rd.decision_id = rr.decision_id "
+        "AND rd.state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated')))) "
         "OR EXISTS (SELECT 1 FROM ops.run r WHERE r.case_id = ? "
         "AND NOT EXISTS (SELECT 1 FROM ops.run_outcome o WHERE o.run_id = r.run_id) "
         "AND NOT EXISTS (SELECT 1 FROM ops.proposal_version p WHERE p.run_id = r.run_id)) "

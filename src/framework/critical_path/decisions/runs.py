@@ -117,7 +117,10 @@ def open_requests(cursor: Cursor, case_id: str) -> list[RunRequest]:
     """List a case's untaken run requests under section 10.7."""
     rows = cursor.execute(
         "SELECT run_request_id, case_id, decision_id, reason, requesting_scope "
-        "FROM ops.run_request WHERE case_id = ? AND run_id IS NULL "
+        "FROM ops.run_request AS rr WHERE case_id = ? AND run_id IS NULL "
+        "AND (decision_id IS NULL OR EXISTS (SELECT 1 FROM ops.decision AS d "
+        "WHERE d.decision_id = rr.decision_id "
+        "AND d.state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated'))) "
         "ORDER BY requested_at, run_request_id",
         case_id,
     ).fetchall()
