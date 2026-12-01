@@ -526,3 +526,127 @@ def test_hidden_citation_masks_proposal_content_and_blocks_eligibility(
         assert refused is not None
     finally:
         audit.close()
+
+
+@pytest.mark.integration
+def test_approver_lists_records_only_for_eligible_decisions(
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    client = TestClient(decision_service_app.create())
+    decision_types = client.app.state.decision_types
+    config = decision_types[("hello-decision", 1)]
+    client.app.state.connection_factory = decision_service_sql_connections
+    approver_id = str(uuid4())
+
+    class Approver:
+        def validate(self, token: str) -> UserIdentity:
+            return UserIdentity(
+                approver_id,
+                frozenset({"HelloApprover"}),
+                {"unit": ("unit-a",), "clearance": "DC2"},
+                datetime.now(UTC) + timedelta(minutes=2),
+            )
+
+    client.app.state.user_validator = Approver()
+
+    def submit_decision(unit: str) -> str:
+        correlation_id = new_id(IdPrefix.CORRELATION)
+        workflow = workflow_host_sql_connections()
+        try:
+            case_id = cases.open_case(
+                workflow.cursor(),
+                AuditWriter(SystemClock()),
+                SystemClock(),
+                "hello-decision@1",
+                unit,
+                correlation_id,
+                (),
+                {"type": "workload", "ref": "workflow-host"},
+            )
+            workflow.commit()
+        finally:
+            workflow.close()
+
+        service = decision_service_sql_connections()
+        try:
+            run_id, _token = runs.open_run(
+                service.cursor(),
+                AuditWriter(SystemClock()),
+                SystemClock(),
+                LocalRunTokenKeys.generate("local", "integration"),
+                case_id,
+                config,
+                "hello-request@1",
+                "hello-explorer@1",
+                {},
+                _DECISION_ACTOR,
+                decision_types=decision_types,
+            )
+            service.commit()
+        finally:
+            service.close()
+
+        gateway = unit_sql_connections["tool-gateway"]()
+        try:
+            gateway.cursor().execute(
+                "INSERT INTO ops.run_input_label (run_id, data_class, restrictions) "
+                "VALUES (?, N'DC2', N'[]')",
+                run_id,
+            )
+            gateway.commit()
+        finally:
+            gateway.close()
+
+        submission = json.loads(
+            (ROOT / "contracts/decision/examples/proposal-version.json").read_text(encoding="utf-8")
+        )
+        for field in ("decisionId", "runId", "version", "contentHash", "label", "status"):
+            submission.pop(field, None)
+        citation = submission["citations"][0]
+        evidence_connection = decision_service_sql_connections()
+        try:
+            citation["hash"] = evidence.put(
+                evidence_connection.cursor(),
+                content={"source": citation["source"]},
+                kind="cited-excerpt",
+                data_class="DC1",
+                access_attributes={"unit": unit, "restrictions": []},
+                case_id=case_id,
+                decision_type="hello-decision",
+                retention_rule="integration-retention",
+                retain_until=datetime.now(UTC) + timedelta(days=1),
+            )
+            proposal = proposals.submit(
+                evidence_connection,
+                run_id=run_id,
+                submission=submission,
+                decision_types=decision_types,
+                contracts_dir=ROOT / "contracts",
+                writer=AuditWriter(SystemClock()),
+                clock=SystemClock(),
+                cancellations=_NoActionCancellations(),
+            )
+        finally:
+            evidence_connection.close()
+        return str(proposal["decisionId"])
+
+    own_decision = submit_decision("unit-a")
+    other_decision = submit_decision("unit-b")
+    own_records = client.get(
+        "/api/v1/log/records",
+        headers={"Authorization": "Bearer " + "approver"},
+        params={"decisionId": own_decision},
+    )
+    assert own_records.status_code == 200
+    assert own_records.json()["items"]
+    assert {record["decisionId"] for record in own_records.json()["items"]} == {own_decision}
+
+    other_records = client.get(
+        "/api/v1/log/records",
+        headers={"Authorization": "Bearer " + "approver"},
+        params={"decisionId": other_decision},
+    )
+    assert other_records.status_code == 200
+    assert other_records.json()["items"] == []
