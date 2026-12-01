@@ -72,7 +72,12 @@ def test_intake_pass_stops_when_empty_or_at_limit(monkeypatch, results, expected
 
 @pytest.mark.parametrize(
     "setting",
-    ["RUN_REQUESTS_INTERVAL_SECONDS", "INTAKE_INTERVAL_SECONDS", "RESUME_INTERVAL_SECONDS"],
+    [
+        "RUN_REQUESTS_INTERVAL_SECONDS",
+        "INTAKE_INTERVAL_SECONDS",
+        "RESUME_INTERVAL_SECONDS",
+        "CHANGE_FEED_INTERVAL_SECONDS",
+    ],
 )
 @pytest.mark.parametrize("value", ["0", "nan", "inf", "-1"])
 def test_worker_intervals_must_be_positive(monkeypatch, setting, value) -> None:
@@ -98,3 +103,16 @@ def test_resume_pass_uses_its_own_dependencies(monkeypatch) -> None:
     workflow_host._resume_pass(app, 60)
     assert calls[0]["resume_after_seconds"] == 60
     assert calls[0]["definitions"] is app.state.workflow_definitions
+
+
+def test_feed_pass_uses_connector_and_configured_feed(monkeypatch) -> None:
+    app = create()
+    app.state.connection_factory = object()
+    app.state.connector_client = object()
+    calls = []
+    monkeypatch.setenv("CHANGE_FEED", "another-feed")
+    monkeypatch.setattr(workflow_host, "poll_change_feed", lambda **kwargs: calls.append(kwargs))
+    workflow_host._feed_pass(app)
+    assert calls[0]["connection_factory"] is app.state.connection_factory
+    assert calls[0]["connector"] is app.state.connector_client
+    assert calls[0]["feed"] == "another-feed"
