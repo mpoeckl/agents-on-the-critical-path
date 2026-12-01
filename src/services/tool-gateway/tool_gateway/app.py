@@ -21,10 +21,11 @@ from tool_gateway.invocations import router as tools_router
 from tool_gateway.rules import router
 from tool_gateway.sample_rules import REGISTRY
 from tool_gateway.sample_tools import REGISTRY as TOOL_REGISTRY
+from tool_gateway.validation import router as validation_router
 
 _PERMISSIONS = PermissionMatrix(
     {
-        "workflow-host": ["rules.evaluate", "rules.rank", "tools.invoke"],
+        "workflow-host": ["rules.evaluate", "rules.rank", "tools.invoke", "validation.check"],
         "evaluation-runner": ["rules.evaluate", "rules.rank", "tools.invoke"],
         "decision-service": ["rules.evaluate"],
     }
@@ -109,7 +110,7 @@ def create(
     app = create_app(
         "tool-gateway",
         routers=[],
-        internal_routers=[router, tools_router],
+        internal_routers=[router, tools_router, validation_router],
         readiness_checks=[
             lambda: valid,
             lambda: run_keys is not None,

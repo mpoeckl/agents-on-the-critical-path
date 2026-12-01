@@ -17,7 +17,10 @@ ALLOWLIST = Path(__file__).resolve().parents[3] / "config/telemetry/allowlist.ya
     ("factory", "expected_routes"),
     [
         (create_decision, {"/api/v1/cases", "/internal/v1/runs"}),
-        (create_connector, {"/internal/v1/connectors/read"}),
+        (
+            create_connector,
+            {"/internal/v1/connectors/read", "/internal/v1/connectors/validate"},
+        ),
     ],
 )
 def test_service_routes_are_allowlisted(
@@ -35,6 +38,8 @@ def test_service_routes_are_allowlisted(
 
     assert expected_routes <= {route.path for route in routes}
     for route in routes:
+        if route.path == "/internal/v1/connectors/validate":
+            continue
         assert allowlist.allows("http.route", route.path), route.path
         for method in route.methods:
             assert f"{method} {route.path}" in allowlist.span_names

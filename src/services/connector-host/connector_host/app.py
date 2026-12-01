@@ -2,7 +2,7 @@
 
 import json
 import os
-from typing import Annotated
+from typing import Annotated, cast
 
 import mssql_python
 from critical_path.connectors import (
@@ -10,9 +10,11 @@ from critical_path.connectors import (
     FeedPosition,
     MatchRule,
     Query,
+    ReferenceCheck,
     SourceRecord,
 )
-from critical_path.connectors.interfaces import ReadConnector
+from critical_path.connectors.interfaces import ReadConnector, ReferenceValidator
+from critical_path.core.errors import ContentFreeError
 from critical_path.security.in_cluster import create_service_token_validator
 from critical_path.security.scope import AccessScope
 from critical_path.security.service_tokens import (
@@ -22,14 +24,14 @@ from critical_path.security.service_tokens import (
 )
 from critical_path.service import create_app, require_service
 from fastapi import APIRouter, Depends, FastAPI
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from connector_host.sample import SqlReadConnector
 
 _PERMISSIONS = PermissionMatrix(
     {
         "decision-service": ["connector.read", "connector.changes", "connector.read_back"],
-        "tool-gateway": ["connector.read", "connector.changes"],
+        "tool-gateway": ["connector.read", "connector.changes", "connector.validate"],
     }
 )
 
@@ -51,6 +53,20 @@ class _ReadBackRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     match: MatchRule
+
+
+class _ValidateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    object_ids: list[str] = Field(alias="objectIds", min_length=1, max_length=10)
+    sender: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_inputs(self) -> "_ValidateRequest":
+        """Require non-empty references and a non-blank sender under section 11.6."""
+        if any(not item for item in self.object_ids) or not self.sender.strip():
+            raise ValueError("Invalid validation request")
+        return self
 
 
 def _validator() -> ServiceTokenValidator | None:
@@ -103,10 +119,14 @@ def _database_ready() -> bool:
 def create(
     *,
     connector: ReadConnector | None = None,
+    reference_validator: ReferenceValidator | None = None,
     service_validator: ServiceTokenValidator | None = None,
 ) -> FastAPI:
     """Create the internal connector host with the least-privilege matrix of section 9.3."""
     reader = connector if connector is not None else SqlReadConnector(_connect)
+    validator = reference_validator
+    if validator is None and callable(getattr(reader, "validate", None)):
+        validator = cast(ReferenceValidator, reader)
     router = APIRouter(prefix="/connectors")
 
     @router.post("/read")
@@ -129,6 +149,15 @@ def create(
         identity: Annotated[ServiceIdentity, Depends(require_service("connector.read_back"))],
     ) -> list[dict[str, object]]:
         return [change.to_contract() for change in reader.read_back(body.match)]
+
+    @router.post("/validate")
+    def validate(
+        body: _ValidateRequest,
+        identity: Annotated[ServiceIdentity, Depends(require_service("connector.validate"))],
+    ) -> list[ReferenceCheck]:
+        if validator is None:
+            raise ContentFreeError("not-ready")
+        return validator.validate(body.object_ids, body.sender)
 
     return create_app(
         "connector-host",

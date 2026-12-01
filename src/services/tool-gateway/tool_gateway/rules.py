@@ -1,6 +1,5 @@
 """Rule evaluation and ranking routes under sections 4.7 and 10.7."""
 
-import json
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -95,6 +94,7 @@ def _record_evaluation(
     request: Request,
     connection: Any,
     run: _Run,
+    body: _EvaluationRequest,
     rule_sets: tuple[str, ...],
     evaluations: list[OptionEvaluation],
     result: dict[str, Any],
@@ -114,14 +114,18 @@ def _record_evaluation(
         connection.rollback()
         _refuse(connection, run, "refused:run-ended", "refused:run-ended")
 
-    labels = [
-        Label(DataClass(int(row[0])), frozenset(json.loads(row[1])))
-        for row in cursor.execute(
-            "SELECT data_class, restrictions FROM ops.run_input_label WHERE run_id = ?",
-            run.claims.run_id,
-        ).fetchall()
-    ]
-    label = combine(labels) if labels else Label(DataClass.DC1, frozenset({run.unit}))
+    try:
+        labels = [
+            Label(
+                DataClass[record.data_class] if record.data_class is not None else DataClass.DC1,
+                frozenset(record.restrictions or ()),
+            )
+            for record in body.records
+        ]
+    except (KeyError, TypeError, ValueError):
+        raise ContentFreeError("validation") from None
+    label = combine(labels) if labels else Label(DataClass.DC1, frozenset())
+    label = Label(label.data_class, label.restrictions | {run.unit})
     try:
         type_id, separator, version = run.claims.decision_type.partition("@")
         if not separator:
@@ -294,6 +298,7 @@ def _evaluate(
                 request,
                 connection,
                 run,
+                body,
                 tuple(f"{release.identifier}@{release.version}" for release in chosen),
                 [evaluation for group in per_release for evaluation in group],
                 result,

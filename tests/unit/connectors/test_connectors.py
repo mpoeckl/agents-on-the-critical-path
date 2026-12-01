@@ -17,6 +17,7 @@ from critical_path.connectors import (
     MatchRule,
     ObjectVersion,
     Query,
+    ReferenceCheck,
     SourceChange,
     SourceRecord,
 )
@@ -90,6 +91,13 @@ def test_client_uses_projected_token_and_typed_payloads(tmp_path: Path) -> None:
         label=Label(DC1, frozenset({"unit"})),
         organisational_unit="unit",
     )
+    reference = ReferenceCheck(
+        objectId="one",
+        exists=True,
+        version="1",
+        organisationalUnit="unit",
+        senderPermitted=True,
+    )
     seen: list[tuple[str, str, dict[str, object]]] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -100,6 +108,8 @@ def test_client_uses_projected_token_and_typed_payloads(tmp_path: Path) -> None:
             return httpx.Response(200, json=[record.model_dump(mode="json")])
         if request.url.path.endswith("/changes"):
             return httpx.Response(200, json={"changes": [], "position": {"value": "0"}})
+        if request.url.path.endswith("/validate"):
+            return httpx.Response(200, json=[reference.model_dump(mode="json", by_alias=True)])
         return httpx.Response(200, json=[])
 
     with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
@@ -107,17 +117,20 @@ def test_client_uses_projected_token_and_typed_payloads(tmp_path: Path) -> None:
         assert client.read(Query(object_ids=("one",)), scope) == [record]
         token_file.write_text("second", encoding="utf-8")
         assert client.changes(FeedPosition(value="0")).position.value == "0"
+        assert client.validate(["one"], "alice") == [reference]
         assert client.read_back(MatchRule.by_reference("h")) == []
         client.close()
         assert not transport.is_closed
     assert [entry[0] for entry in seen] == [
         "/internal/v1/connectors/read",
         "/internal/v1/connectors/changes",
+        "/internal/v1/connectors/validate",
         "/internal/v1/connectors/read-back",
     ]
     assert seen[0][1] == "Bearer " + "first"
     assert seen[1][1] == "Bearer " + "second"
     assert seen[0][2]["scope"]["organisational_units"] == ["unit"]  # type: ignore[index]
+    assert seen[2][2] == {"objectIds": ["one"], "sender": "alice"}
 
 
 def test_client_configures_cluster_ca(tmp_path: Path) -> None:

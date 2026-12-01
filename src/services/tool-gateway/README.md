@@ -16,8 +16,7 @@ Policy enforcement point for agent tools and home of the deterministic services.
 - Retrieval with the access filter before the search
 
 The current service implements rule evaluation and ranking with the released `hello-limits`
-rule set, and run-scoped invocation of the sample read tools. Validation calls and rule
-evaluation audit records are not yet implemented.
+rule set, run-scoped invocation of the sample read tools, and candidate reference validation.
 
 ## Internal tools API
 
@@ -62,6 +61,30 @@ and `fields`, with optional `dataClass` and `restrictions`. Times must have a ti
 The evaluation response contains `ruleSets` and `evaluations` in option order, including
 feasibility, rule results and required acknowledgements. Ranking adds `ranking` and
 `rankingObjective`; infeasible options have a null rank and a reason.
+Both routes accept an empty `options` list and return empty `evaluations`; rankings also
+return an empty `ranking` while retaining `ruleSets` and `rankingObjective`.
+
+Every evaluation or ranking with a run token appends `rules.evaluated` before answering,
+in the same transaction as one `rule-evaluation` evidence item. The event carries the run
+chain, tool-gateway actor, run fields, `decisionType`, `workflow` and `ruleSets`; evidence
+uses `OptionEvaluation.to_contract()` for facts and results per rule and option. A
+decision-service re-check without a run token records no gateway event.
+
+## Candidate validation API
+
+`POST /internal/v1/validations` permits only `workflow-host` with `validation.check`.
+It does not accept or require a run token. Its body is
+`{"workflow":"hello-request@1","objectIds":["..."],"sender":"..."}` with one to ten
+object identifiers. The named workflow must exist and its `validation` tool must have a
+validation implementation.
+
+When all references exist, the sender may report on each, and all objects belong to one
+organisational unit, the response is
+`{"valid":true,"objects":[{"objectId":"...","version":"...","organisationalUnit":"..."}]}`.
+Otherwise it returns `{"valid":false,"outcome":"not-found"}`,
+`{"valid":false,"outcome":"sender-refused"}` or
+`{"valid":false,"outcome":"units-differ"}`. Validation calls have no access scope and
+return no record fields or other content; the workflow host records the candidate outcome.
 
 ## Configuration and running
 
