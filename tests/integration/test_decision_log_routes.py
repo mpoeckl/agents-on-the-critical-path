@@ -809,6 +809,113 @@ def test_actor_reference_resolution_uses_auditor_approver_and_handoff_roles(
 
 
 @pytest.mark.integration
+def test_legal_hold_blocks_erasure_until_released(
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    workflow_host_sql_connections: Callable[[], mssql_python.Connection],
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    client = TestClient(decision_service_app.create())
+    client.app.state.connection_factory = decision_service_sql_connections
+    object_ids = {
+        "approver": str(uuid4()),
+        "records-manager": str(uuid4()),
+        "auditor": str(uuid4()),
+    }
+
+    class HoldUsers:
+        def validate(self, token: str) -> UserIdentity:
+            roles = {
+                "approver": {"HelloApprover"},
+                "records-manager": {"RecordsManager"},
+                "auditor": {"Auditor"},
+            }
+            return UserIdentity(
+                object_ids[token],
+                frozenset(roles[token]),
+                {"unit": ("unit-a",), "clearance": "DC4"},
+                datetime.now(UTC) + timedelta(minutes=2),
+            )
+
+    client.app.state.user_validator = HoldUsers()
+    case_id, decision_id = _create_proposed_decision(
+        "unit-a",
+        decision_service_sql_connections,
+        workflow_host_sql_connections,
+        unit_sql_connections,
+    )
+    actor_ref = _approve_proposed_decision(client, decision_id, "approver", sql_connections)
+    manager_authorization = "Bearer " + "records-manager"
+    manager_headers = {
+        "Authorization": manager_authorization,
+        "Idempotency-Key": "hold-case-" + uuid4().hex,
+        "X-Correlation-Id": new_id(IdPrefix.CORRELATION),
+    }
+    hold = client.post(
+        "/api/v1/log/legal-holds",
+        headers=manager_headers,
+        json={"caseId": case_id},
+    )
+    assert hold.status_code == 201, hold.text
+    hold_id = hold.json()["holdId"]
+
+    blocked = client.delete(
+        f"/api/v1/log/actor-references/{actor_ref}?rule=integration-erasure",
+        headers={"Authorization": manager_authorization},
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["type"] == "urn:problem:legal-hold"
+
+    released = client.delete(
+        f"/api/v1/log/legal-holds/{hold_id}",
+        headers={
+            "Authorization": manager_authorization,
+            "X-Correlation-Id": new_id(IdPrefix.CORRELATION),
+        },
+    )
+    assert released.status_code == 204
+    erased = client.delete(
+        f"/api/v1/log/actor-references/{actor_ref}?rule=integration-erasure",
+        headers={
+            "Authorization": manager_authorization,
+            "X-Correlation-Id": new_id(IdPrefix.CORRELATION),
+        },
+    )
+    assert erased.status_code == 204
+
+    resolved = client.get(
+        f"/api/v1/log/actor-references/{actor_ref}",
+        headers={"Authorization": "Bearer " + "auditor"},
+    )
+    assert resolved.status_code == 404
+    assert resolved.json()["type"] == "urn:problem:not-found"
+
+    audit = sql_connections()
+    try:
+        records = (
+            audit.cursor()
+            .execute(
+                "SELECT event_type, outcome, subject_ref FROM log.audit_record "
+                "WHERE case_id = ? AND event_type IN "
+                "(N'legal-hold.set', N'legal-hold.released') "
+                "UNION ALL "
+                "SELECT event_type, outcome, subject_ref FROM log.audit_record "
+                "WHERE subject_ref = ? AND event_type = N'actor-reference.erased'",
+                case_id,
+                actor_ref,
+            )
+            .fetchall()
+        )
+        assert {(str(row[0]), str(row[1]), str(row[2])) for row in records} == {
+            ("legal-hold.set", "set", hold_id),
+            ("legal-hold.released", "released", hold_id),
+            ("actor-reference.erased", "erased:integration-erasure", actor_ref),
+        }
+    finally:
+        audit.close()
+
+
+@pytest.mark.integration
 def test_approver_lists_records_only_for_eligible_decisions(
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
     workflow_host_sql_connections: Callable[[], mssql_python.Connection],
