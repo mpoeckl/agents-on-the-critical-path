@@ -6,7 +6,7 @@ from typing import Any
 from critical_path.connectors.interfaces import ReadConnector
 from critical_path.connectors.types import Query, SourceRecord
 from critical_path.core.errors import ContentFreeError
-from critical_path.security.scope import AccessScope
+from critical_path.security.scope import AccessScope, can_see
 from tool_gateway.tools import Tool, ToolResult
 
 _ARGUMENT_SCHEMA: dict[str, Any] = {
@@ -84,6 +84,14 @@ def _list_candidates(
     sources = connector.read(Query(object_ids=tuple(object_ids)), scope)
     if not sources:
         raise ContentFreeError("not-found")
+    requested = set(object_ids)
+    if any(
+        source.source_id not in requested
+        or source.organisational_unit not in scope.organisational_units
+        or not can_see(scope, source.label)
+        for source in sources
+    ):
+        raise ContentFreeError("source-refused")
     candidates = [candidate for source in sources for candidate in _candidate_records(source)]
     candidates.sort(key=lambda item: (item["sourceId"], item["fields"]["optionId"]))
     source_records = [

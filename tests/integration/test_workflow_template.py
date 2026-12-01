@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import sys
 from collections.abc import Callable, Iterator, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -21,12 +22,16 @@ from critical_path.agents.execution import execute_run, register_case
 from critical_path.agents.outcomes import record_outcome
 from critical_path.agents.runtime import resume, run
 from critical_path.agents.workflow import Ports, RunInput
+from critical_path.connectors.types import SourceRecord
 from critical_path.core.canonical import content_hash
 from critical_path.core.clock import SystemClock
+from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases
 from critical_path.exchange import inbox
+from critical_path.security.labels import DataClass, Label
+from critical_path.security.scope import AccessScope
 from tool_gateway.sample_tools import REGISTRY as TOOL_REGISTRY
 
 from tests.integration.decision_test_support import seed_hello_record
@@ -43,6 +48,15 @@ assert test_spec is not None and test_spec.loader is not None
 template_tests = importlib.util.module_from_spec(test_spec)
 sys.modules[test_spec.name] = template_tests
 test_spec.loader.exec_module(template_tests)
+
+provider_path = ROOT / "templates/workflow/candidate_provider.py"
+provider_spec = importlib.util.spec_from_file_location(
+    "workflow_template_candidate_provider", provider_path
+)
+assert provider_spec is not None and provider_spec.loader is not None
+template_provider = importlib.util.module_from_spec(provider_spec)
+sys.modules[provider_spec.name] = template_provider
+provider_spec.loader.exec_module(template_provider)
 
 
 def _registered_case(units: Connections, object_id: str) -> str:
@@ -295,3 +309,54 @@ def test_workflow_template_loads_with_released_configuration(
     assert (
         loaded[(config["workflow"], config["version"])].candidate_provider == "list_hello_options"
     )
+
+
+def test_candidate_provider_template_returns_provenance_in_stable_order() -> None:
+    record = SourceRecord(
+        source_system="example-catalogue",
+        source_id="record-1",
+        source_version="7",
+        retrieved_at=datetime(2026, 1, 1, tzinfo=UTC),
+        fields={
+            "candidateOptions": [
+                {"optionId": "OPTION-B", "exampleMeasure": 2},
+                {"optionId": "OPTION-A", "exampleMeasure": 1},
+            ]
+        },
+        label=Label(DataClass.DC1, frozenset()),
+        organisational_unit="unit-7",
+    )
+
+    class Connector:
+        def read(self, query: object, scope: object) -> list[SourceRecord]:
+            return [record]
+
+    scope = AccessScope(frozenset({"unit-7"}), DataClass.DC1, frozenset())
+    result = template_provider.REGISTRY["list_candidates"].execute(
+        {"objectIds": ["record-1"]}, scope, Connector()
+    )
+    assert [item["fields"]["optionId"] for item in result.records] == ["OPTION-A", "OPTION-B"]
+    assert all(item["sourceVersion"] == "7" for item in result.records)
+    assert result.records[0]["retrievedAt"] == "2026-01-01T00:00:00Z"
+
+
+def test_candidate_provider_template_refuses_out_of_scope_records() -> None:
+    record = SourceRecord(
+        source_system="example-catalogue",
+        source_id="record-1",
+        source_version="7",
+        retrieved_at=datetime(2026, 1, 1, tzinfo=UTC),
+        fields={"candidateOptions": [{"optionId": "OPTION-A"}]},
+        label=Label(DataClass.DC1, frozenset()),
+        organisational_unit="unit-outside",
+    )
+
+    class Connector:
+        def read(self, query: object, scope: object) -> list[SourceRecord]:
+            return [record]
+
+    scope = AccessScope(frozenset({"unit-7"}), DataClass.DC1, frozenset())
+    with pytest.raises(ContentFreeError, match="source-refused"):
+        template_provider.REGISTRY["list_candidates"].execute(
+            {"objectIds": ["record-1"]}, scope, Connector()
+        )

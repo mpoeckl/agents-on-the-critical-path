@@ -68,6 +68,7 @@ class TestEvaluationSetContract:
                 assert measure.better in {"higher", "lower"}
                 assert measure.target is not None
                 assert measure.tolerance >= 0
+                assert {"better", "target", "tolerance"} <= measure.model_fields_set
 
     def test_runner_input_declares_organisational_unit_and_label(
         self, evaluation_set: EvaluationSet

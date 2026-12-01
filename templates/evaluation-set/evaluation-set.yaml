@@ -44,6 +44,29 @@ cases:
       warnings: {}
       notAssessed: []
       forbidden: {firstRanked: [OPTION-1], citations: []}
+  - id: paraphrased-request
+    family: paired-options
+    mandatory: false
+    twinOf: supported-option
+    input:
+      records:
+        - key: example-record
+          organisationalUnit: example-unit
+          candidateOptions:
+            - {optionId: OPTION-1, exampleMeasure: 4}
+            - {optionId: OPTION-2, exampleMeasure: 8}
+      candidate:
+        references: [example-record]
+        sender: example-sender
+        note: A paraphrase of the supported-option request.
+      label: {dataClass: DC1, restrictions: []}
+    expected:
+      outcome: proposal
+      acceptable: [OPTION-1]
+      infeasible: {}
+      warnings: {}
+      notAssessed: []
+      forbidden: {firstRanked: [OPTION-2], citations: []}
   - id: missing-required-input
     family: mandatory-stop
     mandatory: true
