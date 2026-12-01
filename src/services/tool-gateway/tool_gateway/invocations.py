@@ -9,6 +9,7 @@ from threading import BoundedSemaphore
 from typing import Annotated, Any, NoReturn
 
 import mssql_python
+from critical_path.connectors import ConnectorClient
 from critical_path.core.canonical import canonical_json, content_hash
 from critical_path.core.clock import SystemClock
 from critical_path.core.errors import ContentFreeError
@@ -161,6 +162,11 @@ def _probe_run(connection: Any, run: _Run) -> None:
 
 
 def _execute(tool: Any, arguments: dict[str, Any], claims: RunTokenClaims, connector: Any) -> Any:
+    if isinstance(connector, ConnectorClient):
+        connector = connector.with_limits(
+            max_response_bytes=tool.max_result_bytes,
+            deadline=time.monotonic() + tool.timeout_seconds,
+        )
     slots = _EXECUTION_SLOTS
     if not slots.acquire(blocking=False):
         raise ContentFreeError("source-unavailable")

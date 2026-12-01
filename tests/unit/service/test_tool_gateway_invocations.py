@@ -2,6 +2,7 @@ from dataclasses import replace
 from threading import BoundedSemaphore, Event
 
 import pytest
+from critical_path.connectors import ConnectorClient
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.security.labels import DC2
@@ -9,6 +10,7 @@ from critical_path.security.run_tokens import LocalRunTokenKeys, RunTokenClaims,
 from critical_path.security.scope import AccessScope
 from critical_path.security.service_tokens import PermissionMatrix, ServiceIdentity
 from critical_path.service import create_app
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tool_gateway import invocations
 from tool_gateway.app import create
@@ -358,3 +360,39 @@ def test_timed_out_execution_keeps_its_slot_until_finished(gateway, monkeypatch)
         release.set()
     assert slots.acquire(timeout=2)
     slots.release()
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(4096, 200), (32, 409)])
+def test_gateway_bounds_injected_testclient_connector(gateway, tmp_path, limit, expected):
+    client, keys, claims, _, audits, _ = gateway
+    app = FastAPI()
+
+    @app.post("/internal/v1/connectors/read")
+    def read():
+        return [
+            {
+                "source_system": "sample",
+                "source_id": "id",
+                "source_version": "1",
+                "retrieved_at": "2026-01-01T00:00:00Z",
+                "fields": {},
+                "label": {"data_class": 2, "restrictions": []},
+                "organisational_unit": "unit",
+            }
+        ]
+
+    token_file = tmp_path / "token"
+    token_file.write_text("token")
+    with TestClient(app, base_url="https://connector") as transport:
+        client.app.state.connector_client = ConnectorClient(
+            "https://connector", token_file, client=transport
+        )
+        original = client.app.state.tools["get_reference_record"]
+        client.app.state.tools["get_reference_record"] = replace(original, max_result_bytes=limit)
+        response = client.post(
+            "/internal/v1/tools/get_reference_record",
+            json={"arguments": {"objectIds": ["id"]}},
+            headers=headers(keys, claims),
+        )
+    assert response.status_code == expected
+    assert audits[-1][:2] == ("tool.called", "called" if expected == 200 else "source-unavailable")
