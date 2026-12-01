@@ -243,16 +243,14 @@ def gate(
         if previous is not None:
             old = previous.measure_values.get(measure.name)
             if (
-                value is None
-                or value.value is None
-                or old is None
-                or old.value is None
-                or old.runs == 0
+                value is not None
+                and value.value is not None
+                and value.runs > 0
+                and old is not None
+                and old.value is not None
+                and old.runs > 0
+                and _worse(value.value, old.value, measure, measure.tolerance)
             ):
-                code = f"no-runs:{measure.name}"
-                if code not in failures:
-                    failures.append(code)
-            elif _worse(value.value, old.value, measure, measure.tolerance):
                 failures.append(f"regression:{measure.name}")
 
     if baseline is not None:

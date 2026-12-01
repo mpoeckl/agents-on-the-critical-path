@@ -119,6 +119,29 @@ def test_regression_direction_and_tolerance(
     assert gate(current, measures=[metric], previous=previous).passed
 
 
+@pytest.mark.parametrize(
+    "old",
+    [None, MeasureValue(value=None, runs=0, held_out_value=None, held_out_runs=0)],
+)
+def test_new_measure_has_no_regression_but_its_target_applies(
+    old: MeasureValue | None,
+) -> None:
+    evaluation_set = sample_set()
+    previous = report(evaluation_set, records())
+    current = report(evaluation_set, records())
+    metric = Measure(name="new", better="higher", gate="gated", target=0.8)
+    if old is not None:
+        previous.measure_values["new"] = old
+    current.measure_values["new"] = MeasureValue(
+        value=0.9, runs=4, held_out_value=0.9, held_out_runs=2
+    )
+    assert gate(current, measures=[metric], previous=previous).passed
+    current.measure_values["new"].held_out_value = 0.7
+    assert gate(current, measures=[metric], previous=previous).failure_codes == ["target:new"]
+    del current.measure_values["new"]
+    assert "no-runs:new" in gate(current, measures=[metric], previous=previous).failure_codes
+
+
 @pytest.mark.parametrize("status", ["failed", "timed-out", "invalid-output"])
 def test_failed_and_missing_runs_count(status: str) -> None:
     evaluation_set = sample_set()
