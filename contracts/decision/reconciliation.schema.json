@@ -40,7 +40,7 @@
       "properties": {
         "handoffId": {"$ref": "#/$defs/handoffId"},
         "outcome": {"enum": ["committed", "nothing-committed"]},
-        "recordRef": {"type": "string", "minLength": 1}
+        "recordRef": {"type": "string", "minLength": 1, "description": "The object of the system of record that holds the commit; the decision service reads it back by object from the issue of the hand-off."}
       },
       "required": ["handoffId", "outcome"],
       "allOf": [

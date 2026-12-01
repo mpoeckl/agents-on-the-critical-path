@@ -46,7 +46,10 @@ ROUTES = {
     "/log/exports": {"post": ["Auditor"]},
     "/log/exports/{exportId}": {"get": ["Auditor"]},
     "/log/verifications/latest": {"get": ["Auditor", "Operator"]},
-    "/log/actor-references/{actorRef}": {"get": ["Auditor"], "delete": ["Records manager"]},
+    "/log/actor-references/{actorRef}": {
+        "get": ["Auditor", "Approver", "Committer"],
+        "delete": ["Records manager"],
+    },
     "/log/legal-holds": {"post": ["Records manager"]},
     "/log/legal-holds/{holdId}": {"delete": ["Records manager"]},
     "/decision-types": {"get": ["Reader"]},
@@ -142,6 +145,10 @@ ROLE_CONDITIONS = {
     ("/actions/{actionId}", "get"): ("parameters", "Approver", "Auditor"),
     ("/evidence/{hash}", "get"): ("own decisions", "every cited source"),
     ("/log/records", "get"): ("own decisions", "retention", "legal hold"),
+    ("/log/actor-references/{actorRef}", "get"): (
+        "Approver and committer only for the actors of their own decisions",
+        "every call is recorded as actor-reference.resolved",
+    ),
 }
 
 
@@ -457,7 +464,7 @@ def test_etag_page_limit_and_problem_types(api: dict[str, Any]) -> None:
     }
     assert len(schema["oneOf"]) == len(PROBLEM_TYPES) == 20
     assert patterns == PROBLEM_TYPES
-    assert {member.value for member in ProblemType} <= PROBLEM_TYPES.keys()
+    assert {member.value for member in ProblemType} == PROBLEM_TYPES.keys()
     for problem_type in ProblemType:
         details = problem_details(problem_type)
         assert details["status"] == PROBLEM_TYPES[problem_type.value] == problem_type.status_code

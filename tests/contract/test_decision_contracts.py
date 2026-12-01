@@ -385,6 +385,17 @@ def test_committed_change_requires_reference(name: str, registry: Registry[Any])
     assert not check.is_valid(example)
 
 
+def test_readback_reference_descriptions() -> None:
+    committed = load_json(DECISION / "committed-change.schema.json")
+    reconciliation = load_json(DECISION / "reconciliation.schema.json")
+    assert "deduplicates candidates" in committed["properties"]["commitRef"]["description"]
+    description = reconciliation["$defs"]["confirmationRequest"]["properties"]["recordRef"][
+        "description"
+    ]
+    assert "object of the system of record" in description
+    assert "reads it back by object" in description
+
+
 @pytest.mark.parametrize(
     ("state", "outcome", "valid"),
     [

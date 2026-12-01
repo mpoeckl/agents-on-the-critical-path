@@ -337,7 +337,8 @@ paths:
     parameters: [ { $ref: '#/components/parameters/CorrelationId' }, { $ref: '#/components/parameters/ActorRef' } ]
     get:
       operationId: resolveActorReference
-      x-roles: [Auditor]
+      x-roles: [Auditor, Approver, Committer]
+      x-role-conditions: Approver and committer only for the actors of their own decisions; every call is recorded as actor-reference.resolved.
       description: Each call is recorded as actor-reference.resolved.
       responses:
         '200': { $ref: '#/components/responses/ActorReference' }
