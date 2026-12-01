@@ -30,6 +30,21 @@ class TestHelloDecisionTypeContract(template.TestDecisionTypeContract):
     """Apply the reusable protocol checks to hello-decision."""
 
 
+@pytest.fixture
+def example_decision_type() -> dict[str, Any]:
+    """Provide the decision type shipped in the copy-and-adapt folder."""
+    return EXAMPLE_DECISION_TYPES[("example-decision", 1)]
+
+
+class TestExampleDecisionTypeContract(template.TestDecisionTypeContract):
+    """Check that the example consent mapping satisfies the reusable tests."""
+
+    @pytest.fixture
+    def decision_type(self, example_decision_type: dict[str, Any]) -> dict[str, Any]:
+        """Use the example release, including its mapped consent role."""
+        return example_decision_type
+
+
 def test_example_decision_type_loads_from_the_template() -> None:
     """Validate the copied YAML against the released decision-type schema."""
     assert ("example-decision", 1) in EXAMPLE_DECISION_TYPES

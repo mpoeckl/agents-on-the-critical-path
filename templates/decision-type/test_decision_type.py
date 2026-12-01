@@ -1,5 +1,6 @@
 """Reusable decision-type checks for section 11.9."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -164,6 +165,15 @@ class TestDecisionTypeContract:
         )
         assert (
             classify(handoff, [_candidate(handoff, before="changed-base")], deadline_passed=False)
+            is ReconciliationOutcome.CONFLICT
+        )
+        assert (
+            classify(
+                handoff,
+                [_candidate(handoff)],
+                superseded_at=datetime(2026, 12, 1, 9, tzinfo=UTC),
+                deadline_passed=False,
+            )
             is ReconciliationOutcome.CONFLICT
         )
         assert classify(handoff, [], deadline_passed=True) is ReconciliationOutcome.OUTCOME_UNKNOWN
