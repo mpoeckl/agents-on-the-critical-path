@@ -14,7 +14,7 @@
     "startedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"},
     "endedAt": {"$ref": "urn:schema:common:1#/$defs/utcTimestamp"}
   },
-  "required": ["runId", "caseId", "decisionType", "workflow", "inputSnapshotHash", "startedAt"],
+  "required": ["runId", "caseId", "decisionType", "workflow", "startedAt"],
   "dependentRequired": {"outcome": ["endedAt"], "endedAt": ["outcome"]},
   "additionalProperties": false
 }

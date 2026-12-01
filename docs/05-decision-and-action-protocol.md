@@ -133,8 +133,8 @@ The hand-off record contains:
 | --- | --- |
 | Hand-off ID (the reference for the commit), decision ID, version and content hash | Decision record |
 | Recipient (the committer role of the decision type) | Decision type configuration |
-| Approved option and the change to apply, as structured fields | Decision record; values from tool results, never from model text |
-| Base versions of the objects the change was calculated on | Input snapshot |
+| Approved option and the change to apply, as structured fields for each object that it changes | Decision record; values from tool results, never from model text |
+| Base versions of the objects that the change applies to, as the change was calculated on them | Input snapshot |
 | Conditions and acknowledged warnings | Rule results and approval |
 | Validity of the hand-off | Hand-off validity of the decision type |
 
@@ -260,7 +260,7 @@ Each decision type is declared in configuration and released like code; each rel
 | Committer role | The role that commits the approved change in the system of record; it can be the approver role |
 | Segregation of duties | Who may not approve, consent or reject: always the person who opened the case or supplied its triggering input ([section 5.2](#52-decision-lifecycle)) |
 | Deadline and validity | Time to decide; how long an approval stays valid before the hand-off; how long a hand-off stays valid before the commit |
-| Hand-off template | Fields of the hand-off, each taken from a named value of the approved option, with its unit; values come from tool results, never from model text |
+| Hand-off template | Fields of the hand-off, each taken from a named value of the approved option, with its unit; values come from tool results, never from model text. Each field applies to every object of the base versions of the proposal, and the hand-off record names the object of each changed field |
 | Read-back | Required for every decision type with a hand-off: matching rule (reference field, or object and time window, optionally with the committing user), polling interval and read-back deadline ([section 5.4](#54-read-back-and-reconciliation)) |
 | R3 switch and limits | Whether non-binding actions are allowed; the limits rule set, with the scope of each limit (per case, per decision type or per counterparty). A number limit counts the claimed actions of the scope that have not ended, a quantity limit adds their parameter `quantity`, a duration limit applies to the time from the request to the fixed expiry time, and the counterparty is the action adapter that serves the action type |
 | Escalation owner | Who receives escalated cases ([section 5.6](#56-case-level-outcomes)), decisions whose outcome stays unknown and partner-side items that the reconciliation between the zones cannot match |

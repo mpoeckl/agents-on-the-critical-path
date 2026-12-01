@@ -1,10 +1,26 @@
 """Tests for the decision service readiness check in section 15.5."""
 
+from datetime import UTC, datetime
 from unittest.mock import Mock
 
 import pytest
-from decision_service import app
+from critical_path.core.errors import ContentFreeError
+from critical_path.core.ids import IdPrefix, new_id
+from critical_path.security.labels import DataClass
+from critical_path.security.run_tokens import LocalRunTokenKeys, RunTokenClaims, issue, verify
+from critical_path.security.scope import AccessScope
+from critical_path.security.service_tokens import ServiceIdentity
+from decision_service import app, routes
 from fastapi.testclient import TestClient
+
+
+def _configure_run_token_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUN_TOKEN_PRIVATE_KEY_FILE", "configured")
+    monkeypatch.setattr(
+        app.LocalRunTokenKeys,
+        "from_pem",
+        lambda environment, key_id, path: LocalRunTokenKeys.generate(environment, key_id),
+    )
 
 
 def test_readiness_without_database(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -12,11 +28,23 @@ def test_readiness_without_database(monkeypatch: pytest.MonkeyPatch) -> None:
     connect = Mock()
     monkeypatch.setattr(app.mssql_python, "connect", connect)
     client = TestClient(app.create())
-    assert client.get("/readyz").status_code == 200
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/readyz").status_code == 503
     connect.assert_not_called()
 
 
+def test_readiness_without_configuration_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DATABASE_CONNECTION_STRING", raising=False)
+    monkeypatch.setenv("DECISION_TYPES_DIRECTORY", "/missing/decision-types")
+
+    client = TestClient(app.create())
+
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/readyz").status_code == 503
+
+
 def test_readiness_opens_and_closes_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure_run_token_keys(monkeypatch)
     connection = Mock()
     connect = Mock(return_value=connection)
     monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
@@ -28,12 +56,40 @@ def test_readiness_opens_and_closes_database(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_readiness_uses_configured_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure_run_token_keys(monkeypatch)
     connect = Mock()
     monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
     monkeypatch.setenv("DATABASE_LOGIN_TIMEOUT_SECONDS", "3")
     monkeypatch.setattr(app.mssql_python, "connect", connect)
     assert TestClient(app.create()).get("/readyz").status_code == 200
     connect.assert_called_once_with("configured", timeout=3)
+
+
+def test_readiness_requires_run_token_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RUN_TOKEN_PRIVATE_KEY_FILE", raising=False)
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
+    monkeypatch.setattr(app.mssql_python, "connect", Mock(return_value=Mock()))
+
+    response = TestClient(app.create()).get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json()["type"] == "urn:problem:not-ready"
+
+
+def test_readiness_rejects_unreadable_run_token_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUN_TOKEN_PRIVATE_KEY_FILE", "/missing/private-key.pem")
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
+    monkeypatch.setattr(
+        app.LocalRunTokenKeys,
+        "from_pem",
+        Mock(side_effect=OSError("unreadable")),
+    )
+    monkeypatch.setattr(app.mssql_python, "connect", Mock(return_value=Mock()))
+
+    response = TestClient(app.create()).get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json()["type"] == "urn:problem:not-ready"
 
 
 @pytest.mark.parametrize("timeout", ["0", "-1", "invalid"])
@@ -54,3 +110,185 @@ def test_readiness_hides_database_failure(monkeypatch: pytest.MonkeyPatch) -> No
     response = TestClient(app.create()).get("/readyz")
     assert response.status_code == 503
     assert "canary" not in response.text
+
+
+def test_internal_registration_requires_service_authorisation() -> None:
+    client = TestClient(app.create())
+
+    missing = client.post("/internal/v1/runs", json={})
+    assert missing.status_code == 401
+
+    class ToolGatewayValidator:
+        def validate(self, token: str) -> ServiceIdentity:
+            return ServiceIdentity("tool-gateway", "local", "tool-gateway")
+
+    client.app.state.service_validator = ToolGatewayValidator()
+    refused = client.post(
+        "/internal/v1/runs",
+        headers={"Authorization": "Bearer " + "test-token"},
+        json={},
+    )
+    assert refused.status_code == 403
+
+
+def test_internal_run_registration_idempotency_and_refusal_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class LockTimeoutError(Exception):
+        native_error = 1222
+
+    class IdempotencyDatabase:
+        def __init__(self) -> None:
+            self.records: dict[tuple[str, str, str], tuple[object, ...]] = {}
+            self.locked = False
+
+        def connect(self) -> "IdempotencyConnection":
+            return IdempotencyConnection(self)
+
+    class IdempotencyCursor:
+        def __init__(self, connection: "IdempotencyConnection") -> None:
+            self.connection = connection
+            self.row: tuple[object, ...] | None = None
+
+        def execute(self, query: str, *parameters: object) -> "IdempotencyCursor":
+            if query.startswith("SELECT request_hash"):
+                if self.connection.database.locked:
+                    raise LockTimeoutError
+                key = (str(parameters[0]), str(parameters[1]), str(parameters[2]))
+                self.row = self.connection.pending or self.connection.database.records.get(key)
+            elif query.startswith("INSERT INTO ops.idempotency_key"):
+                key = (str(parameters[0]), str(parameters[1]), str(parameters[2]))
+                self.connection.key = key
+                self.connection.pending = (parameters[3], None, None, None)
+            elif query.startswith("UPDATE ops.idempotency_key SET"):
+                prior = self.connection.pending
+                if prior is None and self.connection.key is not None:
+                    prior = self.connection.database.records.get(self.connection.key)
+                assert prior is not None
+                self.connection.pending = (
+                    prior[0],
+                    parameters[1],
+                    parameters[2],
+                    parameters[3],
+                )
+            return self
+
+        def fetchone(self) -> tuple[object, ...] | None:
+            return self.row
+
+    class IdempotencyConnection:
+        def __init__(self, database: IdempotencyDatabase) -> None:
+            self.database = database
+            self.pending: tuple[object, ...] | None = None
+            self.key: tuple[str, str, str] | None = None
+
+        def cursor(self) -> IdempotencyCursor:
+            return IdempotencyCursor(self)
+
+        def commit(self) -> None:
+            if self.pending is not None and self.key is not None:
+                self.database.records[self.key] = self.pending
+
+        def rollback(self) -> None:
+            self.pending = None
+
+        def close(self) -> None:
+            return None
+
+    class WorkflowHostValidator:
+        def validate(self, token: str) -> ServiceIdentity:
+            return ServiceIdentity("workflow-host", "local", "workflow-host")
+
+    database = IdempotencyDatabase()
+    run_keys = LocalRunTokenKeys.generate("local", "test")
+    client = TestClient(app.create())
+    client.app.state.connection_factory = database.connect
+    client.app.state.service_validator = WorkflowHostValidator()
+    client.app.state.run_token_keys = run_keys
+    case_id = new_id(IdPrefix.CASE)
+    body = {
+        "caseId": case_id,
+        "decisionType": "hello-decision@1",
+        "workflow": "hello-request@1",
+    }
+
+    def open_run(
+        cursor: object,
+        writer: object,
+        clock: object,
+        keys: LocalRunTokenKeys,
+        requested_case: str,
+        config: dict[str, object],
+        workflow: str,
+        agent: None,
+        budgets: dict[str, object],
+        actor: dict[str, str],
+        *,
+        decision_types: dict[tuple[str, int], dict[str, object]],
+        request_id: str | None = None,
+    ) -> tuple[str, str]:
+        run_id = new_id(IdPrefix.RUN)
+        token = issue(
+            RunTokenClaims(
+                run_id,
+                requested_case,
+                "hello-decision@1",
+                workflow,
+                None,
+                AccessScope(frozenset({"unit-a"}), DataClass.DC1, frozenset()),
+            ),
+            keys,
+        )
+        return run_id, token
+
+    monkeypatch.setattr(routes.runs, "open_run", open_run)
+    headers = {
+        "Authorization": "Bearer " + "test-token",
+        "Idempotency-Key": "key-12345678",
+    }
+    original = client.post("/internal/v1/runs", headers=headers, json=body)
+    assert original.status_code == 201
+    claims = verify(original.json()["runToken"], run_keys, now=datetime.now(UTC))
+
+    replay = client.post("/internal/v1/runs", headers=headers, json=body)
+    assert replay.status_code == 201
+    assert replay.json() == original.json()
+    replay_claims = verify(replay.json()["runToken"], run_keys, now=datetime.now(UTC))
+    assert replay_claims.run_id == claims.run_id
+
+    invalid_conflict = client.post(
+        "/internal/v1/runs",
+        headers=headers,
+        json={**body, "agent": "hello-agent@1"},
+    )
+    assert invalid_conflict.status_code == 422
+    assert invalid_conflict.json()["type"] == "urn:problem:idempotency-conflict"
+
+    conflict = client.post(
+        "/internal/v1/runs",
+        headers=headers,
+        json={**body, "workflow": "other-workflow@1"},
+    )
+    assert conflict.status_code == 422
+    assert conflict.json()["type"] == "urn:problem:idempotency-conflict"
+    assert claims.case_id == case_id
+
+    database.locked = True
+    in_progress = client.post("/internal/v1/runs", headers=headers, json=body)
+    database.locked = False
+    assert in_progress.status_code == 409
+    assert in_progress.json()["type"] == "urn:problem:request-in-progress"
+
+    refused_key = {"Authorization": headers["Authorization"], "Idempotency-Key": "key-87654321"}
+    monkeypatch.setattr(
+        routes.runs,
+        "open_run",
+        Mock(side_effect=ContentFreeError("refused:suspended")),
+    )
+    refused = client.post("/internal/v1/runs", headers=refused_key, json=body)
+    assert refused.status_code == 409
+    assert refused.json()["type"] == "urn:problem:refused:suspended"
+
+    monkeypatch.setattr(routes.runs, "open_run", open_run)
+    retried = client.post("/internal/v1/runs", headers=refused_key, json=body)
+    assert retried.status_code == 201

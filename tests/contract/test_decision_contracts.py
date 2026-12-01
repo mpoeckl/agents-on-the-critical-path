@@ -466,3 +466,10 @@ def test_run_requires_decision_type(filename: str, registry: Registry[Any]) -> N
     assert not check.is_valid(run)
     del run["decisionType"]
     assert not check.is_valid(run)
+
+
+def test_open_run_does_not_require_input_snapshot_hash(registry: Registry[Any]) -> None:
+    run = load_json(DECISION / "examples/run.rules-only.json")
+
+    assert validator("run", registry).is_valid(run)
+    assert "inputSnapshotHash" not in run

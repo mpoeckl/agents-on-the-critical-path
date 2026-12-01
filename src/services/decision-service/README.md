@@ -17,13 +17,42 @@ Holds the authoritative state of every decision and offers the Decision API and 
 - Labels of generated content from every input of its run; audit exports with scope, as-of time, chain heads and ledger anchor
 - Event stream for client applications; notification requests through the outbox
 
-## Starting the skeleton
+## Decision API foundations
+
+The Decision API provides scoped case and run reads, released decision type
+configuration, emergency switches, agent and rule-set listings, and the SSE event
+stream. User tokens supply organisational units and clearance. Internal run
+registration accepts only `workflow-host` and `evaluation-runner` for opening,
+renewing and submitting runs; only `workflow-host` can read open run requests.
+
+| Method | Internal route | Permission |
+| --- | --- | --- |
+| `POST` | `/internal/v1/runs` | `workflow-host`, `evaluation-runner` |
+| `POST` | `/internal/v1/runs/{runId}/token` | `workflow-host`, `evaluation-runner` |
+| `POST` | `/internal/v1/runs/{runId}/proposals` | `workflow-host`, `evaluation-runner` |
+| `GET` | `/internal/v1/cases/{caseId}/run-requests` | `workflow-host` |
+
+`DECISION_TYPES_DIRECTORY` selects released decision types (default
+`config/decision-types`), `CONFIG_DIRECTORY` selects the configuration root
+(default `config`), and `CONTRACTS_DIRECTORY` selects the local contracts
+(default `contracts`). `RUN_TOKEN_PRIVATE_KEY_FILE`, `RUN_TOKEN_ENVIRONMENT`
+and `RUN_TOKEN_KEY_ID` configure the local run-token signing key. User token
+validation uses `ENTRA_TENANT_ID`, `USER_TOKEN_ISSUER` and
+`USER_TOKEN_AUDIENCE`. Internal token validation uses
+`SERVICE_TOKEN_AUDIENCE` and `SERVICE_ACCOUNT_UNITS`, a JSON object mapping
+fully qualified Kubernetes service-account names to deployment units.
+
+The service starts without a database, configuration directory or run-token key.
+Readiness remains false until the database and released configuration are
+available. Background intervals are configured by
+`EVENT_SEQUENCE_INTERVAL_SECONDS` and `PURGE_INTERVAL_SECONDS`; event retention
+uses `EVENT_RETENTION_DAYS`.
 
 Run `uv run --package decision-service python -m decision_service` from the repository
 root. `PORT` sets the listening port (default `8000`). `/healthz` reports process
-health and `/readyz` checks the database when `DATABASE_CONNECTION_STRING` is set;
-there is no default connection string. Supply it securely through the environment
-and use an identity-based database connection. The Decision API router is empty.
+health and `/readyz` checks the database and released configuration. Set
+`DATABASE_CONNECTION_STRING` securely and use an identity-based database
+connection.
 `DATABASE_LOGIN_TIMEOUT_SECONDS` sets the positive login timeout in seconds
 (default `5`); invalid values cause the readiness check to fail.
 
