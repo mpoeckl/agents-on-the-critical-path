@@ -33,6 +33,10 @@ commit together. The event sequencer uses an exclusive application lock to assig
 positions to committed, unpositioned rows; the stream state retains the purge
 watermark. Event positions below the watermark cannot be resumed.
 
+Event inserts must be unpositioned, use the source and event types allowed for the
+authenticated writing unit, and match an audit record in the same transaction.
+Only the sequencer assigns positions.
+
 Run outcome inserts lock the run before writing the outcome. If both the run and
 its outcome record an input snapshot hash, the database refuses different hashes
 whether the outcome or the proposal is recorded first.

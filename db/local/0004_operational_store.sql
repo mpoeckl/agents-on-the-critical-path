@@ -303,6 +303,78 @@ BEGIN
 END
 GO
 
+-- Ledger metadata exposes committed transactions only; an uncommitted audit row
+-- visible under a read-committed lock belongs to this transaction.
+CREATE OR ALTER TRIGGER ops.check_decision_event_insert ON ops.decision_event
+WITH EXECUTE AS OWNER
+AFTER INSERT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @unit nvarchar(63);
+    SELECT @unit = unit FROM log.unit_principal WHERE login_name = ORIGINAL_LOGIN();
+
+    IF @unit IS NULL OR @unit NOT IN (N'workflow-host', N'decision-service')
+        THROW 51000, 'refused:event-writer', 1;
+
+    IF EXISTS (
+        SELECT 1 FROM inserted AS i
+        WHERE i.position IS NOT NULL
+          OR i.source COLLATE Latin1_General_100_BIN2
+              <> CONCAT(N'urn:', @unit) COLLATE Latin1_General_100_BIN2
+          OR DATALENGTH(i.source) <> DATALENGTH(CONCAT(N'urn:', @unit))
+          OR DATALENGTH(i.event_type) <> 2 * LEN(i.event_type)
+          OR i.event_type COLLATE Latin1_General_100_BIN2 NOT IN (
+              N'case.opened', N'case.updated', N'case.escalated', N'case.closed',
+              N'proposal.versioned', N'proposal.superseded', N'decision.queued',
+              N'decision.approved', N'decision.consented', N'decision.rejected',
+              N'decision.rechecked', N'decision.expired', N'decision.escalated',
+              N'decision.closed', N'handoff.issued', N'handoff.invalidated',
+              N'readback.observed', N'reconciliation.recorded',
+              N'reconciliation.reason-recorded', N'reconciliation.confirmed',
+              N'deviation.disposed', N'action.requested', N'action.accepted',
+              N'action.refused', N'action.unknown', N'action.status-queried',
+              N'action.cancel-requested', N'action.cancelled', N'action.expired',
+              N'action.converted'
+          )
+          OR NOT EXISTS (
+              SELECT 1 FROM log.event_type_writer AS w
+              WHERE w.unit = @unit AND w.event_type COLLATE Latin1_General_100_BIN2
+                  = i.event_type COLLATE Latin1_General_100_BIN2
+          )
+          OR NOT EXISTS (
+              SELECT 1
+              FROM log.audit_record AS a WITH (READCOMMITTEDLOCK)
+              WHERE a.record_id COLLATE Latin1_General_100_BIN2
+                      = i.event_id COLLATE Latin1_General_100_BIN2
+                AND DATALENGTH(a.record_id) = DATALENGTH(i.event_id)
+                AND a.event_type COLLATE Latin1_General_100_BIN2
+                      = i.event_type COLLATE Latin1_General_100_BIN2
+                AND a.zone = N'local'
+                AND TRY_CONVERT(datetimeoffset(7), a.recorded_at) = i.occurred_at
+                AND NOT EXISTS (
+                    SELECT CONVERT(varbinary(max), i.case_id),
+                           CONVERT(varbinary(max), i.decision_id),
+                           CONVERT(varbinary(max), i.run_id),
+                           CONVERT(varbinary(max), i.action_id),
+                           i.version, CONVERT(varbinary(max), i.state)
+                    EXCEPT
+                    SELECT CONVERT(varbinary(max), a.case_id),
+                           CONVERT(varbinary(max), a.decision_id),
+                           CONVERT(varbinary(max), a.run_id),
+                           CONVERT(varbinary(max), a.action_id),
+                           a.version, CONVERT(varbinary(max), a.to_state)
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM sys.database_ledger_transactions AS t
+                    WHERE t.transaction_id = a.ledger_start_transaction_id
+                )
+          )
+    )
+        THROW 51000, 'refused:event-record', 1;
+END
+GO
+
 IF OBJECT_ID(N'ops.stream_state', N'U') IS NULL
 BEGIN
     CREATE TABLE ops.stream_state (

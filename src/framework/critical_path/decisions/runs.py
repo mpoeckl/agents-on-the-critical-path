@@ -145,18 +145,29 @@ def open_run(
     budgets: dict[str, object],
     actor: dict[str, str],
     *,
+    decision_types: dict[tuple[str, int], dict[str, Any]],
     request_id: str | None = None,
 ) -> tuple[str, str]:
-    """Register a run with trusted scope and budgets under sections 4.6 and 4.13."""
+    """Register a run from released configuration and trusted budgets, sections 4.6 and 4.13."""
+    try:
+        type_id, version = decision_type["id"], decision_type["version"]
+        if not isinstance(type_id, str) or type(version) is not int:
+            raise KeyError
+        selected_config = decision_types[(type_id, version)]
+        current_config = max(
+            (config for (name, _), config in decision_types.items() if name == type_id),
+            key=lambda config: config["version"],
+        )
+    except (KeyError, TypeError, ValueError):
+        raise ContentFreeError("validation") from None
     case = _lock_case(cursor, case_id)
     if case[0] == "Closed":
         raise ContentFreeError("state-conflict")
-    type_id = decision_type["id"]
     if str(case[1]).split("@", 1)[0] != type_id:
         raise ContentFreeError("state-conflict")
     decision_id: str | None = None
     # Mapping names do not specify clearance or restrictions; DC1 is the safe lower bound.
-    units = {str(case[2])} if "unit" in decision_type["approverMapping"]["attributes"] else set()
+    units = {str(case[2])} if "unit" in selected_config["approverMapping"]["attributes"] else set()
     scope = AccessScope(frozenset(units), DataClass.DC1, frozenset())
     if request_id is not None:
         request = cursor.execute(
@@ -176,10 +187,10 @@ def open_run(
             scope = _decode_scope(request[2])
     if decision_id is not None:
         _lock_decision(cursor, case_id, decision_id)
-    if switches.get(cursor, decision_type, lock=True).suspended:
+    if switches.get(cursor, current_config, lock=True).suspended:
         raise ContentFreeError("refused:suspended")
     run_id = new_id(IdPrefix.RUN)
-    reference = f"{type_id}@{decision_type['version']}"
+    reference = f"{type_id}@{version}"
     now = clock.now()
     claims = RunTokenClaims(run_id, case_id, reference, workflow, agent, scope)
     token = issue(claims, keys, now=now)

@@ -99,7 +99,7 @@ def settle(
     outcome: str,
     actor: dict[str, str],
 ) -> bool:
-    """Settle a case only after all decisions and run requests end, section 5.6."""
+    """Settle only after decisions, requests and their in-flight runs end, section 5.6."""
     if decision_state not in _FINAL_STATES or (
         decision_state == "Closed" and outcome not in _CLOSED_OUTCOMES
     ):
@@ -118,7 +118,11 @@ def settle(
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM ops.decision WHERE case_id = ? "
         "AND state NOT IN ('Closed', 'Rejected', 'Expired', 'Escalated')) "
         "OR EXISTS (SELECT 1 FROM ops.run_request WHERE case_id = ? AND run_id IS NULL) "
+        "OR EXISTS (SELECT 1 FROM ops.run r WHERE r.case_id = ? "
+        "AND NOT EXISTS (SELECT 1 FROM ops.run_outcome o WHERE o.run_id = r.run_id) "
+        "AND NOT EXISTS (SELECT 1 FROM ops.proposal_version p WHERE p.run_id = r.run_id)) "
         "THEN 1 ELSE 0 END",
+        case_id,
         case_id,
         case_id,
     ).fetchone()

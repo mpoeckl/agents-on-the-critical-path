@@ -1,5 +1,6 @@
 """Verify the operational decision store with real SQL roles (sections 5.2 and 15.7)."""
 
+import copy
 import json
 import threading
 from collections.abc import Callable
@@ -80,8 +81,11 @@ def _open_run(
     decision_type: dict[str, Any],
     *,
     request_id: str | None = None,
+    decision_types: dict[tuple[str, int], dict[str, Any]] | None = None,
 ) -> str:
     clock = ManualClock(NOW)
+    if decision_types is None:
+        decision_types = {(decision_type["id"], decision_type["version"]): decision_type}
     run_id, _ = runs.open_run(
         connection.cursor(),
         AuditWriter(clock),
@@ -94,6 +98,7 @@ def _open_run(
         {},
         ACTOR,
         request_id=request_id,
+        decision_types=decision_types,
     )
     connection.commit()
     return run_id
@@ -159,6 +164,188 @@ def test_workflow_host_cannot_write_authoritative_tables(
     with pytest.raises(mssql_python.Error, match="(?i)permission"):
         cursor.execute(f"INSERT INTO ops.[{table}] DEFAULT VALUES")
     connection.rollback()
+
+
+@pytest.mark.parametrize("unit", ["workflow-host", "decision-service"])
+def test_writers_cannot_forge_positioned_event(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    unit: str,
+) -> None:
+    """Only the sequencer may assign stream positions (section 15.4)."""
+    connection = unit_sql_connections[unit]()
+    case_id = new_id("case")
+    decision_id = new_id("dec") if unit == "decision-service" else None
+    event_type = "decision.queued" if decision_id else "case.opened"
+    record = AuditWriter(ManualClock(NOW)).append(
+        connection.cursor(),
+        AuditRecord(
+            chain_id=decision_id or case_id,
+            event_type=event_type,
+            zone="local",
+            correlation_id=new_id("cor"),
+            case_id=case_id,
+            decision_id=decision_id,
+            actor={"type": "system", "ref": unit},
+            to_state="AwaitingDecision" if decision_id else "Open",
+            versions={},
+            evidence=(),
+            outcome="queued" if decision_id else "opened",
+        ),
+    )
+    with pytest.raises(mssql_python.Error):
+        connection.cursor().execute(
+            "INSERT INTO ops.decision_event "
+            "(event_id, event_type, source, occurred_at, case_id, decision_id, "
+            "state, state_sequence, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 999999999)",
+            record.record_id,
+            event_type,
+            f"urn:{unit}",
+            NOW.isoformat(),
+            case_id,
+            decision_id,
+            "AwaitingDecision" if decision_id else "Open",
+            1 if decision_id else None,
+        )
+    connection.rollback()
+    cursor = sql_connections().cursor()
+    assert (
+        cursor.execute(
+            "SELECT COUNT(*) FROM ops.decision_event WHERE event_id = ?", record.record_id
+        ).fetchone()[0]
+        == 0
+    )
+
+
+@pytest.mark.parametrize("forgery", ["no-audit", "source", "event-type", "case"])
+def test_workflow_host_cannot_forge_event_metadata(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    forgery: str,
+) -> None:
+    """Bind event metadata to its writer and transactional audit (sections 5.2 and 6.4)."""
+    connection = unit_sql_connections["workflow-host"]()
+    case_id = new_id("case")
+    event_id = new_id("ar")
+    if forgery != "no-audit":
+        record = AuditWriter(ManualClock(NOW)).append(
+            connection.cursor(),
+            AuditRecord(
+                chain_id=case_id,
+                event_type="case.opened",
+                zone="local",
+                correlation_id=new_id("cor"),
+                case_id=case_id,
+                actor={"type": "system", "ref": "workflow-host"},
+                to_state="Open",
+                versions={},
+                evidence=(),
+                outcome="opened",
+            ),
+        )
+        event_id = record.record_id
+    with pytest.raises(mssql_python.Error):
+        connection.cursor().execute(
+            "INSERT INTO ops.decision_event "
+            "(event_id, event_type, source, occurred_at, case_id, state) "
+            "VALUES (?, ?, ?, ?, ?, 'Open')",
+            event_id,
+            "decision.queued" if forgery == "event-type" else "case.opened",
+            "urn:decision-service" if forgery == "source" else "urn:workflow-host",
+            NOW.isoformat(),
+            new_id("case") if forgery == "case" else case_id,
+        )
+    connection.rollback()
+
+
+def test_submission_cannot_downgrade_run_decision_type(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Bind the proposal to the decision type version of its run (section 5.2)."""
+    case_id = _new_case(unit_sql_connections)
+    newer = copy.deepcopy(decision_types[("hello-decision", 1)])
+    newer["version"] = 2
+    decision_types[("hello-decision", 2)] = newer
+    service = unit_sql_connections["decision-service"]()
+    run_id = _open_run(service, case_id, newer)
+    submission = _proposal()
+    with pytest.raises(ContentFreeError, match="validation|state-conflict"):
+        _submit(service, run_id, submission, decision_types, Cancellations())
+    submission["versions"]["decisionType"] = "hello-decision@2"
+    accepted = _submit(service, run_id, submission, decision_types, Cancellations())
+    assert accepted["versions"]["decisionType"] == "hello-decision@2"
+
+
+def test_current_release_switches_apply_to_older_run_version(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Apply current switch defaults even to an older run version (section 13.4)."""
+    case_id = _new_case(unit_sql_connections)
+    service = unit_sql_connections["decision-service"]()
+    older = decision_types[("hello-decision", 1)]
+    run_id = _open_run(service, case_id, older)
+    newer = copy.deepcopy(older)
+    newer["version"] = 2
+    newer["switches"]["suspended"] = True
+    decision_types[("hello-decision", 2)] = newer
+    with pytest.raises(ContentFreeError, match="suspended|state-conflict"):
+        _open_run(service, case_id, older, decision_types=decision_types)
+    service.rollback()
+    with pytest.raises(ContentFreeError, match="suspended|state-conflict"):
+        _submit(service, run_id, _proposal(), decision_types, Cancellations())
+
+
+def test_case_settlement_waits_for_taken_inflight_run(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Do not settle while a taken run request is still in flight (section 5.6)."""
+    case_id = _new_case(unit_sql_connections)
+    service = unit_sql_connections["decision-service"]()
+    clock = ManualClock(NOW)
+    request_id = runs.request_run(service.cursor(), clock, case_id, "supersession")
+    service.commit()
+    run_id = _open_run(
+        service, case_id, decision_types[("hello-decision", 1)], request_id=request_id
+    )
+    assert not cases.settle(
+        service.cursor(),
+        AuditWriter(clock),
+        clock,
+        case_id,
+        "Escalated",
+        "no-supported-option",
+        ACTOR,
+    )
+    service.commit()
+    admin = sql_connections()
+    assert (
+        admin.cursor()
+        .execute("SELECT state FROM ops.[case] WHERE case_id = ?", case_id)
+        .fetchone()[0]
+        == "Open"
+    )
+    admin.rollback()
+    workflow = unit_sql_connections["workflow-host"]()
+    workflow.cursor().execute(
+        "INSERT INTO ops.run_outcome (run_id, outcome, ended_at, input_snapshot_hash) "
+        "VALUES (?, 'completed', ?, NULL)",
+        run_id,
+        NOW.isoformat(),
+    )
+    workflow.commit()
+    assert cases.settle(
+        service.cursor(),
+        AuditWriter(clock),
+        clock,
+        case_id,
+        "Escalated",
+        "no-supported-option",
+        ACTOR,
+    )
+    service.commit()
 
 
 def test_case_and_both_records_roll_back_together(

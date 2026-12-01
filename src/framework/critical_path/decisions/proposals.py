@@ -194,7 +194,7 @@ def _submit(
         versions = body["versions"]
         config = _config(versions["decisionType"], decision_types)
         if (
-            str(run_type).rpartition("@")[0] != config["id"]
+            versions["decisionType"] != run_type
             or str(case_type).rpartition("@")[0] != config["id"]
             or versions["workflow"] != workflow
             or versions.get("agent") != agent

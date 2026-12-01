@@ -1,5 +1,6 @@
 """Focused tests of cases, run registration and switches."""
 
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import Mock
@@ -61,6 +62,9 @@ def test_case_settlement_waits_for_pending_work(clock: ManualClock, monkeypatch:
         {"type": "workload", "ref": "decision-service"},
     )
     assert len(cursor.calls) == 2
+    assert "ops.run r" in cursor.calls[1][0]
+    assert "ops.run_outcome" in cursor.calls[1][0]
+    assert "ops.proposal_version" in cursor.calls[1][0]
     record.assert_not_called()
 
 
@@ -162,6 +166,7 @@ def test_run_uses_requested_scope_and_renewal_keeps_claims(
         None,
         {"maxCalls": 3},
         {"type": "workload", "ref": "decision-service"},
+        decision_types={("hello-decision", 1): decision_type},
         request_id="request",
     )
     claims = verify(token, keys, now=clock.now())
@@ -198,6 +203,7 @@ def test_suspended_type_refuses_run(clock: ManualClock, decision_type: dict[str,
             None,
             {},
             {"type": "workload", "ref": "decision-service"},
+            decision_types={("hello-decision", 1): decision_type},
         )
     assert not any("INSERT INTO ops.run " in sql for sql, _ in cursor.calls)
 
@@ -220,10 +226,88 @@ def test_event_run_scope_does_not_invent_mapping_attributes(
         None,
         {},
         {"type": "system", "ref": "decision-service"},
+        decision_types={("hello-decision", 1): decision_type},
     )
     assert verify(token, keys, now=clock.now()).access_scope == AccessScope(
         frozenset(), DataClass.DC1, frozenset()
     )
+
+
+def test_run_uses_current_release_switches_not_old_release(
+    clock: ManualClock, decision_type: dict[str, Any]
+) -> None:
+    current = deepcopy(decision_type)
+    current["version"] = 2
+    current["switches"]["suspended"] = True
+    cursor = Cursor([("Open", "hello-decision@1", "unit-a", new_id(IdPrefix.CORRELATION)), None])
+    with pytest.raises(ContentFreeError, match="refused:suspended"):
+        runs.open_run(
+            cursor,
+            AuditWriter(clock),
+            clock,
+            LocalRunTokenKeys.generate("test", "key"),
+            new_id(IdPrefix.CASE),
+            decision_type,
+            "workflow@1",
+            None,
+            {},
+            {"type": "system", "ref": "decision-service"},
+            decision_types={("hello-decision", 1): decision_type, ("hello-decision", 2): current},
+        )
+    assert not any("INSERT INTO ops.run " in sql for sql, _ in cursor.calls)
+
+
+def test_run_uses_released_scope_and_recorded_switch_override(
+    clock: ManualClock, decision_type: dict[str, Any], monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(runs.events, "record", Mock())
+    forged = deepcopy(decision_type)
+    forged["approverMapping"]["attributes"] = ["unit"]
+    decision_type["approverMapping"]["attributes"] = []
+    current = deepcopy(decision_type)
+    current["version"] = 2
+    current["switches"]["suspended"] = True
+    cursor = Cursor(
+        [("Open", "hello-decision@1", "unit-a", new_id(IdPrefix.CORRELATION)), (1, 1, 1, 0)]
+    )
+    keys = LocalRunTokenKeys.generate("test", "key")
+    _, token = runs.open_run(
+        cursor,
+        AuditWriter(clock),
+        clock,
+        keys,
+        new_id(IdPrefix.CASE),
+        forged,
+        "workflow@1",
+        None,
+        {},
+        {"type": "system", "ref": "decision-service"},
+        decision_types={("hello-decision", 1): decision_type, ("hello-decision", 2): current},
+    )
+    claims = verify(token, keys, now=clock.now())
+    assert claims.decision_type == "hello-decision@1"
+    assert not claims.access_scope.organisational_units
+
+
+def test_unreleased_run_configuration_is_refused(
+    clock: ManualClock, decision_type: dict[str, Any]
+) -> None:
+    cursor = Cursor([])
+    with pytest.raises(ContentFreeError, match="validation"):
+        runs.open_run(
+            cursor,
+            AuditWriter(clock),
+            clock,
+            LocalRunTokenKeys.generate("test", "key"),
+            new_id(IdPrefix.CASE),
+            decision_type,
+            "workflow@1",
+            None,
+            {},
+            {"type": "system", "ref": "decision-service"},
+            decision_types={},
+        )
+    assert not cursor.calls
 
 
 def test_renewal_refuses_a_finished_run(clock: ManualClock) -> None:

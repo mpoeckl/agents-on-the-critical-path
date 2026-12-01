@@ -175,3 +175,50 @@ def test_submit_locks_run_before_reading_input_labels(monkeypatch: pytest.Monkey
             clock,
             None,  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.parametrize("submitted_version", [1, 3])
+def test_submission_cannot_change_trusted_run_decision_type_version(
+    submitted_version: int,
+) -> None:
+    class Cursor:
+        def __init__(self) -> None:
+            self.statements: list[str] = []
+
+        def execute(self, operation: str, *parameters: object) -> "Cursor":
+            self.statements.append(operation)
+            return self
+
+        def fetchone(self) -> tuple[Any, ...] | None:
+            sql = self.statements[-1]
+            if "FROM ops.run" in sql:
+                return ("case-id", "hello-decision@2", None, "hello-request@1", "hello-explorer@1")
+            if "FROM ops.[case]" in sql:
+                return ("hello-decision@1", "unit", "cor-id", "Open")
+            if "FROM ops.proposal_version" in sql:
+                return None
+            raise AssertionError("Unexpected query")
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return []
+
+    cursor = Cursor()
+    proposal = example()
+    proposal["versions"]["decisionType"] = f"hello-decision@{submitted_version}"
+    configs = {
+        ("hello-decision", version): {"id": "hello-decision", "version": version}
+        for version in (1, 2, 3)
+    }
+    clock = ManualClock(datetime(2026, 11, 30, tzinfo=UTC))
+    with pytest.raises(ContentFreeError, match="validation"):
+        _submit(
+            cursor,
+            "run-id",
+            proposal,
+            configs,
+            CONTRACTS,
+            AuditWriter(clock),
+            clock,
+            None,  # type: ignore[arg-type]
+        )
+    assert not any(sql.startswith("INSERT") for sql in cursor.statements)
