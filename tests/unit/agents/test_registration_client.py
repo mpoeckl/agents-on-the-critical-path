@@ -62,6 +62,7 @@ def test_registration_requests_and_responses(tmp_path) -> None:
     assert registration.submit("run-id", proposal) == {"version": 1}
     assert registration.open_requests("case-id") == [{"requestId": "request-id"}]
     assert registration.report_object_changes({"object-id": "2"}) == 2
+    assert registration.report_source_changes({"source-id": "2", "withdrawn": None}) == 2
     assert seen == [
         (
             "POST",
@@ -78,6 +79,12 @@ def test_registration_requests_and_responses(tmp_path) -> None:
         ("POST", "/internal/v1/runs/run-id/proposals", proposal, ""),
         ("GET", "/internal/v1/cases/case-id/run-requests", None, ""),
         ("POST", "/internal/v1/object-changes", {"objects": {"object-id": "2"}}, ""),
+        (
+            "POST",
+            "/internal/v1/source-changes",
+            {"sources": {"source-id": "2", "withdrawn": None}},
+            "",
+        ),
     ]
     assert "label" not in seen[0][2]
 

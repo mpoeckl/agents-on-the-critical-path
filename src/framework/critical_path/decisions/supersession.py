@@ -24,6 +24,7 @@ def supersede(
     writer: AuditWriter,
     clock: Clock,
     cancellations: ActionCancellations,
+    expected_version: int | None = None,
 ) -> str:
     """Supersede an open version before its commit is observed, section 5.2."""
     cursor = connection.cursor()
@@ -35,6 +36,7 @@ def supersede(
             writer=writer,
             clock=clock,
             cancellations=cancellations,
+            expected_version=expected_version,
         )
         connection.commit()
         return request_id
@@ -51,6 +53,7 @@ def supersede_with_cursor(
     writer: AuditWriter,
     clock: Clock,
     cancellations: ActionCancellations,
+    expected_version: int | None = None,
 ) -> str:
     """Supersede an open version without owning its transaction, section 5.2."""
     if reason not in {"supersession", "correction"}:
@@ -82,6 +85,16 @@ def supersede_with_cursor(
         or not isinstance(version, int)
     ):
         raise ContentFreeError("state-conflict")
+    if expected_version is not None:
+        if version != expected_version:
+            raise ContentFreeError("state-conflict")
+        current = cursor.execute(
+            "SELECT status FROM ops.proposal_version WHERE decision_id = ? AND version = ?",
+            decision_id,
+            version,
+        ).fetchone()
+        if current is None or current[0] != "current":
+            raise ContentFreeError("state-conflict")
     if state in {"HandedOff", "CommittedWithDeviation"}:
         handoff = cursor.execute(
             "SELECT handoff_id, evidence_hash FROM ops.handoff "
@@ -216,6 +229,16 @@ def supersede_dependants(
         raise ContentFreeError("refused:invalid-arguments")
     if not changed_objects and not changed_sources:
         return 0
+    if (
+        changed_objects
+        and changed_sources
+        and 3 * (len(changed_objects) + len(changed_sources)) > 2100
+    ):
+        return supersede_dependants(
+            connection, writer, objects=changed_objects, clock=clock, cancellations=cancellations
+        ) + supersede_dependants(
+            connection, writer, sources=changed_sources, clock=clock, cancellations=cancellations
+        )
     object_items = tuple(changed_objects.items())
     source_items = tuple(changed_sources.items())
     batch_count = max(
@@ -251,11 +274,14 @@ def supersede_dependants(
             parameters.append(source)
         else:
             predicates.append(
-                "(dep.kind = 'source' AND dep.reference = ? AND dep.source_version <> ?)"
+                "(dep.kind = 'source' AND dep.reference = ? AND "
+                "(dep.source_version COLLATE Latin1_General_100_BIN2 <> "
+                "? COLLATE Latin1_General_100_BIN2 OR "
+                "DATALENGTH(dep.source_version) <> DATALENGTH(CAST(? AS nvarchar(255)))))"
             )
-            parameters.extend((source, source_version))
+            parameters.extend((source, source_version, source_version))
     query = (  # noqa: S608
-        "SELECT DISTINCT d.decision_id FROM ops.decision AS d "  # noqa: S608
+        "SELECT DISTINCT d.decision_id, d.current_version FROM ops.decision AS d "  # noqa: S608
         "JOIN ops.proposal_dependency AS dep ON dep.decision_id = d.decision_id "
         "AND dep.version = d.current_version JOIN ops.proposal_version AS pv "
         "ON pv.decision_id = d.decision_id AND pv.version = d.current_version "
@@ -273,6 +299,8 @@ def supersede_dependants(
         connection.rollback()
         count = 0
         for row in rows:
+            if not isinstance(row[1], int):
+                raise ContentFreeError("refused:database-error")
             try:
                 supersede(
                     connection,
@@ -281,6 +309,7 @@ def supersede_dependants(
                     writer=writer,
                     clock=clock,
                     cancellations=cancellations,
+                    expected_version=row[1],
                 )
                 count += 1
             except ContentFreeError as error:

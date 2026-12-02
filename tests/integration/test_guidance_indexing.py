@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import mssql_python
@@ -257,6 +258,48 @@ def test_failed_report_retries_batch(
     )
     assert reports.calls == [{object_id: "2"}, {object_id: "2"}]
     assert _versions(tool_gateway_sql_connections, object_id) == ["2"]
+
+
+def test_retry_reports_a_document_no_longer_returned(
+    guidance: tuple[str, str],
+    tool_gateway_sql_connections: Factory,
+    sample_committer_sql_connections: Factory,
+    connector_client_for: Callable[[str], ConnectorClient],
+    embeddings: EmbeddingModel,
+    role: ModelRole,
+) -> None:
+    unit, object_id = guidance
+    connector = connector_client_for("tool-gateway")
+    index_documents(
+        tool_gateway_sql_connections, connector, embeddings, [(object_id, unit, ())], role=role
+    )
+    _commit(sample_committer_sql_connections, object_id, {"withdrawn": True})
+    reports = Reports()
+    reports.fail = True
+    with patch.object(connector, "read", return_value=[]):
+        with pytest.raises(RuntimeError):
+            index_pass(
+                tool_gateway_sql_connections,
+                connector,
+                embeddings,
+                role,
+                reports,
+                now=datetime.now(UTC),
+            )
+        reports.fail = False
+        assert (
+            index_pass(
+                tool_gateway_sql_connections,
+                connector,
+                embeddings,
+                role,
+                reports,
+                now=datetime.now(UTC),
+            )
+            == 1
+        )
+    assert reports.calls == [{object_id: None}, {object_id: None}]
+    assert _versions(tool_gateway_sql_connections, object_id) == []
 
 
 def test_reference_change_is_skipped(

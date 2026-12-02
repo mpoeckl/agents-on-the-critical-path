@@ -59,15 +59,14 @@ def index_pass(
         for change in batch.changes:
             if change.source_system != "sample-guidance":
                 continue
-            reports.update(
-                index_documents(
-                    connection_factory,
-                    connector,
-                    embeddings,
-                    [(change.object_id, change.organisational_unit, change.label.restrictions)],
-                    role=role,
-                )
+            result = index_documents(
+                connection_factory,
+                connector,
+                embeddings,
+                [(change.object_id, change.organisational_unit, change.label.restrictions)],
+                role=role,
             )
+            reports[change.object_id] = result.get(change.object_id)
             applied += 1
         if reports:
             registration.report_source_changes(reports)
