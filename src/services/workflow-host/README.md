@@ -26,6 +26,8 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 - Receives each labelled connector change in the inbox and stores the feed position in the same transaction. Reports changes without a hand-off reference to `decision-service` for supersession; leaves hand-off commits to read-back. Signal intake is independent of the candidate intake switch.
 - Screens and extracts partner messages in the cloud zone.
 
+The token budget is checked before each model call and bounds its output, but a call can exceed the remaining budget by its input tokens. After a restart, a resumed run repeats the step in progress without the tokens used in that step before the restart; durable token reservations are out of scope.
+
 ## Settings and run command
 
 `DATABASE_CONNECTION_STRING` configures the operational store. `CONFIG_DIRECTORY` selects the configuration root and defaults to `config`; `CONTRACTS_DIRECTORY` selects the contracts and defaults to `contracts`. Readiness requires valid decision types, rule sets, workflow definitions, agent specifications, tool manifests and declarations, and local model roles and profiles. Workflow and agent references and active agents' tool schemas must resolve against this configuration.

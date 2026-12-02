@@ -169,10 +169,7 @@ def execute_run(
     case_id: str,
     subjects: list[str],
     clock: Clock,
-    agents: Mapping[tuple[str, int], AgentSpecification] | None = None,
-    model_clients: Mapping[str, tuple[ChatModel, ModelRole]] | None = None,
-    tool_declarations: dict[str, dict[str, Any]] | None = None,
-    on_agent_failure: Literal["fallback", "escalate", "stop"] | None = None,
+    agent_runtime: AgentRuntimeConfiguration | None = None,
     request_id: str | None = None,
     checkpoint_storage_factory: Callable[[str, str], CheckpointStorage] | None = None,
     _resume_run_id: str | None = None,
@@ -181,16 +178,24 @@ def execute_run(
     """Execute and record a new or already locked resumed run, sections 4.4 and 6.6."""
     if unit not in _UNITS:
         raise ContentFreeError("refused:invalid-arguments")
-    configuration = getattr(registration, "agent_runtime", None)
-    if isinstance(configuration, AgentRuntimeConfiguration):
-        if agents is None:
-            agents = configuration.agents
-        if model_clients is None:
-            model_clients = configuration.model_clients
-        if tool_declarations is None:
-            tool_declarations = deepcopy(dict(configuration.tool_declarations))
-        if on_agent_failure is None:
-            on_agent_failure = configuration.on_agent_failure
+    agents = agent_runtime.agents if agent_runtime is not None else {}
+    model_clients = agent_runtime.model_clients if agent_runtime is not None else {}
+    tool_declarations = (
+        deepcopy(dict(agent_runtime.tool_declarations)) if agent_runtime is not None else {}
+    )
+    on_agent_failure = agent_runtime.on_agent_failure if agent_runtime is not None else None
+    specification = None
+    if definition.agent is not None:
+        specification = next(
+            (
+                value
+                for (name, version), value in agents.items()
+                if f"{name}@{version}" == definition.agent
+            ),
+            None,
+        )
+        if specification is None or specification.model_role not in model_clients:
+            raise ContentFreeError("refused:configuration")
     decision_type = _current_decision_type(decision_types, definition.decision_type)
     type_reference = f"{decision_type['id']}@{decision_type['version']}"
     if _resume_run_id is not None:
@@ -251,23 +256,10 @@ def execute_run(
         finally:
             case_connection.close()
 
-        specification = None
         trigger: object = None
         trigger_label = Label(DataClass.DC1, frozenset())
         run_started_at = None
-        if definition.agent is not None:
-            specification = next(
-                (
-                    value
-                    for (name, version), value in (agents or {}).items()
-                    if f"{name}@{version}" == definition.agent
-                ),
-                None,
-            )
-            if specification is None:
-                raise ContentFreeError("registration-unavailable")
-            if model_clients is None or specification.model_role not in model_clients:
-                raise ContentFreeError("registration-unavailable")
+        if specification is not None:
             connection = connection_factory()
             try:
                 cursor = connection.cursor()
@@ -459,7 +451,7 @@ def execute_run(
                 except (KeyError, TypeError, ValueError):
                     raise ModelCallError("output-invalid") from None
                 if label.data_class.name not in self.role.data_classes:
-                    raise ModelCallError("model-rejected")
+                    raise ModelCallError("refused:data-class")
                 request = {
                     "prompt": specification.prompt if specification else "",
                     "messages": messages,
@@ -603,8 +595,6 @@ def execute_run(
         )
         agent_ports = None
         if specification is not None:
-            if model_clients is None:
-                raise ContentFreeError("registration-unavailable")
             client, role = model_clients[specification.model_role]
             agent_ports = AgentStepPorts(
                 model=_Model(client, role),
@@ -698,10 +688,7 @@ def process_run_requests(
     definitions: Mapping[tuple[str, int], WorkflowDefinition],
     decision_types: Mapping[tuple[str, int], dict[str, Any]],
     clock: Clock,
-    agents: Mapping[tuple[str, int], AgentSpecification] | None = None,
-    model_clients: Mapping[str, tuple[ChatModel, ModelRole]] | None = None,
-    tool_declarations: dict[str, dict[str, Any]] | None = None,
-    on_agent_failure: Literal["fallback", "escalate", "stop"] | None = None,
+    agent_runtime: AgentRuntimeConfiguration | None = None,
     limit: int = 20,
     case_ids: list[str] | None = None,
     checkpoint_storage_factory: Callable[[str, str], CheckpointStorage] | None = None,
@@ -770,10 +757,7 @@ def process_run_requests(
                     case_id=case_id,
                     subjects=subjects,
                     clock=clock,
-                    agents=agents,
-                    model_clients=model_clients,
-                    tool_declarations=tool_declarations,
-                    on_agent_failure=on_agent_failure,
+                    agent_runtime=agent_runtime,
                     checkpoint_storage_factory=checkpoint_storage_factory,
                 )
                 if result.outcome != "run-in-progress" and result.outcome not in {
@@ -797,10 +781,7 @@ def process_run_requests(
                     case_id=case_id,
                     subjects=subjects,
                     clock=clock,
-                    agents=agents,
-                    model_clients=model_clients,
-                    tool_declarations=tool_declarations,
-                    on_agent_failure=on_agent_failure,
+                    agent_runtime=agent_runtime,
                     request_id=request_id,
                     checkpoint_storage_factory=checkpoint_storage_factory,
                 )

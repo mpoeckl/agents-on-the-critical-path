@@ -42,21 +42,6 @@ from fastapi import FastAPI
 _LOGGER = logging.getLogger("workflow_host")
 
 
-class _RunRegistrationWithAgents(RunRegistrationClient):
-    """Carry the run's agent dependencies through intake under sections 4.4 and 4.15."""
-
-    def __init__(
-        self,
-        base_url: str,
-        token_path: str | Path,
-        *,
-        ca_path: str | Path | None,
-        agent_runtime: AgentRuntimeConfiguration,
-    ) -> None:
-        super().__init__(base_url, token_path, ca_path=ca_path)
-        self.agent_runtime = agent_runtime
-
-
 def _database_connection() -> Any:
     connection_string = os.environ.get("DATABASE_CONNECTION_STRING")
     if not connection_string:
@@ -167,9 +152,7 @@ def _run_requests_pass(app: FastAPI) -> None:
         gateway=app.state.gateway_client,
         definitions=app.state.workflow_definitions,
         decision_types=app.state.decision_types,
-        agents=app.state.agents,
-        model_clients=app.state.model_clients,
-        tool_declarations=app.state.tool_declarations,
+        agent_runtime=app.state.agent_runtime,
         clock=SystemClock(),
         checkpoint_storage_factory=lambda run_id, workflow: SqlCheckpointStorage(
             app.state.connection_factory, run_id=run_id, workflow=workflow
@@ -188,6 +171,7 @@ def _intake_pass(app: FastAPI) -> None:
                 decision_types=app.state.decision_types,
                 clock=SystemClock(),
                 holder=app.state.intake_holder,
+                agent_runtime=app.state.agent_runtime,
                 contracts_directory=os.environ.get("CONTRACTS_DIRECTORY", "contracts"),
             )
             is None
@@ -203,6 +187,7 @@ def _resume_pass(app: FastAPI, resume_after_seconds: float) -> None:
         definitions=app.state.workflow_definitions,
         decision_types=app.state.decision_types,
         clock=SystemClock(),
+        agent_runtime=app.state.agent_runtime,
         resume_after_seconds=resume_after_seconds,
     )
 
@@ -291,13 +276,10 @@ def create() -> FastAPI:
     factory = _database_connection if os.environ.get("DATABASE_CONNECTION_STRING") else None
     registration = None
     if os.environ.get("DECISION_SERVICE_URL") and os.environ.get("DECISION_SERVICE_TOKEN_FILE"):
-        registration = _RunRegistrationWithAgents(
+        registration = RunRegistrationClient(
             os.environ["DECISION_SERVICE_URL"],
             os.environ["DECISION_SERVICE_TOKEN_FILE"],
             ca_path=os.environ.get("DECISION_SERVICE_CA_FILE"),
-            agent_runtime=AgentRuntimeConfiguration(
-                agents=agents, model_clients=model_clients, tool_declarations=tool_declarations
-            ),
         )
     gateway = None
     if os.environ.get("TOOL_GATEWAY_URL") and os.environ.get("TOOL_GATEWAY_TOKEN_FILE"):
@@ -326,6 +308,9 @@ def create() -> FastAPI:
     app.state.agents = agents
     app.state.model_clients = model_clients
     app.state.tool_declarations = tool_declarations
+    app.state.agent_runtime = AgentRuntimeConfiguration(
+        agents=agents, model_clients=model_clients, tool_declarations=tool_declarations
+    )
     app.state.configuration_valid = configuration_valid
     app.state.registration_client = registration
     app.state.gateway_client = gateway
