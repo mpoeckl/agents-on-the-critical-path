@@ -235,7 +235,44 @@ def test_fifth_failure_dead_letters_and_appends_audit() -> None:
     assert len(writer.records) == 1
     assert writer.records[0].event_type == "exchange.dead-lettered"
     assert writer.records[0].chain_id == "unit:workflow-host"
+    assert writer.records[0].zone == "local"
+    assert writer.records[0].actor == {"type": "system", "ref": "workflow-host"}
     assert connection.commits == 1
+
+
+def test_cloud_failure_records_workload_actor() -> None:
+    cursor = FakeCursor()
+    connection = FakeConnection(cursor)
+    writer = FakeAuditWriter()
+    assert (
+        inbox.fail(
+            connection,
+            inbox._entry(inbox_row()),
+            writer=writer,  # type: ignore[arg-type]
+            unit="exchange-relay",
+            now=NOW,
+            max_attempts=1,
+            zone="cloud",
+        )
+        == "dead-lettered"
+    )
+    assert writer.records[0].zone == "cloud"
+    assert writer.records[0].actor == {"type": "workload", "ref": "exchange-relay"}
+    assert connection.commits == 1
+
+
+def test_fail_rejects_unknown_zone() -> None:
+    cursor = FakeCursor()
+    with pytest.raises(ContentFreeError, match="refused:invalid-arguments"):
+        inbox.fail(
+            FakeConnection(cursor),
+            inbox._entry(inbox_row()),
+            writer=pytest.fail,  # type: ignore[arg-type]
+            unit="exchange-relay",
+            now=NOW,
+            zone="other",
+        )
+    assert not cursor.operations
 
 
 @pytest.mark.parametrize("lease_seconds", [0, -1, True])
