@@ -147,7 +147,7 @@ tools:
 budgets:
   toolCalls: 8
   rounds: 2
-  wallClockSeconds: 45
+  wallClockSeconds: 240      # a small model on CPU in the inner loop
   tokens: 30000
 secondRoundTriggers: [no_feasible_option]
 accessScope: decision
