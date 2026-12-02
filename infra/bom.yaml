@@ -406,8 +406,8 @@ azureLocal:
     validatedIn:
       - tier-b
   - name: AKS on Azure Local Kubernetes
-    version: 1.31.7
-    source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/create-clusters-bicep
+    version: 1.32.9
+    source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/aks-whats-new-local
     supportEnd: unknown
     owner: Microsoft
     validatedIn:

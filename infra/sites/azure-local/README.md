@@ -35,9 +35,12 @@ value, not an application client ID. Use `ARP` unless the Azure Local
 environment supports the selected mode: Microsoft's
 [MetalLB instructions](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/multi-rack/deploy-load-balancer-cli)
 currently document ARP, not BGP. Specify extension versions available at the
-site. The example's version and address values are placeholders, not a
-validated deployment configuration. If using BGP where supported, platform
-operations must create the required BGP peers separately.
+site. The example uses Kubernetes 1.32.9, listed in Microsoft's
+[Azure Local 2602 release notes](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/aks-whats-new-local);
+the operator must select a version supported by the site's Azure Local release.
+The example's address values are placeholders, not a validated deployment
+configuration. If using BGP where supported, platform operations must create
+the required BGP peers separately.
 
 Platform operations provide Foundry Local, or the vLLM fallback, separately.
 The adapter supplies their HTTPS endpoints but does not deploy model serving:
