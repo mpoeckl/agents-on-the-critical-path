@@ -12,6 +12,7 @@ line="${line//$'\r'/}"
 read -r -a words <<< "$line"
 op="${words[1]:-help}"
 rg="${AZURE_RESOURCE_GROUP:-}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 region_ok() { [[ "$1" =~ ^[a-z0-9]{3,30}$ ]]; }
 size_ok() { [[ "$1" =~ ^Standard_[A-Za-z0-9_]{2,40}$ ]]; }
@@ -35,6 +36,14 @@ Commands (read-only):
 - `/azure evaluate-agents`: runs the hello-v1 agent evaluation on the runner, reports its gate, measures, run time and report file (nothing on Azure)
 - `/azure model-trial <ollama-image-tag> <model> [<model> ...]`: compares candidate models on the runner (nothing on Azure) with the probes of the client profile tests and a first agent tool call, five times each at the default temperature and at 0, and prints pass counts, latency, output speed and digests, to choose a model before it enters the model register
 EOF
+    printf '\nDeployment, test and removal\n\n'
+    for command_file in "$script_dir"/azure-ops.d/*.sh; do
+      [ -f "$command_file" ] || continue
+      [ "$(basename "$command_file")" = "lib.sh" ] && continue
+      usage="$(sed -n '2s/^# Usage: //p' "$command_file")"
+      purpose="$(sed -n '3s/^# //p' "$command_file")"
+      [ -n "$usage" ] && printf -- '- `%s`: %s\n' "$usage" "$purpose"
+    done
     ;;
 
   whoami)
@@ -578,6 +587,13 @@ PY
     ;;
 
   *)
+    if [[ "$op" =~ ^[a-z][a-z0-9-]{1,30}$ ]] && [ -f "$script_dir/azure-ops.d/$op.sh" ]; then
+      if bash "$script_dir/azure-ops.d/$op.sh" "${words[@]:2}"; then
+        exit 0
+      else
+        exit $?
+      fi
+    fi
     echo "Unknown command. Use \`/azure help\`."
     exit 1
     ;;

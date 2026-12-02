@@ -34,6 +34,7 @@ tools:
   - name: ShellCheck
     version: 0.11.0.1
     source: https://pypi.org/project/shellcheck-py/0.11.0.1/
+    digest: sha256:1b274df81de5b000ff78db433e7328b87e52e3c38481c60f8e488c3095beef05
     supportEnd: unknown
     owner: shellcheck-py maintainers
     validatedIn:
@@ -42,6 +43,14 @@ platform: []
 cloudZone: []
 site: []
 cluster: []
-thirdParty: []
+thirdParty:
+  - name: Ollama
+    version: 0.40.19
+    source: docker.io/ollama/ollama:0.40.19
+    digest: sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    supportEnd: unknown
+    owner: Ollama
+    validatedIn:
+      - tier-0
 models: []
 azureLocal: []

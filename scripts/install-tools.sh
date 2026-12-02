@@ -10,11 +10,12 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 install_tool() {
   local name="$1" version="$2" checksum="$3" url="$4" archive_member="$5" version_args="$6"
-  local download="$tmp_dir/$name.download" destination="$bin_dir/$name" output
+  local download="$tmp_dir/$name.download" destination="$bin_dir/$name" output version_pattern
+  version_pattern="${version//./\\.}"
 
   if [ -x "$destination" ]; then
     output="$("$destination" $version_args 2>&1 || true)"
-    if [[ "$output" == *"$version"* ]]; then
+    if [[ "$output" =~ (^|[^[:alnum:].])v?${version_pattern}([^[:alnum:].]|$) ]]; then
       printf '%s %s\n' "$name" "$version"
       return
     fi
@@ -34,7 +35,7 @@ install_tool() {
   fi
   chmod 0755 "$destination"
   output="$("$destination" $version_args 2>&1)"
-  [[ "$output" == *"$version"* ]] || {
+  [[ "$output" =~ (^|[^[:alnum:].])v?${version_pattern}([^[:alnum:].]|$) ]] || {
     echo "Installed $name did not report version $version" >&2
     return 1
   }
