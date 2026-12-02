@@ -47,7 +47,7 @@ EVENT_TYPE_WRITERS: Mapping[str, frozenset[str]] = MappingProxyType(
         "action.requested": frozenset({"action-executor", "workflow-host"}),
         "action.accepted": frozenset({"action-executor"}),
         "action.refused": frozenset({"action-executor"}),
-        "action.unknown": frozenset({"action-executor"}),
+        "action.unknown": frozenset({"action-executor", "boundary-gateway"}),
         "action.status-queried": frozenset({"action-executor"}),
         "action.cancel-requested": frozenset(
             {"action-executor", "decision-service", "workflow-host"}
