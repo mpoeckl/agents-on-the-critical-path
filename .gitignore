@@ -6,4 +6,5 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 *.egg-info/
+.tools/
 deploy/inner-loop/.env

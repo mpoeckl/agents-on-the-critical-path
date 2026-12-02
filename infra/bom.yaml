@@ -1,0 +1,47 @@
+tools:
+  - name: Bicep CLI
+    version: 0.49.2
+    source: https://github.com/Azure/bicep/releases/download/v0.49.2/bicep-linux-x64
+    digest: sha256:0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-0
+  - name: Kustomize
+    version: 5.8.3
+    source: https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz
+    digest: sha256:cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
+    supportEnd: unknown
+    owner: Kubernetes SIG CLI
+    validatedIn:
+      - tier-0
+  - name: kubeconform
+    version: 0.8.0
+    source: https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+    digest: sha256:9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+    supportEnd: unknown
+    owner: kubeconform maintainers
+    validatedIn:
+      - tier-0
+  - name: Flux CLI
+    version: 2.10.1
+    source: https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz
+    digest: sha256:967365ff84aabc97871827ff33713ef0c09f62dd83c18759e3a5e39adcea9285
+    supportEnd: unknown
+    owner: Flux project
+    validatedIn:
+      - tier-0
+  - name: ShellCheck
+    version: 0.11.0.1
+    source: https://pypi.org/project/shellcheck-py/0.11.0.1/
+    supportEnd: unknown
+    owner: shellcheck-py maintainers
+    validatedIn:
+      - tier-0
+platform: []
+cloudZone: []
+site: []
+cluster: []
+thirdParty: []
+models: []
+azureLocal: []
