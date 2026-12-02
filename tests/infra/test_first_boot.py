@@ -525,6 +525,39 @@ def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mo
     assert not list((root / "run").glob("critical-path.*"))
 
 
+def test_metadata_block_inserts_both_firewall_rules(
+    boot_node: tuple[Path, dict[str, str]],
+) -> None:
+    root, env = boot_node
+    assert run_boot(env).returncode == 0
+    fakebin = Path(env["PATH"].split(":")[0])
+    iptables = fakebin / "iptables"
+    iptables.unlink()
+    iptables.write_text(
+        '#!/bin/bash\nprintf "%s\\n" "$*" >>"$FAKE_BOOT_STATE/iptables"\n'
+        '[[ " $* " != *" -C "* ]]\n',
+        encoding="utf-8",
+    )
+    iptables.chmod(0o755)
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(root / "usr/local/sbin/critical-path-metadata-block")],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = Path(env["FAKE_BOOT_STATE"]).joinpath("iptables").read_text().splitlines()
+    expected = []
+    for address in ("169.254.169.254", "168.63.129.16"):
+        for table, chain in (("filter", "FORWARD"), ("raw", "PREROUTING")):
+            rule = f"-s 10.42.0.0/16 -d {address} -j DROP"
+            expected += [
+                f"-w -t {table} -C {chain} {rule}",
+                f"-w -t {table} -I {chain} 1 {rule}",
+            ]
+    assert calls == expected
+
+
 @pytest.mark.parametrize("download", range(1, 7))
 def test_wrong_download_checksum_stops_boot(
     boot_node: tuple[Path, dict[str, str]], download: int

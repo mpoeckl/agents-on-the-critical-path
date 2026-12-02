@@ -16,6 +16,12 @@ traffic from the pod CIDR to both addresses before K3s starts. Scratch files
 are created in the node's `/run` tmpfs with restrictive permissions and removed
 on exit. The registry configuration remains root-readable on the node.
 
+The firewall installs drops in both `filter FORWARD` and `raw PREROUTING`.
+Calico Felix can insert accepting chains ahead of the `FORWARD` rules, so the
+effective protection is the `PREROUTING` drop, which runs before those
+acceptances. The Tier A test job (M6-17) checks that a pod cannot reach the
+instance metadata endpoint.
+
 | Secret | Namespace | Source and keys |
 | --- | --- | --- |
 | `registry-pull` | `flux-system`, `kyverno` and all application namespaces | Key Vault registry password and the scoped token name; `.dockerconfigjson` |
