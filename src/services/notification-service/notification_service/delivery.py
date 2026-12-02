@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Protocol, cast
 from urllib.parse import quote
 
 from critical_path.core.clock import Clock
@@ -53,7 +53,7 @@ def deliver_next(
             "@LockOwner = 'Session', @LockTimeout = 0; SELECT @result"
         )
         result = cursor.fetchone()
-        if result is None or int(result[0]) < 0:
+        if result is None or int(cast(int, result[0])) < 0:
             connection.rollback()
             return None
         locked = True
@@ -98,7 +98,7 @@ def deliver_next(
             try:
                 channel.send(notification)
             except Exception:
-                attempt = int(attempts) + 1
+                attempt = int(cast(int, attempts)) + 1
                 status = "failed" if attempt >= max_attempts else "pending"
                 cursor.execute(
                     "UPDATE xs.notification_request SET status = ?, attempts = ?, "
