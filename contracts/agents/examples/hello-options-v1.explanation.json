@@ -1,0 +1,10 @@
+{
+  "kind": "explanation",
+  "rationales": [
+    {
+      "optionId": "option-a",
+      "text": "The option is supported by {{value:effortHours}}.",
+      "citations": ["sample-record@1"]
+    }
+  ]
+}

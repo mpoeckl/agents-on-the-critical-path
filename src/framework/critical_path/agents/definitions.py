@@ -24,6 +24,7 @@ _FIELDS = {
     "rankingObjective",
 }
 _APPLIES_TO = {"new-proposals", "open-decisions"}
+_DECISION_RIGHTS = ("R0", "R1", "R2", "R3")
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ class WorkflowDefinition:
     rule_sets: tuple[str, ...]
     ranking_objective: Objective
     action: WorkflowActionDefinition | None = None
+    agent: str | None = None
 
 
 def _nonempty_string(value: object) -> bool:
@@ -176,8 +178,7 @@ def _load_definition(
     rule_sets = _string_list(data["ruleSets"], nonempty=True)
     ranking_criteria = data["rankingObjective"]
     if (
-        "agent" in data
-        or not _nonempty_string(workflow)
+        not _nonempty_string(workflow)
         or not isinstance(version, int)
         or isinstance(version, bool)
         or version < 1
@@ -186,6 +187,7 @@ def _load_definition(
         or not _nonempty_string(trigger)
         or not _nonempty_string(validation)
         or not _nonempty_string(candidate_provider)
+        or ("agent" in data and not _nonempty_string(data["agent"]))
         or filename != f"{workflow}-{version}.yaml"
     ):
         raise ValueError
@@ -204,6 +206,7 @@ def _load_definition(
         candidate_provider=candidate_provider,
         rule_sets=rule_sets,
         ranking_objective=ranking_objective,
+        agent=data.get("agent"),
         action=(
             _action_definition(
                 data["action"], decision_type, decision_types, released_rule_sets, rule_sets
@@ -220,6 +223,7 @@ def load_workflow_definitions(
     decision_types: Mapping[tuple[str, int], object],
     rule_sets: Mapping[tuple[str, str], object],
     tools: Collection[str] | Mapping[str, object] | None = None,
+    agents: Mapping[tuple[str, int], object] | None = None,
 ) -> dict[tuple[str, int], WorkflowDefinition]:
     """Load valid workflow releases and refuse unresolved references under section 11.2."""
     definitions: dict[tuple[str, int], WorkflowDefinition] = {}
@@ -228,6 +232,43 @@ def load_workflow_definitions(
             data = load_yaml(path)
             definition = _load_definition(data, path.name, decision_types, rule_sets)
             key = (definition.workflow, definition.version)
+            if definition.agent is not None:
+                if agents is None or definition.agent.count("@") != 1:
+                    raise ValueError
+                agent_name, raw_agent_version = definition.agent.split("@")
+                if not raw_agent_version.isdecimal():
+                    raise ValueError
+                agent_key = (agent_name, int(raw_agent_version))
+                if definition.agent != f"{agent_key[0]}@{agent_key[1]}":
+                    raise ValueError
+                agent = agents.get(agent_key)
+                latest_decision_types = [
+                    (release, configuration)
+                    for (identifier, release), configuration in decision_types.items()
+                    if identifier == definition.decision_type
+                ]
+                if agent is None or not latest_decision_types:
+                    raise ValueError
+                latest_configuration = max(latest_decision_types, key=lambda item: item[0])[1]
+                maximum_right = (
+                    latest_configuration.get("maximumDecisionRight")
+                    if isinstance(latest_configuration, Mapping)
+                    else None
+                )
+                agent_right = getattr(agent, "decision_right", None)
+                agent_zone = getattr(agent, "zone", None)
+                agent_tools = getattr(agent, "tools", None)
+                invalid_agent = (
+                    maximum_right not in _DECISION_RIGHTS
+                    or agent_right not in _DECISION_RIGHTS
+                    or _DECISION_RIGHTS.index(agent_right) > _DECISION_RIGHTS.index(maximum_right)
+                    or agent_zone != "local"
+                    or not isinstance(agent_tools, tuple)
+                )
+                if tools is not None and isinstance(agent_tools, tuple):
+                    invalid_agent = invalid_agent or any(tool not in tools for tool in agent_tools)
+                if invalid_agent:
+                    raise ValueError
             if (
                 key in definitions
                 or not _has_release(decision_types.keys(), definition.decision_type)

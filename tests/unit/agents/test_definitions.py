@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,11 @@ from critical_path.agents.definitions import (
     active,
     load_workflow_definitions,
     reference,
+)
+from critical_path.agents.specifications import (
+    AgentSpecification,
+    load_agent_specifications,
+    load_tool_manifests,
 )
 
 DEFINITION = {
@@ -32,7 +38,7 @@ DECISION_CONFIGURATION = {
 }
 DECISION_TYPES = {("hello-decision", 1): DECISION_CONFIGURATION}
 RULE_SETS = {("hello-limits", "1.2.0"): {}}
-TOOLS = {"get_reference_record", "list_hello_options"}
+TOOLS = {"get_reference_record", "list_hello_options", "search_guidance", "estimate_effort"}
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -48,6 +54,16 @@ def _load(directory: Path, **kwargs: Any):
         decision_types=kwargs.get("decision_types", DECISION_TYPES),
         rule_sets=kwargs.get("rule_sets", RULE_SETS),
         tools=kwargs.get("tools", TOOLS),
+        agents=kwargs.get("agents"),
+    )
+
+
+def _repository_agents() -> dict[tuple[str, int], AgentSpecification]:
+    manifests = load_tool_manifests(ROOT / "config" / "tools" / "manifests.yaml")
+    return load_agent_specifications(
+        ROOT / "config" / "agents",
+        contracts_directory=ROOT / "contracts" / "agents",
+        manifests=manifests,
     )
 
 
@@ -266,6 +282,84 @@ def test_repository_workflow_loads_with_released_decision_and_rules() -> None:
     definition = active(definitions, DEFINITION["trigger"])
     assert definition is not None
     assert reference(definition) == "hello-request@1"
+
+
+def test_repository_workflow_remains_rules_only_without_agents() -> None:
+    definitions = _load(ROOT / "config" / "workflows", agents=None)
+
+    assert definitions[("hello-request", 1)].agent is None
+
+
+def test_workflow_can_resolve_released_agent(tmp_path: Path) -> None:
+    data = deepcopy(DEFINITION)
+    data["version"] = 2
+    data["agent"] = "hello-explorer@1"
+    _write_definition(tmp_path, data)
+
+    definition = _load(tmp_path, agents=_repository_agents())[("hello-request", 2)]
+
+    assert definition.agent == "hello-explorer@1"
+
+
+@pytest.mark.parametrize(
+    "agent_reference",
+    ["hello-explorer@2", "missing-agent@1", "hello-explorer"],
+)
+def test_workflow_refuses_unreleased_agent(tmp_path: Path, agent_reference: str) -> None:
+    data = deepcopy(DEFINITION)
+    data["agent"] = agent_reference
+    _write_definition(tmp_path, data)
+
+    with pytest.raises(ValueError, match="Invalid or duplicate"):
+        _load(tmp_path, agents=_repository_agents())
+
+
+def test_workflow_refuses_agent_without_registry(tmp_path: Path) -> None:
+    data = deepcopy(DEFINITION)
+    data["agent"] = "hello-explorer@1"
+    _write_definition(tmp_path, data)
+
+    with pytest.raises(ValueError, match="Invalid or duplicate"):
+        _load(tmp_path)
+
+
+def test_workflow_refuses_agent_above_latest_decision_right(tmp_path: Path) -> None:
+    data = deepcopy(DEFINITION)
+    data["agent"] = "hello-explorer@1"
+    _write_definition(tmp_path, data)
+    decision_types = {
+        ("hello-decision", 1): {**DECISION_CONFIGURATION, "maximumDecisionRight": "R3"},
+        ("hello-decision", 2): {**DECISION_CONFIGURATION, "maximumDecisionRight": "R1"},
+    }
+    agents = _repository_agents()
+    agents[("hello-explorer", 1)] = replace(agents[("hello-explorer", 1)], decision_right="R2")
+
+    with pytest.raises(ValueError, match="Invalid or duplicate"):
+        _load(tmp_path, decision_types=decision_types, agents=agents)
+
+
+def test_workflow_refuses_agent_outside_local_zone(tmp_path: Path) -> None:
+    data = deepcopy(DEFINITION)
+    data["agent"] = "hello-explorer@1"
+    _write_definition(tmp_path, data)
+    agents = _repository_agents()
+    agents[("hello-explorer", 1)] = replace(agents[("hello-explorer", 1)], zone="cloud")
+
+    with pytest.raises(ValueError, match="Invalid or duplicate"):
+        _load(tmp_path, agents=agents)
+
+
+def test_workflow_refuses_agent_tools_outside_workflow_tools(tmp_path: Path) -> None:
+    data = deepcopy(DEFINITION)
+    data["agent"] = "hello-explorer@1"
+    _write_definition(tmp_path, data)
+
+    with pytest.raises(ValueError, match="Invalid or duplicate"):
+        _load(
+            tmp_path,
+            agents=_repository_agents(),
+            tools={"get_reference_record", "list_hello_options", "search_guidance"},
+        )
 
 
 @pytest.mark.parametrize(
