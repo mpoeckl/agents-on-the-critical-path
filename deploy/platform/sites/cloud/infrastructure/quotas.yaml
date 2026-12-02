@@ -5,7 +5,10 @@ metadata:
   namespace: local-data
 spec:
   hard:
+    requests.cpu: "1"
+    requests.memory: 4Gi
     limits.memory: 6Gi
+    pods: "10"
 ---
 apiVersion: v1
 kind: ResourceQuota
@@ -15,7 +18,7 @@ metadata:
 spec:
   hard:
     requests.cpu: "6"
-    requests.memory: 2Gi
+    requests.memory: 16Gi
     limits.memory: 16Gi
     pods: "10"
 ---

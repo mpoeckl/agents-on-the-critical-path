@@ -55,6 +55,7 @@ rules.
 | Each of the seven shared units with a database login | `local-data` (cloud site) | 1433 | Respective unit |
 | `tier-a-tests` | All seven shared unit namespaces and `model-serving` (cloud site) | 8443 | Tier A checks |
 | `tier-a-tests` | `local-data` (cloud site) | 1433 | Tier A checks |
+| `local-data` | `local-data` (cloud site) | 1433 | SQL Server provisioning job |
 | `boundary-gateway` | `${SITE_PRIVATE_ENDPOINT_PREFIX}` | 5671, 443 | `boundary-gateway` |
 | `boundary-gateway` | Public addresses outside private IPv4 ranges | 443 | `boundary-gateway` |
 | `decision-service`, `tool-gateway`, `connector-host`, and cloud `model-serving` | `${SITE_API_SERVER_PREFIX}` | 6443 | TokenReview, section 9.2 |
@@ -66,10 +67,17 @@ engine does not support FQDN rules; the site firewall and egress path remain
 responsible for restricting destinations, as described in
 [section 9.4](../../docs/09-security.md#94-network-security).
 
-The cloud overlay supplies the `local-data`, model and Tier A flows. Azure
+The site that provides model serving adds its namespace and matching ingress
+policy; in this source that is the cloud overlay. The cloud overlay also
+supplies the `local-data` and Tier A flows, including TCP 1433 from the
+provisioning job in `local-data` to SQL Server in the same namespace. Azure
 Local's database and model endpoints are outside Kubernetes and are handled by
 the site network. The permission matrix is in
 [section 9.3](../../docs/09-security.md#93-permission-matrix).
+
+The cloud `local-data` quota is 1 CPU request, 4Gi memory requests, 6Gi memory
+limits and 10 pods. The `model-serving` quota is 6 CPU requests, 16Gi memory
+requests, 16Gi memory limits and 10 pods.
 
 ## Site contract and certificates
 

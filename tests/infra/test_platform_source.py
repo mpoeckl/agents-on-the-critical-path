@@ -37,6 +37,7 @@ EXPECTED_FLOWS = {
     ("evaluation-runner", "decision-service", 8443),
     ("evaluation-runner", "model-serving", 8443),
     *((unit, "local-data", 1433) for unit in DB_UNITS),
+    ("local-data", "local-data", 1433),
     *(("tier-a-tests", unit, 8443) for unit in BASE_UNITS | {"model-serving"}),
     ("tier-a-tests", "local-data", 1433),
 }
@@ -117,6 +118,15 @@ def test_both_site_overlays_render(
         "local-ca"
     }
 
+    for resources in (cloud, azure_local):
+        rendered_namespaces = {
+            resource["metadata"]["name"] for resource in by_kind(resources, "Namespace")
+        }
+        for resource in resources:
+            namespace = resource.get("metadata", {}).get("namespace")
+            if namespace is not None:
+                assert namespace in rendered_namespaces | {"flux-system"}
+
 
 def test_application_namespaces_have_security_posture_and_quotas(
     cloud: list[dict[str, Any]],
@@ -134,6 +144,16 @@ def test_application_namespaces_have_security_posture_and_quotas(
         assert {
             labels[f"pod-security.kubernetes.io/{mode}"] for mode in ("enforce", "audit", "warn")
         } == {"restricted"}
+
+    cert_manager_namespace = next(
+        namespace
+        for namespace in by_kind(cloud, "Namespace")
+        if namespace["metadata"]["name"] == "cert-manager"
+    )
+    assert "critical-path/unit" not in cert_manager_namespace["metadata"]["labels"]
+    assert cert_manager_namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] == (
+        "baseline"
+    )
 
     policies = by_kind(cloud, "NetworkPolicy")
     quotas = {
@@ -161,9 +181,16 @@ def test_application_namespaces_have_security_posture_and_quotas(
         hard = quotas[name]["spec"]["hard"]
         if name == "model-serving":
             assert hard["requests.cpu"] == "6"
+            assert hard["requests.memory"] == "16Gi"
             assert hard["limits.memory"] == "16Gi"
+            assert hard["pods"] == "10"
         elif name == "local-data":
-            assert hard == {"limits.memory": "6Gi"}
+            assert hard == {
+                "requests.cpu": "1",
+                "requests.memory": "4Gi",
+                "limits.memory": "6Gi",
+                "pods": "10",
+            }
         else:
             assert hard == {
                 "requests.cpu": "1",
@@ -328,6 +355,11 @@ def test_cert_manager_images_and_bom_are_pinned(cloud: list[dict[str, Any]]) -> 
     recorded = {entry["digest"] for entry in bom["thirdParty"]}
     assert {digest for _, digest in images} <= recorded
     assert "sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240" in recorded
+    cert_manager_entries = [
+        entry for entry in bom["thirdParty"] if entry["name"].startswith("cert-manager")
+    ]
+    assert cert_manager_entries
+    assert all(entry["validatedIn"] == ["tier-a"] for entry in cert_manager_entries)
 
 
 def test_platform_source_uses_only_site_contract_variables() -> None:

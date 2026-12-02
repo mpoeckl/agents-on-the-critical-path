@@ -81,7 +81,6 @@ metadata:
   name: cert-manager
   labels:
     app.kubernetes.io/part-of: critical-path
-    critical-path/unit: cert-manager
     pod-security.kubernetes.io/enforce: baseline
     pod-security.kubernetes.io/audit: baseline
     pod-security.kubernetes.io/warn: baseline

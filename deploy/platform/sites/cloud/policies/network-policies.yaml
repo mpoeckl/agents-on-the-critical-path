@@ -69,6 +69,38 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: allow-service-ingress
+  namespace: model-serving
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              critical-path/unit: workflow-host
+      ports:
+        - protocol: TCP
+          port: 8443
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              critical-path/unit: tool-gateway
+      ports:
+        - protocol: TCP
+          port: 8443
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              critical-path/unit: evaluation-runner
+      ports:
+        - protocol: TCP
+          port: 8443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: allow-api-egress
   namespace: model-serving
 spec:
@@ -280,6 +312,24 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: allow-provisioning-egress
+  namespace: local-data
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              critical-path/unit: local-data
+      ports:
+        - protocol: TCP
+          port: 1433
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: allow-database-ingress
   namespace: local-data
 spec:
@@ -309,6 +359,9 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: evaluation-runner
+        - namespaceSelector:
+            matchLabels:
+              critical-path/unit: local-data
       ports:
         - protocol: TCP
           port: 1433

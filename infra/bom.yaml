@@ -59,7 +59,7 @@ thirdParty:
     supportEnd: unknown
     owner: cert-manager maintainers
     validatedIn:
-      - tier-0
+      - tier-a
   - name: cert-manager-controller
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-controller:v1.21.3
@@ -67,7 +67,7 @@ thirdParty:
     supportEnd: unknown
     owner: cert-manager maintainers
     validatedIn:
-      - tier-0
+      - tier-a
   - name: cert-manager-cainjector
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-cainjector:v1.21.3
@@ -75,7 +75,7 @@ thirdParty:
     supportEnd: unknown
     owner: cert-manager maintainers
     validatedIn:
-      - tier-0
+      - tier-a
   - name: cert-manager-webhook
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-webhook:v1.21.3
@@ -83,7 +83,7 @@ thirdParty:
     supportEnd: unknown
     owner: cert-manager maintainers
     validatedIn:
-      - tier-0
+      - tier-a
   - name: cert-manager-startupapicheck
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-startupapicheck:v1.21.3
@@ -91,7 +91,7 @@ thirdParty:
     supportEnd: unknown
     owner: cert-manager maintainers
     validatedIn:
-      - tier-0
+      - tier-a
   - name: cert-manager-acmesolver
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-acmesolver:v1.21.3
@@ -99,6 +99,6 @@ thirdParty:
     supportEnd: unknown
     owner: cert-manager maintainers
     validatedIn:
-      - tier-0
+      - tier-a
 models: []
 azureLocal: []
