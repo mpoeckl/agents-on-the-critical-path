@@ -32,6 +32,21 @@ param nodePoolLabels {
   app: nodeLabel
   gpu: nodeLabel
 }
+param arcNetworkingExtensionVersion string
+param k8sRuntimeFpaObjectId string
+param loadBalancerAddresses string[]
+@allowed([
+  'ARP'
+  'BGP'
+])
+param advertiseMode string
+param sqlImageId string
+param sqlIpAddress string
+param sqlAdminUsername string
+param sqlProcessors int
+param sqlMemoryMb int
+param sqlLicenseType string
+param sqlExtensionVersion string
 
 module logicalNetwork 'br/public:avm/res/azure-stack-hci/logical-network:0.3.1' = {
   name: 'azureLocalLogicalNetwork'
@@ -167,6 +182,135 @@ module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-i
     tags: tags
     enableTelemetry: false
   }
+}
+
+module arcNetworking 'br/public:avm/res/kubernetes-configuration/extension:0.4.0' = {
+  name: 'azureLocalArcNetworking'
+  params: {
+    name: 'arcnetworking'
+    clusterName: 'aks-${namePrefix}'
+    clusterType: 'connectedCluster'
+    location: location
+    extensionType: 'microsoft.arcnetworking'
+    version: arcNetworkingExtensionVersion
+    releaseNamespace: 'kube-system'
+    configurationSettings: {
+      k8sRuntimeFpaObjectId: k8sRuntimeFpaObjectId
+    }
+    enableTelemetry: false
+  }
+  dependsOn: [
+    cluster
+  ]
+}
+
+resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
+  name: 'aks-${namePrefix}'
+}
+
+// No Azure Verified Module exists for Kubernetes Runtime load balancers.
+resource loadBalancer 'Microsoft.KubernetesRuntime/loadBalancers@2024-03-01' = {
+  scope: connectedCluster
+  name: 'site'
+  properties: {
+    addresses: loadBalancerAddresses
+    advertiseMode: advertiseMode
+  }
+  dependsOn: [
+    arcNetworking
+  ]
+}
+
+module sqlNetworkInterface 'br/public:avm/res/azure-stack-hci/network-interface:0.2.0' = {
+  name: 'azureLocalSqlNetwork'
+  params: {
+    name: 'nic-sql-${namePrefix}'
+    location: location
+    customLocationResourceId: customLocationId
+    ipConfigurations: [
+      {
+        name: 'default'
+        properties: {
+          privateIPAddress: sqlIpAddress
+          subnet: {
+            id: logicalNetwork.outputs.resourceId
+          }
+        }
+      }
+    ]
+    dnsServers: dnsServers
+    tags: tags
+    enableTelemetry: false
+  }
+}
+
+module sqlVm 'br/public:avm/res/azure-stack-hci/virtual-machine-instance:0.3.0' = {
+  name: 'azureLocalSqlVm'
+  params: {
+    name: 'sql-${namePrefix}'
+    location: location
+    customLocationResourceId: customLocationId
+    hardwareProfile: {
+      processors: sqlProcessors
+      memoryMB: sqlMemoryMb
+      vmSize: 'Custom'
+    }
+    networkProfile: {
+      networkInterfaces: [
+        {
+          id: sqlNetworkInterface.outputs.resourceId
+        }
+      ]
+    }
+    osProfile: {
+      computerName: 'sql-${namePrefix}'
+      adminUsername: sqlAdminUsername
+      linuxConfiguration: {
+        disablePasswordAuthentication: true
+        provisionVMAgent: true
+        provisionVMConfigAgent: true
+        ssh: {
+          publicKeys: [
+            {
+              path: '/home/${sqlAdminUsername}/.ssh/authorized_keys'
+              keyData: sshPublicKey
+            }
+          ]
+        }
+      }
+    }
+    storageProfile: {
+      imageReference: {
+        id: sqlImageId
+      }
+      osDisk: {
+        osType: 'Linux'
+      }
+    }
+    enableTelemetry: false
+  }
+}
+
+module sqlExtension 'br/public:avm/res/hybrid-compute/machine/extension:0.2.0' = {
+  name: 'azureLocalSqlExtension'
+  params: {
+    arcMachineName: 'sql-${namePrefix}'
+    name: 'LinuxAgent.SqlServer'
+    location: location
+    publisher: 'Microsoft.AzureData'
+    type: 'LinuxAgent.SqlServer'
+    typeHandlerVersion: sqlExtensionVersion
+    autoUpgradeMinorVersion: false
+    enableAutomaticUpgrade: false
+    settings: {
+      LicenseType: sqlLicenseType
+    }
+    tags: tags
+    enableTelemetry: false
+  }
+  dependsOn: [
+    sqlVm
+  ]
 }
 
 output clusterResourceId string = resourceId('Microsoft.Kubernetes/connectedClusters', 'aks-${namePrefix}')
