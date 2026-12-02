@@ -1,0 +1,320 @@
+targetScope = 'resourceGroup'
+
+import { siteContract } from '../../local-zone/contract.bicep'
+
+@description('Azure region for the site resources.')
+param location string
+@description('Lower-case resource-name prefix.')
+@minLength(1)
+param namePrefix string
+@description('Run identifier in the form r followed by six lower-case hexadecimal characters.')
+param run string
+@description('Cloud-site profile. Other profiles are introduced by M6-14.')
+@allowed([
+  'lean'
+])
+param profile string
+param addressSpace string
+param nodeSubnetPrefix string
+param platformVnetId string
+param cloudVnetId string
+param resolverInboundIp string
+param privateEndpointPrefix string
+param keyVaultId string
+param keyVaultName string
+param logAnalyticsWorkspaceId string
+param serviceBusHost string
+param queueIds object
+param registryId string
+param registryLoginServer string
+param pullTokenName string
+param nodeSize string
+@description('Marketplace image reference with an explicit version.')
+param nodeImage {
+  publisher: string
+  offer: string
+  sku: string
+  version: string
+}
+@secure()
+@description('Cloud-init document used for the node first boot.')
+param customData string
+@allowed([
+  'workload-identity'
+  'certificate'
+])
+param identityMode string
+@description('Gateway application principal ID, used only in certificate mode.')
+param gatewayPrincipalId string
+@description('Gateway application client ID, or empty in workload identity mode.')
+param gatewayClientId string
+@description('Gateway tenant ID, or empty in workload identity mode.')
+param gatewayTenantId string
+@description('OIDC issuer URL from the Arc-connected cluster; empty during phase one.')
+param oidcIssuerUrl string
+param configureCluster bool
+param release object
+param fluxExtensionVersion string
+param policyExtensionVersion string
+param monitorExtensionVersion string
+param tags object
+
+var validRun = length(run) == 7 && startsWith(run, 'r') && empty(filter(range(1, 6), index => !contains('0123456789abcdef', substring(run, index, 1))))
+var checkedRun = validRun ? run : fail('run must match ^r[0-9a-f]{6}$')
+var clusterName = 'arc-${namePrefix}-${checkedRun}'
+var siteTags = union(tags, {
+  profile: profile
+})
+var checkedRegistry = !empty(registryId) && !empty(pullTokenName) && !empty(registryLoginServer)
+  ? registryLoginServer
+  : fail('registryId, pullTokenName and registryLoginServer are required')
+var effectiveGatewayClientId = identityMode == 'workload-identity'
+  ? identities.outputs.gatewayClientId
+  : gatewayClientId
+var effectiveGatewayTenantId = identityMode == 'workload-identity'
+  ? tenant().tenantId
+  : gatewayTenantId
+var siteResourceId = resourceId('Microsoft.Kubernetes/connectedClusters', clusterName)
+var directEgressNoProxy = [
+  '10.42.0.0/16'
+  '10.43.0.0/16'
+  addressSpace
+  '.svc'
+  '.cluster.local'
+  privateEndpointPrefix
+  'sql.local-data.svc.cluster.local'
+]
+
+module network 'modules/network.bicep' = {
+  name: 'site-network'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    run: checkedRun
+    addressSpace: addressSpace
+    nodeSubnetPrefix: nodeSubnetPrefix
+    resolverInboundIp: resolverInboundIp
+    privateEndpointPrefix: privateEndpointPrefix
+    tags: siteTags
+  }
+}
+
+module identities 'modules/identities.bicep' = {
+  name: 'site-identities'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    run: checkedRun
+    identityMode: identityMode
+    gatewayPrincipalId: gatewayPrincipalId
+    oidcIssuerUrl: oidcIssuerUrl
+    keyVaultId: keyVaultId
+    keyVaultName: keyVaultName
+    queueIds: queueIds
+    tags: siteTags
+  }
+}
+
+module node 'modules/node.bicep' = {
+  name: 'site-node'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    run: checkedRun
+    subnetId: network.outputs.nodeSubnetId
+    identityResourceId: identities.outputs.bootstrapIdentityResourceId
+    nodeSize: nodeSize
+    nodeImage: nodeImage
+    customData: customData
+    tags: siteTags
+  }
+}
+
+resource siteVnet 'Microsoft.Network/virtualNetworks@2025-01-01' existing = {
+  name: 'vnet-${namePrefix}-site-${checkedRun}'
+}
+
+resource platformPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = {
+  parent: siteVnet
+  name: 'peer-${namePrefix}-site-${checkedRun}-to-platform'
+  properties: {
+    remoteVirtualNetwork: {
+      id: platformVnetId
+    }
+    allowVirtualNetworkAccess: true
+    allowForwardedTraffic: true
+    allowGatewayTransit: false
+    useRemoteGateways: false
+  }
+}
+
+resource cloudPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = {
+  parent: siteVnet
+  name: 'peer-${namePrefix}-site-${checkedRun}-to-cloud'
+  properties: {
+    remoteVirtualNetwork: {
+      id: cloudVnetId
+    }
+    allowVirtualNetworkAccess: true
+    allowForwardedTraffic: true
+    allowGatewayTransit: false
+    useRemoteGateways: false
+  }
+}
+
+module platformRemotePeering 'modules/remote-peering.bicep' = {
+  name: 'platform-site-peering'
+  scope: resourceGroup(split(platformVnetId, '/')[2], split(platformVnetId, '/')[4])
+  params: {
+    localVnetId: network.outputs.vnetId
+    remoteVnetId: platformVnetId
+    peeringName: 'peer-platform-to-site-${checkedRun}'
+  }
+}
+
+module cloudRemotePeering 'modules/remote-peering.bicep' = {
+  name: 'cloud-site-peering'
+  scope: resourceGroup(split(cloudVnetId, '/')[2], split(cloudVnetId, '/')[4])
+  params: {
+    localVnetId: network.outputs.vnetId
+    remoteVnetId: cloudVnetId
+    peeringName: 'peer-cloud-to-site-${checkedRun}'
+  }
+}
+
+module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster) {
+  name: 'site-cluster-configuration'
+  params: {
+    site: {
+      clusterResourceId: siteResourceId
+      nodePoolLabels: {
+        system: {
+          key: 'critical-path/system'
+          value: 'true'
+        }
+        app: {
+          key: 'critical-path/app'
+          value: 'true'
+        }
+        gpu: {
+          key: 'critical-path/gpu'
+          value: 'true'
+        }
+      }
+      storageClass: 'local-path'
+      gatewayClass: 'istio'
+      loadBalancerClass: ''
+      sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'
+      sqlAuthentication: 'sql-login'
+      modelEndpoints: {
+        reasoning: 'https://model-reasoning.model-serving.svc.cluster.local:8443/v1'
+        embedding: 'https://model-embedding.model-serving.svc.cluster.local:8443/v1'
+      }
+      registry: checkedRegistry
+      egress: {
+        mode: 'direct'
+        proxy: ''
+        noProxy: directEgressNoProxy
+      }
+      dnsServers: [
+        resolverInboundIp
+      ]
+      privateEndpointPrefix: privateEndpointPrefix
+      apiServerPrefix: nodeSubnetPrefix
+      operatorNetworkPrefix: addressSpace
+      exchangeNamespace: serviceBusHost
+      identityMode: identityMode
+      gatewayTenantId: effectiveGatewayTenantId
+      gatewayClientId: effectiveGatewayClientId
+    }
+    platformRepository: release.?platformRepository ?? ''
+    releaseRepository: release.?releaseRepository ?? ''
+    platformArtefact: release.?platformArtefact ?? {
+      tag: 'unconfigured'
+    }
+    releaseArtefact: release.?releaseArtefact ?? {
+      tag: 'unconfigured'
+    }
+    platformPublicKey: release.?platformPublicKey ?? ''
+    releasePublicKey: release.?releasePublicKey ?? ''
+    applicationNamespaces: [
+      'decision-service'
+      'workflow-host'
+      'tool-gateway'
+      'connector-host'
+      'action-executor'
+      'boundary-gateway'
+      'evaluation-runner'
+      'model-serving'
+      'local-data'
+      'tier-a-tests'
+      'release-check'
+    ]
+    containerLogNamespaces: [
+      'tier-a-tests'
+    ]
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    fluxExtensionVersion: fluxExtensionVersion
+    policyExtensionVersion: policyExtensionVersion
+    monitorExtensionVersion: monitorExtensionVersion
+    tags: siteTags
+  }
+  dependsOn: [
+    identities
+    platformPeering
+    cloudPeering
+    platformRemotePeering
+    cloudRemotePeering
+  ]
+}
+
+output clusterName string = clusterName
+output nodeName string = node.outputs.nodeName
+output bootstrapIdentityName string = identities.outputs.bootstrapIdentityName
+output gatewayIdentityName string = identityMode == 'workload-identity' ? identities.outputs.gatewayIdentityName : ''
+output gatewayClientId string = effectiveGatewayClientId
+output clusterConfigurationApplied bool = configureCluster
+output identityMode string = identityMode
+output oidcIssuerUrl string = oidcIssuerUrl
+output siteContract siteContract = {
+  clusterResourceId: siteResourceId
+  nodePoolLabels: {
+    system: {
+      key: 'critical-path/system'
+      value: 'true'
+    }
+    app: {
+      key: 'critical-path/app'
+      value: 'true'
+    }
+    gpu: {
+      key: 'critical-path/gpu'
+      value: 'true'
+    }
+  }
+  storageClass: 'local-path'
+  gatewayClass: 'istio'
+  loadBalancerClass: ''
+  sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'
+  sqlAuthentication: 'sql-login'
+  modelEndpoints: {
+    reasoning: 'https://model-reasoning.model-serving.svc.cluster.local:8443/v1'
+    embedding: 'https://model-embedding.model-serving.svc.cluster.local:8443/v1'
+  }
+  registry: checkedRegistry
+  egress: {
+    mode: 'direct'
+    proxy: ''
+    noProxy: directEgressNoProxy
+  }
+  dnsServers: [
+    resolverInboundIp
+  ]
+  privateEndpointPrefix: privateEndpointPrefix
+  apiServerPrefix: nodeSubnetPrefix
+  operatorNetworkPrefix: addressSpace
+  exchangeNamespace: serviceBusHost
+  identityMode: identityMode
+  gatewayTenantId: effectiveGatewayTenantId
+  gatewayClientId: effectiveGatewayClientId
+}

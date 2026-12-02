@@ -97,7 +97,49 @@ cloudZone:
     owner: Azure
     validatedIn:
       - tier-a
-site: []
+site:
+  - name: avm/res/network/virtual-network
+    version: 0.10.2
+    source: br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.10.2
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/network-security-group
+    version: 0.5.4
+    source: br:mcr.microsoft.com/bicep/avm/res/network/network-security-group:0.5.4
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/nat-gateway
+    version: 2.1.1
+    source: br:mcr.microsoft.com/bicep/avm/res/network/nat-gateway:2.1.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/public-ip-address
+    version: 0.12.0
+    source: br:mcr.microsoft.com/bicep/avm/res/network/public-ip-address:0.12.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/managed-identity/user-assigned-identity
+    version: 0.6.0
+    source: br:mcr.microsoft.com/bicep/avm/res/managed-identity/user-assigned-identity:0.6.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: Ubuntu Server 24.04 LTS
+    version: 24.04.202411150
+    source: Canonical:ubuntu-24_04-lts:server:24.04.202411150
+    supportEnd: unknown
+    owner: Canonical
+    validatedIn:
+      - tier-a
 cluster:
   - name: Azure Arc Flux extension (microsoft.flux)
     version: 1.26.6
