@@ -50,7 +50,10 @@ def avm_registry_unavailable(stderr: str) -> bool:
 
 def nested_resources(template: dict[str, Any]) -> list[dict[str, Any]]:
     resources: list[dict[str, Any]] = []
-    for resource in template.get("resources", []):
+    template_resources = template.get("resources", [])
+    if isinstance(template_resources, dict):
+        template_resources = template_resources.values()
+    for resource in template_resources:
         resources.append(resource)
         nested_template = resource.get("properties", {}).get("template")
         if isinstance(nested_template, dict):
