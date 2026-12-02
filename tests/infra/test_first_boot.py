@@ -314,3 +314,144 @@ def test_site_secrets_create_and_resume_without_regenerating(
         assert password not in (state / "commands").read_text()
     assert run_secrets(work, env).returncode == 0
     assert (state / "local-data_unit-logins").read_bytes() == original
+
+
+@pytest.fixture
+def boot_node(renderer: Path, tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    root = tmp_path / "node"
+    boot = root / "opt/critical-path"
+    config = root / "etc/rancher/k3s"
+    boot.mkdir(parents=True)
+    config.mkdir(parents=True)
+    files = yaml.safe_load(render(renderer, SETTINGS).stdout)["write_files"]
+    for entry in files:
+        if entry["path"].endswith(("/settings", "/config.yaml")):
+            path = root / entry["path"].lstrip("/")
+            path.write_text(entry["content"], encoding="utf-8")
+    (boot / "site-secrets.sh").write_text(
+        '#!/bin/bash\nset -eu\ntest -s "$1/registry-password"\necho suppressed-output\n',
+        encoding="utf-8",
+    )
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    command = fakebin / "fake"
+    command.write_text(
+        """#!/usr/bin/env python3
+import json, os, pathlib, sys
+name = pathlib.Path(sys.argv[0]).name
+args = sys.argv[1:]
+state = pathlib.Path(os.environ["FAKE_BOOT_STATE"])
+state.mkdir(exist_ok=True)
+with (state / "commands").open("a") as log:
+    log.write(json.dumps([name] + args) + "\\n")
+if name == "curl":
+    output = pathlib.Path(args[args.index("-o") + 1])
+    if "identity.json" in str(output):
+        output.write_text(json.dumps({"access_token": os.environ["FAKE_TOKEN"]}))
+    elif "vault.json" in str(output):
+        output.write_text(json.dumps({"value": os.environ["FAKE_VALUE"]}))
+    else: output.write_text("download")
+elif name == "gpg":
+    if "--show-keys" in args: print("fpr:::::::::BC528686B50D79E339D3721CEB3E94ADBE1229CF:")
+    else: print("key")
+elif name == "sha256sum":
+    sys.stdin.read()
+    if os.environ.get("FAIL_CHECKSUM"): sys.exit(1)
+elif name == "tar":
+    target = pathlib.Path(args[args.index("-C") + 1]) / "linux-amd64"
+    target.mkdir(exist_ok=True)
+    (target / "helm").write_text("binary")
+elif name == "az":
+    if args[:2] == ["connectedk8s", "connect"]: (state / "connected").touch()
+    if args[:2] == ["connectedk8s", "show"]:
+        if not (state / "connected").exists(): sys.exit(1)
+        if "--query" in args:
+            query = args[args.index("--query") + 1]
+            print("Connected" if query == "connectivityStatus" else "https://issuer.example/cluster/")
+elif name == "getent": print("10.40.0.4 STREAM host")
+else: print("suppressed-output")
+""",
+        encoding="utf-8",
+    )
+    command.chmod(0o755)
+    for name in (
+        "apt-get",
+        "az",
+        "curl",
+        "gpg",
+        "iptables",
+        "k3s",
+        "systemctl",
+        "sha256sum",
+        "tar",
+        "getent",
+    ):
+        (fakebin / name).symlink_to(command)
+    env = os.environ | {
+        "FIRST_BOOT_ROOT": str(root),
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "FAKE_BOOT_STATE": str(tmp_path / "state"),
+        "FAKE_TOKEN": os.urandom(24).hex(),
+        "FAKE_VALUE": os.urandom(24).hex(),
+    }
+    return root, env
+
+
+def run_boot(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(SOURCE / "first-boot.sh")],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.parametrize("mode", ["workload-identity", "certificate"])
+def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mode: str) -> None:
+    root, env = boot_node
+    settings = root / "opt/critical-path/settings"
+    if mode == "certificate":
+        settings.write_text(
+            settings.read_text()
+            .replace("SITE_IDENTITY_MODE=workload-identity", "SITE_IDENTITY_MODE=certificate")
+            .replace(
+                "SITE_EXCHANGE_CERTIFICATE_SECRET=''", "SITE_EXCHANGE_CERTIFICATE_SECRET=cert"
+            ),
+            encoding="utf-8",
+        )
+    result = run_boot(env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    steps = ["metadata-block", "tools", "registry-credential", "k3s", "calico", "arc"]
+    if mode == "workload-identity":
+        steps.append("issuer")
+    steps += ["secrets", "resolve"]
+    expected = []
+    for step in steps:
+        expected.append(f"first-boot: {step} started")
+        if step == "resolve":
+            expected += [
+                "first-boot: resolve-servicebus private",
+                "first-boot: resolve-registry private",
+            ]
+        expected.append(f"first-boot: {step} ok")
+    assert result.stdout.splitlines() == [*expected, "first-boot: done"]
+    assert result.stderr == ""
+    commands = Path(env["FAKE_BOOT_STATE"]).joinpath("commands").read_text()
+    assert env["FAKE_TOKEN"] not in commands
+    assert env["FAKE_VALUE"] not in commands
+    assert ("--enable-oidc-issuer" in commands) == (mode == "workload-identity")
+    assert not list((root / "run").glob("critical-path.*"))
+
+
+def test_wrong_download_checksum_stops_boot(boot_node: tuple[Path, dict[str, str]]) -> None:
+    root, env = boot_node
+    result = run_boot(env | {"FAIL_CHECKSUM": "1"})
+    assert result.returncode != 0
+    assert result.stdout.splitlines() == [
+        "first-boot: metadata-block started",
+        "first-boot: metadata-block ok",
+        "first-boot: tools started",
+        "first-boot: tools failed",
+    ]
+    assert result.stderr == ""
+    assert not list((root / "run").glob("critical-path.*"))

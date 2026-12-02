@@ -37,6 +37,10 @@ download() {
 }
 
 start metadata-block
+if ! command -v iptables >/dev/null; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iptables
+fi
 install -d -m 755 "${root}/usr/local/sbin" "${root}/etc/systemd/system"
 cat >"${root}/usr/local/sbin/critical-path-metadata-block" <<'SCRIPT'
 #!/usr/bin/env bash
@@ -80,8 +84,12 @@ printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/microsoft.gpg] https:
   >"${root}/etc/apt/sources.list.d/azure-cli.list"
 apt-get update
 apt-get install -y --no-install-recommends 'azure-cli=2.94.0-1~noble'
-az extension add --name connectedk8s --version 1.11.6 --yes
+download 'https://azcliprod.blob.core.windows.net/cli-extensions/connectedk8s-1.11.6-py2.py3-none-any.whl' \
+  5080400ba06dff8c4fde2003e2ee5cc15f72ffa619864fc8a6a8cb964458421d \
+  "$work/connectedk8s-1.11.6-py2.py3-none-any.whl"
+az extension add --source "$work/connectedk8s-1.11.6-py2.py3-none-any.whl" --yes
 
+install -d -m 755 "${root}/usr/local/bin"
 download 'https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz' \
   896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea \
   "$work/helm.tar.gz"
