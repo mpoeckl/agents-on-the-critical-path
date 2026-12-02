@@ -1,12 +1,15 @@
 """Provision deployment identities and migrations under sections 9.3 and 15.4."""
 
+import argparse
 import json
 import os
 import re
+import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Never, Protocol, cast
 from uuid import UUID
 
 from critical_path.core.errors import ContentFreeError
@@ -261,6 +264,7 @@ def _check_mapping(cursor: _Cursor, unit: Unit) -> bool:
 
 
 def _sql_login(connection: _Connection, principal: Principal) -> str:
+    _name(principal.name, _NAME)
     if principal.password_file is None:
         raise ValueError
     password = principal.password_file.read_text(encoding="utf-8").rstrip("\r\n")
@@ -306,12 +310,13 @@ def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> Un
             )
         user_state = "present" if rows else "created"
     else:
+        object_id = _guid(principal.object_id)
         rows = _rows(
             cursor,
             "SELECT CASE WHEN type = 'E' AND sid = CONVERT(varbinary(16), "
             "CONVERT(uniqueidentifier, ?)) THEN 1 ELSE 0 END "
             "FROM sys.database_principals WHERE name = ?",
-            principal.object_id,
+            object_id,
             principal.name,
         )
         if rows and rows[0][0] != 1:
@@ -319,7 +324,7 @@ def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> Un
         if not rows:
             cursor.execute(
                 f"CREATE USER {_quote(principal.name)} FROM EXTERNAL PROVIDER "
-                f"WITH OBJECT_ID = '{principal.object_id}'"
+                f"WITH OBJECT_ID = '{object_id}'"
             )
         principal_state = user_state = "present" if rows else "created"
     membership = _rows(
@@ -403,3 +408,61 @@ def provision(
             database.close()
         if server:
             server.close()
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        raise ValueError("refused:arguments")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the release provisioning entry point under section 13.1."""
+    try:
+        parser = _Parser()
+        parser.add_argument("--spec", required=True, type=Path)
+        parser.add_argument("--migrations", type=Path)
+        args = parser.parse_args(argv)
+        spec = load_provisioning_spec(args.spec)
+        directory = args.migrations or Path("/app/db") / spec.zone
+        connection_string = os.environ["PROVISIONING_ADMIN_CONNECTION_STRING"]
+
+        import mssql_python
+
+        first = True
+
+        def connect(database: str, autocommit: bool) -> _Connection:
+            nonlocal first
+            deadline = time.monotonic() + 300
+            while True:
+                try:
+                    connection = mssql_python.connect(
+                        connection_string,
+                        database=database,
+                        autocommit=autocommit,
+                        timeout=5,
+                    )
+                    first = False
+                    return cast(_Connection, connection)
+                except Exception:
+                    remaining = deadline - time.monotonic()
+                    if not first or remaining <= 0:
+                        raise
+                    time.sleep(min(2, remaining))
+
+        result = provision(connect, spec, directory)
+        print(f"database: {result.database}")
+        print(f"migrations: {result.migrations_applied} applied")
+        for unit in result.units:
+            label = "login" if spec.zone == "local" else "identity"
+            print(
+                f"unit {unit.unit}: {label} {unit.principal}, user {unit.user}, "
+                f"role {unit.role}, mapping {unit.mapping}"
+            )
+        return 0
+    except Exception:
+        print("failed:provisioning", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

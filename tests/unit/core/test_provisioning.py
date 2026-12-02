@@ -1,10 +1,15 @@
 """Tests for deployment database provisioning (sections 9.3 and 15.4)."""
 
 import json
+import sys
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from critical_path.core import provisioning
+from critical_path.core.errors import ContentFreeError
 from critical_path.core.provisioning import load_provisioning_spec
 
 
@@ -105,3 +110,109 @@ def test_refuses_missing_environment_and_bad_cloud_principal(tmp_path: Path) -> 
     }
     with pytest.raises(ValueError, match="^refused:provisioning-spec$"):
         load_provisioning_spec(_write(tmp_path / "spec.json", data))
+
+
+class RecordingConnection:
+    def __init__(self, mapped_unit: str | None = None) -> None:
+        self.statements: list[tuple[str, tuple[object, ...]]] = []
+        self.rows: list[tuple[object, ...]] = []
+        self.mapped_unit = mapped_unit
+        self.autocommit = False
+
+    def cursor(self) -> "RecordingConnection":
+        return self
+
+    def execute(self, query: str, *parameters: object) -> None:
+        self.statements.append((query, parameters))
+        if query == "SELECT DB_NAME()":
+            self.rows = [("example_db",)]
+        elif query.startswith("SELECT unit FROM"):
+            self.rows = [(self.mapped_unit,)] if self.mapped_unit else []
+        elif query.startswith("INSERT INTO log.unit_principal"):
+            self.mapped_unit = str(parameters[1])
+            self.rows = []
+        else:
+            self.rows = []
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return self.rows
+
+    def commit(self) -> None:
+        pass
+
+    def rollback(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def test_cloud_provisioning_and_conflict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = _cloud()
+    spec = load_provisioning_spec(_write(tmp_path / "spec.json", data))
+    (tmp_path / "0001_test.sql").write_text("SELECT 1", encoding="utf-8")
+    monkeypatch.setattr(provisioning, "apply_migrations", lambda connection, directory: [])
+    connection = RecordingConnection()
+    result = provisioning.provision(lambda database, autocommit: connection, spec, tmp_path)
+    principal = data["units"][0]["principal"]
+    assert result.units[0].principal == "created"
+    assert any(
+        statement
+        == (
+            "CREATE USER [workflow.identity] FROM EXTERNAL PROVIDER "
+            f"WITH OBJECT_ID = '{principal['objectId']}'"
+        )
+        for statement, _ in connection.statements
+    )
+    assert any(
+        statement == "ALTER ROLE [workflow-host] ADD MEMBER [workflow.identity]"
+        for statement, _ in connection.statements
+    )
+    assert any(
+        statement.startswith("INSERT INTO log.unit_principal")
+        and parameters == (f"{principal['clientId']}@{principal['tenantId']}", "workflow-host")
+        for statement, parameters in connection.statements
+    )
+    conflict = RecordingConnection("partner-exchange")
+    with pytest.raises(ContentFreeError, match="refused:principal-mapped"):
+        provisioning.provision(lambda database, autocommit: conflict, spec, tmp_path)
+    assert not any(
+        sql.startswith(("CREATE USER", "ALTER ROLE", "INSERT")) for sql, _ in conflict.statements
+    )
+
+
+def test_cli_content_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _cloud()
+    path = _write(tmp_path / "spec.json", data)
+    connection = RecordingConnection()
+    monkeypatch.setenv("PROVISIONING_ADMIN_CONNECTION_STRING", "sensitive-value")
+    monkeypatch.setitem(
+        sys.modules, "mssql_python", SimpleNamespace(connect=lambda *args, **kwargs: connection)
+    )
+
+    def fake_provision(factory: Callable, spec: provisioning.ProvisioningSpec, directory: Path):
+        assert factory(spec.database, False) is connection
+        return provisioning.ProvisioningResult(
+            "present",
+            0,
+            1,
+            (provisioning.UnitResult("workflow-host", "created", "created", "created", "created"),),
+        )
+
+    monkeypatch.setattr(provisioning, "provision", fake_provision)
+    assert provisioning.main(["--spec", str(path)]) == 0
+    output = capsys.readouterr()
+    assert "unit workflow-host" in output.out
+    assert "sensitive-value" not in output.out + output.err
+    for key in ("objectId", "clientId", "tenantId"):
+        assert data["units"][0]["principal"][key] not in output.out + output.err
+
+
+def test_service_image_includes_migrations() -> None:
+    root = Path(__file__).resolve().parents[3]
+    dockerfile = (root / "src/services/Dockerfile").read_text(encoding="utf-8")
+    dockerignore = (root / ".dockerignore").read_text(encoding="utf-8")
+    assert "COPY db /app/db" in dockerfile
+    assert all(line in dockerignore.splitlines() for line in ("!db/", "!db/*/", "!db/*/*.sql"))
