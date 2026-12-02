@@ -385,7 +385,7 @@ def test_validation_unavailable_dead_letters_after_five_attempts(
     ) == [[0]]
 
 
-def test_inbound_refusal_security_log_has_no_message_content(
+def test_inbound_refusal_python_log_has_no_message_content(
     gateway_case: GatewayCase,
     unit_sql_connections: Connections,
     sql_connections: Factory,
@@ -398,8 +398,6 @@ def test_inbound_refusal_security_log_has_no_message_content(
     body = envelope.encode(message)
     with caplog.at_level(logging.WARNING):
         assert _receive(case, unit_sql_connections["boundary-gateway"]) == ReceiveResult(0, 0, 1, 0)
-    records = [record for record in caplog.records if "exchange.refused" in record.getMessage()]
-    assert len(records) == 1
     assert marker not in caplog.text
     assert message["id"] not in caplog.text
     assert case.source not in caplog.text
@@ -410,7 +408,6 @@ def test_inbound_refusal_security_log_has_no_message_content(
         message["id"],
     )
     assert len(audit) == 1
-    assert records[0].getMessage().split() == ["exchange.refused", audit[0][0]]
     assert json.loads(audit[0][1]) == [digest(body)]
     assert _rows(
         sql_connections,

@@ -15,7 +15,7 @@ var zones = [
   'privatelink.azurecr.io'
   'privatelink.vaultcore.azure.net'
   'privatelink.blob.${environment().suffixes.storage}'
-  'privatelink.${environment().suffixes.sqlServerHostname}'
+  'privatelink${environment().suffixes.sqlServerHostname}'
   'privatelink.openai.azure.com'
   'privatelink.cognitiveservices.azure.com'
   'privatelink.azure-api.net'
@@ -23,7 +23,8 @@ var zones = [
 
 module privateDnsZone 'br/public:avm/res/network/private-dns-zone:0.8.1' = [
   for zone in zones: {
-    name: 'platform-private-dns-${replace(zone, '.', '-')}-${suffix}'
+    // Nested deployment names are limited to 64 characters; the zone name comes last.
+    name: take('pdns-${suffix}-${replace(zone, '.', '-')}', 64)
     params: {
       enableTelemetry: false
       location: 'global'
@@ -45,7 +46,7 @@ output privateDnsZoneIds object = {
   'privatelink.azurecr.io': privateDnsZone[1].outputs.resourceId
   'privatelink.vaultcore.azure.net': privateDnsZone[2].outputs.resourceId
   'privatelink.blob.${environment().suffixes.storage}': privateDnsZone[3].outputs.resourceId
-  'privatelink.${environment().suffixes.sqlServerHostname}': privateDnsZone[4].outputs.resourceId
+  'privatelink${environment().suffixes.sqlServerHostname}': privateDnsZone[4].outputs.resourceId
   'privatelink.openai.azure.com': privateDnsZone[5].outputs.resourceId
   'privatelink.cognitiveservices.azure.com': privateDnsZone[6].outputs.resourceId
   'privatelink.azure-api.net': privateDnsZone[7].outputs.resourceId

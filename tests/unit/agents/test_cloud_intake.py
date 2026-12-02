@@ -22,6 +22,10 @@ from critical_path.models import (
     load_model_roles,
     load_profiles,
 )
+from critical_path.telemetry import logging as telemetry_logging
+from opentelemetry._logs import SeverityNumber
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 
 from tests.model_double import Content, Refusal, ScriptedModel, Status, Stopped, Truncated
 
@@ -292,19 +296,36 @@ def test_candidate_sender_and_time_are_taken_from_the_stored_message(
     assert database.candidate_message_id is not None
 
 
-def test_detected_screening_holds_without_model_call(intake_dependencies: Any) -> None:
-    result, database, writer = _process(
-        intake_dependencies,
-        screening=_Screening(ScreeningResult(True, "attack-detected")),
-    )
+def test_detected_screening_holds_without_model_call(
+    intake_dependencies: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exporter = InMemoryLogRecordExporter()
+    provider = LoggerProvider(shutdown_on_exit=False)
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    monkeypatch.setattr(telemetry_logging._logs, "get_logger", provider.get_logger)
+    try:
+        result, database, writer = _process(
+            intake_dependencies,
+            screening=_Screening(ScreeningResult(True, "attack-detected")),
+        )
 
-    assert result == "held"
-    assert database.status == "held"
-    assert not intake_dependencies.model.requests
-    assert [record.event_type for record in writer.records] == [
-        "screening.completed",
-        "injection.detected",
-    ]
+        assert result == "held"
+        assert database.status == "held"
+        assert not intake_dependencies.model.requests
+        assert [record.event_type for record in writer.records] == [
+            "screening.completed",
+            "injection.detected",
+        ]
+        records = exporter.get_finished_logs()
+        assert len(records) == 1
+        assert records[0].log_record.body == "cp.event"
+        assert records[0].log_record.severity_number == SeverityNumber.WARN
+        assert dict(records[0].log_record.attributes or {}) == {
+            "cp.event_type": "injection.detected",
+            "cp.outcome": "attack-detected",
+        }
+    finally:
+        provider.shutdown()
 
 
 def test_unavailable_screening_waits_without_model_call(intake_dependencies: Any) -> None:

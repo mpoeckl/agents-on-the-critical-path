@@ -119,8 +119,8 @@ cp_stack_up() {
     --template-file "$template" --parameters "@$parameters"
     --action-on-unmanage deleteAll --deny-settings-mode "$deny_mode")
   if [ "${#excluded[@]}" -gt 0 ]; then
-    args+=(--deny-settings-excluded-actions)
-    for action in "${excluded[@]}"; do args+=("$action"); done
+    # The CLI takes the excluded actions as one value separated by spaces.
+    args+=(--deny-settings-excluded-actions "${excluded[*]}")
   fi
   args+=(--tags "${tags[@]}" --yes --only-show-errors)
   args+=("${overrides[@]}")

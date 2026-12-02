@@ -2,7 +2,7 @@ servingProfiles:
   ollama-inner-loop:
     runtime: ollama
     image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
-    deployments: [local-inner-loop]
+    deployments: [local-inner-loop, cloud-inner-loop]
 models:
   - model: qwen2.5:7b-instruct
     source: https://ollama.com/library/qwen2.5
@@ -16,8 +16,8 @@ models:
     quantisation: Q4_K_M
     parameters: 7.6B
     servingProfiles: [ollama-inner-loop]
-    deployments: [local-inner-loop]
-    roles: [reasoning]
+    deployments: [local-inner-loop, cloud-inner-loop]
+    roles: [reasoning, extraction]
     evaluationResults: []
     retirementDate: null
     replacement: null

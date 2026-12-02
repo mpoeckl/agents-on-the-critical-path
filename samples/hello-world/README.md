@@ -4,12 +4,12 @@ The hello-world sample demonstrates the framework end to end. It contains no use
 
 | Element | Purpose |
 | --- | --- |
-| `hello-intake` agent | Follows in M5; the cloud-zone R0 intake flow is not part of M4 |
+| `hello-intake` agent | Cloud-zone R0 intake; screens partner messages before extracting references and a neutral note |
 | `hello-explorer` agent | Local zone, R1: reads a sample record, searches a sample guidance index, nominates options, explains the ranking |
 | `hello-limits` rule set | Checks a value against a limit: pass, warning, fail or not assessed |
 | Sample connector | Table-backed read connector with change feed and a read-back that returns commit time, author and versions |
 | Sample action adapter | Independent table-backed non-binding action with fixed expiry, cancellation and status by key, deduplication, and test switches for lost requests and responses |
-| Sample message types | Inbound `org.example.exchange.candidate-event.v1` and `org.example.exchange.partner-report.v1` (the partner's answer, final states and the periodic report of the sample requests); outbound `org.example.exchange.partner-request.v1`, a request with `expiresat` that carries a released reference and that the partner answers through the partner API, with its release contract |
+| Sample message types | Outbound `org.example.exchange.partner-request.v1` under its release contract and `org.example.exchange.notification-request.v1`; inbound `org.example.exchange.candidate-event.v1` and `org.example.exchange.partner-report.v1` (partner answers, final states and periodic reports). `boundary-gateway` processes candidate events and cloud reports. |
 | `hello-decision` decision type | Routing, validity, hand-off and read-back configuration |
 | `hello-request` workflow definitions | Version 1 is the rules-only definition of the frozen baseline; version 2 names `hello-explorer` and binds the same trigger, reference and sender check, `list_hello_options`, `hello-limits` and `hello-decision` |
 | `list_hello_options` candidate provider | Lists the options of the sample catalogue for the rules-only flow and the fallback |

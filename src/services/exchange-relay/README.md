@@ -5,7 +5,7 @@ Cloud side of the zone exchange.
 | Item | Value |
 | --- | --- |
 | Zone | Cloud |
-| May call | Exchange queues; Exchange store |
+| May call | Receive from `l2c` queues; send to `c2l` queues; exchange store |
 | Must not call | Model endpoints; Partner interfaces; Any local resource |
 | Guidance | [Zone exchange](../../../docs/07-zone-exchange.md) |
 
@@ -51,9 +51,9 @@ the instance's dispatcher lease and closes both transports.
 If a receive pass fails, the relay closes its receive transport before creating
 another, so unsettled messages are not bypassed by a cached receiver. If closing
 fails, receipt stops and readiness fails rather than risking out-of-order work.
-Receive refusals and inbox dead letters emit content-free security and alert events.
-The telemetry allowlist may drop refusal outcomes it does not explicitly permit;
-the event type remains available. A failed cloud dispatch is logged by error class.
+Receive refusals emit content-free security signals and inbox dead letters emit
+content-free operations alerts. The telemetry allowlist registers the fixed body,
+event types and outcome codes; a failed cloud dispatch is logged by error class.
 
 The relay receives from `l2c` queues and sends to `c2l` queues. It has no local-zone
 credentials, routes or network connection; only the local zone opens connections across

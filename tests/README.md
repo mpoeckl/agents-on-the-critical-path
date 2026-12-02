@@ -23,6 +23,12 @@ hand-offs that it creates.
 
 Inbox integration tests use a unique source, claim only that source and move
 every received entry to `applied`, `rejected` or `dead-lettered` before finishing.
+Exchange tests use their own source, partner partition, session IDs and dispatcher
+holder so shared passes cannot claim another test's work. Every outbox entry a test
+creates ends in `sent`, `expired` or `closed`; every Service Bus message it sends
+is completed or dead-lettered and settled before the test finishes. The exchange
+fixtures in `integration/exchange_test_support.py` create isolated sources and
+partners and drain the test's own queues.
 
 Because integration tests share one database, each test also drives the runs of
 its own cases (`process_run_requests` with `case_ids`) and asserts only on them,

@@ -95,7 +95,7 @@ resource sqlDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@20
       {
         name: 'sql'
         properties: {
-          privateDnsZoneId: privateDnsZoneIds['privatelink.${environment().suffixes.sqlServerHostname}']
+          privateDnsZoneId: privateDnsZoneIds['privatelink${environment().suffixes.sqlServerHostname}']
         }
       }
     ]
@@ -191,7 +191,7 @@ resource blobDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2
       {
         name: 'blob'
         properties: {
-          privateDnsZoneId: privateDnsZoneIds['privatelink.${environment().suffixes.storage}']
+          privateDnsZoneId: privateDnsZoneIds['privatelink.blob.${environment().suffixes.storage}']
         }
       }
     ]

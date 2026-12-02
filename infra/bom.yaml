@@ -39,6 +39,20 @@ tools:
     owner: shellcheck-py maintainers
     validatedIn:
       - tier-0
+  - name: connectedk8s Azure CLI extension
+    version: 1.11.6
+    source: https://github.com/Azure/azure-cli-extensions/tree/main/src/connectedk8s
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
+  - name: k8s-configuration Azure CLI extension
+    version: 2.15.0
+    source: https://github.com/Azure/azure-cli-extensions/tree/main/src/k8s-configuration
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
 platform:
   - name: avm/res/network/virtual-network
     version: 0.9.0
@@ -160,7 +174,49 @@ cloudZone:
     owner: Azure
     validatedIn:
       - tier-a
-site: []
+site:
+  - name: avm/res/network/virtual-network
+    version: 0.10.2
+    source: br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.10.2
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/network-security-group
+    version: 0.5.4
+    source: br:mcr.microsoft.com/bicep/avm/res/network/network-security-group:0.5.4
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/nat-gateway
+    version: 2.1.1
+    source: br:mcr.microsoft.com/bicep/avm/res/network/nat-gateway:2.1.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/public-ip-address
+    version: 0.12.0
+    source: br:mcr.microsoft.com/bicep/avm/res/network/public-ip-address:0.12.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/managed-identity/user-assigned-identity
+    version: 0.6.0
+    source: br:mcr.microsoft.com/bicep/avm/res/managed-identity/user-assigned-identity:0.6.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: Ubuntu Server 24.04 LTS
+    version: 24.04.202411150
+    source: Canonical:ubuntu-24_04-lts:server:24.04.202411150
+    supportEnd: 2029-05-31
+    owner: Canonical
+    validatedIn:
+      - tier-a
 cluster:
   - name: Azure Arc Flux extension (microsoft.flux)
     version: 1.26.6
@@ -376,4 +432,53 @@ thirdParty:
     validatedIn:
       - tier-a
 models: []
-azureLocal: []
+azureLocal:
+  - name: avm/res/azure-stack-hci/logical-network
+    version: 0.3.1
+    source: br/public:avm/res/azure-stack-hci/logical-network:0.3.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-b
+  - name: avm/res/hybrid-container-service/provisioned-cluster-instance
+    version: 0.2.1
+    source: br/public:avm/res/hybrid-container-service/provisioned-cluster-instance:0.2.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-b
+  - name: avm/res/azure-stack-hci/network-interface
+    version: 0.2.0
+    source: br/public:avm/res/azure-stack-hci/network-interface:0.2.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-b
+  - name: avm/res/hybrid-compute/machine/extension
+    version: 0.2.0
+    source: br/public:avm/res/hybrid-compute/machine/extension:0.2.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-b
+  - name: AKS on Azure Local Kubernetes
+    version: 1.34.4
+    source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/aks-whats-new-local
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-b
+  - name: Azure Arc MetalLB extension
+    version: 1.0.0
+    source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-b
+  - name: SQL Server
+    version: 2025
+    source: https://learn.microsoft.com/sql/sql-server/azure-arc/connect-already-enabled
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-b

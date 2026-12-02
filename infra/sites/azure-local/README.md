@@ -1,14 +1,141 @@
 # Site adapter: Azure Local
 
-Bicep that creates the infrastructure of a local-zone site on an existing Azure Local instance and fills the site contract ([site adapters](../../../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone)). Planned for the implementation phase:
+This resource-group-scoped adapter creates a logical network, an AKS cluster
+enabled by Azure Arc, system and application node pools and, when its count is
+greater than zero, a GPU pool. It configures the MetalLB Arc extension and a
+load-balancer address pool, creates an Azure Local Linux VM for SQL Server and
+its Arc SQL Server extension, and passes the site contract to the shared
+[cluster configuration](../../local-zone/README.md).
 
-- the AKS workload cluster on the instance's custom location and logical network, with system, application and GPU node pools, without workload identity (default);
-- the Azure Local VM for SQL Server 2025, enabled by Azure Arc;
-- optionally, Azure Local VMs with GPU passthrough for the vLLM fallback profile;
-- references to the operator's proxy, DNS, the registry mirror and the Arc gateway of the instance;
-- the site contract output for the shared cluster configuration in [`local-zone/`](../../local-zone/README.md).
+## Prerequisites
 
-The adapter builds on Microsoft's [Bicep templates for AKS on Azure Local](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/create-clusters-bicep) and the [Azure Verified Modules for Azure Local resources](https://github.com/Azure/bicep-registry-modules/blob/main/avm/res/azure-stack-hci/virtual-machine-instance/README.md), with the API and module versions pinned in the platform bill of materials. It is built and linted on every change and deployed on nested Azure Local per release (Tier B); it is not deployed in continuous integration ([ADR-0016](../../../docs/adr/ADR-0016-site-adapters.md)).
+The operator provides an existing Azure Local instance, its custom location,
+VM switch and a gallery image with SQL Server 2025 on a supported Linux guest.
+The image must support Azure Local guest management. The operator also provides
+the registry mirror, operator PKI, secret store, DNS, a proxy for Azure Arc and
+management traffic, and a private connection to the Service Bus private
+endpoint. Register the SQL host name in DNS for the static SQL IP address and
+ensure the SQL Server certificate names that host. Supply an administrative
+SSH public key and an Azure RBAC administrator group. The operator must
+configure SQL Server encryption, including TDE with an HSM-backed key through
+EKM, and provision the databases and least-privilege SQL logins before any
+workload uses them.
+
+The `egress` contract configures workloads, not the Arc agents. On a
+multi-rack instance using the
+[customer HTTPS proxy](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/multi-rack/aks-customer-proxy),
+provide the `https-proxy` cluster tag in `tags` as an IPv4 address and port.
+Configure management connectivity for the instance and SQL VM separately
+according to the operator's proxy setup.
+
+The logical network IP pool, control plane IP, SQL IP and MetalLB address
+range must not overlap. The MetalLB addresses must be reachable on the site
+network. The runtime application object ID is a tenant-specific deployment
+value, not an application client ID. Microsoft's
+[MetalLB instructions for AKS on Azure Local](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli)
+describe the modes `ARP` and `BGP`. The example uses `ARP`; `BGP` also needs
+BGP peers, which platform operations create separately (the adapter creates
+none). Specify extension versions available at the site. The example uses
+Kubernetes 1.34.4, listed in Microsoft's
+[Azure Local 2610 release notes](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/aks-whats-new-local)
+and within the Kubernetes versions that the pinned Istio release supports
+([Istio supported releases](https://istio.io/latest/docs/releases/supported-releases/));
+the operator selects a version that both the site's Azure Local release and
+the pinned platform components support. The example's address values are
+placeholders, not a validated deployment configuration.
+
+Platform operations provide Foundry Local, or the vLLM fallback, separately.
+The adapter supplies their HTTPS endpoints but does not deploy model serving:
+the operator selects and provisions the models and GPUs for the site.
+The GPU node size is a parameter and can be a general-purpose size for tests.
+Workload identity and the OIDC issuer are disabled at creation; the boundary
+gateway uses its certificate credential ([ADR-0013](../../../docs/adr/ADR-0013-local-workload-identity.md)).
+
+## Site contract
+
+| Item | Source |
+| --- | --- |
+| `clusterResourceId` | Connected cluster `aks-<namePrefix>`. |
+| `nodePoolLabels` | Parameter, also applied to the three node pools. |
+| `storageClass` | Parameter for the site's AKS storage class. |
+| `gatewayClass` | Fixed to `istio`. |
+| `loadBalancerClass` | Parameter; empty selects the default. |
+| `sqlEndpoint` | Parameter `sqlHostName` with port `1433`. |
+| `sqlAuthentication` | Fixed to `sql-login`. |
+| `modelEndpoints` | Parameter supplied by platform operations. |
+| `registry` | Parameter naming the data-centre registry mirror. |
+| `egress` | Parameter for the operator's proxy and bypass list. |
+| `dnsServers` | Parameter used by the logical network. |
+| `privateEndpointPrefix` | Parameter for private endpoints in Azure. |
+| `apiServerPrefix` | Control plane IP parameter with `/32`. |
+| `operatorNetworkPrefix` | Parameter for the operator network. |
+| `exchangeNamespace` | Parameter for the Service Bus host name. |
+| `identityMode` | Fixed to `certificate`. |
+| `gatewayTenantId`, `gatewayClientId` | Parameters for the gateway application. |
+
+The shared module also receives the signed platform and release repositories,
+artefact references, cosign public keys, namespaces, workspace and extension
+versions as parameters.
+
+## Secrets
+
+The operator creates and rotates these Kubernetes Secrets from its own secret
+store, not from this template:
+
+| Secret | Namespace and use |
+| --- | --- |
+| `registry-pull` | `flux-system` and each application namespace; release and image pulls. |
+| `database` | Each deployment-unit namespace; the key `connection-string` holds that unit's SQL login. |
+| `run-token-signing` | `decision-service`. |
+| `run-token-verification` | `tool-gateway`. |
+| `exchange-certificate` | `boundary-gateway`. |
+| `operator-ca` | cert-manager's cluster resource namespace; the `local-ca` issuer's CA key and certificate. |
+
+## Modules and versions
+
+The adapter follows the [AKS on Azure Local Bicep quickstart](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/create-clusters-bicep).
+The following pins are published versions in the
+[Azure Verified Modules index](https://azure.github.io/Azure-Verified-Modules/indexes/bicep/bicep-resource-modules/);
+the linked module changelogs identify each version:
+
+| Module | Version and source |
+| --- | --- |
+| Logical network | [0.3.1](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/logical-network/0.3.1/avm/res/azure-stack-hci/logical-network/CHANGELOG.md) |
+| Provisioned cluster instance | [0.2.1](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-container-service/provisioned-cluster-instance/0.2.1/avm/res/hybrid-container-service/provisioned-cluster-instance/CHANGELOG.md); includes connected cluster 0.1.1 |
+| Network interface | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/network-interface/0.2.0/avm/res/azure-stack-hci/network-interface/CHANGELOG.md) |
+| Arc machine extension | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-compute/machine/extension/0.2.0/avm/res/hybrid-compute/machine/extension/CHANGELOG.md) |
+
+The SQL Server extension publisher `Microsoft.AzureData`, type
+`LinuxAgent.SqlServer` and settings `SqlManagement.IsEnabled` and
+`LicenseType` follow the
+[SQL Server enabled by Azure Arc instructions](https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/connect-already-enabled?view=sql-server-ver17),
+which describe the extension for Linux as a preview.
+The VM instance and Arc machine use raw resources because the
+[VM instance module 0.3.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/virtual-machine-instance/0.3.0/avm/res/azure-stack-hci/virtual-machine-instance/main.bicep)
+emits an `adminPassword` property even when unset. The template supplies no
+password credential and explicitly sets `disablePasswordAuthentication` to
+enforce SSH key authentication.
+The MetalLB extension also uses a raw resource to set
+`autoUpgradeMinorVersion` explicitly; the extension module derives that
+setting from its version parameter rather than exposing it.
+
+## Deployment and validation
+
+The operator's pipeline reviews a what-if and deploys a parameter file for its
+own site, for example:
+
+```sh
+az stack group create --name local-site --resource-group "$AZURE_RESOURCE_GROUP" \
+  --template-file infra/sites/azure-local/main.bicep \
+  --parameters infra/sites/azure-local/example.bicepparam \
+  --deny-settings-mode denyDelete --action-on-unmanage detachAll
+```
+
+Replace the example file before deploying. It uses documentation addresses,
+placeholder keys and IDs and is for build validation only. The repository builds
+and lints the adapter on each pull request. Nested Azure Local validates its
+deployment in Tier B; no Azure Local deployment runs in pull request checks
+([ADR-0016](../../../docs/adr/ADR-0016-site-adapters.md)).
 
 ---
 

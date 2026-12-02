@@ -9,9 +9,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from opentelemetry import _logs
-from opentelemetry._logs import SeverityNumber
-
 from critical_path.core.canonical import canonical_json
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import IdPrefix, is_generated_id
@@ -28,6 +25,7 @@ from critical_path.exchange.release import (
     check_release,
     recipient_of,
 )
+from critical_path.telemetry.logging import security_signal
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,11 +427,7 @@ def record_release_refusal(
         raise
     finally:
         connection.close()
-    _logs.get_logger("critical_path").emit(
-        severity_number=SeverityNumber.WARN,
-        body="cp.event",
-        attributes={"cp.event_type": "release.refused", "cp.correlation_id": correlation_id},
-    )
+    security_signal("release.refused", outcome)
 
 
 def close(connection: Connection, message_id: str, *, outcome: str, now: datetime) -> None:

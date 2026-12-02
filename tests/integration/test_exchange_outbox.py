@@ -19,6 +19,7 @@ from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange import envelope, outbox
+from critical_path.telemetry import logging as telemetry_logging
 from critical_path.telemetry.allowlist import Allowlist
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
@@ -139,7 +140,9 @@ def _refusal(
     provider = LoggerProvider(shutdown_on_exit=False)
     provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
     try:
-        with patch.object(outbox._logs, "get_logger", return_value=provider.get_logger("test")):
+        with patch.object(
+            telemetry_logging._logs, "get_logger", return_value=provider.get_logger("test")
+        ):
             outbox.record_release_refusal(
                 factory,
                 AuditWriter(ManualClock(NOW)),
@@ -153,7 +156,7 @@ def _refusal(
         assert signal.body == "cp.event"
         assert dict(signal.attributes or {}) == {
             "cp.event_type": "release.refused",
-            "cp.correlation_id": correlation,
+            "cp.outcome": code,
         }
         policy = Allowlist(Path(__file__).resolve().parents[2] / "config/telemetry/allowlist.yaml")
         assert signal.body in policy.log_bodies

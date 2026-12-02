@@ -33,7 +33,7 @@ main() {
   build_parameters "$generation" "$parameters_file"
   result="$(az deployment group what-if --name cp-platform-whatif \
     --resource-group "$RG_PLATFORM" --template-file "$root/infra/platform/main.bicep" \
-    --parameters "@$parameters_file" --only-show-errors -o json)"
+    --parameters "@$parameters_file" --no-pretty-print --only-show-errors -o json)"
   rows="$(jq -r '.changes[]? | [(.resourceId | split("/")[-1]), (.changeType // "unknown")] | @tsv' \
     <<<"$result")"
   printf '%s\n' "$rows" | cp_table "Resource" "Change"

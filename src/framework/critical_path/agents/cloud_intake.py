@@ -25,6 +25,7 @@ from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange.catalogue import MessageCatalogue
 from critical_path.exchange.outbox import enqueue
 from critical_path.models import ChatModel, ModelCallError, ModelResponse, ModelRole
+from critical_path.telemetry.logging import security_signal
 
 _CANDIDATE_EVENT = "org.example.exchange.candidate-event.v1"
 _UNIT = "workflow-host"
@@ -540,6 +541,7 @@ def intake_next_message(
                     raise ContentFreeError("state-conflict")
 
             _transaction(connection_factory, detected)
+            security_signal("injection.detected", "attack-detected")
             return "held"
 
         calls = 0
