@@ -80,6 +80,9 @@ type siteContract = {
   @description('CIDR range of the Kubernetes API server.')
   @minLength(1)
   apiServerPrefix: string
+  @description('CIDR range of the operator network allowed to reach the Decision API through the local-zone ingress gateway.')
+  @minLength(1)
+  operatorNetworkPrefix: string
   @description('Credential mode used by the boundary gateway.')
   identityMode: 'certificate' | 'workloadIdentity'
   @description('Tenant ID of the boundary gateway identity.')
@@ -113,6 +116,7 @@ func siteVariables(site siteContract) object => {
   SITE_DNS_SERVERS: join(site.dnsServers, ',')
   SITE_PRIVATE_ENDPOINT_PREFIX: site.privateEndpointPrefix
   SITE_API_SERVER_PREFIX: site.apiServerPrefix
+  SITE_OPERATOR_NETWORK_PREFIX: site.operatorNetworkPrefix
   SITE_IDENTITY_MODE: site.identityMode
   SITE_GATEWAY_TENANT_ID: site.gatewayTenantId
   SITE_GATEWAY_CLIENT_ID: site.gatewayClientId

@@ -30,7 +30,7 @@ details.
 | `registry` | Registry host, optionally with port, without a scheme. | `SITE_REGISTRY` |
 | `egress.mode`, `.proxy`, `.noProxy` | `mode` is `direct` or `proxy`; `proxy` is empty in direct mode. `noProxy` lists the cluster, service and site ranges, `.svc`, `.cluster.local`, private endpoint names and SQL Server endpoint. | `SITE_EGRESS_MODE`, `SITE_EGRESS_PROXY` and comma-joined `SITE_EGRESS_NO_PROXY`. |
 | `dnsServers` | IPv4 addresses of the site's DNS servers. | Comma-joined `SITE_DNS_SERVERS`. |
-| `privateEndpointPrefix`, `apiServerPrefix` | CIDR ranges for private endpoints reached by the site and for the Kubernetes API server. | `SITE_PRIVATE_ENDPOINT_PREFIX` and `SITE_API_SERVER_PREFIX`. |
+| `privateEndpointPrefix`, `apiServerPrefix`, `operatorNetworkPrefix` | CIDR ranges for private endpoints reached by the site, the Kubernetes API server, and the operator network allowed to reach the Decision API through the ingress gateway. | `SITE_PRIVATE_ENDPOINT_PREFIX`, `SITE_API_SERVER_PREFIX` and `SITE_OPERATOR_NETWORK_PREFIX`. |
 | `identityMode` | Boundary gateway credential mode: `certificate` or `workloadIdentity`. Azure Local uses the certificate baseline; the cloud adapter can switch to workload identity for Tier A. | `SITE_IDENTITY_MODE` |
 | `gatewayTenantId`, `gatewayClientId` | Deployment values for the gateway identity, which is an application in certificate mode or the run's user-assigned managed identity in workload identity mode. | `SITE_GATEWAY_TENANT_ID` and `SITE_GATEWAY_CLIENT_ID`. |
 
@@ -38,7 +38,7 @@ details.
 proxy mode, URL and bypass list. `artefactReference` contains a non-empty tag
 and an optional `sha256:` digest with 64 hexadecimal characters. When a digest
 is present it takes precedence over the tag. `siteVariables` maps the site
-contract to the 23 current substitution names listed above. The
+contract to the 24 current substitution names listed above. The
 `clusterResourceId` is intentionally omitted.
 
 ## Cluster module

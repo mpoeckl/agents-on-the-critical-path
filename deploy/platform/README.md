@@ -82,7 +82,8 @@ requests, 16Gi memory limits and 10 pods.
 ## Site contract and certificates
 
 Flux post-build substitution supplies only `${SITE_REGISTRY}`,
-`${SITE_PRIVATE_ENDPOINT_PREFIX}` and `${SITE_API_SERVER_PREFIX}`. The
+`${SITE_PRIVATE_ENDPOINT_PREFIX}`, `${SITE_API_SERVER_PREFIX}` and
+`${SITE_OPERATOR_NETWORK_PREFIX}`. The
 private endpoint and API server values are CIDR prefixes. No site-specific
 values are committed in the manifests.
 
