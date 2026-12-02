@@ -90,7 +90,7 @@ param containerLogNamespaces = [
 param logAnalyticsWorkspaceId = '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.OperationalInsights/workspaces/example'
 param fluxExtensionVersion = '1.26.6'
 param policyExtensionVersion = '1.17.1'
-param monitorExtensionVersion = '3.1.30'
+param monitorExtensionVersion = '3.1.36'
 param tags = {
   purpose: 'example-only'
 }
