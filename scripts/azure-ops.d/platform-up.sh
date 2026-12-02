@@ -34,8 +34,19 @@ build_parameters() {
   fi
 }
 
-cleanup_parameters() {
-  [ -z "${parameters_file:-}" ] || rm -f -- "$parameters_file"
+temporary_files=()
+
+new_temporary_file() {
+  new_temporary_file_path="$(mktemp)"
+  chmod 600 "$new_temporary_file_path"
+  temporary_files+=("$new_temporary_file_path")
+}
+
+cleanup_platform_files() {
+  local path
+  for path in "${temporary_files[@]}"; do
+    rm -f -- "$path"
+  done
 }
 
 pipeline_principal_id() {
@@ -78,6 +89,69 @@ update_stack() {
   fi
 }
 
+ensure_pull_token_password() {
+  local outputs="$1" registry_login_server key_vault_id token_name secret_resource_id
+  local secret_details secret_exists current_expiry now_epoch renewal_threshold
+  local secret_state expiry_epoch expiry_date credentials_file password_file body_file
+  registry_login_server="$(jq -er '.registryLoginServer.value | strings' <<<"$outputs")"
+  key_vault_id="$(jq -er '.keyVaultId.value | strings' <<<"$outputs")"
+  token_name="$(jq -er '.pullTokenName.value | strings' <<<"$outputs")"
+  secret_resource_id="${key_vault_id}/secrets/registry-pull-password"
+  now_epoch="$(date -u +%s)"
+  renewal_threshold=$((now_epoch + 10 * 24 * 60 * 60))
+
+  if secret_details="$(az resource show --ids "$secret_resource_id" \
+    --api-version 2023-07-01 --query '{name:name,expiry:properties.attributes.exp}' \
+    --output json --only-show-errors 2>/dev/null)"; then
+    secret_exists="$(jq -r '.name // empty' <<<"$secret_details")"
+    current_expiry="$(jq -r '.expiry // empty' <<<"$secret_details")"
+  else
+    secret_exists=""
+    current_expiry=""
+  fi
+
+  if [ -n "$secret_exists" ] && [[ "$current_expiry" =~ ^[0-9]+$ ]] &&
+    (( current_expiry > renewal_threshold )); then
+    secret_state="current"
+    expiry_epoch="$current_expiry"
+  else
+    if [ -n "$secret_exists" ]; then
+      secret_state="renewed"
+    else
+      secret_state="created"
+    fi
+    expiry_epoch="$(date -u -d '+30 days' +%s)"
+    expiry_date="$(date -u -d "@$expiry_epoch" '+%Y-%m-%dT%H:%M:%SZ')"
+    new_temporary_file
+    credentials_file="$new_temporary_file_path"
+    new_temporary_file
+    password_file="$new_temporary_file_path"
+    new_temporary_file
+    body_file="$new_temporary_file_path"
+
+    if ! az acr token credential generate --name "$token_name" \
+      --registry "${registry_login_server%%.*}" --resource-group "$RG_PLATFORM" \
+      --password1 --expiration-in-days 30 --output json --only-show-errors \
+      >"$credentials_file"; then
+      cp_fail "Could not renew the site pull token password."
+    fi
+    if ! jq -er '.passwords[] | select(.name == "password1") | .value | strings | select(length > 0)' \
+      "$credentials_file" >"$password_file"; then
+      cp_fail "Could not read the generated site pull token password."
+    fi
+    jq -n --rawfile value "$password_file" --argjson expiry "$expiry_epoch" \
+      '{properties:{value:($value | sub("\\n$";"")),attributes:{enabled:true,exp:$expiry}}}' \
+      >"$body_file"
+    az rest --method put \
+      --url "https://management.azure.com${secret_resource_id}?api-version=2023-07-01" \
+      --headers Content-Type=application/json --body "@$body_file" \
+      --output none --only-show-errors
+  fi
+
+  expiry_date="$(date -u -d "@$expiry_epoch" '+%Y-%m-%d')"
+  pull_token_status_row="$(printf '%s\t%s (%s)' registry-pull-password "$secret_state" "$expiry_date")"
+}
+
 main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: /azure platform-up"
   cp_init
@@ -92,8 +166,9 @@ main() {
 
   generation="$(cp_generation cp-platform "$RG_PLATFORM")"
   [[ "$generation" =~ ^g[0-9a-f]{6}$ ]] || cp_fail "The platform generation is invalid."
-  parameters_file="$(mktemp)"
-  trap cleanup_parameters EXIT
+  trap cleanup_platform_files EXIT
+  new_temporary_file
+  parameters_file="$new_temporary_file_path"
   build_parameters "$generation" "$parameters_file"
   update_stack "$parameters_file" "$generation" >/dev/null
 
@@ -102,6 +177,8 @@ main() {
     --query outputs -o json --only-show-errors)"
   output_names="$(jq -r 'keys[]' <<<"$outputs")"
   rows="$(sed -E 's/$/\tlisted/' <<<"$output_names")"
+  ensure_pull_token_password "$outputs"
+  rows+=$'\n'"$pull_token_status_row"
   printf 'Generation: %s\nDuration: %s seconds\n' "$generation" "$((SECONDS - started))"
   printf '%s' "$rows" | cp_table "Output name" "Status"
 }

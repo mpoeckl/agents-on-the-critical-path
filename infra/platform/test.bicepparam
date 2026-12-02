@@ -16,3 +16,15 @@ param tags = {
   generation: resolvedGeneration
 }
 param keyVaultPurgeProtection = false
+param pullTokenRepositories = [
+  'thirdparty/*'
+  'releases/*'
+  'decision-service'
+  'workflow-host'
+  'tool-gateway'
+  'connector-host'
+  'action-executor'
+  'boundary-gateway'
+  'evaluation-runner'
+  'tier-a-tests'
+]

@@ -1,0 +1,22 @@
+[
+  {
+    "name": "l2c-partner-request",
+    "requiresSession": true,
+    "defaultMessageTimeToLive": "P7D"
+  },
+  {
+    "name": "l2c-notification-request",
+    "requiresSession": false,
+    "defaultMessageTimeToLive": "P7D"
+  },
+  {
+    "name": "c2l-candidate-event",
+    "requiresSession": false,
+    "defaultMessageTimeToLive": "P14D"
+  },
+  {
+    "name": "c2l-partner-report",
+    "requiresSession": true,
+    "defaultMessageTimeToLive": "P14D"
+  }
+]

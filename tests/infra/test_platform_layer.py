@@ -27,6 +27,18 @@ EXPECTED_OUTPUTS = {
     "privateDnsZoneIds",
     "keyVaultId",
     "keyVaultName",
+    "serviceBusNamespaceId",
+    "serviceBusHost",
+    "queueIds",
+    "registryId",
+    "registryLoginServer",
+    "registryDataHost",
+    "pullTokenName",
+    "buildIdentityId",
+    "buildIdentityPrincipalId",
+    "buildIdentityClientId",
+    "releaseSigningKeyName",
+    "platformSigningKeyName",
     "logAnalyticsWorkspaceId",
     "logAnalyticsCustomerId",
     "suffix",
@@ -41,6 +53,7 @@ REQUIRED_PARAMETERS = {
     "resolverInboundSubnetPrefix",
     "tags",
     "keyVaultPurgeProtection",
+    "pullTokenRepositories",
 }
 
 

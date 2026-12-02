@@ -22,6 +22,9 @@ param keyVaultSoftDeleteDays int
 @description('Required. Whether Key Vault purge protection is enabled.')
 param keyVaultPurgeProtection bool
 
+@description('Required. Principal ID of the build machine identity.')
+param buildIdentityPrincipalId string
+
 module keyVault 'br/public:avm/res/key-vault/vault:0.9.0' = {
   name: 'platform-key-vault-${suffix}'
   params: {
@@ -32,6 +35,40 @@ module keyVault 'br/public:avm/res/key-vault/vault:0.9.0' = {
     enableVaultForDeployment: false
     enableVaultForDiskEncryption: false
     enableVaultForTemplateDeployment: false
+    keys: [
+      {
+        curveName: 'P-256'
+        keyOps: [
+          'sign'
+          'verify'
+        ]
+        kty: 'EC'
+        name: 'release-signing'
+        roleAssignments: [
+          {
+            principalId: buildIdentityPrincipalId
+            principalType: 'ServicePrincipal'
+            roleDefinitionIdOrName: 'Key Vault Crypto User'
+          }
+        ]
+      }
+      {
+        curveName: 'P-256'
+        keyOps: [
+          'sign'
+          'verify'
+        ]
+        kty: 'EC'
+        name: 'platform-signing'
+        roleAssignments: [
+          {
+            principalId: buildIdentityPrincipalId
+            principalType: 'ServicePrincipal'
+            roleDefinitionIdOrName: 'Key Vault Crypto User'
+          }
+        ]
+      }
+    ]
     location: location
     name: 'kv-${namePrefix}-${suffix}'
     networkAcls: {
