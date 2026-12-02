@@ -269,7 +269,7 @@ def test_cli_content_free(
     monkeypatch.setattr(provisioning, "provision", fail_provision)
     assert provisioning.main(["--spec", str(path)]) == 1
     output = capsys.readouterr()
-    assert output.err == "failed:provisioning\n"
+    assert output.err == "failed:provisioning step=provisioning error=RuntimeError\n"
     assert "sensitive-value" not in output.out + output.err
     assert data["units"][0]["principal"]["objectId"] not in output.out + output.err
 
@@ -299,7 +299,147 @@ def test_cli_retries_first_connection_only(
     monkeypatch.setattr(provisioning, "provision", fake_provision)
     assert provisioning.main(["--spec", str(path)]) == 1
     assert attempts == 3
-    assert capsys.readouterr().err == "failed:provisioning\n"
+    assert capsys.readouterr().err == "failed:provisioning step=provisioning error=RuntimeError\n"
+
+
+@pytest.mark.parametrize(
+    ("statement", "step"),
+    [
+        ("SELECT DB_NAME()", "database"),
+        ("SELECT unit FROM", "unit:workflow-host:mapping"),
+        ("SELECT CASE WHEN type = 'E'", "unit:workflow-host:user"),
+        ("CREATE USER", "unit:workflow-host:user"),
+        ("ALTER ROLE", "unit:workflow-host:role"),
+        ("INSERT INTO log.unit_principal", "unit:workflow-host:mapping"),
+    ],
+)
+def test_cli_reports_failed_statement_without_content(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    statement: str,
+    step: str,
+) -> None:
+    data = _cloud()
+    path = _write(tmp_path / "spec.json", data)
+    (tmp_path / "0001_test.sql").write_text("SELECT 1", encoding="utf-8")
+    secret = str(uuid4())
+    identifier = data["units"][0]["principal"]["objectId"]
+
+    class ProgrammingError(Exception):
+        native_error = 15023
+
+    class FailingConnection(RecordingConnection):
+        def execute(self, query: str, *parameters: object) -> None:
+            if query.startswith(statement):
+                raise ProgrammingError(f"{secret} {identifier} {query}")
+            super().execute(query, *parameters)
+
+    connection = FailingConnection()
+    monkeypatch.setenv("PROVISIONING_ADMIN_CONNECTION_STRING", secret)
+    monkeypatch.setitem(
+        sys.modules, "mssql_python", SimpleNamespace(connect=lambda *args, **kwargs: connection)
+    )
+    monkeypatch.setattr(provisioning, "apply_migrations", lambda connection, directory: [])
+    assert provisioning.main(["--spec", str(path), "--migrations", str(tmp_path)]) == 1
+    output = capsys.readouterr()
+    assert output.err == f"failed:provisioning step={step} error=ProgrammingError sql=15023\n"
+    assert secret not in output.out + output.err
+    assert identifier not in output.out + output.err
+    assert statement not in output.out + output.err
+
+
+def test_cli_reports_spec_and_mapping_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "spec.json"
+    path.write_text("invalid", encoding="utf-8")
+    assert provisioning.main(["--spec", str(path)]) == 1
+    assert capsys.readouterr().err == "refused:provisioning-spec step=spec error=ValueError\n"
+
+    path = _write(path, _cloud())
+    (tmp_path / "0001_test.sql").write_text("SELECT 1", encoding="utf-8")
+    connection = RecordingConnection("partner-exchange")
+    monkeypatch.setenv("PROVISIONING_ADMIN_CONNECTION_STRING", "sensitive-value")
+    monkeypatch.setitem(
+        sys.modules, "mssql_python", SimpleNamespace(connect=lambda *args, **kwargs: connection)
+    )
+    monkeypatch.setattr(provisioning, "apply_migrations", lambda connection, directory: [])
+    assert provisioning.main(["--spec", str(path), "--migrations", str(tmp_path)]) == 1
+    assert capsys.readouterr().err == (
+        "refused:principal-mapped step=unit:workflow-host:mapping error=ContentFreeError\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("connection", "failed:provisioning step=connection error=RuntimeError"),
+        ("migrations", "failed:provisioning step=migrations error=RuntimeError"),
+        ("principal", "failed:provisioning step=unit:decision-service:principal error=OSError"),
+        ("mismatch", "refused:principal-mismatch step=unit:decision-service:user"),
+        ("role", "refused:principal-role step=unit:decision-service:role"),
+    ],
+)
+def test_cli_failure_stages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+    expected: str,
+) -> None:
+    data = _local()
+    data["createDatabase"] = False
+    data["units"][0]["principal"]["passwordFile"] = str(tmp_path / "missing")
+    path = _write(tmp_path / "spec.json", data)
+    (tmp_path / "0001_test.sql").write_text("SELECT 1", encoding="utf-8")
+    secret = str(uuid4())
+
+    class Connection(RecordingConnection):
+        def execute(self, query: str, *parameters: object) -> None:
+            super().execute(query, *parameters)
+            if query.startswith("SELECT CASE WHEN type = 'S'"):
+                self.rows = (
+                    [(0 if failure == "mismatch" else 1,)]
+                    if failure
+                    in (
+                        "mismatch",
+                        "role",
+                    )
+                    else []
+                )
+            if query.startswith("SELECT r.name FROM") and failure == "role":
+                self.rows = [("other-role",)]
+
+    connection = Connection()
+
+    def connect(*args: object, **kwargs: object) -> Connection:
+        if failure == "connection":
+            raise RuntimeError(secret)
+        return connection
+
+    def migrations(*args: object) -> list[str]:
+        if failure == "migrations":
+            raise RuntimeError(secret)
+        return []
+
+    monkeypatch.setenv("PROVISIONING_ADMIN_CONNECTION_STRING", secret)
+    monkeypatch.setitem(sys.modules, "mssql_python", SimpleNamespace(connect=connect))
+    monkeypatch.setattr(provisioning, "apply_migrations", migrations)
+    if failure == "connection":
+        times = iter((0.0, 301.0))
+        monkeypatch.setattr(provisioning.time, "monotonic", lambda: next(times))
+    assert provisioning.main(["--spec", str(path), "--migrations", str(tmp_path)]) == 1
+    output = capsys.readouterr()
+    if failure == "principal":
+        expected = expected.replace("error=OSError", "error=FileNotFoundError")
+    assert output.err.startswith(expected)
+    assert secret not in output.out + output.err
+
+
+def test_diagnostics_ignore_unstructured_error_numbers() -> None:
+    failure = provisioning.ProvisioningFailure("connection", RuntimeError("secret (15023)"))
+    assert failure.diagnostic() == "failed:provisioning step=connection error=RuntimeError"
 
 
 def test_service_image_includes_migrations() -> None:

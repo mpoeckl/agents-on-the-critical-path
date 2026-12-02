@@ -6,7 +6,8 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Never, Protocol, cast
@@ -37,6 +38,52 @@ _ROLES = {
         {"exchange-relay", "partner-exchange", "workflow-host", "notification-service"}
     ),
 }
+_REFUSALS = frozenset(
+    {
+        "refused:principal-mapped",
+        "refused:principal-role",
+        "refused:principal-mismatch",
+        "refused:provisioning-spec",
+    }
+)
+
+
+class ProvisioningFailure(ContentFreeError):  # noqa: N818
+    """Report a content-free failure and its step under sections 6.7 and 13.1."""
+
+    def __init__(self, step: str, error: Exception, code: str = "failed:provisioning") -> None:
+        """Retain only the error class and structured SQL number under section 6.7."""
+        super().__init__(code)
+        self.step = step
+        name = type(error).__name__
+        self.error_class = name if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", name) else "Error"
+        native_error = getattr(error, "native_error", None)
+        self.sql = (
+            native_error if type(native_error) is int and 0 < native_error <= 2147483647 else None
+        )
+
+    def diagnostic(self) -> str:
+        """Return the permitted provisioning diagnostic fields under section 6.7."""
+        result = f"{self.code} step={self.step} error={self.error_class}"
+        return f"{result} sql={self.sql}" if self.sql is not None else result
+
+
+@contextmanager
+def _step(step: str, *, refusal: str | None = None) -> Iterator[None]:
+    try:
+        yield
+    except ProvisioningFailure:
+        raise
+    except Exception as error:
+        code = refusal
+        if isinstance(error, ContentFreeError) and error.code in _REFUSALS:
+            code = error.code
+        raise ProvisioningFailure(step, error, code or "failed:provisioning") from None
+
+
+def _unit_step(unit: "Unit", action: str) -> str:
+    name = unit.unit if unit.unit in _ROLES["local"] | _ROLES["cloud"] else "unknown"
+    return f"unit:{name}:{action}"
 
 
 @dataclass(frozen=True)
@@ -312,56 +359,62 @@ def _check_user(cursor: _Cursor, unit: Unit) -> bool:
         )
     if rows and rows[0][0] != 1:
         raise ContentFreeError("refused:principal-mismatch")
-    if rows and _rows(
-        cursor,
-        "SELECT r.name FROM sys.database_role_members AS m "
-        "JOIN sys.database_principals AS r ON r.principal_id = m.role_principal_id "
-        "JOIN sys.database_principals AS p ON p.principal_id = m.member_principal_id "
-        "WHERE p.name = ? AND r.name <> ?",
-        principal.name,
-        unit.unit,
-    ):
-        raise ContentFreeError("refused:principal-role")
+    with _step(_unit_step(unit, "role")):
+        if rows and _rows(
+            cursor,
+            "SELECT r.name FROM sys.database_role_members AS m "
+            "JOIN sys.database_principals AS r ON r.principal_id = m.role_principal_id "
+            "JOIN sys.database_principals AS p ON p.principal_id = m.member_principal_id "
+            "WHERE p.name = ? AND r.name <> ?",
+            principal.name,
+            unit.unit,
+        ):
+            raise ContentFreeError("refused:principal-role")
     return bool(rows)
 
 
 def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> UnitResult:
     principal = unit.principal
-    cursor = connection.cursor()
-    present = _check_user(cursor, unit)
-    principal_state = _sql_login(server, principal) if server else "present"
-    if principal.type == "sql-login":
-        if not present:
-            cursor.execute(
-                f"CREATE USER {_quote(principal.name)} FOR LOGIN {_quote(principal.name)}"
-            )
-        user_state = "present" if present else "created"
-    else:
-        object_id = _guid(principal.object_id)
-        if not present:
-            cursor.execute(
-                f"CREATE USER {_quote(principal.name)} FROM EXTERNAL PROVIDER "
-                f"WITH OBJECT_ID = '{object_id}'"
-            )
-        principal_state = user_state = "present" if present else "created"
-    membership = _rows(
-        cursor,
-        "SELECT 1 FROM sys.database_role_members AS m "
-        "JOIN sys.database_principals AS r ON r.principal_id = m.role_principal_id "
-        "JOIN sys.database_principals AS p ON p.principal_id = m.member_principal_id "
-        "WHERE r.name = ? AND p.name = ?",
-        unit.unit,
-        principal.name,
-    )
-    if not membership:
-        cursor.execute(f"ALTER ROLE {_quote(unit.unit)} ADD MEMBER {_quote(principal.name)}")
-    mapped = _check_mapping(cursor, unit)
-    if unit.writes_audit and not mapped:
-        cursor.execute(
-            "INSERT INTO log.unit_principal (login_name, unit) VALUES (?, ?)",
-            principal.login_name,
+    with _step(_unit_step(unit, "user")):
+        cursor = connection.cursor()
+        present = _check_user(cursor, unit)
+    with _step(_unit_step(unit, "principal")):
+        principal_state = _sql_login(server, principal) if server else "present"
+    with _step(_unit_step(unit, "user")):
+        if principal.type == "sql-login":
+            if not present:
+                cursor.execute(
+                    f"CREATE USER {_quote(principal.name)} FOR LOGIN {_quote(principal.name)}"
+                )
+            user_state = "present" if present else "created"
+        else:
+            object_id = _guid(principal.object_id)
+            if not present:
+                cursor.execute(
+                    f"CREATE USER {_quote(principal.name)} FROM EXTERNAL PROVIDER "
+                    f"WITH OBJECT_ID = '{object_id}'"
+                )
+            principal_state = user_state = "present" if present else "created"
+    with _step(_unit_step(unit, "role")):
+        membership = _rows(
+            cursor,
+            "SELECT 1 FROM sys.database_role_members AS m "
+            "JOIN sys.database_principals AS r ON r.principal_id = m.role_principal_id "
+            "JOIN sys.database_principals AS p ON p.principal_id = m.member_principal_id "
+            "WHERE r.name = ? AND p.name = ?",
             unit.unit,
+            principal.name,
         )
+        if not membership:
+            cursor.execute(f"ALTER ROLE {_quote(unit.unit)} ADD MEMBER {_quote(principal.name)}")
+    with _step(_unit_step(unit, "mapping")):
+        mapped = _check_mapping(cursor, unit)
+        if unit.writes_audit and not mapped:
+            cursor.execute(
+                "INSERT INTO log.unit_principal (login_name, unit) VALUES (?, ?)",
+                principal.login_name,
+                unit.unit,
+            )
     return UnitResult(
         unit.unit,
         principal_state,
@@ -380,52 +433,71 @@ def provision(
     server: _Connection | None = None
     database: _Connection | None = None
     try:
-        if not migrations_directory.is_dir() or not list(migrations_directory.glob("*.sql")):
-            raise ValueError
+        with _step("migrations"):
+            if not migrations_directory.is_dir() or not list(migrations_directory.glob("*.sql")):
+                raise ValueError
         database_state = "present"
         if spec.create_database or spec.zone == "local":
-            server = admin_connection_factory("master", True)
+            with _step("connection"):
+                server = admin_connection_factory("master", True)
         if spec.create_database:
-            if server is None:
+            with _step("database"):
+                if server is None:
+                    raise ValueError
+                cursor = server.cursor()
+                if not _rows(cursor, "SELECT DB_ID(?)", spec.database)[0][0]:
+                    cursor.execute(f"CREATE DATABASE {_quote(spec.database)}")
+                    database_state = "created"
+                cursor.execute(
+                    f"ALTER DATABASE {_quote(spec.database)} SET ALLOW_SNAPSHOT_ISOLATION ON"
+                )
+        with _step("connection"):
+            database = admin_connection_factory(spec.database, False)
+        with _step("database"):
+            if _rows(database.cursor(), "SELECT DB_NAME()")[0][0] != spec.database:
                 raise ValueError
-            cursor = server.cursor()
-            if not _rows(cursor, "SELECT DB_ID(?)", spec.database)[0][0]:
-                cursor.execute(f"CREATE DATABASE {_quote(spec.database)}")
-                database_state = "created"
-            cursor.execute(
-                f"ALTER DATABASE {_quote(spec.database)} SET ALLOW_SNAPSHOT_ISOLATION ON"
-            )
-        database = admin_connection_factory(spec.database, False)
-        if _rows(database.cursor(), "SELECT DB_NAME()")[0][0] != spec.database:
-            raise ValueError
-        applied = apply_migrations(_MigrationConnection(database), migrations_directory)
+        with _step("migrations"):
+            applied = apply_migrations(_MigrationConnection(database), migrations_directory)
         for unit in spec.units:
-            _check_mapping(database.cursor(), unit)
-            _check_user(database.cursor(), unit)
-        database.commit()
+            with _step(_unit_step(unit, "mapping")):
+                _check_mapping(database.cursor(), unit)
+            with _step(_unit_step(unit, "user")):
+                _check_user(database.cursor(), unit)
+        with _step("database"):
+            database.commit()
         results = []
         for unit in spec.units:
             results.append(_unit(database, server, unit))
-            database.commit()
-        return ProvisioningResult(
-            database_state,
-            len(applied),
-            len(list(migrations_directory.glob("*.sql"))) - len(applied),
-            tuple(results),
-        )
-    except ContentFreeError:
-        if database:
-            database.rollback()
-        raise
+            with _step(_unit_step(unit, "commit")):
+                database.commit()
+        with _step("migrations"):
+            return ProvisioningResult(
+                database_state,
+                len(applied),
+                len(list(migrations_directory.glob("*.sql"))) - len(applied),
+                tuple(results),
+            )
     except Exception:
         if database:
-            database.rollback()
-        raise ContentFreeError("failed:provisioning") from None
+            with suppress(Exception):
+                database.rollback()
+        raise
     finally:
-        if database:
-            database.close()
-        if server:
-            server.close()
+        if sys.exc_info()[0] is not None:
+            if database:
+                with suppress(Exception):
+                    database.close()
+            if server:
+                with suppress(Exception):
+                    server.close()
+        else:
+            with _step("connection"):
+                try:
+                    if database:
+                        database.close()
+                finally:
+                    if server:
+                        server.close()
 
 
 class _Parser(argparse.ArgumentParser):
@@ -436,15 +508,18 @@ class _Parser(argparse.ArgumentParser):
 def main(argv: list[str] | None = None) -> int:
     """Run the release provisioning entry point under section 13.1."""
     try:
-        parser = _Parser()
-        parser.add_argument("--spec", required=True, type=Path)
-        parser.add_argument("--migrations", type=Path)
-        args = parser.parse_args(argv)
-        spec = load_provisioning_spec(args.spec)
-        directory = args.migrations or Path("/app/db") / spec.zone
-        connection_string = os.environ["PROVISIONING_ADMIN_CONNECTION_STRING"]
+        with _step("arguments"):
+            parser = _Parser()
+            parser.add_argument("--spec", required=True, type=Path)
+            parser.add_argument("--migrations", type=Path)
+            args = parser.parse_args(argv)
+        with _step("spec", refusal="refused:provisioning-spec"):
+            spec = load_provisioning_spec(args.spec)
+        with _step("connection"):
+            directory = args.migrations or Path("/app/db") / spec.zone
+            connection_string = os.environ["PROVISIONING_ADMIN_CONNECTION_STRING"]
 
-        import mssql_python
+            import mssql_python
 
         first = True
 
@@ -477,8 +552,13 @@ def main(argv: list[str] | None = None) -> int:
                 f"role {unit.role}, mapping {unit.mapping}"
             )
         return 0
-    except Exception:
-        print("failed:provisioning", file=sys.stderr)
+    except Exception as error:
+        failure = (
+            error
+            if isinstance(error, ProvisioningFailure)
+            else ProvisioningFailure("provisioning", error)
+        )
+        print(failure.diagnostic(), file=sys.stderr)
         return 1
 
 
