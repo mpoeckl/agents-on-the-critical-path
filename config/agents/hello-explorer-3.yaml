@@ -1,0 +1,20 @@
+agent: hello-explorer
+version: 3
+purpose: Find candidate options for a hello request and explain their trade-offs.
+decisionRight: R1
+zone: local
+modelRole: reasoning
+prompt: hello-explorer-v3
+outputSchema: hello-options-v1
+tools:
+  - get_reference_record
+  - search_guidance
+  - estimate_effort
+budgets:
+  toolCalls: 8
+  rounds: 2
+  wallClockSeconds: 1200
+  tokens: 30000
+secondRoundTriggers: [no_feasible_option]
+accessScope: decision
+evaluationSet: hello-v1
