@@ -94,6 +94,18 @@ def check_rationales(
     if len(rationale_ids) != len(option_ids) or set(rationale_ids) != set(option_ids):
         return "output-invalid"
     sources = retrieved_sources(state)
+    identifiers = {*option_ids, *sources}
+    for option in options:
+        for rule_result in option["ruleResults"]:
+            if not isinstance(rule_result, dict):
+                continue
+            for key in ("ruleSet", "rule"):
+                value = rule_result.get(key)
+                if isinstance(value, str):
+                    identifiers.add(value)
+    identifiers_by_length = sorted(
+        identifiers, key=lambda identifier: (-len(identifier), identifier)
+    )
     for rationale in rationales:
         option_id = rationale["optionId"]
         text = rationale["text"]
@@ -101,7 +113,7 @@ def check_rationales(
             if value_name not in option_values[option_id]:
                 return "output-invalid"
         text_without_references = _VALUE_REFERENCE.sub("", text)
-        for identifier in (*option_ids, *sources):
+        for identifier in identifiers_by_length:
             text_without_references = text_without_references.replace(identifier, "")
         if re.search(r"\d", text_without_references):
             return "output-invalid"

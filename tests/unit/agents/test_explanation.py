@@ -231,6 +231,45 @@ def test_retrieved_source_with_multiple_versions_cannot_be_cited() -> None:
     assert result == "citations-failed"
 
 
+def test_identifiers_are_removed_longest_first_before_digit_check() -> None:
+    model = ScriptedModel()
+    state, _ = _ranked_state(model)
+    state["retrieved"].append(_record("source-option-a"))
+    state["options"][0]["ruleResults"] = [
+        {
+            "ruleSet": "hello-limits@1.2.0",
+            "rule": "limit-7",
+            "result": "pass",
+        }
+    ]
+
+    valid = check_rationales(
+        _answer(
+            (
+                "option-a",
+                "hello-limits@1.2.0 and source-option-a support the ranking.",
+                ["source-option-a"],
+            )
+        ),
+        state,
+        SPECIFICATION,
+    )
+    invalid = check_rationales(
+        _answer(
+            (
+                "option-a",
+                "hello-limits@1.2.0 and source-option-a support 6.",
+                ["source-option-a"],
+            )
+        ),
+        state,
+        SPECIFICATION,
+    )
+
+    assert isinstance(valid, list)
+    assert invalid == "output-invalid"
+
+
 @pytest.mark.parametrize(
     "answer",
     [
