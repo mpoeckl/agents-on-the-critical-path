@@ -175,7 +175,7 @@ def _refusal(
     assert row is not None
     assert row[0] == "unit:workflow-host"
     assert row[1] == "local"
-    assert json.loads(row[2]) == {"type": "system", "ref": "workflow-host"}
+    assert json.loads(row[2]) == {"type": "workload", "ref": "workflow-host"}
     assert row[3] == code
     admin.rollback()
 
@@ -209,7 +209,7 @@ def test_produce_and_audit_commit_or_rollback_together(
                 event_type="candidate.created",
                 zone="local",
                 correlation_id=correlation,
-                actor={"type": "system", "ref": "workflow-host"},
+                actor={"type": "workload", "ref": "workflow-host"},
                 versions={},
                 evidence=(),
                 outcome="created",

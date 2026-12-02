@@ -267,7 +267,7 @@ def record_releases(
                     event_type="config.released",
                     zone="local",
                     correlation_id=new_id(IdPrefix.CORRELATION),
-                    actor={"type": "system", "ref": "decision-service"},
+                    actor={"type": "workload", "ref": "decision-service"},
                     versions=versions,
                     evidence=(),
                     outcome=f"released:{release.applies_to}",

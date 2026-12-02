@@ -21,7 +21,7 @@ from critical_path.decision_log.writer import AuditWriter
 
 pytestmark = pytest.mark.integration
 NOW = datetime(2026, 11, 30, tzinfo=UTC)
-DECISION_ACTOR = {"type": "system", "ref": "decision-service"}
+DECISION_ACTOR = {"type": "workload", "ref": "decision-service"}
 
 
 def writer() -> AuditWriter:

@@ -135,7 +135,7 @@ def _assert_release(
     assert (chain, zone, json.loads(actor), outcome) == (
         "unit:decision-service",
         "local",
-        {"type": "system", "ref": "decision-service"},
+        {"type": "workload", "ref": "decision-service"},
         f"released:{applies}",
     )
     assert json.loads(versions) == {key: [reference] if kind == "rule-set" else reference}
@@ -163,7 +163,7 @@ def _open_decision(
         f"{workflow}@1",
         "hello-explorer@1",
         {},
-        {"type": "system", "ref": "decision-service"},
+        {"type": "workload", "ref": "decision-service"},
         decision_types=decision_types,
     )
     connection.commit()

@@ -84,7 +84,7 @@ def _audit(
             correlation_id=correlation_id
             or accept_or_generate(entry.message.get("correlationid"), IdPrefix.CORRELATION),
             case_id=case_id,
-            actor={"type": "system", "ref": "workflow-host"},
+            actor={"type": "workload", "ref": "workflow-host"},
             versions={"workflow": reference(definition)},
             evidence=(),
             outcome="validated" if valid else outcome,
@@ -228,7 +228,7 @@ def process_next_entry(
                         event_type="signal.received",
                         zone="local",
                         correlation_id=new_id(IdPrefix.CORRELATION),
-                        actor={"type": "system", "ref": "workflow-host"},
+                        actor={"type": "workload", "ref": "workflow-host"},
                         versions={},
                         evidence=(),
                         outcome=outcome,
@@ -324,7 +324,7 @@ def process_next_entry(
                     result,
                     correlation_id,
                     (),
-                    {"type": "system", "ref": "workflow-host"},
+                    {"type": "workload", "ref": "workflow-host"},
                 )
                 cases.record_trigger(
                     cursor, case_id, source=entry.source, message_id=entry.message_id
@@ -350,7 +350,7 @@ def process_next_entry(
                         zone="local",
                         correlation_id=correlation_id,
                         case_id=case_id,
-                        actor={"type": "system", "ref": "workflow-host"},
+                        actor={"type": "workload", "ref": "workflow-host"},
                         versions={},
                         evidence=(),
                         outcome="updated",

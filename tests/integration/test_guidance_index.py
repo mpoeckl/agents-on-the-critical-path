@@ -193,7 +193,7 @@ def _open_run(
             unit,
             new_id(IdPrefix.CORRELATION),
             (),
-            {"type": "system", "ref": "workflow-host"},
+            {"type": "workload", "ref": "workflow-host"},
         )
         connection.commit()
     finally:
@@ -210,7 +210,7 @@ def _open_run(
             "hello-request@2",
             "test-explorer@1",
             {"toolCalls": 3, "rounds": 1, "wallClockSeconds": 60, "tokens": 1000},
-            {"type": "system", "ref": "decision-service"},
+            {"type": "workload", "ref": "decision-service"},
             decision_types=decision_types,
         )
         connection.commit()

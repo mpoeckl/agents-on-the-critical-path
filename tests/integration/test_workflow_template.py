@@ -102,7 +102,7 @@ def _registered_case(units: Connections, object_id: str) -> str:
             "unit-7",
             new_id(IdPrefix.CORRELATION),
             (),
-            {"type": "system", "ref": "workflow-host"},
+            {"type": "workload", "ref": "workflow-host"},
         )
         cases.record_trigger(cursor, case_id, source=source, message_id=message_id)
         register_case(

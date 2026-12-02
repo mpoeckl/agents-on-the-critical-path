@@ -107,7 +107,7 @@ def _open_run(
             "unit-7",
             new_id(IdPrefix.CORRELATION),
             (),
-            {"type": "system", "ref": "workflow-host"},
+            {"type": "workload", "ref": "workflow-host"},
         )
         connection.commit()
     finally:
@@ -124,7 +124,7 @@ def _open_run(
             workflow,
             agent,
             budgets if budgets is not None else _BUDGETS,
-            {"type": "system", "ref": "decision-service"},
+            {"type": "workload", "ref": "decision-service"},
             decision_types=decision_types,
         )
         connection.commit()
