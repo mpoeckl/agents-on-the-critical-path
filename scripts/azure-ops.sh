@@ -169,7 +169,17 @@ EOF
       export PATH="$uv_venv/bin:$PATH"
     fi
     cd "$root"
-    uv sync --python 3.12
+    log_directory="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+    mkdir -p "$log_directory"
+    setup_log="$(mktemp "$log_directory/evaluate-agents-setup.XXXXXX.log")"
+    if uv sync --python 3.12 >"$setup_log" 2>&1; then
+      rm -f "$setup_log"
+    else
+      setup_status=$?
+      tail -n 40 "$setup_log"
+      rm -f "$setup_log"
+      exit "$setup_status"
+    fi
     echo '<details><summary>Agent evaluation</summary>'
     echo
     set +e

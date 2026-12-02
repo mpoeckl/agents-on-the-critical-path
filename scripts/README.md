@@ -31,8 +31,8 @@ profile tests on the runner and clean up the model container and volume.
 After `scripts/dev-setup.sh`, run `bash scripts/evaluate-agents.sh` to evaluate
 `hello-v1` with the pinned model. `/azure evaluate-agents` runs the same script
 from the default branch and posts the gate result, measure values, run time and
-report file in a collapsed block in the operations issue. It makes no Azure
-changes. The report is evidence, not a baseline; the supervisor commits it to
+report file in a nested collapsed block in the operations issue. It makes no
+Azure changes. The report is evidence, not a baseline; the supervisor commits it to
 `samples/hello-world/evaluation/hello-v1.hello-explorer.report.json` and records
 the result in `evaluationResults` of the model in `config/models/register.yaml`.
 

@@ -107,7 +107,7 @@ not a baseline. The supervisor commits it as
 the result in `evaluationResults` for the model in `config/models/register.yaml`.
 The `/azure evaluate-agents` operations command runs this script on the runner
 without changing Azure resources and posts the gate result, measures, run time and
-report path in a collapsed block.
+report file in a nested collapsed block.
 
 ---
 

@@ -150,12 +150,14 @@ def workflow_services(
                     role = roles["embedding"]
                     profiles = load_profiles(models_directory / "profiles")
                     if model == "inner-loop":
-                        kwargs["embedding_model"] = create_embedding_model(
-                            role, profiles[role.profile]
-                        )
+                        embedding_client = create_embedding_model(role, profiles[role.profile])
+                        stack.callback(embedding_client.close)
+                        kwargs["embedding_model"] = embedding_client
                         role = roles["reasoning"]
+                        chat_client = create_chat_model(role, profiles[role.profile])
+                        stack.callback(chat_client.close)
                         model_clients["reasoning"] = (
-                            create_chat_model(role, profiles[role.profile]),
+                            chat_client,
                             role,
                         )
                     else:

@@ -114,14 +114,17 @@ def test_agent_configuration_with_inner_loop_model(
     def cleanup(case: Case, repeat: int) -> None:
         remove_documents(tool_gateway_sql_connections, run_guidance.pop((case.id, repeat), []))
 
-    report = run_set(
-        evaluation_set,
-        configuration="hello-explorer@1",
-        environment=services,
-        seed=seed,
-        cleanup=cleanup,
-        clock=SystemClock(),
-    )
+    try:
+        report = run_set(
+            evaluation_set,
+            configuration="hello-explorer@1",
+            environment=services,
+            seed=seed,
+            cleanup=cleanup,
+            clock=SystemClock(),
+        )
+    finally:
+        embeddings.close()
     report_directory = Path(os.environ.get("EVALUATION_REPORT_DIRECTORY", str(tmp_path)))
     report_directory.mkdir(parents=True, exist_ok=True)
     report_path = report_directory / "hello-v1.hello-explorer.report.json"
