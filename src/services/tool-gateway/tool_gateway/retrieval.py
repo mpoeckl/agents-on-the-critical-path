@@ -12,7 +12,7 @@ from uuid import uuid4
 from critical_path.connectors import Query
 from critical_path.connectors.interfaces import ReadConnector
 from critical_path.core.errors import ContentFreeError
-from critical_path.models import EmbeddingModel
+from critical_path.models import EmbeddingModel, ModelRole
 from critical_path.security.labels import DataClass
 from critical_path.security.scope import AccessScope, can_see
 
@@ -75,27 +75,30 @@ def index_documents(
     connector: ReadConnector,
     embeddings: EmbeddingModel,
     documents: Iterable[tuple[str, str, Iterable[str]]],
+    *,
+    role: ModelRole,
 ) -> None:
     """Replace each document's segments from connector reads under section 4.6."""
     for object_id, unit, restrictions in documents:
         with _document_connection(connection_factory, object_id) as connection:
-            _index_document(connection, connector, embeddings, object_id, unit, restrictions)
+            _index_document(connection, connector, embeddings, role, object_id, unit, restrictions)
 
 
 def _index_document(
     connection: Any,
     connector: ReadConnector,
     embeddings: EmbeddingModel,
+    role: ModelRole,
     object_id: str,
     unit: str,
     restrictions: Iterable[str],
 ) -> None:
     try:
         record, title, segments, vectors = _prepare_document(
-            connector, embeddings, object_id, unit, restrictions
+            connector, embeddings, role, object_id, unit, restrictions
         )
         _delete_document(connection, object_id)
-        _replace_document(connection, embeddings, record, title, segments, vectors)
+        _replace_document(connection, role, record, title, segments, vectors)
         connection.commit()
     except Exception:
         connection.rollback()
@@ -104,8 +107,11 @@ def _index_document(
 
 def _delete_document(connection: Any, object_id: str) -> None:
     connection.cursor().execute(
-        "DELETE FROM retrieval.segment WHERE source = ? AND source_id = ?",
+        "DELETE FROM retrieval.segment WHERE source = ? "
+        "AND source_id COLLATE Latin1_General_100_BIN2 = ? COLLATE Latin1_General_100_BIN2 "
+        "AND DATALENGTH(source_id) = DATALENGTH(CAST(? AS nvarchar(255)))",
         "sample-guidance",
+        object_id,
         object_id,
     )
 
@@ -113,6 +119,7 @@ def _delete_document(connection: Any, object_id: str) -> None:
 def _prepare_document(
     connector: ReadConnector,
     embeddings: EmbeddingModel,
+    role: ModelRole,
     object_id: str,
     unit: str,
     restrictions: Iterable[str],
@@ -139,7 +146,7 @@ def _prepare_document(
             or not raw_title
             or len(raw_title) > 2000
             or not isinstance(raw_text, str)
-            or record.label.data_class.name not in embeddings._role.data_classes
+            or record.label.data_class.name not in role.data_classes
         ):
             return None, "", [], []
         title = raw_title
@@ -153,7 +160,7 @@ def _prepare_document(
 
 def _replace_document(
     connection: Any,
-    embeddings: EmbeddingModel,
+    role: ModelRole,
     record: Any,
     title: str,
     segments: list[str],
@@ -179,7 +186,7 @@ def _replace_document(
                 title,
                 segment,
                 json.dumps(vector, allow_nan=False),
-                embeddings._role.model,
+                role.model,
                 datetime.now(UTC),
             )
 
@@ -202,6 +209,8 @@ def search(
     scope: AccessScope,
     text: str,
     limit: int,
+    *,
+    role: ModelRole,
 ) -> list[dict[str, Any]]:
     """Filter before exact vector and keyword ranking and fuse results under section 4.6."""
     if not scope.organisational_units or not text.strip():
@@ -280,7 +289,7 @@ def search(
             FROM fused AS f JOIN permitted AS s ON s.segment_id = f.segment_id
             ORDER BY f.score DESC, s.segment_id;
             """,
-                embeddings._role.model,
+                role.model,
                 int(scope.clearance),
                 json.dumps(sorted(scope.organisational_units)),
                 json.dumps(sorted(scope.held_restrictions | scope.organisational_units)),
@@ -307,7 +316,9 @@ def search(
     ]
 
 
-def make_search_guidance(connection_factory: Callable[[], Any], embeddings: EmbeddingModel) -> Tool:
+def make_search_guidance(
+    connection_factory: Callable[[], Any], embeddings: EmbeddingModel, role: ModelRole
+) -> Tool:
     """Create the bounded guidance retrieval tool under sections 4.6 and 11.4."""
 
     def invoke(
@@ -319,6 +330,7 @@ def make_search_guidance(connection_factory: Callable[[], Any], embeddings: Embe
             scope,
             cast(str, arguments["text"]),
             cast(int, arguments.get("limit", 3)),
+            role=role,
         )
         if not records:
             raise ContentFreeError("not-found")
@@ -347,4 +359,5 @@ def make_search_guidance(connection_factory: Callable[[], Any], embeddings: Embe
         timeout_seconds=120,
         max_result_bytes=1048576,
         implementation=invoke,
+        argument_model_role=role.name,
     )

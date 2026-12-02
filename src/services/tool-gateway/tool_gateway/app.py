@@ -108,11 +108,15 @@ def create(
                 role, profiles[role.profile], token_path=os.environ.get("MODEL_TOKEN_FILE")
             )
         tools["search_guidance"] = make_search_guidance(
-            lambda: app.state.connection_factory(), embedding_model
+            lambda: app.state.connection_factory(), embedding_model, role
         )
         manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
         if any(
             manifests.tools.get(name) != implementation.category
+            or (
+                implementation.argument_model_role is not None
+                and implementation.argument_model_role not in model_roles
+            )
             for name, implementation in tools.items()
         ):
             raise ValueError
@@ -170,7 +174,6 @@ def create(
     app.state.tools = tools
     app.state.agents = agents
     app.state.model_roles = model_roles
-    app.state.embedding_model = embedding_model
     app.state.configuration_valid = valid
     app.state.run_keys = run_keys
     app.state.connection_factory = (

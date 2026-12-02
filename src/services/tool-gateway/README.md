@@ -57,7 +57,8 @@ is a `sample-guidance` record with `title` and `text` fields. The indexing funct
 `tool_gateway.retrieval.index_documents` reads named documents through `connector-host`
 with the supplied unit and restrictions, splits their text at blank lines and into
 segments of at most 1000 characters, embeds the title and each segment, and replaces
-the document's segments in a transaction. A document no longer returned by the connector
+the document's segments in a transaction. The caller supplies the configured embedding
+model role alongside the embedding client. A document no longer returned by the connector
 is removed from the index, as is a document that no longer qualifies. A failed connector
 or embedding call leaves the previous segments in place for the next indexing pass.
 `remove_documents` removes named documents from the index.
@@ -78,7 +79,8 @@ The embedding model uses the `embedding` role in `models/local-${MODEL_ENVIRONME
 and must have 384 dimensions. For a service-account-token endpoint, set `MODEL_TOKEN_FILE`
 to the projected audience-bound token file. An index is tied to its embedding model name;
 re-index documents when that model changes. The gateway refuses a search before embedding
-when the role does not permit the run's input classes or all classes within its clearance.
+when the role does not permit the run's recorded input classes. The run's clearance
+alone does not determine the class of its inputs.
 
 ## Internal rules API
 

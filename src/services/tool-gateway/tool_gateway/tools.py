@@ -70,6 +70,7 @@ class Tool:
     timeout_seconds: float
     max_result_bytes: int
     implementation: ToolImplementation
+    argument_model_role: str | None = None
 
     def __post_init__(self) -> None:
         """Reject invalid tool declarations under sections 4.6 and 11.4."""
@@ -84,6 +85,10 @@ class Tool:
             or self.timeout_seconds <= 0
             or type(self.max_result_bytes) is not int
             or self.max_result_bytes <= 0
+            or (
+                self.argument_model_role is not None
+                and (not isinstance(self.argument_model_role, str) or not self.argument_model_role)
+            )
         ):
             raise ValueError("Invalid tool declaration")
         Draft202012Validator.check_schema(self.argument_schema)

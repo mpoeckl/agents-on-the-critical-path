@@ -345,9 +345,9 @@ def invoke(
         if not Draft202012Validator(selected.argument_schema).is_valid(arguments):
             connection.rollback()
             _refuse(connection, run, "refused:invalid-arguments", "validation")
-        if tool == "search_guidance":
-            embedding = getattr(request.app.state, "embedding_model", None)
-            if embedding is None:
+        if selected.argument_model_role is not None:
+            role = request.app.state.model_roles.get(selected.argument_model_role)
+            if role is None:
                 connection.rollback()
                 _refuse(connection, run, "refused:configuration", "not-ready")
             try:
@@ -358,15 +358,11 @@ def invoke(
                     )
                     .fetchall()
                 )
-                allowed = embedding._role.data_classes
-                classes = {
-                    DataClass(value).name for value in range(1, claims.access_scope.clearance + 1)
-                }
-                classes.update(str(row[0]) for row in rows)
+                classes = {str(row[0]) for row in rows}
             except Exception:
                 connection.rollback()
                 raise ContentFreeError("refused:database-error") from None
-            if not classes <= allowed:
+            if not classes <= role.data_classes:
                 connection.rollback()
                 _refuse(connection, run, _DATA_CLASS_REFUSAL, _DATA_CLASS_REFUSAL)
         started = time.monotonic()

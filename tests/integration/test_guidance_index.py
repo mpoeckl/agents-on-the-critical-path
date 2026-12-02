@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import mssql_python
@@ -25,6 +25,7 @@ from critical_path.decisions import cases, runs
 from critical_path.models import (
     EmbeddingModel,
     ModelCallError,
+    ModelRole,
     create_embedding_model,
     load_model_roles,
     load_profiles,
@@ -33,6 +34,7 @@ from critical_path.security.labels import DataClass
 from critical_path.security.run_tokens import LocalRunTokenKeys, verify
 from critical_path.security.scope import AccessScope
 from tool_gateway.retrieval import index_documents, remove_documents, search
+from tool_gateway.sample_tools import REGISTRY as TOOL_REGISTRY
 
 from tests.integration.decision_test_support import record_run_label, seed_guidance_document
 from tests.integration.workflow_test_support import WorkflowServices
@@ -96,11 +98,19 @@ def model() -> ScriptedModel:
 
 
 @pytest.fixture
-def embeddings(model: ScriptedModel, guidance_configuration: Path) -> Iterator[EmbeddingModel]:
+def role(guidance_configuration: Path) -> ModelRole:
+    """Load the configured embedding role under section 4.10."""
+    return load_model_roles(
+        guidance_configuration / "models", zone="local", environment="inner-loop"
+    )["embedding"]
+
+
+@pytest.fixture
+def embeddings(
+    model: ScriptedModel, guidance_configuration: Path, role: ModelRole
+) -> Iterator[EmbeddingModel]:
     """Use the configured embedding role with the deterministic endpoint."""
-    models = guidance_configuration / "models"
-    role = load_model_roles(models, zone="local", environment="inner-loop")["embedding"]
-    profile = load_profiles(models / "profiles")[role.profile]
+    profile = load_profiles(guidance_configuration / "models" / "profiles")[role.profile]
     with model.client() as client:
         yield create_embedding_model(role, profile, http_client=client)
 
@@ -216,6 +226,7 @@ def _invoke(services: WorkflowServices, token: str, text: str, limit: int = 5) -
 def test_search_records_segment_provenance_and_all_labels(
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
+    role: ModelRole,
     services: WorkflowServices,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
@@ -235,6 +246,7 @@ def test_search_records_segment_provenance_and_all_labels(
         connector_client_for("tool-gateway"),
         embeddings,
         [(first, unit, ()), (second, unit, ("special",))],
+        role=role,
     )
     elevated_types = deepcopy(decision_types)
     elevated_types[("hello-decision", 1)]["approverMapping"]["clearance"] = "DC2"
@@ -286,6 +298,7 @@ def test_search_records_segment_provenance_and_all_labels(
 def test_search_filters_before_ranking(
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
+    role: ModelRole,
     services: WorkflowServices,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
@@ -310,6 +323,7 @@ def test_search_filters_before_ranking(
             (other, other_unit, ()),
             (restricted, unit, ("restricted",)),
         ],
+        role=role,
     )
     _, _, token = _open_run(unit_sql_connections, run_token_keys, decision_types, unit)
     result = _invoke(services, token, "Copper schedule")
@@ -319,6 +333,7 @@ def test_search_filters_before_ranking(
 def test_long_paragraph_and_restriction_held_as_another_unit(
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
+    role: ModelRole,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
 ) -> None:
@@ -332,9 +347,10 @@ def test_long_paragraph_and_restriction_held_as_another_unit(
         connector_client_for("tool-gateway"),
         embeddings,
         [(object_id, unit, (other_unit,))],
+        role=role,
     )
     scope = AccessScope(frozenset({unit, other_unit}), DataClass.DC1, frozenset())
-    records = search(tool_gateway_sql_connections, embeddings, scope, "elongatedword", 5)
+    records = search(tool_gateway_sql_connections, embeddings, scope, "elongatedword", 5, role=role)
     assert len(records) == 2
     segments = [record["fields"]["text"] for record in records]
     assert all(len(segment) <= 1000 for segment in segments)
@@ -346,6 +362,7 @@ def test_long_paragraph_and_restriction_held_as_another_unit(
 def test_reindex_withdrawal_removal_and_model_filter(
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
+    role: ModelRole,
     services: WorkflowServices,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
@@ -362,7 +379,7 @@ def test_reindex_withdrawal_removal_and_model_filter(
     stale = seed(title="Stale", text="Stale text")
     items = [(object_id, unit, ()) for object_id in (updated, withdrawn, removed, stale)]
     connector = connector_client_for("tool-gateway")
-    index_documents(tool_gateway_sql_connections, connector, embeddings, items)
+    index_documents(tool_gateway_sql_connections, connector, embeddings, items, role=role)
     connection = sql_connections()
     try:
         cursor = connection.cursor()
@@ -375,7 +392,7 @@ def test_reindex_withdrawal_removal_and_model_filter(
         connection.commit()
     finally:
         connection.close()
-    index_documents(tool_gateway_sql_connections, connector, embeddings, items[:2])
+    index_documents(tool_gateway_sql_connections, connector, embeddings, items[:2], role=role)
     remove_documents(tool_gateway_sql_connections, [removed])
     connection = tool_gateway_sql_connections()
     try:
@@ -409,11 +426,40 @@ def test_reindex_withdrawal_removal_and_model_filter(
     assert result["records"][0]["sourceVersion"] == "2"
 
 
+@pytest.mark.parametrize("mismatch", ["case", "trailing-space"])
+def test_removal_requires_exact_source_id(
+    mismatch: str,
+    documents: tuple[str, Callable[..., str]],
+    embeddings: EmbeddingModel,
+    role: ModelRole,
+    connector_client_for: Callable[[str], ConnectorClient],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    """Keep indexed segments when a removal ID is not an exact match under section 4.6."""
+    unit, seed = documents
+    object_id = seed(title="Guidance", text="Copper schedule")
+    index_documents(
+        tool_gateway_sql_connections,
+        connector_client_for("tool-gateway"),
+        embeddings,
+        [(object_id, unit, ())],
+        role=role,
+    )
+    other_id = object_id.upper() if mismatch == "case" else object_id + " "
+    remove_documents(tool_gateway_sql_connections, [other_id])
+    scope = AccessScope(frozenset({unit}), DataClass.DC1, frozenset())
+    records = search(
+        tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5, role=role
+    )
+    assert [record["sourceId"] for record in records] == [object_id]
+
+
 @pytest.mark.parametrize("failure_point", ["read", "embedding"])
 def test_failed_reindex_keeps_existing_segments(
     failure_point: str,
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
+    role: ModelRole,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     sql_connections: Callable[[], mssql_python.Connection],
@@ -424,8 +470,8 @@ def test_failed_reindex_keeps_existing_segments(
     connector = connector_client_for("tool-gateway")
     items = [(object_id, unit, ())]
     scope = AccessScope(frozenset({unit}), DataClass.DC1, frozenset())
-    index_documents(tool_gateway_sql_connections, connector, embeddings, items)
-    assert search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5)
+    index_documents(tool_gateway_sql_connections, connector, embeddings, items, role=role)
+    assert search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5, role=role)
 
     connection = sql_connections()
     try:
@@ -442,9 +488,9 @@ def test_failed_reindex_keeps_existing_segments(
         else (embeddings, "embed", ModelCallError("model-unavailable"))
     )
     with patch.object(target, method, side_effect=failure), pytest.raises(type(failure)):
-        index_documents(tool_gateway_sql_connections, connector, embeddings, items)
+        index_documents(tool_gateway_sql_connections, connector, embeddings, items, role=role)
     assert (
-        search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5)[0][
+        search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5, role=role)[0][
             "sourceVersion"
         ]
         == "1"
@@ -456,6 +502,7 @@ def test_ineligible_document_is_removed(
     change: str,
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
+    role: ModelRole,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     sql_connections: Callable[[], mssql_python.Connection],
@@ -465,7 +512,7 @@ def test_ineligible_document_is_removed(
     object_id = seed(title="Guidance", text="Copper schedule")
     connector = connector_client_for("tool-gateway")
     items = [(object_id, unit, ())]
-    index_documents(tool_gateway_sql_connections, connector, embeddings, items)
+    index_documents(tool_gateway_sql_connections, connector, embeddings, items, role=role)
     statements = {
         "source": ("UPDATE sample.record SET source_id = ? WHERE object_id = ?", "other"),
         "unit": ("UPDATE sample.record SET organisational_unit = ? WHERE object_id = ?", "other"),
@@ -483,9 +530,8 @@ def test_ineligible_document_is_removed(
         connection.commit()
     finally:
         connection.close()
-    role = replace(embeddings._role, data_classes=frozenset({"DC1"}))
-    with patch.object(embeddings, "_role", role):
-        index_documents(tool_gateway_sql_connections, connector, embeddings, items)
+    limited_role = replace(role, data_classes=frozenset({"DC1"}))
+    index_documents(tool_gateway_sql_connections, connector, embeddings, items, role=limited_role)
     connection = tool_gateway_sql_connections()
     try:
         assert (
@@ -501,6 +547,7 @@ def test_ineligible_document_is_removed(
 def test_search_does_not_wait_for_failed_reindex(
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
+    role: ModelRole,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     sql_connections: Callable[[], mssql_python.Connection],
@@ -511,7 +558,7 @@ def test_search_does_not_wait_for_failed_reindex(
     connector = connector_client_for("tool-gateway")
     items = [(object_id, unit, ())]
     scope = AccessScope(frozenset({unit}), DataClass.DC1, frozenset())
-    index_documents(tool_gateway_sql_connections, connector, embeddings, items)
+    index_documents(tool_gateway_sql_connections, connector, embeddings, items, role=role)
     connection = sql_connections()
     try:
         connection.cursor().execute(
@@ -531,14 +578,16 @@ def test_search_does_not_wait_for_failed_reindex(
 
     def run_search() -> list[dict[str, Any]]:
         search_started.set()
-        return search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5)
+        return search(
+            tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5, role=role
+        )
 
     with (
         patch.object(connector, "read", side_effect=failing_read),
         ThreadPoolExecutor(max_workers=2) as executor,
     ):
         indexing = executor.submit(
-            index_documents, tool_gateway_sql_connections, connector, embeddings, items
+            index_documents, tool_gateway_sql_connections, connector, embeddings, items, role=role
         )
         try:
             assert read_started.wait(10)
@@ -550,16 +599,57 @@ def test_search_does_not_wait_for_failed_reindex(
         with pytest.raises(ContentFreeError, match="source-unavailable"):
             indexing.result(timeout=20)
         assert (
-            search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5)[0][
-                "sourceVersion"
-            ]
+            search(
+                tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5, role=role
+            )[0]["sourceVersion"]
             == "1"
         )
+
+
+def test_search_reads_committed_segments_during_uncommitted_deletion(
+    documents: tuple[str, Callable[..., str]],
+    embeddings: EmbeddingModel,
+    role: ModelRole,
+    connector_client_for: Callable[[str], ConnectorClient],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    """Read the committed snapshot while an index deletion is uncommitted under section 4.6."""
+    unit, seed = documents
+    object_id = seed(title="Guidance", text="Copper schedule")
+    index_documents(
+        tool_gateway_sql_connections,
+        connector_client_for("tool-gateway"),
+        embeddings,
+        [(object_id, unit, ())],
+        role=role,
+    )
+    scope = AccessScope(frozenset({unit}), DataClass.DC1, frozenset())
+    connection = tool_gateway_sql_connections()
+    try:
+        connection.cursor().execute("DELETE FROM retrieval.segment WHERE source_id = ?", object_id)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            searching = executor.submit(
+                search,
+                tool_gateway_sql_connections,
+                embeddings,
+                scope,
+                "Copper schedule",
+                5,
+                role=role,
+            )
+            try:
+                records = searching.result(timeout=5)
+                assert [record["sourceId"] for record in records] == [object_id]
+            finally:
+                connection.rollback()
+    finally:
+        connection.close()
 
 
 def test_agent_cannot_supply_scope(
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
+    role: ModelRole,
     services: WorkflowServices,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
@@ -575,6 +665,7 @@ def test_agent_cannot_supply_scope(
         connector_client_for("tool-gateway"),
         embeddings,
         [(object_id, unit, ())],
+        role=role,
     )
     _, _, token = _open_run(unit_sql_connections, run_token_keys, decision_types, unit)
     assert _invoke(services, token, "Copper schedule")["records"][0]["sourceId"] == object_id
@@ -592,14 +683,15 @@ def test_search_refuses_unsupported_data_class_before_embedding(
     guidance_configuration: Path,
     model: ScriptedModel,
     workflow_services: Callable[..., WorkflowServices],
+    connector_client_for: Callable[[str], ConnectorClient],
     unit_sql_connections: Connections,
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     sql_connections: Callable[[], mssql_python.Connection],
     run_token_keys: LocalRunTokenKeys,
     decision_types: dict[tuple[str, int], dict[str, Any]],
 ) -> None:
-    """Refuse a search before embedding when its scope or input label exceeds the role."""
-    unit, _ = documents
+    """Check actual input labels, not scope clearance, before embedding."""
+    unit, seed = documents
     role_path = guidance_configuration / "models" / "local-inner-loop.yaml"
     role_text = role_path.read_text(encoding="utf-8")
     role_path.write_text(
@@ -609,6 +701,20 @@ def test_search_refuses_unsupported_data_class_before_embedding(
         ),
         encoding="utf-8",
     )
+    models = guidance_configuration / "models"
+    permitted_role = load_model_roles(models, zone="local", environment="inner-loop")["embedding"]
+    assert permitted_role.data_classes == frozenset({"DC1"})
+    profile = load_profiles(models / "profiles")[permitted_role.profile]
+    object_id = seed(title="Guidance", text="Copper schedule", data_class=1)
+    with model.client() as client:
+        embedding = create_embedding_model(permitted_role, profile, http_client=client)
+        index_documents(
+            tool_gateway_sql_connections,
+            connector_client_for("tool-gateway"),
+            embedding,
+            [(object_id, unit, ())],
+            role=permitted_role,
+        )
     services = workflow_services("workflow-host", guidance_configuration, model)
     elevated_types = deepcopy(decision_types)
     elevated_types[("hello-decision", 1)]["approverMapping"]["clearance"] = "DC3"
@@ -620,25 +726,95 @@ def test_search_refuses_unsupported_data_class_before_embedding(
     _, label_run, label_token = _open_run(unit_sql_connections, run_token_keys, label_types, unit)
     assert verify(label_token, run_token_keys).access_scope.clearance == DataClass.DC1
     record_run_label(tool_gateway_sql_connections, label_run, data_class="DC3")
-    for run_id, token in ((scope_run, scope_token), (label_run, label_token)):
-        before = len(model.requests)
-        with pytest.raises(ContentFreeError, match="refused:data-class"):
-            _invoke(services, token, "Copper schedule")
-        assert len(model.requests) == before
-        connection = sql_connections()
-        try:
-            assert (
-                connection.cursor()
-                .execute(
-                    "SELECT COUNT(*) FROM log.audit_record WHERE run_id = ? "
-                    "AND event_type = 'tool.refused' AND outcome = 'refused:data-class'",
-                    run_id,
-                )
-                .fetchone()[0]
-                == 1
+    before = len(model.requests)
+    with pytest.raises(ContentFreeError, match="refused:data-class"):
+        _invoke(services, label_token, "Copper schedule")
+    assert len(model.requests) == before
+    connection = sql_connections()
+    try:
+        assert (
+            connection.cursor()
+            .execute(
+                "SELECT COUNT(*) FROM log.audit_record WHERE run_id = ? "
+                "AND event_type = 'tool.refused' AND outcome = 'refused:data-class'",
+                label_run,
             )
-        finally:
-            connection.close()
+            .fetchone()[0]
+            == 1
+        )
+    finally:
+        connection.close()
+
+    assert verify(scope_token, run_token_keys).access_scope.clearance == DataClass.DC3
+    record_run_label(tool_gateway_sql_connections, scope_run, data_class="DC1")
+    before = len(model.requests)
+    result = _invoke(services, scope_token, "Copper schedule")
+    assert len(model.requests) > before
+    assert [record["sourceId"] for record in result["records"]] == [object_id]
+    assert result["records"][0]["dataClass"] == "DC1"
+
+
+def test_argument_model_role_applies_to_other_tools(
+    documents: tuple[str, Callable[..., str]],
+    guidance_configuration: Path,
+    model: ScriptedModel,
+    workflow_services: Callable[..., WorkflowServices],
+    unit_sql_connections: Connections,
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
+    run_token_keys: LocalRunTokenKeys,
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Apply the input-label model-role check to another tool under section 4.13."""
+    unit, seed = documents
+    object_id = seed(title="Guidance", text="Copper schedule")
+    role_path = guidance_configuration / "models" / "local-inner-loop.yaml"
+    role_text = role_path.read_text(encoding="utf-8")
+    role_path.write_text(
+        role_text.replace(
+            "    dataClasses: [DC1, DC2, DC3, DC4]\n    limits: {timeoutSeconds: 60",
+            "    dataClasses: [DC1]\n    limits: {timeoutSeconds: 60",
+        ),
+        encoding="utf-8",
+    )
+    tool = TOOL_REGISTRY["get_reference_record"]
+    implementation = Mock(wraps=tool.implementation)
+    with patch.dict(
+        TOOL_REGISTRY,
+        {
+            "get_reference_record": replace(
+                tool, argument_model_role="embedding", implementation=implementation
+            )
+        },
+    ):
+        services = workflow_services("workflow-host", guidance_configuration, model)
+
+    elevated_types = deepcopy(decision_types)
+    elevated_types[("hello-decision", 1)]["approverMapping"]["clearance"] = "DC3"
+    _, forbidden_run, forbidden_token = _open_run(
+        unit_sql_connections, run_token_keys, elevated_types, unit
+    )
+    record_run_label(tool_gateway_sql_connections, forbidden_run, data_class="DC3")
+    with pytest.raises(ContentFreeError, match="refused:data-class"):
+        services.gateway.invoke(
+            "get_reference_record",
+            {"objectIds": [object_id]},
+            run_token=forbidden_token,
+            origin="agent",
+        )
+    implementation.assert_not_called()
+
+    _, permitted_run, permitted_token = _open_run(
+        unit_sql_connections, run_token_keys, elevated_types, unit
+    )
+    record_run_label(tool_gateway_sql_connections, permitted_run, data_class="DC1")
+    result = services.gateway.invoke(
+        "get_reference_record",
+        {"objectIds": [object_id]},
+        run_token=permitted_token,
+        origin="agent",
+    )
+    implementation.assert_called_once()
+    assert [record["sourceId"] for record in result["records"]] == [object_id]
 
 
 @pytest.mark.parametrize("operation", ["remove", "withdraw"])
@@ -646,6 +822,7 @@ def test_withdrawal_serialises_with_inflight_indexing(
     operation: str,
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
+    role: ModelRole,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     sql_connections: Callable[[], mssql_python.Connection],
@@ -673,7 +850,11 @@ def test_withdrawal_serialises_with_inflight_indexing(
             remove_documents(tool_gateway_sql_connections, [object_id])
         else:
             index_documents(
-                tool_gateway_sql_connections, connector, embeddings, [(object_id, unit, ())]
+                tool_gateway_sql_connections,
+                connector,
+                embeddings,
+                [(object_id, unit, ())],
+                role=role,
             )
 
     with (
@@ -686,6 +867,7 @@ def test_withdrawal_serialises_with_inflight_indexing(
             connector,
             embeddings,
             [(object_id, unit, ())],
+            role=role,
         )
         try:
             assert read_complete.wait(10)
