@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -185,3 +186,131 @@ def test_metadata_failure_stops_boot_without_command_output(renderer: Path, tmp_
     )
     assert not result.stderr
     assert not list((root / "run").glob("critical-path.*"))
+
+
+@pytest.fixture
+def secret_node(renderer: Path, tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    root = tmp_path / "node"
+    boot = root / "opt/critical-path"
+    boot.mkdir(parents=True)
+    document = yaml.safe_load(render(renderer, SETTINGS).stdout)
+    settings = next(
+        entry["content"]
+        for entry in document["write_files"]
+        if entry["path"] == "/opt/critical-path/settings"
+    )
+    (boot / "settings").write_text(settings, encoding="utf-8")
+    work = root / "run/work"
+    work.mkdir(parents=True, mode=0o700)
+    (work / "registry-password").write_text(os.urandom(24).hex(), encoding="utf-8")
+    (work / "registry-password").chmod(0o600)
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    k3s = fakebin / "k3s"
+    k3s.write_text(
+        """#!/usr/bin/env python3
+import base64, json, os, pathlib, sys
+args = sys.argv[1:]
+state_dir = pathlib.Path(os.environ["FAKE_STATE"])
+state_dir.mkdir(exist_ok=True)
+with (state_dir / "commands").open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+assert args.pop(0) == "kubectl"
+if args[:2] == ["get", "namespace"]:
+    path = state_dir / ("namespace-" + args[2])
+    if path.exists(): print("namespace/" + args[2])
+elif args[:2] == ["create", "namespace"]:
+    (state_dir / ("namespace-" + args[2])).touch()
+else:
+    assert args.pop(0) == "-n"
+    namespace = args.pop(0)
+    command = args.pop(0)
+    if command == "get":
+        assert args.pop(0) == "secret"
+        name = args.pop(0)
+        path = state_dir / (namespace + "_" + name)
+        if path.exists():
+            if args[-1] == "json": print(path.read_text())
+            else: print("secret/" + name)
+    elif command == "create":
+        assert args.pop(0) == "secret"
+        assert args.pop(0) == "generic"
+        name = args.pop(0)
+        path = state_dir / (namespace + "_" + name)
+        assert not path.exists()
+        if os.environ.get("FAIL_SECRET") == name and not (state_dir / "failed").exists():
+            (state_dir / "failed").touch()
+            sys.exit(1)
+        data = {}
+        for arg in args:
+            if not arg.startswith("--from-file="): continue
+            spec = arg[len("--from-file="):]
+            key, sep, filename = spec.partition("=")
+            if not sep: filename = key; key = pathlib.Path(filename).name
+            file = pathlib.Path(filename)
+            assert file.stat().st_mode & 0o777 == 0o600
+            data[key] = base64.b64encode(file.read_bytes()).decode()
+        path.write_text(json.dumps({"data": data}))
+    else: raise ValueError(command)
+""",
+        encoding="utf-8",
+    )
+    k3s.chmod(0o755)
+    env = os.environ | {
+        "FIRST_BOOT_ROOT": str(root),
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "FAKE_STATE": str(tmp_path / "state"),
+    }
+    return root, work, env
+
+
+def run_secrets(work: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(SOURCE / "site-secrets.sh"), str(work)],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+
+
+def test_site_secrets_create_and_resume_without_regenerating(
+    secret_node: tuple[Path, Path, dict[str, str]],
+) -> None:
+    import base64
+
+    _, work, env = secret_node
+    result = run_secrets(work, env | {"FAIL_SECRET": "database"})
+    assert result.returncode != 0
+    assert result.stdout == result.stderr == ""
+    state = Path(env["FAKE_STATE"])
+    original = (state / "local-data_unit-logins").read_bytes()
+    result = run_secrets(work, env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == result.stderr == ""
+    assert (state / "local-data_unit-logins").read_bytes() == original
+    logins = json.loads(original)["data"]
+    assert set(logins) == {
+        "decision-service",
+        "workflow-host",
+        "tool-gateway",
+        "connector-host",
+        "action-executor",
+        "boundary-gateway",
+        "evaluation-runner",
+    }
+    for unit, encoded in logins.items():
+        password = base64.b64decode(encoded).decode()
+        assert len(password) == 32 and password.isalnum()
+        if unit != "evaluation-runner":
+            secret = json.loads((state / f"{unit}_database").read_text())["data"]
+            connection = base64.b64decode(secret["connection-string"]).decode()
+            assert connection == (
+                f"Server={SETTINGS['SITE_SQL_ENDPOINT']};Database=critical_path;UID={unit};"
+                + "P"
+                + "WD="
+                + password
+                + ";Encrypt=yes;TrustServerCertificate=no"
+            )
+        assert password not in (state / "commands").read_text()
+    assert run_secrets(work, env).returncode == 0
+    assert (state / "local-data_unit-logins").read_bytes() == original
