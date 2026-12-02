@@ -4,23 +4,61 @@ The `cp-cloud` deployment stack contains the persistent cloud zone for one test 
 
 ## Resources
 
-The network module creates the spoke, its Application Gateway, API Management, Container Apps and private endpoint subnets, network security groups, NAT gateway, public IP and bidirectional peering with the platform VNet. All spoke DNS queries use the platform DNS Private Resolver. The spoke has no private DNS zone links; private endpoint DNS zone groups register SQL, Blob Storage, OpenAI and Content Safety records in the platform zones.
+The network module creates the spoke, its Application Gateway, API Management, Container Apps and private endpoint subnets, network security groups, NAT gateway, public IP and bidirectional peering with the platform VNet. All spoke DNS queries use the platform DNS Private Resolver. Private endpoint DNS zone groups register SQL, Blob Storage, OpenAI and Content Safety records in the platform zones.
+
+The internal Container Apps environment uses the Consumption workload profile in the Container Apps subnet. A private DNS zone for its default domain has wildcard and apex records pointing to its static private IP. The zone links only to the platform VNet, without registration: spoke queries use the platform DNS Private Resolver, which resolves zones linked to that VNet. The environment forwards only system logs and metrics to Log Analytics; container console output is not collected.
 
 The data module creates the SQL administrator identity, an Entra-only serverless SQL server and empty `exchange` database, and a private Blob Storage account with the `partner-messages` container and seven-day test retention. The AI module creates one Azure OpenAI Data Zone deployment and one Content Safety account. Both require Entra tokens, have local authentication and public access disabled, and use private endpoints. Model names, versions, SKU and capacity are parameters because they are selected by the evaluation gate.
 
-`test.bicepparam` uses `swedencentral` through `AZURE_LOCATION`, generation through `CP_GENERATION`, address space `10.41.0.0/22` and subnet ranges `10.41.0.0/24`, `10.41.1.0/27`, `10.41.2.0/24` and `10.41.1.64/26`. The unused `10.41.3.0/24` is reserved. The SQL test SKU is `GP_S_Gen5_1`, auto-pause is 60 minutes and zone redundancy is off. Archive retention is seven days. The test model is `gpt-5.4-mini`, version `2026-03-17`, `DataZoneStandard`, capacity 10. `cloud-zone-up` reads `CP_PLATFORM_VNET_ID`, `CP_RESOLVER_INBOUND_IP`, `CP_PRIVATE_DNS_ZONE_IDS` and `CP_LOG_ANALYTICS_WORKSPACE_ID` from the platform stack outputs. The generation fallback `g000000` lets Bicep build the parameter file without environment variables; it is a placeholder, and `cloud-zone-up` always supplies a generated value and refuses missing platform outputs, which prevents deploying the unconfigured defaults.
+`test.bicepparam` uses `swedencentral` through `AZURE_LOCATION`, generation through `CP_GENERATION`, address space `10.41.0.0/22` and subnet ranges `10.41.0.0/24`, `10.41.1.0/27`, `10.41.2.0/24` and `10.41.1.64/26`. The unused `10.41.3.0/24` is reserved. The SQL test SKU is `GP_S_Gen5_1`, auto-pause is 60 minutes and zone redundancy is off. Archive retention is seven days. The test model is `gpt-5.4-mini`, version `2026-03-17`, `DataZoneStandard`, capacity 10. The generation fallback `g000000` and empty platform values let Bicep build the parameter file without environment variables; they cannot deploy the unconfigured stack. `cloud-zone-up` supplies a generated value and refuses missing platform outputs.
 
 The root stack outputs are:
 
 | Output | Consumer |
 | --- | --- |
-| VNet ID, name and address space; four subnet IDs; suffix | M6-11 Container Apps and M6-12 partner path; site stacks use the VNet ID to create their own peering |
-| SQL server ID, name and FQDN; database name; SQL administrator identity ID and name | M6-11 builds `DATABASE_CONNECTION_STRING` for cloud units and the provisioning administrator connection |
-| Storage account ID and name, Blob endpoint and archive container | M6-11 configures the message archive |
+| VNet ID, name and address space; four subnet IDs; suffix | Container Apps and M6-12 partner path; site stacks use the VNet ID to create their own peering |
+| SQL server ID, name and FQDN; database name; SQL administrator identity ID and name | Cloud unit connections and the provisioning administrator connection |
+| Storage account ID and name, Blob endpoint and archive container | Message archive |
 | OpenAI account ID and name, endpoint and deployment name | M6-16 model role configuration |
-| Content Safety account ID, name and endpoint | M6-11 `CONTENT_SAFETY_ENDPOINT` |
+| Content Safety account ID, name and endpoint | `workflow-host` screening |
+| Container Apps environment name, default domain and static IP | M6-12 partner path |
+| Unit identity names, client IDs, principal IDs and resource IDs | Provisioning and M6-12 |
 
-No output contains credentials. The SQL administrator identity has no Azure role; it is the Entra administrator used by the M6-11 provisioning job to create contained database users.
+No output contains credentials. Commands do not print identity IDs.
+
+## Identities and access
+
+Each cloud unit has a separate user-assigned managed identity. Role assignments use resource scopes and are owned by this stack, including those on resources of the platform stack.
+
+| Identity | Roles and scopes |
+| --- | --- |
+| `workflow-host` | AcrPull on the registry; Cognitive Services User on Content Safety; Cognitive Services OpenAI User on the OpenAI account |
+| `exchange-relay` | AcrPull on the registry; Service Bus Data Receiver on each `l2c-` queue and Data Sender on each `c2l-` queue |
+| `partner-exchange` | AcrPull on the registry only |
+| `notification-service` | AcrPull on the registry only |
+| SQL administrator | AcrPull on the registry for the provisioning job; Entra SQL administrator for the cloud database |
+
+`partner-exchange` and `notification-service` need no other Azure roles: their current implementations use their database principals, not queues or model endpoints. The job alone uses the administrator identity. None of the apps has database administrator access.
+
+## Workers and configuration
+
+With release images, the stack deploys `workflow-host`, `exchange-relay` and `notification-service` as workers without ingress. Each uses its own identity for the registry and database, the Consumption profile, 0.5 CPU, 1 GiB memory, one replica and health probes on port 8000. This test profile uses one replica; section 8.3 calls for at least two in the architecture. Image references must use the configured registry and a SHA-256 digest.
+
+The worker images contain contracts and migrations. Repository configuration is loaded at deployment into Container Apps secrets and mounted read-only as files below `/app/config`: `workflow-host` receives the message catalogue, the cloud model role file, both model profiles, the cloud intake agent and its prompt; `exchange-relay` receives the catalogue; `notification-service` reads no configuration files. Nested folders have separate volumes. M6-12 deploys `partner-exchange` with its partner token settings and its partner directory file; it is not deployed here.
+
+Every worker receives `CONFIG_DIRECTORY=/app/config`, `OTEL_SDK_DISABLED=true` and a `DATABASE_CONNECTION_STRING` with `Server=tcp:<SQL FQDN>,1433`, `Database`, `Encrypt=yes`, `Authentication=ActiveDirectoryMSI` and `UID=<managed identity client ID>`. There is no password. These keywords and the use of `UID` to select a user-assigned identity follow the [mssql-python Entra authentication documentation](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/entra-authentication).
+
+| Worker | Additional settings |
+| --- | --- |
+| `workflow-host` | `ZONE=cloud`, `MODEL_ENVIRONMENT`, `SCREENING=prompt-shields`, `CONTENT_SAFETY_ENDPOINT`, `SCREENING_CLIENT_ID` |
+| `exchange-relay` | `SERVICEBUS_NAMESPACE`, `EXCHANGE_CLIENT_ID` |
+| `notification-service` | `NOTIFICATION_LINK_BASE`, `NOTIFICATION_CHANNEL=log` |
+
+Telemetry export is disabled until the cloud collector and its allowlist verification are in place. Console output is not collected. The test notification link uses the reserved domain `https://decisions.example.org` and is not followed. The test model environment is `inner-loop`, whose configuration points at localhost; no model endpoint is available in the cloud app, so partner messages wait until M6-16 supplies the cloud model roles and identity authentication.
+
+## Database provisioning
+
+When images are supplied, a manual Container Apps job uses the `exchange-relay` image and the SQL administrator identity. Its mounted `cloud.json` is generated from the database name and four unit identities, sets `createDatabase` to false, and grants audit writing to all units except `notification-service`, matching the cloud ledger. It runs `python -m critical_path.core.provisioning` against the migrations in the image. Its password-free administrator connection uses the same SQL driver keywords as the workers. The job has a 30-minute replica timeout and no retry; the command waits at most 15 minutes for an execution.
 
 ## Protection and naming
 
@@ -39,13 +77,17 @@ Resource names use the `cp` prefix and the generation-derived eight-character su
 
 ## Operations and cost
 
-`/azure cloud-zone-up` refuses to run until `cp-platform` has succeeded, reads and validates the platform outputs and DNS zones, then creates or updates `cp-cloud`. It reports the generation, elapsed time, tagged resources and whether each private endpoint DNS record falls in the private endpoint subnet. `/azure cloud-zone-down` refuses while a `cp-site-*` stack exists, removes `cp-cloud`, confirms no tagged resources remain and lists soft-deleted AI account names and deletion dates. Use `/azure sweep --all` before removing active site stacks.
+`/azure cloud-zone-up` refuses to run until `cp-platform` has succeeded and supplies the VNet, resolver, private DNS zones, workspace, Service Bus host and queue IDs, registry ID and login server. Without a version it deploys the environment, DNS, identities and roles without apps or a job.
 
-The NAT gateway and public IP, four private endpoints, storage and active serverless SQL database incur ongoing costs; SQL compute pauses after the configured delay. Azure OpenAI and Content Safety are charged per call. Application Gateway and API Management added by M6-12 bring the indicative total to about USD 1.50 to 2.00 per hour while deployed. These are list-price estimates and must be checked with the Azure pricing calculator.
+`/azure cloud-zone-up <version>` requires a signed release manifest from the release build helper, which M6-9 adds. It first deploys the job with the released image references and no apps, starts the job and waits for success. If provisioning fails, it reports the execution state and available content-free diagnostics without deploying apps. On success it updates the stack with the three workers, waits up to ten minutes for healthy latest revisions and prints their states. Until the release helper exists, use the unversioned command. It also reports the generation, elapsed time, tagged resources and whether each private endpoint DNS record falls in the private endpoint subnet.
+
+`/azure cloud-zone-down` refuses while a `cp-site-*` stack exists, removes `cp-cloud`, confirms no tagged resources remain and lists soft-deleted AI account names and deletion dates. Use `/azure sweep --all` before removing active site stacks.
+
+The NAT gateway and public IP, four private endpoints, storage and active serverless SQL database incur ongoing costs; SQL compute pauses after the configured delay. Container Apps Consumption is billed per use, with one replica per worker in the test profile; the provisioning job is billed while it runs. Azure OpenAI and Content Safety are charged per call. Application Gateway and API Management added by M6-12 bring the indicative total to about USD 1.50 to 2.00 per hour while deployed, before usage-dependent worker costs. These are list-price estimates and must be checked with the Azure pricing calculator.
 
 Production uses zone-redundant SQL and storage, a firewall route instead of the test NAT gateway, and private DNS zones and DNS from the organisation's landing zone. Add customer-managed keys and archive immutability where records policy requires them. Service Bus, Key Vault and Container Registry remain in the platform layer; see [platform resources](../platform/README.md).
 
-M6-11 adds the Container Apps environment, managed identities, applications and provisioning job. M6-12 adds Application Gateway, API Management, the test issuer and partner path.
+M6-12 adds Application Gateway, API Management, the test issuer and partner path.
 
 ---
 
