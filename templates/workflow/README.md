@@ -3,7 +3,9 @@
 Copy `workflow.yaml`, `candidate_provider.py` and `test_workflow.py`. Rename the
 definition to `<workflow>-<version>.yaml` in `config/workflows/`, as required by
 `load_workflow_definitions`, and replace the example identifiers with released
-configuration and registered tools.
+configuration and registered tools. Add the optional `agent` field with a
+released `<agent>@<version>` specification to enable an agent step. Without it,
+the workflow is the rules-only flow.
 
 ## Definition fields
 
@@ -31,8 +33,10 @@ and ranking as an agent nomination.
 
 Record the workflow and version in every run. Do not resume checkpoints written
 by another workflow version; stop with `workflow-version-changed` and request a
-new run. Build the rules-only flow first. The fallback test with the agent step
-off follows with the agent step in M4.
+new run. Build the rules-only flow first. For a workflow with an agent, bind the
+fallback test to a case with `agentStep` off and verify that no model call is
+made, `run.fallback` records `agent-step-off`, and the submitted candidates are
+those of the candidate provider.
 
 ## Required tests
 

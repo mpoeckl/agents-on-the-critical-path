@@ -49,6 +49,8 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "N", "S"]
 "templates/action-adapter/test_action_adapter.py" = ["S101"]
 "templates/workflow/test_workflow.py" = ["S101"]
 "templates/evaluation-set/test_evaluation_set.py" = ["S101"]
+"templates/agent/test_agent.py" = ["S101"]
+"templates/model-role/test_model_role.py" = ["S101"]
 
 [tool.mypy]
 files = ["src/framework", "src/services"]

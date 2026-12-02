@@ -1,0 +1,19 @@
+# Rename to <agent>-<version>.yaml and replace example identifiers before release.
+agent: example-agent
+version: 1
+purpose: Find and explain candidate options for an example workflow.
+decisionRight: R1
+zone: local
+modelRole: reasoning
+prompt: example-agent-v1
+outputSchema: example-agent-output-v1
+tools:
+  - example_read_tool
+budgets:
+  toolCalls: 8
+  rounds: 2
+  wallClockSeconds: 480
+  tokens: 30000
+secondRoundTriggers: [no_feasible_option]
+accessScope: decision
+evaluationSet: example-agent-v1

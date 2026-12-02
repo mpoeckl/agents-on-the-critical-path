@@ -1,0 +1,18 @@
+# Merge this entry into the models list in register.yaml and replace example values.
+model: example-model
+source: https://example.invalid/models/example-model
+packagedFrom: example/model
+chatTemplate: bundled
+licence: example-licence
+version: 1.0.0
+pinnedBy: digest
+digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+format: example-format
+quantisation: example-quantisation
+parameters: example-parameter-count
+servingProfiles: [example-serving-profile]
+deployments: [example-deployment]
+roles: [reasoning]
+evaluationResults: []
+retirementDate: null
+replacement: null
