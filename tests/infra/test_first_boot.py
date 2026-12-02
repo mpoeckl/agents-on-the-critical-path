@@ -502,7 +502,7 @@ def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mo
     assert not list((root / "run").glob("critical-path.*"))
 
 
-@pytest.mark.parametrize("download", range(1, 6))
+@pytest.mark.parametrize("download", range(1, 7))
 def test_wrong_download_checksum_stops_boot(
     boot_node: tuple[Path, dict[str, str]], download: int
 ) -> None:

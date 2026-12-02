@@ -97,7 +97,95 @@ cloudZone:
     owner: Azure
     validatedIn:
       - tier-a
-site: []
+site:
+  - name: Azure CLI
+    version: 2.94.0-1~noble
+    source: https://packages.microsoft.com/repos/azure-cli/pool/main/a/azure-cli/azure-cli_2.94.0-1~noble_amd64.deb
+    digest: sha256:828683c0e853bbfaf27c35b3d24ed04c5d378571a010dd5f0a86e4b7904d2fa9
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
+  - name: connectedk8s
+    version: 1.11.6
+    source: https://azcliprod.blob.core.windows.net/cli-extensions/connectedk8s-1.11.6-py2.py3-none-any.whl
+    digest: sha256:5080400ba06dff8c4fde2003e2ee5cc15f72ffa619864fc8a6a8cb964458421d
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
+  - name: Helm
+    version: 3.22.1
+    source: https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz
+    digest: sha256:896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+    supportEnd: unknown
+    owner: Helm maintainers
+    validatedIn:
+      - tier-a
+  - name: K3s
+    version: v1.37.2+k3s1
+    source: https://github.com/k3s-io/k3s/releases/download/v1.37.2%2Bk3s1/k3s
+    digest: sha256:265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda
+    supportEnd: unknown
+    owner: K3s maintainers
+    validatedIn:
+      - tier-a
+  - name: K3s air-gap images
+    version: v1.37.2+k3s1
+    source: https://github.com/k3s-io/k3s/releases/download/v1.37.2%2Bk3s1/k3s-airgap-images-amd64.tar.zst
+    digest: sha256:35a5af1e69b57b8b627a4f6b1c29ea104209b661067b8c97fd40dc3f860bfcd2
+    supportEnd: unknown
+    owner: K3s maintainers
+    validatedIn:
+      - tier-a
+  - name: Calico operator manifest
+    version: 3.33.1
+    source: https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/tigera-operator.yaml
+    digest: sha256:45b60c303e2f00c94bf742fe198a83c435157cd7be3e064cae153afae6d54694
+    supportEnd: unknown
+    owner: Calico maintainers
+    validatedIn:
+      - tier-a
+  - name: Calico operator CRDs
+    version: 3.33.1
+    source: https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/operator-crds.yaml
+    digest: sha256:bf24f4d32cbbfe2f8c418e88bcbe5699917c5aaa2e91161747a186e0731a74ba
+    supportEnd: unknown
+    owner: Calico maintainers
+    validatedIn:
+      - tier-a
+  - name: Calico operator image
+    version: 1.44.1
+    source: quay.io/tigera/operator:v1.44.1
+    digest: sha256:6ab9a5d52aa88bda4279605c40c6fd4b722007f10d683cd8324fd9fbe1b68969
+    supportEnd: unknown
+    owner: Calico maintainers
+    validatedIn:
+      - tier-a
+  - name: Calico image
+    version: 3.33.1
+    source: quay.io/calico/calico:v3.33.1
+    digest: sha256:fc7c26a079896ada2bea3b0bd7732430e0b095a9af726ed2150fe0894d748d4b
+    supportEnd: unknown
+    owner: Calico maintainers
+    validatedIn:
+      - tier-a
+  - name: Calico node image
+    version: 3.33.1
+    source: quay.io/calico/node:v3.33.1
+    digest: sha256:1820b229f4aa6192bd2fc73930fcebd724387e6b8ff944c45061e81529bbd337
+    supportEnd: unknown
+    owner: Calico maintainers
+    validatedIn:
+      - tier-a
+  - name: Calico third-party CNI plugins image
+    version: 3.33.1
+    source: quay.io/calico/third-party-cni-plugins:v3.33.1
+    digest: sha256:3e1f07559df83c36cc3ff6db7d288e8893893ea9517434d5d9cf1e326737b6f3
+    supportEnd: unknown
+    owner: Calico maintainers
+    validatedIn:
+      - tier-a
 cluster:
   - name: Azure Arc Flux extension (microsoft.flux)
     version: 1.26.6

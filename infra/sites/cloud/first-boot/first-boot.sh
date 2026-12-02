@@ -107,6 +107,9 @@ install -m 644 "$work/k3s-images.tar.zst" "${root}/var/lib/rancher/k3s/agent/ima
 download 'https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/tigera-operator.yaml' \
   45b60c303e2f00c94bf742fe198a83c435157cd7be3e064cae153afae6d54694 \
   "$work/tigera-operator.yaml"
+download 'https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/operator-crds.yaml' \
+  bf24f4d32cbbfe2f8c418e88bcbe5699917c5aaa2e91161747a186e0731a74ba \
+  "$work/operator-crds.yaml"
 sed -i 's|quay.io/tigera/operator:v1.44.1|quay.io/tigera/operator@sha256:6ab9a5d52aa88bda4279605c40c6fd4b722007f10d683cd8324fd9fbe1b68969|' \
   "$work/tigera-operator.yaml"
 ok
@@ -181,6 +184,7 @@ systemctl enable --now k3s.service
 ok
 
 start calico
+k3s kubectl apply --server-side -f "$work/operator-crds.yaml"
 k3s kubectl apply -f "$work/tigera-operator.yaml"
 k3s kubectl wait --for=condition=Established --timeout=120s crd/installations.operator.tigera.io crd/imagesets.operator.tigera.io
 cat >"$work/calico.yaml" <<'YAML'
