@@ -3,9 +3,14 @@
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 from uuid import UUID
+
+from critical_path.core.errors import ContentFreeError
+from critical_path.core.migrations import apply_migrations
 
 _NAME = re.compile(r"[A-Za-z0-9_.@-]{1,128}\Z")
 _DATABASE = re.compile(r"[A-Za-z0-9_]{1,64}\Z")
@@ -170,3 +175,231 @@ def load_provisioning_spec(path: Path) -> ProvisioningSpec:
         return ProvisioningSpec(zone, database, data["createDatabase"], tuple(units))
     except (OSError, UnicodeError, ValueError, KeyError, TypeError):
         raise ValueError("refused:provisioning-spec") from None
+
+
+class _Cursor(Protocol):
+    def execute(self, operation: str, *parameters: object) -> object: ...
+
+    def fetchall(self) -> list[tuple[object, ...]]: ...
+
+
+class _Connection(Protocol):
+    def cursor(self) -> _Cursor: ...
+
+    def commit(self) -> None: ...
+
+    def rollback(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class _MigrationCursor:
+    def __init__(self, cursor: _Cursor) -> None:
+        self._cursor = cursor
+
+    def execute(self, operation: str, *parameters: object) -> object:
+        return self._cursor.execute(operation, *parameters)
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return [tuple(row) for row in self._cursor.fetchall()]
+
+
+class _MigrationConnection:
+    def __init__(self, connection: _Connection) -> None:
+        self._connection = connection
+        self.autocommit = getattr(connection, "autocommit", False)
+
+    def cursor(self) -> _MigrationCursor:
+        return _MigrationCursor(self._connection.cursor())
+
+    def commit(self) -> None:
+        self._connection.commit()
+
+    def rollback(self) -> None:
+        self._connection.rollback()
+
+
+@dataclass(frozen=True)
+class UnitResult:
+    """Report one unit's provisioning state without credentials (section 9.3)."""
+
+    unit: str
+    principal: str
+    user: str
+    role: str
+    mapping: str
+
+
+@dataclass(frozen=True)
+class ProvisioningResult:
+    """Report the changes and existing resources of a release under section 13.1."""
+
+    database: str
+    migrations_applied: int
+    migrations_present: int
+    units: tuple[UnitResult, ...]
+
+
+def _quote(name: str) -> str:
+    return "[" + name.replace("]", "]]") + "]"
+
+
+def _rows(cursor: _Cursor, query: str, *parameters: object) -> list[tuple[object, ...]]:
+    cursor.execute(query, *parameters)
+    return cursor.fetchall()
+
+
+def _check_mapping(cursor: _Cursor, unit: Unit) -> bool:
+    rows = _rows(
+        cursor,
+        "SELECT unit FROM log.unit_principal WHERE login_name = ?",
+        unit.principal.login_name,
+    )
+    if rows and rows[0][0] != unit.unit:
+        raise ContentFreeError("refused:principal-mapped")
+    return bool(rows)
+
+
+def _sql_login(connection: _Connection, principal: Principal) -> str:
+    if principal.password_file is None:
+        raise ValueError
+    password = principal.password_file.read_text(encoding="utf-8").rstrip("\r\n")
+    if not password or len(password) > 128 or "\x00" in password:
+        raise ValueError
+    cursor = connection.cursor()
+    rows = _rows(
+        cursor,
+        "SELECT PWDCOMPARE(?, password_hash) FROM sys.sql_logins WHERE name = ?",
+        password,
+        principal.name,
+    )
+    if not rows or rows[0][0] != 1:
+        action = "ALTER" if rows else "CREATE"
+        suffix = "" if rows else ", CHECK_POLICY = OFF"
+        cursor.execute(
+            f"DECLARE @sql nvarchar(max) = N'{action} LOGIN {_quote(principal.name)} "
+            "WITH PASSWORD = ' + QUOTENAME(?, N'''') + N'"
+            f"{suffix}'; EXEC (@sql)",
+            password,
+        )
+        return "updated" if rows else "created"
+    return "present"
+
+
+def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> UnitResult:
+    principal = unit.principal
+    cursor = connection.cursor()
+    principal_state = _sql_login(server, principal) if server else "present"
+    if principal.type == "sql-login":
+        rows = _rows(
+            cursor,
+            "SELECT CASE WHEN type = 'S' AND sid = SUSER_SID(?) THEN 1 ELSE 0 END "
+            "FROM sys.database_principals WHERE name = ?",
+            principal.name,
+            principal.name,
+        )
+        if rows and rows[0][0] != 1:
+            raise ContentFreeError("refused:principal-mismatch")
+        if not rows:
+            cursor.execute(
+                f"CREATE USER {_quote(principal.name)} FOR LOGIN {_quote(principal.name)}"
+            )
+        user_state = "present" if rows else "created"
+    else:
+        rows = _rows(
+            cursor,
+            "SELECT CASE WHEN type = 'E' AND sid = CONVERT(varbinary(16), "
+            "CONVERT(uniqueidentifier, ?)) THEN 1 ELSE 0 END "
+            "FROM sys.database_principals WHERE name = ?",
+            principal.object_id,
+            principal.name,
+        )
+        if rows and rows[0][0] != 1:
+            raise ContentFreeError("refused:principal-mismatch")
+        if not rows:
+            cursor.execute(
+                f"CREATE USER {_quote(principal.name)} FROM EXTERNAL PROVIDER "
+                f"WITH OBJECT_ID = '{principal.object_id}'"
+            )
+        principal_state = user_state = "present" if rows else "created"
+    membership = _rows(
+        cursor,
+        "SELECT 1 FROM sys.database_role_members AS m "
+        "JOIN sys.database_principals AS r ON r.principal_id = m.role_principal_id "
+        "JOIN sys.database_principals AS p ON p.principal_id = m.member_principal_id "
+        "WHERE r.name = ? AND p.name = ?",
+        unit.unit,
+        principal.name,
+    )
+    if not membership:
+        cursor.execute(f"ALTER ROLE {_quote(unit.unit)} ADD MEMBER {_quote(principal.name)}")
+    mapped = _check_mapping(cursor, unit)
+    if unit.writes_audit and not mapped:
+        cursor.execute(
+            "INSERT INTO log.unit_principal (login_name, unit) VALUES (?, ?)",
+            principal.login_name,
+            unit.unit,
+        )
+    return UnitResult(
+        unit.unit,
+        principal_state,
+        user_state,
+        "present" if membership else "created",
+        ("present" if mapped else "created") if unit.writes_audit else "not required",
+    )
+
+
+def provision(
+    admin_connection_factory: Callable[[str, bool], _Connection],
+    spec: ProvisioningSpec,
+    migrations_directory: Path,
+) -> ProvisioningResult:
+    """Apply zone migrations and provision each unit under sections 9.3 and 15.4."""
+    server: _Connection | None = None
+    database: _Connection | None = None
+    try:
+        if not migrations_directory.is_dir() or not list(migrations_directory.glob("*.sql")):
+            raise ValueError
+        database_state = "present"
+        if spec.create_database or spec.zone == "local":
+            server = admin_connection_factory("master", True)
+        if spec.create_database:
+            if server is None:
+                raise ValueError
+            cursor = server.cursor()
+            if not _rows(cursor, "SELECT DB_ID(?)", spec.database)[0][0]:
+                cursor.execute(f"CREATE DATABASE {_quote(spec.database)}")
+                database_state = "created"
+            cursor.execute(
+                f"ALTER DATABASE {_quote(spec.database)} SET ALLOW_SNAPSHOT_ISOLATION ON"
+            )
+        database = admin_connection_factory(spec.database, False)
+        if _rows(database.cursor(), "SELECT DB_NAME()")[0][0] != spec.database:
+            raise ValueError
+        applied = apply_migrations(_MigrationConnection(database), migrations_directory)
+        for unit in spec.units:
+            _check_mapping(database.cursor(), unit)
+        database.commit()
+        results = []
+        for unit in spec.units:
+            results.append(_unit(database, server, unit))
+            database.commit()
+        return ProvisioningResult(
+            database_state,
+            len(applied),
+            len(list(migrations_directory.glob("*.sql"))) - len(applied),
+            tuple(results),
+        )
+    except ContentFreeError:
+        if database:
+            database.rollback()
+        raise
+    except Exception:
+        if database:
+            database.rollback()
+        raise ContentFreeError("failed:provisioning") from None
+    finally:
+        if database:
+            database.close()
+        if server:
+            server.close()
