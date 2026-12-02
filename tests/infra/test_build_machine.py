@@ -364,3 +364,193 @@ def test_mirror_parser_validates_source(tmp_path: Path, source: str, expected: s
     assert (result.returncode == 0) is (expected is not None)
     if expected is not None:
         assert json.loads(result.stdout)[0]["source"] == expected
+
+
+@pytest.fixture
+def registry_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    log = tmp_path / "registry-calls"
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["REGISTRY_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:3] == ["stack", "group", "show"]:
+    print(json.dumps({key: {"value": value} for key, value in {
+        "registryLoginServer": "example.azurecr.io",
+        "registryDataHost": "example.westeurope.data.azurecr.io",
+        "privateEndpointPrefix": "10.0.0.0/24",
+        "buildIdentityClientId": "12345678-9abc-4def-8123-456789abcdef",
+        "buildMachineName": "vm-cp-build"}.items()}))
+elif args[:3] == ["acr", "repository", "list"]:
+    refusal = "denied: client with IP '192.0.2.1' is not allowed access"
+    print(os.environ.get("REGISTRY_REFUSAL", refusal), file=sys.stderr)
+    sys.exit(int(os.environ.get("REGISTRY_REFUSAL_STATUS", "1")))
+elif args[:2] == ["vm", "get-instance-view"]:
+    print(os.environ.get("REGISTRY_STATE", "PowerState/deallocated"))
+elif args[:2] == ["vm", "start"] and os.environ.get("REGISTRY_START_FAIL"):
+    sys.exit(1)
+elif args[:2] == ["vm", "deallocate"] and os.environ.get("REGISTRY_CLEANUP_FAIL"):
+    sys.exit(1)
+elif args[:3] == ["vm", "run-command", "invoke"]:
+    print(json.dumps({"value": [{"code": "ProvisioningState/succeeded",
+        "message": os.environ.get("REGISTRY_GUEST", "Enable succeeded: \\n[stdout]\\n"
+            "resolve-login-server private\\nresolve-data-endpoint private\\n"
+            "authenticate ok\\ncatalogue 120 repositories\\n\\n[stderr]\\n")}]}))
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    return (
+        os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "REGISTRY_LOG": str(log),
+            "AZURE_RESOURCE_GROUP": "rg-test",
+            "AZURE_LOCATION": "westeurope",
+        },
+        log,
+    )
+
+
+@pytest.mark.parametrize("state", ["PowerState/running", "PowerState/deallocated"])
+def test_registry_check_machine_lifecycle_and_parameters(
+    registry_az: tuple[dict[str, str], Path], state: str
+) -> None:
+    env, log = registry_az
+    env["REGISTRY_STATE"] = state
+    result = run_azure("registry-check", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| runner | refused |" in result.stdout
+    assert "| catalogue | 120 repositories |" in result.stdout
+    assert "12345678" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    for action in ("start", "deallocate"):
+        assert any(call[:2] == ["vm", action] for call in calls) is (
+            state == "PowerState/deallocated"
+        )
+    command = next(call for call in calls if call[:3] == ["vm", "run-command", "invoke"])
+    index = command.index("--parameters")
+    assert command[index + 1 : index + 5] == [
+        "arg1=example.azurecr.io",
+        "arg2=example.westeurope.data.azurecr.io",
+        "arg3=10.0.0.0/24",
+        "arg4=12345678-9abc-4def-8123-456789abcdef",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("message", "code", "success"),
+    [
+        ("RegistryPublicNetworkAccessDenied", "1", True),
+        ("denied: client with IP '192.0.2.1' is not allowed access", "1", True),
+        ("403 authentication denied", "1", False),
+        ("timeout", "124", False),
+        ("RegistryPublicNetworkAccessDenied", "0", False),
+    ],
+)
+def test_registry_check_refusal_is_specific(
+    registry_az: tuple[dict[str, str], Path], message: str, code: str, success: bool
+) -> None:
+    env, _ = registry_az
+    env.update(REGISTRY_REFUSAL=message, REGISTRY_REFUSAL_STATUS=code)
+    result = run_azure("registry-check", env)
+    assert (result.returncode == 0) is success
+    assert message not in result.stdout + result.stderr
+    if not success:
+        assert "| runner | failed |" in result.stdout
+
+
+@pytest.mark.parametrize("failure", ["start", "cleanup", "guest"])
+def test_registry_check_cleans_up_and_rejects_bad_guest_output(
+    registry_az: tuple[dict[str, str], Path], failure: str
+) -> None:
+    env, log = registry_az
+    if failure == "guest":
+        env["REGISTRY_GUEST"] = "[stdout]\\nresolve-login-server private\\n[stderr]\\n"
+    else:
+        env[f"REGISTRY_{failure.upper()}_FAIL"] = "1"
+    result = run_azure("registry-check", env)
+    assert result.returncode != 0
+    assert "| failed |" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert any(call[:2] == ["vm", "deallocate"] for call in calls)
+
+
+@pytest.mark.parametrize("failure", ["none", "public-address", "unsafe-link", "missing-tenant"])
+def test_registry_guest_authenticates_and_counts_pages(tmp_path: Path, failure: str) -> None:
+    tenant = "12345678-9abc-4def-8123-456789abcdef"
+    getent = tmp_path / "getent"
+    getent.write_text(
+        "#!/bin/sh\n"
+        'if [ "$GUEST_FAILURE" = public-address ]; then echo "192.0.2.1 STREAM"; '
+        'else echo "10.0.0.4 STREAM"; fi\n'
+    )
+    curl = tmp_path / "curl"
+    curl.write_text(
+        """#!/usr/bin/env python3
+import base64, json, os, shlex, sys, urllib.parse
+assert sys.argv[1:4] == ["--disable", "--config", "-"]
+config = {}
+for line in sys.stdin:
+    key, value = line.strip().split(" = ", 1)
+    config[key] = shlex.split(value)[0]
+url = urllib.parse.urlsplit(config["url"])
+failure = os.environ["GUEST_FAILURE"]
+tenant = "12345678-9abc-4def-8123-456789abcdef"
+link = None
+if url.hostname == "169.254.169.254":
+    assert urllib.parse.parse_qs(url.query)["resource"] == ["https://containerregistry.azure.net"]
+    claims = {} if failure == "missing-tenant" else {"tid": tenant}
+    encoded = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    body = {"access_token": "header." + encoded + ".signature"}
+elif url.path == "/oauth2/exchange":
+    assert urllib.parse.parse_qs(config["data"])["tenant"] == [tenant]
+    body = {"refresh_token": "private-refresh"}
+elif url.path == "/oauth2/token":
+    assert urllib.parse.parse_qs(config["data"])["scope"] == ["registry:catalog:*"]
+    body = {"access_token": "private-token"}
+else:
+    assert config["header"] == "Authorization: Bearer " + "private-token"
+    if "last=" not in url.query:
+        body = {"repositories": ["one", "two"]}
+        host = "https://other.invalid" if failure == "unsafe-link" else ""
+        link = '<' + host + '/v2/_catalog?n=100&last=two>; rel="next"'
+    else:
+        body = {"repositories": ["three"]}
+print("HTTP/1.1 200 OK")
+if link:
+    print("Link: " + link)
+print()
+print(json.dumps(body))
+print("200")
+"""
+    )
+    getent.chmod(0o755)
+    curl.chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "scripts/build/registry-check.sh"),
+            "example.azurecr.io",
+            "example.westeurope.data.azurecr.io",
+            "10.0.0.0/24",
+            tenant,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ | {"PATH": f"{tmp_path}:{os.environ['PATH']}", "GUEST_FAILURE": failure},
+    )
+    if failure != "none":
+        assert result.returncode == 1
+        assert "catalogue" not in result.stdout
+        assert not result.stderr
+        return
+    assert result.returncode == 0
+    assert result.stdout == (
+        "resolve-login-server private\nresolve-data-endpoint private\n"
+        "authenticate ok\ncatalogue 3 repositories\n"
+    )
+    assert not result.stderr
