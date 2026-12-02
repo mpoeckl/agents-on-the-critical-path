@@ -1,0 +1,178 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-release-images
+  annotations:
+    policies.kyverno.io/description: "Implements docs/09-security.md section 9.7: admit only signed images from the site registry."
+spec:
+  validationFailureAction: Enforce
+  webhookConfiguration:
+    failurePolicy: Fail
+  background: false
+  rules:
+    - name: require-release-signature
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: critical-path
+                matchExpressions:
+                  - key: critical-path/unit
+                    operator: Exists
+      verifyImages:
+        - imageReferences:
+            - ${SITE_REGISTRY}/*
+          required: true
+          verifyDigest: true
+          attestors:
+            - entries:
+                - keys:
+                    publicKeys: k8s://kyverno/release-trust-root
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: restrict-unit-images
+  annotations:
+    policies.kyverno.io/description: "Implements docs/09-security.md section 9.7: each unit may use only its signed release images and documented sidecar images."
+spec:
+  validationFailureAction: Enforce
+  webhookConfiguration:
+    failurePolicy: Fail
+  background: false
+  rules:
+    - name: only-unit-images
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: critical-path
+                matchExpressions:
+                  - key: critical-path/unit
+                    operator: Exists
+      validate:
+        cel:
+          expressions:
+            - expression: >-
+                object.spec.containers.all(c,
+                  c.image.startsWith('${SITE_REGISTRY}/') &&
+                  c.image.contains('@sha256:') &&
+                  c.image.substring(c.image.lastIndexOf('@sha256:') + 8).matches('^[a-f0-9]{64}$') &&
+                  (c.image.substring('${SITE_REGISTRY}/'.size(), c.image.lastIndexOf('@sha256:')) == namespaceObject.metadata.labels['critical-path/unit'] ||
+                    (has(namespaceObject.metadata.annotations) &&
+                      'critical-path/images' in namespaceObject.metadata.annotations &&
+                      namespaceObject.metadata.annotations['critical-path/images'].split(',').exists(r,
+                        r.trim() == c.image.substring('${SITE_REGISTRY}/'.size(), c.image.lastIndexOf('@sha256:')))))) &&
+                (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+                  c.image.startsWith('${SITE_REGISTRY}/') &&
+                  c.image.contains('@sha256:') &&
+                  c.image.substring(c.image.lastIndexOf('@sha256:') + 8).matches('^[a-f0-9]{64}$') &&
+                  (c.image.substring('${SITE_REGISTRY}/'.size(), c.image.lastIndexOf('@sha256:')) == namespaceObject.metadata.labels['critical-path/unit'] ||
+                    (has(namespaceObject.metadata.annotations) &&
+                      'critical-path/images' in namespaceObject.metadata.annotations &&
+                      namespaceObject.metadata.annotations['critical-path/images'].split(',').exists(r,
+                        r.trim() == c.image.substring('${SITE_REGISTRY}/'.size(), c.image.lastIndexOf('@sha256:'))))))) &&
+                (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c,
+                  c.image.startsWith('${SITE_REGISTRY}/') &&
+                  c.image.contains('@sha256:') &&
+                  c.image.substring(c.image.lastIndexOf('@sha256:') + 8).matches('^[a-f0-9]{64}$') &&
+                  (c.image.substring('${SITE_REGISTRY}/'.size(), c.image.lastIndexOf('@sha256:')) == namespaceObject.metadata.labels['critical-path/unit'] ||
+                    (has(namespaceObject.metadata.annotations) &&
+                      'critical-path/images' in namespaceObject.metadata.annotations &&
+                      namespaceObject.metadata.annotations['critical-path/images'].split(',').exists(r,
+                        r.trim() == c.image.substring('${SITE_REGISTRY}/'.size(), c.image.lastIndexOf('@sha256:')))))))
+              message: Images must be digest-pinned in the site registry and belong to this unit or its approved image list.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: restrict-pod-privileges
+  annotations:
+    policies.kyverno.io/description: "Implements docs/09-security.md section 9.7: refuse privileged containers, host mounts and automatic API-token mounts."
+spec:
+  validationFailureAction: Enforce
+  webhookConfiguration:
+    failurePolicy: Fail
+  background: false
+  rules:
+    - name: reject-privileged-pod-settings
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaceSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: critical-path
+                matchExpressions:
+                  - key: critical-path/unit
+                    operator: Exists
+      validate:
+        cel:
+          expressions:
+            - expression: >-
+                has(object.spec.automountServiceAccountToken) &&
+                object.spec.automountServiceAccountToken == false &&
+                (!has(object.spec.hostNetwork) || object.spec.hostNetwork == false) &&
+                (!has(object.spec.hostPID) || object.spec.hostPID == false) &&
+                (!has(object.spec.hostIPC) || object.spec.hostIPC == false) &&
+                (!has(object.spec.volumes) || object.spec.volumes.all(v, !has(v.hostPath))) &&
+                object.spec.containers.all(c, !has(c.securityContext) ||
+                  !has(c.securityContext.privileged) || c.securityContext.privileged == false) &&
+                (!has(object.spec.initContainers) || object.spec.initContainers.all(c,
+                  !has(c.securityContext) || !has(c.securityContext.privileged) ||
+                  c.securityContext.privileged == false)) &&
+                (!has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(c,
+                  !has(c.securityContext) || !has(c.securityContext.privileged) ||
+                  c.securityContext.privileged == false))
+              message: Pods must disable automatic service account tokens and must not use privileged containers, host namespaces or hostPath volumes.
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: protect-platform-objects
+  annotations:
+    policies.kyverno.io/description: "Implements docs/09-security.md section 9.7: only the cluster-scoped platform configuration and kube-system controllers may change protected objects."
+spec:
+  validationFailureAction: Enforce
+  webhookConfiguration:
+    failurePolicy: Fail
+  background: false
+  rules:
+    - name: protect-rbac-network-and-quota-objects
+      match:
+        any:
+          - resources:
+              kinds:
+                - Role
+                - RoleBinding
+                - NetworkPolicy
+                - ResourceQuota
+                - LimitRange
+              operations:
+                - CREATE
+                - UPDATE
+                - DELETE
+              namespaceSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: critical-path
+                matchExpressions:
+                  - key: critical-path/unit
+                    operator: Exists
+      validate:
+        deny:
+          conditions:
+            all:
+              - key: "{{ request.userInfo.username }}"
+                operator: NotEquals
+                value: system:serviceaccount:flux-system:flux-applier
+              - key: "{{ request.userInfo.groups }}"
+                operator: AllNotIn
+                value:
+                  - system:serviceaccounts:kube-system
