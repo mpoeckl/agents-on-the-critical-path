@@ -210,7 +210,10 @@ def candidates(state: dict[str, Any], definition: WorkflowDefinition, ports: Por
 
 def rank(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
     """Use authoritative evaluation and ranking under sections 4.4 and 4.7."""
-    options = deepcopy(state["options"])
+    options = [
+        {"optionId": option["optionId"], "values": deepcopy(option["values"])}
+        for option in state["options"]
+    ]
     for option, record in zip(options, state["candidateRecords"], strict=True):
         for value in option["values"]:
             value["retrievedAt"] = record["retrievedAt"]
@@ -236,6 +239,8 @@ def rank(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) ->
         )
         if not option["feasible"]:
             option["reason"] = position["reason"]
+        else:
+            option.pop("reason", None)
     state["rankingObjective"] = answer["rankingObjective"]
     state["ruleSets"] = answer["ruleSets"]
     return []
