@@ -24,3 +24,13 @@ def test_accept_or_generate_keeps_only_valid_matching_ids() -> None:
     invalid = accept_or_generate("not-an-id", IdPrefix.CORRELATION)
     assert is_generated_id(invalid, IdPrefix.CORRELATION)
     assert is_generated_id(accept_or_generate(valid, IdPrefix.RUN), IdPrefix.RUN)
+
+
+def test_released_reference_ids_use_reference_prefix() -> None:
+    value = new_id(IdPrefix.REFERENCE)
+
+    assert value.startswith("ref-")
+    assert is_generated_id(value, IdPrefix.REFERENCE)
+    assert not is_generated_id(value, IdPrefix.ACTION)
+    assert accept_or_generate(value, IdPrefix.REFERENCE) == value
+    assert is_generated_id(accept_or_generate("invalid", IdPrefix.REFERENCE), IdPrefix.REFERENCE)
