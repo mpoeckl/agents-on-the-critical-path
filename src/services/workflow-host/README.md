@@ -47,6 +47,30 @@ Run the service from the repository root with `uv run --package workflow-host py
 
 The hello-world behaviour is described in the [implementation plan](../../../docs/15-implementation-plan.md#155-services-and-their-hello-world-behaviour).
 
+## Cloud instance
+
+Set `ZONE=cloud` to run the cloud instance. It screens each stored partner message
+before calling `hello-intake@1`, then writes an extracted candidate event to the
+cloud outbox. The cloud instance uses only the cloud exchange store, cloud
+configuration and cloud model role. It does not connect to local decision,
+gateway or connector services.
+
+The cloud instance requires `DATABASE_CONNECTION_STRING` for the cloud exchange
+store. `CONFIG_DIRECTORY` and `CONTRACTS_DIRECTORY` select the configuration and
+contracts and default to `config` and `contracts`. `MODEL_ENVIRONMENT` selects
+`models/cloud-<environment>.yaml` and defaults to `inner-loop`.
+`MODEL_TOKEN_FILE` supplies the projected model token when the selected role
+requires it. `EXCHANGE_SOURCE` identifies the outbox source and defaults to
+`urn:zone:cloud:exchange-relay`. `INTAKE_INTERVAL_SECONDS` sets the polling
+interval and defaults to `2`. `DATABASE_LOGIN_TIMEOUT_SECONDS` is an optional
+positive integer and defaults to `5`.
+
+Screening uses `SCREENING=stub` by default in Tier 0. Azure Prompt Shields is
+selected with `SCREENING=prompt-shields`, `CONTENT_SAFETY_ENDPOINT` and
+`SCREENING_CLIENT_ID`; the Azure integration is planned for M6 or M7. Readiness
+checks the configured database and cloud configuration. No worker starts when
+either is invalid.
+
 ---
 
 Reviewed and curated with the help of AI.
