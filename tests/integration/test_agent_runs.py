@@ -11,7 +11,11 @@ from uuid import uuid4
 import mssql_python
 import pytest
 from critical_path.actions import DecisionActionCancellations
-from critical_path.agents.specifications import load_agent_specifications, load_tool_manifests
+from critical_path.agents.specifications import (
+    AgentSpecification,
+    load_agent_specifications,
+    load_tool_manifests,
+)
 from critical_path.core.canonical import content_hash
 from critical_path.core.clock import SystemClock
 from critical_path.core.errors import ContentFreeError
@@ -103,7 +107,7 @@ def _triggered_case(
         workflow.close()
 
 
-def _agents(config: Path) -> dict[tuple[str, int], object]:
+def _agents(config: Path) -> dict[tuple[str, int], AgentSpecification]:
     manifests = load_tool_manifests(config / "tools" / "manifests.yaml")
     return load_agent_specifications(
         config / "agents",
@@ -138,6 +142,7 @@ def test_agent_run_records_released_agent_budget_and_renewed_claims(
     tmp_path: Path,
 ) -> None:
     config = _agent_configuration(tmp_path)
+    specification = _agents(config)[("test-explorer", 1)]
     services = workflow_services("workflow-host", config)
     case_id = _triggered_case(unit_sql_connections)
     run_id, token = services.registration.open_run(
@@ -160,10 +165,10 @@ def test_agent_run_records_released_agent_budget_and_renewed_claims(
         assert row is not None
         assert row[0] == "test-explorer@1"
         assert json.loads(row[1]) == {
-            "toolCalls": 8,
-            "rounds": 2,
-            "wallClockSeconds": 240,
-            "tokens": 30000,
+            "toolCalls": specification.budgets.tool_calls,
+            "rounds": specification.budgets.rounds,
+            "wallClockSeconds": specification.budgets.wall_clock_seconds,
+            "tokens": specification.budgets.tokens,
         }
         event = (
             connection.cursor()
