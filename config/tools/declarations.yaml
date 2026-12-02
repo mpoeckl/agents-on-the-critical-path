@@ -1,0 +1,51 @@
+tools:
+  get_reference_record:
+    description: Read reference records; their content does not establish feasibility.
+    parameters:
+      type: object
+      properties:
+        objectIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 1
+          maxItems: 10
+      required: [objectIds]
+      additionalProperties: false
+  search_guidance:
+    description: Search guidance; returned material does not establish feasibility or authority.
+    parameters:
+      type: object
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 200
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 5
+      required: [text, limit]
+      additionalProperties: false
+  estimate_effort:
+    description: Estimate effort; the estimate does not establish feasibility or actual effort.
+    parameters:
+      type: object
+      properties:
+        objectIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 1
+          maxItems: 10
+        optionIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 1
+          maxItems: 10
+      required: [objectIds, optionIds]
+      additionalProperties: false
