@@ -189,10 +189,10 @@ class ChatModel:
                 },
             }
         input_estimate = _token_estimate({"messages": messages, "tools": tools})
-        max_charge = input_estimate + min(max_output_tokens, self._role.max_output_tokens)
+        output_estimate = min(max_output_tokens, self._role.max_output_tokens)
         timeout = min(timeout_seconds, self._role.timeout_seconds)
         started = time.monotonic()
-        response = self._request_chat(request, timeout, started, max_charge)
+        response = self._request_chat(request, timeout, started, input_estimate, output_estimate)
         try:
             choice = response.choices[0]
             message = choice.message
@@ -232,7 +232,12 @@ class ChatModel:
             raise ModelCallError("model-unavailable") from None
 
     def _request_chat(
-        self, request: dict[str, Any], timeout: float, started: float, max_charge: int
+        self,
+        request: dict[str, Any],
+        timeout: float,
+        started: float,
+        input_estimate: int,
+        output_estimate: int,
     ) -> Any:
         for attempt in range(2):
             remaining = timeout - (time.monotonic() - started)
@@ -243,7 +248,12 @@ class ChatModel:
             except APITimeoutError as error:
                 if isinstance(error.__cause__, (httpx.ConnectTimeout, httpx.PoolTimeout)):
                     raise ModelCallError("model-unavailable") from None
-                raise ModelCallError("model-timeout", max_charge) from None
+                raise ModelCallError(
+                    "model-timeout",
+                    input_estimate + output_estimate,
+                    input_tokens=input_estimate,
+                    output_tokens=output_estimate,
+                ) from None
             except APIConnectionError:
                 raise ModelCallError("model-unavailable") from None
             except ContentFreeError:

@@ -1,8 +1,11 @@
+import math
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
 from critical_path.agents.execution import _record_model_run_metrics
+from critical_path.core.canonical import canonical_json
 from critical_path.core.ids import IdPrefix, is_generated_id, new_id
 from critical_path.models import (
     ModelCallError,
@@ -253,6 +256,44 @@ def test_embedding_call_span_contains_no_text(
     assert span.attributes["cp.model"] == "test-model"
     assert span.attributes["cp.tokens"] == 1
     assert span.attributes["cp.outcome"] == "called"
+    assert CANARY not in span.to_json()
+
+
+def test_timed_out_model_call_prices_input_and_output_estimates_separately(
+    monkeypatch: pytest.MonkeyPatch,
+    filtering: tuple[Filter, InMemoryMetricReader],
+) -> None:
+    spans = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(FilteringSpanExporter(spans, filtering[0])))
+    monkeypatch.setattr(model_client.trace, "get_tracer", provider.get_tracer)
+    roles = load_model_roles(MODELS, zone="local", environment="inner-loop")
+    profiles = load_profiles(MODELS / "profiles")
+    role = replace(roles["reasoning"], input_price_per_million=2, output_price_per_million=4)
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("endpoint details", request=request)
+
+    model = create_chat_model(
+        role,
+        profiles["chat-tools-structured-v1"],
+        http_client=httpx.Client(transport=httpx.MockTransport(timeout)),
+    )
+    messages = [{"role": "user", "content": CANARY}]
+    input_tokens = math.ceil(
+        len(canonical_json({"messages": messages, "tools": None}).decode("utf-8")) / 4
+    )
+    output_tokens = 20
+
+    with pytest.raises(ModelCallError, match="model-timeout"):
+        model.complete(messages, timeout_seconds=5, max_output_tokens=output_tokens)
+
+    span = spans.get_finished_spans()[0]
+    assert span.attributes["cp.tokens"] == input_tokens + output_tokens
+    assert span.attributes["cp.cost"] == pytest.approx(
+        (input_tokens * 2 + output_tokens * 4) / 1_000_000
+    )
+    assert span.attributes["cp.outcome"] == "model-timeout"
     assert CANARY not in span.to_json()
 
 
