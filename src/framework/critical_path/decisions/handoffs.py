@@ -73,7 +73,7 @@ def invalidate(
             case_id=case_id,
             decision_id=decision_id,
             version=version,
-            actor={"type": "system", "ref": "decision-service"},
+            actor={"type": "workload", "ref": "decision-service"},
             versions=proposal_record.content["versions"],
             evidence=(evidence_hash,) if evidence_hash else (),
             outcome=reason,

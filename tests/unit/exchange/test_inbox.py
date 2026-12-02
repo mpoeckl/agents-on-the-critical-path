@@ -236,7 +236,7 @@ def test_fifth_failure_dead_letters_and_appends_audit() -> None:
     assert writer.records[0].event_type == "exchange.dead-lettered"
     assert writer.records[0].chain_id == "unit:workflow-host"
     assert writer.records[0].zone == "local"
-    assert writer.records[0].actor == {"type": "system", "ref": "workflow-host"}
+    assert writer.records[0].actor == {"type": "workload", "ref": "workflow-host"}
     assert connection.commits == 1
 
 

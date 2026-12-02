@@ -52,6 +52,9 @@ execute the procedures but cannot access the ledger tables directly. `mssql-pyth
 remains a development dependency; framework code depends only on the DB-API cursor
 interface.
 
+Deployment units record actions on their own behalf as `workload`; external systems
+are `system` ([section 6.3](../../docs/06-decision-log-and-observability.md#63-audit-records)).
+
 Use `critical_path.core.migrations.apply_migrations(connection, directory)` to apply
 the forward-only SQL scripts in a dedicated database connection.
 

@@ -336,7 +336,7 @@ def test_agent_configuration_with_scripted_model(
         assert sum(row[0] == "model.called" for row in events) >= 16
         assert sum(row[0] == "model.changed" for row in events) >= 16
         assert all(
-            json.loads(row[1]) == {"type": "system", "ref": "evaluation-runner"}
+            json.loads(row[1]) == {"type": "workload", "ref": "evaluation-runner"}
             and row[2] == decision_log_writers["evaluation-runner"][0]
             for row in events
         )

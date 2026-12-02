@@ -157,7 +157,7 @@ def _action_event(
             event_type=event_type,
             zone="local",
             correlation_id=correlation_id or new_id(IdPrefix.CORRELATION),
-            actor={"type": "system", "ref": unit},
+            actor={"type": "workload", "ref": unit},
             versions={},
             evidence=(),
             outcome=outcome,

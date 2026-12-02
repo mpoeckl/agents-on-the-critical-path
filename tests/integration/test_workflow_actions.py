@@ -381,7 +381,7 @@ def test_failed_submission_cancels_the_run_action(
             .fetchone()
         )
         assert event is not None
-        assert json.loads(event[0]) == {"type": "system", "ref": "workflow-host"}
+        assert json.loads(event[0]) == {"type": "workload", "ref": "workflow-host"}
     finally:
         connection.close()
     clock = SystemClock()

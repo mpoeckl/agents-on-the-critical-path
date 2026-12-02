@@ -298,11 +298,11 @@ def _process_report(
             continue
         to_state = transition["toState"]
         event_type = _TRANSITION_EVENTS[to_state]
-        actor = (
-            {"type": "system", "ref": partner}
-            if to_state != "Expired"
-            else {"type": "workload", "ref": "exchange-relay"}
-        )
+        if to_state == "Expired":
+            actor = {"type": "workload", "ref": "exchange-relay"}
+        else:
+            # Reported partner transitions retain their external-system actor.
+            actor = {"type": "system", "ref": partner}
         audit = writer.append(
             cursor,
             AuditRecord(

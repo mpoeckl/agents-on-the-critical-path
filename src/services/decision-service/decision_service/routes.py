@@ -2992,7 +2992,7 @@ def register_run(
             workflow,
             agent,
             budgets,
-            {"type": "system", "ref": "decision-service"},
+            {"type": "workload", "ref": "decision-service"},
             decision_types=_types(request),
             request_id=request_id,
             lifetime=_run_token_lifetime(request),

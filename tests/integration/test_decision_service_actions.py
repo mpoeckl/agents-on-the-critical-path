@@ -221,7 +221,7 @@ def test_action_parameters_use_run_decision_type_version(
             "hello-request@1",
             "hello-explorer@1",
             {},
-            {"type": "system", "ref": "decision-service"},
+            {"type": "workload", "ref": "decision-service"},
             decision_types=decision_types,
         )
         connection.commit()

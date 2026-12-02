@@ -96,7 +96,7 @@ def test_case_open_records_requesters_and_event(clock: ManualClock, monkeypatch:
     assert record.call_args.kwargs["unit"] == "workflow-host"
 
 
-@pytest.mark.parametrize("actor_type", ["system", "workload"])
+@pytest.mark.parametrize("actor_type", ["workload"])
 def test_evaluation_runner_opens_case_as_its_own_unit(
     clock: ManualClock, monkeypatch: Any, actor_type: str
 ) -> None:
@@ -122,6 +122,7 @@ def test_evaluation_runner_opens_case_as_its_own_unit(
     [
         {"type": "person", "ref": "evaluation-runner"},
         {"type": "system", "ref": "decision-service"},
+        {"type": "system", "ref": "evaluation-runner"},
         {"type": "workload", "ref": "other"},
         {"type": "system"},
         {"type": "system", "ref": "evaluation-runner", "extra": "value"},
@@ -319,7 +320,7 @@ def test_event_run_scope_does_not_invent_mapping_attributes(
         "workflow@1",
         None,
         {},
-        {"type": "system", "ref": "decision-service"},
+        {"type": "workload", "ref": "decision-service"},
         decision_types={("hello-decision", 1): decision_type},
     )
     assert verify(token, keys, now=clock.now()).access_scope == AccessScope(
@@ -352,7 +353,7 @@ def test_run_records_only_the_case_trigger_label(
         "workflow@1",
         None,
         {},
-        {"type": "system", "ref": "decision-service"},
+        {"type": "workload", "ref": "decision-service"},
         decision_types={("hello-decision", 1): decision_type},
     )
     trigger_reads = [
@@ -391,7 +392,7 @@ def test_run_uses_current_release_switches_not_old_release(
             "workflow@1",
             None,
             {},
-            {"type": "system", "ref": "decision-service"},
+            {"type": "workload", "ref": "decision-service"},
             decision_types={("hello-decision", 1): decision_type, ("hello-decision", 2): current},
         )
     assert not any("INSERT INTO ops.run " in sql for sql, _ in cursor.calls)
@@ -423,7 +424,7 @@ def test_run_uses_released_scope_and_recorded_switch_override(
         "workflow@1",
         None,
         {},
-        {"type": "system", "ref": "decision-service"},
+        {"type": "workload", "ref": "decision-service"},
         decision_types={("hello-decision", 1): decision_type, ("hello-decision", 2): current},
     )
     claims = verify(token, keys, now=clock.now())
@@ -448,7 +449,7 @@ def test_unreleased_run_configuration_is_refused(
             "workflow@1",
             None,
             {},
-            {"type": "system", "ref": "decision-service"},
+            {"type": "workload", "ref": "decision-service"},
             decision_types={},
         )
     assert not cursor.calls

@@ -231,7 +231,7 @@ def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit
                     zone="local",
                     correlation_id=correlation_id,
                     case_id=case_id,
-                    actor={"type": "system", "ref": "retention-job"},
+                    actor={"type": "workload", "ref": "retention-job"},
                     versions={},
                     evidence=(hash_value,),
                     outcome=outcome,
