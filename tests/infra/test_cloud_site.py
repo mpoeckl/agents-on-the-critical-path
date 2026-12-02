@@ -106,7 +106,7 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "tags",
     }
     assert expected_parameters <= set(template["parameters"])
-    assert template["parameters"]["customData"]["secure"] is True
+    assert template["parameters"]["customData"]["type"] == "secureString"
     assert {"clusterName", "nodeName", "bootstrapIdentityName", "gatewayIdentityName"} <= set(
         template["outputs"]
     )
