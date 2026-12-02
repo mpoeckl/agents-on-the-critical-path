@@ -184,6 +184,18 @@ def execute_run(
         deepcopy(dict(agent_runtime.tool_declarations)) if agent_runtime is not None else {}
     )
     on_agent_failure = agent_runtime.on_agent_failure if agent_runtime is not None else None
+    specification = None
+    if definition.agent is not None:
+        specification = next(
+            (
+                value
+                for (name, version), value in agents.items()
+                if f"{name}@{version}" == definition.agent
+            ),
+            None,
+        )
+        if specification is None or specification.model_role not in model_clients:
+            raise ContentFreeError("refused:configuration")
     decision_type = _current_decision_type(decision_types, definition.decision_type)
     type_reference = f"{decision_type['id']}@{decision_type['version']}"
     if _resume_run_id is not None:
@@ -244,23 +256,10 @@ def execute_run(
         finally:
             case_connection.close()
 
-        specification = None
         trigger: object = None
         trigger_label = Label(DataClass.DC1, frozenset())
         run_started_at = None
-        if definition.agent is not None:
-            specification = next(
-                (
-                    value
-                    for (name, version), value in (agents or {}).items()
-                    if f"{name}@{version}" == definition.agent
-                ),
-                None,
-            )
-            if specification is None:
-                raise ContentFreeError("registration-unavailable")
-            if model_clients is None or specification.model_role not in model_clients:
-                raise ContentFreeError("registration-unavailable")
+        if specification is not None:
             connection = connection_factory()
             try:
                 cursor = connection.cursor()
@@ -596,8 +595,6 @@ def execute_run(
         )
         agent_ports = None
         if specification is not None:
-            if model_clients is None:
-                raise ContentFreeError("registration-unavailable")
             client, role = model_clients[specification.model_role]
             agent_ports = AgentStepPorts(
                 model=_Model(client, role),

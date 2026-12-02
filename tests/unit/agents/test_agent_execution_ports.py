@@ -9,6 +9,7 @@ import pytest
 from critical_path.agents import execution
 from critical_path.agents.workflow import RunResult
 from critical_path.core.clock import ManualClock
+from critical_path.core.errors import ContentFreeError
 from critical_path.models import ModelCallError, ModelResponse
 
 from tests.unit.agents.test_agent_step import ROLES, SPECIFICATION
@@ -73,6 +74,35 @@ class Model:
         if self.fail:
             raise ModelCallError("model-timeout", 23)
         return ModelResponse("result", (), "stop", self.model_name, 3, 5)
+
+
+@pytest.mark.parametrize("missing", ["runtime", "specification", "model"])
+def test_missing_agent_configuration_refuses_before_opening_run(missing: str) -> None:
+    from tests.unit.agents.test_execution import _Gateway, _Registration
+
+    registration = _Registration()
+    agent_runtime = execution.AgentRuntimeConfiguration(
+        agents={} if missing == "specification" else {("hello-explorer", 1): SPECIFICATION},
+        model_clients=(
+            {} if missing == "model" else {"reasoning": (Model(False), ROLES["reasoning"])}
+        ),
+        tool_declarations={},
+    )
+    with pytest.raises(ContentFreeError) as error:
+        execution.execute_run(
+            unit="workflow-host",
+            connection_factory=Connection,
+            registration=registration,
+            gateway=_Gateway(),
+            definition=replace(_definition(), agent="hello-explorer@1"),
+            decision_types=_decision_types(),
+            case_id="case-1",
+            subjects=[],
+            clock=ManualClock(NOW),
+            agent_runtime=None if missing == "runtime" else agent_runtime,
+        )
+    assert error.value.code == "refused:configuration"
+    assert registration.opens == []
 
 
 @pytest.mark.parametrize(
