@@ -138,7 +138,28 @@ def test_platform_parameter_file_uses_environment_and_disables_test_purge_protec
 @pytest.fixture
 def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
     log_path = tmp_path / "az-arguments.txt"
+    parameters_path = tmp_path / "parameters.json"
     az_path = tmp_path / "az"
+    bicep_path = tmp_path / "bicep"
+    bicep_path.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+
+output = os.environ.get("CP_BICEP_OUTPUT")
+if output is None:
+    parameters = {
+        "parameters": {
+            "location": {"value": os.environ["AZURE_LOCATION"]},
+            "generation": {"value": os.environ["CP_GENERATION"]},
+        }
+    }
+    output = json.dumps({"parametersJson": json.dumps(parameters)})
+print(output)
+""",
+        encoding="utf-8",
+    )
+    bicep_path.chmod(0o755)
     az_path.write_text(
         """#!/usr/bin/env bash
     printf '%s\\n' '---' >> "$AZ_LOG"
@@ -152,6 +173,11 @@ for ((index = 1; index <= $#; index++)); do
   elif [ "${!index}" = "--query" ]; then
     next=$((index + 1))
     query="${!next}"
+  elif [ "${!index}" = "--parameters" ]; then
+    next=$((index + 1))
+    parameter_arg="${!next}"
+    parameter_file="${parameter_arg#@}"
+    cat "$parameter_file" > "$AZ_PARAMETERS_LOG"
   fi
 done
 case "$1 $2 $3" in
@@ -194,6 +220,7 @@ esac
     az_path.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(log_path),
+        "AZ_PARAMETERS_LOG": str(parameters_path),
         "AZ_GROUP_ID": f"/subscriptions/{GUID}/resourceGroups/rg-test",
         "AZ_STACK_OUTPUTS": json.dumps(
             {
@@ -217,6 +244,7 @@ esac
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "AZURE_CLIENT_ID": "pipeline-client-id",
+        "CP_BICEP_BIN": str(bicep_path),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
     return env, log_path
@@ -265,6 +293,11 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
     assert "Generation: g123abc" in result.stdout
     assert "platformVnetId" in result.stdout
     assert GUID not in result.stdout.lower()
+    parameters = json.loads(Path(env["AZ_PARAMETERS_LOG"]).read_text(encoding="utf-8"))[
+        "parameters"
+    ]
+    assert parameters["location"]["value"] == "swedencentral"
+    assert parameters["generation"]["value"] == "g123abc"
 
     calls = read_az_calls(log_path)
     arguments = [argument for call in calls for argument in call]
@@ -302,6 +335,10 @@ def test_platform_up_generates_a_generation_and_grants_both_roles_when_missing(
     assert result.returncode == 0, result.stderr
     generation = re.search(r"Generation: (g[0-9a-f]{6})", result.stdout)
     assert generation
+    parameters = json.loads(Path(env["AZ_PARAMETERS_LOG"]).read_text(encoding="utf-8"))[
+        "parameters"
+    ]
+    assert parameters["generation"]["value"] == generation.group(1)
     role_creates = [
         call for call in read_az_calls(log_path) if call[:3] == ["role", "assignment", "create"]
     ]
@@ -331,9 +368,29 @@ def test_platform_down_refuses_while_dependent_stacks_exist(
 def test_platform_whatif_prints_resource_names_and_change_types(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
-    result = run_azure("platform-whatif", fake_az[0])
+    env, _ = fake_az
+    env["AZ_STACK_GENERATION"] = "g123abc"
+    result = run_azure("platform-whatif", env)
     skip_if_avm_registry_blocked(result)
     assert result.returncode == 0, result.stderr
     assert "vnet-cp-platform" in result.stdout
     assert "Create" in result.stdout
     assert GUID not in result.stdout.lower()
+    parameters = json.loads(Path(env["AZ_PARAMETERS_LOG"]).read_text(encoding="utf-8"))[
+        "parameters"
+    ]
+    assert parameters["location"]["value"] == "swedencentral"
+    assert parameters["generation"]["value"] == "g123abc"
+
+
+@pytest.mark.parametrize("command", ["platform-up", "platform-whatif"])
+def test_platform_commands_reject_invalid_bicep_parameters_without_exposing_output(
+    fake_az: tuple[dict[str, str], Path],
+    command: str,
+) -> None:
+    env, _ = fake_az
+    env["CP_BICEP_OUTPUT"] = '{"parametersJson":{"secret":"sensitive payload"}}'
+    result = run_azure(command, env)
+    assert result.returncode == 1
+    assert "Could not compile platform parameters." in result.stdout
+    assert "sensitive payload" not in result.stdout + result.stderr

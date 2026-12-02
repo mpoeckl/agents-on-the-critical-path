@@ -25,9 +25,13 @@ excluded_actions=(
 )
 
 build_parameters() {
-  local generation="$1" destination="$2"
-  AZURE_LOCATION="$CP_LOCATION" CP_GENERATION="$generation" \
-    bicep build-params "$root/infra/platform/test.bicepparam" --stdout >"$destination"
+  local generation="$1" destination="$2" bicep_bin="${CP_BICEP_BIN:-bicep}"
+  if ! AZURE_LOCATION="$CP_LOCATION" CP_GENERATION="$generation" \
+    "$bicep_bin" build-params "$root/infra/platform/test.bicepparam" --stdout 2>/dev/null |
+    jq -er '.parametersJson | select(type == "string" and length > 0)' \
+      >"$destination" 2>/dev/null; then
+    cp_fail "Could not compile platform parameters."
+  fi
 }
 
 cleanup_parameters() {

@@ -12,6 +12,16 @@ cleanup_parameters() {
   [ -z "${parameters_file:-}" ] || rm -f -- "$parameters_file"
 }
 
+build_parameters() {
+  local generation="$1" destination="$2" bicep_bin="${CP_BICEP_BIN:-bicep}"
+  if ! AZURE_LOCATION="$CP_LOCATION" CP_GENERATION="$generation" \
+    "$bicep_bin" build-params "$root/infra/platform/test.bicepparam" --stdout 2>/dev/null |
+    jq -er '.parametersJson | select(type == "string" and length > 0)' \
+      >"$destination" 2>/dev/null; then
+    cp_fail "Could not compile platform parameters."
+  fi
+}
+
 main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: /azure platform-whatif"
   cp_init
@@ -20,8 +30,7 @@ main() {
   [[ "$generation" =~ ^g[0-9a-f]{6}$ ]] || cp_fail "The platform generation is invalid."
   parameters_file="$(mktemp)"
   trap cleanup_parameters EXIT
-  AZURE_LOCATION="$CP_LOCATION" CP_GENERATION="$generation" \
-    bicep build-params "$root/infra/platform/test.bicepparam" --stdout >"$parameters_file"
+  build_parameters "$generation" "$parameters_file"
   result="$(az deployment group what-if --name cp-platform-whatif \
     --resource-group "$RG_PLATFORM" --template-file "$root/infra/platform/main.bicep" \
     --parameters "@$parameters_file" --only-show-errors -o json)"
