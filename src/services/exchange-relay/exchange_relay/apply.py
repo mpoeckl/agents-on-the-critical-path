@@ -41,7 +41,7 @@ def _apply(
     catalogue: MessageCatalogue,
     entry: inbox.InboxEntry,
     *,
-    now: datetime,
+    clock: Clock,
 ) -> str:
     message = entry.message
     message_type = catalogue.type(entry.message_type)
@@ -60,16 +60,16 @@ def _apply(
         or not isinstance(data, dict)
         or not catalogue.validator(entry.message_type).is_valid(data)
         or not isinstance(message.get("expiresat"), str)
-        or (
-            entry.message_type == PARTNER_REQUEST_TYPE
-            and (entry.session_id != data.get("partner") or not message.get("idempotencykey"))
-        )
+        or (entry.message_type == PARTNER_REQUEST_TYPE and entry.session_id != data.get("partner"))
     ):
         raise ContentFreeError("refused:schema")
 
     expiry = _timestamp(message["expiresat"])
-    timestamp = _sql_timestamp(now)
-    if expiry <= now:
+
+    def reject_if_expired(now: datetime) -> bool:
+        _sql_timestamp(now)
+        if expiry > now:
+            return False
         writer.append(
             cursor,
             AuditRecord(
@@ -85,15 +85,34 @@ def _apply(
             ),
         )
         inbox.complete(cursor, entry, status="rejected", now=now)
+        return True
+
+    if reject_if_expired(clock.now()):
         return "rejected"
 
+    inserted = False
     if entry.message_type == PARTNER_REQUEST_TYPE:
         existing = cursor.execute(
             "SELECT request_ref FROM xs.partner_request WITH (UPDLOCK, HOLDLOCK) "
             "WHERE request_ref = ?",
             data["requestRef"],
         ).fetchone()
-        if existing is None:
+        key = message.get("idempotencykey")
+        existing_key = None
+        if isinstance(key, str) and key:
+            existing_key = cursor.execute(
+                "SELECT request_ref FROM xs.partner_request WITH (UPDLOCK, HOLDLOCK) "
+                "WHERE idempotency_key = ?",
+                key,
+            ).fetchone()
+        now = clock.now()
+        if reject_if_expired(now):
+            return "rejected"
+        if existing is None and existing_key is None:
+            if not isinstance(key, str) or not key:
+                raise ContentFreeError("refused:schema")
+            timestamp = _sql_timestamp(now)
+            cursor.execute("SAVE TRANSACTION relay_request_insert")
             cursor.execute(
                 "INSERT INTO xs.partner_request "
                 "(request_ref, partner, idempotency_key, code, value, due_date, expires_at, "
@@ -101,7 +120,7 @@ def _apply(
                 "VALUES (?, ?, ?, ?, ?, ?, ?, N'Requested', 0, ?, ?, ?, ?)",
                 data["requestRef"],
                 data["partner"],
-                message["idempotencykey"],
+                key,
                 data["code"],
                 data["value"],
                 date.fromisoformat(data["dueDate"]),
@@ -111,7 +130,13 @@ def _apply(
                 timestamp,
                 timestamp,
             )
+            inserted = True
     else:
+        now = clock.now()
+        if reject_if_expired(now):
+            return "rejected"
+        timestamp = _sql_timestamp(now)
+        cursor.execute("SAVE TRANSACTION relay_request_insert")
         cursor.execute(
             "INSERT INTO xs.notification_request "
             "(message_id, recipient, decision_id, deadline, expires_at, status, attempts, "
@@ -125,6 +150,12 @@ def _apply(
             timestamp,
             timestamp,
         )
+        inserted = True
+    now = clock.now()
+    if expiry <= now and inserted:
+        cursor.execute("ROLLBACK TRANSACTION relay_request_insert")
+    if reject_if_expired(now):
+        return "rejected"
     inbox.complete(cursor, entry, status="applied", now=now)
     return "applied"
 
@@ -154,7 +185,7 @@ def apply_next_entry(
         if entry is None:
             return None
         try:
-            status = _apply(connection.cursor(), writer, catalogue, entry, now=clock.now())
+            status = _apply(connection.cursor(), writer, catalogue, entry, clock=clock)
             connection.commit()
         except Exception:
             connection.rollback()

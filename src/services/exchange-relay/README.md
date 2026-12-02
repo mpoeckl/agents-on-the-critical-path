@@ -43,6 +43,12 @@ and a unique instance holder. Each loop retries after its interval on a pass fai
 logs contain only the operation and exception class. Separate cloud transports avoid
 concurrent use of one Service Bus client. Shutdown waits for in-flight work, releases
 the instance's dispatcher lease and closes both transports.
+If a receive pass fails, the relay closes its receive transport before creating
+another, so unsettled messages are not bypassed by a cached receiver. If closing
+fails, receipt stops and readiness fails rather than risking out-of-order work.
+Receive refusals and inbox dead letters emit content-free security and alert events.
+The telemetry allowlist may drop refusal outcomes it does not explicitly permit;
+the event type remains available. A failed cloud dispatch is logged by error class.
 
 The relay receives from `l2c` queues and sends to `c2l` queues. It has no local-zone
 credentials, routes or network connection; only the local zone opens connections across
