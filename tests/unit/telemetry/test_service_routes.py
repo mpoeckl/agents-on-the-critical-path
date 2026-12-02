@@ -1,9 +1,9 @@
 """Check service route templates against the telemetry allowlist in section 6.7."""
 
 import ast
+import re
 from collections.abc import Callable
 from pathlib import Path
-import re
 
 import pytest
 import yaml
@@ -196,7 +196,10 @@ def _literal_event_types(paths: list[Path]) -> set[str]:
                             event_types.update(_literal_strings(keyword.value))
                 elif isinstance(node, (ast.Assign, ast.AnnAssign)):
                     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    if any(isinstance(target, ast.Name) and target.id == "event_type" for target in targets):
+                    if any(
+                        isinstance(target, ast.Name) and target.id == "event_type"
+                        for target in targets
+                    ):
                         event_types.update(_literal_strings(node.value))
     return {event_type for event_type in event_types if "." in event_type}
 

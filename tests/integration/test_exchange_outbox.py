@@ -19,8 +19,8 @@ from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange import envelope, outbox
-from critical_path.telemetry.allowlist import Allowlist
 from critical_path.telemetry import logging as telemetry_logging
+from critical_path.telemetry.allowlist import Allowlist
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 

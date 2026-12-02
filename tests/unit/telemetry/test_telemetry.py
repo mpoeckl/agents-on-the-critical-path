@@ -5,6 +5,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+from boundary_gateway.app import _dead_letter_alert as boundary_dead_letter_alert
+from boundary_gateway.app import _security_event as boundary_security_event
 from critical_path.agents.execution import _record_model_run_metrics
 from critical_path.core.canonical import canonical_json
 from critical_path.core.ids import IdPrefix, is_generated_id, new_id
@@ -17,6 +19,7 @@ from critical_path.models import (
     load_profiles,
 )
 from critical_path.models import client as model_client
+from critical_path.telemetry import logging as telemetry_logging
 from critical_path.telemetry.allowlist import Allowlist
 from critical_path.telemetry.correlation import (
     accept_correlation,
@@ -31,12 +34,13 @@ from critical_path.telemetry.exporters import (
     FilteringMetricExporter,
     FilteringSpanExporter,
 )
-from critical_path.telemetry import logging as telemetry_logging
 from critical_path.telemetry.logging import log, operations_alert, security_signal
 from critical_path.telemetry.setup import _LogCorrelation, _SpanCorrelation, configure
+from exchange_relay.app import _dead_letter_alert as relay_dead_letter_alert
+from exchange_relay.app import _security_event as relay_security_event
 from opentelemetry import baggage, propagate
-from opentelemetry.context import Context
 from opentelemetry._logs import SeverityNumber
+from opentelemetry.context import Context
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
@@ -51,10 +55,6 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Status, StatusCode
-from boundary_gateway.app import _dead_letter_alert as boundary_dead_letter_alert
-from boundary_gateway.app import _security_event as boundary_security_event
-from exchange_relay.app import _dead_letter_alert as relay_dead_letter_alert
-from exchange_relay.app import _security_event as relay_security_event
 
 from tests.model_double import Content, Refusal, ScriptedModel
 
@@ -155,8 +155,10 @@ def test_security_and_operations_signals_are_content_free(
 ) -> None:
     exporter = InMemoryLogRecordExporter()
     provider = LoggerProvider(shutdown_on_exit=False)
+    provider.add_log_record_processor(_LogCorrelation())
     provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
     monkeypatch.setattr(telemetry_logging._logs, "get_logger", provider.get_logger)
+    correlation_token = set_correlation(new_id(IdPrefix.CORRELATION))
 
     def assert_one(call: Callable[[], None], expected: dict[str, str]) -> None:
         before = len(exporter.get_finished_logs())
@@ -225,6 +227,7 @@ def test_security_and_operations_signals_are_content_free(
         for call, expected in calls:
             assert_one(call, expected)
     finally:
+        reset_correlation(correlation_token)
         provider.shutdown()
 
 
