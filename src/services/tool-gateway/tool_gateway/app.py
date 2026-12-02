@@ -1,15 +1,22 @@
 """Tool gateway application and trusted configuration under sections 4.6 and 9.3."""
 
+import asyncio
 import json
+import logging
+import math
 import os
-from contextlib import suppress
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 import mssql_python
 from critical_path.agents.definitions import load_workflow_definitions
+from critical_path.agents.registration import RunRegistrationClient
 from critical_path.agents.specifications import load_agent_specifications, load_tool_manifests
 from critical_path.connectors import ConnectorClient
+from critical_path.core.clock import SystemClock
+from critical_path.core.errors import ContentFreeError
 from critical_path.decisions.config import load_decision_types
 from critical_path.models import EmbeddingModel, create_embedding_model, load_profiles
 from critical_path.models.roles import load_model_roles
@@ -20,6 +27,7 @@ from critical_path.security.service_tokens import PermissionMatrix, ServiceToken
 from critical_path.service import create_app
 from fastapi import FastAPI
 
+from tool_gateway.indexing import index_pass
 from tool_gateway.invocations import router as tools_router
 from tool_gateway.retrieval import make_search_guidance
 from tool_gateway.rules import router
@@ -34,6 +42,51 @@ _PERMISSIONS = PermissionMatrix(
         "decision-service": ["rules.evaluate"],
     }
 )
+_LOGGER = logging.getLogger("tool_gateway")
+
+
+async def _worker_loop(app: FastAPI, interval: float) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(
+                index_pass,
+                app.state.connection_factory,
+                app.state.connector_client,
+                app.state.embedding_model,
+                app.state.model_roles["embedding"],
+                app.state.registration_client,
+                now=SystemClock().now(),
+            )
+        except ContentFreeError as error:
+            _LOGGER.error("Indexing pass failed: %s", error.code)
+        except Exception:
+            _LOGGER.error("Indexing pass failed: %s", "internal-error")
+        await asyncio.sleep(interval)
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    task = None
+    if (
+        app.state.configuration_valid
+        and app.state.connection_factory is not None
+        and app.state.connector_client is not None
+        and app.state.registration_client is not None
+        and app.state.embedding_model is not None
+    ):
+        interval = float(os.environ.get("INDEX_INTERVAL_SECONDS", "30"))
+        if not math.isfinite(interval) or interval <= 0:
+            raise RuntimeError("Index interval is invalid")
+        task = asyncio.create_task(_worker_loop(app, interval))
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        for client in (app.state.registration_client, app.state.connector_client):
+            if client is not None:
+                client.close()
 
 
 def _database_connection() -> Any:
@@ -166,6 +219,7 @@ def create(
         ],
         service_validator=service_validator if service_validator is not None else _validator(),
         permissions=_PERMISSIONS,
+        lifespan_context=_lifespan,
     )
     app.state.rule_sets = releases
     app.state.workflows = definitions
@@ -174,6 +228,7 @@ def create(
     app.state.tools = tools
     app.state.agents = agents
     app.state.model_roles = model_roles
+    app.state.embedding_model = embedding_model
     app.state.configuration_valid = valid
     app.state.run_keys = run_keys
     app.state.connection_factory = (
@@ -188,5 +243,15 @@ def create(
                 connector_url,
                 connector_token_file,
                 ca_path=os.environ.get("CONNECTOR_HOST_CA_FILE"),
+            )
+    app.state.registration_client = None
+    registration_url = os.environ.get("DECISION_SERVICE_URL")
+    registration_token_file = os.environ.get("DECISION_SERVICE_TOKEN_FILE")
+    if registration_url and registration_token_file:
+        with suppress(OSError, ValueError):
+            app.state.registration_client = RunRegistrationClient(
+                registration_url,
+                registration_token_file,
+                ca_path=os.environ.get("DECISION_SERVICE_CA_FILE"),
             )
     return app

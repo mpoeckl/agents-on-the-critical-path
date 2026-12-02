@@ -65,8 +65,14 @@ or embedding call leaves the previous segments in place for the next indexing pa
 Indexing and removal of the same document are serialised. Connector reads and embedding
 finish before the short replacement transaction. Searches use snapshot isolation and do
 not wait for the indexing lock.
-The caller supplies the document IDs, organisational units and restrictions; change-feed
-indexing and withdrawal reporting are not implemented here.
+The indexing pass reads the `connector-host:sample` change feed, using each guidance
+change's organisational unit and restrictions. It skips other source systems. The position
+is stored in `retrieval.feed_position` only after all documents are indexed and their
+current versions reported to `decision-service`. A session lock serialises passes across
+replicas without holding a transaction while indexing. Failed passes repeat the batch.
+Documents marked `withdrawn: true` lose their segments and are reported with a null
+version, superseding open proposals that cite them. A changed document is reported with
+its indexed version, superseding open proposals citing a different version.
 
 `search_guidance` accepts `text` of 1 to 200 characters and an optional `limit` of 1 to 5
 (default 3). The run scope filters the index in SQL before exact cosine and keyword
@@ -149,6 +155,11 @@ and the JSON service-account-to-unit mapping in `SERVICE_ACCOUNT_UNITS`. Set
 keys, connector or database configuration, an unavailable database, or invalid configuration
 make `/readyz` fail. `/healthz` remains available for liveness.
 Configuration and keys must be mounted into the service image.
+
+Set `DECISION_SERVICE_URL` and `DECISION_SERVICE_TOKEN_FILE` to enable the indexing
+worker, with optional `DECISION_SERVICE_CA_FILE`. `INDEX_INTERVAL_SECONDS` sets its
+positive interval in seconds (default 30). The worker also requires valid configuration,
+the connector and the database.
 
 Run locally with `uv run python -m tool_gateway`. The port defaults to 8000 and can be set
 with `PORT`.

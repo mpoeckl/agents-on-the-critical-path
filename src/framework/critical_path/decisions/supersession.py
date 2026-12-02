@@ -245,15 +245,15 @@ def supersede_dependants(
             "AND dep.source_version <> ?)))"
         )
         parameters.extend((object_id, current_version, current_version))
-    for source, current_version in changed_sources.items():
-        if current_version is None:
+    for source, source_version in changed_sources.items():
+        if source_version is None:
             predicates.append("(dep.kind = 'source' AND dep.reference = ?)")
             parameters.append(source)
         else:
             predicates.append(
                 "(dep.kind = 'source' AND dep.reference = ? AND dep.source_version <> ?)"
             )
-            parameters.extend((source, current_version))
+            parameters.extend((source, source_version))
     query = (  # noqa: S608
         "SELECT DISTINCT d.decision_id FROM ops.decision AS d "  # noqa: S608
         "JOIN ops.proposal_dependency AS dep ON dep.decision_id = d.decision_id "
