@@ -31,7 +31,7 @@ details.
 | `egress.mode`, `.proxy`, `.noProxy` | `mode` is `direct` or `proxy`; `proxy` is empty in direct mode. `noProxy` lists the cluster, service and site ranges, `.svc`, `.cluster.local`, private endpoint names and SQL Server endpoint. | `SITE_EGRESS_MODE`, `SITE_EGRESS_PROXY` and comma-joined `SITE_EGRESS_NO_PROXY`. |
 | `dnsServers` | IPv4 addresses of the site's DNS servers. | Comma-joined `SITE_DNS_SERVERS`. |
 | `privateEndpointPrefix`, `apiServerPrefix`, `operatorNetworkPrefix` | CIDR ranges for private endpoints reached by the site, the Kubernetes API server, and the operator network allowed to reach the Decision API through the ingress gateway. | `SITE_PRIVATE_ENDPOINT_PREFIX`, `SITE_API_SERVER_PREFIX` and `SITE_OPERATOR_NETWORK_PREFIX`. |
-| `identityMode` | Boundary gateway credential mode: `certificate` or `workloadIdentity`. Azure Local uses the certificate baseline; the cloud adapter can switch to workload identity for Tier A. | `SITE_IDENTITY_MODE` |
+| `identityMode` | Boundary gateway credential mode: `certificate` or `workload-identity`, the values of the boundary gateway's setting `EXCHANGE_CREDENTIAL`, so that the base manifests pass the variable through unchanged. Azure Local uses the certificate baseline; the cloud adapter can switch to workload identity for Tier A. | `SITE_IDENTITY_MODE` |
 | `gatewayTenantId`, `gatewayClientId` | Deployment values for the gateway identity, which is an application in certificate mode or the run's user-assigned managed identity in workload identity mode. | `SITE_GATEWAY_TENANT_ID` and `SITE_GATEWAY_CLIENT_ID`. |
 
 `nodeLabel` is a Kubernetes label key and value. `egressSettings` contains the

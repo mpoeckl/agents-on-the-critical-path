@@ -84,7 +84,7 @@ type siteContract = {
   @minLength(1)
   operatorNetworkPrefix: string
   @description('Credential mode used by the boundary gateway.')
-  identityMode: 'certificate' | 'workloadIdentity'
+  identityMode: 'certificate' | 'workload-identity'
   @description('Tenant ID of the boundary gateway identity.')
   @minLength(1)
   gatewayTenantId: string

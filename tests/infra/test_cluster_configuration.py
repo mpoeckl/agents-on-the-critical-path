@@ -379,7 +379,7 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
         "SITE_PRIVATE_ENDPOINT_PREFIX": "10.30.0.0/16",
         "SITE_API_SERVER_PREFIX": "10.20.0.0/24",
         "SITE_OPERATOR_NETWORK_PREFIX": "10.40.0.0/16",
-        "SITE_IDENTITY_MODE": "workloadIdentity",
+        "SITE_IDENTITY_MODE": "workload-identity",
         "SITE_GATEWAY_TENANT_ID": "00000000-0000-0000-0000-000000000001",
         "SITE_GATEWAY_CLIENT_ID": "00000000-0000-0000-0000-000000000002",
     }

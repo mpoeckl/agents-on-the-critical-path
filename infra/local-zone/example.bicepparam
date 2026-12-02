@@ -46,7 +46,7 @@ param site = {
   privateEndpointPrefix: '10.30.0.0/16'
   apiServerPrefix: '10.20.0.0/24'
   operatorNetworkPrefix: '10.40.0.0/16'
-  identityMode: 'workloadIdentity'
+  identityMode: 'workload-identity'
   gatewayTenantId: '00000000-0000-0000-0000-000000000001'
   gatewayClientId: '00000000-0000-0000-0000-000000000002'
 }
