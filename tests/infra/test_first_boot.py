@@ -314,6 +314,62 @@ def test_site_secrets_create_and_resume_without_regenerating(
         assert password not in (state / "commands").read_text()
     assert run_secrets(work, env).returncode == 0
     assert (state / "local-data_unit-logins").read_bytes() == original
+    expected_namespaces = {
+        "flux-system",
+        "kyverno",
+        *logins,
+        "model-serving",
+        "local-data",
+        "tier-a-tests",
+        "release-check",
+    }
+    for namespace in expected_namespaces:
+        pull = json.loads((state / f"{namespace}_registry-pull").read_text())["data"]
+        assert set(pull) == {".dockerconfigjson"}
+    assert set(json.loads((state / "local-data_sql-admin").read_text())["data"]) == {
+        "password",
+        "connection-string",
+    }
+    assert set(json.loads((state / "decision-service_run-token-signing").read_text())["data"]) == {
+        "private.pem"
+    }
+    assert set(json.loads((state / "tool-gateway_run-token-verification").read_text())["data"]) == {
+        "public.pem"
+    }
+
+
+def test_certificate_secret_is_created_only_in_certificate_mode(
+    secret_node: tuple[Path, Path, dict[str, str]],
+) -> None:
+    root, work, env = secret_node
+    settings = root / "opt/critical-path/settings"
+    settings.write_text(
+        settings.read_text().replace(
+            "SITE_IDENTITY_MODE=workload-identity", "SITE_IDENTITY_MODE=certificate"
+        ),
+        encoding="utf-8",
+    )
+    (work / "certificate.pem").write_bytes(os.urandom(32))
+    (work / "certificate.pem").chmod(0o600)
+    assert run_secrets(work, env).returncode == 0
+    state = Path(env["FAKE_STATE"])
+    certificate = json.loads((state / "boundary-gateway_exchange-certificate").read_text())
+    assert set(certificate["data"]) == {"certificate.pem"}
+    before = (state / "boundary-gateway_exchange-certificate").read_bytes()
+    assert run_secrets(work, env).returncode == 0
+    assert (state / "boundary-gateway_exchange-certificate").read_bytes() == before
+
+
+def test_renderer_embeds_actual_scripts_deterministically() -> None:
+    renderer = SOURCE / "render.sh"
+    first = render(renderer, SETTINGS)
+    second = render(renderer, SETTINGS)
+    assert first.returncode == second.returncode == 0
+    assert first.stdout == second.stdout
+    files = yaml.safe_load(first.stdout)["write_files"]
+    for name in ("first-boot.sh", "site-secrets.sh"):
+        entry = next(entry for entry in files if entry["path"].endswith(name))
+        assert entry["content"] == (SOURCE / name).read_text()
 
 
 @pytest.fixture
@@ -356,7 +412,10 @@ elif name == "gpg":
     else: print("key")
 elif name == "sha256sum":
     sys.stdin.read()
-    if os.environ.get("FAIL_CHECKSUM"): sys.exit(1)
+    counter = state / "checksum-count"
+    count = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(count))
+    if os.environ.get("FAIL_CHECKSUM") == str(count): sys.exit(1)
 elif name == "tar":
     target = pathlib.Path(args[args.index("-C") + 1]) / "linux-amd64"
     target.mkdir(exist_ok=True)
@@ -443,9 +502,12 @@ def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mo
     assert not list((root / "run").glob("critical-path.*"))
 
 
-def test_wrong_download_checksum_stops_boot(boot_node: tuple[Path, dict[str, str]]) -> None:
+@pytest.mark.parametrize("download", range(1, 6))
+def test_wrong_download_checksum_stops_boot(
+    boot_node: tuple[Path, dict[str, str]], download: int
+) -> None:
     root, env = boot_node
-    result = run_boot(env | {"FAIL_CHECKSUM": "1"})
+    result = run_boot(env | {"FAIL_CHECKSUM": str(download)})
     assert result.returncode != 0
     assert result.stdout.splitlines() == [
         "first-boot: metadata-block started",
