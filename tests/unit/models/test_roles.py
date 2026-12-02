@@ -17,6 +17,28 @@ def test_loads_inner_loop_model_roles() -> None:
     assert roles["embedding"].data_classes == {"DC1", "DC2", "DC3", "DC4"}
 
 
+def test_loads_tier_a_role_files() -> None:
+    local = load_model_roles(
+        _CONFIG,
+        zone="local",
+        environment="tier-a",
+        environ={
+            "MODEL_ENDPOINT_REASONING": "https://reasoning.example/v1",
+            "MODEL_ENDPOINT_EMBEDDING": "https://embedding.example/v1",
+        },
+    )
+    cloud = load_model_roles(
+        _CONFIG,
+        zone="cloud",
+        environment="tier-a",
+        environ={"MODEL_ENDPOINT_EXTRACTION": "https://openai.example/openai/v1"},
+    )
+    assert local["reasoning"].model == "qwen2.5-1.5b-instruct"
+    assert local["embedding"].model == "all-minilm-l6-v2"
+    assert cloud["extraction"].model == "gpt-5.4-mini"
+    assert cloud["extraction"].reported_model == "gpt-5.4-mini-2026-03-17"
+
+
 def _configuration(tmp_path: Path) -> dict[str, Any]:
     (tmp_path / "profiles").mkdir()
     (tmp_path / "profiles" / "chat.yaml").write_text(
@@ -42,14 +64,64 @@ def _configuration(tmp_path: Path) -> dict[str, Any]:
     }
 
 
-def _load(tmp_path: Path, config: dict[str, Any]) -> dict[str, ModelRole]:
+def _load(
+    tmp_path: Path, config: dict[str, Any], environ: dict[str, str] | None = None
+) -> dict[str, ModelRole]:
     (tmp_path / "local-inner-loop.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
-    return load_model_roles(tmp_path, zone="local", environment="inner-loop")
+    return load_model_roles(tmp_path, zone="local", environment="inner-loop", environ=environ)
 
 
 def test_temperature_defaults_to_unset(tmp_path: Path) -> None:
     config = _configuration(tmp_path)
     assert _load(tmp_path, config)["reasoning"].temperature is None
+
+
+def test_endpoint_setting_and_reported_model_are_loaded_from_environment(tmp_path: Path) -> None:
+    config = _configuration(tmp_path)
+    config["roles"]["reasoning"].update(
+        endpoint="${MODEL_ENDPOINT_REASONING}",
+        authentication="managed-identity",
+        reportedModel="provider-model-version",
+    )
+    role = _load(tmp_path, config, {"MODEL_ENDPOINT_REASONING": "https://models.example/v1"})[
+        "reasoning"
+    ]
+    assert role.endpoint == "https://models.example/v1"
+    assert role.reported_model == "provider-model-version"
+
+
+def test_reported_model_defaults_to_model(tmp_path: Path) -> None:
+    config = _configuration(tmp_path)
+    assert _load(tmp_path, config)["reasoning"].reported_model == "model"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "environ"),
+    [
+        ("${MODEL_ENDPOINT_REASONING}", {}),
+        ("${MODEL_ENDPOINT_EMBEDDING}", {"MODEL_ENDPOINT_EMBEDDING": "https://models.example"}),
+        ("${MODEL_ENDPOINT_REASONING}/v1", {"MODEL_ENDPOINT_REASONING": "https://models.example"}),
+        (
+            "https://${MODEL_ENDPOINT_REASONING}",
+            {"MODEL_ENDPOINT_REASONING": "https://models.example"},
+        ),
+    ],
+)
+def test_refuses_missing_or_invalid_endpoint_setting(
+    tmp_path: Path, endpoint: str, environ: dict[str, str]
+) -> None:
+    config = _configuration(tmp_path)
+    config["roles"]["reasoning"].update(endpoint=endpoint, authentication="managed-identity")
+    with pytest.raises(ValueError):
+        _load(tmp_path, config, environ)
+
+
+@pytest.mark.parametrize("endpoint", ["http://models.example", "https://localhost"])
+def test_managed_identity_requires_non_loopback_https(tmp_path: Path, endpoint: str) -> None:
+    config = _configuration(tmp_path)
+    config["roles"]["reasoning"].update(endpoint=endpoint, authentication="managed-identity")
+    with pytest.raises(ValueError):
+        _load(tmp_path, config)
 
 
 @pytest.mark.parametrize("temperature", [0, 0.7, 2])

@@ -18,7 +18,12 @@ from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.core.errors import ContentFreeError
 from critical_path.decisions.config import load_decision_types
-from critical_path.models import EmbeddingModel, create_embedding_model, load_profiles
+from critical_path.models import (
+    EmbeddingModel,
+    create_embedding_model,
+    load_profiles,
+    model_settings_from_environment,
+)
 from critical_path.models.roles import load_model_roles
 from critical_path.rules.releases import load_rule_sets
 from critical_path.security.in_cluster import create_service_token_validator
@@ -158,7 +163,7 @@ def create(
         if embedding_model is None:
             profiles = load_profiles(root / "models" / "profiles")
             embedding_model = create_embedding_model(
-                role, profiles[role.profile], token_path=os.environ.get("MODEL_TOKEN_FILE")
+                role, profiles[role.profile], **model_settings_from_environment()
             )
         tools["search_guidance"] = make_search_guidance(
             lambda: app.state.connection_factory(), embedding_model, role

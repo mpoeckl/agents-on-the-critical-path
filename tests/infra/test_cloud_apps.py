@@ -149,7 +149,9 @@ def test_workers_mount_released_configuration() -> None:
     expected = {
         "catalogue": "config/exchange/message-types.yaml",
         "model": "config/models/cloud-inner-loop.yaml",
+        "tierAModel": "config/models/cloud-tier-a.yaml",
         "chatProfile": "config/models/profiles/chat-tools-structured-v1.yaml",
+        "chatCompletionProfile": "config/models/profiles/chat-tools-structured-completion-v1.yaml",
         "embeddingsProfile": "config/models/profiles/embeddings-v1.yaml",
         "agent": "config/agents/hello-intake-1.yaml",
         "prompt": "config/agents/prompts/hello-intake-v1.txt",
@@ -173,6 +175,8 @@ def test_workers_mount_released_configuration() -> None:
         "SCREENING",
         "CONTENT_SAFETY_ENDPOINT",
         "SCREENING_CLIENT_ID",
+        "MODEL_ENDPOINT_EXTRACTION",
+        "MODEL_CLIENT_ID",
     }
     assert {item["name"] for item in workers["exchange-relay"]["extraEnvironment"]} == {
         "SERVICEBUS_NAMESPACE",
@@ -200,6 +204,21 @@ def test_workers_mount_released_configuration() -> None:
     validated = template["variables"]["validatedImages"]
     assert "empty(parameters('images'))" in validated
     assert validated.count("fail(") == 4
+    smoke = next(
+        resource
+        for resource in template["resources"].values()
+        if resource.get("name") == "[format('{0}-model-smoke', parameters('namePrefix'))]"
+    )
+    assert smoke["name"] == "[format('{0}-model-smoke', parameters('namePrefix'))]"
+    assert smoke["condition"] == "[not(empty(parameters('images')))]"
+    smoke_container = smoke["properties"]["template"]["containers"][0]
+    assert smoke_container["command"] == [
+        "python",
+        "-m",
+        "critical_path.models.smoke",
+        "--zone",
+        "cloud",
+    ]
 
 
 def test_image_digest_validation() -> None:

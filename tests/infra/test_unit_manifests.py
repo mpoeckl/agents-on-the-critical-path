@@ -198,7 +198,14 @@ def test_units_security_and_quotas(rendered: dict[str, list[dict[str, Any]]]) ->
     framework = "\n".join(
         file.read_text() for file in (ROOT / "src/framework/critical_path").rglob("*.py")
     )
-    sdk_settings = {"OTEL_SDK_DISABLED", "SSL_CERT_FILE", "HTTPS_PROXY", "NO_PROXY"}
+    sdk_settings = {
+        "OTEL_SDK_DISABLED",
+        "SSL_CERT_FILE",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "MODEL_ENDPOINT_REASONING",
+        "MODEL_ENDPOINT_EMBEDDING",
+    }
     for unit in UNITS[:-1]:
         resources = rendered[unit]
         assert all(obj["metadata"]["namespace"] == unit for obj in resources)
@@ -357,6 +364,23 @@ def test_config_maps_match_sources(rendered: dict[str, list[dict[str, Any]]]) ->
     assert {obj["kind"] for obj in rendered["evaluation-runner"]} == {"ConfigMap"}
 
 
+def test_model_settings_are_substituted_from_the_site_contract(
+    rendered: dict[str, list[dict[str, Any]]],
+) -> None:
+    workflow = _object(rendered["workflow-host"], "Deployment")
+    gateway = _object(rendered["tool-gateway"], "Deployment")
+    workflow_env = _env(workflow["spec"]["template"]["spec"]["containers"][0])
+    gateway_env = _env(gateway["spec"]["template"]["spec"]["containers"][0])
+    assert workflow_env["MODEL_ENDPOINT_REASONING"] == "${SITE_MODEL_ENDPOINTS_REASONING}"
+    assert gateway_env["MODEL_ENDPOINT_EMBEDDING"] == "${SITE_MODEL_ENDPOINTS_EMBEDDING}"
+    assert (
+        workflow_env["MODEL_CA_FILE"]
+        == gateway_env["MODEL_CA_FILE"]
+        == ("/var/run/trust/ca-bundle.pem")
+    )
+    assert workflow_env["MODEL_ENVIRONMENT"] == gateway_env["MODEL_ENVIRONMENT"] == "tier-a"
+
+
 def test_cloud_database_and_provisioning(rendered: dict[str, list[dict[str, Any]]]) -> None:
     objects = rendered["local-data"]
     assert all(obj["metadata"]["namespace"] == "local-data" for obj in objects)
@@ -443,6 +467,9 @@ def test_cloud_database_and_provisioning(rendered: dict[str, list[dict[str, Any]
 def test_site_variables_and_no_secret_objects(rendered: dict[str, list[dict[str, Any]]]) -> None:
     contract = (ROOT / "infra/local-zone/contract.bicep").read_text()
     allowed = set(re.findall(r"^\s+(SITE_[A-Z_]+):", contract, re.MULTILINE))
+    allowed.update(
+        {"MODEL_ENDPOINT_REASONING", "MODEL_ENDPOINT_EMBEDDING", "MODEL_ENDPOINT_EXTRACTION"}
+    )
     for objects in rendered.values():
         assert all(obj["kind"] != "Secret" for obj in objects)
         assert set(re.findall(r"\$\{([^}]+)}", yaml.safe_dump(objects))) <= allowed
