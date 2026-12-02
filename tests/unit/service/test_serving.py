@@ -54,6 +54,7 @@ def _peer_certificate(context: ssl.SSLContext) -> bytes:
     thread = threading.Thread(target=accept)
     thread.start()
     client_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client_context.minimum_version = ssl.TLSVersion.TLSv1_2
     client_context.check_hostname = False
     client_context.verify_mode = ssl.CERT_NONE
     with client_context.wrap_socket(client, server_hostname="localhost") as connection:
