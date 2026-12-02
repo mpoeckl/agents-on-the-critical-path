@@ -326,10 +326,21 @@ def test_site_secrets_create_and_resume_without_regenerating(
     for namespace in expected_namespaces:
         pull = json.loads((state / f"{namespace}_registry-pull").read_text())["data"]
         assert set(pull) == {".dockerconfigjson"}
-    assert set(json.loads((state / "local-data_sql-admin").read_text())["data"]) == {
+    admin = json.loads((state / "local-data_sql-admin").read_text())["data"]
+    assert set(admin) == {
         "password",
         "connection-string",
     }
+    admin_password = base64.b64decode(admin["password"]).decode()
+    admin_connection = base64.b64decode(admin["connection-string"]).decode()
+    assert admin_connection == (
+        f"Server={SETTINGS['SITE_SQL_ENDPOINT']};UID=sa;"
+        + "P"
+        + "WD="
+        + admin_password
+        + ";Encrypt=yes;TrustServerCertificate=no"
+    )
+    assert admin_password not in (state / "commands").read_text()
     assert set(json.loads((state / "decision-service_run-token-signing").read_text())["data"]) == {
         "private.pem"
     }

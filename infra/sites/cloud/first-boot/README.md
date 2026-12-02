@@ -26,6 +26,10 @@ on exit. The registry configuration remains root-readable on the node.
 | `run-token-verification` | `tool-gateway` | Public key derived from the signing key; `public.pem` |
 | `exchange-certificate` | `boundary-gateway` | Key Vault, certificate mode only; `certificate.pem` |
 
+The administrator connection string does not select a database: the
+provisioning job selects `master` and `critical_path` for its separate
+connections. Unit connection strings select `critical_path`.
+
 Existing Secrets are not replaced. The login Secret is created first so that a
 retry can recover the same passwords; a missing signing Secret alongside an
 existing verification Secret is refused rather than silently creating a

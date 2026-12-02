@@ -123,7 +123,7 @@ with open(sys.argv[2], encoding="utf-8") as source:
     password = source.read()
 with open(sys.argv[3], "w", encoding="utf-8") as target:
     target.write(
-        f"Server={sys.argv[1]};Database=critical_path;UID=sa;"
+        f"Server={sys.argv[1]};UID=sa;"
         + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
     )
 PY
