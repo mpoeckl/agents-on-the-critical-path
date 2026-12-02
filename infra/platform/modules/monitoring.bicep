@@ -13,7 +13,7 @@ param tags object
 module logAnalytics 'br/public:avm/res/operational-insights/workspace:0.9.1' = {
   name: 'platform-log-analytics-${suffix}'
   params: {
-    dailyQuotaGb: '1'
+    dailyQuotaGb: 1
     dataRetention: 30
     enableTelemetry: false
     location: location

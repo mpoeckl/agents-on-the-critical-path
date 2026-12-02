@@ -94,13 +94,27 @@ def test_platform_module_references_are_pinned_in_bom() -> None:
 
 def test_platform_parameter_file_uses_environment_and_disables_test_purge_protection() -> None:
     bicep = require_tool("bicep")
+    command = [bicep, "build-params", str(PLATFORM / "test.bicepparam"), "--stdout"]
+    env_without_deployment_values = os.environ.copy()
+    env_without_deployment_values.pop("AZURE_LOCATION", None)
+    env_without_deployment_values.pop("CP_GENERATION", None)
+    result_without_values = subprocess.run(
+        command,
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env_without_deployment_values,
+    )
+    if result_without_values.returncode and avm_registry_unavailable(result_without_values.stderr):
+        pytest.skip("Bicep AVM restore is unavailable from this network.")
+    assert result_without_values.returncode == 0, result_without_values.stderr
+    parameters_without_values = json.loads(result_without_values.stdout)["parameters"]
+    assert parameters_without_values["location"]["value"] == ""
+    assert parameters_without_values["generation"]["value"] == "g000000"
+    assert parameters_without_values["tags"]["value"]["generation"] == "g000000"
+
     result = subprocess.run(
-        [
-            bicep,
-            "build-params",
-            str(PLATFORM / "test.bicepparam"),
-            "--stdout",
-        ],
+        command,
         capture_output=True,
         check=False,
         text=True,
@@ -112,6 +126,7 @@ def test_platform_parameter_file_uses_environment_and_disables_test_purge_protec
     parameters = json.loads(result.stdout)["parameters"]
     assert parameters["location"]["value"] == "swedencentral"
     assert parameters["generation"]["value"] == "g123abc"
+    assert parameters["tags"]["value"]["generation"] == "g123abc"
     assert parameters["keyVaultPurgeProtection"]["value"] is False
     assert parameters["privateEndpointSubnetPrefix"]["value"] == "10.40.0.0/24"
     assert parameters["buildSubnetPrefix"]["value"] == "10.40.1.0/27"
