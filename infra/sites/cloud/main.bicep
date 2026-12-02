@@ -86,7 +86,7 @@ var directEgressNoProxy = [
 ]
 
 module network 'modules/network.bicep' = {
-  name: 'site-network'
+  name: 'site-network-${checkedRun}'
   params: {
     location: location
     namePrefix: namePrefix
@@ -100,7 +100,7 @@ module network 'modules/network.bicep' = {
 }
 
 module identities 'modules/identities.bicep' = {
-  name: 'site-identities'
+  name: 'site-identities-${checkedRun}'
   params: {
     location: location
     namePrefix: namePrefix
@@ -116,7 +116,7 @@ module identities 'modules/identities.bicep' = {
 }
 
 module node 'modules/node.bicep' = {
-  name: 'site-node'
+  name: 'site-node-${checkedRun}'
   params: {
     location: location
     namePrefix: namePrefix
@@ -146,6 +146,9 @@ resource platformPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerin
     allowGatewayTransit: false
     useRemoteGateways: false
   }
+  dependsOn: [
+    network
+  ]
 }
 
 resource cloudPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = {
@@ -160,30 +163,39 @@ resource cloudPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@
     allowGatewayTransit: false
     useRemoteGateways: false
   }
+  dependsOn: [
+    network
+  ]
 }
 
 module platformRemotePeering 'modules/remote-peering.bicep' = {
-  name: 'platform-site-peering'
+  name: 'platform-site-peering-${checkedRun}'
   scope: resourceGroup(split(platformVnetId, '/')[2], split(platformVnetId, '/')[4])
   params: {
     localVnetId: network.outputs.vnetId
     remoteVnetId: platformVnetId
     peeringName: 'peer-platform-to-site-${checkedRun}'
   }
+  dependsOn: [
+    network
+  ]
 }
 
 module cloudRemotePeering 'modules/remote-peering.bicep' = {
-  name: 'cloud-site-peering'
+  name: 'cloud-site-peering-${checkedRun}'
   scope: resourceGroup(split(cloudVnetId, '/')[2], split(cloudVnetId, '/')[4])
   params: {
     localVnetId: network.outputs.vnetId
     remoteVnetId: cloudVnetId
     peeringName: 'peer-cloud-to-site-${checkedRun}'
   }
+  dependsOn: [
+    network
+  ]
 }
 
 module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster) {
-  name: 'site-cluster-configuration'
+  name: 'site-cluster-configuration-${checkedRun}'
   params: {
     site: {
       clusterResourceId: siteResourceId

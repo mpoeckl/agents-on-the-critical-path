@@ -8,9 +8,27 @@ SITE_CREATED=false
 SITE_PHASE="initialisation"
 SITE_PARAMETERS=""
 SITE_CUSTOM_DATA=""
+CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
 
 site_json_value() {
   jq -er 'if type == "string" then select(length > 0) else tostring end' <<<"$1"
+}
+
+site_string_output() {
+  jq -er 'select(type == "string" and length > 0)' <<<"$1"
+}
+
+site_cluster_name() {
+  printf '%s\n' "${CP_SITE_CLUSTER_NAME:-arc-${CP_NAME_PREFIX}-${CP_RUN_ID}}"
+}
+
+site_node_name() {
+  printf '%s\n' "${CP_SITE_NODE_NAME:-vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-0}"
+}
+
+site_install_extensions() {
+  cp_az_extension connectedk8s "${CP_CONNECTEDK8S_EXTENSION_VERSION:-1.11.5}" &&
+    cp_az_extension k8s-configuration "${CP_K8S_CONFIGURATION_EXTENSION_VERSION:-2.15.0}"
 }
 
 site_required_output() {
@@ -62,8 +80,11 @@ site_render_custom_data() {
   subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
   tenant="$(az account show --query tenantId -o tsv --only-show-errors)" || return 1
   exchange_secret=""
+  local gateway_client_id="" gateway_tenant_id=""
   if [ "$CP_IDENTITY_MODE" = "certificate" ]; then
     exchange_secret="exchange-certificate"
+    gateway_client_id="$CP_GATEWAY_CLIENT_ID"
+    gateway_tenant_id="$CP_GATEWAY_TENANT_ID"
   fi
   [ -z "${SITE_CUSTOM_DATA:-}" ] || rm -f "$SITE_CUSTOM_DATA"
   SITE_CUSTOM_DATA="$(mktemp)"
@@ -71,7 +92,7 @@ site_render_custom_data() {
   if ! env -i \
     "PATH=$PATH" \
     "SITE_RUN=$CP_RUN_ID" \
-    "SITE_CLUSTER_NAME=arc-cp-$CP_RUN_ID" \
+    "SITE_CLUSTER_NAME=$(site_cluster_name)" \
     "SITE_RESOURCE_GROUP=$RG_SITE" \
     "SITE_LOCATION=$CP_LOCATION" \
     "SITE_SUBSCRIPTION_ID=$subscription" \
@@ -84,6 +105,10 @@ site_render_custom_data() {
     "SITE_EXCHANGE_CERTIFICATE_SECRET=$exchange_secret" \
     "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" \
     "SITE_SQL_ENDPOINT=sql.local-data.svc.cluster.local,1433" \
+    "SITE_EXCHANGE_NAMESPACE=$CP_SERVICE_BUS_HOST" \
+    "SITE_PRIVATE_ENDPOINT_PREFIX=$CP_PRIVATE_ENDPOINT_PREFIX" \
+    "SITE_GATEWAY_CLIENT_ID=$gateway_client_id" \
+    "SITE_GATEWAY_TENANT_ID=$gateway_tenant_id" \
     "$renderer" >"$SITE_CUSTOM_DATA"; then
     echo "The first-boot renderer failed."
     return 1
@@ -121,12 +146,13 @@ site_prepare() {
   export CP_GATEWAY_PRINCIPAL_ID="${CP_GATEWAY_PRINCIPAL_ID:-}"
   export CP_GATEWAY_CLIENT_ID="${CP_GATEWAY_CLIENT_ID:-}"
   export CP_GATEWAY_TENANT_ID="${CP_GATEWAY_TENANT_ID:-}"
+  export CP_NAME_PREFIX
   site_load_platform_values || return 1
   site_render_custom_data
 }
 
 site_load_stack_settings() {
-  local state mode issuer created_at
+  local state mode issuer created_at cluster node
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" != "not-found" ] || return 0
   mode="$(cp_stack_output "$SITE_STACK" "$RG_SITE" identityMode)" || return 1
@@ -136,7 +162,11 @@ site_load_stack_settings() {
   created_at="$(az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
     --query tags.createdAt -o tsv --only-show-errors)" || return 1
   [ -z "$created_at" ] || [ "$created_at" = "None" ] || CP_CREATED_AT="$created_at"
-  export CP_IDENTITY_MODE CP_OIDC_ISSUER_URL CP_CREATED_AT
+  cluster="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterName 2>/dev/null || true)"
+  node="$(cp_stack_output "$SITE_STACK" "$RG_SITE" nodeName 2>/dev/null || true)"
+  CP_SITE_CLUSTER_NAME="$(site_string_output "$cluster" 2>/dev/null || printf 'arc-%s-%s' "$CP_NAME_PREFIX" "$CP_RUN_ID")"
+  CP_SITE_NODE_NAME="$(site_string_output "$node" 2>/dev/null || printf 'vm-%s-site-%s-0' "$CP_NAME_PREFIX" "$CP_RUN_ID")"
+  export CP_IDENTITY_MODE CP_OIDC_ISSUER_URL CP_CREATED_AT CP_SITE_CLUSTER_NAME CP_SITE_NODE_NAME
 }
 
 site_build_parameters() {
@@ -156,30 +186,27 @@ site_stack_up() {
   local configure="$1" issuer="$2" release_json="$3"
   site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" || return 1
   cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" \
-    denyWriteAndDelete \
-    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write \
-    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete \
-    Microsoft.Network/virtualNetworks/peer/action \
-    Microsoft.Authorization/roleAssignments/write \
-    Microsoft.Authorization/roleAssignments/delete
+    none
 }
 
 site_cluster_connected() {
   local state
-  state="$(az connectedk8s show --name "arc-cp-$CP_RUN_ID" --resource-group "$RG_SITE" \
+  state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
     --query connectivityStatus -o tsv --only-show-errors 2>/dev/null)" || return 1
   [ "$state" = "Connected" ]
 }
 
 site_cluster_absent() {
-  az connectedk8s show --name "arc-cp-$CP_RUN_ID" --resource-group "$RG_SITE" \
-    --query name -o tsv --only-show-errors >/dev/null 2>&1 && return 1
-  return 0
+  local clusters cluster_id
+  clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  cluster_id="$(jq -er --arg name "$(site_cluster_name)" --arg run "$CP_RUN_ID" \
+    '.[] | select(.name == $name and .tags.run == $run) | .id' <<<"$clusters" | head -n 1 || true)"
+  [ -z "$cluster_id" ]
 }
 
 site_flux_compliant() {
   local configurations
-  configurations="$(az k8s-configuration flux list --cluster-name "arc-cp-$CP_RUN_ID" \
+  configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
   jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null
 }
@@ -188,28 +215,28 @@ site_report_failure() {
   local stack_state cluster_state vm_name serial flux name state
   echo "Failed phase: ${SITE_PHASE:-unknown}"
   stack_state="$(cp_stack_state "$SITE_STACK" "$RG_SITE" 2>/dev/null || echo unknown)"
-  cluster_state="$(az connectedk8s show --name "arc-cp-$CP_RUN_ID" --resource-group "$RG_SITE" \
+  cluster_state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
     --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || echo unknown)"
   printf 'Site stack state: %s\nConnected cluster state: %s\n' "$stack_state" "$cluster_state"
-  flux="$(az k8s-configuration flux list --cluster-name "arc-cp-$CP_RUN_ID" \
+  flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors 2>/dev/null || echo '[]')"
   jq -r '.[] | [.name, (.complianceState // "unknown")] | @tsv' <<<"$flux" |
     while IFS=$'\t' read -r name state; do
       [ -z "$name" ] || printf 'Flux %s: %s\n' "$name" "$state"
     done
-  vm_name="vm-cp-site-$CP_RUN_ID-0"
+  vm_name="$(site_node_name)"
   serial="$(az vm boot-diagnostics get-boot-log --resource-group "$RG_SITE" --name "$vm_name" \
     --only-show-errors 2>/dev/null || true)"
   grep '^first-boot:' <<<"$serial" | tail -n 20 || true
 }
 
 site_remove_cluster() {
-  local clusters cluster
+  local clusters cluster_id
   clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  cluster="$(jq -er --arg name "arc-cp-$CP_RUN_ID" --arg run "$CP_RUN_ID" \
-    '.[] | select(.name == $name and .tags.run == $run) | .name' <<<"$clusters" | head -n 1 || true)"
-  [ -z "$cluster" ] && return 0
-  az connectedk8s delete --name "$cluster" --resource-group "$RG_SITE" --yes --only-show-errors
+  cluster_id="$(jq -er --arg name "$(site_cluster_name)" --arg run "$CP_RUN_ID" \
+    '.[] | select(.name == $name and .tags.run == $run) | .id' <<<"$clusters" | head -n 1 || true)"
+  [ -z "$cluster_id" ] && return 0
+  az resource delete --ids "$cluster_id" --only-show-errors
   cp_wait "connected cluster deletion" 600 site_cluster_absent
 }
 
@@ -236,12 +263,7 @@ site_remove_run() {
       return 1
     }
     cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$parameters" \
-      denyWriteAndDelete \
-      Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write \
-      Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete \
-      Microsoft.Network/virtualNetworks/peer/action \
-      Microsoft.Authorization/roleAssignments/write \
-      Microsoft.Authorization/roleAssignments/delete || {
+      none || {
       rm -f "$parameters"
       return 1
     }
@@ -306,10 +328,10 @@ site_sweep() {
     [ -n "$run" ] || continue
     if ! jq -e --arg run "$run" 'index($run) != null' <<<"$active_runs" >/dev/null; then
       CP_RUN_ID="$run"
-      az connectedk8s delete --name "$cluster" --resource-group "$RG_SITE" --yes --only-show-errors || return 1
+      az resource delete --ids "$cluster" --only-show-errors || return 1
       rows+="$run"$'\t'"orphaned connected cluster"$'\t'"removed"$'\n'
     fi
-  done < <(jq -r '.[] | select(.tags.layer == "site" and .tags.run != null) | [.tags.run, .name] | @tsv' <<<"$clusters")
+  done < <(jq -r '.[] | select(.tags.layer == "site" and .tags.run != null) | [.tags.run, .id] | @tsv' <<<"$clusters")
   printf '%s' "$rows" | cp_table "Run" "Reason" "Result"
 }
 
@@ -326,4 +348,23 @@ site_on_exit() {
     site_report_failure || true
     site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
   fi
+}
+
+site_up_exit() {
+  local status=$?
+  site_on_exit "$status"
+  rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
+  return "$status"
+}
+
+site_remove_temp_files() {
+  local status=$?
+  rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
+  return "$status"
+}
+
+site_remove_custom_data() {
+  local status=$?
+  rm -f "${SITE_CUSTOM_DATA:-}"
+  return "$status"
 }

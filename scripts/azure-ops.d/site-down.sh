@@ -14,12 +14,16 @@ main() {
     return 1
   }
   cp_init || return 1
+  CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
+  export CP_NAME_PREFIX
+  site_install_extensions || return 1
   cp_deadline 25 || return 1
   SITE_STACK="cp-site-$1"
   CP_RUN_ID="$1"
   export CP_RUN_ID
+  # shellcheck disable=SC2034
   SITE_PARAMETERS="$(mktemp)"
-  trap 'status=$?; rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"; exit "$status"' EXIT
+  trap site_remove_temp_files EXIT
   site_load_stack_settings || return 1
   local configured
   configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied 2>/dev/null || echo false)"

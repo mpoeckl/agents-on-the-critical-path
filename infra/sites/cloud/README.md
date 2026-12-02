@@ -16,7 +16,8 @@ name or scope is tied to the run-specific identity or run ID.
 
 ## Deploy and remove
 
-`/azure site-up <run> [<release version>]` first removes stale runs, verifies
+`/azure site-up <run> [<release version>]` first installs the pinned
+`connectedk8s` and `k8s-configuration` Azure CLI extensions, removes stale runs, verifies
 that `cp-platform` and `cp-cloud` succeeded, and refuses to start while another
 site stack is deploying. It requires the first-boot renderer from M6-13b at
 `infra/sites/cloud/first-boot/render.sh`; tests can set
@@ -115,9 +116,16 @@ variables: `SITE_RUN`, `SITE_CLUSTER_NAME`, `SITE_RESOURCE_GROUP`,
 `SITE_LOCATION`, `SITE_SUBSCRIPTION_ID`, `SITE_TENANT_ID`, `SITE_REGISTRY`,
 `SITE_REGISTRY_TOKEN`, `SITE_KEY_VAULT_NAME`, `SITE_REGISTRY_SECRET`,
 `SITE_IDENTITY_MODE`, `SITE_EXCHANGE_CERTIFICATE_SECRET`,
-`SITE_NODE_LABELS` and `SITE_SQL_ENDPOINT`. The registry token value is its
-Key Vault secret name, not a credential. The rendered cloud-init document is
-passed as a secure Bicep parameter and is not an output.
+`SITE_NODE_LABELS`, `SITE_SQL_ENDPOINT`, `SITE_EXCHANGE_NAMESPACE`,
+`SITE_PRIVATE_ENDPOINT_PREFIX`, `SITE_GATEWAY_CLIENT_ID` and
+`SITE_GATEWAY_TENANT_ID`. The gateway IDs are empty in workload identity mode.
+The registry token value is its Key Vault secret name, not a credential. The
+rendered cloud-init document is passed as a secure Bicep parameter and is not
+an output.
+
+The renderer is deterministic for the same settings. The cluster-configuration
+removal update reruns it and relies on identical custom data so that Azure does
+not attempt to change the existing VM's immutable `customData`.
 
 The test address space is `10.44.0.0/22`, with `10.44.0.0/24` for the node.
 It does not overlap the platform (`10.40.0.0/22`), cloud zone
@@ -127,7 +135,9 @@ ranges.
 ## Bill of materials and cost
 
 `infra/bom.yaml` pins the Azure Verified Modules used by this adapter and the
-explicit Ubuntu Server 24.04 LTS marketplace image version. The indicative
+explicit Ubuntu Server 24.04 LTS marketplace image version, whose standard
+support ends on 31 May 2029. The first `site-up` deployment confirms that this
+image version is still published in the selected region. The indicative
 cost of a `lean` run is about USD 0.5 per hour while it exists. This estimate
 is regional and excludes the persistent platform and cloud-zone resources.
 

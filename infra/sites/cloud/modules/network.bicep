@@ -12,7 +12,7 @@ param tags object
 var vnetName = 'vnet-${namePrefix}-site-${run}'
 
 module nsg 'br:mcr.microsoft.com/bicep/avm/res/network/network-security-group:0.5.4' = {
-  name: 'site-node-nsg'
+  name: 'site-node-nsg-${run}'
   params: {
     name: 'nsg-${namePrefix}-site-${run}-nodes'
     location: location
@@ -76,7 +76,7 @@ module nsg 'br:mcr.microsoft.com/bicep/avm/res/network/network-security-group:0.
 }
 
 module publicIp 'br:mcr.microsoft.com/bicep/avm/res/network/public-ip-address:0.12.0' = {
-  name: 'site-nat-public-ip'
+  name: 'site-nat-public-ip-${run}'
   params: {
     name: 'pip-${namePrefix}-site-${run}-nat'
     location: location
@@ -89,7 +89,7 @@ module publicIp 'br:mcr.microsoft.com/bicep/avm/res/network/public-ip-address:0.
 }
 
 module natGateway 'br:mcr.microsoft.com/bicep/avm/res/network/nat-gateway:2.1.1' = {
-  name: 'site-nat-gateway'
+  name: 'site-nat-gateway-${run}'
   params: {
     name: 'ng-${namePrefix}-site-${run}'
     location: location
@@ -115,7 +115,7 @@ resource routeTable 'Microsoft.Network/routeTables@2025-01-01' = {
 }
 
 module vnetModule 'br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.10.2' = {
-  name: 'site-vnet'
+  name: 'site-vnet-${run}'
   params: {
     name: vnetName
     location: location

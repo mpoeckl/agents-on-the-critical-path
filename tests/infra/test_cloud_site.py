@@ -117,10 +117,10 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
     assert "defaultOutboundAccess: false" in sources
     assert "remoteVirtualNetwork" in sources
     assert "Kubernetes Cluster - Azure Arc Onboarding" not in sources
-    assert "b7e6dc6d-f1e8-4753-8033-0f276bb0955b" in sources
+    assert "34e09817-6cbe-4d01-b1a2-e0eac5743d41" in sources
     assert "4633458b-17de-408a-b874-0445c86b69e6" in sources
     assert "69a216fc-b8fb-44d8-bc22-1f3c2cd27a39" in sources
-    assert "090c5cfd-751d-490a-894a-3ce6f1109419" in sources
+    assert "4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0" in sources
     assert "system:serviceaccount:boundary-gateway:boundary-gateway" in sources
     assert "api://AzureADTokenExchange" in sources
     assert "TrustedLaunch" in sources
@@ -132,6 +132,13 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
     assert "node-lock.pub" in node
     assert "publicIPAddress" not in node
     assert "if (configureCluster)" in (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    identities = (CLOUD / "modules/identities.bicep").read_text(encoding="utf-8")
+    assert "name: 'site-network-${checkedRun}'" in main
+    assert "name: 'platform-site-peering-${checkedRun}'" in main
+    assert "name: 'cloud-site-peering-${checkedRun}'" in main
+    assert "dependsOn: [\n    network\n  ]" in main
+    assert "dependsOn: [\n    gateway\n  ]" in identities
 
 
 def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
@@ -214,6 +221,12 @@ for ((index = 1; index <= $#; index++)); do
   if [ "${!index}" = "--name" ]; then next=$((index + 1)); name="${!next}"; fi
 done
 case "$1 $2 $3" in
+  "extension show "*)
+    if [ "$query" = "version" ]; then echo None
+    else echo '{}'; fi
+    ;;
+  "extension add "*)
+    ;;
   "account show "*)
     if [ "$query" = "id" ]; then echo test-subscription
     else echo test-tenant; fi
@@ -243,6 +256,12 @@ case "$1 $2 $3" in
       outputs.clusterConfigurationApplied.value) echo "${AZ_SITE_CONFIGURED:-false}" ;;
       outputs.identityMode.value) printf '"%s"\\n' "${AZ_SITE_IDENTITY_MODE:-workload-identity}" ;;
       outputs.oidcIssuerUrl.value) echo '"${AZ_SITE_ISSUER:-https://issuer.test}"' ;;
+      outputs.clusterName.value)
+        printf '"arc-%s-%s"\\n' "${CP_NAME_PREFIX:-cp}" "${AZ_RUN:-r1a2b3c}"
+        ;;
+      outputs.nodeName.value)
+        printf '"vm-%s-site-%s-0"\\n' "${CP_NAME_PREFIX:-cp}" "${AZ_RUN:-r1a2b3c}"
+        ;;
       *) echo '{}' ;;
     esac
     ;;
@@ -253,7 +272,10 @@ case "$1 $2 $3" in
   "connectedk8s list "*)
     if [ -f "$AZ_STATE_FILE" ]; then echo '[]'
     elif [ "${AZ_CLUSTER_EXISTS:-0}" = "1" ]; then
-      printf '[{"name":"arc-cp-%s","tags":{"run":"%s","layer":"site"}}]\\n' "$AZ_RUN" "$AZ_RUN"
+      cluster_id="/subscriptions/sub/resourceGroups/rg-site/providers/"
+      cluster_id+="Microsoft.Kubernetes/connectedClusters/arc-cp-${AZ_RUN}"
+      printf '[{"id":"%s","name":"arc-cp-%s","tags":{"run":"%s","layer":"site"}}]\\n' \
+        "$cluster_id" "$AZ_RUN" "$AZ_RUN"
     else echo '[]'; fi
     ;;
   "connectedk8s show "*)
@@ -264,7 +286,7 @@ case "$1 $2 $3" in
       *) echo "arc-cp-${AZ_RUN:-r1a2b3c}" ;;
     esac
     ;;
-  "connectedk8s delete "*)
+  "resource delete "*)
     touch "$AZ_STATE_FILE"
     ;;
   "k8s-configuration flux list")
@@ -396,6 +418,8 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     lines = log.read_text(encoding="utf-8").splitlines()
     creates = [line for line in lines if line.startswith("stack group create")]
     assert len(creates) == 2
+    assert all("--deny-settings-mode none" in line for line in creates)
+    assert all("--deny-settings-excluded-actions" not in line for line in creates)
     assert next(i for i, line in enumerate(lines) if line.startswith("stack group list")) < next(
         i for i, line in enumerate(lines) if line.startswith("stack group show")
     )
@@ -419,10 +443,26 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
         "SITE_EXCHANGE_CERTIFICATE_SECRET",
         "SITE_NODE_LABELS",
         "SITE_SQL_ENDPOINT",
+        "SITE_EXCHANGE_NAMESPACE",
+        "SITE_PRIVATE_ENDPOINT_PREFIX",
+        "SITE_GATEWAY_CLIENT_ID",
+        "SITE_GATEWAY_TENANT_ID",
     }
     assert "SITE_CLUSTER_NAME=arc-cp-r1a2b3c" in rendered
     assert "SITE_REGISTRY=registry.azurecr.io" in rendered
     assert "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" in rendered
+    assert "SITE_EXCHANGE_NAMESPACE=sb-test.servicebus.windows.net" in rendered
+    assert "SITE_PRIVATE_ENDPOINT_PREFIX=10.40.2.0/24" in rendered
+    assert "SITE_GATEWAY_CLIENT_ID=" in rendered
+    assert "SITE_GATEWAY_TENANT_ID=" in rendered
+    assert any(
+        line.startswith("extension add --name connectedk8s --version 1.11.5 --yes")
+        for line in lines
+    )
+    assert any(
+        line.startswith("extension add --name k8s-configuration --version 2.15.0 --yes")
+        for line in lines
+    )
     assert "| phase one (infrastructure) | Succeeded |" in result.stdout
     assert "| Arc connection | Connected |" in result.stdout
     assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, re.IGNORECASE)
@@ -474,7 +514,7 @@ def test_site_down_orders_configuration_cluster_and_stack_cleanup(
         index for index, line in enumerate(commands) if line.startswith("stack group create")
     )
     cluster_delete = next(
-        index for index, line in enumerate(commands) if line.startswith("connectedk8s delete")
+        index for index, line in enumerate(commands) if line.startswith("resource delete --ids")
     )
     stack_delete = next(
         index for index, line in enumerate(commands) if line.startswith("stack group delete")
@@ -527,7 +567,7 @@ def test_sweep_selects_stale_stacks_and_orphan_clusters(
     assert "r333333" not in result.stdout
     assert "r444444" in result.stdout
     assert "deploying over 130 minutes" in result.stdout
-    assert "connectedk8s delete" in log.read_text(encoding="utf-8")
+    assert "resource delete --ids" in log.read_text(encoding="utf-8")
 
 
 def test_sweep_all_selects_fresh_stacks(fake_az: tuple[dict[str, str], Path]) -> None:
@@ -564,3 +604,6 @@ def test_site_modules_are_versioned_and_listed_in_bom() -> None:
     assert references == site_entries - {"Canonical:ubuntu-24_04-lts:server:24.04.202411150"}
     image = next(entry for entry in bom["site"] if entry["name"] == "Ubuntu Server 24.04 LTS")
     assert image["version"] == "24.04.202411150"
+    tools = {entry["name"]: entry["version"] for entry in bom["tools"]}
+    assert tools["connectedk8s Azure CLI extension"] == "1.11.5"
+    assert tools["k8s-configuration Azure CLI extension"] == "2.15.0"

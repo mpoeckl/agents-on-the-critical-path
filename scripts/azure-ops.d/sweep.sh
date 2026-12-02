@@ -12,7 +12,10 @@ main() {
   fi
   [ "$#" -eq 0 ] || all=true
   cp_init || return 1
-  trap 'status=$?; rm -f "${SITE_CUSTOM_DATA:-}"; exit "$status"' EXIT
+  CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
+  export CP_NAME_PREFIX
+  site_install_extensions || return 1
+  trap site_remove_custom_data EXIT
   site_sweep "$all"
 }
 

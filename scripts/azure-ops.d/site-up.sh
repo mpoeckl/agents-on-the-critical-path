@@ -20,13 +20,17 @@ main() {
     return 1
   fi
   cp_init || return 1
+  CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
+  export CP_NAME_PREFIX
+  site_install_extensions || return 1
   cp_deadline 55 || return 1
   SITE_STACK="cp-site-$run"
   CP_RUN_ID="$run"
   export CP_RUN_ID
+  # shellcheck disable=SC2034
   SITE_PARAMETERS="$(mktemp)"
   SITE_CREATED=false
-  trap 'status=$?; site_on_exit "$status"; rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"; exit "$status"' EXIT
+  trap site_up_exit EXIT
 
   SITE_PHASE="sweep stale runs"
   site_sweep false || return 1
@@ -78,7 +82,7 @@ main() {
   issuer=""
   if [ "$CP_IDENTITY_MODE" = "workload-identity" ]; then
     SITE_PHASE="read the workload identity issuer"
-    issuer="$(az connectedk8s show --name "arc-cp-$run" --resource-group "$RG_SITE" \
+    issuer="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
       --query oidcIssuerProfile.issuerUrl -o tsv --only-show-errors)" || return 1
     [ -n "$issuer" ] && [ "$issuer" != "None" ] || {
       echo "The connected cluster did not report an OIDC issuer URL."
@@ -97,6 +101,7 @@ main() {
   rows+="phase two (configuration)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
 
   if [ -n "$version" ]; then
+    # shellcheck disable=SC2034
     SITE_PHASE="wait for Flux compliance"
     started="$SECONDS"
     cp_wait "Flux configurations to become Compliant" 1500 site_flux_compliant || return 1
@@ -104,6 +109,7 @@ main() {
     rows+="Flux"$'\t'"Compliant"$'\t'"${duration}s"$'\n'
   fi
 
+  # shellcheck disable=SC2034
   SITE_CREATED=false
   printf '%s' "$rows" | cp_table "Phase" "State" "Duration"
 }

@@ -3,6 +3,7 @@ targetScope = 'resourceGroup'
 param localVnetId string
 param remoteVnetId string
 param peeringName string
+
 resource remoteVnet 'Microsoft.Network/virtualNetworks@2025-01-01' existing = {
   name: last(split(remoteVnetId, '/'))
 }

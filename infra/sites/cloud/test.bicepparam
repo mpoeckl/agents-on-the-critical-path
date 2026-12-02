@@ -1,7 +1,7 @@
 using './main.bicep'
 
 param location = readEnvironmentVariable('AZURE_LOCATION', '')
-param namePrefix = 'cp'
+param namePrefix = readEnvironmentVariable('CP_NAME_PREFIX', 'cp')
 param run = readEnvironmentVariable('CP_RUN_ID', 'r000000')
 param profile = 'lean'
 param addressSpace = '10.44.0.0/22'

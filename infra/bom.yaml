@@ -39,6 +39,20 @@ tools:
     owner: shellcheck-py maintainers
     validatedIn:
       - tier-0
+  - name: connectedk8s Azure CLI extension
+    version: 1.11.5
+    source: https://github.com/Azure/azure-cli-extensions/tree/main/src/connectedk8s
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
+  - name: k8s-configuration Azure CLI extension
+    version: 2.15.0
+    source: https://github.com/Azure/azure-cli-extensions/tree/main/src/k8s-configuration
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
 platform: []
 cloudZone:
   - name: avm/res/network/virtual-network
@@ -136,7 +150,7 @@ site:
   - name: Ubuntu Server 24.04 LTS
     version: 24.04.202411150
     source: Canonical:ubuntu-24_04-lts:server:24.04.202411150
-    supportEnd: unknown
+    supportEnd: 2029-05-31
     owner: Canonical
     validatedIn:
       - tier-a
