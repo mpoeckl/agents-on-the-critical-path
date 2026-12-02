@@ -17,12 +17,15 @@ from critical_path.core.canonical import digest
 from critical_path.core.clock import ManualClock
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log import evidence
+from critical_path.decision_log.access import evidence_visible
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange import inbox
 from critical_path.exchange.catalogue import MessageCatalogue, load_message_types
 from critical_path.exchange.envelope import build, check, encode
 from critical_path.exchange.receiver import ReceiveResult, receive_pass
 from critical_path.exchange.servicebus import ServiceBusTransport
+from critical_path.security.labels import DataClass
+from critical_path.security.scope import AccessScope
 
 from tests.integration.exchange_test_support import (
     drain_queue,
@@ -253,7 +256,11 @@ def test_candidate_receipt_duplicate_conflict_and_redelivery(
         assert item is not None
         assert item.kind == "exchange-message"
         assert item.data_class == "DC2"
-        assert item.access_attributes == {"unit": "boundary-gateway", "restrictions": []}
+        assert item.access_attributes == {"restrictions": []}
+        assert evidence_visible(
+            AccessScope(frozenset(), DataClass.DC2, frozenset()),
+            item,
+        )
         assert item.content == envelope
 
         _send(cloud, CANDIDATE_QUEUE, envelope)

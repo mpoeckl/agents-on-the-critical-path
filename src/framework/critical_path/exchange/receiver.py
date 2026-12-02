@@ -301,10 +301,7 @@ def receive_pass(
                     content=envelope,
                     kind="exchange-message",
                     data_class=message_type.data_class,
-                    access_attributes={
-                        "unit": unit,
-                        "restrictions": list(message_type.restrictions),
-                    },
+                    access_attributes={"restrictions": list(message_type.restrictions)},
                     case_id=None,
                     decision_type=None,
                     retention_rule="exchange-message",
