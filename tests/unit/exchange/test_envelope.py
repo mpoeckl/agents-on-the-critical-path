@@ -1,4 +1,5 @@
 import json
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,6 @@ from critical_path.exchange.envelope import (
     encode,
     message_hash,
 )
-from jsonschema import Draft202012Validator
-from referencing import Registry, Resource
 
 ROOT = Path(__file__).parents[3]
 CATALOGUE: MessageCatalogue = load_message_types(
@@ -69,6 +68,7 @@ def _envelope(
         }[message_type]
     return build(
         entry,
+        catalogue=CATALOGUE,
         source="urn:zone:local:boundary-gateway"
         if entry.direction == "local-to-cloud"
         else "urn:zone:cloud:exchange-relay",
@@ -111,19 +111,58 @@ def test_build_encode_check_round_trip_all_sample_types() -> None:
 
 
 def test_built_envelope_validates_against_contract_profile() -> None:
-    envelope_schema = json.loads(
-        (ROOT / "contracts/exchange/envelope.schema.json").read_text(encoding="utf-8")
-    )
-    common_schema = json.loads((ROOT / "contracts/common.schema.json").read_text(encoding="utf-8"))
-    registry = Registry().with_resources(
-        [
-            (envelope_schema["$id"], Resource.from_contents(envelope_schema)),
-            (common_schema["$id"], Resource.from_contents(common_schema)),
-        ]
-    )
-    validator = Draft202012Validator(envelope_schema, registry=registry)
+    assert CATALOGUE.envelope_validator().is_valid(_envelope())
 
-    assert validator.is_valid(_envelope())
+
+def test_build_and_check_use_loaded_envelope_profile(tmp_path: Path) -> None:
+    contracts = tmp_path / "contracts"
+    shutil.copytree(ROOT / "contracts", contracts)
+    schema_path = contracts / "exchange/envelope.schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    schema["properties"]["source"]["const"] = "urn:zone:local:boundary-gateway"
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    catalogue = load_message_types(ROOT / "config/exchange/message-types.yaml", contracts)
+    message_type = catalogue.type("org.example.exchange.partner-request.v1")
+
+    envelope = build(
+        message_type,
+        catalogue=catalogue,
+        source="urn:zone:local:boundary-gateway",
+        data=PARTNER_REQUEST,
+        correlation_id=new_id(IdPrefix.CORRELATION),
+        time=NOW,
+        expires_at=NOW + timedelta(hours=1),
+    )
+    assert (
+        check(
+            encode(envelope),
+            queue=catalogue.queue(message_type.type),
+            catalogue=catalogue,
+            now=NOW,
+        ).envelope
+        == envelope
+    )
+
+    with pytest.raises(ContentFreeError) as refused:
+        build(
+            message_type,
+            catalogue=catalogue,
+            source="urn:zone:cloud:exchange-relay",
+            data=PARTNER_REQUEST,
+            correlation_id=new_id(IdPrefix.CORRELATION),
+            time=NOW,
+            expires_at=NOW + timedelta(hours=1),
+        )
+    assert refused.value.code == "refused:invalid-arguments"
+
+    envelope["source"] = "urn:zone:cloud:exchange-relay"
+    with pytest.raises(EnvelopeRefused, match="^refused:envelope$"):
+        check(
+            encode(envelope),
+            queue=catalogue.queue(message_type.type),
+            catalogue=catalogue,
+            now=NOW,
+        )
 
 
 def test_hash_is_stable_and_changes_with_envelope_content() -> None:
@@ -239,6 +278,7 @@ def test_build_requires_expiry_for_requests_and_rejects_it_for_other_types() -> 
     with pytest.raises(ContentFreeError) as missing_expiry:
         build(
             request,
+            catalogue=CATALOGUE,
             source="urn:zone:local:boundary-gateway",
             data=PARTNER_REQUEST,
             correlation_id=new_id(IdPrefix.CORRELATION),
@@ -249,6 +289,7 @@ def test_build_requires_expiry_for_requests_and_rejects_it_for_other_types() -> 
     with pytest.raises(ContentFreeError) as unexpected_expiry:
         build(
             non_request,
+            catalogue=CATALOGUE,
             source="urn:zone:cloud:exchange-relay",
             data=CANDIDATE_EVENT,
             correlation_id=new_id(IdPrefix.CORRELATION),

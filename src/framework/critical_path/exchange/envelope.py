@@ -6,61 +6,17 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, NoReturn, cast
-
-from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
+from typing import Any, NoReturn
 
 from critical_path.core.canonical import canonical_json, content_hash
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.exchange.catalogue import MessageCatalogue, MessageType
 
-_TIMESTAMP_SCHEMA_PATTERN = (
+_TIMESTAMP_PATTERN = re.compile(
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]{1,6})?Z$"
 )
-_TIMESTAMP_PATTERN = re.compile(_TIMESTAMP_SCHEMA_PATTERN)
-_ENVELOPE_SCHEMA: dict[str, Any] = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "urn:schema:envelope:1",
-    "type": "object",
-    "properties": {
-        "specversion": {"const": "1.0"},
-        "id": {"type": "string", "pattern": "^msg-[0-9A-HJKMNP-TV-Z]{26}$"},
-        "type": {"type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9-]+)+\\.v[0-9]+$"},
-        "source": {
-            "type": "string",
-            "pattern": "^urn:zone:(local|cloud):[a-z][a-z0-9-]*$",
-        },
-        "time": {"type": "string", "pattern": _TIMESTAMP_SCHEMA_PATTERN},
-        "datacontenttype": {"const": "application/json"},
-        "dataschema": {"type": "string", "pattern": "^urn:schema:[a-z0-9-]+:[0-9]+$"},
-        "dataclass": {"type": "string", "enum": ["DC1", "DC2", "DC3", "DC4"]},
-        "releasecontract": {"type": "string", "pattern": "^[a-z0-9-]+@[0-9]+$"},
-        "correlationid": {"type": "string", "pattern": "^cor-[0-9A-HJKMNP-TV-Z]{26}$"},
-        "idempotencykey": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$",
-        },
-        "sequence": {"type": "integer", "minimum": 0},
-        "expiresat": {"type": "string", "pattern": _TIMESTAMP_SCHEMA_PATTERN},
-        "data": {"type": "object"},
-    },
-    "required": [
-        "specversion",
-        "id",
-        "type",
-        "source",
-        "time",
-        "datacontenttype",
-        "dataschema",
-        "dataclass",
-        "correlationid",
-        "data",
-    ],
-    "additionalProperties": False,
-}
-_ENVELOPE_VALIDATOR = Draft202012Validator(_ENVELOPE_SCHEMA)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,13 +64,10 @@ def _reject_json_constant(value: str) -> NoReturn:
     raise ValueError
 
 
-def _envelope_profile_valid(envelope: object) -> bool:
-    return cast(bool, _ENVELOPE_VALIDATOR.is_valid(envelope))
-
-
 def build(
     message_type: MessageType,
     *,
+    catalogue: MessageCatalogue,
     source: str,
     data: dict[str, Any],
     correlation_id: str,
@@ -126,6 +79,8 @@ def build(
     """Build a message for its catalogue entry under section 7.4."""
     try:
         if not isinstance(message_type, MessageType):
+            raise ValueError
+        if not isinstance(catalogue, MessageCatalogue):
             raise ValueError
         if message_type.request != (expires_at is not None):
             raise ValueError
@@ -149,7 +104,7 @@ def build(
             envelope["sequence"] = sequence
         if expires_at is not None:
             envelope["expiresat"] = _utc_timestamp(expires_at)
-        if not _envelope_profile_valid(envelope):
+        if not catalogue.envelope_validator().is_valid(envelope):
             raise ValueError
         canonical_json(envelope)
         return envelope
@@ -192,7 +147,7 @@ def check(
         raise ContentFreeError("refused:invalid-arguments")
     if not isinstance(body, bytes):
         _refuse("refused:envelope")
-    if len(body) > max(item.max_bytes for item in catalogue._types.values()):
+    if len(body) > catalogue.max_bytes():
         _refuse("refused:envelope")
     try:
         envelope = json.loads(
@@ -202,7 +157,7 @@ def check(
         )
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
         envelope = None
-    if not isinstance(envelope, dict) or not _envelope_profile_valid(envelope):
+    if not isinstance(envelope, dict) or not catalogue.envelope_validator().is_valid(envelope):
         _refuse("refused:envelope")
 
     try:

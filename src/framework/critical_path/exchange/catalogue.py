@@ -48,6 +48,7 @@ class MessageCatalogue:
     _types: MappingProxyType[str, MessageType]
     _queues: MappingProxyType[str, tuple[MessageType, ...]]
     _validators: MappingProxyType[str, Draft202012Validator]
+    _envelope_validator: Draft202012Validator
 
     def type(self, message_type: str) -> MessageType:
         """Return the allowlisted type or raise KeyError under section 7.4."""
@@ -67,9 +68,20 @@ class MessageCatalogue:
         """Return a validator using only local schemas under section 7.4."""
         return self._validators[message_type]
 
+    def envelope_validator(self) -> Draft202012Validator:
+        """Return the envelope profile validator under section 7.4."""
+        return self._envelope_validator
+
+    def max_bytes(self) -> int:
+        """Return the largest allowlisted message size under section 7.4."""
+        return max(message.max_bytes for message in self._types.values())
+
 
 def _message_type(
-    entry: object, contracts: Path, common: dict[str, Any]
+    entry: object,
+    contracts: Path,
+    common: dict[str, Any],
+    common_resource: Resource[Any],
 ) -> tuple[MessageType, Draft202012Validator]:
     if not isinstance(entry, dict):
         raise ValueError
@@ -126,7 +138,6 @@ def _message_type(
     if direction == "local-to-cloud" and (
         not isinstance(release_contract, str)
         or _CONTRACT_PATTERN.fullmatch(release_contract) is None
-        or release_contract != f"{name}@{version}"
     ):
         raise ValueError
     time_to_live_seconds = entry.get("timeToLiveSeconds")
@@ -144,7 +155,7 @@ def _message_type(
     Draft202012Validator.check_schema(schema)
     registry = Registry().with_resources(
         (
-            (common["$id"], Resource.from_contents(common)),
+            (common["$id"], common_resource),
             (schema_identifier, Resource.from_contents(schema)),
         )
     )
@@ -182,11 +193,32 @@ def load_message_types(path: str | Path, contracts_directory: str | Path) -> Mes
         if not isinstance(common, dict) or common.get("$id") != "urn:schema:common:1":
             raise ValueError
         Draft202012Validator.check_schema(common)
+        common_resource = Resource.from_contents(common)
+        envelope_schema = json.loads(
+            (contracts / "exchange" / "envelope.schema.json").read_text(encoding="utf-8")
+        )
+        if (
+            not isinstance(envelope_schema, dict)
+            or envelope_schema.get("$schema") != _SCHEMA_URI
+            or envelope_schema.get("$id") != "urn:schema:envelope:1"
+        ):
+            raise ValueError
+        Draft202012Validator.check_schema(envelope_schema)
+        envelope_registry = Registry().with_resources(
+            (
+                (common["$id"], common_resource),
+                (
+                    envelope_schema["$id"],
+                    Resource.from_contents(envelope_schema),
+                ),
+            )
+        )
+        envelope_validator = Draft202012Validator(envelope_schema, registry=envelope_registry)
         types: dict[str, MessageType] = {}
         names: set[str] = set()
         validators: dict[str, Draft202012Validator] = {}
         for entry in entries:
-            message, validator = _message_type(entry, contracts, common)
+            message, validator = _message_type(entry, contracts, common, common_resource)
             if message.type in types or message.name in names:
                 raise ValueError
             types[message.type] = message
@@ -200,6 +232,7 @@ def load_message_types(path: str | Path, contracts_directory: str | Path) -> Mes
             MappingProxyType(types),
             MappingProxyType({key: tuple(value) for key, value in queues.items()}),
             MappingProxyType(validators),
+            envelope_validator,
         )
     except Exception:
         raise ValueError("Invalid message catalogue") from None

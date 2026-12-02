@@ -27,6 +27,7 @@ def test_repository_catalogue_loads_types_queues_and_sessions() -> None:
     partner_request = catalogue.type("org.example.exchange.partner-request.v1")
     assert isinstance(partner_request, MessageType)
     assert partner_request.sessions == "partner"
+    assert catalogue.max_bytes() == 65536
     assert catalogue.queue(partner_request.type) == "l2c-partner-request"
     assert catalogue.types_for_queue("l2c-partner-request") == (partner_request,)
     assert catalogue.type("org.example.exchange.notification-request.v1").sessions == "none"
@@ -62,7 +63,7 @@ def test_repository_catalogue_loads_types_queues_and_sessions() -> None:
         lambda config: config["messageTypes"][0].update(request=False),
         lambda config: config["messageTypes"][0].update(timeToLiveSeconds=120),
         lambda config: config["messageTypes"][1].update(direction="cloud-to-local"),
-        lambda config: config["messageTypes"][0].update(releaseContract="other@1"),
+        lambda config: config["messageTypes"][0].update(releaseContract="not a contract"),
         lambda config: config["messageTypes"][2].pop("timeToLiveSeconds"),
         lambda config: config["messageTypes"][2].update(releaseContract="candidate-event@1"),
         lambda config: config["messageTypes"][2].update(timeToLiveSeconds=0),
@@ -142,3 +143,19 @@ def test_message_type_is_immutable() -> None:
 
     with pytest.raises((AttributeError, TypeError)):
         message.name = "changed"  # type: ignore[misc]
+
+
+def test_release_contract_version_is_independent_of_message_major_version(
+    tmp_path: Path,
+) -> None:
+    config = _load_config()
+    config["messageTypes"][0]["releaseContract"] = "partner-request@9"
+    path = tmp_path / "message-types.yaml"
+    _write_catalogue(path, config)
+
+    catalogue = load_message_types(path, CONTRACTS)
+
+    assert (
+        catalogue.type("org.example.exchange.partner-request.v1").release_contract
+        == "partner-request@9"
+    )
