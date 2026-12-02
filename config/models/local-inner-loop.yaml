@@ -7,7 +7,7 @@ roles:
     authentication: none
     profile: chat-tools-structured-v1
     dataClasses: [DC1, DC2, DC3, DC4]
-    limits: {timeoutSeconds: 120, maxOutputTokens: 1024, temperature: 0}
+    limits: {timeoutSeconds: 300, maxOutputTokens: 1024, temperature: 0}
     prices: {inputPerMillion: 0, outputPerMillion: 0}
   embedding:
     endpoint: http://127.0.0.1:11434/v1

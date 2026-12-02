@@ -8,4 +8,5 @@ configMapGenerator:
     files:
       - ../../../../config/agents/prompts/hello-explorer-v1.txt
       - ../../../../config/agents/prompts/hello-explorer-v2.txt
+      - ../../../../config/agents/prompts/hello-explorer-v3.txt
       - ../../../../config/agents/prompts/hello-intake-v1.txt

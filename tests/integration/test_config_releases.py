@@ -46,6 +46,7 @@ def config_copy(tmp_path: Path) -> Path:
     shutil.copytree(ROOT / "config", destination)
     (destination / "workflows" / "hello-request-2.yaml").unlink()
     (destination / "workflows" / "hello-request-3.yaml").unlink()
+    (destination / "workflows" / "hello-request-4.yaml").unlink()
     return destination
 
 

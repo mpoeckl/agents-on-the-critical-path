@@ -8,4 +8,5 @@ configMapGenerator:
     files:
       - ../../../../config/agents/hello-explorer-1.yaml
       - ../../../../config/agents/hello-explorer-2.yaml
+      - ../../../../config/agents/hello-explorer-3.yaml
       - ../../../../config/agents/hello-intake-1.yaml
