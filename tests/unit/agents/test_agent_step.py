@@ -244,6 +244,7 @@ def test_tool_loop_returns_gateway_records_as_data_and_nominates_provider_values
     }
     assert model.requests[1]["messages"][-1]["content"].count("</data>") == 1
     assert state["agentSourceIds"] == [
+        "source-case",
         "source-guidance",
         "candidate-source-a",
         "candidate-source-b",
