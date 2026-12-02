@@ -1,0 +1,14 @@
+{
+  "requestRef": "ref-00000000000000000000000000",
+  "partner": "partner-017",
+  "kind": "transition",
+  "state": "Accepted",
+  "transitions": [
+    {
+      "reportSequence": 1,
+      "toState": "Accepted",
+      "occurredAt": "2026-12-02T06:00:00Z",
+      "actor": "partner-017"
+    }
+  ]
+}

@@ -13,7 +13,7 @@
   "sequence": 0,
   "expiresat": "2026-12-01T10:00:00Z",
   "data": {
-    "requestRef": "req-4K9P",
+    "requestRef": "ref-00000000000000000000000000",
     "partner": "partner-017",
     "code": "C-12",
     "value": 2,

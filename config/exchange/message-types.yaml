@@ -1,0 +1,41 @@
+messageTypes:
+  - type: org.example.exchange.partner-request.v1
+    name: partner-request
+    direction: local-to-cloud
+    schema: partner-request.schema.json
+    dataClass: DC2
+    restrictions: []
+    request: true
+    sessions: partner
+    releaseContract: partner-request@1
+    maxBytes: 65536
+  - type: org.example.exchange.notification-request.v1
+    name: notification-request
+    direction: local-to-cloud
+    schema: notification-request.schema.json
+    dataClass: DC1
+    restrictions: []
+    request: true
+    sessions: none
+    releaseContract: notification-request@1
+    maxBytes: 16384
+  - type: org.example.exchange.candidate-event.v1
+    name: candidate-event
+    direction: cloud-to-local
+    schema: candidate-event.schema.json
+    dataClass: DC2
+    restrictions: []
+    request: false
+    sessions: none
+    timeToLiveSeconds: 1209600
+    maxBytes: 65536
+  - type: org.example.exchange.partner-report.v1
+    name: partner-report
+    direction: cloud-to-local
+    schema: partner-report.schema.json
+    dataClass: DC2
+    restrictions: []
+    request: false
+    sessions: partner
+    timeToLiveSeconds: 1209600
+    maxBytes: 65536

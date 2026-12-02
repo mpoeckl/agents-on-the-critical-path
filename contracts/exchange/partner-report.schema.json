@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:partner-report:1",
+  "title": "Partner report",
+  "type": "object",
+  "properties": {
+    "requestRef": {
+      "type": "string",
+      "pattern": "^ref-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "partner": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["transition", "periodic"]
+    },
+    "state": {
+      "type": "string",
+      "enum": ["Requested", "Accepted", "Refused", "Expired"]
+    },
+    "transitions": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "properties": {
+          "reportSequence": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "toState": {
+            "type": "string",
+            "enum": ["Accepted", "Refused", "Expired"]
+          },
+          "occurredAt": {
+            "$ref": "urn:schema:common:1#/$defs/utcTimestamp"
+          },
+          "actor": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,62}$"
+          }
+        },
+        "required": ["reportSequence", "toState", "occurredAt", "actor"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["requestRef", "partner", "kind", "state", "transitions"],
+  "additionalProperties": false
+}

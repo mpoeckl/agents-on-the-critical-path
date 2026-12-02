@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:notification-request:1",
+  "title": "Notification request",
+  "type": "object",
+  "properties": {
+    "recipient": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9-]{0,62}$"
+    },
+    "decisionId": {
+      "type": "string",
+      "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "deadline": {
+      "$ref": "urn:schema:common:1#/$defs/utcTimestamp"
+    }
+  },
+  "required": ["recipient", "decisionId", "deadline"],
+  "additionalProperties": false
+}
