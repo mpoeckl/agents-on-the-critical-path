@@ -309,6 +309,7 @@ def _test_configuration(
     config = tmp_path / "config"
     shutil.copytree(REPOSITORY_CONFIGURATION, config)
     (config / "workflows" / "hello-request-4.yaml").unlink()
+    (config / "workflows" / "hello-request-5.yaml").unlink()
     agent_path = config / "agents" / "hello-explorer-1.yaml"
     agent = yaml.safe_load(agent_path.read_text(encoding="utf-8"))
     agent.update(agent="test-explorer")
@@ -381,9 +382,9 @@ def test_hello_explorer_submits_ranked_cited_proposal(
             "list_hello_options",
         }
         assert _model_calls(model) == sum(event == "model.called" for event, _ in events)
-        assert proposal["versions"]["workflow"] == "hello-request@4"
-        assert proposal["versions"]["agent"] == "hello-explorer@3"
-        assert proposal["versions"]["prompt"] == "hello-explorer-v3"
+        assert proposal["versions"]["workflow"] == "hello-request@5"
+        assert proposal["versions"]["agent"] == "hello-explorer@4"
+        assert proposal["versions"]["prompt"] == "hello-explorer-v4"
         assert proposal["versions"]["model"] == "reasoning:test-model"
         options = {item["optionId"]: item for item in proposal["options"]}
         assert options["OPT-1"]["rank"] == 1

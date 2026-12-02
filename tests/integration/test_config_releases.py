@@ -47,6 +47,7 @@ def config_copy(tmp_path: Path) -> Path:
     (destination / "workflows" / "hello-request-2.yaml").unlink()
     (destination / "workflows" / "hello-request-3.yaml").unlink()
     (destination / "workflows" / "hello-request-4.yaml").unlink()
+    (destination / "workflows" / "hello-request-5.yaml").unlink()
     return destination
 
 
