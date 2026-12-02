@@ -1,0 +1,196 @@
+"""Verify notification delivery and cloud rights under sections 7.8, 9.3 and 15.5."""
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from critical_path.core.clock import ManualClock
+from critical_path.core.errors import ContentFreeError
+from notification_service.channels import Notification
+from notification_service.delivery import deliver_next
+
+pytestmark = pytest.mark.integration
+Factory = Callable[[], Any]
+BASE = "https://notifications.example.test"
+
+
+@dataclass
+class RecordingChannel:
+    """Record only test notifications, or simulate an unavailable channel."""
+
+    failing: bool = False
+    sent: list[Notification] = field(default_factory=list)
+
+    def send(self, notification: Notification) -> None:
+        if self.failing:
+            raise ContentFreeError("channel-unavailable")
+        self.sent.append(notification)
+
+
+@pytest.fixture
+def request_row(
+    cloud_sql_connections: dict[str, Factory],
+) -> Iterator[tuple[str, str, ManualClock]]:
+    """Insert through the relay identity and leave every request terminal."""
+    message_id, decision_id = f"msg-{uuid4()}", f"dec-{uuid4()}"
+    clock = ManualClock(datetime.now(UTC))
+    connection = cloud_sql_connections["exchange-relay"]()
+    try:
+        connection.cursor().execute(
+            "INSERT INTO xs.notification_request "
+            "(message_id, recipient, decision_id, deadline, expires_at, status, attempts, "
+            "next_attempt_at, received_at) VALUES (?, ?, ?, CAST(? AS datetimeoffset), "
+            "CAST(? AS datetimeoffset), N'pending', 0, CAST(? AS datetimeoffset), "
+            "CAST(? AS datetimeoffset))",
+            message_id,
+            "approver",
+            decision_id,
+            (clock.now() + timedelta(hours=1)).isoformat(),
+            (clock.now() + timedelta(hours=1)).isoformat(),
+            clock.now().isoformat(),
+            clock.now().isoformat(),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    try:
+        yield message_id, decision_id, clock
+    finally:
+        connection = cloud_sql_connections["notification-service"]()
+        try:
+            connection.cursor().execute(
+                "UPDATE xs.notification_request SET status = N'failed' "
+                "WHERE message_id = ? AND status = N'pending'",
+                message_id,
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+
+def _read(factory: Factory, message_id: str) -> tuple[Any, ...]:
+    connection = factory()
+    try:
+        row = (
+            connection.cursor()
+            .execute(
+                "SELECT status, attempts, next_attempt_at, delivered_at "
+                "FROM xs.notification_request WHERE message_id = ?",
+                message_id,
+            )
+            .fetchone()
+        )
+        assert row is not None
+        return tuple(row)
+    finally:
+        connection.close()
+
+
+def test_delivered_once(
+    cloud_sql_connections: dict[str, Factory], request_row: tuple[str, str, ManualClock]
+) -> None:
+    """Deliver once with the locally composed link and commit before sending."""
+    message_id, decision_id, clock = request_row
+    factory = cloud_sql_connections["notification-service"]
+    channel = RecordingChannel()
+
+    class ReentrantChannel:
+        def send(self, notification: Notification) -> None:
+            # Another worker must not send this still-pending request.
+            assert (
+                deliver_next(
+                    connection_factory=factory,
+                    channel=channel,
+                    clock=clock,
+                    link_base=BASE,
+                    message_ids=[message_id],
+                )
+                is None
+            )
+            channel.send(notification)
+
+    assert (
+        deliver_next(
+            connection_factory=factory,
+            channel=ReentrantChannel(),
+            clock=clock,
+            link_base=BASE + "/",
+            message_ids=[message_id],
+        )
+        == "delivered"
+    )
+    assert len(channel.sent) == 1
+    notification = channel.sent[0]
+    assert notification.link == f"{BASE}/decisions/{decision_id}"
+    assert notification.recipient == "approver"
+    assert notification.message_id == message_id
+    assert notification.deadline == clock.now() + timedelta(hours=1)
+    assert _read(factory, message_id) == ("delivered", 0, clock.now(), clock.now())
+    assert (
+        deliver_next(
+            connection_factory=factory,
+            channel=channel,
+            clock=clock,
+            link_base=BASE,
+            message_ids=[message_id],
+        )
+        is None
+    )
+    assert len(channel.sent) == 1
+
+
+def test_expired(
+    cloud_sql_connections: dict[str, Factory], request_row: tuple[str, str, ManualClock]
+) -> None:
+    """Expiry at the current instant is final and never sent."""
+    message_id, _, clock = request_row
+    clock.advance(timedelta(hours=1))
+    channel = RecordingChannel()
+    factory = cloud_sql_connections["notification-service"]
+    assert (
+        deliver_next(
+            connection_factory=factory,
+            channel=channel,
+            clock=clock,
+            link_base=BASE,
+            message_ids=[message_id],
+        )
+        == "expired"
+    )
+    assert not channel.sent
+    assert _read(factory, message_id)[0] == "expired"
+
+
+def test_retry_limit(
+    cloud_sql_connections: dict[str, Factory], request_row: tuple[str, str, ManualClock]
+) -> None:
+    """Five failed sends exhaust retries, with no attempt before the next due time."""
+    message_id, _, clock = request_row
+    factory = cloud_sql_connections["notification-service"]
+    for attempt in range(1, 6):
+        assert deliver_next(
+            connection_factory=factory,
+            channel=RecordingChannel(failing=True),
+            clock=clock,
+            link_base=BASE,
+            message_ids=[message_id],
+        ) == ("failed" if attempt == 5 else "waiting")
+        status, attempts, due, delivered = _read(factory, message_id)
+        assert status == ("failed" if attempt == 5 else "pending")
+        assert attempts == attempt
+        assert due == clock.now() + timedelta(seconds=60)
+        assert delivered is None
+        assert (
+            deliver_next(
+                connection_factory=factory,
+                channel=RecordingChannel(),
+                clock=clock,
+                link_base=BASE,
+                message_ids=[message_id],
+            )
+            is None
+        )
+        clock.advance(timedelta(seconds=60))
