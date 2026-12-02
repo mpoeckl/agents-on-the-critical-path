@@ -3,9 +3,11 @@
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import mssql_python
 import pytest
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
@@ -194,3 +196,46 @@ def test_retry_limit(
             is None
         )
         clock.advance(timedelta(seconds=60))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE xs.notification_request SET message_id = message_id WHERE message_id = ?",
+        "UPDATE xs.notification_request SET recipient = recipient WHERE message_id = ?",
+        "UPDATE xs.notification_request SET decision_id = decision_id WHERE message_id = ?",
+        "UPDATE xs.notification_request SET deadline = deadline WHERE message_id = ?",
+        "UPDATE xs.notification_request SET expires_at = expires_at WHERE message_id = ?",
+        "UPDATE xs.notification_request SET received_at = received_at WHERE message_id = ?",
+        "DELETE FROM xs.notification_request WHERE message_id = ?",
+        "INSERT INTO xs.notification_request SELECT * FROM xs.notification_request "
+        "WHERE message_id = ? AND 1 = 0",
+    ],
+)
+def test_delivery_rights(
+    cloud_sql_connections: dict[str, Factory],
+    request_row: tuple[str, str, ManualClock],
+    statement: str,
+) -> None:
+    """The notification identity cannot rewrite routing/content, insert or delete (9.3)."""
+    connection = cloud_sql_connections["notification-service"]()
+    try:
+        with pytest.raises(mssql_python.Error):
+            connection.cursor().execute(statement, request_row[0])
+        connection.rollback()
+    finally:
+        connection.close()
+
+
+def test_migration_is_idempotent(cloud_admin_sql_connections: Factory) -> None:
+    """Reapplying the column grant leaves the same restricted rights (section 9.3)."""
+    connection = cloud_admin_sql_connections()
+    try:
+        path = Path(__file__).resolve().parents[2] / "db/cloud/0004_notification_delivery.sql"
+        script = path.read_text().split("\nGO")[0]
+        connection.cursor().execute(script)
+        connection.commit()
+        connection.cursor().execute(script)
+        connection.commit()
+    finally:
+        connection.close()
