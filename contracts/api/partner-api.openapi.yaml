@@ -1,0 +1,234 @@
+openapi: 3.1.0
+info:
+  title: Partner API
+  version: 1.0.0
+  description: |
+    Cloud-zone API for structured partner messages and partner requests.
+    A partner partition is derived from the validated client application, never from a request.
+servers:
+  - url: /
+paths:
+  /partner/v1/messages:
+    post:
+      operationId: submitPartnerMessage
+      security:
+        - partnerBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartnerMessage'
+      responses:
+        '202':
+          description: Message received
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageAccepted'
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/AuthenticationProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        default:
+          $ref: '#/components/responses/InternalProblem'
+  /partner/v1/messages/{messageId}:
+    get:
+      operationId: getPartnerMessageStatus
+      security:
+        - partnerBearer: []
+      parameters:
+        - name: messageId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^msg-[0-9A-HJKMNP-TV-Z]{26}$'
+      responses:
+        '200':
+          description: Message status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageStatus'
+        '401':
+          $ref: '#/components/responses/AuthenticationProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        default:
+          $ref: '#/components/responses/InternalProblem'
+  /partner/v1/requests:
+    get:
+      operationId: listPartnerRequests
+      security:
+        - partnerBearer: []
+      responses:
+        '200':
+          description: Requests addressed to the partner
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PartnerRequestView'
+        '401':
+          $ref: '#/components/responses/AuthenticationProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        default:
+          $ref: '#/components/responses/InternalProblem'
+  /partner/v1/requests/{requestRef}/responses:
+    post:
+      operationId: respondToPartnerRequest
+      security:
+        - partnerBearer: []
+      parameters:
+        - name: requestRef
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartnerResponse'
+      responses:
+        '200':
+          description: Response recorded
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '401':
+          $ref: '#/components/responses/AuthenticationProblem'
+        '403':
+          $ref: '#/components/responses/ForbiddenProblem'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        default:
+          $ref: '#/components/responses/InternalProblem'
+components:
+  securitySchemes:
+    partnerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: App-only Microsoft Entra access token for this partner API.
+  schemas:
+    PartnerMessage:
+      type: object
+      additionalProperties: false
+      required: [type, references, text]
+      properties:
+        type:
+          type: string
+          const: sample-report
+        references:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: string
+            minLength: 1
+            maxLength: 255
+        text:
+          type: string
+          maxLength: 2000
+    MessageAccepted:
+      type: object
+      additionalProperties: false
+      required: [messageId, status]
+      properties:
+        messageId:
+          type: string
+          pattern: '^msg-[0-9A-HJKMNP-TV-Z]{26}$'
+        status:
+          const: received
+    MessageStatus:
+      type: object
+      additionalProperties: false
+      required: [messageId, status]
+      properties:
+        messageId:
+          type: string
+          pattern: '^msg-[0-9A-HJKMNP-TV-Z]{26}$'
+        status:
+          type: string
+          enum: [received, held, accepted, rejected]
+    PartnerRequestView:
+      type: object
+      additionalProperties: false
+      required: [requestRef, code, value, dueDate, expiresAt, state]
+      properties:
+        requestRef:
+          type: string
+          minLength: 1
+          maxLength: 255
+        code:
+          type: string
+        value:
+          type: integer
+        dueDate:
+          type: string
+          format: date
+        expiresAt:
+          type: string
+          format: date-time
+        state:
+          type: string
+    PartnerResponse:
+      type: object
+      additionalProperties: false
+      required: [answer]
+      properties:
+        answer:
+          type: string
+          enum: [accepted, declined]
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+        status:
+          type: integer
+  responses:
+    ValidationProblem:
+      description: Request validation failed
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    AuthenticationProblem:
+      description: Authentication failed
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ForbiddenProblem:
+      description: Partner is not authorised
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFoundProblem:
+      description: Resource not found in this partner partition
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalProblem:
+      description: An internal error occurred
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
