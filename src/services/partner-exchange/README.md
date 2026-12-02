@@ -5,7 +5,7 @@ Cloud-zone backend for the partner API, partitioned per partner.
 | Item | Value |
 | --- | --- |
 | Zone | Cloud |
-| May call | Exchange store partitions; its partner mailbox |
+| May call | Exchange store partitions; the partner mailbox limited to that mailbox |
 | Must not call | Exchange queues; Model endpoints; Other mailboxes |
 | Guidance | [Partner API](../../../docs/10-api-reference.md#106-partner-api-cloud-zone) |
 

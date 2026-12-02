@@ -21,9 +21,8 @@ from critical_path.exchange.dispatcher import DispatchResult, dispatch_pass, rel
 from critical_path.exchange.receiver import receive_pass
 from critical_path.exchange.servicebus import ServiceBusTransport, transport_from_environment
 from critical_path.service import create_app
+from critical_path.telemetry.logging import operations_alert, security_signal
 from fastapi import FastAPI
-from opentelemetry import _logs
-from opentelemetry._logs import SeverityNumber
 
 from exchange_relay.apply import apply_next_entry
 from exchange_relay.reports import expire_requests, periodic_report
@@ -146,19 +145,11 @@ def _log_failure(operation: str, error: Exception) -> None:
 
 
 def _security_event(event_type: str, code: str) -> None:
-    _logs.get_logger("critical_path").emit(
-        severity_number=SeverityNumber.WARN,
-        body="cp.event",
-        attributes={"cp.event_type": event_type, "cp.outcome": code},
-    )
+    security_signal(event_type, code)
 
 
 def _dead_letter_alert() -> None:
-    _logs.get_logger("critical_path").emit(
-        severity_number=SeverityNumber.WARN,
-        body="cp.event",
-        attributes={"cp.event_type": "exchange.dead-lettered"},
-    )
+    operations_alert("exchange.dead-lettered")
 
 
 async def _run(operation: str, function: Callable[[], Any]) -> Any:

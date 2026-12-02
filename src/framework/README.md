@@ -4,7 +4,8 @@ The `critical-path-framework` distribution provides the `critical_path` import p
 The initial skeleton contains `core`, `decision_log`, `telemetry`, `security` and `service`.
 Milestone M3 adds `rules`, `exchange` and the standard workflow, and extends
 `decisions` and `connectors`. M4 completes `agents` with bounded agent execution and
-adds `models`. Their responsibilities and the packages planned for later milestones
+adds `models`. M5 completes `exchange` and adds cloud intake support. Their
+responsibilities and the packages planned for later milestones
 are listed in [section 15.4](../../docs/15-implementation-plan.md#154-framework-packages).
 
 From the repository root, install the workspace and run its checks:
@@ -133,12 +134,35 @@ identifier and version.
 
 ## Exchange
 
+`critical_path.exchange.catalogue` loads the allowlisted message types and their
+schemas. `envelope` builds and validates the bounded CloudEvents profile. Release
+contracts select fields, constrain values and bind opaque references to their
+recipient; `release.check_release` enforces those contracts and per-recipient
+volume limits before a local producer commits its outbox entry.
+
+`outbox` couples production and release-refusal records to the caller's transaction.
+`dispatcher` leases and sends due entries in session order, and records expiry,
+refusal and delivery outcomes. `servicebus` provides the asynchronous transport
+adapter with certificate or workload-identity credentials for the local zone,
+managed identity for the cloud zone, and the development emulator mode for Tier 0.
+`inbox` and `receiver` persist validated receipts before settling queue messages,
+discard unchanged duplicates, refuse changed content and dead-letter exhausted
+processing attempts. `reports` applies cloud transitions and recovers lost final
+reports from periodic reports.
+
 `critical_path.exchange.inbox` receives messages with their source, label, session
 and processing state. A claim takes the oldest due entry of a session under a
 renewable lease, so that the entries of a session are processed in order; the
 completion is fenced on the received state in the transaction of its effect; failed
 entries are retried with back-off and dead-lettered after the attempt limit rather
 than silently discarded.
+
+The cloud intake in `critical_path.agents.cloud_intake` screens each partner
+message before calling the `hello-intake` agent, holds detected or invalid
+messages, and emits a candidate event only after extraction succeeds. Refusals and
+screening holds use `critical_path.telemetry.logging.security_signal`; it emits
+only the fixed `cp.event` body, event type and outcome through the global
+OpenTelemetry logger provider.
 
 ## Agents
 

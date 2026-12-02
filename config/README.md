@@ -15,8 +15,15 @@ Configuration as code: every artefact here is versioned, reviewed and released t
 Configuration never contains secrets, real data or expected results of evaluations.
 The model-role files select a model by role, while `models/register.yaml` records
 reviewed model references and provenance. The local M4 agent is `hello-explorer@1`
-with prompt version `hello-explorer-v1`; its model response is constrained by the
-agent output schemas.
+with prompt version `hello-explorer-v1`; the cloud `hello-intake@1` uses
+`hello-intake-v1` and the cloud `extraction` model role. Their model responses are
+constrained by the agent output schemas.
+
+`exchange/message-types.yaml` is the exchange catalogue and `exchange/partners.yaml`
+is the cloud partner directory. `release-contracts/` contains the outbound release
+contracts and their code lists. Message types refer to their schemas under
+`contracts/exchange/`; partner and release configuration is validated before a
+service becomes ready.
 
 The hello-world rule set uses `effortHours` values from `list_hello_options` and
 `estimate_effort`, and checks the `asOf` field of records from `sample-record`.

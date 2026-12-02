@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -428,6 +429,56 @@ def test_detection_holds_without_calling_the_model(
     assert _event(cloud_admin_sql_connections, message_id, "injection.detected")[1] == (
         "attack-detected"
     )
+
+
+def test_exhausted_budget_commits_workflow_host_event_writer(
+    cloud_sql_connections: Connections,
+    cloud_admin_sql_connections: Factory,
+    partner_messages: Any,
+    intake_dependencies: Any,
+) -> None:
+    partner = new_partner()
+    clock = ManualClock(datetime.now(UTC).replace(microsecond=0))
+    message_id = partner_messages(
+        cloud_sql_connections["partner-exchange"],
+        partner,
+        {"type": "sample-report", "references": ["record-1"], "text": "Partner report"},
+        clock.now(),
+    )
+    intake_dependencies.scripted_model.queue(
+        Content(json.dumps({"references": ["record-1"], "note": "A neutral note."}))
+    )
+    specification = intake_dependencies.settings.specification
+    intake_dependencies.settings = replace(
+        intake_dependencies.settings,
+        specification=replace(
+            specification,
+            budgets=replace(specification.budgets, tokens=1),
+        ),
+    )
+
+    assert (
+        _run(
+            intake_dependencies,
+            connection_factory=cloud_sql_connections["workflow-host"],
+            writer=AuditWriter(clock),
+            clock=clock,
+            partner=partner,
+        )
+        == "held"
+    )
+
+    event = _event(cloud_admin_sql_connections, message_id, "budget.exhausted")
+    assert event is not None
+    assert event[1:3] == ["budget-exhausted", "cloud"]
+    assert json.loads(event[3]) == {"type": "workload", "ref": "workflow-host"}
+    login = _one(cloud_sql_connections["workflow-host"], "SELECT ORIGINAL_LOGIN()")
+    assert login is not None
+    assert _one(
+        cloud_admin_sql_connections,
+        "SELECT unit FROM log.unit_principal WHERE login_name = ?",
+        login[0],
+    ) == ["workflow-host"]
 
 
 def test_invalid_output_is_held_and_stopped_model_retries(
