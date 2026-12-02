@@ -62,7 +62,8 @@ class SqlReferenceLookup:
     def recipient_of(self, reference: str, message_type: str) -> str | None:
         """Return the recorded recipient for the exact reference and type, section 7.7."""
         row = self._cursor.execute(
-            "SELECT recipient FROM ops.released_reference WHERE reference = ? "
+            "SELECT recipient FROM ops.released_reference WITH (READCOMMITTEDLOCK) "
+            "WHERE reference = ? "
             "AND DATALENGTH(reference) = DATALENGTH(CONVERT(nvarchar(255), ?)) "
             "AND message_type COLLATE Latin1_General_100_BIN2 = ? "
             "AND DATALENGTH(message_type) = DATALENGTH(CONVERT(nvarchar(255), ?))",
@@ -117,7 +118,8 @@ def _record_references(
             raise ReleaseRefused("refused:release-reference")
         _lock(cursor, "reference", (reference,))
         row = cursor.execute(
-            "SELECT local_object, recipient, message_type FROM ops.released_reference "
+            "SELECT local_object, recipient, message_type "
+            "FROM ops.released_reference WITH (READCOMMITTEDLOCK) "
             "WHERE reference = ? "
             "AND DATALENGTH(reference) = DATALENGTH(CONVERT(nvarchar(255), ?))",
             reference,
@@ -164,6 +166,7 @@ def produce(
         or not isinstance(message_type, str)
         or not isinstance(source, str)
         or len(source) > 255
+        or not source.startswith("urn:zone:local:")
     ):
         raise ContentFreeError("refused:invalid-arguments")
     try:
@@ -186,8 +189,9 @@ def produce(
     day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     _lock(cursor, "volume", (message_type, recipient, day.date().isoformat()))
     _record_references(cursor, contract, data, recipient, local_objects, now)
+    # Read current committed rows even when the caller uses snapshot isolation.
     count = cursor.execute(
-        "SELECT COUNT_BIG(*) FROM ops.outbox_entry "
+        "SELECT COUNT_BIG(*) FROM ops.outbox_entry WITH (READCOMMITTEDLOCK) "
         "WHERE message_type COLLATE Latin1_General_100_BIN2 = ? "
         "AND DATALENGTH(message_type) = DATALENGTH(CONVERT(nvarchar(255), ?)) "
         "AND recipient COLLATE Latin1_General_100_BIN2 = ? "
