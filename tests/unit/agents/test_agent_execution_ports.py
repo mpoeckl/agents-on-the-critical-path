@@ -138,9 +138,11 @@ def test_model_evidence_and_events_use_resumed_labels(
         case_id="case-1",
         subjects=[],
         clock=ManualClock(NOW),
-        agents={("hello-explorer", 1): SPECIFICATION},
-        model_clients={"reasoning": (Model(fail, model_name), role)},
-        tool_declarations={},
+        agent_runtime=execution.AgentRuntimeConfiguration(
+            agents={("hello-explorer", 1): SPECIFICATION},
+            model_clients={"reasoning": (Model(fail, model_name), role)},
+            tool_declarations={},
+        ),
     )
     assert gateway.calls == [("token-1", "agent"), ("token-2", "agent")]
     assert items[0]["kind"] == "model-interaction"

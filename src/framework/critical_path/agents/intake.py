@@ -14,7 +14,13 @@ from referencing import Registry, Resource
 
 from critical_path.agents.checkpoints import SqlCheckpointStorage
 from critical_path.agents.definitions import WorkflowDefinition, active, reference
-from critical_path.agents.execution import _release_lock, _run_lock, execute_run, register_case
+from critical_path.agents.execution import (
+    AgentRuntimeConfiguration,
+    _release_lock,
+    _run_lock,
+    execute_run,
+    register_case,
+)
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.core.clock import Clock, utc_timestamp
 from critical_path.core.errors import ContentFreeError
@@ -163,6 +169,7 @@ def process_next_entry(
     decision_types: Mapping[tuple[str, int], dict[str, Any]],
     clock: Clock,
     holder: str,
+    agent_runtime: AgentRuntimeConfiguration | None = None,
     source: str | None = None,
     contracts_directory: str | Path = "contracts",
     checkpoint_storage_factory: Callable[[str, str], CheckpointStorage] | None = None,
@@ -379,6 +386,7 @@ def process_next_entry(
             case_id=case_id,
             subjects=subjects,
             clock=clock,
+            agent_runtime=agent_runtime,
             checkpoint_storage_factory=storage_factory,
         )
     return "applied"
@@ -392,6 +400,7 @@ def resume_unfinished(
     definitions: Mapping[tuple[str, int], WorkflowDefinition],
     decision_types: Mapping[tuple[str, int], dict[str, Any]],
     clock: Clock,
+    agent_runtime: AgentRuntimeConfiguration | None = None,
     resume_after_seconds: float = 60,
     checkpoint_storage_factory: Callable[[str, str], CheckpointStorage] | None = None,
 ) -> int:
@@ -468,6 +477,7 @@ def resume_unfinished(
                 case_id=str(current[0]),
                 subjects=subjects,
                 clock=clock,
+                agent_runtime=agent_runtime,
                 checkpoint_storage_factory=storage_factory,
                 _resume_run_id=run_id,
                 _resume_token=token,
