@@ -26,6 +26,9 @@ from critical_path.decision_log import evidence
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import config as decision_config
 from critical_path.decisions import events, expiry, handoffs, readback, recheck, releases
+from critical_path.decisions.notifications import NotificationSettings
+from critical_path.exchange.catalogue import load_message_types
+from critical_path.exchange.release import load_release_contracts
 from critical_path.rules.releases import load_rule_sets
 from critical_path.security.in_cluster import create_service_token_validator
 from critical_path.security.run_tokens import LocalRunTokenKeys
@@ -362,6 +365,7 @@ def create() -> FastAPI:
         readiness_checks=[
             _database_ready,
             lambda: _configuration_ready(app),
+            lambda: not notifications_enabled or app.state.notifications is not None,
             lambda: run_keys is not None,
             lambda: run_token_lifetime_seconds is not None,
         ],
@@ -394,6 +398,30 @@ def create() -> FastAPI:
     app.state.run_token_lifetime_seconds = run_token_lifetime_seconds
     app.state.config_root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     app.state.contracts_dir = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
+    notifications_enabled = os.environ.get("NOTIFICATIONS_ENABLED", "").lower() == "true"
+    app.state.notifications_enabled = notifications_enabled
+    app.state.notifications = None
+    if notifications_enabled:
+        try:
+            catalogue = load_message_types(
+                app.state.config_root / "exchange" / "message-types.yaml",
+                app.state.contracts_dir,
+            )
+            contracts = load_release_contracts(
+                app.state.config_root / "release-contracts", catalogue
+            )
+            item = catalogue.type("org.example.exchange.notification-request.v1")
+            if (
+                item.direction != "local-to-cloud"
+                or not item.request
+                or item.release_contract not in contracts
+            ):
+                raise ValueError
+            app.state.notifications = NotificationSettings(
+                catalogue, contracts, "urn:zone:local:boundary-gateway"
+            )
+        except (OSError, ValueError, KeyError):
+            pass
     connector_url = os.environ.get("CONNECTOR_HOST_URL")
     connector_token_file = os.environ.get("CONNECTOR_HOST_TOKEN_FILE")
     app.state.connector_client = (
