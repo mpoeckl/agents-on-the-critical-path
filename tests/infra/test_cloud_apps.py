@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ENVIRONMENT = ROOT / "infra/cloud-zone/modules/apps-environment.bicep"
 DNS = ROOT / "infra/cloud-zone/modules/apps-dns.bicep"
 IDENTITIES = ROOT / "infra/cloud-zone/modules/identities.bicep"
+APPS = ROOT / "infra/cloud-zone/modules/apps.bicep"
 
 
 def test_environment_and_private_dns_template() -> None:
@@ -114,3 +115,36 @@ def test_identity_roles_are_scoped_to_resources() -> None:
         assert role_id in compiled
     assert "l2c-" in compiled
     assert "c2l-" in compiled
+
+
+def test_workers_mount_released_configuration() -> None:
+    """Sections 8.2 and 8.3 mount released configuration into private workers."""
+    bicep = require_tool("bicep")
+    result = subprocess.run(
+        [bicep, "build", "--stdout", str(APPS)],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    template = json.loads(result.stdout)
+    expected = {
+        "catalogue": "config/exchange/message-types.yaml",
+        "model": "config/models/cloud-inner-loop.yaml",
+        "chatProfile": "config/models/profiles/chat-tools-structured-v1.yaml",
+        "embeddingsProfile": "config/models/profiles/embeddings-v1.yaml",
+        "agent": "config/agents/hello-intake-1.yaml",
+        "prompt": "config/agents/prompts/hello-intake-v1.txt",
+    }
+    for variable, path in expected.items():
+        assert template["variables"][variable] == (ROOT / path).read_text(encoding="utf-8")
+    app = template["resources"]["apps"]
+    assert app["type"] == "Microsoft.App/containerApps"
+    assert app["condition"] == "[parameters('deployApps')]"
+    assert app["identity"]["type"] == "UserAssigned"
+    assert app["properties"]["workloadProfileName"] == "Consumption"
+    assert "ingress" not in app["properties"]["configuration"]
+    assert app["properties"]["template"]["scale"] == {"minReplicas": 1, "maxReplicas": 1}
+    container = app["properties"]["template"]["containers"][0]
+    assert "imageReference" in container["image"]
+    assert "Authentication=ActiveDirectoryMSI" in container["env"]
+    assert "OTEL_SDK_DISABLED" in container["env"]

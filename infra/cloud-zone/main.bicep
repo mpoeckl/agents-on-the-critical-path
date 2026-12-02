@@ -23,6 +23,12 @@ param privateDnsZoneIds object
 param logAnalyticsWorkspaceId string
 param registryId string
 param queueIds object
+param registryLoginServer string
+param serviceBusHost string
+param images object
+param deployApps bool
+param cloudModelEnvironment string
+param notificationLinkBase string
 param sqlSkuName string
 param sqlAutoPauseDelayMinutes int
 param zoneRedundant bool
@@ -157,6 +163,27 @@ module platformRoles 'modules/identities.bicep' = {
     sqlAdminPrincipalId: sqlAdmin.properties.principalId
   }
   dependsOn: [data]
+}
+
+module apps 'modules/apps.bicep' = {
+  name: 'cloud-apps'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    environmentName: appsEnvironment.outputs.appsEnvironmentName
+    unitIdentities: identities.outputs.unitIdentities
+    images: images
+    deployApps: deployApps
+    registryLoginServer: registryLoginServer
+    sqlServerFqdn: data.outputs.sqlServerFqdn
+    sqlDatabaseName: data.outputs.sqlDatabaseName
+    serviceBusHost: serviceBusHost
+    cloudModelEnvironment: cloudModelEnvironment
+    contentSafetyEndpoint: ai.outputs.contentSafetyEndpoint
+    notificationLinkBase: notificationLinkBase
+    tags: tags
+  }
+  dependsOn: [cloudRoles, platformRoles]
 }
 
 output cloudVnetId string = network.outputs.cloudVnetId
