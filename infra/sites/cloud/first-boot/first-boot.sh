@@ -116,6 +116,11 @@ download 'https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifes
   "$work/operator-crds.yaml"
 sed -i 's|quay.io/tigera/operator:v1.44.1|quay.io/tigera/operator@sha256:6ab9a5d52aa88bda4279605c40c6fd4b722007f10d683cd8324fd9fbe1b68969|' \
   "$work/tigera-operator.yaml"
+grep -Fq 'quay.io/tigera/operator@sha256:6ab9a5d52aa88bda4279605c40c6fd4b722007f10d683cd8324fd9fbe1b68969' \
+  "$work/tigera-operator.yaml"
+if grep -Fq 'quay.io/tigera/operator:' "$work/tigera-operator.yaml"; then
+  false
+fi
 ok
 
 vault_secret() {

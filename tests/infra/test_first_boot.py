@@ -417,6 +417,12 @@ if name == "curl":
         output.write_text(json.dumps({"access_token": os.environ["FAKE_TOKEN"]}))
     elif "vault.json" in str(output):
         output.write_text(json.dumps({"value": os.environ["FAKE_VALUE"]}))
+    elif output.name == "tigera-operator.yaml":
+        mode = os.environ.get("OPERATOR_MANIFEST")
+        tag = "v1.44.2" if mode == "mismatch" else "v1.44.1"
+        manifest = "image: quay.io/tigera/operator:" + tag + "\\n"
+        if mode == "mixed": manifest += "image: quay.io/tigera/operator:v1.44.2\\n"
+        output.write_text(manifest)
     else: output.write_text("download")
 elif name == "gpg":
     if "--show-keys" in args: print("fpr:::::::::BC528686B50D79E339D3721CEB3E94ADBE1229CF:")
@@ -533,4 +539,23 @@ def test_wrong_download_checksum_stops_boot(
         "first-boot: tools failed",
     ]
     assert result.stderr == ""
+    assert not list((root / "run").glob("critical-path.*"))
+
+
+@pytest.mark.parametrize("manifest", ["mismatch", "mixed"])
+def test_unexpected_operator_tag_stops_boot(
+    boot_node: tuple[Path, dict[str, str]], manifest: str
+) -> None:
+    root, env = boot_node
+    result = run_boot(env | {"OPERATOR_MANIFEST": manifest})
+    assert result.returncode != 0
+    assert result.stdout.splitlines() == [
+        "first-boot: metadata-block started",
+        "first-boot: metadata-block ok",
+        "first-boot: tools started",
+        "first-boot: tools failed",
+    ]
+    assert result.stderr == ""
+    commands = Path(env["FAKE_BOOT_STATE"]).joinpath("commands").read_text()
+    assert '"kubectl"' not in commands
     assert not list((root / "run").glob("critical-path.*"))
