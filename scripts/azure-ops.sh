@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Allowlisted Azure operations of the build, called by the "Azure operations" workflow.
 # The only input is the first line of a comment of the repository owner; anything outside
-# the allowlist is refused. The current operations are read-only; deployment, test and
-# teardown operations are added here, so that the workflow itself stays unchanged.
+# the allowlist is refused. The current operations are read-only on Azure; deployment, test
+# and teardown operations are added here, so that the workflow itself stays unchanged.
+# model-digests pulls container images and models only on the runner, for pinning.
 set -euo pipefail
 
 input="${1:-}"
@@ -29,6 +30,7 @@ Commands (read-only):
 - `/azure models <region>`: small Azure OpenAI models (mini, nano) and embedding models available in the region
 - `/azure rg`: resources in the test resource group
 - `/azure deployments`: deployments in the test resource group, with the errors of failed ones
+- `/azure model-digests <ollama-image-tag> <model> [<model> ...]`: pulls the Ollama image and the models on the runner (nothing on Azure) and prints their digests, for pinning in the inner loop and the model register
 EOF
     ;;
 
@@ -103,6 +105,36 @@ EOF
         --query "[?properties.provisioningState=='Failed'].properties.statusMessage.error.message | [0:20]" -o tsv \
         | sed 's/^/- /'
     done
+    ;;
+
+  model-digests)
+    tag="${words[2]:-}"
+    [[ "$tag" =~ ^[0-9a-z][0-9a-z._-]{0,40}$ ]] && [ "${#words[@]}" -ge 4 ] || {
+      echo "Usage: /azure model-digests <ollama-image-tag> <model> [<model> ...]"
+      exit 1
+    }
+    for m in "${words[@]:3}"; do
+      [[ "$m" =~ ^[a-z0-9][a-z0-9._-]{0,63}(:[a-z0-9][a-z0-9._-]{0,63})?$ ]] || { echo "Invalid model name."; exit 1; }
+    done
+    name="model-digests-$$"
+    docker pull -q "ollama/ollama:${tag}" > /dev/null
+    docker run -d --rm --name "$name" -e OLLAMA_DEBUG=0 -p 127.0.0.1:11434:11434 "ollama/ollama:${tag}" > /dev/null
+    trap 'docker rm -f "$name" > /dev/null 2>&1 || true' EXIT
+    for _ in $(seq 1 60); do
+      curl -fsS http://127.0.0.1:11434/api/version > /dev/null 2>&1 && break
+      sleep 2
+    done
+    echo '```text'
+    echo "Image: $(docker image inspect --format '{{index .RepoDigests 0}}' "ollama/ollama:${tag}")"
+    echo "Version: $(curl -fsS http://127.0.0.1:11434/api/version | jq -r .version)"
+    for m in "${words[@]:3}"; do
+      status=$(curl -fsS --max-time 900 http://127.0.0.1:11434/api/pull \
+        -d "{\"model\": \"${m}\", \"stream\": false}" | jq -r '.status // "failed"')
+      echo "Pull ${m}: ${status}"
+    done
+    curl -fsS http://127.0.0.1:11434/api/tags | jq -r '.models[]
+      | "\(.name) sha256:\(.digest) size=\(.size) format=\(.details.format) quantisation=\(.details.quantization_level) parameters=\(.details.parameter_size) family=\(.details.family)"'
+    echo '```'
     ;;
 
   *)

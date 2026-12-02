@@ -8,7 +8,7 @@ Scripts for deployment, verification and teardown of the reference implementatio
 | `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), removes them and their volumes (`down`), or prints shell exports for the test settings (`env`) |
-| `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner |
+| `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner, and the digests of the inner-loop model server and models, pulled only on the runner for pinning |
 
 `dev-setup.sh` installs missing Ubuntu libraries needed by `mssql-python` and
 pulls the inner-loop images when Docker is available. `ci.sh` checks those
