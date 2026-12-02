@@ -128,6 +128,8 @@ def _run(
     inbox_error: Exception | None = None,
     events: list[str] | None = None,
     callback: Callable[[str, str], None] | None = None,
+    zone: str = "local",
+    unit: str = "boundary-gateway",
 ) -> tuple[Any, list[str], FakeWriter]:
     import critical_path.exchange.receiver as receiver
 
@@ -156,8 +158,8 @@ def _run(
         connection_factory,  # type: ignore[arg-type]
         transport,  # type: ignore[arg-type]
         CATALOGUE,
-        zone="local",
-        unit="boundary-gateway",
+        zone=zone,
+        unit=unit,
         queue=message.queue,
         writer=writer,  # type: ignore[arg-type]
         clock=ManualClock(NOW),
@@ -180,6 +182,22 @@ def test_received_receipt_commits_before_completing(
     assert received.message_id is not None
     assert received.evidence == ("sha256:" + "a" * 64,)
     assert "evidence" in events
+
+
+def test_cloud_records_use_the_exchange_relay_workload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = _message(encode(_candidate()))
+    result, _, writer = _run(
+        monkeypatch,
+        message=message,
+        zone="cloud",
+        unit="exchange-relay",
+    )
+
+    assert result.received == 1
+    assert writer.records[0].zone == "cloud"
+    assert writer.records[0].actor == {"type": "workload", "ref": "exchange-relay"}
 
 
 def test_duplicate_is_audited_and_completed_without_security_event(
@@ -228,6 +246,26 @@ def test_refusal_commits_before_security_event_and_dead_letter(
     assert events.index("security:exchange.refused:refused:envelope") < events.index(
         "dead-letter:refused:envelope"
     )
+
+
+def test_failed_security_signal_does_not_leave_the_refusal_locked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    def fail_security_signal(event: str, code: str) -> None:
+        raise RuntimeError("private message content")
+
+    with pytest.raises(ContentFreeError) as error:
+        _run(
+            monkeypatch,
+            message=_message(b"invalid"),
+            events=events,
+            callback=fail_security_signal,
+        )
+
+    assert "private message content" not in str(error.value)
+    assert events.index("commit") < events.index("dead-letter:refused:envelope")
 
 
 def test_conflict_rolls_back_receipt_before_recording_refusal(

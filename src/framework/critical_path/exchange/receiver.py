@@ -19,8 +19,8 @@ from critical_path.decision_log.evidence import put
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange import inbox
-from critical_path.exchange.catalogue import MessageCatalogue
-from critical_path.exchange.envelope import EnvelopeRefused, check
+from critical_path.exchange.catalogue import MessageCatalogue, MessageType
+from critical_path.exchange.envelope import CheckedMessage, EnvelopeRefused, check
 from critical_path.exchange.servicebus import ReceivedMessage, ServiceBusTransport
 
 
@@ -143,19 +143,22 @@ def _raise_security_event(
             ),
         ),
     )
+    event_error: ContentFreeError | None = None
     if on_security_event is not None:
         try:
             on_security_event("exchange.refused", code)
-        except ContentFreeError:
-            raise
+        except ContentFreeError as error:
+            event_error = error
         except Exception:
-            raise ContentFreeError("exchange-unavailable") from None
+            event_error = ContentFreeError("exchange-unavailable")
     try:
         transport.dead_letter(message, reason=code)
     except ContentFreeError:
         raise
     except Exception:
         raise ContentFreeError("exchange-unavailable") from None
+    if event_error is not None:
+        raise event_error
 
 
 def _expired(envelope: dict[str, Any], now: datetime) -> bool:
@@ -273,8 +276,8 @@ def receive_pass(
             cursor: Cursor,
             *,
             envelope: dict[str, Any] = envelope,
-            checked: Any = checked,
-            message_type: Any = message_type,
+            checked: CheckedMessage = checked,
+            message_type: MessageType = message_type,
             message: ReceivedMessage = message,
             now: datetime = now,
             correlation_id: str | None = correlation_id,
