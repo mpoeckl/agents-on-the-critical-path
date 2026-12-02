@@ -1,0 +1,7 @@
+authorization:
+  resourceAttributes:
+    namespace: model-serving
+    apiVersion: v1
+    resource: services
+    subresource: proxy
+    name: model-embedding

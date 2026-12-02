@@ -1,0 +1,48 @@
+{
+  "models": [
+    {
+      "role": "reasoning",
+      "repository": "Qwen/Qwen2.5-1.5B-Instruct",
+      "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "servedName": "qwen2.5-1.5b-instruct",
+      "directory": "qwen2.5-1.5b-instruct",
+      "license": "Apache-2.0",
+      "files": [
+        {"path": "config.json"},
+        {"path": "generation_config.json"},
+        {"path": "merges.txt"},
+        {
+          "path": "model.safetensors",
+          "sha256": "dd924a11b4c220f385b51ffa522daea7c9f3d850e31b162bb5661df483c6d3ee"
+        },
+        {"path": "tokenizer.json"},
+        {"path": "tokenizer_config.json"},
+        {"path": "vocab.json"}
+      ]
+    },
+    {
+      "role": "embedding",
+      "repository": "sentence-transformers/all-MiniLM-L6-v2",
+      "revision": "c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+      "servedName": "all-minilm-l6-v2",
+      "directory": "all-minilm-l6-v2",
+      "license": "Apache-2.0",
+      "dimensions": 384,
+      "files": [
+        {"path": "config.json"},
+        {"path": "config_sentence_transformers.json"},
+        {"path": "modules.json"},
+        {"path": "sentence_bert_config.json"},
+        {"path": "special_tokens_map.json"},
+        {"path": "tokenizer.json"},
+        {"path": "tokenizer_config.json"},
+        {"path": "vocab.txt"},
+        {"path": "1_Pooling/config.json"},
+        {
+          "path": "model.safetensors",
+          "sha256": "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: model-serving
+resources:
+- workloads.yaml
+- services.yaml
+configMapGenerator:
+- name: model-manifest
+  files:
+  - models.json
+  options:
+    annotations:
+      kustomize.toolkit.fluxcd.io/substitute: disabled
+- name: model-fetch-script
+  files:
+  - fetch.py
+  options:
+    annotations:
+      kustomize.toolkit.fluxcd.io/substitute: disabled
+- name: model-verify-script
+  files:
+  - verify.py
+  options:
+    annotations:
+      kustomize.toolkit.fluxcd.io/substitute: disabled
+- name: model-reasoning-proxy-config
+  files:
+  - proxy-config.yaml
+  options:
+    annotations:
+      kustomize.toolkit.fluxcd.io/substitute: disabled
+- name: model-embedding-proxy-config
+  files:
+  - proxy-embedding-config.yaml
+  options:
+    annotations:
+      kustomize.toolkit.fluxcd.io/substitute: disabled
+images:
+- name: thirdparty/vllm-openai-cpu
+  newName: ${SITE_REGISTRY}/thirdparty/vllm-openai-cpu
+  digest: sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
+- name: thirdparty/kube-rbac-proxy
+  newName: ${SITE_REGISTRY}/thirdparty/kube-rbac-proxy
+  digest: sha256:bb7c6fbfbb00cc2892e97fd102b8f01eb19eef09ce216385a7cf68ea7a9e7fac

@@ -1,0 +1,591 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: model-fetch
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: model-fetch
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: model-serving
+    spec:
+      restartPolicy: Never
+      serviceAccountName: default
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+      - name: registry-pull
+      nodeSelector:
+        ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_NODE_POOL_LABELS_APP_VALUE}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: fetch
+        image: thirdparty/vllm-openai-cpu
+        command:
+        - python
+        - /config/fetch.py
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: model-weights
+          mountPath: /models
+        - name: model-manifest
+          mountPath: /config/models.json
+          subPath: models.json
+          readOnly: true
+        - name: fetch-script
+          mountPath: /config/fetch.py
+          subPath: fetch.py
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+      volumes:
+      - name: model-weights
+        persistentVolumeClaim:
+          claimName: model-weights
+      - name: model-manifest
+        configMap:
+          name: model-manifest
+      - name: fetch-script
+        configMap:
+          name: model-fetch-script
+      - name: scratch
+        emptyDir: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-reasoning
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: model-reasoning
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: model-reasoning
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: model-serving
+    spec:
+      serviceAccountName: model-proxy
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+      - name: registry-pull
+      nodeSelector:
+        ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_NODE_POOL_LABELS_APP_VALUE}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: verify
+        image: thirdparty/vllm-openai-cpu
+        command:
+        - python
+        - /config/verify.py
+        - reasoning
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: model-weights
+          mountPath: /models
+          readOnly: true
+        - name: model-manifest
+          mountPath: /config/models.json
+          subPath: models.json
+          readOnly: true
+        - name: verify-script
+          mountPath: /config/verify.py
+          subPath: verify.py
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+      containers:
+      - name: vllm
+        image: thirdparty/vllm-openai-cpu
+        command:
+        - vllm
+        - serve
+        - /models/qwen2.5-1.5b-instruct
+        - --host
+        - 127.0.0.1
+        - --port
+        - "8000"
+        - --served-model-name
+        - qwen2.5-1.5b-instruct
+        - --generation-config
+        - vllm
+        - --dtype
+        - bfloat16
+        - --max-model-len
+        - "8192"
+        - --enable-auto-tool-choice
+        - --tool-call-parser
+        - hermes
+        env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: TRANSFORMERS_OFFLINE
+          value: "1"
+        - name: VLLM_NO_USAGE_STATS
+          value: "1"
+        - name: DO_NOT_TRACK
+          value: "1"
+        - name: HOME
+          value: /tmp/home
+        - name: HF_HOME
+          value: /tmp/hf
+        - name: VLLM_CACHE_ROOT
+          value: /tmp/vllm
+        - name: XDG_CACHE_HOME
+          value: /tmp/xdg
+        - name: TORCHINDUCTOR_CACHE_DIR
+          value: /tmp/torchinductor
+        - name: TRITON_CACHE_DIR
+          value: /tmp/triton
+        - name: TORCH_EXTENSIONS_DIR
+          value: /tmp/torch-extensions
+        - name: VLLM_CPU_KVCACHE_SPACE
+          value: "2"
+        - name: VLLM_CPU_OMP_THREADS_BIND
+          value: nobind
+        - name: OMP_NUM_THREADS
+          value: "3"
+        ports:
+        - name: vllm
+          containerPort: 8000
+          protocol: TCP
+        resources:
+          requests:
+            cpu: "3"
+            memory: 10Gi
+          limits:
+            cpu: "4"
+            memory: 10Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: model-weights
+          mountPath: /models
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+        - name: shm
+          mountPath: /dev/shm
+        startupProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
+          periodSeconds: 10
+          failureThreshold: 90
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
+          periodSeconds: 10
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
+          periodSeconds: 20
+      - name: proxy
+        image: thirdparty/kube-rbac-proxy
+        args:
+        - --secure-listen-address=0.0.0.0:8443
+        - --upstream=http://127.0.0.1:8000/
+        - --config-file=/etc/kube-rbac-proxy/proxy-config.yaml
+        - --auth-token-audiences=model-serving
+        - --tls-cert-file=/var/run/tls/tls.crt
+        - --tls-private-key-file=/var/run/tls/tls.key
+        - --tls-reload-interval=1m
+        - --proxy-endpoints-port=9090
+        ports:
+        - name: https
+          containerPort: 8443
+          protocol: TCP
+        - name: proxy-health
+          containerPort: 9090
+          protocol: TCP
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: proxy-config
+          mountPath: /etc/kube-rbac-proxy
+          readOnly: true
+        - name: tls
+          mountPath: /var/run/tls
+          readOnly: true
+        - name: api-token
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: proxy-health
+            scheme: HTTPS
+          periodSeconds: 10
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: proxy-health
+            scheme: HTTPS
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: proxy-health
+            scheme: HTTPS
+      volumes:
+      - name: model-weights
+        persistentVolumeClaim:
+          claimName: model-weights
+      - name: model-manifest
+        configMap:
+          name: model-manifest
+      - name: verify-script
+        configMap:
+          name: model-verify-script
+      - name: proxy-config
+        configMap:
+          name: model-reasoning-proxy-config
+      - name: tls
+        secret:
+          secretName: model-reasoning-tls
+          defaultMode: 288
+      - name: api-token
+        projected:
+          defaultMode: 292
+          sources:
+          - serviceAccountToken:
+              expirationSeconds: 3600
+              path: token
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+      - name: scratch
+        emptyDir: {}
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-embedding
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: model-embedding
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: model-embedding
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: model-serving
+    spec:
+      serviceAccountName: model-proxy
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+      - name: registry-pull
+      nodeSelector:
+        ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_NODE_POOL_LABELS_APP_VALUE}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: verify
+        image: thirdparty/vllm-openai-cpu
+        command:
+        - python
+        - /config/verify.py
+        - embedding
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: model-weights
+          mountPath: /models
+          readOnly: true
+        - name: model-manifest
+          mountPath: /config/models.json
+          subPath: models.json
+          readOnly: true
+        - name: verify-script
+          mountPath: /config/verify.py
+          subPath: verify.py
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+      containers:
+      - name: vllm
+        image: thirdparty/vllm-openai-cpu
+        command:
+        - vllm
+        - serve
+        - /models/all-minilm-l6-v2
+        - --host
+        - 127.0.0.1
+        - --port
+        - "8000"
+        - --served-model-name
+        - all-minilm-l6-v2
+        - --generation-config
+        - vllm
+        - --runner
+        - pooling
+        env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: TRANSFORMERS_OFFLINE
+          value: "1"
+        - name: VLLM_NO_USAGE_STATS
+          value: "1"
+        - name: DO_NOT_TRACK
+          value: "1"
+        - name: HOME
+          value: /tmp/home
+        - name: HF_HOME
+          value: /tmp/hf
+        - name: VLLM_CACHE_ROOT
+          value: /tmp/vllm
+        - name: XDG_CACHE_HOME
+          value: /tmp/xdg
+        - name: TORCHINDUCTOR_CACHE_DIR
+          value: /tmp/torchinductor
+        - name: TRITON_CACHE_DIR
+          value: /tmp/triton
+        - name: TORCH_EXTENSIONS_DIR
+          value: /tmp/torch-extensions
+        - name: VLLM_CPU_KVCACHE_SPACE
+          value: "1"
+        - name: VLLM_CPU_OMP_THREADS_BIND
+          value: nobind
+        - name: OMP_NUM_THREADS
+          value: "1"
+        ports:
+        - name: vllm
+          containerPort: 8000
+          protocol: TCP
+        resources:
+          requests:
+            cpu: 500m
+            memory: 2Gi
+          limits:
+            cpu: "1"
+            memory: 3Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: model-weights
+          mountPath: /models
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+        - name: shm
+          mountPath: /dev/shm
+        startupProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
+          periodSeconds: 10
+          failureThreshold: 90
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
+          periodSeconds: 10
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
+          periodSeconds: 20
+      - name: proxy
+        image: thirdparty/kube-rbac-proxy
+        args:
+        - --secure-listen-address=0.0.0.0:8443
+        - --upstream=http://127.0.0.1:8000/
+        - --config-file=/etc/kube-rbac-proxy/proxy-embedding-config.yaml
+        - --auth-token-audiences=model-serving
+        - --tls-cert-file=/var/run/tls/tls.crt
+        - --tls-private-key-file=/var/run/tls/tls.key
+        - --tls-reload-interval=1m
+        - --proxy-endpoints-port=9090
+        ports:
+        - name: https
+          containerPort: 8443
+          protocol: TCP
+        - name: proxy-health
+          containerPort: 9090
+          protocol: TCP
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: proxy-config
+          mountPath: /etc/kube-rbac-proxy
+          readOnly: true
+        - name: tls
+          mountPath: /var/run/tls
+          readOnly: true
+        - name: api-token
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: proxy-health
+            scheme: HTTPS
+          periodSeconds: 10
+          failureThreshold: 30
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: proxy-health
+            scheme: HTTPS
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: proxy-health
+            scheme: HTTPS
+      volumes:
+      - name: model-weights
+        persistentVolumeClaim:
+          claimName: model-weights
+      - name: model-manifest
+        configMap:
+          name: model-manifest
+      - name: verify-script
+        configMap:
+          name: model-verify-script
+      - name: proxy-config
+        configMap:
+          name: model-embedding-proxy-config
+      - name: tls
+        secret:
+          secretName: model-embedding-tls
+          defaultMode: 288
+      - name: api-token
+        projected:
+          defaultMode: 292
+          sources:
+          - serviceAccountToken:
+              expirationSeconds: 3600
+              path: token
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+      - name: scratch
+        emptyDir: {}
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Gi
