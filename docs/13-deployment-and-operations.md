@@ -98,7 +98,7 @@ Changes that affect safety-relevant functions also pass the operator's own modif
 | --- | --- |
 | Agent step off | The workflow uses the rules-only flow where the decision type enables it; otherwise runs submit a proposal version without options, which is escalated as having no supported option |
 | R3 off | No action request is sent after the change; open actions are cancelled. A request sent before the change can still be accepted and is then cancelled or expires |
-| Intake paused | Partner messages wait in the cloud zone until their time to live expires |
+| Intake paused | Candidate events wait in the inbox of the local zone and are processed after intake resumes; the cloud zone does not know the switch and keeps screening partner messages and sending their candidate events |
 | Decision type suspended | No new proposals; open decisions can still be decided or expire |
 
 ## 13.5 Resilience and recovery
