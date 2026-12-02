@@ -107,8 +107,8 @@ def test_tenant_keys_are_fetched_and_cached(key_pair: tuple[Any, Any]) -> None:
 @pytest.mark.parametrize(
     "token_kwargs",
     [
-        {"exp": datetime.now(UTC) - timedelta(minutes=1)},
-        {"nbf": datetime.now(UTC) + timedelta(minutes=1)},
+        {"exp": timedelta(minutes=-1)},
+        {"nbf": timedelta(minutes=1)},
         {"audience": "api://another-api"},
         {"issuer": "https://another-issuer.test"},
     ],
@@ -118,6 +118,10 @@ def test_invalid_time_audience_and_issuer_are_refused(
     token_kwargs: dict[str, Any],
 ) -> None:
     private_key, public_key = key_pair
+    token_kwargs = {
+        key: datetime.now(UTC) + value if isinstance(value, timedelta) else value
+        for key, value in token_kwargs.items()
+    }
 
     with pytest.raises(ContentFreeError) as error:
         token = make_token(private_key, **token_kwargs)
