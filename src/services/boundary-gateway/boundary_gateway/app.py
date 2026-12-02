@@ -106,6 +106,9 @@ def _configuration() -> tuple[_Settings | None, bool]:
         if not os.environ.get("DATABASE_CONNECTION_STRING", "").strip():
             raise ValueError
         _integer("DATABASE_LOGIN_TIMEOUT_SECONDS", "5")
+        mode = os.environ.get("EXCHANGE_CREDENTIAL", "certificate")
+        if mode not in {"certificate", "workload-identity"}:
+            raise ValueError
         connection_string = os.environ.get("SERVICEBUS_CONNECTION_STRING", "")
         if connection_string:
             if not any(
@@ -114,9 +117,6 @@ def _configuration() -> tuple[_Settings | None, bool]:
             ):
                 raise ValueError
         else:
-            mode = os.environ.get("EXCHANGE_CREDENTIAL", "certificate")
-            if mode not in {"certificate", "workload-identity"}:
-                raise ValueError
             credential_setting = (
                 "EXCHANGE_CERTIFICATE_PATH"
                 if mode == "certificate"
