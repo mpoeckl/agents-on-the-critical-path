@@ -1,0 +1,23 @@
+profile: chat-tools-structured-v1
+operation: chat-tools-structured
+schemaSubset:
+  - type
+  - properties
+  - required
+  - additionalProperties
+  - items
+  - enum
+  - const
+  - minItems
+  - maxItems
+  - minLength
+  - maxLength
+  - pattern
+  - minimum
+  - maximum
+  - description
+  - $defs
+  - $ref
+  - anyOf
+parallelToolCalls: false
+outputLimitParameter: max_tokens
