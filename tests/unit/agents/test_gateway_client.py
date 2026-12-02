@@ -94,12 +94,33 @@ def test_invoke_sends_run_binding_and_arguments(token):
     assert json.loads(requests[0].content) == {"arguments": {"objectIds": ["case-object"]}}
 
 
+def test_invoke_sends_agent_origin(token):
+    requests = []
+    answer = {"tool": "read", "records": [], "resultHash": "sha256:" + "a" * 64}
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, json=answer)
+
+    gateway = ToolGatewayClient(
+        "https://gateway",
+        "unused",
+        client=httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+    run_token = "test-run"  # noqa: S105
+    gateway.invoke("read", {}, run_token=run_token, origin="agent")
+
+    assert json.loads(requests[0].content) == {"arguments": {}, "origin": "agent"}
+
+
 @pytest.mark.parametrize(
     ("status", "body", "code"),
     [
         (401, {}, "authentication-failed"),
         (403, {"type": "urn:problem:refused:manifest"}, "refused:manifest"),
         (404, {"type": "urn:problem:not-found"}, "not-found"),
+        (409, {"type": "urn:problem:budget-exhausted"}, "budget-exhausted"),
+        (409, {"type": "urn:problem:refused:data-class"}, "refused:data-class"),
         (503, {}, "tools-unavailable"),
     ],
 )

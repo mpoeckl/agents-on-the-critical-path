@@ -13,7 +13,7 @@ if [ -f pyproject.toml ]; then
   uv run ruff check .
   uv run ruff format --check .
   uv run mypy src/framework src/services
-  uv run pytest -m "not integration" -q
+  uv run pytest -m "not integration and not model" -q
 
   if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
     for service in decision-service connector-host action-executor tool-gateway workflow-host; do

@@ -148,12 +148,22 @@ class ToolGatewayClient:
         except (httpx.HTTPError, OSError, ValueError, TypeError, ValidationError):
             raise ContentFreeError("validation-unavailable") from None
 
-    def invoke(self, tool: str, arguments: dict[str, Any], *, run_token: str) -> dict[str, Any]:
+    def invoke(
+        self,
+        tool: str,
+        arguments: dict[str, Any],
+        *,
+        run_token: str,
+        origin: str | None = None,
+    ) -> dict[str, Any]:
         """Invoke a run-bound tool through the gateway under sections 4.6 and 10.7."""
         try:
+            body: dict[str, Any] = {"arguments": arguments}
+            if origin is not None:
+                body["origin"] = origin
             response = self._client.post(
                 f"{self._base_url}/internal/v1/tools/{quote(tool, safe='')}",
-                json={"arguments": arguments},
+                json=body,
                 headers={"Run-Token": run_token},
                 auth=self._auth,
                 follow_redirects=False,

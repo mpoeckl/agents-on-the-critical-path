@@ -29,5 +29,22 @@ services:
       sql:
         condition: service_healthy
 
+  model:
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    profiles: ["model"]
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_DEBUG: "0"
+    ports:
+      - "127.0.0.1:11434:11434"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    volumes:
+      - model-data:/root/.ollama
+
 volumes:
   sql-data:
+  model-data:
