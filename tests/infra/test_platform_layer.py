@@ -37,6 +37,7 @@ EXPECTED_OUTPUTS = {
     "buildIdentityId",
     "buildIdentityPrincipalId",
     "buildIdentityClientId",
+    "buildMachineName",
     "releaseSigningKeyName",
     "platformSigningKeyName",
     "logAnalyticsWorkspaceId",
@@ -54,6 +55,8 @@ REQUIRED_PARAMETERS = {
     "tags",
     "keyVaultPurgeProtection",
     "pullTokenRepositories",
+    "buildMachineSize",
+    "buildMachineImage",
 }
 
 
@@ -147,6 +150,13 @@ def test_platform_parameter_file_uses_environment_and_disables_test_purge_protec
     assert parameters["privateEndpointSubnetPrefix"]["value"] == "10.40.0.0/24"
     assert parameters["buildSubnetPrefix"]["value"] == "10.40.1.0/27"
     assert parameters["resolverInboundSubnetPrefix"]["value"] == "10.40.1.32/28"
+    assert parameters["buildMachineSize"]["value"] == "Standard_D4s_v6"
+    assert parameters["buildMachineImage"]["value"] == {
+        "publisher": "Canonical",
+        "offer": "ubuntu-24_04-lts",
+        "sku": "server",
+        "version": "24.04.202411150",
+    }
 
 
 @pytest.fixture
@@ -166,6 +176,13 @@ if output is None:
         "parameters": {
             "location": {"value": os.environ["AZURE_LOCATION"]},
             "generation": {"value": os.environ["CP_GENERATION"]},
+            "buildMachineSize": {"value": "Standard_D4s_v6"},
+            "buildMachineImage": {"value": {
+                "publisher": "Canonical",
+                "offer": "ubuntu-24_04-lts",
+                "sku": "server",
+                "version": "24.04.202411150",
+            }},
         }
     }
     output = json.dumps({"parametersJson": json.dumps(parameters)})
@@ -222,6 +239,8 @@ case "$1 $2 $3" in
     printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
     ;;
   "stack group delete") exit 0 ;;
+  "vm get-instance-view "*) printf '%s\\n' "${AZ_VM_STATE:-PowerState/running}" ;;
+  "vm deallocate "*) [ "${AZ_DEALLOCATE_FAIL:-0}" != 1 ] || exit 1 ;;
   "resource show "*) printf '%s\\n' "ResourceNotFound" >&2; exit 1 ;;
   "acr token credential")
     printf '%s\\n' '{"passwords":[{"name":"password1","value":"fake-password"}]}'
@@ -253,6 +272,7 @@ esac
                 },
                 "registryLoginServer": {"value": "crcpabc12345.azurecr.io"},
                 "pullTokenName": {"value": "site-pull"},
+                "buildMachineName": {"value": "vm-cp-build"},
             }
         ),
         "AZ_WHATIF": json.dumps(
@@ -325,6 +345,8 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
     ]
     assert parameters["location"]["value"] == "swedencentral"
     assert parameters["generation"]["value"] == "g123abc"
+    assert parameters["buildMachineSize"]["value"] == "Standard_D4s_v6"
+    assert parameters["buildMachineImage"]["value"]["sku"] == "server"
 
     calls = read_az_calls(log_path)
     arguments = [argument for call in calls for argument in call]

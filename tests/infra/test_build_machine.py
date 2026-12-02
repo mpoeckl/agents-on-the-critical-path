@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -21,17 +20,6 @@ PLATFORM = ROOT / "infra/platform"
 @pytest.fixture
 def build_az(request: pytest.FixtureRequest) -> tuple[dict[str, str], Path]:
     env, log = request.getfixturevalue("platform_az_fixture")
-    outputs = json.loads(env["AZ_STACK_OUTPUTS"])
-    outputs["buildMachineName"] = {"value": "vm-cp-build"}
-    env["AZ_STACK_OUTPUTS"] = json.dumps(outputs)
-    az = Path(env["PATH"].split(os.pathsep)[0]) / "az"
-    text = az.read_text(encoding="utf-8").replace(
-        '  "resource show "*)',
-        '  "vm get-instance-view "*) printf \'%s\\n\' "${AZ_VM_STATE:-PowerState/running}" ;;\n'
-        '  "vm deallocate "*) [ "${AZ_DEALLOCATE_FAIL:-0}" != 1 ] || exit 1 ;;\n'
-        '  "resource show "*)',
-    )
-    az.write_text(text, encoding="utf-8")
     return env, log
 
 
@@ -53,10 +41,11 @@ def build_module() -> dict[str, Any]:
 
 def test_build_machine_module_parameters() -> None:
     template = build_module()
+    resources = template["resources"]
+    if isinstance(resources, dict):
+        resources = resources.values()
     deployment = next(
-        resource
-        for resource in template["resources"]
-        if resource["type"] == "Microsoft.Resources/deployments"
+        resource for resource in resources if resource["type"] == "Microsoft.Resources/deployments"
     )
     params = {name: item["value"] for name, item in deployment["properties"]["parameters"].items()}
     assert params["name"] == "[format('vm-{0}-build', parameters('namePrefix'))]"
