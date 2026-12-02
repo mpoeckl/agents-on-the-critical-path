@@ -38,6 +38,26 @@ def _chat(script: ScriptedModel):
     )
 
 
+@pytest.mark.parametrize("temperature", [None, 0, 0.7, 2])
+def test_chat_sends_temperature_only_when_configured(temperature: float | None) -> None:
+    script = ScriptedModel()
+    script.queue(Content("answer"))
+    model = create_chat_model(
+        replace(_ROLES["reasoning"], temperature=temperature),
+        _PROFILES["chat-tools-structured-v1"],
+        http_client=script.client(),
+    )
+    model.complete(
+        [{"role": "user", "content": "question"}],
+        timeout_seconds=5,
+        max_output_tokens=20,
+    )
+    if temperature is None:
+        assert "temperature" not in script.requests[0]
+    else:
+        assert script.requests[0]["temperature"] == temperature
+
+
 def test_complete_maps_tool_and_structured_responses() -> None:
     script = ScriptedModel()
     script.queue(

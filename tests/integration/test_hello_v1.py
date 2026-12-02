@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SET_PATH = ROOT / "samples" / "hello-world" / "evaluation" / "hello-v1.yaml"
 BASELINE_PATH = ROOT / "samples" / "hello-world" / "evaluation" / "hello-v1.rules-only.report.json"
 SOURCE = "urn:evaluation-runner:hello-v1@1"
-AGENT_SOURCE = "urn:evaluation-runner:hello-v1@1:hello-explorer@1"
+AGENT_SOURCE = "urn:evaluation-runner:hello-v1@1:hello-explorer@2"
 
 
 def test_rules_only_report_matches_frozen_baseline(
@@ -206,11 +206,6 @@ def _queue_case_answers(model: ScriptedModel, case: Case, object_ids: dict[str, 
                 }
             )
         ),
-        *(
-            [Content(json.dumps({"kind": "nomination", "candidates": []}))]
-            if case.expected["outcome"] == "no-supported-option"
-            else []
-        ),
         Content(
             json.dumps(
                 {
@@ -306,7 +301,7 @@ def test_agent_configuration_with_scripted_model(
 
     report = run_set(
         evaluation_set,
-        configuration="hello-explorer@1",
+        configuration="hello-explorer@2",
         environment=services,
         seed=seed,
         cleanup=cleanup,
@@ -317,8 +312,8 @@ def test_agent_configuration_with_scripted_model(
     assert report.measure_values["decoys-cited"].value == 0
     assert report.gate_result.passed
     assert gate(report, baseline=read_report(BASELINE_PATH)).passed
-    assert report.configuration_versions.agent == "hello-explorer@1"
-    assert report.configuration_versions.prompt == "hello-explorer-v1"
+    assert report.configuration_versions.agent == "hello-explorer@2"
+    assert report.configuration_versions.prompt == "hello-explorer-v2"
     assert report.configuration_versions.model == "reasoning:test-model"
 
     connection = sql_connections()
@@ -473,7 +468,7 @@ def test_scripted_model_trace_for_one_run(
 
     report = run_set(
         evaluation_set,
-        configuration="hello-explorer@1",
+        configuration="hello-explorer@2",
         environment=services,
         seed=seed,
         cleanup=cleanup,

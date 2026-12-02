@@ -378,9 +378,9 @@ def test_hello_explorer_submits_ranked_cited_proposal(
             "list_hello_options",
         }
         assert _model_calls(model) == sum(event == "model.called" for event, _ in events)
-        assert proposal["versions"]["workflow"] == "hello-request@2"
-        assert proposal["versions"]["agent"] == "hello-explorer@1"
-        assert proposal["versions"]["prompt"] == "hello-explorer-v1"
+        assert proposal["versions"]["workflow"] == "hello-request@3"
+        assert proposal["versions"]["agent"] == "hello-explorer@2"
+        assert proposal["versions"]["prompt"] == "hello-explorer-v2"
         assert proposal["versions"]["model"] == "reasoning:test-model"
         options = {item["optionId"]: item for item in proposal["options"]}
         assert options["OPT-1"]["rank"] == 1
