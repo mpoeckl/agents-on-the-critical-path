@@ -26,6 +26,7 @@ from opentelemetry import _logs
 from opentelemetry._logs import SeverityNumber
 
 from exchange_relay.apply import apply_next_entry
+from exchange_relay.reports import expire_requests, periodic_report
 
 _LOGGER = logging.getLogger("exchange_relay")
 _UNIT = "exchange-relay"
@@ -41,6 +42,9 @@ _SETTINGS = (
     "RECEIVE_INTERVAL_SECONDS",
     "APPLY_INTERVAL_SECONDS",
     "DISPATCH_INTERVAL_SECONDS",
+    "EXPIRY_INTERVAL_SECONDS",
+    "PERIODIC_REPORT_INTERVAL_SECONDS",
+    "RECONCILIATION_HORIZON_DAYS",
 )
 
 
@@ -51,6 +55,9 @@ class _Settings:
     receive_interval: float
     apply_interval: float
     dispatch_interval: float
+    expiry_interval: float
+    periodic_report_interval: float
+    reconciliation_horizon_days: int
 
 
 def _database_connection() -> Any:
@@ -74,8 +81,8 @@ def _database_ready() -> bool:
         return False
 
 
-def _interval(name: str) -> float:
-    value = float(os.environ.get(name, "2"))
+def _interval(name: str, default: str = "2") -> float:
+    value = float(os.environ.get(name, default))
     if not math.isfinite(value) or value <= 0:
         raise ValueError("Invalid worker interval")
     return value
@@ -113,12 +120,18 @@ def _configuration() -> tuple[_Settings | None, bool]:
                 }
             )
         )
+        reconciliation_horizon_days = int(os.environ.get("RECONCILIATION_HORIZON_DAYS", "14"))
+        if reconciliation_horizon_days < 0:
+            raise ValueError
         return _Settings(
             catalogue,
             queues,
             _interval("RECEIVE_INTERVAL_SECONDS"),
             _interval("APPLY_INTERVAL_SECONDS"),
             _interval("DISPATCH_INTERVAL_SECONDS"),
+            _interval("EXPIRY_INTERVAL_SECONDS", "60"),
+            _interval("PERIODIC_REPORT_INTERVAL_SECONDS", "3600"),
+            reconciliation_horizon_days,
         ), True
     except (ValueError, OSError):
         return None, False
@@ -264,6 +277,43 @@ async def _dispatch_loop(
         await _pause(stop, settings.dispatch_interval)
 
 
+async def _expiry_loop(
+    settings: _Settings,
+    stop: asyncio.Event,
+    writer: AuditWriter,
+    clock: SystemClock,
+) -> None:
+    while not stop.is_set():
+        await _run(
+            "request expiry",
+            lambda: expire_requests(
+                connection_factory=_database_connection,
+                writer=writer,
+                catalogue=settings.catalogue,
+                clock=clock,
+            ),
+        )
+        await _pause(stop, settings.expiry_interval)
+
+
+async def _periodic_report_loop(
+    settings: _Settings,
+    stop: asyncio.Event,
+    clock: SystemClock,
+) -> None:
+    while not stop.is_set():
+        await _run(
+            "periodic report",
+            lambda: periodic_report(
+                connection_factory=_database_connection,
+                catalogue=settings.catalogue,
+                clock=clock,
+                horizon_days=settings.reconciliation_horizon_days,
+            ),
+        )
+        await _pause(stop, settings.periodic_report_interval)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: _Settings | None = app.state.settings
@@ -287,6 +337,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                     asyncio.create_task(
                         _dispatch_loop(settings, dispatch_transport, stop, writer, clock, holder)
                     ),
+                    asyncio.create_task(_expiry_loop(settings, stop, writer, clock)),
+                    asyncio.create_task(_periodic_report_loop(settings, stop, clock)),
                 ]
             except Exception as error:
                 app.state.configuration_valid = False

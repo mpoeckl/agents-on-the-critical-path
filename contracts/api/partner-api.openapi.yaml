@@ -103,6 +103,10 @@ paths:
       responses:
         '200':
           description: Response recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerResponseRecorded'
         '400':
           $ref: '#/components/responses/ValidationProblem'
         '401':
@@ -111,6 +115,8 @@ paths:
           $ref: '#/components/responses/ForbiddenProblem'
         '404':
           $ref: '#/components/responses/NotFoundProblem'
+        '409':
+          $ref: '#/components/responses/ConflictProblem'
         default:
           $ref: '#/components/responses/InternalProblem'
 components:
@@ -190,6 +196,18 @@ components:
         answer:
           type: string
           enum: [accepted, declined]
+    PartnerResponseRecorded:
+      type: object
+      additionalProperties: false
+      required: [requestRef, state]
+      properties:
+        requestRef:
+          type: string
+          minLength: 1
+          maxLength: 255
+        state:
+          type: string
+          enum: [Accepted, Refused]
     Problem:
       type: object
       required: [type, title, status]
@@ -222,6 +240,12 @@ components:
             $ref: '#/components/schemas/Problem'
     NotFoundProblem:
       description: Resource not found in this partner partition
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ConflictProblem:
+      description: Request has expired or is already closed
       content:
         application/problem+json:
           schema:

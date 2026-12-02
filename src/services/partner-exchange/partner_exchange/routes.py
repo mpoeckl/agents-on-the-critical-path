@@ -8,9 +8,10 @@ from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
+from critical_path.exchange import outbox
 from critical_path.service.auth import _bearer
 from critical_path.telemetry.correlation import get_correlation
-from fastapi import APIRouter, Depends, Path, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from partner_exchange.auth import PartnerIdentity, PartnerTokenValidator
@@ -18,6 +19,7 @@ from partner_exchange.auth import PartnerIdentity, PartnerTokenValidator
 router = APIRouter()
 _clock = SystemClock()
 _audit_writer = AuditWriter(_clock)
+_CLOUD_SOURCE = "urn:zone:cloud:partner-exchange"
 
 
 class PartnerMessage(BaseModel):
@@ -30,6 +32,14 @@ class PartnerMessage(BaseModel):
         min_length=1, max_length=10
     )
     text: str = Field(max_length=2000)
+
+
+class PartnerResponse(BaseModel):
+    """Partner answer body allowed by section 10.6."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    answer: Literal["accepted", "declined"]
 
 
 def require_partner_identity(request: Request) -> PartnerIdentity:
@@ -129,5 +139,164 @@ def get_message_status(
         if status_value not in {"received", "held", "accepted", "rejected"}:
             raise ContentFreeError("not-found")
         return {"messageId": message_id, "status": status_value}
+    finally:
+        connection.close()
+
+
+@router.get("/requests", name="listPartnerRequests")
+def list_requests(
+    request: Request,
+    identity: Annotated[PartnerIdentity, Depends(require_partner_identity)],
+) -> list[dict[str, str | int]]:
+    """List unexpired requests in the caller's partition under section 10.6."""
+    connection = _partition_connection(request, identity)
+    try:
+        rows = (
+            connection.cursor()
+            .execute(
+                "SELECT request_ref, code, value, due_date, expires_at, state "
+                "FROM xs.partner_request WHERE state = N'Requested' AND expires_at > ? "
+                "ORDER BY expires_at, request_ref",
+                utc_timestamp(_clock.now()),
+            )
+            .fetchall()
+        )
+        return [
+            {
+                "requestRef": str(row[0]),
+                "code": str(row[1]),
+                "value": int(row[2]),
+                "dueDate": row[3].isoformat(),
+                "expiresAt": utc_timestamp(row[4]),
+                "state": str(row[5]),
+            }
+            for row in rows
+        ]
+    finally:
+        connection.close()
+
+
+def _refusal(code: str) -> Response:
+    """Return a content-free partner API refusal under section 10.6."""
+    return Response(
+        content=canonical_json(
+            {
+                "type": f"urn:problem:{code}",
+                "title": "Refused",
+                "status": 409,
+            }
+        ),
+        status_code=409,
+        media_type="application/problem+json",
+    )
+
+
+@router.post(
+    "/requests/{requestRef}/responses",
+    status_code=status.HTTP_200_OK,
+    name="respondToPartnerRequest",
+    response_model=None,
+)
+def respond_to_request(
+    body: PartnerResponse,
+    request_ref: Annotated[str, Path(alias="requestRef", min_length=1, max_length=255)],
+    request: Request,
+    identity: Annotated[PartnerIdentity, Depends(require_partner_identity)],
+) -> dict[str, str] | Response:
+    """Commit a partner transition, cloud record and report together under sections 5.5 and 5.7."""
+    connection = _partition_connection(request, identity)
+    now = _clock.now()
+    cursor = connection.cursor()
+    try:
+        row = cursor.execute(
+            "SELECT idempotency_key, correlation_id, state, last_sequence, expires_at "
+            "FROM xs.partner_request WITH (UPDLOCK, HOLDLOCK) WHERE request_ref = ?",
+            request_ref,
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+
+        expires_at = row[4]
+        if row[2] == "Expired" or expires_at <= now:
+            connection.rollback()
+            return _refusal("refused:expired")
+        if row[2] != "Requested":
+            connection.rollback()
+            return _refusal("refused:request-closed")
+
+        to_state = "Accepted" if body.answer == "accepted" else "Refused"
+        event_type = "action.accepted" if body.answer == "accepted" else "action.refused"
+        sequence = int(row[3]) + 1
+        timestamp = utc_timestamp(now)
+        cursor.execute(
+            "INSERT INTO xs.partner_request_transition "
+            "(request_ref, report_sequence, to_state, occurred_at, actor, partner) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            request_ref,
+            sequence,
+            to_state,
+            timestamp,
+            identity.partition,
+            identity.partition,
+        )
+        cursor.execute(
+            "UPDATE xs.partner_request SET state = ?, last_sequence = ?, updated_at = ? "
+            "WHERE request_ref = ?",
+            to_state,
+            sequence,
+            timestamp,
+            request_ref,
+        )
+        catalogue = request.app.state.message_catalogue
+        report = outbox.enqueue(
+            cursor,
+            catalogue=catalogue,
+            message_type="org.example.exchange.partner-report.v1",
+            data={
+                "requestRef": request_ref,
+                "partner": identity.partition,
+                "kind": "transition",
+                "state": to_state,
+                "transitions": [
+                    {
+                        "reportSequence": sequence,
+                        "toState": to_state,
+                        "occurredAt": timestamp,
+                        "actor": identity.partition,
+                    }
+                ],
+            },
+            source=f"{_CLOUD_SOURCE}-{request_ref.lower()}",
+            correlation_id=str(row[1]),
+            now=now,
+            session_id=identity.partition,
+            idempotency_key=str(row[0]),
+            sequence=sequence,
+        )
+        _audit_writer.append(
+            cursor,
+            AuditRecord(
+                chain_id="unit:partner-exchange",
+                event_type=event_type,
+                zone="cloud",
+                correlation_id=str(row[1]),
+                actor={"type": "system", "ref": identity.partition},
+                versions={},
+                evidence=(),
+                outcome=to_state.lower(),
+                occurred_at=timestamp,
+                message_id=report.message_id,
+                to_state=to_state,
+                report_sequence=sequence,
+            ),
+        )
+        connection.commit()
+        return {"requestRef": request_ref, "state": to_state}
+    except HTTPException:
+        connection.rollback()
+        raise
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
