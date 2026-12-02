@@ -61,6 +61,8 @@ def request_notification(
             expires_at=parse_utc_timestamp(utc_timestamp(deadline)),
         )
     except ContentFreeError as error:
+        if error.code == "refused:database-error":
+            raise
         cursor.execute("ROLLBACK TRANSACTION notification_request")
         writer.append(
             cursor,

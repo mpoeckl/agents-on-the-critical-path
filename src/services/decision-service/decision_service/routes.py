@@ -3041,6 +3041,9 @@ def submit_proposal(
     identity: ServiceIdentity = _RUN_SUBMIT_AUTH,
 ) -> dict[str, Any]:
     """Submit the run's single proposal version through its owning transaction."""
+    notifications = getattr(request.app.state, "notifications", None)
+    if getattr(request.app.state, "notifications_enabled", False) and notifications is None:
+        raise ContentFreeError("not-ready")
     connection = _connection(request)
     try:
         writer = AuditWriter(SystemClock())
@@ -3054,7 +3057,7 @@ def submit_proposal(
             writer=writer,
             clock=SystemClock(),
             cancellations=DecisionActionCancellations(writer),
-            notifications=getattr(request.app.state, "notifications", None),
+            notifications=notifications,
         )
         return result
     except Exception:

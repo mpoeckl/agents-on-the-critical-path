@@ -110,7 +110,8 @@ decision is queued. It carries the approver role, the decision ID and the
 deadline, which is also its expiry. The notification service composes the link
 from its own configuration; no decision content or link is sent. A refused
 request leaves the decision queued without a notification and is recorded as
-`release.refused`. Invalid exchange or release configuration prevents readiness.
+`release.refused`. Invalid exchange or release configuration prevents readiness
+and proposal submission until the service is restarted with valid configuration.
 
 Background passes run event sequencing, decision expiry, hand-off expiry,
 read-back and, when a rule evaluator is configured, decision re-check and

@@ -399,6 +399,7 @@ def create() -> FastAPI:
     app.state.config_root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     app.state.contracts_dir = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
     notifications_enabled = os.environ.get("NOTIFICATIONS_ENABLED", "").lower() == "true"
+    app.state.notifications_enabled = notifications_enabled
     app.state.notifications = None
     if notifications_enabled:
         try:
@@ -409,10 +410,17 @@ def create() -> FastAPI:
             contracts = load_release_contracts(
                 app.state.config_root / "release-contracts", catalogue
             )
+            item = catalogue.type("org.example.exchange.notification-request.v1")
+            if (
+                item.direction != "local-to-cloud"
+                or not item.request
+                or item.release_contract not in contracts
+            ):
+                raise ValueError
             app.state.notifications = NotificationSettings(
                 catalogue, contracts, "urn:zone:local:boundary-gateway"
             )
-        except (OSError, ValueError):
+        except (OSError, ValueError, KeyError):
             pass
     connector_url = os.environ.get("CONNECTOR_HOST_URL")
     connector_token_file = os.environ.get("CONNECTOR_HOST_TOKEN_FILE")

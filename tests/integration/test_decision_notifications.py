@@ -2,15 +2,18 @@
 
 import json
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import mssql_python
 import pytest
 import yaml
-from critical_path.core.clock import utc_timestamp
-from critical_path.decisions.notifications import NotificationSettings
+from critical_path.core.clock import SystemClock, utc_timestamp
+from critical_path.core.errors import ContentFreeError
+from critical_path.core.ids import new_id
+from critical_path.decision_log.writer import AuditWriter
+from critical_path.decisions.notifications import NotificationSettings, request_notification
 from critical_path.exchange import outbox
 from critical_path.exchange.release import load_release_contracts
 from decision_service import app as decision_service_app
@@ -262,3 +265,75 @@ def test_enabled_configuration_controls_readiness(
     app = decision_service_app.create()
     assert app.state.notifications is None
     assert TestClient(app).get("/readyz").status_code == 503
+    app.state.service_validator = _FakeServices()
+    response = TestClient(app).post(
+        "/internal/v1/runs/run-00000000000000000000000001/proposals",
+        headers={"Authorization": "Bearer " + "workflow-host"},
+        json={},
+    )
+    assert response.status_code == 503
+
+
+def test_missing_notification_type_is_not_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exchange_configuration(tmp_path, partner=new_partner())
+    catalogue_path = tmp_path / "exchange" / "message-types.yaml"
+    catalogue = yaml.safe_load(catalogue_path.read_text(encoding="utf-8"))
+    catalogue["messageTypes"] = [
+        item for item in catalogue["messageTypes"] if item["type"] != MESSAGE_TYPE
+    ]
+    catalogue_path.write_text(yaml.safe_dump(catalogue), encoding="utf-8")
+    (tmp_path / "release-contracts" / "notification-request-1.yaml").unlink()
+    monkeypatch.setenv("CONFIG_DIRECTORY", str(tmp_path))
+    monkeypatch.setenv(
+        "CONTRACTS_DIRECTORY", str(Path(__file__).resolve().parents[2] / "contracts")
+    )
+    monkeypatch.setenv("NOTIFICATIONS_ENABLED", "true")
+    app = decision_service_app.create()
+    assert app.state.notifications is None
+
+
+def test_database_failure_does_not_become_release_refusal(
+    notification_settings: NotificationSettings,
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise ContentFreeError("refused:database-error")
+
+    monkeypatch.setattr(outbox, "produce", fail)
+    correlation_id = new_id("cor")
+    connection = unit_sql_connections["decision-service"]()
+    try:
+        now = datetime.now(UTC)
+        with pytest.raises(ContentFreeError, match="refused:database-error"):
+            request_notification(
+                connection.cursor(),
+                AuditWriter(SystemClock()),
+                settings=notification_settings,
+                decision_id=new_id("dec"),
+                decision_type=decision_types[("hello-decision", 1)],
+                deadline=now + timedelta(days=1),
+                correlation_id=correlation_id,
+                now=now,
+            )
+        connection.rollback()
+    finally:
+        connection.close()
+    admin = sql_connections()
+    try:
+        assert (
+            admin.cursor()
+            .execute(
+                "SELECT COUNT(*) FROM log.audit_record WHERE correlation_id = ? "
+                "AND event_type = 'release.refused'",
+                correlation_id,
+            )
+            .fetchone()[0]
+            == 0
+        )
+    finally:
+        admin.close()
