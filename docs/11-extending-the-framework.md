@@ -107,7 +107,7 @@ A read connector offers four capabilities. Each is optional, but a decision type
 | --- | --- |
 | Read | Queries with typed parameters; results with source ID and version; access scope applied |
 | Validation | Whether each referenced object exists, its version and organisational unit, and whether the sender may report on it; no record content and no access scope; called only by the tool gateway for the validation tool of a workflow definition |
-| Change feed | Changes since a position (polling or change data capture); processed through an inbox for idempotency; each change carries its source version, the data class and access restrictions of the changed record and, where the system records one, the value of the reference field |
+| Change feed | Changes since a position (polling or change data capture); processed idempotently, through an inbox where a change opens or updates a case; each change carries its source system and source version, the organisational unit, data class and access restrictions of the changed record and, where the system records one, the value of the reference field |
 | Read-back | Finds committed changes by the hand-off ID in a reference field, or by object and time window, optionally with the committing user, never by values; returns every candidate as a `CommittedChange` ([read-back](05-decision-and-action-protocol.md#54-read-back-and-reconciliation)) |
 
 ```python
