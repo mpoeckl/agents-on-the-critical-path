@@ -4,5 +4,3 @@ resources:
   - ../../../policies
   - network-policies.yaml
   - issuers.yaml
-patches:
-  - path: istio-ingress-source.yaml

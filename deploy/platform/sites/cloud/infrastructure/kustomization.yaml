@@ -11,4 +11,3 @@ patches:
   - path: kyverno-replicas.yaml
   - path: namespace-local-data.yaml
   - path: namespace-model-serving.yaml
-  - path: istio-gateway-source.yaml

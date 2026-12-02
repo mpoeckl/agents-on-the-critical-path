@@ -17,6 +17,7 @@ EXPECTED_VARIABLES = {
     "SITE_REGISTRY",
     "SITE_GATEWAY_CLASS",
     "SITE_LOAD_BALANCER_CLASS",
+    "SITE_OPERATOR_NETWORK_PREFIX",
     "SITE_PRIVATE_ENDPOINT_PREFIX",
     "SITE_API_SERVER_PREFIX",
 }
@@ -192,6 +193,17 @@ def test_decision_gateway_has_one_listener_and_one_backend_route(
 ) -> None:
     gateways = by_kind(cloud, "Gateway")
     assert len(gateways) == 1
+    assert gateways[0]["spec"]["addresses"] == [
+        {
+            "type": "Hostname",
+            "value": "istio-ingressgateway.istio-ingress.svc.cluster.local",
+        }
+    ]
+    assert not [
+        deployment
+        for deployment in by_kind(cloud, "Deployment")
+        if deployment["metadata"].get("namespace") == "istio-ingress"
+    ]
     listener = gateways[0]["spec"]["listeners"]
     assert len(listener) == 1
     assert listener[0]["port"] == 8443
@@ -263,7 +275,23 @@ def test_ingress_network_policy_allows_only_required_flows(
     source = next(
         peer["ipBlock"]["cidr"] for rule in policy["spec"]["ingress"] for peer in rule["from"]
     )
-    assert source == "10.0.0.0/16"
+    assert source == "${SITE_OPERATOR_NETWORK_PREFIX}"
+
+
+def test_platform_object_policy_allows_cluster_flux_applier(
+    cloud: list[dict[str, Any]],
+) -> None:
+    policy = next(
+        policy
+        for policy in by_kind(cloud, "ClusterPolicy")
+        if policy["metadata"]["name"] == "protect-platform-objects"
+    )
+    conditions = policy["spec"]["rules"][0]["validate"]["deny"]["conditions"]["all"]
+    assert conditions[0] == {
+        "key": "{{ request.userInfo.username }}",
+        "operator": "NotEquals",
+        "value": "system:serviceaccount:flux-system:flux-applier",
+    }
 
 
 def test_only_site_contract_variables_are_used() -> None:

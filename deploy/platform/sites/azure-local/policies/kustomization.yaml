@@ -3,5 +3,3 @@ kind: Kustomization
 resources:
   - ../../../policies
   - issuers.yaml
-patches:
-  - path: istio-ingress-source.yaml

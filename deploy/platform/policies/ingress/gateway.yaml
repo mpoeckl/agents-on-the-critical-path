@@ -5,6 +5,9 @@ metadata:
   namespace: istio-ingress
 spec:
   gatewayClassName: ${SITE_GATEWAY_CLASS}
+  addresses:
+    - type: Hostname
+      value: istio-ingressgateway.istio-ingress.svc.cluster.local
   listeners:
     - name: decision-api-https
       hostname: decision-api.critical-path.local

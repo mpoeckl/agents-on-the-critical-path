@@ -4,4 +4,3 @@ resources:
   - ../../../infrastructure
 patches:
   - path: istio-gateway-class.yaml
-  - path: istio-gateway-source.yaml

@@ -88,9 +88,10 @@ requests, 16Gi memory limits and 10 pods.
 
 Flux post-build substitution supplies `${SITE_REGISTRY}`,
 `${SITE_PRIVATE_ENDPOINT_PREFIX}`, `${SITE_API_SERVER_PREFIX}`,
-`${SITE_GATEWAY_CLASS}` and `${SITE_LOAD_BALANCER_CLASS}`. The private endpoint
-and API server values are CIDR prefixes. No site-specific values are committed
-in the shared manifests.
+`${SITE_GATEWAY_CLASS}`, `${SITE_LOAD_BALANCER_CLASS}` and
+`${SITE_OPERATOR_NETWORK_PREFIX}`. The private endpoint, API server and
+operator network values are CIDR prefixes. No site-specific values are
+committed in the shared manifests.
 
 Every site provides the `registry-pull` credential in `flux-system` and a
 `local-ca` ClusterIssuer. The cert-manager chart is pulled from the site's
@@ -103,7 +104,7 @@ The cloud overlay creates an ECDSA P-256 self-signed root certificate in
 `azure-local` overlay expects the operator's PKI to provide the `operator-ca`
 secret for its CA `local-ca` issuer.
 
--## Admission
+## Admission
 
 The four Kyverno `ClusterPolicy` resources implement section 9.7 of the
 security architecture. `verify-release-images` requires a cosign signature and
@@ -124,14 +125,18 @@ replaces it with the environment's release public key before rendering, so the
 trust root is included in the signed platform source. Policy webhook failures
 are set to `Fail` for application namespaces.
 
-The cluster-scoped platform Kustomization is applied by
-`system:serviceaccount:flux-system:kustomize-controller`, the Flux extension's
-controller identity. Flux multi-tenancy enforcement assigns workload
-Kustomizations a namespace-scoped service account, so workload releases cannot
-use that cluster-scoped identity. The policy also permits service accounts in
-`kube-system`, which run the Kubernetes system controllers. Platform
-components with broader permissions stay in platform namespaces, which are
-excluded from the application policies.
+With Flux multi-tenancy enforcement enabled, the Flux extension applies each
+Kustomization by impersonating the `flux-applier` service account in the Flux
+configuration's namespace, as described in
+[Microsoft's Flux multi-tenancy documentation](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-gitops-flux2).
+The cluster-scoped `platform` configuration is in `flux-system`, so
+`protect-platform-objects` allows
+`system:serviceaccount:flux-system:flux-applier` to manage protected objects.
+Workload releases use the `flux-applier` service account in their own
+namespace. The policy also permits service accounts in `kube-system`, which
+run the Kubernetes system controllers. Platform components with broader
+permissions stay in platform namespaces, which are excluded from the
+application policies.
 
 ## Ingress
 
@@ -145,11 +150,10 @@ the CA certificate in the `decision-api-tls` Secret. It is used instead of
 `BackendTLSPolicy` because Istio 1.32.1 gates its Gateway API support behind an
 alpha feature flag.
 
-Each site overlay patches the load balancer source range and the ingress
-NetworkPolicy. The cloud sample restricts both to `10.0.0.0/16`, its site
-network. The `azure-local` overlay uses the site-provided private network
-prefix. The Azure Local infrastructure overlay also sets
-`${SITE_LOAD_BALANCER_CLASS}`; the cloud site uses its default load balancer.
+The shared manifests use `${SITE_OPERATOR_NETWORK_PREFIX}` from the site
+contract for the load balancer source range and the ingress NetworkPolicy.
+The Azure Local infrastructure overlay sets `${SITE_LOAD_BALANCER_CLASS}`;
+the cloud site uses its default load balancer.
 The ingress NetworkPolicy permits DNS, Decision API traffic on 8443 and Istio
 xDS traffic to `istio-system` on 15012. The xDS flow is required for Istio to
 configure the gateway and is the only control-plane egress exception.

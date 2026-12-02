@@ -18,6 +18,8 @@ spec:
       tag: 1.32.1
     service:
       type: LoadBalancer
+      loadBalancerSourceRanges:
+        - ${SITE_OPERATOR_NETWORK_PREFIX}
       ports:
         - name: https
           port: 8443
