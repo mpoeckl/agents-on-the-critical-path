@@ -176,7 +176,7 @@ cp_az_extension() {
 }
 
 cp_section() {
-  printf '## %s\n\n' "$1"
+  printf '\n## %s\n\n' "$1"
 }
 
 cp_table() {

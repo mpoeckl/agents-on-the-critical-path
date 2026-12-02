@@ -156,6 +156,31 @@ def test_status_outputs_tables_without_identifiers(
     assert GUID.lower() not in result.stdout.lower()
 
 
+def test_status_lists_a_shared_group_once_and_skips_endpoint_interfaces(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    group = f"/subscriptions/{GUID}/resourceGroups/rg-test/providers"
+    endpoint = f"{group}/Microsoft.Network/privateEndpoints/pe-kv-cp-abc"
+    env["AZ_STACKS_rg_test"] = (
+        '[{"name":"cp-platform","provisioningState":"succeeded",'
+        '"resources":[{"id":"' + endpoint + '"}],'
+        '"tags":{"layer":"platform","generation":"g351f93"}}]'
+    )
+    env["AZ_RESOURCES"] = (
+        '[{"id":"' + endpoint + '","name":"pe-kv-cp-abc",'
+        '"type":"Microsoft.Network/privateEndpoints"},'
+        '{"id":"' + group + "/Microsoft.Network/networkInterfaces/pe-kv-cp-abc.nic." + GUID + '",'
+        '"name":"pe-kv-cp-abc.nic.' + GUID + '","type":"Microsoft.Network/networkInterfaces"},'
+        '{"id":"' + group + '/Example/leftover","name":"leftover","type":"Example/leftover"}]'
+    )
+    result = run_azure("/azure status", env)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout.count("| leftover | Example/leftover |") == 1
+    assert "networkInterfaces" not in result.stdout
+    assert "\n\n## Site runs\n" in result.stdout
+
+
 def test_epoch_reads_the_time_formats_of_azure() -> None:
     times = [
         "2026-12-01T20:50:30Z",
