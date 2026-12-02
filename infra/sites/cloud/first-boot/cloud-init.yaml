@@ -1,0 +1,24 @@
+#cloud-config
+write_files:
+  - path: /opt/critical-path/first-boot.sh
+    owner: root:root
+    permissions: '0700'
+    content: |
+{{FIRST_BOOT}}
+  - path: /opt/critical-path/site-secrets.sh
+    owner: root:root
+    permissions: '0700'
+    content: |
+{{SITE_SECRETS}}
+  - path: /opt/critical-path/settings
+    owner: root:root
+    permissions: '0600'
+    content: |
+{{SETTINGS}}
+  - path: /etc/rancher/k3s/config.yaml
+    owner: root:root
+    permissions: '0600'
+    content: |
+{{K3S_CONFIG}}
+runcmd:
+  - [bash, /opt/critical-path/first-boot.sh]
