@@ -549,7 +549,7 @@ def second_round(
     specification: AgentSpecification,
     ports: AgentStepPorts,
 ) -> list[str]:
-    """Nominate additional provider-backed options only on the configured rule trigger."""
+    """Nominate on the configured trigger and enforce round budgets, sections 4.4 and 4.12."""
     evaluated_options = state.get("options", [])
     budget_use = state.get("budgetUse")
     rounds_used = budget_use.get("rounds", 0) if isinstance(budget_use, dict) else 0
@@ -564,9 +564,10 @@ def second_round(
         or state.get("budgetStop") is not None
         or not isinstance(rounds_used, int)
         or isinstance(rounds_used, bool)
-        or rounds_used >= specification.budgets.rounds
     ):
         return []
+    if rounds_used >= specification.budgets.rounds:
+        _budget_stop(state, ports)
     rule_results = [
         {
             "optionId": option.get("optionId"),

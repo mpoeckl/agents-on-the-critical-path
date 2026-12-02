@@ -4,28 +4,38 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from types import MappingProxyType
+from typing import Any, Literal, Protocol, cast
 
 from agent_framework import CheckpointStorage
 
 from critical_path.actions import request_action
 from critical_path.agents import runtime
+from critical_path.agents.agent_step import AgentStepPorts
 from critical_path.agents.definitions import WorkflowDefinition, reference
 from critical_path.agents.outcomes import record_outcome
 from critical_path.agents.registration import RunRegistrationClient
+from critical_path.agents.specifications import AgentSpecification
 from critical_path.agents.workflow import Ports, RunInput, RunResult
 from critical_path.core.clock import Clock, utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log import evidence
 from critical_path.decision_log._database import Cursor
+from critical_path.decision_log.records import AuditRecord, chain_id_for
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import switches
+from critical_path.models import ChatModel, ModelCallError, ModelRole
+from critical_path.security.labels import DataClass, Label, combine
 
 _PASS_INTERVAL = timedelta(seconds=30)
 _UNITS = frozenset({"workflow-host", "evaluation-runner"})
 _LOGGER = logging.getLogger(__name__)
+_VERSION_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}\Z")
 
 
 class _Connection(Protocol):
@@ -48,6 +58,30 @@ class _Gateway(Protocol):
         *,
         run_token: str,
     ) -> dict[str, Any]: ...
+
+
+class _AgentGateway(Protocol):
+    def invoke(
+        self, tool: str, arguments: dict[str, Any], *, run_token: str, origin: str
+    ) -> dict[str, Any]: ...
+
+
+@dataclass(frozen=True)
+class AgentRuntimeConfiguration:
+    """Service-scoped agent dependencies for intake and resume under section 4.15."""
+
+    agents: Mapping[tuple[str, int], AgentSpecification]
+    model_clients: Mapping[str, tuple[ChatModel, ModelRole]]
+    tool_declarations: Mapping[str, dict[str, Any]]
+    on_agent_failure: Literal["fallback", "escalate", "stop"] | None = None
+
+    def __post_init__(self) -> None:
+        """Snapshot the mappings when constructing the service configuration."""
+        object.__setattr__(self, "agents", MappingProxyType(dict(self.agents)))
+        object.__setattr__(self, "model_clients", MappingProxyType(dict(self.model_clients)))
+        object.__setattr__(
+            self, "tool_declarations", MappingProxyType(deepcopy(dict(self.tool_declarations)))
+        )
 
 
 def register_case(
@@ -135,6 +169,7 @@ def execute_run(
     case_id: str,
     subjects: list[str],
     clock: Clock,
+    agent_runtime: AgentRuntimeConfiguration | None = None,
     request_id: str | None = None,
     checkpoint_storage_factory: Callable[[str, str], CheckpointStorage] | None = None,
     _resume_run_id: str | None = None,
@@ -143,6 +178,24 @@ def execute_run(
     """Execute and record a new or already locked resumed run, sections 4.4 and 6.6."""
     if unit not in _UNITS:
         raise ContentFreeError("refused:invalid-arguments")
+    agents = agent_runtime.agents if agent_runtime is not None else {}
+    model_clients = agent_runtime.model_clients if agent_runtime is not None else {}
+    tool_declarations = (
+        deepcopy(dict(agent_runtime.tool_declarations)) if agent_runtime is not None else {}
+    )
+    on_agent_failure = agent_runtime.on_agent_failure if agent_runtime is not None else None
+    specification = None
+    if definition.agent is not None:
+        specification = next(
+            (
+                value
+                for (name, version), value in agents.items()
+                if f"{name}@{version}" == definition.agent
+            ),
+            None,
+        )
+        if specification is None or specification.model_role not in model_clients:
+            raise ContentFreeError("refused:configuration")
     decision_type = _current_decision_type(decision_types, definition.decision_type)
     type_reference = f"{decision_type['id']}@{decision_type['version']}"
     if _resume_run_id is not None:
@@ -203,6 +256,38 @@ def execute_run(
         finally:
             case_connection.close()
 
+        trigger: object = None
+        trigger_label = Label(DataClass.DC1, frozenset())
+        run_started_at = None
+        if specification is not None:
+            connection = connection_factory()
+            try:
+                cursor = connection.cursor()
+                run = cursor.execute(
+                    "SELECT started_at FROM ops.run WHERE run_id = ?", run_id
+                ).fetchone()
+                if run is None or not isinstance(run[0], datetime):
+                    raise ContentFreeError("refused:database-error")
+                run_started_at = utc_timestamp(run[0])
+                row = cursor.execute(
+                    "SELECT i.message, i.data_class, i.restrictions "
+                    "FROM ops.case_trigger AS t JOIN ops.inbox_entry AS i "
+                    "ON i.source = t.source AND i.message_id = t.message_id WHERE t.case_id = ?",
+                    case_id,
+                ).fetchone()
+                if row is not None:
+                    try:
+                        message = json.loads(str(row[0]))
+                        data = message["data"]
+                        trigger = {key: data[key] for key in ("sender", "note") if key in data}
+                        trigger_label = Label(
+                            DataClass[str(row[1])], frozenset(json.loads(str(row[2])))
+                        )
+                    except (KeyError, TypeError, ValueError):
+                        raise ContentFreeError("refused:database-error") from None
+            finally:
+                connection.close()
+
         token = [run_token]
 
         def with_token(call: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
@@ -222,31 +307,49 @@ def execute_run(
                     lambda current: gateway.invoke(tool, arguments, run_token=current)
                 )
 
+            def invoke_proposed(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+                return with_token(
+                    lambda current: cast(_AgentGateway, gateway).invoke(
+                        tool, arguments, run_token=current, origin="agent"
+                    )
+                )
+
         class _Rules:
             def rank(
                 self, options: list[dict[str, Any]], records: list[dict[str, Any]]
             ) -> dict[str, Any]:
                 return with_token(lambda current: gateway.rank(options, records, run_token=current))
 
+        def store_evidence(cursor: Cursor, content: object, label: Label, kind: str) -> str:
+            retention = decision_type["retention"]
+            days = retention.get("kinds", {}).get(kind, retention["days"])
+            return evidence.put(
+                cursor,
+                content=content,
+                kind=kind,
+                data_class=label.data_class.name,
+                access_attributes={
+                    "unit": organisational_unit,
+                    "restrictions": sorted(label.restrictions),
+                },
+                case_id=case_id,
+                decision_type=decision_type["id"],
+                retention_rule=retention["rule"],
+                retain_until=clock.now() + timedelta(days=days),
+            )
+
+        def label_for(value: dict[str, Any]) -> Label:
+            return Label(DataClass[value["dataClass"]], frozenset(value["restrictions"]))
+
         class _Snapshots:
-            def store(self, content: dict[str, Any], label: dict[str, Any]) -> str:
-                retention = decision_type["retention"]
-                days = retention.get("kinds", {}).get("input-snapshot", retention["days"])
+            def store(self, content: object, label: dict[str, Any]) -> str:
                 connection = connection_factory()
                 try:
-                    result = evidence.put(
+                    result = store_evidence(
                         connection.cursor(),
-                        content=content,
-                        kind="input-snapshot",
-                        data_class=label["dataClass"],
-                        access_attributes={
-                            "unit": organisational_unit,
-                            "restrictions": label["restrictions"],
-                        },
-                        case_id=case_id,
-                        decision_type=decision_type["id"],
-                        retention_rule=retention["rule"],
-                        retain_until=clock.now() + timedelta(days=days),
+                        content,
+                        combine([trigger_label, label_for(label)]),
+                        "input-snapshot",
                     )
                     connection.commit()
                     return result
@@ -255,6 +358,177 @@ def execute_run(
                     raise
                 finally:
                     connection.close()
+
+        class _Excerpts:
+            def store(self, content: object, label: dict[str, Any]) -> str:
+                connection = connection_factory()
+                try:
+                    result = store_evidence(
+                        connection.cursor(), content, label_for(label), "cited-excerpt"
+                    )
+                    connection.commit()
+                    return result
+                except BaseException:
+                    connection.rollback()
+                    raise
+                finally:
+                    connection.close()
+
+        def audit(
+            cursor: Cursor,
+            event_type: str,
+            outcome: str,
+            *,
+            evidence_hashes: tuple[str, ...] = (),
+            versions: dict[str, Any] | None = None,
+        ) -> None:
+            AuditWriter(clock).append(
+                cursor,
+                AuditRecord(
+                    chain_id=chain_id_for(None, None, case_id, unit),
+                    event_type=event_type,
+                    zone="local",
+                    correlation_id=correlation_id,
+                    actor={"type": "system", "ref": unit},
+                    versions={"decisionType": type_reference, "workflow": reference(definition)}
+                    | (versions or {}),
+                    evidence=evidence_hashes,
+                    outcome=outcome,
+                    case_id=case_id,
+                    run_id=run_id,
+                ),
+            )
+
+        class _Records:
+            def record(self, event_type: str, outcome: str) -> None:
+                connection = connection_factory()
+                try:
+                    audit(connection.cursor(), event_type, outcome)
+                    connection.commit()
+                except BaseException:
+                    connection.rollback()
+                    raise
+                finally:
+                    connection.close()
+
+        class _Switch:
+            def agent_step_on(self) -> bool:
+                if unit == "evaluation-runner":
+                    return True
+                connection = connection_factory()
+                try:
+                    return switches.get(connection.cursor(), decision_type).agent_step
+                finally:
+                    connection.close()
+
+        class _Model:
+            def __init__(self, client: ChatModel, role: ModelRole) -> None:
+                self.client = client
+                self.role = role
+                self.state: dict[str, Any] = {}
+                self.models: dict[str, str] = {}
+
+            def bind_state(self, state: dict[str, Any]) -> None:
+                self.state = state
+
+            def model_for(self, interaction_hash: str) -> str | None:
+                return self.models.get(interaction_hash)
+
+            def complete(
+                self,
+                messages: list[dict[str, Any]],
+                *,
+                tools: list[dict[str, Any]] | None,
+                response_schema: dict[str, Any] | None,
+                schema_name: str,
+                timeout_seconds: float,
+                max_output_tokens: int,
+            ) -> dict[str, Any]:
+                labels = [trigger_label]
+                try:
+                    labels.extend(label_for(record) for record in self.state.get("retrieved", []))
+                    label = combine(labels)
+                except (KeyError, TypeError, ValueError):
+                    raise ModelCallError("output-invalid") from None
+                if label.data_class.name not in self.role.data_classes:
+                    raise ModelCallError("refused:data-class")
+                request = {
+                    "prompt": specification.prompt if specification else "",
+                    "messages": messages,
+                    "tools": tools,
+                    "responseSchema": response_schema,
+                    "schemaName": schema_name,
+                }
+                failure: ModelCallError | None = None
+                try:
+                    response = self.client.complete(
+                        messages,
+                        tools=tools,
+                        response_schema=response_schema,
+                        schema_name=schema_name,
+                        timeout_seconds=timeout_seconds,
+                        max_output_tokens=max_output_tokens,
+                    )
+                    model_reference = f"{self.role.name}:{response.model}"
+                    if (
+                        not isinstance(response.model, str)
+                        or _VERSION_REFERENCE.fullmatch(model_reference) is None
+                    ):
+                        raise ModelCallError(
+                            "model-unavailable", response.input_tokens + response.output_tokens
+                        )
+                    result: dict[str, Any] = {
+                        "content": response.content,
+                        "toolCalls": [
+                            {"id": call[0], "name": call[1], "arguments": call[2]}
+                            for call in response.tool_calls
+                        ],
+                        "finishReason": response.finish_reason,
+                        "model": response.model,
+                        "inputTokens": response.input_tokens,
+                        "outputTokens": response.output_tokens,
+                    }
+                    outcome = "called"
+                except ModelCallError as error:
+                    failure = error
+                    outcome = error.code
+                    result = {"outcome": error.code, "chargedTokens": error.charged_tokens}
+                connection = connection_factory()
+                try:
+                    cursor = connection.cursor()
+                    interaction_hash = store_evidence(
+                        cursor,
+                        {"request": request, "response": result},
+                        label,
+                        "model-interaction",
+                    )
+                    versions: dict[str, Any] = {
+                        "agent": definition.agent,
+                        "prompt": specification.prompt if specification else "",
+                    }
+                    reference_model = f"{self.role.name}:{result.get('model', self.role.model)}"
+                    if _VERSION_REFERENCE.fullmatch(reference_model) is not None:
+                        versions["model"] = reference_model
+                    audit(
+                        cursor,
+                        "model.called",
+                        outcome,
+                        evidence_hashes=(interaction_hash,),
+                        versions=versions,
+                    )
+                    if failure is None and result["model"] != self.role.model:
+                        audit(cursor, "model.changed", "model-changed", versions=versions)
+                    connection.commit()
+                except BaseException:
+                    connection.rollback()
+                    raise
+                finally:
+                    connection.close()
+                if failure is not None:
+                    raise failure
+                result["interactionHash"] = interaction_hash
+                self.models[interaction_hash] = f"{self.role.name}:{result['model']}"
+                return result
 
         class _Submitter:
             def submit(self, proposal: dict[str, Any]) -> dict[str, Any]:
@@ -316,7 +590,20 @@ def execute_run(
             subject_object_ids=subjects,
             workflow=definition,
             decision_type=type_reference,
+            trigger=trigger,
+            run_started_at=run_started_at,
         )
+        agent_ports = None
+        if specification is not None:
+            client, role = model_clients[specification.model_role]
+            agent_ports = AgentStepPorts(
+                model=_Model(client, role),
+                tools=_Tools(),
+                switch=_Switch(),
+                records=_Records(),
+                role=role,
+                tool_declarations=tool_declarations or {},
+            )
         ports = Ports(
             _Tools(),
             _Rules(),
@@ -325,6 +612,11 @@ def execute_run(
             actions=(
                 _Actions() if unit == "workflow-host" and definition.action is not None else None
             ),
+            agent=agent_ports,
+            specification=specification,
+            excerpts=_Excerpts() if specification is not None else None,
+            on_agent_failure=on_agent_failure
+            or ("fallback" if decision_type.get("rulesOnlyFallback") else "escalate"),
         )
         try:
             if _resume_run_id is not None:
@@ -370,6 +662,7 @@ def execute_run(
                 outcome=result.outcome,
                 input_snapshot_hash=result.input_snapshot_hash,
                 trace=result.trace,
+                fallback_cause=result.fallback_cause,
             )
             outcome_connection.commit()
         except ContentFreeError as error:
@@ -395,6 +688,7 @@ def process_run_requests(
     definitions: Mapping[tuple[str, int], WorkflowDefinition],
     decision_types: Mapping[tuple[str, int], dict[str, Any]],
     clock: Clock,
+    agent_runtime: AgentRuntimeConfiguration | None = None,
     limit: int = 20,
     case_ids: list[str] | None = None,
     checkpoint_storage_factory: Callable[[str, str], CheckpointStorage] | None = None,
@@ -463,6 +757,7 @@ def process_run_requests(
                     case_id=case_id,
                     subjects=subjects,
                     clock=clock,
+                    agent_runtime=agent_runtime,
                     checkpoint_storage_factory=checkpoint_storage_factory,
                 )
                 if result.outcome != "run-in-progress" and result.outcome not in {
@@ -486,6 +781,7 @@ def process_run_requests(
                     case_id=case_id,
                     subjects=subjects,
                     clock=clock,
+                    agent_runtime=agent_runtime,
                     request_id=request_id,
                     checkpoint_storage_factory=checkpoint_storage_factory,
                 )

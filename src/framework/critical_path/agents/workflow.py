@@ -1,17 +1,24 @@
-"""Deterministic rules-only workflow steps under sections 4.4 and 4.9."""
+"""Rules-only and bounded-agent workflow steps under sections 4.4 and 4.9."""
+
+from __future__ import annotations
 
 import math
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from critical_path.agents.definitions import WorkflowDefinition, reference
 from critical_path.core.clock import utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.outcomes import is_outcome_code
 from critical_path.security.labels import DataClass, Label, combine
+
+if TYPE_CHECKING:
+    from critical_path.agents.agent_step import AgentStepPorts
+    from critical_path.agents.explanation import ExcerptPort
+    from critical_path.agents.specifications import AgentSpecification
 
 
 class ToolPort(Protocol):
@@ -57,6 +64,10 @@ class Ports:
     snapshots: SnapshotPort
     submitter: SubmitPort
     actions: ActionPort | None = None
+    agent: AgentStepPorts | None = None
+    excerpts: ExcerptPort | None = None
+    specification: AgentSpecification | None = None
+    on_agent_failure: Literal["fallback", "escalate", "stop"] = "stop"
 
 
 @dataclass(frozen=True)
@@ -68,6 +79,8 @@ class RunInput:
     subject_object_ids: list[str]
     workflow: WorkflowDefinition
     decision_type: str
+    trigger: object = None
+    run_started_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -83,17 +96,20 @@ class TraceStep:
 
 @dataclass(frozen=True)
 class RunResult:
-    """Outcome and trace of a rules-only run under section 4.4."""
+    """Outcome, trace and retrieved evidence of a run under section 4.4."""
 
     outcome: str
     proposal: dict[str, Any] | None
     input_snapshot_hash: str | None
     trace: list[TraceStep]
+    retrieved: list[dict[str, Any]] = field(default_factory=list)
+    excerpts: list[dict[str, Any]] = field(default_factory=list)
+    fallback_cause: str | None = None
 
 
 def initial_state(run_input: RunInput) -> dict[str, Any]:
     """Prepare a JSON-compatible message for the workflow under section 4.15."""
-    return {
+    state: dict[str, Any] = {
         "runId": run_input.run_id,
         "caseId": run_input.case_id,
         "objectIds": list(run_input.subject_object_ids),
@@ -104,6 +120,16 @@ def initial_state(run_input: RunInput) -> dict[str, Any]:
         "proposal": None,
         "outcome": None,
     }
+    if run_input.workflow.agent is not None:
+        state.update(
+            runStartedAt=run_input.run_started_at or utc_timestamp(datetime.now(UTC)),
+            trigger=deepcopy(run_input.trigger),
+            budgetUse={"rounds": 0, "tokens": 0, "modelCalls": 0},
+            retrieved=[],
+            citations=[],
+            searchComplete=True,
+        )
+    return state
 
 
 def context(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
@@ -111,7 +137,15 @@ def context(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports)
     records: list[dict[str, Any]] = []
     hashes: list[str] = []
     for tool in definition.context_tools:
-        result = ports.tools.invoke(tool, {"objectIds": list(state["objectIds"])})
+        try:
+            result = ports.tools.invoke(tool, {"objectIds": list(state["objectIds"])})
+        except ContentFreeError as error:
+            if definition.agent is None or error.code != "budget-exhausted":
+                raise
+            state["budgetStop"] = "budget-exhausted"
+            state["searchComplete"] = False
+            state["_stepOutcome"] = "budget-exhausted"
+            break
         if result["tool"] != tool:
             raise ContentFreeError("output-invalid")
         records.extend(result["records"])
@@ -133,6 +167,8 @@ def context(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports)
         {"dataClass": label.data_class.name, "restrictions": sorted(label.restrictions)},
     )
     state["records"] = records
+    if definition.agent is not None:
+        state["retrieved"] = deepcopy(records)
     state["snapshotHash"] = snapshot_hash
     state["baseVersions"] = [
         {"object": object_id, "version": version} for object_id, version in base_versions.items()
@@ -205,6 +241,65 @@ def rank(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) ->
     return []
 
 
+def _agent_configuration(
+    definition: WorkflowDefinition, ports: Ports
+) -> tuple[AgentSpecification, AgentStepPorts]:
+    if (
+        ports.agent is None
+        or ports.specification is None
+        or ports.excerpts is None
+        or definition.agent != f"{ports.specification.agent}@{ports.specification.version}"
+        or ports.on_agent_failure not in {"fallback", "escalate", "stop"}
+    ):
+        raise ContentFreeError("output-invalid")
+    return ports.specification, ports.agent
+
+
+def _bind_agent_state(state: dict[str, Any], agent: AgentStepPorts) -> None:
+    bind = getattr(agent.model, "bind_state", None)
+    if bind is not None:
+        bind(state)
+
+
+def _record_model(state: dict[str, Any], agent: AgentStepPorts, hashes: list[str]) -> None:
+    model_for = getattr(agent.model, "model_for", None)
+    if hashes and model_for is not None:
+        model = model_for(hashes[-1])
+        if isinstance(model, str) and model:
+            state["model"] = model
+
+
+def explore(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
+    """Explore and nominate provider-backed options under section 4.4."""
+    from critical_path.agents.agent_step import explore as agent_explore
+
+    if state.get("budgetStop") == "budget-exhausted":
+        state["candidateRecords"] = []
+        state["options"] = []
+        return []
+    specification, agent = _agent_configuration(definition, ports)
+    _bind_agent_state(state, agent)
+    hashes = agent_explore(state, definition, specification, agent, data=state["trigger"])
+    _record_model(state, agent, hashes)
+    return hashes
+
+
+def second_round(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
+    """Evaluate additional nominations only on a defined trigger under section 4.4."""
+    from critical_path.agents.agent_step import second_round as agent_second_round
+
+    if state.get("agentFallback") or state.get("agentEscalated"):
+        return []
+    specification, agent = _agent_configuration(definition, ports)
+    _bind_agent_state(state, agent)
+    before = len(state["options"])
+    hashes = agent_second_round(state, definition, specification, agent)
+    if len(state["options"]) != before:
+        rank(state, definition, ports)
+        _record_model(state, agent, hashes)
+    return hashes
+
+
 def explain(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
     """Name each deterministic rule result using a fixed template under section 4.9."""
     for option in state["options"]:
@@ -221,9 +316,32 @@ def explain(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports)
     return []
 
 
+def agent_explain(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
+    """Explain the authoritative ranking with citations under sections 4.4 and 4.14."""
+    from critical_path.agents.explanation import explain_with_agent
+
+    if state.get("agentFallback") or state.get("agentEscalated"):
+        return explain(state, definition, ports)
+    specification, agent = _agent_configuration(definition, ports)
+    _bind_agent_state(state, agent)
+    if ports.excerpts is None:
+        raise ContentFreeError("output-invalid")
+    hashes = explain_with_agent(state, definition, specification, agent, excerpts=ports.excerpts)
+    if state.get("budgetStop") == "budget-exhausted":
+        state["_stepOutcome"] = "budget-exhausted"
+    elif any(option.get("rationale", {}).get("origin") == "ai" for option in state["options"]):
+        _record_model(state, agent, hashes)
+    return hashes
+
+
 def validate(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) -> list[str]:
     """Reject ungrounded values and non-calculated origins under sections 4.4 and 4.14."""
-    _validate_options(state, definition, rationale=True)
+    if definition.agent is not None:
+        from critical_path.agents.explanation import validate_agent_options
+
+        validate_agent_options(state, definition)
+    else:
+        _validate_options(state, definition, rationale=True)
     return []
 
 
@@ -363,7 +481,7 @@ def submit(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) 
     """Submit even an unsupported proposal for escalation under section 4.4."""
     proposal = {
         "options": state["options"],
-        "citations": [],
+        "citations": state.get("citations", []),
         "inputSnapshot": {"hash": state["snapshotHash"], "baseVersions": state["baseVersions"]},
         "rankingObjective": state["rankingObjective"],
         "versions": {
@@ -371,11 +489,17 @@ def submit(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) 
             "workflow": reference(definition),
             "ruleSets": state["ruleSets"],
         },
-        "searchComplete": True,
+        "searchComplete": state.get("searchComplete", True),
     }
+    if definition.agent is not None:
+        specification, _ = _agent_configuration(definition, ports)
+        proposal["versions"]["agent"] = definition.agent
+        proposal["versions"]["prompt"] = specification.prompt
+        if state.get("model"):
+            proposal["versions"]["model"] = state["model"]
     state["proposal"] = ports.submitter.submit(proposal)
     state["outcome"] = (
-        "proposal"
+        ("proposal" if proposal["searchComplete"] else "proposal-incomplete")
         if any(option["feasible"] for option in state["options"])
         else "no-supported-option"
     )
@@ -383,11 +507,66 @@ def submit(state: dict[str, Any], definition: WorkflowDefinition, ports: Ports) 
 
 
 STEPS = (context, candidates, rank, act, explain, validate, submit)
+AGENT_STEPS = (context, explore, rank, second_round, act, agent_explain, validate, submit)
 
 
 def steps(definition: WorkflowDefinition) -> tuple[Any, ...]:
     """Include the optional act step only for configured workflows under section 4.4."""
-    return STEPS if definition.action is not None else tuple(step for step in STEPS if step != act)
+    selected = AGENT_STEPS if definition.agent is not None else STEPS
+    if definition.action is not None:
+        return selected
+    return tuple(step for step in selected if step != act)
+
+
+def _agent_failure(
+    step: Any, state: dict[str, Any], definition: WorkflowDefinition, ports: Ports, code: str
+) -> None:
+    if code == "budget-exhausted":
+        state["searchComplete"] = False
+        if step == explore:
+            state["options"] = []
+            state["candidateRecords"] = []
+        if step == agent_explain:
+            explain(state, definition, ports)
+            state["citations"] = []
+        return
+    if ports.on_agent_failure == "stop":
+        state["outcome"] = code
+        return
+    if ports.on_agent_failure == "escalate":
+        state["agentEscalated"] = True
+        state["searchComplete"] = False
+        state["options"] = []
+        state["candidateRecords"] = []
+        state["citations"] = []
+        state.pop("model", None)
+        return
+    if ports.on_agent_failure != "fallback":
+        raise ContentFreeError("output-invalid")
+    state["fallbackCause"] = code
+    state["agentFallback"] = True
+    state["citations"] = []
+    if step == agent_explain:
+        explain(state, definition, ports)
+        return
+    state.pop("model", None)
+    if state.get("agentCandidatePoolLoaded"):
+        state["options"] = deepcopy(state["agentCandidateOptions"])
+        state["candidateRecords"] = deepcopy(state["agentCandidateRecords"])
+    else:
+        try:
+            candidates(state, definition, ports)
+        except ContentFreeError as error:
+            if error.code != "budget-exhausted":
+                raise
+            state["budgetStop"] = "budget-exhausted"
+            state["searchComplete"] = False
+            if step == explore:
+                state["options"] = []
+                state["candidateRecords"] = []
+            return
+    if step == second_round:
+        rank(state, definition, ports)
 
 
 def execute_step(
@@ -398,18 +577,35 @@ def execute_step(
     clock = perf_counter()
     hashes: list[str] = []
     outcome = "ok"
+    previous = (
+        (deepcopy(state.get("options", [])), deepcopy(state.get("candidateRecords", [])))
+        if step == second_round
+        else None
+    )
     try:
         hashes = step(state, definition, ports)
         outcome = state.pop("_stepOutcome", "ok")
     except ContentFreeError as exc:
+        from critical_path.agents.agent_step import AgentStepFailed
+
         outcome = exc.code
-        state["outcome"] = outcome
+        if isinstance(exc, AgentStepFailed) and step in {explore, second_round, agent_explain}:
+            if previous is not None:
+                state["options"], state["candidateRecords"] = previous
+            try:
+                _agent_failure(step, state, definition, ports, outcome)
+            except ContentFreeError as failure:
+                state["outcome"] = failure.code
+            except (KeyError, TypeError, ValueError, IndexError):
+                state["outcome"] = "output-invalid"
+        else:
+            state["outcome"] = outcome
     except (KeyError, TypeError, ValueError, IndexError):
         outcome = "output-invalid"
         state["outcome"] = outcome
     state["trace"].append(
         {
-            "name": step.__name__,
+            "name": "explain" if step == agent_explain else step.__name__,
             "start": start,
             "duration_ms": (perf_counter() - clock) * 1000,
             "outcome": outcome,
@@ -420,11 +616,24 @@ def execute_step(
 
 def result_from_state(state: dict[str, Any]) -> RunResult:
     """Return the terminal outcome and trace under section 4.4."""
+    retrieved = [
+        {"source": record["sourceId"], "version": record["sourceVersion"]}
+        for record in state.get("retrieved", [])
+        if isinstance(record, dict)
+        and isinstance(record.get("sourceId"), str)
+        and isinstance(record.get("sourceVersion"), str)
+    ]
     return RunResult(
         outcome=state["outcome"],
         proposal=state["proposal"],
         input_snapshot_hash=state["snapshotHash"],
         trace=[TraceStep(**item) for item in state["trace"]],
+        retrieved=retrieved,
+        excerpts=[
+            {"source": citation["source"], "hash": citation["hash"]}
+            for citation in state.get("citations", [])
+        ],
+        fallback_cause=state.get("fallbackCause"),
     )
 
 

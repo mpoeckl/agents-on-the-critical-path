@@ -13,14 +13,28 @@ from uuid import uuid4
 import mssql_python
 from critical_path.agents.checkpoints import SqlCheckpointStorage
 from critical_path.agents.definitions import WorkflowDefinition, load_workflow_definitions
-from critical_path.agents.execution import process_run_requests
+from critical_path.agents.execution import AgentRuntimeConfiguration, process_run_requests
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.intake import process_next_entry, resume_unfinished
+from critical_path.agents.prompts import load_tool_declarations
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.agents.signals import poll_change_feed
+from critical_path.agents.specifications import (
+    AgentSpecification,
+    load_agent_specifications,
+    load_tool_manifests,
+)
 from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.decisions.config import load_decision_types
+from critical_path.models import (
+    ChatModel,
+    ModelRole,
+    check_schema,
+    create_chat_model,
+    load_model_roles,
+    load_profiles,
+)
 from critical_path.rules.releases import RuleSetRelease, load_rule_sets
 from critical_path.service import create_app
 from fastapi import FastAPI
@@ -53,12 +67,36 @@ def _load_configuration() -> tuple[
     dict[tuple[str, int], dict[str, Any]],
     dict[tuple[str, str], RuleSetRelease],
     dict[tuple[str, int], WorkflowDefinition],
+    dict[tuple[str, int], AgentSpecification],
+    dict[str, tuple[ChatModel, ModelRole]],
+    dict[str, dict[str, Any]],
     bool,
 ]:
     root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     contracts = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
+    model_clients: dict[str, tuple[ChatModel, ModelRole]] = {}
     try:
-        if not all((root / name).is_dir() for name in ("decision-types", "rule-sets", "workflows")):
+        if not all(
+            (root / name).is_dir()
+            for name in ("agents", "decision-types", "models", "rule-sets", "tools", "workflows")
+        ):
+            raise ValueError
+        roles = load_model_roles(
+            root / "models",
+            zone="local",
+            environment=os.environ.get("MODEL_ENVIRONMENT", "inner-loop"),
+        )
+        profiles = load_profiles(root / "models" / "profiles")
+        manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
+        agents = load_agent_specifications(
+            root / "agents",
+            contracts_directory=contracts / "agents",
+            manifests=manifests,
+            profiles=profiles,
+            roles=roles,
+        )
+        tool_declarations = load_tool_declarations(root / "tools" / "declarations.yaml")
+        if any(tool not in tool_declarations for agent in agents.values() for tool in agent.tools):
             raise ValueError
         decision_types = load_decision_types(root / "decision-types", contracts)
         rule_sets = load_rule_sets(root / "rule-sets")
@@ -66,15 +104,41 @@ def _load_configuration() -> tuple[
             root / "workflows",
             decision_types=decision_types,
             rule_sets=rule_sets,
+            tools=manifests.tools,
+            agents=agents,
         )
+        active: dict[str, WorkflowDefinition] = {}
+        for definition in definitions.values():
+            current = active.get(definition.workflow)
+            if current is None or definition.version > current.version:
+                active[definition.workflow] = definition
+        for definition in active.values():
+            if definition.agent is None:
+                continue
+            name, version = definition.agent.split("@")
+            agent = agents[(name, int(version))]
+            role = roles[agent.model_role]
+            profile = profiles[role.profile]
+            for tool in agent.tools:
+                check_schema(tool_declarations[tool]["parameters"], profile)
+            if role.name not in model_clients:
+                model_clients[role.name] = (
+                    create_chat_model(role, profile, token_path=os.environ.get("MODEL_TOKEN_FILE")),
+                    role,
+                )
         return (
             decision_types,
             rule_sets,
             definitions,
+            agents,
+            model_clients,
+            tool_declarations,
             bool(decision_types and rule_sets and definitions),
         )
     except (OSError, ValueError, KeyError):
-        return {}, {}, {}, False
+        for client, _ in model_clients.values():
+            client.close()
+        return {}, {}, {}, {}, {}, {}, False
 
 
 def _configuration_ready(app: FastAPI) -> bool:
@@ -88,6 +152,7 @@ def _run_requests_pass(app: FastAPI) -> None:
         gateway=app.state.gateway_client,
         definitions=app.state.workflow_definitions,
         decision_types=app.state.decision_types,
+        agent_runtime=app.state.agent_runtime,
         clock=SystemClock(),
         checkpoint_storage_factory=lambda run_id, workflow: SqlCheckpointStorage(
             app.state.connection_factory, run_id=run_id, workflow=workflow
@@ -106,6 +171,7 @@ def _intake_pass(app: FastAPI) -> None:
                 decision_types=app.state.decision_types,
                 clock=SystemClock(),
                 holder=app.state.intake_holder,
+                agent_runtime=app.state.agent_runtime,
                 contracts_directory=os.environ.get("CONTRACTS_DIRECTORY", "contracts"),
             )
             is None
@@ -121,6 +187,7 @@ def _resume_pass(app: FastAPI, resume_after_seconds: float) -> None:
         definitions=app.state.workflow_definitions,
         decision_types=app.state.decision_types,
         clock=SystemClock(),
+        agent_runtime=app.state.agent_runtime,
         resume_after_seconds=resume_after_seconds,
     )
 
@@ -191,11 +258,21 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         ):
             if client is not None:
                 client.close()
+        for client, _ in app.state.model_clients.values():
+            client.close()
 
 
 def create() -> FastAPI:
     """Create the workflow host and its workers under sections 7.6 and 15.5."""
-    decision_types, rule_sets, definitions, configuration_valid = _load_configuration()
+    (
+        decision_types,
+        rule_sets,
+        definitions,
+        agents,
+        model_clients,
+        tool_declarations,
+        configuration_valid,
+    ) = _load_configuration()
     factory = _database_connection if os.environ.get("DATABASE_CONNECTION_STRING") else None
     registration = None
     if os.environ.get("DECISION_SERVICE_URL") and os.environ.get("DECISION_SERVICE_TOKEN_FILE"):
@@ -228,6 +305,12 @@ def create() -> FastAPI:
     app.state.decision_types = decision_types
     app.state.rule_sets = rule_sets
     app.state.workflow_definitions = definitions
+    app.state.agents = agents
+    app.state.model_clients = model_clients
+    app.state.tool_declarations = tool_declarations
+    app.state.agent_runtime = AgentRuntimeConfiguration(
+        agents=agents, model_clients=model_clients, tool_declarations=tool_declarations
+    )
     app.state.configuration_valid = configuration_valid
     app.state.registration_client = registration
     app.state.gateway_client = gateway

@@ -12,7 +12,11 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 ## Responsibilities
 
 - Registers each supported case in `ops.workflow_case` and runs the active, released standard workflow for that case; holds no use-case code ([workflow definition](../../../docs/11-extending-the-framework.md#workflow-definition)).
+- Loads released agent specifications, tool manifests and declarations, and model roles and profiles. Creates one chat client per role used by agents in active workflow definitions, and supplies these to new runs and resumed runs. Rules-only definitions do not create a chat client.
 - Opens each run through `decision-service`, binds tool and rule calls to its run token, stores the labelled input snapshot as evidence, submits the proposal and records the outcome and trace.
+- For an agent-enabled workflow, gathers context, runs bounded tool exploration and nomination, evaluates candidates with rules, optionally runs a second round on a configured trigger, ranks options and validates the agent's explanation and citations. Candidate values come from the provider, not the model.
+- Checks the agent-step switch before each model call. Budget exhaustion ends the search: validated feasible options are presented as incomplete, or the run has no supported option. An agent failure or disabled step uses the rules-only fallback when enabled for the decision type; otherwise the proposal has no options and is escalated. A fallback after an explanation failure uses the fixed template for the ranked options.
+- Stores model requests and responses as labelled evidence and records content-free `model.called` events referencing that evidence; records `model.changed` when the endpoint returns a different model. Agent outcomes and budget stops are recorded in the run trace and decision log.
 - For a configured non-binding action, requests it for the first-ranked option only when the limits rules pass and R3 is allowed and switched on. The workflow definition specifies the action type, its parameters mapped from option values, and its validity in seconds. The act trace records `requested`, `r3-off`, `actions-disabled`, `no-ranked-option` or `limits-not-passed` without the action identifier. The action executor performs the request; stopped runs cancel their actions in the outcome transaction.
 - Polls open run requests for registered, non-closed cases so supersession, correction and person-request runs use current configuration releases.
 - Uses SQL checkpoints for workflow-host runs and holds a run-scoped application lock while a run executes. Independently resumes abandoned checkpointed runs under the active workflow version, or stops them with `workflow-version-changed`.
@@ -22,9 +26,13 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 - Receives each labelled connector change in the inbox and stores the feed position in the same transaction. Reports changes without a hand-off reference to `decision-service` for supersession; leaves hand-off commits to read-back. Signal intake is independent of the candidate intake switch.
 - Screens and extracts partner messages in the cloud zone.
 
+The token budget is checked before each model call and bounds its output, but a call can exceed the remaining budget by its input tokens. After a restart, a resumed run repeats the step in progress without the tokens used in that step before the restart; durable token reservations are out of scope.
+
 ## Settings and run command
 
-`DATABASE_CONNECTION_STRING` configures the operational store. `CONFIG_DIRECTORY` selects the configuration root and defaults to `config`; `CONTRACTS_DIRECTORY` selects the contracts and defaults to `contracts`. Readiness requires the decision types, rule sets and workflow definitions to load.
+`DATABASE_CONNECTION_STRING` configures the operational store. `CONFIG_DIRECTORY` selects the configuration root and defaults to `config`; `CONTRACTS_DIRECTORY` selects the contracts and defaults to `contracts`. Readiness requires valid decision types, rule sets, workflow definitions, agent specifications, tool manifests and declarations, and local model roles and profiles. Workflow and agent references and active agents' tool schemas must resolve against this configuration.
+
+`MODEL_ENVIRONMENT` selects the local model role configuration and defaults to `inner-loop`, loading `models/local-<environment>.yaml` from the configuration root. `MODEL_TOKEN_FILE` supplies the audience-bound projected service account token path for active roles using `service-account-token` authentication. A missing token path for such a role makes configuration invalid. Model clients are closed on shutdown.
 
 `DECISION_SERVICE_URL` and `DECISION_SERVICE_TOKEN_FILE` configure run registration. `TOOL_GATEWAY_URL` and `TOOL_GATEWAY_TOKEN_FILE` configure validation, run-bound tools and rules. Each client also accepts an optional `DECISION_SERVICE_CA_FILE` or `TOOL_GATEWAY_CA_FILE`. The workers start only when the database and both clients are configured. `RUN_REQUESTS_INTERVAL_SECONDS` sets the run-request polling interval and defaults to `10`. `INTAKE_INTERVAL_SECONDS` sets the candidate intake interval and defaults to `2`; each pass processes at most 20 entries.
 
