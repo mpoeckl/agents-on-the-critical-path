@@ -160,7 +160,6 @@ spec:
         - --enable-auto-tool-choice
         - --tool-call-parser
         - hermes
-        - --disable-log-requests
         env:
         - name: HF_HUB_OFFLINE
           value: "1"
@@ -187,9 +186,9 @@ spec:
         - name: VLLM_CPU_KVCACHE_SPACE
           value: "2"
         - name: VLLM_CPU_OMP_THREADS_BIND
-          value: auto
-        - name: VLLM_CPU_NUM_OF_RESERVED_CPU
-          value: "1"
+          value: nobind
+        - name: OMP_NUM_THREADS
+          value: "3"
         ports:
         - name: vllm
           containerPort: 8000
@@ -220,7 +219,8 @@ spec:
             command:
             - python
             - -c
-            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
           periodSeconds: 10
           failureThreshold: 90
         readinessProbe:
@@ -228,14 +228,16 @@ spec:
             command:
             - python
             - -c
-            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
           periodSeconds: 10
         livenessProbe:
           exec:
             command:
             - python
             - -c
-            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
           periodSeconds: 20
       - name: proxy
         image: thirdparty/kube-rbac-proxy
@@ -414,7 +416,6 @@ spec:
         - vllm
         - --runner
         - pooling
-        - --disable-log-requests
         env:
         - name: HF_HUB_OFFLINE
           value: "1"
@@ -438,6 +439,12 @@ spec:
           value: /tmp/triton
         - name: TORCH_EXTENSIONS_DIR
           value: /tmp/torch-extensions
+        - name: VLLM_CPU_KVCACHE_SPACE
+          value: "1"
+        - name: VLLM_CPU_OMP_THREADS_BIND
+          value: nobind
+        - name: OMP_NUM_THREADS
+          value: "1"
         ports:
         - name: vllm
           containerPort: 8000
@@ -468,7 +475,8 @@ spec:
             command:
             - python
             - -c
-            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
           periodSeconds: 10
           failureThreshold: 90
         readinessProbe:
@@ -476,14 +484,16 @@ spec:
             command:
             - python
             - -c
-            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
           periodSeconds: 10
         livenessProbe:
           exec:
             command:
             - python
             - -c
-            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)
+            - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)
+          timeoutSeconds: 10
           periodSeconds: 20
       - name: proxy
         image: thirdparty/kube-rbac-proxy

@@ -234,7 +234,7 @@ def test_servers_are_offline_and_proxies_authorize_their_service(
         assert command[command.index("--port") + 1] == "8000"
         assert command[command.index("--served-model-name") + 1] == model["servedName"]
         assert command[command.index("--generation-config") + 1] == "vllm"
-        assert "--disable-log-requests" in command
+        assert not any(argument.endswith("log-requests") for argument in command)
         if name == "model-reasoning":
             assert command[command.index("--dtype") + 1] == "bfloat16"
             assert command[command.index("--max-model-len") + 1] == "8192"
@@ -247,14 +247,22 @@ def test_servers_are_offline_and_proxies_authorize_their_service(
         assert environment["TRANSFORMERS_OFFLINE"] == "1"
         assert environment["VLLM_NO_USAGE_STATS"] == "1"
         assert environment["DO_NOT_TRACK"] == "1"
+        assert environment["VLLM_CPU_OMP_THREADS_BIND"] == "nobind"
         if name == "model-reasoning":
             assert environment["VLLM_CPU_KVCACHE_SPACE"] == "2"
-            assert environment["VLLM_CPU_OMP_THREADS_BIND"] == "auto"
-            assert environment["VLLM_CPU_NUM_OF_RESERVED_CPU"] == "1"
+            assert environment["OMP_NUM_THREADS"] == "3"
+        else:
+            assert environment["VLLM_CPU_KVCACHE_SPACE"] == "1"
+            assert environment["OMP_NUM_THREADS"] == "1"
+        assert Decimal(environment["OMP_NUM_THREADS"]) <= max(
+            _quantity(server["resources"]["limits"]["cpu"]) - 1, Decimal(1)
+        )
         startup_probe = server["startupProbe"]
         assert startup_probe["exec"]["command"][-1].endswith(
-            "http://127.0.0.1:8000/health', timeout=2)"
+            "http://127.0.0.1:8000/health', timeout=5)"
         )
+        for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
+            assert server[probe]["timeoutSeconds"] == 10
         assert startup_probe["failureThreshold"] * startup_probe["periodSeconds"] == 900
         proxy = next(container for container in pod["containers"] if container["name"] == "proxy")
         args = proxy["args"]

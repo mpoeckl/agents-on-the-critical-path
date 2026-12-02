@@ -135,11 +135,16 @@ weight hashes. The vLLM containers run offline after the fetch job completes.
 The served names are `qwen2.5-1.5b-instruct` and `all-minilm-l6-v2`; the
 embedding model has 384 dimensions. The reasoning server requests 3 CPUs and
 10 GiB of memory, with limits of 4 CPUs and 10 GiB. It uses
-`VLLM_CPU_KVCACHE_SPACE=2` (GiB), `VLLM_CPU_OMP_THREADS_BIND=auto` and
-`VLLM_CPU_NUM_OF_RESERVED_CPU=1` to reserve a CPU for the serving framework.
-These settings follow the [vLLM v0.34.0 CPU documentation](https://docs.vllm.ai/en/v0.34.0/getting_started/installation/cpu.html).
-The embedding server requests 0.5 CPU and 2 GiB and is limited to 1 CPU and
-3 GiB. Each proxy requests 50m CPU and 64 MiB, with a 128 MiB memory limit.
+`VLLM_CPU_KVCACHE_SPACE=2` (GiB) and, because the container sees every CPU of
+the node but may use only its limit, `VLLM_CPU_OMP_THREADS_BIND=nobind` with
+`OMP_NUM_THREADS=3`: three inference threads and one CPU left for the serving
+framework, instead of one bound thread per CPU of the node competing for the
+limit. The embedding server requests 0.5 CPU and 2 GiB and is limited to 1 CPU
+and 3 GiB, with `VLLM_CPU_KVCACHE_SPACE=1` and one thread. These settings
+follow the [vLLM CPU documentation](https://docs.vllm.ai/en/latest/getting_started/installation/cpu.html).
+Request logging is off by default in the pinned release, which no longer
+accepts `--disable-log-requests`. The servers' probes run a short Python
+request with a timeout of 10 seconds, so that a busy server is not restarted. Each proxy requests 50m CPU and 64 MiB, with a 128 MiB memory limit.
 The fetch job requests 100m CPU and 256 MiB, with a 1 GiB memory limit.
 
 Fetching about 3.2 GB of model files precedes loading both models. Startup can
