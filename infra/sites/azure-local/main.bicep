@@ -1,0 +1,416 @@
+import { artefactReference, egressSettings, nodeLabel, siteContract } from '../../local-zone/contract.bicep'
+
+targetScope = 'resourceGroup'
+
+param location string
+param customLocationId string
+param namePrefix string
+param tags object
+param vmSwitchName string
+param addressPrefix string
+param defaultGateway string
+param ipPoolStart string
+param ipPoolEnd string
+param vlan int
+param dnsServers string[]
+param kubernetesVersion string
+param controlPlaneIp string
+param controlPlaneCount int
+param controlPlaneVmSize string
+param sshPublicKey string
+param adminGroupObjectIds string[]
+param podCidr string
+param systemVmSize string
+param systemNodeCount int
+param appVmSize string
+param appNodeCount int
+param gpuVmSize string
+@minValue(0)
+param gpuNodeCount int
+param nodePoolLabels {
+  system: nodeLabel
+  app: nodeLabel
+  gpu: nodeLabel
+}
+@minLength(1)
+param arcNetworkingExtensionVersion string
+param k8sRuntimeFpaObjectId string
+param loadBalancerAddresses string[]
+@allowed([
+  'ARP'
+  'BGP'
+])
+param advertiseMode string
+param sqlImageId string
+param sqlIpAddress string
+param sqlAdminUsername string
+param sqlProcessors int
+param sqlMemoryMb int
+param sqlLicenseType string
+param sqlExtensionVersion string
+param storageClass string
+param loadBalancerClass string
+param sqlHostName string
+param modelEndpoints {
+  reasoning: string
+  embedding: string
+  *: string
+}
+param registry string
+param egress egressSettings
+param privateEndpointPrefix string
+param operatorNetworkPrefix string
+param exchangeNamespace string
+param gatewayTenantId string
+param gatewayClientId string
+param platformRepository string
+param releaseRepository string
+param platformArtefact artefactReference
+param releaseArtefact artefactReference
+param platformPublicKey string
+param releasePublicKey string
+param applicationNamespaces array
+param containerLogNamespaces array
+param logAnalyticsWorkspaceId string
+param fluxExtensionVersion string
+param policyExtensionVersion string
+param monitorExtensionVersion string
+
+module logicalNetwork 'br/public:avm/res/azure-stack-hci/logical-network:0.3.1' = {
+  name: 'azureLocalLogicalNetwork'
+  params: {
+    name: 'lnet-${namePrefix}'
+    location: location
+    customLocationResourceId: customLocationId
+    vmSwitchName: vmSwitchName
+    addressPrefix: addressPrefix
+    defaultGateway: defaultGateway
+    ipAllocationMethod: 'Static'
+    ipPools: [
+      {
+        start: ipPoolStart
+        end: ipPoolEnd
+      }
+    ]
+    routeName: 'default'
+    vlanId: vlan
+    dnsServers: dnsServers
+    tags: tags
+    enableTelemetry: false
+  }
+}
+
+var pools = [
+  {
+    name: 'system'
+    count: systemNodeCount
+    vmSize: systemVmSize
+    nodeLabels: {
+      '${nodePoolLabels.system.key}': nodePoolLabels.system.value
+    }
+    enableAutoScaling: false
+    minCount: systemNodeCount
+    maxCount: systemNodeCount
+    maxPods: 110
+    osSKU: 'CBLMariner'
+    osType: 'Linux'
+  }
+  {
+    name: 'app'
+    count: appNodeCount
+    vmSize: appVmSize
+    nodeLabels: {
+      '${nodePoolLabels.app.key}': nodePoolLabels.app.value
+    }
+    enableAutoScaling: false
+    minCount: appNodeCount
+    maxCount: appNodeCount
+    maxPods: 110
+    osSKU: 'CBLMariner'
+    osType: 'Linux'
+  }
+]
+var gpuPools = gpuNodeCount > 0 ? [
+  {
+    name: 'gpu'
+    count: gpuNodeCount
+    vmSize: gpuVmSize
+    nodeLabels: {
+      '${nodePoolLabels.gpu.key}': nodePoolLabels.gpu.value
+    }
+    enableAutoScaling: false
+    minCount: gpuNodeCount
+    maxCount: gpuNodeCount
+    maxPods: 110
+    osSKU: 'CBLMariner'
+    osType: 'Linux'
+  }
+] : []
+
+module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-instance:0.2.1' = {
+  name: 'azureLocalCluster'
+  params: {
+    name: 'aks-${namePrefix}'
+    location: location
+    customLocationResourceId: customLocationId
+    cloudProviderProfile: {
+      infraNetworkProfile: {
+        vnetSubnetIds: [
+          logicalNetwork.outputs.resourceId
+        ]
+      }
+    }
+    aadProfile: {
+      adminGroupObjectIDs: adminGroupObjectIds
+      enableAzureRBAC: true
+      tenantID: tenant().tenantId
+    }
+    oidcIssuerProfile: {
+      enabled: false
+    }
+    securityProfile: {
+      workloadIdentity: {
+        enabled: false
+      }
+    }
+    linuxProfile: {
+      ssh: {
+        publicKeys: [
+          {
+            keyData: sshPublicKey
+          }
+        ]
+      }
+    }
+    kubernetesVersion: kubernetesVersion
+    controlPlane: {
+      count: controlPlaneCount
+      vmSize: controlPlaneVmSize
+      controlPlaneEndpoint: {
+        hostIP: controlPlaneIp
+      }
+    }
+    networkProfile: {
+      networkPolicy: 'calico'
+      podCidr: podCidr
+      loadBalancerProfile: {
+        count: 0
+      }
+    }
+    storageProfile: {
+      nfsCsiDriver: {
+        enabled: false
+      }
+      smbCsiDriver: {
+        enabled: false
+      }
+    }
+    agentPoolProfiles: concat(pools, gpuPools)
+    connectClustersTags: tags
+    tags: tags
+    enableTelemetry: false
+  }
+}
+
+resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
+  name: 'aks-${namePrefix}'
+}
+
+// The extension AVM does not expose an explicit autoUpgradeMinorVersion setting.
+resource arcNetworking 'Microsoft.KubernetesConfiguration/extensions@2024-11-01' = {
+  scope: connectedCluster
+  name: 'arcnetworking'
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    extensionType: 'microsoft.arcnetworking'
+    autoUpgradeMinorVersion: false
+    version: arcNetworkingExtensionVersion
+    scope: {
+      cluster: {
+        releaseNamespace: 'kube-system'
+      }
+    }
+    configurationSettings: {
+      k8sRuntimeFpaObjectId: k8sRuntimeFpaObjectId
+    }
+  }
+  dependsOn: [
+    cluster
+  ]
+}
+
+// No Azure Verified Module exists for Kubernetes Runtime load balancers.
+resource loadBalancer 'Microsoft.KubernetesRuntime/loadBalancers@2024-03-01' = {
+  scope: connectedCluster
+  name: 'site'
+  properties: {
+    addresses: loadBalancerAddresses
+    advertiseMode: advertiseMode
+  }
+  dependsOn: [
+    arcNetworking
+  ]
+}
+
+module sqlNetworkInterface 'br/public:avm/res/azure-stack-hci/network-interface:0.2.0' = {
+  name: 'azureLocalSqlNetwork'
+  params: {
+    name: 'nic-sql-${namePrefix}'
+    location: location
+    customLocationResourceId: customLocationId
+    ipConfigurations: [
+      {
+        name: 'default'
+        properties: {
+          privateIPAddress: sqlIpAddress
+          subnet: {
+            id: logicalNetwork.outputs.resourceId
+          }
+        }
+      }
+    ]
+    dnsServers: dnsServers
+    tags: tags
+    enableTelemetry: false
+  }
+}
+
+// The VM instance AVM emits an adminPassword property even when it is unset.
+resource sqlMachine 'Microsoft.HybridCompute/machines@2024-07-10' = {
+  name: 'sql-${namePrefix}'
+  location: location
+  tags: tags
+  kind: 'HCI'
+  identity: {
+    type: 'SystemAssigned'
+  }
+}
+
+resource sqlVm 'Microsoft.AzureStackHCI/virtualMachineInstances@2024-01-01' = {
+  scope: sqlMachine
+  name: 'default'
+  extendedLocation: {
+    name: customLocationId
+    type: 'CustomLocation'
+  }
+  properties: {
+    hardwareProfile: {
+      processors: sqlProcessors
+      memoryMB: sqlMemoryMb
+      vmSize: 'Custom'
+    }
+    networkProfile: {
+      networkInterfaces: [
+        {
+          id: sqlNetworkInterface.outputs.resourceId
+        }
+      ]
+    }
+    osProfile: {
+      computerName: 'sql-${namePrefix}'
+      adminUsername: sqlAdminUsername
+      linuxConfiguration: {
+        disablePasswordAuthentication: true
+        provisionVMAgent: true
+        provisionVMConfigAgent: true
+        ssh: {
+          publicKeys: [
+            {
+              path: '/home/${sqlAdminUsername}/.ssh/authorized_keys'
+              keyData: sshPublicKey
+            }
+          ]
+        }
+      }
+    }
+    securityProfile: {
+      uefiSettings: {
+        secureBootEnabled: true
+      }
+    }
+    storageProfile: {
+      imageReference: {
+        id: sqlImageId
+      }
+      osDisk: {
+        osType: 'Linux'
+      }
+    }
+  }
+}
+
+module sqlExtension 'br/public:avm/res/hybrid-compute/machine/extension:0.2.0' = {
+  name: 'azureLocalSqlExtension'
+  params: {
+    arcMachineName: 'sql-${namePrefix}'
+    name: 'LinuxAgent.SqlServer'
+    location: location
+    publisher: 'Microsoft.AzureData'
+    type: 'LinuxAgent.SqlServer'
+    typeHandlerVersion: sqlExtensionVersion
+    autoUpgradeMinorVersion: false
+    enableAutomaticUpgrade: false
+    settings: {
+      SqlManagement: {
+        IsEnabled: true
+      }
+      LicenseType: sqlLicenseType
+    }
+    tags: tags
+    enableTelemetry: false
+  }
+  dependsOn: [
+    sqlVm
+  ]
+}
+
+var site siteContract = {
+  clusterResourceId: connectedCluster.id
+  nodePoolLabels: nodePoolLabels
+  storageClass: storageClass
+  gatewayClass: 'istio'
+  loadBalancerClass: loadBalancerClass
+  sqlEndpoint: '${sqlHostName},1433'
+  sqlAuthentication: 'sql-login'
+  modelEndpoints: modelEndpoints
+  registry: registry
+  egress: egress
+  dnsServers: dnsServers
+  privateEndpointPrefix: privateEndpointPrefix
+  apiServerPrefix: '${controlPlaneIp}/32'
+  operatorNetworkPrefix: operatorNetworkPrefix
+  exchangeNamespace: exchangeNamespace
+  identityMode: 'certificate'
+  gatewayTenantId: gatewayTenantId
+  gatewayClientId: gatewayClientId
+}
+
+module clusterConfiguration '../../local-zone/main.bicep' = {
+  name: 'azureLocalClusterConfiguration'
+  params: {
+    site: site
+    platformRepository: platformRepository
+    releaseRepository: releaseRepository
+    platformArtefact: platformArtefact
+    releaseArtefact: releaseArtefact
+    platformPublicKey: platformPublicKey
+    releasePublicKey: releasePublicKey
+    applicationNamespaces: applicationNamespaces
+    containerLogNamespaces: containerLogNamespaces
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    fluxExtensionVersion: fluxExtensionVersion
+    policyExtensionVersion: policyExtensionVersion
+    monitorExtensionVersion: monitorExtensionVersion
+    tags: tags
+  }
+  dependsOn: [
+    cluster
+    loadBalancer
+  ]
+}
+
+output clusterResourceId string = connectedCluster.id
+output extensionNames array = concat([arcNetworking.name, sqlExtension.outputs.name], clusterConfiguration.outputs.extensionNames)
+output fluxConfigurationNames array = clusterConfiguration.outputs.fluxConfigurationNames

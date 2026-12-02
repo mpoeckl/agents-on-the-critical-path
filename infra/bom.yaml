@@ -376,4 +376,53 @@ thirdParty:
     validatedIn:
       - tier-a
 models: []
-azureLocal: []
+azureLocal:
+  - name: avm/res/azure-stack-hci/logical-network
+    version: 0.3.1
+    source: br/public:avm/res/azure-stack-hci/logical-network:0.3.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-b
+  - name: avm/res/hybrid-container-service/provisioned-cluster-instance
+    version: 0.2.1
+    source: br/public:avm/res/hybrid-container-service/provisioned-cluster-instance:0.2.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-b
+  - name: avm/res/azure-stack-hci/network-interface
+    version: 0.2.0
+    source: br/public:avm/res/azure-stack-hci/network-interface:0.2.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-b
+  - name: avm/res/hybrid-compute/machine/extension
+    version: 0.2.0
+    source: br/public:avm/res/hybrid-compute/machine/extension:0.2.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-b
+  - name: AKS on Azure Local Kubernetes
+    version: 1.34.4
+    source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/aks-whats-new-local
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-b
+  - name: Azure Arc MetalLB extension
+    version: 1.0.0
+    source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-b
+  - name: SQL Server
+    version: 2025
+    source: https://learn.microsoft.com/sql/sql-server/azure-arc/connect-already-enabled
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-b
