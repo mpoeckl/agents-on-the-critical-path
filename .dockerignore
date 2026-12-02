@@ -8,5 +8,8 @@
 !config/telemetry/allowlist.yaml
 !contracts/
 !contracts/**
+!db/
+!db/*/
+!db/*/*.sql
 **/__pycache__/
 **/.venv/

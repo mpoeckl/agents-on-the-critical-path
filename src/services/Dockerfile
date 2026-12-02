@@ -18,5 +18,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends libltdl7 libkrb
 COPY --from=build /app/.venv /app/.venv
 COPY config/telemetry/allowlist.yaml /app/config/telemetry/allowlist.yaml
 COPY contracts /app/contracts
+COPY db /app/db
 USER 10001
 CMD ["sh", "-c", "exec python -m \"$(printf '%s' \"$SERVICE\" | tr '-' '_')\""]
