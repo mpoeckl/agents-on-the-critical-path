@@ -8,8 +8,10 @@ from typing import Any
 
 import mssql_python
 from critical_path.agents.definitions import load_workflow_definitions
+from critical_path.agents.specifications import load_agent_specifications, load_tool_manifests
 from critical_path.connectors import ConnectorClient
 from critical_path.decisions.config import load_decision_types
+from critical_path.models.roles import load_model_roles
 from critical_path.rules.releases import load_rule_sets
 from critical_path.security.in_cluster import create_service_token_validator
 from critical_path.security.run_tokens import PublicRunTokenKeys, RunTokenKeys
@@ -77,9 +79,32 @@ def create(
     definitions = {}
     decision_types = {}
     implementations = {}
+    agents = {}
+    model_roles = {}
+    manifests = None
     try:
-        if not all((root / name).is_dir() for name in ("decision-types", "rule-sets", "workflows")):
+        if not all(
+            (root / name).is_dir()
+            for name in ("agents", "decision-types", "models", "rule-sets", "workflows")
+        ):
             raise ValueError
+        manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
+        if any(
+            manifests.tools.get(name) != implementation.category
+            for name, implementation in TOOL_REGISTRY.items()
+        ):
+            raise ValueError
+        model_roles = load_model_roles(
+            root / "models",
+            zone="local",
+            environment=os.environ.get("MODEL_ENVIRONMENT", "inner-loop"),
+        )
+        agents = load_agent_specifications(
+            root / "agents",
+            contracts_directory=Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts")) / "agents",
+            manifests=manifests,
+            roles=model_roles,
+        )
         decision_types = load_decision_types(
             root / "decision-types", Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
         )
@@ -89,6 +114,7 @@ def create(
             decision_types=decision_types,
             rule_sets=releases,
             tools=TOOL_REGISTRY,
+            agents=agents,
         )
         implementations = {
             key: REGISTRY[release.identifier](release) for key, release in releases.items()
@@ -125,6 +151,8 @@ def create(
     app.state.decision_types = decision_types
     app.state.implementations = implementations
     app.state.tools = TOOL_REGISTRY
+    app.state.agents = agents
+    app.state.model_roles = model_roles
     app.state.configuration_valid = valid
     app.state.run_keys = run_keys
     app.state.connection_factory = (

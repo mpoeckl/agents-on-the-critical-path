@@ -16,21 +16,31 @@ Policy enforcement point for agent tools and home of the deterministic services.
 - Retrieval with the access filter before the search
 
 The current service implements rule evaluation and ranking with the released `hello-limits`
-rule set, run-scoped invocation of the sample read tools, and candidate reference validation.
+rule set, run-scoped invocation of the sample tools, and candidate reference validation.
 
 ## Internal tools API
 
 `POST /internal/v1/tools/{tool}` permits `workflow-host` and `evaluation-runner` with
-`tools.invoke` and a `Run-Token` header. The body is `{"arguments": {"objectIds": [...]}}`,
-with one to ten unique, non-empty object identifiers. The gateway verifies the run and its
-workflow, applies the scope from the token, and permits only the workflow's context tools
-and candidate provider.
+`tools.invoke` and a `Run-Token` header. The body contains `arguments` and may contain
+`"origin": "agent"` for a call proposed by the model. The gateway verifies the run and its
+workflow, applies the scope from the token, and permits workflow calls only to the workflow's
+context tools and candidate provider. An agent-origin call must also be in the bound agent's
+manifest. For agent runs, every call consumes the recorded run budget before manifest or
+argument checks. Tool-call use survives token renewal, and the wall-clock limit starts when
+the run opens. Exhaustion and results outside the model role's data classes are recorded as
+refusals and returned as `409` outcomes.
+In an agent run, if any requested object is absent from the records returned within the run's
+scope, the whole call answers `source-refused`; the gateway records no result label or evidence.
+This keeps the model from distinguishing an object outside its scope from one that does not exist.
 
 `get_reference_record` returns matching source records. `list_hello_options` returns the
 options in those records in deterministic source and option order. Each result includes
 source, source ID, source version, retrieval time, data class, restrictions and fields.
 When the candidate provider reads source records with no candidates, it returns an empty
 records list. If no source records are found, the call answers `not-found`.
+`estimate_effort` accepts one to ten object IDs and option IDs, reads source records within
+the run scope, and returns matching option effort and source provenance in source and option
+order. Unknown option IDs are omitted; if none match, the call answers `not-found`.
 The response contains the tool name, records and stored evidence hash as `resultHash`.
 Calls and refusals are recorded in the decision log; result evidence and each result label
 are stored with the call in one transaction. Labels include all results, whether cited or
@@ -92,8 +102,11 @@ return no record fields or other content; the workflow host records the candidat
 
 ## Configuration and running
 
-Set `CONFIG_DIRECTORY` (default `config`) to the directory containing `decision-types`,
-`rule-sets` and `workflows`, and `CONTRACTS_DIRECTORY` (default `contracts`) to the contracts.
+Set `CONFIG_DIRECTORY` (default `config`) to the directory containing `agents`,
+`decision-types`, `models`, `rule-sets`, `tools` and `workflows`, and
+`CONTRACTS_DIRECTORY` (default `contracts`) to the contracts. Agent specifications and tool
+categories are loaded from `agents/` and `tools/manifests.yaml`; model roles are loaded from
+`models/local-${MODEL_ENVIRONMENT}.yaml`. `MODEL_ENVIRONMENT` defaults to `inner-loop`.
 Set `RUN_TOKEN_PUBLIC_KEY_FILE` to the Ed25519 PEM public key, and
 `RUN_TOKEN_ENVIRONMENT` and `RUN_TOKEN_KEY_ID` to its environment and key identifier
 (both default to `local`). Configure Kubernetes TokenReview with `SERVICE_TOKEN_AUDIENCE`
