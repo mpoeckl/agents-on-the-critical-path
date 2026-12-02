@@ -2,7 +2,8 @@
 
 Copy `connector.py` and implement the capabilities supported by the source. Keep credentials
 read-only and return source facts, not business conclusions. Reads must enforce the caller's
-access scope. Changes carry source versions and must be processed through an idempotent inbox.
+access scope. Changes carry source versions and the label of the changed record and must be
+processed through an idempotent inbox.
 An older version is reported rather than applied. A decision type with a hand-off requires
 read-back; it matches the hand-off reference or the object and time window, optionally the
 author, never the committed values. Return every candidate with commit time, author, changed

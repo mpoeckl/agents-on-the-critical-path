@@ -62,13 +62,22 @@ def test_read_filters_class_restrictions_and_unit() -> None:
 
 
 def test_feed_returns_source_versions_including_stale() -> None:
-    db = Database([(1, "one", 4, 5, NOW), (2, "one", 2, 3, NOW)])
+    db = Database(
+        [
+            (1, "one", 4, 5, NOW, 2, '["restricted"]', "handoff"),
+            (2, "one", 2, 3, NOW, 1, "[]", None),
+        ]
+    )
     batch = SqlReadConnector(lambda: db).changes(FeedPosition(value="0"))
     assert [(item.version_before, item.version_after) for item in batch.changes] == [
         ("4", "5"),
         ("2", "3"),
     ]
     assert batch.position.value == "2"
+    assert batch.changes[0].label.data_class == DataClass.DC2
+    assert batch.changes[0].label.restrictions == frozenset({"restricted"})
+    assert batch.changes[0].reference_field == "handoff"
+    assert "fields" not in batch.changes[0].model_dump()
     assert db.parameters == (0,)
     assert db.closed
 
@@ -163,7 +172,7 @@ def test_internal_routes_authentication_and_matrix() -> None:
     validate = {"objectIds": ["one"], "sender": "alice"}
     paths = [
         ("read", read, {"decision-service", "tool-gateway"}),
-        ("changes", changes, {"decision-service", "tool-gateway"}),
+        ("changes", changes, {"decision-service", "tool-gateway", "workflow-host"}),
         ("read-back", read_back, {"decision-service"}),
         ("validate", validate, {"tool-gateway"}),
     ]
@@ -178,6 +187,26 @@ def test_internal_routes_authentication_and_matrix() -> None:
             assert response.status_code == expected
             if path == "validate" and unit == "tool-gateway":
                 assert response.json()[0]["exists"] is False
+
+
+def test_change_route_returns_label_and_reference_without_values() -> None:
+    db = Database([(1, "one", 1, 2, NOW, 2, '["restricted"]', "handoff")])
+    client = TestClient(
+        create(
+            connector=SqlReadConnector(lambda: db),
+            service_validator=cast(ServiceTokenValidator, Validator()),
+        )
+    )
+    response = client.post(
+        "/internal/v1/connectors/changes",
+        headers={"Authorization": " ".join(("Bearer", "workflow-host"))},
+        json={"since": {"value": "0"}},
+    )
+    assert response.status_code == 200
+    change = response.json()["changes"][0]
+    assert change["label"] == {"data_class": 2, "restrictions": ["restricted"]}
+    assert change["reference_field"] == "handoff"
+    assert "fields" not in change
 
 
 def test_read_back_without_reference_matches_contract() -> None:
