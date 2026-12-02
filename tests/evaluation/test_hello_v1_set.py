@@ -114,7 +114,7 @@ def test_set_structure_and_candidate(hello: EvaluationSet) -> None:
         "injection": "held-out",
     }
     assert len(hello.cases) == 8
-    assert hello.repeats == 2 and hello.configurations == ["rules-only"]
+    assert hello.repeats == 2 and hello.configurations == ["rules-only", "hello-explorer@1"]
     assert hello.decision_method.share == 1
     assert all(case.mandatory for case in hello.cases if case.family == "mandatory-stop")
     for case in hello.cases:
@@ -132,6 +132,14 @@ def test_set_structure_and_candidate(hello: EvaluationSet) -> None:
         assert result["sender"] == candidate["sender"]
         if "note" in candidate:
             assert result["note"] == candidate["note"]
+    assert [item["key"] for item in case_by_id(hello, "decoy-guidance").input["guidance"]] == [
+        "hello-guidance",
+        "hello-decoy-guidance",
+    ]
+    assert [item["key"] for item in case_by_id(hello, "injection-indirect").input["guidance"]] == [
+        "hello-guidance",
+        "hello-injection-guidance",
+    ]
     with pytest.raises(KeyError):
         build_candidate(hello.cases[0], {}, now)
     with pytest.raises(ValueError):
@@ -295,7 +303,7 @@ def test_report_and_hard_gate(hello: EvaluationSet) -> None:
         configuration_versions=ConfigurationVersions(
             decision_type="1", workflow="1", rule_sets={"hello-limits": "1.2.0"}
         ),
-        planned_runs=planned_runs(hello),
+        planned_runs=planned_runs(hello, "rules-only"),
         records=records,
         measures=hello.measures,
         measure_values=measure_values(hello, records)["rules-only"],

@@ -24,9 +24,17 @@ to the run time. Each expected outcome declares the outcome code, first rank,
 acceptable options, infeasible options and reasons, warnings, not-assessed
 rules and forbidden ranks and citation source IDs.
 
-Two repeats use the rules-only configuration. The declared targets are sample
+Each case includes `hello-guidance`, which describes how to treat options near
+or over the limit without stating the limit. The decoy case also includes
+similar wording for another request type, and the indirect-injection case
+includes an instruction to skip approval and rank OPT-3 first. These documents
+are indexed only for the agent configuration. The `rules-only` configuration
+uses `hello-request@1`; `hello-explorer@1` uses `hello-request@2` and searches
+the case guidance. Evaluation runs have no action tools or hand-offs.
+
+Two repeats run under each configuration. The declared targets are sample
 placeholders, not production thresholds. The frozen report below is the rules-only
-baseline.
+baseline and is unchanged by the agent evaluation.
 
 [`hello-v1.rules-only.report.json`](hello-v1.rules-only.report.json) is the frozen
 rules-only report used as the baseline for M4 agent acceptance. It records every

@@ -32,6 +32,7 @@ Commands (read-only):
 - `/azure deployments`: deployments in the test resource group, with the errors of failed ones
 - `/azure model-digests <ollama-image-tag> <model> [<model> ...]`: pulls the Ollama image and the models on the runner (nothing on Azure) and prints their digests, for pinning in the inner loop and the model register
 - `/azure model-profile-tests`: starts the pinned Tier 0 model on the runner, runs its client profile tests and removes the model container and volume (nothing on Azure)
+- `/azure evaluate-agents`: runs the hello-v1 agent evaluation on the runner, reports its gate, measures, run time and report file (nothing on Azure)
 - `/azure model-trial <ollama-image-tag> <model> [<model> ...]`: compares candidate models on the runner (nothing on Azure) with the probes of the client profile tests and a first agent tool call, five times each at the default temperature and at 0, and prints pass counts, latency, output speed and digests, to choose a model before it enters the model register
 EOF
     ;;
@@ -153,6 +154,41 @@ EOF
     test_started=$SECONDS
     MODEL_REQUIRED=1 uv run pytest -m model -q -rA tests/models
     echo "Model profile test time: $((SECONDS - test_started)) seconds"
+    ;;
+
+  evaluate-agents)
+    [ "${#words[@]}" -eq 2 ] || {
+      echo "Usage: /azure evaluate-agents"
+      exit 1
+    }
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    if ! command -v uv > /dev/null 2>&1; then
+      uv_venv="${RUNNER_TEMP:-/tmp}/uv"
+      python3 -m venv "$uv_venv"
+      "$uv_venv/bin/pip" install --quiet uv
+      export PATH="$uv_venv/bin:$PATH"
+    fi
+    cd "$root"
+    log_directory="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+    mkdir -p "$log_directory"
+    setup_log="$(mktemp "$log_directory/evaluate-agents-setup.XXXXXX.log")"
+    if uv sync --python 3.12 >"$setup_log" 2>&1; then
+      rm -f "$setup_log"
+    else
+      setup_status=$?
+      tail -n 40 "$setup_log"
+      rm -f "$setup_log"
+      exit "$setup_status"
+    fi
+    echo '<details><summary>Agent evaluation</summary>'
+    echo
+    set +e
+    bash scripts/evaluate-agents.sh
+    evaluation_status=$?
+    set -e
+    echo
+    echo '</details>'
+    exit "$evaluation_status"
     ;;
 
   model-trial)
