@@ -1,4 +1,4 @@
-import { nodeLabel } from '../../local-zone/contract.bicep'
+import { artefactReference, egressSettings, nodeLabel, siteContract } from '../../local-zone/contract.bicep'
 
 targetScope = 'resourceGroup'
 
@@ -47,6 +47,33 @@ param sqlProcessors int
 param sqlMemoryMb int
 param sqlLicenseType string
 param sqlExtensionVersion string
+param storageClass string
+param loadBalancerClass string
+param sqlHostName string
+param modelEndpoints {
+  reasoning: string
+  embedding: string
+  *: string
+}
+param registry string
+param egress egressSettings
+param privateEndpointPrefix string
+param operatorNetworkPrefix string
+param exchangeNamespace string
+param gatewayTenantId string
+param gatewayClientId string
+param platformRepository string
+param releaseRepository string
+param platformArtefact artefactReference
+param releaseArtefact artefactReference
+param platformPublicKey string
+param releasePublicKey string
+param applicationNamespaces array
+param containerLogNamespaces array
+param logAnalyticsWorkspaceId string
+param fluxExtensionVersion string
+param policyExtensionVersion string
+param monitorExtensionVersion string
 
 module logicalNetwork 'br/public:avm/res/azure-stack-hci/logical-network:0.3.1' = {
   name: 'azureLocalLogicalNetwork'
@@ -313,4 +340,51 @@ module sqlExtension 'br/public:avm/res/hybrid-compute/machine/extension:0.2.0' =
   ]
 }
 
-output clusterResourceId string = resourceId('Microsoft.Kubernetes/connectedClusters', 'aks-${namePrefix}')
+var site siteContract = {
+  clusterResourceId: connectedCluster.id
+  nodePoolLabels: nodePoolLabels
+  storageClass: storageClass
+  gatewayClass: 'istio'
+  loadBalancerClass: loadBalancerClass
+  sqlEndpoint: '${sqlHostName},1433'
+  sqlAuthentication: 'sql-login'
+  modelEndpoints: modelEndpoints
+  registry: registry
+  egress: egress
+  dnsServers: dnsServers
+  privateEndpointPrefix: privateEndpointPrefix
+  apiServerPrefix: '${controlPlaneIp}/32'
+  operatorNetworkPrefix: operatorNetworkPrefix
+  exchangeNamespace: exchangeNamespace
+  identityMode: 'certificate'
+  gatewayTenantId: gatewayTenantId
+  gatewayClientId: gatewayClientId
+}
+
+module clusterConfiguration '../../local-zone/main.bicep' = {
+  name: 'azureLocalClusterConfiguration'
+  params: {
+    site: site
+    platformRepository: platformRepository
+    releaseRepository: releaseRepository
+    platformArtefact: platformArtefact
+    releaseArtefact: releaseArtefact
+    platformPublicKey: platformPublicKey
+    releasePublicKey: releasePublicKey
+    applicationNamespaces: applicationNamespaces
+    containerLogNamespaces: containerLogNamespaces
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    fluxExtensionVersion: fluxExtensionVersion
+    policyExtensionVersion: policyExtensionVersion
+    monitorExtensionVersion: monitorExtensionVersion
+    tags: tags
+  }
+  dependsOn: [
+    cluster
+    loadBalancer
+  ]
+}
+
+output clusterResourceId string = connectedCluster.id
+output extensionNames array = concat([arcNetworking.outputs.name, sqlExtension.outputs.name], clusterConfiguration.outputs.extensionNames)
+output fluxConfigurationNames array = clusterConfiguration.outputs.fluxConfigurationNames
