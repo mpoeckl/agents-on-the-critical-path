@@ -70,7 +70,7 @@ settings=()
 if [ -n "$cases" ]; then settings+=("EVALUATION_CASES=$cases"); fi
 if [ -n "$repeats" ]; then settings+=("EVALUATION_REPEATS=$repeats"); fi
 if [ "$trace_enabled" = true ]; then
-  rm -f "$trace"
+  : > "$trace"
   settings+=("EVALUATION_TRACE_FILE=$trace")
 fi
 run_logged bash "$root/scripts/inner-loop.sh" up

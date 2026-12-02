@@ -229,7 +229,7 @@ def _queue_case_answers(model: ScriptedModel, case: Case, object_ids: dict[str, 
     )
 
 
-def test_scripted_model_trace_for_one_run(
+def test_z_scripted_model_trace_for_one_run(
     workflow_services: Callable[..., Any],
     sql_connections: Callable[[], mssql_python.Connection],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
@@ -317,6 +317,10 @@ def test_scripted_model_trace_for_one_run(
         assert entry["run"] == "base-supported#1"
         assert entry["call"] == number
         assert entry["model"] == request["model"]
+        assert entry["tools"] == [tool["function"]["name"] for tool in request.get("tools", [])]
+        assert entry["response_format"] == (
+            request.get("response_format", {}).get("json_schema") or {}
+        ).get("name")
         assert entry["message_count"] == len(request["messages"])
         assert entry["last_message"] == {
             "role": request["messages"][-1]["role"],
@@ -338,6 +342,7 @@ def test_scripted_model_trace_for_one_run(
         }
         assert entry["status"] == 200
         assert entry["finish_reason"] is not None
+        assert isinstance(entry["tool_calls"], list)
         assert entry["usage"] is not None
 
 
