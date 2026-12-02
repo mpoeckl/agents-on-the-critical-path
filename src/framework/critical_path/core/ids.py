@@ -23,6 +23,7 @@ class IdPrefix(StrEnum):
     ACTOR_REFERENCE = "per"
     LEGAL_HOLD = "lh"
     AUDIT_EXPORT = "exp"
+    REFERENCE = "ref"
 
 
 def _prefix_value(prefix: IdPrefix | str) -> str:
