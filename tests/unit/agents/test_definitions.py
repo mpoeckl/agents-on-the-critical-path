@@ -22,7 +22,15 @@ DEFINITION = {
     "ruleSets": ["hello-limits"],
     "rankingObjective": ["no_unacknowledged_warning", "lowest:effortHours", "option_id"],
 }
-DECISION_TYPES = {("hello-decision", 1): {}}
+DECISION_CONFIGURATION = {
+    "maximumDecisionRight": "R3",
+    "r3": {
+        "allowed": True,
+        "limitsRuleSet": "hello-limits@1.2.0",
+        "limits": [{"kind": "duration", "maximum": 3600}],
+    },
+}
+DECISION_TYPES = {("hello-decision", 1): DECISION_CONFIGURATION}
 RULE_SETS = {("hello-limits", "1.2.0"): {}}
 TOOLS = {"get_reference_record", "list_hello_options"}
 ROOT = Path(__file__).resolve().parents[3]
@@ -52,7 +60,194 @@ def test_load_active_workflow_and_version_reference(tmp_path: Path) -> None:
     assert definition is not None
     assert definition.workflow == "hello-request"
     assert definition.version == 1
+    assert definition.action is None
     assert reference(definition) == "hello-request@1"
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [{"effortHours": "effortHours"}, {f"parameter{i}": "value" for i in range(10)}],
+)
+def test_optional_action_is_loaded(tmp_path: Path, parameters: dict[str, str]) -> None:
+    data = deepcopy(DEFINITION)
+    data["action"] = {
+        "actionType": "sample-hold",
+        "parameters": parameters,
+        "validitySeconds": 1800,
+    }
+    _write_definition(tmp_path, data)
+
+    action = _load(tmp_path)[("hello-request", 1)].action
+
+    assert action is not None
+    assert action.action_type == "sample-hold"
+    assert action.parameters == parameters
+    assert action.validity_seconds == 1800
+    assert action.limits_rule_set == "hello-limits@1.2.0"
+    with pytest.raises(TypeError):
+        action.parameters["injected"] = "value"  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        None,
+        [],
+        {},
+        {"actionType": "hold", "parameters": {"name": "value"}},
+        {
+            "actionType": "hold",
+            "parameters": {"name": "value"},
+            "validitySeconds": 1,
+            "extra": True,
+        },
+        {"actionType": "", "parameters": {"name": "value"}, "validitySeconds": 1},
+        {"actionType": " ", "parameters": {"name": "value"}, "validitySeconds": 1},
+        {"actionType": 1, "parameters": {"name": "value"}, "validitySeconds": 1},
+        {"actionType": "hold", "parameters": [], "validitySeconds": 1},
+        {"actionType": "hold", "parameters": {}, "validitySeconds": 1},
+        {
+            "actionType": "hold",
+            "parameters": {f"parameter{i}": "value" for i in range(11)},
+            "validitySeconds": 1,
+        },
+        {"actionType": "hold", "parameters": {"": "value"}, "validitySeconds": 1},
+        {"actionType": "hold", "parameters": {"name": " "}, "validitySeconds": 1},
+        {"actionType": "hold", "parameters": {"name": 1}, "validitySeconds": 1},
+        {"actionType": "hold", "parameters": {1: "value"}, "validitySeconds": 1},
+        {"actionType": "hold", "parameters": {"name": "value"}, "validitySeconds": 0},
+        {"actionType": "hold", "parameters": {"name": "value"}, "validitySeconds": -1},
+        {"actionType": "hold", "parameters": {"name": "value"}, "validitySeconds": True},
+        {"actionType": "hold", "parameters": {"name": "value"}, "validitySeconds": 1.5},
+    ],
+)
+def test_invalid_action_is_refused(tmp_path: Path, action: Any) -> None:
+    data = deepcopy(DEFINITION)
+    data["action"] = action
+    _write_definition(tmp_path, data)
+
+    with pytest.raises(ValueError, match="^Invalid or duplicate workflow definition$"):
+        _load(tmp_path)
+
+
+def test_duplicate_nested_action_keys_are_refused(tmp_path: Path) -> None:
+    path = _write_definition(tmp_path, DEFINITION)
+    with path.open("a", encoding="utf-8") as file:
+        file.write(
+            "action:\n  actionType: hold\n  actionType: other\n"
+            "  parameters: {}\n  validitySeconds: 1\n"
+        )
+
+    with pytest.raises(ValueError, match="^Invalid or duplicate workflow definition$"):
+        _load(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "decision_types,rule_sets",
+    [
+        ({("hello-decision", 1): {}}, RULE_SETS),
+        (
+            {("hello-decision", 1): {**DECISION_CONFIGURATION, "maximumDecisionRight": "R2"}},
+            RULE_SETS,
+        ),
+        (
+            {
+                ("hello-decision", 1): {
+                    **DECISION_CONFIGURATION,
+                    "r3": {**DECISION_CONFIGURATION["r3"], "allowed": False},
+                }
+            },
+            RULE_SETS,
+        ),
+        (
+            {
+                ("hello-decision", 1): {
+                    **DECISION_CONFIGURATION,
+                    "r3": {**DECISION_CONFIGURATION["r3"], "limits": []},
+                }
+            },
+            RULE_SETS,
+        ),
+        (
+            {
+                ("hello-decision", 1): {
+                    **DECISION_CONFIGURATION,
+                    "r3": {
+                        **DECISION_CONFIGURATION["r3"],
+                        "limits": [{"kind": "duration", "maximum": 0.5}],
+                    },
+                }
+            },
+            RULE_SETS,
+        ),
+        (
+            {
+                ("hello-decision", 1): {
+                    **DECISION_CONFIGURATION,
+                    "r3": {**DECISION_CONFIGURATION["r3"], "limitsRuleSet": "other@1.0.0"},
+                }
+            },
+            RULE_SETS,
+        ),
+        (
+            {
+                ("hello-decision", 1): {
+                    **DECISION_CONFIGURATION,
+                    "r3": {**DECISION_CONFIGURATION["r3"], "limitsRuleSet": "hello-limits@2.0.0"},
+                }
+            },
+            RULE_SETS,
+        ),
+        (DECISION_TYPES, {**RULE_SETS, ("hello-limits", "1.10.0"): {}}),
+        (
+            {
+                ("hello-decision", 1): DECISION_CONFIGURATION,
+                ("hello-decision", 2): {"r3": {"limitsRuleSet": "other@1.0.0"}},
+            },
+            RULE_SETS,
+        ),
+    ],
+)
+def test_action_requires_released_limits_in_workflow(
+    tmp_path: Path, decision_types: dict, rule_sets: dict
+) -> None:
+    data = deepcopy(DEFINITION)
+    data["action"] = {
+        "actionType": "hold",
+        "parameters": {"quantity": "effortHours"},
+        "validitySeconds": 1,
+    }
+    _write_definition(tmp_path, data)
+
+    with pytest.raises(ValueError, match="^Invalid or duplicate workflow definition$"):
+        _load(tmp_path, decision_types=decision_types, rule_sets=rule_sets)
+
+
+@pytest.mark.parametrize("duration_maximum", [3600, 10**400])
+def test_action_allows_duration_boundary_and_latest_semantic_release(
+    tmp_path: Path, duration_maximum: int
+) -> None:
+    data = deepcopy(DEFINITION)
+    data["action"] = {
+        "actionType": "hold",
+        "parameters": {"quantity": "effortHours"},
+        "validitySeconds": 3600,
+    }
+    _write_definition(tmp_path, data)
+    decision_types = deepcopy(DECISION_TYPES)
+    decision_types[("hello-decision", 1)]["r3"]["limitsRuleSet"] = "hello-limits@1.10.0"
+    decision_types[("hello-decision", 1)]["r3"]["limits"][0]["maximum"] = duration_maximum
+    rule_sets = {
+        ("hello-limits", "1.9.0"): {},
+        ("hello-limits", "1.10.0-rc.1"): {},
+        ("hello-limits", "1.10.0"): {},
+    }
+
+    action = _load(tmp_path, decision_types=decision_types, rule_sets=rule_sets)[
+        ("hello-request", 1)
+    ].action
+    assert action is not None
+    assert action.limits_rule_set == "hello-limits@1.10.0"
 
 
 def test_repository_workflow_loads_with_released_decision_and_rules() -> None:

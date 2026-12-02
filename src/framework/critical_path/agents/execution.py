@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 from agent_framework import CheckpointStorage
 
+from critical_path.actions import request_action
 from critical_path.agents import runtime
 from critical_path.agents.definitions import WorkflowDefinition, reference
 from critical_path.agents.outcomes import record_outcome
@@ -20,6 +21,7 @@ from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log import evidence
 from critical_path.decision_log._database import Cursor
 from critical_path.decision_log.writer import AuditWriter
+from critical_path.decisions import switches
 
 _PASS_INTERVAL = timedelta(seconds=30)
 _UNITS = frozenset({"workflow-host", "evaluation-runner"})
@@ -189,7 +191,7 @@ def execute_run(
             case = (
                 case_connection.cursor()
                 .execute(
-                    "SELECT organisational_unit FROM ops.[case] WHERE case_id = ?",
+                    "SELECT organisational_unit, correlation_id FROM ops.[case] WHERE case_id = ?",
                     case_id,
                 )
                 .fetchone()
@@ -197,6 +199,7 @@ def execute_run(
             if case is None:
                 raise ContentFreeError("not-found")
             organisational_unit = str(case[0])
+            correlation_id = str(case[1])
         finally:
             case_connection.close()
 
@@ -257,6 +260,51 @@ def execute_run(
             def submit(self, proposal: dict[str, Any]) -> dict[str, Any]:
                 return registration.submit(run_id, proposal)
 
+        class _Actions:
+            def request(
+                self, option_id: str, parameters: dict[str, Any], validity_seconds: int
+            ) -> dict[str, Any]:
+                action = definition.action
+                if unit != "workflow-host" or action is None:
+                    return {"outcome": "r3-off"}
+                connection = connection_factory()
+                try:
+                    cursor = connection.cursor()
+                    case = cursor.execute(
+                        "SELECT state FROM ops.[case] WITH (HOLDLOCK) WHERE case_id = ?",
+                        case_id,
+                    ).fetchone()
+                    if case is None:
+                        raise ContentFreeError("not-found")
+                    if case[0] == "Closed":
+                        raise ContentFreeError("state-conflict")
+                    result: dict[str, Any] = {"outcome": "r3-off"}
+                    enabled = switches.get(cursor, decision_type, lock=True).r3
+                    if (
+                        enabled
+                        and decision_type["r3"]["allowed"]
+                        and decision_type["maximumDecisionRight"] == "R3"
+                    ):
+                        requested = request_action(
+                            cursor,
+                            AuditWriter(clock),
+                            run_id=run_id,
+                            option_id=option_id,
+                            action_type=action.action_type,
+                            parameters=parameters,
+                            expires_at=clock.now() + timedelta(seconds=validity_seconds),
+                            clock=clock,
+                            correlation_id=correlation_id,
+                        )
+                        result = {"outcome": "requested", "actionId": requested.action_id}
+                    connection.commit()
+                    return result
+                except BaseException:
+                    connection.rollback()
+                    raise
+                finally:
+                    connection.close()
+
         storage = (
             checkpoint_storage_factory(run_id, reference(definition))
             if checkpoint_storage_factory is not None
@@ -269,6 +317,15 @@ def execute_run(
             workflow=definition,
             decision_type=type_reference,
         )
+        ports = Ports(
+            _Tools(),
+            _Rules(),
+            _Snapshots(),
+            _Submitter(),
+            actions=(
+                _Actions() if unit == "workflow-host" and definition.action is not None else None
+            ),
+        )
         try:
             if _resume_run_id is not None:
                 if storage is None:
@@ -277,7 +334,7 @@ def execute_run(
                     runtime.resume(
                         definition,
                         run_input,
-                        Ports(_Tools(), _Rules(), _Snapshots(), _Submitter()),
+                        ports,
                         checkpoint_storage=storage,
                     )
                 )
@@ -286,7 +343,7 @@ def execute_run(
                     runtime.run(
                         definition,
                         run_input,
-                        Ports(_Tools(), _Rules(), _Snapshots(), _Submitter()),
+                        ports,
                         checkpoint_storage=storage,
                     )
                 )

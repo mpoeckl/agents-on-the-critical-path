@@ -6,8 +6,9 @@ does not touch them.
 
 import math
 import re
-from typing import Protocol
+from typing import Protocol, cast
 
+from critical_path.actions import cancel_for_run
 from critical_path.core.canonical import canonical_json, is_digest
 from critical_path.core.clock import Clock, parse_utc_timestamp, utc_timestamp
 from critical_path.core.errors import ContentFreeError
@@ -114,6 +115,8 @@ def record_outcome(
 
     if unit == "workflow-host":
         cursor.execute("DELETE FROM ops.workflow_checkpoint WHERE run_id = ?", run_id)
+        if outcome not in _PROPOSAL_OUTCOMES:
+            cancel_for_run(cursor, cast(AuditWriter, writer), run_id=run_id, reason=outcome)
 
     writer.append(
         cursor,

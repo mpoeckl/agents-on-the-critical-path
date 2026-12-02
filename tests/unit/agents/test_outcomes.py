@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
+from critical_path.agents import outcomes
 from critical_path.agents.outcomes import record_outcome
 from critical_path.agents.workflow import TraceStep
 from critical_path.core.clock import ManualClock
@@ -91,9 +92,19 @@ def test_record_outcome_refuses_unapproved_writer() -> None:
         ("output-invalid", "run.stopped"),
     ],
 )
-def test_record_outcome_writes_rows_and_content_free_audit(outcome: str, event_type: str) -> None:
+def test_record_outcome_writes_rows_and_content_free_audit(
+    outcome: str, event_type: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cursor = Cursor()
     writer = Writer()
+    cancellations: list[tuple[object, object, str, str]] = []
+    monkeypatch.setattr(
+        outcomes,
+        "cancel_for_run",
+        lambda cursor, writer, *, run_id, reason: cancellations.append(
+            (cursor, writer, run_id, reason)
+        ),
+    )
     arguments = _arguments()
     arguments["outcome"] = outcome
     record_outcome(
@@ -119,6 +130,27 @@ def test_record_outcome_writes_rows_and_content_free_audit(outcome: str, event_t
     assert audit.versions == {"decisionType": "hello@1", "workflow": "hello@2"}
     assert audit.evidence == (_HASH,)
     assert audit.outcome == outcome
+    expected = (
+        []
+        if outcome in {"proposal", "proposal-incomplete", "no-supported-option"}
+        else [(cursor, writer, "run-id", outcome)]
+    )
+    assert cancellations == expected
+
+
+def test_evaluation_runner_never_cancels_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        outcomes, "cancel_for_run", lambda *args, **kwargs: pytest.fail("unexpected cancellation")
+    )
+    arguments = _arguments()
+    arguments["outcome"] = "output-invalid"
+    record_outcome(
+        Cursor(),
+        Writer(),
+        ManualClock(datetime(2026, 1, 2, tzinfo=UTC)),
+        unit="evaluation-runner",
+        **arguments,
+    )
 
 
 def test_second_outcome_is_refused() -> None:
@@ -236,6 +268,31 @@ def test_checkpoint_cleanup_and_outcome_roll_back_together(
     assert outcome_database.execute("SELECT COUNT(*) FROM ops.run_outcome").fetchone() == (0,)
     assert outcome_database.execute("SELECT COUNT(*) FROM ops.run_trace_step").fetchone() == (0,)
     assert outcome_database.execute("SELECT COUNT(*) FROM ops.audit").fetchone() == (0,)
+    assert outcome_database.execute("SELECT COUNT(*) FROM ops.workflow_checkpoint").fetchone() == (
+        3,
+    )
+
+
+def test_cancellation_failure_rolls_back_outcome_and_checkpoint(
+    outcome_database: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_cancellation(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("cancellation failure")
+
+    monkeypatch.setattr(outcomes, "cancel_for_run", fail_cancellation)
+    arguments = _arguments()
+    arguments["outcome"] = "output-invalid"
+    with pytest.raises(RuntimeError, match="cancellation failure"):
+        record_outcome(
+            SqliteCursor(outcome_database),
+            TransactionalWriter(),
+            ManualClock(datetime(2026, 1, 2, tzinfo=UTC)),
+            **arguments,
+        )
+    outcome_database.rollback()
+
+    assert outcome_database.execute("SELECT COUNT(*) FROM ops.run_outcome").fetchone() == (0,)
+    assert outcome_database.execute("SELECT COUNT(*) FROM ops.run_trace_step").fetchone() == (0,)
     assert outcome_database.execute("SELECT COUNT(*) FROM ops.workflow_checkpoint").fetchone() == (
         3,
     )
