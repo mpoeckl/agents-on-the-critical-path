@@ -445,14 +445,14 @@ def test_failed_reindex_removes_stale_segments(
     assert search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5) == []
 
 
-def test_search_waits_for_failed_reindex(
+def test_search_does_not_wait_for_failed_reindex(
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
     connector_client_for: Callable[[str], ConnectorClient],
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     sql_connections: Callable[[], mssql_python.Connection],
 ) -> None:
-    """Keep searches from seeing a stale label while replacement is in flight."""
+    """Search the committed index while a connector read is in flight."""
     unit, seed = documents
     object_id = seed(title="Guidance", text="Copper schedule")
     connector = connector_client_for("tool-gateway")
@@ -491,13 +491,12 @@ def test_search_waits_for_failed_reindex(
             assert read_started.wait(10)
             searching = executor.submit(run_search)
             assert search_started.wait(10)
-            with pytest.raises(TimeoutError):
-                searching.result(timeout=0.5)
+            assert searching.result(timeout=5)[0]["sourceId"] == object_id
         finally:
             release_read.set()
         with pytest.raises(ContentFreeError, match="source-unavailable"):
             indexing.result(timeout=20)
-        assert searching.result(timeout=20) == []
+        assert search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5) == []
 
 
 def test_agent_cannot_supply_scope(

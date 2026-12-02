@@ -1,11 +1,12 @@
 """Sample guidance indexing and retrieval under sections 4.6 and 4.13."""
 
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, cast
 from uuid import uuid4
 
 from critical_path.connectors import Query
@@ -20,10 +21,10 @@ from tool_gateway.tools import Tool, ToolResult
 
 
 @contextmanager
-def _document_connection(
-    connection_factory: Callable[[], Any], *, mode: Literal["Shared", "Exclusive"] = "Exclusive"
-) -> Iterator[Any]:
-    resource = "guidance-index"
+def _document_connection(connection_factory: Callable[[], Any], object_id: str) -> Iterator[Any]:
+    resource = "guidance-index:" + object_id
+    if len(resource.encode("utf-16-le")) > 510:
+        resource = "guidance-index-hash:" + hashlib.sha256(object_id.encode("utf-8")).hexdigest()
     connection = connection_factory()
     locked = False
     try:
@@ -31,16 +32,16 @@ def _document_connection(
             connection.cursor()
             .execute(
                 "DECLARE @result int; EXEC @result = sys.sp_getapplock @Resource = ?, "
-                "@LockMode = ?, @LockOwner = 'Session', @LockTimeout = 60000; "
+                "@LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 60000; "
                 "SELECT @result",
                 resource,
-                mode,
             )
             .fetchone()
         )
         if row is None or row[0] < 0:
             raise ContentFreeError("source-unavailable")
         locked = True
+        connection.commit()
         yield connection
     finally:
         try:
@@ -77,7 +78,7 @@ def index_documents(
 ) -> None:
     """Replace each document's segments from connector reads under section 4.6."""
     for object_id, unit, restrictions in documents:
-        with _document_connection(connection_factory) as connection:
+        with _document_connection(connection_factory, object_id) as connection:
             _index_document(connection, connector, embeddings, object_id, unit, restrictions)
 
 
@@ -90,8 +91,11 @@ def _index_document(
     restrictions: Iterable[str],
 ) -> None:
     try:
+        record, title, segments, vectors = _prepare_document(
+            connector, embeddings, object_id, unit, restrictions
+        )
         _delete_document(connection, object_id)
-        _replace_document(connection, connector, embeddings, object_id, unit, restrictions)
+        _replace_document(connection, embeddings, record, title, segments, vectors)
         connection.commit()
     except Exception:
         connection.rollback()
@@ -112,14 +116,13 @@ def _delete_document(connection: Any, object_id: str) -> None:
     )
 
 
-def _replace_document(
-    connection: Any,
+def _prepare_document(
     connector: ReadConnector,
     embeddings: EmbeddingModel,
     object_id: str,
     unit: str,
     restrictions: Iterable[str],
-) -> None:
+) -> tuple[Any, str, list[str], list[list[float]]]:
     scope = AccessScope(frozenset({unit}), DataClass.DC4, frozenset(restrictions))
     records = connector.read(Query(object_ids=(object_id,)), scope)
     if (
@@ -152,6 +155,17 @@ def _replace_document(
             vectors.extend(
                 embeddings.embed([f"{title}\n{part}" for part in segments[offset : offset + 64]])
             )
+    return record, title, segments, vectors
+
+
+def _replace_document(
+    connection: Any,
+    embeddings: EmbeddingModel,
+    record: Any,
+    title: str,
+    segments: list[str],
+    vectors: list[list[float]],
+) -> None:
     if record is not None:
         cursor = connection.cursor()
         for ordinal, (segment, vector) in enumerate(zip(segments, vectors, strict=True)):
@@ -180,7 +194,7 @@ def _replace_document(
 def remove_documents(connection_factory: Callable[[], Any], object_ids: Iterable[str]) -> None:
     """Remove indexed guidance documents under section 4.6."""
     for object_id in object_ids:
-        with _document_connection(connection_factory) as connection:
+        with _document_connection(connection_factory, object_id) as connection:
             try:
                 _delete_document(connection, object_id)
                 connection.commit()
@@ -205,7 +219,11 @@ def search(
         "%" + word.replace("~", "~~").replace("%", "~%").replace("_", "~_").replace("[", "~[") + "%"
         for word in words
     ]
-    with _document_connection(connection_factory, mode="Shared") as connection:
+    connection = connection_factory()
+    try:
+        connection.commit()
+        connection.cursor().execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
+        connection.commit()
         rows = (
             connection.cursor()
             .execute(
@@ -279,6 +297,8 @@ def search(
             )
             .fetchall()
         )
+    finally:
+        connection.close()
     retrieved_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     return [
         {

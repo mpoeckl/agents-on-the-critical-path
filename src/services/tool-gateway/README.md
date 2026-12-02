@@ -61,9 +61,9 @@ the document's segments in a transaction. A document no longer returned by the c
 is removed from the index. If a read or embedding fails, the indexing pass removes the
 old segments rather than continuing to serve a potentially stale label.
 `remove_documents` removes named documents from the index.
-Indexing and removal are serialised, including the connector read, so a slow indexing
-pass cannot restore an older version after a later pass. Searches wait for replacement
-or removal to finish before reading the index.
+Indexing and removal of the same document are serialised. Connector reads and embedding
+finish before the short replacement transaction. Searches use snapshot isolation and do
+not wait for the indexing lock.
 The caller supplies the document IDs, organisational units and restrictions; change-feed
 indexing and withdrawal reporting are not implemented here.
 
