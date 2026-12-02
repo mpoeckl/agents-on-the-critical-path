@@ -564,6 +564,7 @@ def test_worker_lifecycle_wires_passes_and_closes_after_work(
     app = gateway_app.create()
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
     security_events: list[tuple[str, str]] = []
+    dead_letter_alerts: list[None] = []
     report_results = iter(("applied", "dead-lettered", None))
 
     class Transport:
@@ -605,6 +606,9 @@ def test_worker_lifecycle_wires_passes_and_closes_after_work(
     def security_event(event: str, code: str) -> None:
         security_events.append((event, code))
 
+    def dead_letter_alert() -> None:
+        dead_letter_alerts.append(None)
+
     monkeypatch.setattr(gateway_app, "transport_from_environment", transport)
     monkeypatch.setattr(gateway_app, "dispatch_pass", dispatch)
     monkeypatch.setattr(gateway_app, "receive_pass", receive)
@@ -612,6 +616,7 @@ def test_worker_lifecycle_wires_passes_and_closes_after_work(
     monkeypatch.setattr(gateway_app, "mark_unmatched", unmatched)
     monkeypatch.setattr(gateway_app, "release_lease", release)
     monkeypatch.setattr(gateway_app, "_security_event", security_event)
+    monkeypatch.setattr(gateway_app, "_dead_letter_alert", dead_letter_alert)
 
     async def exercise() -> None:
         completed = asyncio.Event()
@@ -656,7 +661,8 @@ def test_worker_lifecycle_wires_passes_and_closes_after_work(
         assert kwargs["holder"] == holder
         assert kwargs["max_attempts"] == settings.max_attempts
         assert kwargs["on_security_event"] is security_event
-    assert security_events == [("exchange.dead-lettered", "exchange.dead-lettered")]
+    assert security_events == []
+    assert dead_letter_alerts == [None]
     unmatched_calls = [call for call in calls if call[0] == "unmatched"]
     assert len(unmatched_calls) == 1
     assert unmatched_calls[0][1][0] is gateway_app._database_connection

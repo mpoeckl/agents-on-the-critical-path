@@ -167,6 +167,10 @@ def _security_event(event_type: str, code: str) -> None:
     _LOGGER.warning("%s %s", event_type, code)
 
 
+def _dead_letter_alert() -> None:
+    _LOGGER.warning("Boundary gateway inbox entry dead-lettered")
+
+
 def _log_failure(operation: str, error: Exception) -> None:
     _LOGGER.error("Boundary gateway %s failed: %s", operation, type(error).__name__)
 
@@ -263,7 +267,7 @@ async def _report_loop(
             if result is None or result is _FAILED:
                 break
             if result == "dead-lettered":
-                _security_event("exchange.dead-lettered", "exchange.dead-lettered")
+                _dead_letter_alert()
         if not stop.is_set():
             await _run(
                 "unmatched",
