@@ -8,15 +8,16 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import mssql_python
 import pytest
 from azure.servicebus import ServiceBusClient, ServiceBusSubQueue
 from azure.servicebus.exceptions import OperationTimeoutError, SessionCannotBeLockedError
-from critical_path.core.clock import ManualClock
+from critical_path.core.canonical import canonical_json, digest
+from critical_path.core.clock import ManualClock, utc_timestamp
 from critical_path.core.ids import IdPrefix, new_id
-from critical_path.decision_log import evidence
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange import dispatcher, envelope, inbox, outbox
 from critical_path.exchange.receiver import ReceiveResult, receive_pass
@@ -59,7 +60,10 @@ def _cleanup_queue(connection_string: str, queue: str, session: str | None, ids:
         for subqueue in (None, ServiceBusSubQueue.DEAD_LETTER):
             try:
                 with client.get_queue_receiver(
-                    queue, session_id=session, sub_queue=subqueue, max_wait_time=1
+                    queue,
+                    session_id=session if subqueue is None else None,
+                    sub_queue=subqueue,
+                    max_wait_time=1,
                 ) as receiver:
                     while messages := receiver.receive_messages(
                         max_message_count=100, max_wait_time=1
@@ -92,7 +96,7 @@ def relay_case(
         exchange_configuration(tmp_path, partner=new_partner()),
         new_source("local"),
         new_source("cloud"),
-        ManualClock(datetime.now(UTC)),
+        ManualClock(datetime.now(UTC).replace(microsecond=0)),
         new_id(IdPrefix.CORRELATION),
         exchange_transport("local"),
         exchange_transport("cloud"),
@@ -117,7 +121,7 @@ def relay_case(
                 case.cloud_source,
                 now,
             )
-            cleanup.callback(_cleanup_effects, cloud_admin_sql_connections, case)
+            cleanup.callback(_release_inbox_lease, cloud_admin_sql_connections, case)
             cleanup.callback(
                 dispatcher.release_lease, unit_sql_connections["boundary-gateway"], case.holder
             )
@@ -132,20 +136,9 @@ def relay_case(
             cleanup.callback(case.cloud.close)
 
 
-def _cleanup_effects(factory: Factory, case: RelayCase) -> None:
+def _release_inbox_lease(factory: Factory, case: RelayCase) -> None:
     connection = factory()
     try:
-        connection.cursor().execute(
-            "EXEC sys.sp_set_session_context @key=N'partner', @value=?", case.config.partner
-        )
-        connection.cursor().execute(
-            "DELETE FROM xs.partner_request WHERE partner = ?", case.config.partner
-        )
-        connection.cursor().execute(
-            "DELETE FROM xs.notification_request WHERE message_id IN "
-            "(SELECT message_id FROM ops.inbox_entry WHERE source = ?)",
-            case.local_source,
-        )
         connection.cursor().execute("DELETE FROM ops.inbox_lease WHERE holder = ?", case.holder)
         connection.commit()
     finally:
@@ -202,7 +195,7 @@ def _produce(
                 "notificationRecipient": "notification-service",
                 "approverRole": "HelloApprover",
                 "decisionId": reference,
-                "deadline": (now + timedelta(days=1)).isoformat(),
+                "deadline": utc_timestamp(now + timedelta(days=1)),
             }
         }
     else:
@@ -308,13 +301,17 @@ def test_request_receipt_apply_partition_and_duplicate(
     )
     assert len(audit) == 1
     assert tuple(audit[0][:2]) == ("cloud", "unit:exchange-relay")
-    connection = cloud_admin_sql_connections()
-    try:
-        item = evidence.get(connection.cursor(), json.loads(audit[0][2])[0])
-        assert item is not None and item.content == entry.envelope
-        assert item.kind == "exchange-message" and item.data_class == "DC2"
-    finally:
-        connection.close()
+    evidence_hash = json.loads(audit[0][2])[0]
+    stored = _rows(
+        cloud_admin_sql_connections,
+        "SELECT salt, kind, data_class, content FROM log.evidence_item WHERE hash = ?",
+        evidence_hash,
+    )
+    assert len(stored) == 1
+    salt, kind, data_class, content = stored[0]
+    assert json.loads(content) == entry.envelope
+    assert digest(bytes(salt) + canonical_json(json.loads(content))) == evidence_hash
+    assert (kind, data_class) == ("exchange-message", "DC2")
     assert _apply(case, relay) == "applied"
     partner = cloud_sql_connections["partner-exchange"]()
     try:
@@ -435,6 +432,61 @@ def test_notification_is_applied_pending(
     ) == [["HelloApprover", entry.envelope["data"]["decisionId"], "pending", 0]]
 
 
+def test_apply_uses_one_instant_during_processing(
+    relay_case: RelayCase,
+    inner_loop_settings: dict[str, str],
+    unit_sql_connections: Connections,
+    cloud_sql_connections: Connections,
+    cloud_admin_sql_connections: Factory,
+) -> None:
+    case = relay_case
+    drain_queue(inner_loop_settings["servicebus"], NOTIFICATION_QUEUE)
+    entry = _produce(case, unit_sql_connections["decision-service"], notification=True, seconds=60)
+    _dispatch(case, unit_sql_connections["boundary-gateway"])
+    relay = cloud_sql_connections["exchange-relay"]
+    assert _receive(case, relay, NOTIFICATION_QUEUE, None) == ReceiveResult(1, 0, 0, 0)
+    applied_at = case.clock.now()
+    advanced = False
+
+    class AdvancingCursor:
+        def __init__(self, cursor: Any) -> None:
+            self.cursor = cursor
+
+        def execute(self, sql: str, *parameters: object) -> Any:
+            nonlocal advanced
+            if "INSERT INTO xs.notification_request" in sql:
+                case.clock.advance(timedelta(seconds=61))
+                advanced = True
+            return self.cursor.execute(sql, *parameters)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.cursor, name)
+
+    class AdvancingConnection:
+        def __init__(self) -> None:
+            self.connection = relay()
+
+        def cursor(self) -> AdvancingCursor:
+            return AdvancingCursor(self.connection.cursor())
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.connection, name)
+
+    assert _apply(case, AdvancingConnection) == "applied"  # type: ignore[arg-type]
+    assert advanced
+    rows = _rows(
+        cloud_admin_sql_connections,
+        "SELECT notification.received_at, notification.next_attempt_at, entry.updated_at "
+        "FROM xs.notification_request AS notification JOIN ops.inbox_entry AS entry "
+        "ON entry.message_id = notification.message_id WHERE entry.source = ? "
+        "AND entry.message_id = ?",
+        case.local_source,
+        entry.message_id,
+    )
+    assert len(rows) == 1
+    assert tuple(rows[0]) == (applied_at, applied_at, applied_at)
+
+
 def test_cloud_outbox_dispatches_candidate_to_local(
     relay_case: RelayCase,
     inner_loop_settings: dict[str, str],
@@ -452,7 +504,7 @@ def test_cloud_outbox_dispatches_candidate_to_local(
             data={
                 "references": [new_id(IdPrefix.REFERENCE)],
                 "sender": case.config.partner,
-                "reportedAt": case.clock.now().isoformat(),
+                "reportedAt": utc_timestamp(case.clock.now()),
             },
             source=case.cloud_source,
             correlation_id=new_id(IdPrefix.CORRELATION),
