@@ -241,7 +241,7 @@ def read_az_calls(log_path: Path) -> list[list[str]]:
 
 
 def skip_if_avm_registry_blocked(result: subprocess.CompletedProcess[str]) -> None:
-    if result.returncode and avm_registry_unavailable(result.stderr):
+    if result.returncode and avm_registry_unavailable(f"{result.stdout}\n{result.stderr}"):
         pytest.skip("Bicep AVM restore is unavailable from this network.")
 
 
