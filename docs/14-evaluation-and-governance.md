@@ -28,7 +28,7 @@ Answer-quality scores do not tell an operator whether a recommendation can be tr
 | Case family | A case with its twins, paraphrases and translations; it belongs wholly to one set |
 | Expected outcome per case | The intended end state, the acceptable recommendations and the forbidden outcomes; expected abstentions marked as such; cases that must stop, escalate, supersede or surface a deviation marked as **mandatory** |
 | Repeats | Several runs per case and configuration; repeats, budgets and the decision method declared before the evaluation |
-| Configurations | The agent with each candidate model, and the rules-only flow, on the same case versions and input snapshots |
+| Configurations | The agent with each candidate model, identified by the agent and its version and by the model as the endpoint reports it, and the rules-only flow, on the same case versions and input snapshots |
 | Scoring | Deterministic checks where possible, otherwise a versioned scoring rubric; disputed scores settled by a person who is not an author of the change |
 | Evaluation report | Set, configuration and reported model versions, the outcome of every run, scores, rubric, decision method and gate result, so that the gate result can be recomputed |
 | Storage | In the local zone when the cases contain protected data; synthetic data elsewhere |

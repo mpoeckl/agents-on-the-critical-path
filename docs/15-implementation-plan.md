@@ -44,7 +44,7 @@ agents-on-the-critical-path/
 ├── config/
 │   ├── models/                    Model roles per zone and environment
 │   ├── agents/                    Agent specifications and prompt templates
-│   ├── tools/                     Tool manifests per decision right
+│   ├── tools/                     Tool categories permitted per decision right and the category of each tool
 │   ├── rule-sets/                 Rule set metadata and parameters
 │   ├── decision-types/            Decision type configuration
 │   ├── workflows/                 Workflow definitions
@@ -116,7 +116,7 @@ Coding-level notes that the guidance leaves to the implementation:
 | Service account tokens | TokenReview with `audiences`; cache keyed by the token hash; `automountServiceAccountToken: false`; projected volumes per audience; `system:auth-delegator` for receiving service accounts |
 | Partner partition | `sp_set_session_context` at the start of every request, read by the row-level security predicate through `SESSION_CONTEXT`; set again on every use of a pooled connection |
 | Flux rights | One cluster-scoped `fluxConfigurations` resource for the platform source and one namespace-scoped resource per application namespace ([supply chain](09-security.md#97-supply-chain)) |
-| Switches | Checked before each model call, action dispatch and intake message, whatever the configuration versions of the decision |
+| Switches | Checked by the workflow host before each model call, action dispatch and intake message, whatever the configuration versions of the decision; evaluation runs ignore the switch of the agent step, because a corrected release is evaluated while it is off ([monitoring in operation](14-evaluation-and-governance.md#146-monitoring-in-operation)) |
 
 ## 15.5 Services and their hello-world behaviour
 
@@ -185,7 +185,7 @@ sequenceDiagram
 
 ## 15.7 Basic tests
 
-The table is the acceptance matrix of the reference implementation. Each row is a deterministic test with a fixed expected result, except the tabletop incident drill and the agent runs on `hello-v1`, which use a small model on synthetic cases: they show that the evaluation works, not that a model is fit for a use case. Replays and evaluation runs never use action tools, hand-offs or production stores. In Tier 0, screening is a stub that reports nothing; Prompt Shields runs in Tier A.
+The table is the acceptance matrix of the reference implementation. Each row is a deterministic test with a fixed expected result, except the tabletop incident drill and the agent runs on `hello-v1`, which use a small model on synthetic cases: they show that the evaluation works, not that a model is fit for a use case. The agent runs on `hello-v1` run on demand in the inner loop with a pinned small model, not in the pull request checks; the deterministic rows use a test double of the model endpoint. Replays and evaluation runs never use action tools, hand-offs or production stores. In Tier 0, screening is a stub that reports nothing; Prompt Shields runs in Tier A.
 
 | Area | Tests | Level | Milestone |
 | --- | --- | --- | --- |
