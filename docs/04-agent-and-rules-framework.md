@@ -382,7 +382,7 @@ The reference implementation will use Microsoft Agent Framework (Python), self-h
 | --- | --- |
 | Workflow | An Agent Framework workflow: executors connected by edges, with typed messages between the steps |
 | Checkpoints | Checkpoint storage in the operational store, so that a restarted replica resumes a run instead of repeating a step; a checkpoint is resumed only by the workflow version that wrote it |
-| Agent step | The framework's chat client against the OpenAI-compatible endpoint of the zone's model role |
+| Agent step | An executor of the workflow; its model requests go through the OpenAI Python library against the OpenAI-compatible endpoint of the zone's model role, created by the client factory of the `models` package, so that retries, timeouts and throttling follow section 4.10 |
 | Tools | Declared to the model from the manifest. Their implementations in the agent runtime are thin clients of the tool gateway that carry the run token and no other credentials. The workflow drives the tool loop, so that budgets, rounds and stop conditions are enforced in one place |
 | Human decisions | Outside the workflow: the workflow ends with the proposal. The decision service performs the re-check, requests action cancellations and runs the read-back itself |
 | Telemetry | Framework and service telemetry through OpenTelemetry, filtered by the content-free logging policy ([decision log and observability](06-decision-log-and-observability.md)) |

@@ -21,7 +21,7 @@ This document describes the scope and structure of the deployable reference impl
 | Language and runtime | Python 3.12 or later |
 | Agents and workflows | Microsoft Agent Framework (Python), self-hosted |
 | HTTP services | FastAPI with Pydantic models |
-| Model access | OpenAI-compatible client through Agent Framework; model roles from configuration |
+| Model access | OpenAI Python library against OpenAI-compatible endpoints, created by the client factory of the `models` package; model roles from configuration |
 | Messaging | Azure Service Bus SDK with Microsoft Entra authentication; the Service Bus emulator for the inner loop |
 | Data | SQL Server 2025 and Azure SQL Database; ledger tables; vector data type; migrations as idempotent, forward-only SQL scripts that are compatible with the previous release |
 | Validation | JSON Schema (Draft 2020-12) for messages, tool arguments and agent outputs |
