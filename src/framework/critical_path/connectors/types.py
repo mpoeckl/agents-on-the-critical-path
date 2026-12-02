@@ -79,6 +79,8 @@ class FeedPosition(_ConnectorModel):
 class SourceChange(_ConnectorModel):
     """A source object's versioned change under section 11.6."""
 
+    source_system: str = Field(min_length=1)
+    organisational_unit: str = Field(min_length=1)
     object_id: str = Field(min_length=1)
     version_before: str = Field(min_length=1)
     version_after: str = Field(min_length=1)

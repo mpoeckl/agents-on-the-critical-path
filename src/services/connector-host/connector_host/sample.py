@@ -156,12 +156,15 @@ class SqlReadConnector:
             raise ContentFreeError("validation")
         rows = self._select(
             f"SELECT TOP ({self._batch_limit}) position, object_id, version_before, "  # noqa: S608
-            "version_after, committed_at, data_class, restrictions, handoff_id "
+            "version_after, committed_at, data_class, restrictions, handoff_id, "
+            "source_id, organisational_unit "
             "FROM sample.change WHERE position > ? ORDER BY position",
             position,
         )
         records = tuple(
             SourceChange(
+                source_system=row[8],
+                organisational_unit=row[9],
                 object_id=row[1],
                 version_before=str(row[2]),
                 version_after=str(row[3]),

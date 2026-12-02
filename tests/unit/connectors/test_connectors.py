@@ -72,6 +72,8 @@ def test_matches_and_versioned_changes() -> None:
     with pytest.raises(ValidationError):
         MatchRule.model_validate({"handoff_id": "h", "values": {"amount": 1}})
     change = SourceChange(
+        source_system="sample",
+        organisational_unit="unit",
         object_id="one",
         version_before="1",
         version_after="2",
@@ -84,6 +86,14 @@ def test_matches_and_versioned_changes() -> None:
     payload = json.loads(batch.model_dump_json())["changes"][0]
     assert payload["label"] == {"data_class": 1, "restrictions": ["restricted"]}
     assert payload["reference_field"] == "handoff"
+    for field in ("source_system", "organisational_unit"):
+        invalid = change.model_dump()
+        invalid[field] = ""
+        with pytest.raises(ValidationError):
+            SourceChange.model_validate(invalid)
+        del invalid[field]
+        with pytest.raises(ValidationError):
+            SourceChange.model_validate(invalid)
     with pytest.raises(ValidationError):
         Query(object_ids=("",))
 
