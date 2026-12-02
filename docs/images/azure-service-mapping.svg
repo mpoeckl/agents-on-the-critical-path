@@ -102,7 +102,7 @@
 <rect x="836.0" y="256.0" width="720.0" height="84.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
 <text x="1196.0" y="279.6" font-size="12" fill="#0F62AE" text-anchor="middle" font-weight="bold">Network</text>
 <text x="1196.0" y="297.3" font-size="10.5" fill="#52606D" text-anchor="middle">hub: Azure Firewall for egress, ExpressRoute gateway, DNS Private Resolver, private DNS zones. Spoke: subnets for Application Gateway, API</text>
-<text x="1196.0" y="310.9" font-size="10.5" fill="#52606D" text-anchor="middle">Management, the Container Apps environment, build runners and private endpoints; default route of the workload subnets to the firewall; public</text>
+<text x="1196.0" y="310.9" font-size="10.5" fill="#52606D" text-anchor="middle">Management, the Container Apps environment, build machines and private endpoints; default route of the workload subnets to the firewall; public</text>
 <text x="1196.0" y="324.6" font-size="10.5" fill="#52606D" text-anchor="middle">network access disabled on every service</text>
 <rect x="836.0" y="356.0" width="230.0" height="84.0" rx="7" fill="#E4F4F5" stroke="#0C727B" stroke-width="1.2"/>
 <text x="951.0" y="386.3" font-size="11.5" fill="#0C727B" text-anchor="middle" font-weight="bold">Service Bus Premium</text>
