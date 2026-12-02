@@ -481,6 +481,8 @@ def test_authorisation_run_registration_and_proposal_replay(
     for field in ("decisionId", "runId", "version", "contentHash", "label", "status"):
         submission.pop(field, None)
     submission["versions"].pop("agent", None)
+    submission["versions"].pop("prompt", None)
+    submission["versions"].pop("model", None)
     evidence_connection = decision_service_sql_connections()
     try:
         submission["citations"][0]["hash"] = evidence.put(
