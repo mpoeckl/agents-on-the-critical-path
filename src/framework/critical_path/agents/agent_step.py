@@ -10,7 +10,13 @@ from jsonschema import Draft202012Validator, ValidationError  # type: ignore[imp
 
 from critical_path.agents.definitions import WorkflowDefinition
 from critical_path.agents.narrowing import narrow_schema
-from critical_path.agents.prompts import assemble, declarations, repair_message, tool_result
+from critical_path.agents.prompts import (
+    assemble,
+    declarations,
+    failed_checks_outcome,
+    repair_message,
+    tool_result,
+)
 from critical_path.agents.specifications import AgentSpecification
 from critical_path.agents.workflow import Ports, candidates
 from critical_path.core.clock import parse_utc_timestamp
@@ -444,8 +450,9 @@ def _nomination_call(
         if not checks:
             return cast(list[dict[str, Any]], json.loads(response["content"])["candidates"])
         if attempt == 1:
-            ports.records.record("output.invalid", "output-invalid")
-            raise AgentStepFailed("output-invalid")
+            failure = failed_checks_outcome(checks)
+            ports.records.record("output.invalid", failure)
+            raise AgentStepFailed(failure)
         messages.append(repair_message(response.get("content"), checks))
     raise AgentStepFailed("output-invalid")
 

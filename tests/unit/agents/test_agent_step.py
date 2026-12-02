@@ -301,6 +301,11 @@ def test_context_record_sources_are_valid_without_proposed_tool_calls() -> None:
 
     assert ports.tools.proposed == []
     assert state["agentNominations"] == [{"optionId": "option-a", "sources": ["source-case"]}]
+    schema = model.requests[-1]["response_format"]["json_schema"]
+    assert schema["name"] == "nomination"
+    properties = schema["schema"]["properties"]["candidates"]["items"]["properties"]
+    assert properties["sources"]["items"]["enum"] == ["source-case"]
+    assert "enum" not in properties["optionId"]
 
 
 def test_retrieved_records_do_not_change_with_input_snapshot_records() -> None:

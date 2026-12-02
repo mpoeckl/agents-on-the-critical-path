@@ -65,10 +65,10 @@ def test_selects_rules_only_and_agent_workflow_versions() -> None:
 def test_planned_runs_are_limited_to_selected_configuration() -> None:
     evaluation_set = load_set(SET_PATH)
 
-    plans = planned_runs(evaluation_set, "hello-explorer@1")
+    plans = planned_runs(evaluation_set, "hello-explorer@2")
 
     assert len(plans) == 16
-    assert {plan.configuration for plan in plans} == {"hello-explorer@1"}
+    assert {plan.configuration for plan in plans} == {"hello-explorer@2"}
     with pytest.raises(ValueError, match="refused:unknown-configuration"):
         planned_runs(evaluation_set, "unknown")
 

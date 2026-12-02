@@ -151,6 +151,15 @@ def test_valid_explanation_stores_cited_records_and_combined_label() -> None:
     request = model.requests[-1]
     assert "tools" not in request
     assert request["response_format"]["json_schema"]["name"] == "explanation"
+    schema = request["response_format"]["json_schema"]["schema"]
+    rationales = schema["properties"]["rationales"]
+    assert rationales["minItems"] == rationales["maxItems"] == 2
+    assert rationales["items"]["properties"]["optionId"]["enum"] == ["option-a", "option-b"]
+    assert set(rationales["items"]["properties"]["citations"]["items"]["enum"]) == {
+        "source-case",
+        "candidate-source-a",
+        "candidate-source-b",
+    }
     explanation_data = json.loads(request["messages"][1]["content"][6:-7])
     assert explanation_data["rankingObjective"] == "lowest:effortHours"
     assert explanation_data["options"] == [

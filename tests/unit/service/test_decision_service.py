@@ -121,6 +121,7 @@ def test_release_pass_records_all_loaded_configuration(monkeypatch: pytest.Monke
         "hello-limits@1.2.0",
         "hello-request@1",
         "hello-request@2",
+        "hello-request@3",
     }
     connection.close.assert_called_once()
 

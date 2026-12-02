@@ -50,6 +50,7 @@ def guidance_configuration(tmp_path: Path) -> Path:
     """Release a bounded test agent with retrieval access under section 4.6."""
     configuration = tmp_path / "config"
     shutil.copytree(ROOT / "config", configuration)
+    (configuration / "workflows" / "hello-request-3.yaml").unlink()
     (configuration / "agents" / "test-explorer-1.yaml").write_text(
         """agent: test-explorer
 version: 1
