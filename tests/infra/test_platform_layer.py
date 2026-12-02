@@ -394,6 +394,7 @@ def test_platform_whatif_prints_resource_names_and_change_types(
     ]
     assert parameters["location"]["value"] == "swedencentral"
     assert parameters["generation"]["value"] == "g123abc"
+    assert "--no-pretty-print" in Path(env["AZ_LOG"]).read_text(encoding="utf-8").split()
 
 
 @pytest.mark.parametrize("command", ["platform-up", "platform-whatif"])

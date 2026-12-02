@@ -15,7 +15,7 @@ var zones = [
   'privatelink.azurecr.io'
   'privatelink.vaultcore.azure.net'
   'privatelink.blob.${environment().suffixes.storage}'
-  'privatelink.${environment().suffixes.sqlServerHostname}'
+  'privatelink${environment().suffixes.sqlServerHostname}'
   'privatelink.openai.azure.com'
   'privatelink.cognitiveservices.azure.com'
   'privatelink.azure-api.net'
@@ -45,7 +45,7 @@ output privateDnsZoneIds object = {
   'privatelink.azurecr.io': privateDnsZone[1].outputs.resourceId
   'privatelink.vaultcore.azure.net': privateDnsZone[2].outputs.resourceId
   'privatelink.blob.${environment().suffixes.storage}': privateDnsZone[3].outputs.resourceId
-  'privatelink.${environment().suffixes.sqlServerHostname}': privateDnsZone[4].outputs.resourceId
+  'privatelink${environment().suffixes.sqlServerHostname}': privateDnsZone[4].outputs.resourceId
   'privatelink.openai.azure.com': privateDnsZone[5].outputs.resourceId
   'privatelink.cognitiveservices.azure.com': privateDnsZone[6].outputs.resourceId
   'privatelink.azure-api.net': privateDnsZone[7].outputs.resourceId
