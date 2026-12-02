@@ -4,7 +4,6 @@ param location string
 param namePrefix string
 param suffix string
 param containerAppsSubnetId string
-param cloudVnetId string
 param platformVnetId string
 param logAnalyticsWorkspaceId string
 param zoneRedundant bool
@@ -47,40 +46,15 @@ module environment 'br:mcr.microsoft.com/bicep/avm/res/app/managed-environment:0
   }
 }
 
-resource domain 'Microsoft.Network/privateDnsZones@2024-06-01' = {
-  name: environment.outputs.defaultDomain
-  location: 'global'
-  tags: tags
+module dns 'apps-dns.bicep' = {
+  name: 'cloud-apps-dns'
+  params: {
+    defaultDomain: environment.outputs.defaultDomain
+    staticIp: environment.outputs.staticIp!
+    platformVnetId: platformVnetId
+    tags: tags
+  }
 }
-
-resource records 'Microsoft.Network/privateDnsZones/A@2024-06-01' = [
-  for recordName in ['*', '@']: {
-    parent: domain
-    name: recordName
-    properties: {
-      TTL: 300
-      aRecords: [
-        {
-          ipv4Address: environment.outputs.staticIp!
-        }
-      ]
-    }
-  }
-]
-
-resource links 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01' = [
-  for (vnetId, index) in [cloudVnetId, platformVnetId]: {
-    parent: domain
-    name: index == 0 ? 'cloud' : 'platform'
-    location: 'global'
-    properties: {
-      registrationEnabled: false
-      virtualNetwork: {
-        id: vnetId
-      }
-    }
-  }
-]
 
 output appsEnvironmentName string = environment.outputs.name
 output appsEnvironmentDefaultDomain string = environment.outputs.defaultDomain

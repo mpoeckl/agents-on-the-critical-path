@@ -93,7 +93,6 @@ module appsEnvironment 'modules/apps-environment.bicep' = {
     namePrefix: namePrefix
     suffix: suffix
     containerAppsSubnetId: network.outputs.containerAppsSubnetId
-    cloudVnetId: network.outputs.cloudVnetId
     platformVnetId: platformVnetId
     logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
     zoneRedundant: zoneRedundant
