@@ -1,10 +1,10 @@
 # Platform layer
 
-The persistent platform stack provides the shared network, private name resolution, Key Vault for test credentials and Log Analytics workspace described in [test environment sections 12.5 and 12.6](../../docs/12-test-environment.md#125-tier-a-design). Service Bus Premium, Container Registry Premium, the build runner, firewall and VPN gateways are separate work packages.
+The persistent platform stack provides the shared network, private name resolution, Service Bus Premium, Container Registry Premium, Key Vault and Log Analytics workspace described in [test environment sections 12.5 and 12.6](../../docs/12-test-environment.md#125-tier-a-design). The build machine itself, firewall and VPN gateways are separate work packages.
 
 ## Modules and parameters
 
-`main.bicep` is scoped to the platform resource group. Its required parameters are:
+`main.bicep` is scoped to the platform resource group. Its parameters are:
 
 | Parameter | Purpose |
 | --- | --- |
@@ -16,14 +16,22 @@ The persistent platform stack provides the shared network, private name resoluti
 | `buildSubnetPrefix` | Build subnet prefix |
 | `resolverInboundSubnetPrefix` | DNS resolver inbound subnet prefix |
 | `tags` | Resource tags |
+| `serviceBusCapacity` | Premium Service Bus messaging units, default 1 |
+| `pullTokenRepositories` | Required repository names and prefixes available to the site pull token |
 
-`keyVaultSoftDeleteDays` defaults to 7. `keyVaultPurgeProtection` is required: the test parameter file sets it to `false` for final cleanup, and production parameter files must set it to `true`. Parameters contain no credentials.
+`keyVaultSoftDeleteDays` defaults to 7. `keyVaultPurgeProtection` is required: the test parameter file sets it to `false` for final cleanup, and production parameter files must set it to `true`. `serviceBusCapacity` defaults to one messaging unit and accepts 1, 2, 4, 8 or 16. `pullTokenRepositories` is required and lists repository names or prefixes ending in `/*`. Parameters contain no credentials.
 
 `modules/network.bicep` deploys the platform virtual network, three network security groups, the build subnet NAT gateway and public IP, and the DNS Private Resolver. All subnets disable default outbound access. Only the build subnet has a NAT gateway. The private endpoint subnet permits HTTPS and AMQP from virtual network peers. The resolver subnet permits TCP and UDP DNS from those peers. The build subnet and resolver subnet deny inbound internet traffic and all other inbound traffic.
 
 `modules/dns.bicep` creates and links the eight shared service private DNS zones without auto-registration. Private endpoints in this and later layers register through private DNS zone groups. The resolver inbound endpoint has a static IP in `snet-dns-inbound`; that address is the DNS server for cloud and site networks.
 
-`modules/keyvault.bicep` deploys an Azure RBAC-enabled Key Vault with public network access disabled, deny-by-default network rules, soft delete and a private endpoint registered in `privatelink.vaultcore.azure.net`.
+`modules/keyvault.bicep` deploys an Azure RBAC-enabled Key Vault with public network access disabled, deny-by-default network rules, soft delete and a private endpoint registered in `privatelink.vaultcore.azure.net`. It creates the non-exportable `release-signing` and `platform-signing` P-256 elliptic-curve keys. The build identity alone receives `Key Vault Crypto User` on each key. Rotate by creating a new key and publishing its public key with a new release; private key material remains in Key Vault.
+
+`modules/servicebus.bicep` deploys a Premium Service Bus namespace with local authentication and public network access disabled, TLS 1.2 minimum, deny-by-default network rules, trusted service access off, and a private endpoint registered in `privatelink.servicebus.windows.net`. The namespace has one messaging unit by default. Queues are read from `queues.json`, which is derived from the message type catalogue and checked against it by the infrastructure test. It excludes the separate inner-loop queue. Each queue enables duplicate detection for ten minutes, dead-letters expired messages, has a one-minute lock and a maximum delivery count of five. Sessions and default time to live follow the catalogue.
+
+`modules/registry.bicep` deploys a Premium Container Registry with admin and anonymous pull disabled, public network access disabled, and trusted Azure service bypass enabled for image import. Its private endpoint is registered in `privatelink.azurecr.io`, including the regional data endpoint. The build identity alone receives `AcrPush`. The `site-pull` token is bound to the `site-pull` scope map, which grants only content and metadata reads for `pullTokenRepositories`.
+
+`modules/build-identity.bicep` creates the user-assigned identity for the build machine. It receives no registry-wide or Key Vault permissions beyond `AcrPush` on the registry and `Key Vault Crypto User` on the two signing keys. The build machine is deployed by the subsequent work package.
 
 `modules/monitoring.bicep` deploys a Log Analytics workspace with 30-day retention and a 1 GB daily ingestion cap. Public ingestion and query access are enabled for hosted-runner test-result queries; Microsoft Entra ID controls access.
 
@@ -31,7 +39,7 @@ All Azure Verified Module versions are pinned in [`bom.yaml`](../bom.yaml).
 
 ## Outputs
 
-`main.bicep` exposes the virtual network ID and name, private endpoint subnet ID and prefix, build subnet ID, resolver inbound IP, private DNS zone IDs keyed by zone name, Key Vault ID and name, Log Analytics workspace ID and customer ID, and the generation-specific suffix. No secret values are outputs.
+`main.bicep` exposes the virtual network ID and name, private endpoint subnet ID and prefix, build subnet ID, resolver inbound IP, private DNS zone IDs keyed by zone name, Key Vault ID and name, Service Bus namespace ID and host, queue IDs keyed by queue name, registry ID, login server and regional data endpoint, pull token name, build identity ID, principal ID and client ID, signing key names, Log Analytics workspace ID and customer ID, and the generation-specific suffix. These outputs contain identifiers only. No secret values, token passwords or public key material are outputs.
 
 ## Names and generation
 
@@ -51,10 +59,11 @@ The test address plan uses `10.40.0.0/22`, with `10.40.0.0/24` for private endpo
 | `Microsoft.Network/privateDnsZones/join/action` | Attach run private endpoints to shared DNS zones |
 | `Microsoft.Authorization/roleAssignments/write` and `Microsoft.Authorization/roleAssignments/delete` | Create and remove run-owned role assignments |
 | `Microsoft.Compute/virtualMachines/start/action`, `Microsoft.Compute/virtualMachines/deallocate/action` and `Microsoft.Compute/virtualMachines/runCommand/action` | Start, stop and bootstrap run virtual machines |
-| `Microsoft.ContainerRegistry/registries/importImage/action` and `Microsoft.ContainerRegistry/registries/generateCredentials/action` | Import run images and obtain the short-lived registry credentials required by the build |
-| `Microsoft.KeyVault/vaults/secrets/write` | Store test credentials in the platform vault; secret values are never output |
+| `Microsoft.ContainerRegistry/registries/importImage/action` | Import run images |
+| `Microsoft.ContainerRegistry/registries/generateCredentials/action` | Generate the site pull token password |
+| `Microsoft.KeyVault/vaults/secrets/write` | Store the site pull token password and test credentials in the platform vault; secret values are never output |
 
-The excluded actions permit run-level operations without changing the stack's protected resource definitions. The pipeline identity is not an excluded principal.
+The excluded actions permit run-level operations without changing the stack's protected resource definitions. The pipeline identity is not an excluded principal. `/azure platform-up` generates the `site-pull` password only when the Key Vault secret is missing or expires within ten days. The password is renewed for 30 days and written through Azure Resource Manager. It is handled only in mode-600 temporary files, removed on exit, and never printed. The site's identity reads `registry-pull-password` from Key Vault.
 
 ## Commands
 
@@ -64,7 +73,7 @@ The excluded actions permit run-level operations without changing the stack's pr
 
 ## Indicative cost
 
-The network, resolver, private DNS zones, Key Vault private endpoint and low-volume Log Analytics usage are expected to cost roughly US$10 to US$15 per day, depending on region and ingestion. This excludes Service Bus Premium, Container Registry Premium, the build runner, and optional firewall or VPN resources. Confirm a dated estimate in the Azure pricing calculator for the selected region.
+The network, resolver, private DNS zones, Key Vault private endpoint and low-volume Log Analytics usage are expected to cost roughly US$10 to US$15 per day, depending on region and ingestion. Service Bus Premium with one messaging unit and Container Registry Premium are billed hourly while the platform exists and add substantial persistent cost. The build runner and optional firewall or VPN resources are additional. Confirm a dated estimate in the Azure pricing calculator for the selected region.
 
 ---
 

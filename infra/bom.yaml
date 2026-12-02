@@ -105,6 +105,27 @@ platform:
     owner: Azure
     validatedIn:
       - tier-a
+  - name: avm/res/service-bus/namespace
+    version: 0.17.2
+    source: br/public:avm/res/service-bus/namespace:0.17.2
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/container-registry/registry
+    version: 0.13.3
+    source: br/public:avm/res/container-registry/registry:0.13.3
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/managed-identity/user-assigned-identity
+    version: 0.6.0
+    source: br/public:avm/res/managed-identity/user-assigned-identity:0.6.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
   - name: avm/res/operational-insights/workspace
     version: 0.9.1
     source: br/public:avm/res/operational-insights/workspace:0.9.1

@@ -27,6 +27,18 @@ EXPECTED_OUTPUTS = {
     "privateDnsZoneIds",
     "keyVaultId",
     "keyVaultName",
+    "serviceBusNamespaceId",
+    "serviceBusHost",
+    "queueIds",
+    "registryId",
+    "registryLoginServer",
+    "registryDataHost",
+    "pullTokenName",
+    "buildIdentityId",
+    "buildIdentityPrincipalId",
+    "buildIdentityClientId",
+    "releaseSigningKeyName",
+    "platformSigningKeyName",
     "logAnalyticsWorkspaceId",
     "logAnalyticsCustomerId",
     "suffix",
@@ -41,6 +53,7 @@ REQUIRED_PARAMETERS = {
     "resolverInboundSubnetPrefix",
     "tags",
     "keyVaultPurgeProtection",
+    "pullTokenRepositories",
 }
 
 
@@ -71,6 +84,7 @@ def test_platform_template_parameters_and_outputs() -> None:
     assert not any(
         re.search(r"secret|password|token|credential|connectionstring", name, re.I)
         for name in outputs
+        if name != "pullTokenName"
     )
 
 
@@ -208,6 +222,11 @@ case "$1 $2 $3" in
     printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
     ;;
   "stack group delete") exit 0 ;;
+  "resource show "*) printf '%s\\n' "ResourceNotFound" >&2; exit 1 ;;
+  "acr token credential")
+    printf '%s\\n' '{"passwords":[{"name":"password1","value":"fake-password"}]}'
+    ;;
+  "rest "*) exit 0 ;;
   "deployment group what-if")
     printf '%s\\n' "$AZ_WHATIF"
     ;;
@@ -226,6 +245,14 @@ esac
             {
                 "suffix": {"value": "abc12345"},
                 "platformVnetId": {"value": f"/subscriptions/{GUID}/vnet"},
+                "keyVaultId": {
+                    "value": (
+                        f"/subscriptions/{GUID}/resourceGroups/rg-test/providers/"
+                        "Microsoft.KeyVault/vaults/kv-cp-abc12345"
+                    )
+                },
+                "registryLoginServer": {"value": "crcpabc12345.azurecr.io"},
+                "pullTokenName": {"value": "site-pull"},
             }
         ),
         "AZ_WHATIF": json.dumps(
