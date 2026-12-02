@@ -105,19 +105,26 @@ def test_tenant_keys_are_fetched_and_cached(key_pair: tuple[Any, Any]) -> None:
 
 
 @pytest.mark.parametrize(
-    "token_kwargs",
+    "invalid_claim",
     [
-        {"exp": datetime.now(UTC) - timedelta(minutes=1)},
-        {"nbf": datetime.now(UTC) + timedelta(minutes=1)},
-        {"audience": "api://another-api"},
-        {"issuer": "https://another-issuer.test"},
+        "expired",
+        "not-yet-valid",
+        "audience",
+        "issuer",
     ],
 )
 def test_invalid_time_audience_and_issuer_are_refused(
     key_pair: tuple[Any, Any],
-    token_kwargs: dict[str, Any],
+    invalid_claim: str,
 ) -> None:
     private_key, public_key = key_pair
+    now = datetime.now(UTC)
+    token_kwargs: dict[str, Any] = {
+        "expired": {"exp": now - timedelta(minutes=1)},
+        "not-yet-valid": {"nbf": now + timedelta(minutes=2)},
+        "audience": {"audience": "api://another-api"},
+        "issuer": {"issuer": "https://another-issuer.test"},
+    }[invalid_claim]
 
     with pytest.raises(ContentFreeError) as error:
         token = make_token(private_key, **token_kwargs)
