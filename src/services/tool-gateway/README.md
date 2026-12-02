@@ -58,8 +58,8 @@ is a `sample-guidance` record with `title` and `text` fields. The indexing funct
 with the supplied unit and restrictions, splits their text at blank lines and into
 segments of at most 1000 characters, embeds the title and each segment, and replaces
 the document's segments in a transaction. A document no longer returned by the connector
-is removed from the index. If a read or embedding fails, the indexing pass removes the
-old segments rather than continuing to serve a potentially stale label.
+is removed from the index, as is a document that no longer qualifies. A failed connector
+or embedding call leaves the previous segments in place for the next indexing pass.
 `remove_documents` removes named documents from the index.
 Indexing and removal of the same document are serialised. Connector reads and embedding
 finish before the short replacement transaction. Searches use snapshot isolation and do

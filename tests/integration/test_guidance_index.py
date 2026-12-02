@@ -5,6 +5,7 @@ import shutil
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from threading import Event
@@ -409,7 +410,7 @@ def test_reindex_withdrawal_removal_and_model_filter(
 
 
 @pytest.mark.parametrize("failure_point", ["read", "embedding"])
-def test_failed_reindex_removes_stale_segments(
+def test_failed_reindex_keeps_existing_segments(
     failure_point: str,
     documents: tuple[str, Callable[..., str]],
     embeddings: EmbeddingModel,
@@ -417,7 +418,7 @@ def test_failed_reindex_removes_stale_segments(
     tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
     sql_connections: Callable[[], mssql_python.Connection],
 ) -> None:
-    """Discard old labels if a source read or embedding fails during reindexing."""
+    """Keep the previous version when a source read or embedding fails."""
     unit, seed = documents
     object_id = seed(title="Guidance", text="Copper schedule")
     connector = connector_client_for("tool-gateway")
@@ -442,7 +443,59 @@ def test_failed_reindex_removes_stale_segments(
     )
     with patch.object(target, method, side_effect=failure), pytest.raises(type(failure)):
         index_documents(tool_gateway_sql_connections, connector, embeddings, items)
-    assert search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5) == []
+    assert (
+        search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5)[0][
+            "sourceVersion"
+        ]
+        == "1"
+    )
+
+
+@pytest.mark.parametrize("change", ["source", "unit", "restriction", "class", "title"])
+def test_ineligible_document_is_removed(
+    change: str,
+    documents: tuple[str, Callable[..., str]],
+    embeddings: EmbeddingModel,
+    connector_client_for: Callable[[str], ConnectorClient],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    """Remove indexed segments when their document no longer qualifies."""
+    unit, seed = documents
+    object_id = seed(title="Guidance", text="Copper schedule")
+    connector = connector_client_for("tool-gateway")
+    items = [(object_id, unit, ())]
+    index_documents(tool_gateway_sql_connections, connector, embeddings, items)
+    statements = {
+        "source": ("UPDATE sample.record SET source_id = ? WHERE object_id = ?", "other"),
+        "unit": ("UPDATE sample.record SET organisational_unit = ? WHERE object_id = ?", "other"),
+        "restriction": (
+            "UPDATE sample.record SET restrictions = ? WHERE object_id = ?",
+            '["other"]',
+        ),
+        "class": ("UPDATE sample.record SET data_class = ? WHERE object_id = ?", 3),
+        "title": ("UPDATE sample.record SET fields = ? WHERE object_id = ?", '{"text":"text"}'),
+    }
+    connection = sql_connections()
+    try:
+        statement, value = statements[change]
+        connection.cursor().execute(statement, value, object_id)
+        connection.commit()
+    finally:
+        connection.close()
+    role = replace(embeddings._role, data_classes=frozenset({"DC1"}))
+    with patch.object(embeddings, "_role", role):
+        index_documents(tool_gateway_sql_connections, connector, embeddings, items)
+    connection = tool_gateway_sql_connections()
+    try:
+        assert (
+            connection.cursor()
+            .execute("SELECT COUNT(*) FROM retrieval.segment WHERE source_id = ?", object_id)
+            .fetchone()[0]
+            == 0
+        )
+    finally:
+        connection.close()
 
 
 def test_search_does_not_wait_for_failed_reindex(
@@ -496,7 +549,12 @@ def test_search_does_not_wait_for_failed_reindex(
             release_read.set()
         with pytest.raises(ContentFreeError, match="source-unavailable"):
             indexing.result(timeout=20)
-        assert search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5) == []
+        assert (
+            search(tool_gateway_sql_connections, embeddings, scope, "Copper schedule", 5)[0][
+                "sourceVersion"
+            ]
+            == "1"
+        )
 
 
 def test_agent_cannot_supply_scope(

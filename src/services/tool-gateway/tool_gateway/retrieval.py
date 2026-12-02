@@ -99,12 +99,6 @@ def _index_document(
         connection.commit()
     except Exception:
         connection.rollback()
-        try:
-            _delete_document(connection, object_id)
-            connection.commit()
-        except Exception:
-            connection.rollback()
-            raise
         raise
 
 
@@ -125,16 +119,15 @@ def _prepare_document(
 ) -> tuple[Any, str, list[str], list[list[float]]]:
     scope = AccessScope(frozenset({unit}), DataClass.DC4, frozenset(restrictions))
     records = connector.read(Query(object_ids=(object_id,)), scope)
-    if (
-        any(
-            record.source_id != object_id
-            or record.organisational_unit != unit
-            or not can_see(scope, record.label)
-            for record in records
-        )
-        or len(records) > 1
-    ):
+    if len(records) > 1:
         raise ContentFreeError("source-refused")
+    if any(
+        record.source_id != object_id
+        or record.organisational_unit != unit
+        or not can_see(scope, record.label)
+        for record in records
+    ):
+        return None, "", [], []
     record = records[0] if records and records[0].source_system == "sample-guidance" else None
     segments: list[str] = []
     vectors: list[list[float]] = []
@@ -148,7 +141,7 @@ def _prepare_document(
             or not isinstance(raw_text, str)
             or record.label.data_class.name not in embeddings._role.data_classes
         ):
-            raise ContentFreeError("source-refused")
+            return None, "", [], []
         title = raw_title
         segments = _segments(raw_text)
         for offset in range(0, len(segments), 64):
