@@ -1,0 +1,241 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workflow-host
+  labels: &id001
+    app.kubernetes.io/name: workflow-host
+    app.kubernetes.io/part-of: critical-path
+    critical-path/unit: workflow-host
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: workflow-host
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      serviceAccountName: workflow-host
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+      - name: registry-pull
+      nodeSelector:
+        ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_NODE_POOL_LABELS_APP_VALUE}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: trust-bundle
+        image: workflow-host
+        command:
+        - /bin/sh
+        - -c
+        - cat /etc/ssl/certs/ca-certificates.crt /var/run/tls/ca.crt > /var/run/trust/ca-bundle.pem
+        resources: &id002
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext: &id003
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tls
+          mountPath: /var/run/tls
+          readOnly: true
+        - name: trust
+          mountPath: /var/run/trust
+      containers:
+      - name: workflow-host
+        image: workflow-host
+        ports:
+        - name: https
+          containerPort: 8443
+          protocol: TCP
+        env:
+        - name: PORT
+          value: '8443'
+        - name: TLS_CERTIFICATE_FILE
+          value: /var/run/tls/tls.crt
+        - name: TLS_KEY_FILE
+          value: /var/run/tls/tls.key
+        - name: SSL_CERT_FILE
+          value: /var/run/trust/ca-bundle.pem
+        - name: DEPLOYMENT_ZONE
+          value: local
+        - name: OTEL_SDK_DISABLED
+          value: 'true'
+        - name: DATABASE_CONNECTION_STRING
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: connection-string
+        - name: CONFIG_DIRECTORY
+          value: /app/config
+        - name: DECISION_SERVICE_URL
+          value: https://decision-service.decision-service.svc.cluster.local:8443
+        - name: DECISION_SERVICE_TOKEN_FILE
+          value: /var/run/secrets/tokens/decision-service/token
+        - name: DECISION_SERVICE_CA_FILE
+          value: /var/run/tls/ca.crt
+        - name: TOOL_GATEWAY_URL
+          value: https://tool-gateway.tool-gateway.svc.cluster.local:8443
+        - name: TOOL_GATEWAY_TOKEN_FILE
+          value: /var/run/secrets/tokens/tool-gateway/token
+        - name: TOOL_GATEWAY_CA_FILE
+          value: /var/run/tls/ca.crt
+        - name: CONNECTOR_HOST_URL
+          value: https://connector-host.connector-host.svc.cluster.local:8443
+        - name: CONNECTOR_HOST_TOKEN_FILE
+          value: /var/run/secrets/tokens/connector-host/token
+        - name: CONNECTOR_HOST_CA_FILE
+          value: /var/run/tls/ca.crt
+        - name: MODEL_TOKEN_FILE
+          value: /var/run/secrets/tokens/model-serving/token
+        - name: MODEL_ENVIRONMENT
+          value: inner-loop
+        resources: *id002
+        securityContext: *id003
+        volumeMounts:
+        - name: tls
+          mountPath: /var/run/tls
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+        - name: trust
+          mountPath: /var/run/trust
+          readOnly: true
+        - name: config-agents
+          mountPath: /app/config/agents
+          readOnly: true
+        - name: config-agents-prompts
+          mountPath: /app/config/agents/prompts
+          readOnly: true
+        - name: config-decision-types
+          mountPath: /app/config/decision-types
+          readOnly: true
+        - name: config-exchange
+          mountPath: /app/config/exchange
+          readOnly: true
+        - name: config-models
+          mountPath: /app/config/models
+          readOnly: true
+        - name: config-models-profiles
+          mountPath: /app/config/models/profiles
+          readOnly: true
+        - name: config-rule-sets
+          mountPath: /app/config/rule-sets
+          readOnly: true
+        - name: config-tools
+          mountPath: /app/config/tools
+          readOnly: true
+        - name: config-workflows
+          mountPath: /app/config/workflows
+          readOnly: true
+        - name: token-decision-service
+          mountPath: /var/run/secrets/tokens/decision-service
+          readOnly: true
+        - name: token-tool-gateway
+          mountPath: /var/run/secrets/tokens/tool-gateway
+          readOnly: true
+        - name: token-connector-host
+          mountPath: /var/run/secrets/tokens/connector-host
+          readOnly: true
+        - name: token-model-serving
+          mountPath: /var/run/secrets/tokens/model-serving
+          readOnly: true
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: https
+            scheme: HTTPS
+          periodSeconds: 10
+          failureThreshold: 30
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: https
+            scheme: HTTPS
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: https
+            scheme: HTTPS
+      volumes:
+      - name: tls
+        secret:
+          secretName: workflow-host-tls
+          defaultMode: 288
+      - name: scratch
+        emptyDir: {}
+      - name: trust
+        emptyDir: {}
+      - name: config-agents
+        configMap:
+          name: config-agents
+      - name: config-agents-prompts
+        configMap:
+          name: config-agents-prompts
+      - name: config-decision-types
+        configMap:
+          name: config-decision-types
+      - name: config-exchange
+        configMap:
+          name: config-exchange
+      - name: config-models
+        configMap:
+          name: config-models
+      - name: config-models-profiles
+        configMap:
+          name: config-models-profiles
+      - name: config-rule-sets
+        configMap:
+          name: config-rule-sets
+      - name: config-tools
+        configMap:
+          name: config-tools
+      - name: config-workflows
+        configMap:
+          name: config-workflows
+      - name: token-decision-service
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: decision-service
+              expirationSeconds: 3600
+              path: token
+      - name: token-tool-gateway
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: tool-gateway
+              expirationSeconds: 3600
+              path: token
+      - name: token-connector-host
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: connector-host
+              expirationSeconds: 3600
+              path: token
+      - name: token-model-serving
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: model-serving
+              expirationSeconds: 3600
+              path: token

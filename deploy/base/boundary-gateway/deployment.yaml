@@ -1,0 +1,168 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: boundary-gateway
+  labels: &id001
+    app.kubernetes.io/name: boundary-gateway
+    app.kubernetes.io/part-of: critical-path
+    critical-path/unit: boundary-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: boundary-gateway
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      serviceAccountName: boundary-gateway
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+      - name: registry-pull
+      nodeSelector:
+        ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_NODE_POOL_LABELS_APP_VALUE}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: trust-bundle
+        image: boundary-gateway
+        command:
+        - /bin/sh
+        - -c
+        - cat /etc/ssl/certs/ca-certificates.crt /var/run/tls/ca.crt > /var/run/trust/ca-bundle.pem
+        resources: &id002
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext: &id003
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tls
+          mountPath: /var/run/tls
+          readOnly: true
+        - name: trust
+          mountPath: /var/run/trust
+      containers:
+      - name: boundary-gateway
+        image: boundary-gateway
+        ports:
+        - name: https
+          containerPort: 8443
+          protocol: TCP
+        env:
+        - name: PORT
+          value: '8443'
+        - name: TLS_CERTIFICATE_FILE
+          value: /var/run/tls/tls.crt
+        - name: TLS_KEY_FILE
+          value: /var/run/tls/tls.key
+        - name: SSL_CERT_FILE
+          value: /var/run/trust/ca-bundle.pem
+        - name: DEPLOYMENT_ZONE
+          value: local
+        - name: OTEL_SDK_DISABLED
+          value: 'true'
+        - name: DATABASE_CONNECTION_STRING
+          valueFrom:
+            secretKeyRef:
+              name: database
+              key: connection-string
+        - name: CONFIG_DIRECTORY
+          value: /app/config
+        - name: SERVICEBUS_NAMESPACE
+          value: ${SITE_EXCHANGE_NAMESPACE}
+        - name: EXCHANGE_CREDENTIAL
+          value: ${SITE_IDENTITY_MODE}
+        - name: EXCHANGE_TENANT_ID
+          value: ${SITE_GATEWAY_TENANT_ID}
+        - name: EXCHANGE_CLIENT_ID
+          value: ${SITE_GATEWAY_CLIENT_ID}
+        - name: EXCHANGE_CERTIFICATE_PATH
+          value: /var/run/secrets/exchange/certificate.pem
+        - name: AZURE_FEDERATED_TOKEN_FILE
+          value: /var/run/secrets/tokens/azure/token
+        - name: HTTPS_PROXY
+          value: ${SITE_EGRESS_PROXY}
+        - name: NO_PROXY
+          value: ${SITE_EGRESS_NO_PROXY}
+        resources: *id002
+        securityContext: *id003
+        volumeMounts:
+        - name: tls
+          mountPath: /var/run/tls
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+        - name: trust
+          mountPath: /var/run/trust
+          readOnly: true
+        - name: config-exchange
+          mountPath: /app/config/exchange
+          readOnly: true
+        - name: config-release-contracts
+          mountPath: /app/config/release-contracts
+          readOnly: true
+        - name: exchange-certificate
+          mountPath: /var/run/secrets/exchange
+          readOnly: true
+        - name: token-azure
+          mountPath: /var/run/secrets/tokens/azure
+          readOnly: true
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: https
+            scheme: HTTPS
+          periodSeconds: 10
+          failureThreshold: 30
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: https
+            scheme: HTTPS
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: https
+            scheme: HTTPS
+      volumes:
+      - name: tls
+        secret:
+          secretName: boundary-gateway-tls
+          defaultMode: 288
+      - name: scratch
+        emptyDir: {}
+      - name: trust
+        emptyDir: {}
+      - name: config-exchange
+        configMap:
+          name: config-exchange
+      - name: config-release-contracts
+        configMap:
+          name: config-release-contracts
+      - name: exchange-certificate
+        secret:
+          secretName: exchange-certificate
+          optional: true
+          defaultMode: 288
+      - name: token-azure
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: api://AzureADTokenExchange
+              expirationSeconds: 3600
+              path: token
