@@ -1,0 +1,20 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: decision-api
+  namespace: istio-ingress
+spec:
+  parentRefs:
+    - name: decision-api
+      sectionName: decision-api-https
+  hostnames:
+    - decision-api.critical-path.local
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: decision-service
+          namespace: decision-service
+          port: 8443

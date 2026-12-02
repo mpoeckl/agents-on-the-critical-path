@@ -1,0 +1,17 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: decision-service-tls
+spec:
+  secretName: decision-service-tls
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  dnsNames:
+  - decision-service.decision-service.svc
+  - decision-service.decision-service.svc.cluster.local
+  issuerRef:
+    name: local-ca
+    kind: ClusterIssuer

@@ -39,8 +39,71 @@ tools:
     owner: shellcheck-py maintainers
     validatedIn:
       - tier-0
-platform: []
+platform:
+  - name: avm/res/network/virtual-network
+    version: 0.9.0
+    source: br/public:avm/res/network/virtual-network:0.9.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/network-security-group
+    version: 0.5.4
+    source: br/public:avm/res/network/network-security-group:0.5.4
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/nat-gateway
+    version: 2.1.1
+    source: br/public:avm/res/network/nat-gateway:2.1.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/public-ip-address
+    version: 0.9.1
+    source: br/public:avm/res/network/public-ip-address:0.9.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/private-dns-zone
+    version: 0.8.1
+    source: br/public:avm/res/network/private-dns-zone:0.8.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/dns-resolver
+    version: 0.5.8
+    source: br/public:avm/res/network/dns-resolver:0.5.8
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/key-vault/vault
+    version: 0.9.0
+    source: br/public:avm/res/key-vault/vault:0.9.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/operational-insights/workspace
+    version: 0.9.1
+    source: br/public:avm/res/operational-insights/workspace:0.9.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
 cloudZone:
+  - name: avm/res/app/managed-environment
+    version: 0.16.0
+    source: br:mcr.microsoft.com/bicep/avm/res/app/managed-environment:0.16.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
   - name: avm/res/network/virtual-network
     version: 0.10.2
     source: br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.10.2
@@ -128,6 +191,14 @@ cluster:
     validatedIn:
       - tier-a
 thirdParty:
+  - name: SQL Server
+    version: 2025-CU1-ubuntu-22.04
+    source: mcr.microsoft.com/mssql/server:2025-CU1-ubuntu-22.04
+    digest: sha256:a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228
+    supportEnd: 2036-01-07
+    owner: Microsoft
+    validatedIn:
+      - tier-a
   - name: Ollama
     version: 0.40.19
     source: docker.io/ollama/ollama:0.40.19
@@ -182,6 +253,126 @@ thirdParty:
     digest: sha256:c8c1225bb2fe8ab37a330b77f0d8c2ee6a41210fcb54fc07ca606ab9a022b8b7
     supportEnd: unknown
     owner: cert-manager maintainers
+    validatedIn:
+      - tier-a
+  - name: Kyverno
+    version: 3.10.0
+    source: oci://ghcr.io/kyverno/charts/kyverno
+    digest: sha256:290ff54d4b7d015ce2ffe5be84b60e2db5a59d8c5dcea772a8f6e32475c2eba2
+    supportEnd: unknown
+    owner: Kyverno maintainers
+    validatedIn:
+      - tier-a
+  - name: kyverno
+    version: 1.20.0
+    source: ghcr.io/kyverno/kyverno:v1.20.0
+    digest: sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d
+    supportEnd: unknown
+    owner: Kyverno maintainers
+    validatedIn:
+      - tier-a
+  - name: kyvernopre
+    version: 1.20.0
+    source: ghcr.io/kyverno/kyvernopre:v1.20.0
+    digest: sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b
+    supportEnd: unknown
+    owner: Kyverno maintainers
+    validatedIn:
+      - tier-a
+  - name: kyverno-background-controller
+    version: 1.20.0
+    source: ghcr.io/kyverno/background-controller:v1.20.0
+    digest: sha256:c72df38320a48fc9de10f9d23d087a117853bb08207b7f60f6d1e8457fb3ddb7
+    supportEnd: unknown
+    owner: Kyverno maintainers
+    validatedIn:
+      - tier-a
+  - name: kyverno-cleanup-controller
+    version: 1.20.0
+    source: ghcr.io/kyverno/cleanup-controller:v1.20.0
+    digest: sha256:0f9ce0c203561c52499e871a987ff987371f57385fcafe7af1a01dfd6db1feee
+    supportEnd: unknown
+    owner: Kyverno maintainers
+    validatedIn:
+      - tier-a
+  - name: kyverno-reports-controller
+    version: 1.20.0
+    source: ghcr.io/kyverno/reports-controller:v1.20.0
+    digest: sha256:f54e3cc106fadb1a615d0ec11c42f741f51d3580a5f70dfbe7bd7ec58864ef03
+    supportEnd: unknown
+    owner: Kyverno maintainers
+    validatedIn:
+      - tier-a
+  - name: kyverno-cli
+    version: 1.20.0
+    source: ghcr.io/kyverno/kyverno-cli:v1.20.0
+    digest: sha256:bd2b8b7c9d550ecf04e0bacaf351adce2f82ce67fd3f291075edcee7f8ab4ab4
+    supportEnd: unknown
+    owner: Kyverno maintainers
+    validatedIn:
+      - tier-a
+  - name: kyverno-readiness-checker
+    version: 1.20.0
+    source: ghcr.io/kyverno/readiness-checker:v1.20.0
+    digest: sha256:6079a30d75fe7ba868a5a7e5dfa71ee92a3a8bae97adcea1c8cfb1009280ee6c
+    supportEnd: unknown
+    owner: Kyverno maintainers
+    validatedIn:
+      - tier-a
+  - name: Gateway API CRDs chart
+    version: 1.3.1
+    source: oci://ghcr.io/christianhuth/helm-charts/gateway-api-crds
+    digest: sha256:f00526d82299597fe21e1db0b6c6032fa9740d4c4684ccd98ca72308e11fb54f
+    supportEnd: unknown
+    owner: christianhuth
+    validatedIn:
+      - tier-a
+  - name: Gateway API
+    version: 1.7.0
+    source: https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+    digest: sha256:4e2602c4cbe1afbc394d86f4ac6522e1a5263b01133bba1e40a6d1a549e753a1
+    supportEnd: unknown
+    owner: Kubernetes SIG Network
+    validatedIn:
+      - tier-a
+  - name: Istio base chart
+    version: 1.32.1
+    source: oci://ghcr.io/istio/release/charts/base
+    digest: sha256:89e2e42ca40fefa95df59053b8fbf3658b08b825bd93be8f035e89be759ea831
+    supportEnd: unknown
+    owner: Istio maintainers
+    validatedIn:
+      - tier-a
+  - name: Istiod chart
+    version: 1.32.1
+    source: oci://ghcr.io/istio/release/charts/istiod
+    digest: sha256:9ff6144cf22f5d0da77a9c05daba036a0d7e92594eaaac438935d23433c929e4
+    supportEnd: unknown
+    owner: Istio maintainers
+    validatedIn:
+      - tier-a
+  - name: Istio gateway chart
+    version: 1.32.1
+    source: oci://ghcr.io/istio/release/charts/gateway
+    digest: sha256:32eb0cd99191e539a899eb0a4e5446785822ae2137c9ab8bd20687feeb8e3b7a
+    supportEnd: unknown
+    owner: Istio maintainers
+    validatedIn:
+      - tier-a
+  - name: Istio pilot
+    version: 1.32.1
+    source: docker.io/istio/pilot:1.32.1
+    digest: sha256:7ab71cdb23ece0dfb2af6a517e370f1d78499c28325248131e72dbd009cc636f
+    supportEnd: unknown
+    owner: Istio maintainers
+    validatedIn:
+      - tier-a
+  - name: Istio proxyv2
+    version: 1.32.1
+    source: docker.io/istio/proxyv2:1.32.1
+    digest: sha256:1fff279f1949f8739496a194dd7ea73745303f6d20d0abff5d7fdb7ce5411384
+    supportEnd: unknown
+    owner: Istio maintainers
     validatedIn:
       - tier-a
 models: []

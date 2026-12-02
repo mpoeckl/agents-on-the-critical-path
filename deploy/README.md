@@ -1,14 +1,15 @@
 # Deployment manifests
 
-Kubernetes manifests and GitOps configuration for the local zone. Planned for the implementation phase ([deployment and operations](../docs/13-deployment-and-operations.md)).
+Kubernetes manifests and GitOps configuration for the local zone
+([deployment and operations](../docs/13-deployment-and-operations.md)).
 
 | Folder | Content |
 | --- | --- |
 | `platform/` | Platform source: namespaces, service accounts, roles, network policies (deny by default), resource quotas and certificate issuers |
 | `base/` | Kustomize base of the deployment units, applied by namespace-scoped Flux configurations, one per deployment unit |
 | `overlays/cloud/` | Cloud site for Tier A and for development: CPU model endpoint, sample connector |
-| `overlays/pre-production/` | Pre-production on Azure Local: no action identity, replay mode |
-| `overlays/production/` | Production on Azure Local: Foundry Local model endpoints, SQL Server on Azure Local VMs; the vLLM fallback profile where it is adopted |
+| `overlays/pre-production/` | Added by the Azure Local site adapter: no action identity, replay mode |
+| `overlays/production/` | Added by the Azure Local site adapter: Foundry Local, SQL Server on Azure Local VMs and optional vLLM |
 | `flux/` | Flux sources and kustomizations that the local cluster pulls |
 
 Overlays differ in configuration only; `platform/` and `base/` are the same in every environment. Site values (storage and ingress classes, SQL Server and model endpoints, `registry`, proxy) come from the site contract through Flux post-build substitution ([site adapters](../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone)).
@@ -23,6 +24,92 @@ network policies, the documented permitted flows and the site's `local-ca`
 issuer. The cloud and Azure Local site overlays follow the same order. See
 [`platform/README.md`](platform/README.md) for the namespace, identity, network
 and certificate contract.
+
+## Units and the cloud overlay
+
+The six HTTP units have a namespace-scoped Deployment, Service and
+cert-manager Certificate in `base/<unit>/`. The platform source supplies their
+namespaces, service accounts, policies and quotas. The `evaluation-runner` base
+contains configuration only; its batch job follows in M7. Each cloud overlay
+sets the image repository to `${SITE_REGISTRY}/<unit>` and the environment to
+`tier-a`. The release build pins unit image digests and renders a directory per
+namespace for namespace-scoped Flux.
+
+Flux substitutes the site contract's registry, application and system node
+label keys and values, storage class, exchange namespace, identity mode,
+gateway tenant and client IDs, HTTPS proxy and proxy bypass list. The
+`SITE_SQL_ENDPOINT` is used by the site when it supplies the connection
+strings, not expanded into these manifests.
+
+The site supplies `registry-pull` and a `database` Secret in each HTTP unit
+namespace, and `registry-pull` in `local-data` and the evaluation namespace.
+The `database` key `connection-string` holds the entire connection
+string, including the site's SQL Server endpoint (`Server`), the `critical_path`
+database (`Database`), the unit's login and password, `Encrypt=yes` and
+`TrustServerCertificate=no`. It is read directly through `secretKeyRef`, not
+assembled in a manifest. The provisioning job reads the whole administrator
+connection string from `sql-admin/connection-string`; SQL Server reads the SA
+password from `sql-admin/password`. The site also supplies `unit-logins` in
+`local-data`, with one key named for each of the seven units, and
+`run-token-signing/private.pem` in `decision-service` and
+`run-token-verification/public.pem` in `tool-gateway`. Certificate identity
+mode requires `exchange-certificate/certificate.pem` in `boundary-gateway`.
+The site adapter creates these Secrets; no Secret values are in this source.
+
+The cloud `local-data` overlay provides SQL Server with a 16 GiB claim, a
+service and a certificate, and a provisioning job using the
+`decision-service` image. The job creates the database and the seven unit
+logins and applies the forward-only migrations. The force annotation permits
+Flux to replace the completed job when its immutable pod template changes; an
+unchanged job is not guaranteed to run again. The release build must arrange
+for a template change when provisioning needs to run again. The SQL
+configuration forces TLS 1.2 and encryption. SQL Server certificate renewal
+may require a SQL pod restart.
+
+Each HTTP service uses a certificate from `local-ca`, serves HTTPS on port 8443
+and reloads its serving certificate and key after renewal. Its init container
+combines the system CA bundle with the issuer CA, and the main container sets
+`SSL_CERT_FILE` to that bundle for the database driver. The documented driver
+behaviour for `Encrypt=yes` and
+`TrustServerCertificate=no` requires a trusted CA and hostname verification
+([driver documentation](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/encryption-certificates?view=sql-server-ver17)).
+Whether the driver's active native path uses `SSL_CERT_FILE` must be verified
+in Tier A; this is an implementation expectation, not a documented guarantee.
+The combined bundle is created at pod start, so an issuer CA rotation also
+requires restarting the pods. Internal clients use the issuer CA from their
+own certificate Secret. Readiness depends on the site-provided Secrets,
+certificates, database and released configuration.
+
+The pods disable automatic service account token mounts. Callers project
+one-hour tokens with their destination's audience; receiving services project
+an API server token and cluster CA for TokenReview and map only the documented
+callers, including the Tier A test identity. The boundary gateway projects an
+Azure token for workload identity and mounts the optional certificate for
+certificate mode. Only that gateway receives the site exchange namespace,
+identity mode, tenant and client IDs and proxy settings.
+
+Release configuration is generated from the existing `base/config/` components
+as content-hashed ConfigMaps, with Flux substitution disabled. Units mount
+their required files read-only, including nested prompt and model profile
+directories. The image retains telemetry configuration. Local telemetry
+export is disabled until the M7 collector exists. User token configuration and
+ledger verification and audit export settings also follow in M7.
+
+| Unit | Configuration folders |
+| --- | --- |
+| `decision-service` | `agents` and `agents/prompts`, `decision-types`, `exchange`, `release-contracts`, `rule-sets`, `tools`, `workflows` |
+| `workflow-host` | `agents` and `agents/prompts`, `decision-types`, `exchange`, `models` and `models/profiles`, `rule-sets`, `tools`, `workflows` |
+| `tool-gateway` | `agents` and `agents/prompts`, `decision-types`, `models` and `models/profiles`, `rule-sets`, `tools`, `workflows` |
+| `connector-host` | None |
+| `action-executor` | `decision-types` |
+| `boundary-gateway` | `exchange`, `release-contracts` |
+| `evaluation-runner` | `agents` and `agents/prompts`, `decision-types`, `exchange`, `models` and `models/profiles`, `rule-sets`, `tools`, `workflows` |
+
+The model-serving overlay follows in M6-7, site model roles in M6-16 and the
+Tier A tests and release check in M6-17 and M6-18. Until the site roles exist,
+workflow-host and tool-gateway use the inner-loop model configuration, and
+agent steps fall back as configured. Kustomize builds of these bases require
+`--load-restrictor LoadRestrictionsNone` for the shared configuration files.
 
 ## Inner loop
 

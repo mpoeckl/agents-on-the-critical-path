@@ -1,0 +1,17 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: connector-host-tls
+spec:
+  secretName: connector-host-tls
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  dnsNames:
+  - connector-host.connector-host.svc
+  - connector-host.connector-host.svc.cluster.local
+  issuerRef:
+    name: local-ca
+    kind: ClusterIssuer
