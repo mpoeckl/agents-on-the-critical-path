@@ -502,6 +502,56 @@ def test_missing_release_contract_is_refused(
     _assert_empty(cloud, config.partner)
 
 
+def test_dispatch_enforces_volume_limit_using_sent_entries(
+    exchange_case: tuple[ExchangeConfiguration, str, ManualClock],
+    unit_sql_connections: Connections,
+    exchange_transport: Callable[[str], ServiceBusTransport],
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    config, source, clock = exchange_case
+    contracts = dict(config.contracts)
+    reference = "partner-request@1"
+    contracts[reference] = replace(contracts[reference], per_recipient_per_day=1)
+    first = _produce(unit_sql_connections["workflow-host"], config, source, clock)
+    clock.advance(timedelta(seconds=1))
+    second = _produce(unit_sql_connections["workflow-host"], config, source, clock)
+    local = exchange_transport("local")
+    cloud = exchange_transport("cloud")
+    events: list[tuple[str, str]] = []
+
+    result = _dispatch(
+        unit_sql_connections["boundary-gateway"],
+        local,
+        config,
+        source,
+        clock,
+        new_id(IdPrefix.CORRELATION),
+        contracts=contracts,
+        on_security_event=lambda event, code: events.append((event, code)),
+    )
+
+    assert result.sent == 1
+    assert result.refused == 1
+    assert events == [("release.refused", "refused:release-volume")]
+    statuses = _query(
+        sql_connections,
+        "SELECT message_id, status, outcome FROM ops.outbox_entry WHERE message_id IN (?, ?)",
+        first.message_id,
+        second.message_id,
+    )
+    assert {tuple(row) for row in statuses} == {
+        (first.message_id, "sent", "sent"),
+        (second.message_id, "refused", "refused:release-volume"),
+    }
+    receive_own(
+        cloud,
+        "l2c-partner-request",
+        message_ids=[first.message_id],
+        session_id=config.partner,
+    )
+    _close(unit_sql_connections["boundary-gateway"], second.message_id, clock)
+
+
 def test_valid_entry_is_checked_sent_and_replay_obeys_window_and_expiry(
     exchange_case: tuple[ExchangeConfiguration, str, ManualClock],
     tmp_path: Path,

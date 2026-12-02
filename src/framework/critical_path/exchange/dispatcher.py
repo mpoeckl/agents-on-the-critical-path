@@ -381,10 +381,11 @@ def _check_boundary(
         day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         row = cursor.execute(
             "SELECT COUNT_BIG(*) FROM ops.outbox_entry "
-            "WHERE status = N'sent' AND message_type = ? AND recipient = ? AND sent_at >= ?",
+            "WHERE message_type = ? AND recipient = ? AND sent_at >= ? AND sent_at <= ?",
             entry.message_type,
             entry.recipient,
             _timestamp(day),
+            _timestamp(now),
         ).fetchone()
         if row is None or type(row[0]) is not int:
             raise ContentFreeError("refused:database-error")
