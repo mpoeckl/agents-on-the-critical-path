@@ -5,17 +5,12 @@ metadata:
   annotations:
     kustomize.toolkit.fluxcd.io/substitute: disabled
 data:
-  mssql.conf: '[network]
-
+  mssql.conf: |
+    [network]
     tlscert = /var/opt/mssql/certs/tls.crt
-
     tlskey = /var/opt/mssql/certs/tls.key
-
     tlsprotocols = 1.2
-
     forceencryption = 1
-
-    '
 ---
 apiVersion: v1
 kind: Service

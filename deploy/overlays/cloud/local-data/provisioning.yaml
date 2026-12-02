@@ -5,22 +5,77 @@ metadata:
   annotations:
     kustomize.toolkit.fluxcd.io/substitute: disabled
 data:
-  local.json: "{\n  \"zone\": \"local\",\n  \"database\": \"critical_path\",\n  \"createDatabase\": true,\n  \"units\": [\n\
-    \    {\n      \"unit\": \"decision-service\",\n      \"writesAudit\": true,\n      \"principal\": {\n        \"type\"\
-    : \"sql-login\",\n        \"login\": \"decision-service\",\n        \"passwordFile\": \"/var/run/secrets/unit-logins/decision-service\"\
-    \n      }\n    },\n    {\n      \"unit\": \"workflow-host\",\n      \"writesAudit\": true,\n      \"principal\": {\n \
-    \       \"type\": \"sql-login\",\n        \"login\": \"workflow-host\",\n        \"passwordFile\": \"/var/run/secrets/unit-logins/workflow-host\"\
-    \n      }\n    },\n    {\n      \"unit\": \"tool-gateway\",\n      \"writesAudit\": true,\n      \"principal\": {\n  \
-    \      \"type\": \"sql-login\",\n        \"login\": \"tool-gateway\",\n        \"passwordFile\": \"/var/run/secrets/unit-logins/tool-gateway\"\
-    \n      }\n    },\n    {\n      \"unit\": \"connector-host\",\n      \"writesAudit\": false,\n      \"principal\": {\n\
-    \        \"type\": \"sql-login\",\n        \"login\": \"connector-host\",\n        \"passwordFile\": \"/var/run/secrets/unit-logins/connector-host\"\
-    \n      }\n    },\n    {\n      \"unit\": \"action-executor\",\n      \"writesAudit\": true,\n      \"principal\": {\n\
-    \        \"type\": \"sql-login\",\n        \"login\": \"action-executor\",\n        \"passwordFile\": \"/var/run/secrets/unit-logins/action-executor\"\
-    \n      }\n    },\n    {\n      \"unit\": \"boundary-gateway\",\n      \"writesAudit\": true,\n      \"principal\": {\n\
-    \        \"type\": \"sql-login\",\n        \"login\": \"boundary-gateway\",\n        \"passwordFile\": \"/var/run/secrets/unit-logins/boundary-gateway\"\
-    \n      }\n    },\n    {\n      \"unit\": \"evaluation-runner\",\n      \"writesAudit\": true,\n      \"principal\": {\n\
-    \        \"type\": \"sql-login\",\n        \"login\": \"evaluation-runner\",\n        \"passwordFile\": \"/var/run/secrets/unit-logins/evaluation-runner\"\
-    \n      }\n    }\n  ]\n}\n"
+  local.json: |
+    {
+      "zone": "local",
+      "database": "critical_path",
+      "createDatabase": true,
+      "units": [
+        {
+          "unit": "decision-service",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "decision-service",
+            "passwordFile": "/var/run/secrets/unit-logins/decision-service"
+          }
+        },
+        {
+          "unit": "workflow-host",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "workflow-host",
+            "passwordFile": "/var/run/secrets/unit-logins/workflow-host"
+          }
+        },
+        {
+          "unit": "tool-gateway",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "tool-gateway",
+            "passwordFile": "/var/run/secrets/unit-logins/tool-gateway"
+          }
+        },
+        {
+          "unit": "connector-host",
+          "writesAudit": false,
+          "principal": {
+            "type": "sql-login",
+            "login": "connector-host",
+            "passwordFile": "/var/run/secrets/unit-logins/connector-host"
+          }
+        },
+        {
+          "unit": "action-executor",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "action-executor",
+            "passwordFile": "/var/run/secrets/unit-logins/action-executor"
+          }
+        },
+        {
+          "unit": "boundary-gateway",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "boundary-gateway",
+            "passwordFile": "/var/run/secrets/unit-logins/boundary-gateway"
+          }
+        },
+        {
+          "unit": "evaluation-runner",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "evaluation-runner",
+            "passwordFile": "/var/run/secrets/unit-logins/evaluation-runner"
+          }
+        }
+      ]
+    }
 ---
 apiVersion: batch/v1
 kind: Job
