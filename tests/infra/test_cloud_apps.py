@@ -97,9 +97,10 @@ def test_identity_roles_are_scoped_to_resources() -> None:
     result = subprocess.run(
         [bicep, "build", "--stdout", str(IDENTITIES)],
         capture_output=True,
-        check=True,
+        check=False,
         text=True,
     )
+    assert result.returncode == 0, result.stderr
     template = json.loads(result.stdout)
     resources = template["resources"]
     if isinstance(resources, dict):

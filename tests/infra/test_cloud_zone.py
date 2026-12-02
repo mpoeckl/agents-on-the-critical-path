@@ -43,10 +43,11 @@ def build(bicep: str, *arguments: str, env: dict[str, str] | None = None) -> str
     result = subprocess.run(  # noqa: S603
         [bicep, *arguments],
         capture_output=True,
-        check=True,
+        check=False,
         text=True,
         env=env,
     )
+    assert result.returncode == 0, result.stderr
     return result.stdout
 
 
