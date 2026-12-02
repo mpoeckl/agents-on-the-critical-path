@@ -38,7 +38,11 @@ def build_template() -> dict[str, Any]:
 def avm_registry_unavailable(stderr: str) -> bool:
     errors = [line for line in stderr.splitlines() if ": Error " in line]
     return (
-        "mcr.microsoft.com" in stderr
+        re.search(
+            r'Unable to restore the artifact with reference "br:mcr\.microsoft\.com/bicep/avm/',
+            stderr,
+        )
+        is not None
         and bool(errors)
         and all(re.search(r": Error (?:BCP192|BCP062|BCP104):", line) for line in errors)
     )
