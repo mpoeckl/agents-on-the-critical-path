@@ -9,7 +9,7 @@ This document defines the communication between the local zone and the cloud zon
 - Outbound messages carry only released values: opaque references, released codes, dates, quantities and enumerations. No free text, no internal identifiers of protected objects, no document references.
 - Inbound messages are untrusted input. They become events only after their references and sender are checked against a system of record in the local zone; the facts they report stay reports of the sender.
 - Each zone commits locally. No transaction spans the zones. Delivery is asynchronous and at least once; receivers are idempotent.
-- Every transfer and every refusal is recorded in the decision log; a refusal raises a security event.
+- Every transfer and every refusal is recorded in the decision log; a refusal raises a security event. A security event consists of the audit record of the refusal (`exchange.refused`, and `release.refused` for a refusal by a release check) and a content-free security signal in the telemetry of the zone, which security operations receive ([section 9.8](09-security.md#98-security-operations)).
 
 ## 7.2 Topology
 
@@ -76,7 +76,7 @@ Messages use the structured mode of the CloudEvents 1.0 specification, so that t
   "correlationid": "cor-7Q2M",
   "expiresat": "2026-12-01T10:00:00Z",
   "data": {
-    "requestRef": "req-4K9P",
+    "requestRef": "ref-4K9P",
     "partner": "partner-017",
     "code": "C-12",
     "value": 2,
@@ -112,7 +112,7 @@ The dispatcher runs as a single active instance per zone, with leader election t
 | 3 Duplicate check | The inbox records `source`, `id` and the hash of each message. A known ID with the same hash is completed without effect; a known ID with another hash is refused as a conflict and raises a security event |
 | 4 Commit the receipt | The boundary gateway writes the inbox entry with the label of the message (its data class and access restrictions, which no unit can change afterwards), the message as an evidence item and the `exchange.received` audit record in one transaction, then completes the message on the queue |
 | 5 Hand-over | The workflow host takes candidate events and partner reports from the inbox as untrusted input, passed to models only as data; the boundary gateway processes action reports and periodic state reports of the cloud zone itself |
-| 6 Validation | Validation runs after the receipt, never under a queue lock. References and action keys resolve only through the references released to the reporting partner partition; any other reference is refused and raises a security event. Only a validated event starts or updates a case ([untrusted content](04-agent-and-rules-framework.md#411-untrusted-content)) |
+| 6 Validation | Validation runs after the receipt, never under a queue lock. References that the local zone released (opaque references and action keys) resolve only through the references released to the reporting partner partition; one that does not resolve is refused and raises a security event. The object references of a candidate event are checked against the system of record by the validation of its workflow definition. Only a validated event starts or updates a case ([untrusted content](04-agent-and-rules-framework.md#411-untrusted-content)) |
 
 **Processing the inbox.** An inbox entry is `received`, `applied`, `rejected` or `dead-lettered`. One local transaction writes the effect of an entry, its audit records and its new status, and changes the status only while the entry is still `received`. An entry therefore takes effect at most once, even after a crash or a lost lease. Entries of one session are processed one at a time, in the order of receipt. A failed attempt is retried with back-off; after the maximum processing attempts the entry becomes `dead-lettered`, is recorded as `exchange.dead-lettered` and raises an alert. Signal intake writes the changes of the change feeds of `connector-host` into the same inbox, each with the label of its changed record ([system-of-record connector](11-extending-the-framework.md#116-adding-a-system-of-record-connector)). The exchange relay applies the same rules in the cloud zone.
 
@@ -120,7 +120,7 @@ Reports of transitions that happened in the cloud zone (for example the state of
 
 ## 7.7 Release contract
 
-The release contract states what may leave the local zone for each outbound message type. The data owner approves it, together with any function that controls the release of data (for example export control); the configuration pipeline releases it.
+The release contract states what may leave the local zone for each outbound message type. The data owner approves it, together with any function that controls the release of data (for example export control); the configuration pipeline releases it. A release contract has a version of its own, independent of the major version of its message type.
 
 | Element | Content |
 | --- | --- |
@@ -133,7 +133,7 @@ The release contract states what may leave the local zone for each outbound mess
 | Approvers and validity | Who approved the contract; review date |
 | Volume limits | Maximum number of messages per type and recipient and period |
 
-**Released references.** The local zone issues every opaque reference and action key that it sends out, and records each with the local object, the recipient partition and the message type. The release check refuses a reference that is not recorded or that was recorded for another recipient, and inbound messages resolve references only through these records. Released references are random, so that they reveal nothing about internal objects.
+**Released references.** The local zone issues every opaque reference and action key that it sends out, and records each with the local object, the recipient partition and the message type. The release check refuses a reference that is not recorded or that was recorded for another recipient, and inbound messages resolve released references only through these records. Released references are random, so that they reveal nothing about internal objects.
 
 Both checks apply the same contract, so a contract that releases too much passes both; the data owner's review addresses that risk. Volume limits and a periodic review of what has been released limit what a recipient can infer from many messages together.
 
@@ -163,7 +163,7 @@ The reference implementation will ship the sample types of the [hello-world samp
 
 | Direction | Typical message types | Typical class |
 | --- | --- | --- |
-| Local to cloud | Reference data (released code lists; the partner directory with the client applications, groups and sender domains of each partner); requests to partners; decision outcomes for partner-side items; status notices for partner messages (received, accepted, rejected) without internal detail; notification requests (recipient, decision ID, deadline, link) | DC1 or DC2 |
+| Local to cloud | Reference data (released code lists; the partner directory with the client applications, groups and sender domains of each partner); requests to partners; decision outcomes for partner-side items; status notices for partner messages (received, accepted, rejected) without internal detail; notification requests (recipient role, decision ID, deadline), whose link the notification service composes from its own configuration | DC1 or DC2 |
 | Cloud to local | Candidate events extracted from partner messages; intake status notices without content; partner reports and action reports; periodic state of partner-side items, open or closed within the reconciliation horizon, with their transitions | DC1 or DC2, untrusted |
 
 ## 7.9 Delivery guarantees and ordering
@@ -171,7 +171,7 @@ The reference implementation will ship the sample types of the [hello-world samp
 - **At least once.** The outbox keeps a message until Service Bus has accepted it; Service Bus keeps it until the receiver has committed the receipt and completed it. A message can arrive more than once; the inbox discards duplicates.
 - **Identities.** `source` and `id` identify a message. The dispatcher sends it with `id` as `MessageId`, also on retries and replays, and a changed message is a new message with a new `id`. Where a message carries an idempotency key, its effect applies once per key, for reports once per key and report sequence number. The inbox keeps its entries for the replay horizon and refuses older messages; reconciliation recovers what they reported.
 - **Ordering.** Where order matters, messages of one case or partner travel in one session, and order applies per session only. Every event carries its source version or time stamp; an event older than the last applied version of the same object is recorded but not applied.
-- **Reconciliation between the zones.** By default, the cloud zone periodically reports every partner-side item that is open or that reached a final state within the reconciliation horizon, with all its transitions. The local zone appends the transitions it has not recorded as late entries with their original time stamps; it never derives a transition from a state alone. An item whose state still differs, or that the decision log shows as open while the report no longer lists it, goes to the escalation owner of the decision type as outcome unknown.
+- **Reconciliation between the zones.** By default, the cloud zone periodically reports every partner-side item that is open or that reached a final state within the reconciliation horizon, with all its transitions. The local zone appends the transitions it has not recorded as late entries with their original time stamps; it never derives a transition from a state alone. An item whose state still differs, or that the decision log shows as open while the report no longer lists it, goes to the escalation owner of the decision type as outcome unknown: the boundary gateway marks the item, and the decision service routes it.
 
 ## 7.10 Failure handling
 
