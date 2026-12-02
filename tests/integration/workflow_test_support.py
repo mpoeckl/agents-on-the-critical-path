@@ -8,6 +8,8 @@ import mssql_python
 from critical_path.agents.definitions import WorkflowDefinition
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.registration import RunRegistrationClient
+from critical_path.agents.specifications import AgentSpecification
+from critical_path.models import ChatModel, ModelRole
 
 
 @dataclass(frozen=True)
@@ -20,3 +22,6 @@ class WorkflowServices:
     rule_sets: dict[tuple[str, str], Any]
     definitions: dict[tuple[str, int], WorkflowDefinition]
     connection_factory: Callable[[], mssql_python.Connection]
+    agents: dict[tuple[str, int], AgentSpecification]
+    model_clients: dict[str, tuple[ChatModel, ModelRole]]
+    tool_declarations: dict[str, dict[str, Any]]

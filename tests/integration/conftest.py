@@ -19,11 +19,17 @@ from connector_host.app import create as create_connector_app
 from connector_host.sample import SqlReadConnector
 from critical_path.agents.definitions import load_workflow_definitions
 from critical_path.agents.gateway import ToolGatewayClient
+from critical_path.agents.prompts import load_tool_declarations
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.connectors import ConnectorClient
 from critical_path.core.migrations import apply_migrations
 from critical_path.decisions.config import load_decision_types
-from critical_path.models import create_embedding_model, load_model_roles, load_profiles
+from critical_path.models import (
+    create_chat_model,
+    create_embedding_model,
+    load_model_roles,
+    load_profiles,
+)
 from critical_path.rules.releases import load_rule_sets
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from decision_service.app import create as create_decision_service_app
@@ -115,6 +121,7 @@ def workflow_services(
                 decision_types = load_decision_types(config_root / "decision-types", contracts)
                 rule_sets = load_rule_sets(config_root / "rule-sets")
                 kwargs: dict[str, Any] = {}
+                model_clients = {}
                 if model is not None:
                     models_directory = config_root / "models"
                     roles = load_model_roles(
@@ -126,6 +133,11 @@ def workflow_services(
                     stack.callback(http_client.close)
                     kwargs["embedding_model"] = create_embedding_model(
                         role, profiles[role.profile], http_client=http_client
+                    )
+                    role = roles["reasoning"]
+                    model_clients["reasoning"] = (
+                        create_chat_model(role, profiles[role.profile], http_client=http_client),
+                        role,
                     )
                 gateway_app = create_tool_gateway_app(
                     service_validator=UnitServiceValidator(), run_keys=run_token_keys, **kwargs
@@ -172,6 +184,11 @@ def workflow_services(
                 rule_sets=rule_sets,
                 definitions=definitions,
                 connection_factory=unit_sql_connections[unit],
+                agents=agents,
+                model_clients=model_clients,
+                tool_declarations=load_tool_declarations(
+                    config_root / "tools" / "declarations.yaml"
+                ),
             )
 
         yield create
