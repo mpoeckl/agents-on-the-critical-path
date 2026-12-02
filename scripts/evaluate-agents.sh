@@ -15,11 +15,11 @@ show_failure_log() {
 }
 
 run_logged() {
-  if "$@" >>"$log" 2>&1; then
-    return 0
+  local status=0
+  "$@" >>"$log" 2>&1 || status=$?
+  if [ "$status" -ne 0 ]; then
+    show_failure_log
   fi
-  local status=$?
-  show_failure_log
   return "$status"
 }
 
