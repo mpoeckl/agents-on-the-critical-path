@@ -25,6 +25,7 @@ from critical_path.agents.registration import RunRegistrationClient
 from critical_path.connectors import ConnectorClient
 from critical_path.core.migrations import apply_migrations
 from critical_path.decisions.config import load_decision_types
+from critical_path.exchange.servicebus import ServiceBusTransport, create_transport
 from critical_path.models import (
     create_chat_model,
     create_embedding_model,
@@ -289,6 +290,26 @@ def inner_loop_settings() -> dict[str, str]:
             pytest.fail(reason, pytrace=False)
         pytest.skip(reason)
     return settings
+
+
+@pytest.fixture
+def exchange_transport(
+    inner_loop_settings: dict[str, str],
+) -> Iterator[Callable[[str], ServiceBusTransport]]:
+    """Create emulator transports and close each one after the test (section 12.4)."""
+    transports: list[ServiceBusTransport] = []
+
+    def create(zone: str) -> ServiceBusTransport:
+        transport = create_transport(
+            zone=zone,
+            connection_string=inner_loop_settings["servicebus"],
+        )
+        transports.append(transport)
+        return transport
+
+    yield create
+    for transport in transports:
+        transport.close()
 
 
 def connect_sql(
