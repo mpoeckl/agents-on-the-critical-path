@@ -305,6 +305,49 @@ def test_agent_budget_survives_token_renewal_and_stops_expired_runs(
     )
 
 
+def test_ended_agent_run_does_not_consume_budget(
+    agent_services: WorkflowServices,
+    unit_sql_connections: Connections,
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
+    sql_connections: Callable[[], mssql_python.Connection],
+    run_token_keys: LocalRunTokenKeys,
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    """Refuse an ended run before writing any agent budget use."""
+    _, run_id, token = _open_run(unit_sql_connections, run_token_keys, decision_types)
+    connection = sql_connections()
+    try:
+        connection.cursor().execute(
+            "INSERT INTO ops.run_outcome (run_id, outcome, ended_at) "
+            "VALUES (?, ?, TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00'))",
+            run_id,
+            "run.stopped",
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(ContentFreeError, match="refused:run-ended"):
+        _invoke(
+            agent_services,
+            "get_reference_record",
+            {"objectIds": ["not-read"]},
+            token,
+            origin="agent",
+        )
+
+    connection = tool_gateway_sql_connections()
+    try:
+        assert (
+            connection.cursor()
+            .execute("SELECT COUNT(*) FROM ops.run_budget_use WHERE run_id = ?", run_id)
+            .fetchone()[0]
+            == 0
+        )
+    finally:
+        connection.close()
+
+
 def test_agent_manifest_distinguishes_proposed_and_workflow_calls(
     agent_services: WorkflowServices,
     unit_sql_connections: Connections,

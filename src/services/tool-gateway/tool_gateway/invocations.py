@@ -286,10 +286,10 @@ def invoke(
         if run is None:
             connection.rollback()
             _refuse(connection, None, "authentication-failed", "authentication-failed")
-        _consume_agent_budget(connection, run)
         if run.ended:
             connection.rollback()
             _refuse(connection, run, "refused:run-ended", "refused:run-ended")
+        _consume_agent_budget(connection, run)
         if (
             not isinstance(body, dict)
             or set(body) - {"arguments", "origin"}
