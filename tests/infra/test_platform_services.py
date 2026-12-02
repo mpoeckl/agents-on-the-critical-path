@@ -54,6 +54,8 @@ def nested_resources(template: dict[str, Any]) -> list[dict[str, Any]]:
     if isinstance(template_resources, dict):
         template_resources = template_resources.values()
     for resource in template_resources:
+        if not isinstance(resource, dict):
+            continue
         resources.append(resource)
         nested_template = resource.get("properties", {}).get("template")
         if isinstance(nested_template, dict):
