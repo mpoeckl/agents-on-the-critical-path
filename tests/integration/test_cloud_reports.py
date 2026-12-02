@@ -456,13 +456,18 @@ def test_unmatched_report_is_refused_and_signalled(
         refused = (
             admin.cursor()
             .execute(
-                "SELECT event_type, outcome, message_id FROM log.audit_record "
+                "SELECT event_type, outcome, message_id, actor FROM log.audit_record "
                 "WHERE event_type = N'exchange.refused' AND message_id = ?",
                 report["id"],
             )
             .fetchone()
         )
-        assert tuple(refused) == ("exchange.refused", "refused:unknown-request", report["id"])
+        assert tuple(refused[:3]) == (
+            "exchange.refused",
+            "refused:unknown-request",
+            report["id"],
+        )
+        assert json.loads(refused[3]) == {"type": "workload", "ref": "boundary-gateway"}
         status = (
             admin.cursor()
             .execute(

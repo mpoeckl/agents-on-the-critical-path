@@ -206,7 +206,7 @@ def _refuse_report(
             event_type="exchange.refused",
             zone="local",
             correlation_id=correlation_id,
-            actor={"type": "system", "ref": "boundary-gateway"},
+            actor={"type": "workload", "ref": "boundary-gateway"},
             versions={},
             evidence=(),
             outcome="refused:unknown-request",
