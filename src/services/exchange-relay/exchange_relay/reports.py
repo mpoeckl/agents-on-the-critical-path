@@ -45,6 +45,7 @@ def _report(
     transitions: list[dict[str, object]],
     now: datetime,
     kind: str,
+    source: str,
 ) -> None:
     outbox.enqueue(
         cursor,
@@ -57,7 +58,7 @@ def _report(
             "state": state,
             "transitions": transitions,
         },
-        source=f"{_CLOUD_SOURCE}-{request_ref.lower()}",
+        source=source,
         correlation_id=correlation_id,
         now=now,
         session_id=partner,
@@ -73,6 +74,7 @@ def expire_requests(
     catalogue: MessageCatalogue,
     clock: Clock,
     partner: str | None = None,
+    source: str = _CLOUD_SOURCE,
 ) -> int:
     """Expire due partner requests with their cloud record and report in one transaction."""
     now = clock.now()
@@ -137,7 +139,7 @@ def expire_requests(
                         }
                     ],
                 },
-                source=f"{_CLOUD_SOURCE}-{str(request_ref).lower()}",
+                source=source,
                 correlation_id=str(correlation_id),
                 now=now,
                 session_id=str(request_partner),
@@ -177,6 +179,7 @@ def periodic_report(
     clock: Clock,
     horizon_days: int = 14,
     partner: str | None = None,
+    source: str = _CLOUD_SOURCE,
 ) -> int:
     """Report open and recently closed requests with all transitions under section 7.9."""
     now = clock.now()
@@ -266,6 +269,7 @@ def periodic_report(
                 transitions=transitions,
                 now=now,
                 kind="periodic",
+                source=source,
             )
             connection.commit()
             count += 1

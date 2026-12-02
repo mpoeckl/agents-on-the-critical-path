@@ -19,7 +19,6 @@ from partner_exchange.auth import PartnerIdentity, PartnerTokenValidator
 router = APIRouter()
 _clock = SystemClock()
 _audit_writer = AuditWriter(_clock)
-_CLOUD_SOURCE = "urn:zone:cloud:partner-exchange"
 
 
 class PartnerMessage(BaseModel):
@@ -266,7 +265,7 @@ def respond_to_request(
                     }
                 ],
             },
-            source=f"{_CLOUD_SOURCE}-{request_ref.lower()}",
+            source=request.app.state.exchange_source,
             correlation_id=str(row[1]),
             now=now,
             session_id=identity.partition,

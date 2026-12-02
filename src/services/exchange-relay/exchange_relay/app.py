@@ -45,6 +45,7 @@ _SETTINGS = (
     "EXPIRY_INTERVAL_SECONDS",
     "PERIODIC_REPORT_INTERVAL_SECONDS",
     "RECONCILIATION_HORIZON_DAYS",
+    "EXCHANGE_SOURCE",
 )
 
 
@@ -58,6 +59,7 @@ class _Settings:
     expiry_interval: float
     periodic_report_interval: float
     reconciliation_horizon_days: int
+    exchange_source: str
 
 
 def _database_connection() -> Any:
@@ -121,7 +123,8 @@ def _configuration() -> tuple[_Settings | None, bool]:
             )
         )
         reconciliation_horizon_days = int(os.environ.get("RECONCILIATION_HORIZON_DAYS", "14"))
-        if reconciliation_horizon_days < 0:
+        exchange_source = os.environ.get("EXCHANGE_SOURCE", "urn:zone:cloud:exchange-relay")
+        if reconciliation_horizon_days < 0 or not exchange_source:
             raise ValueError
         return _Settings(
             catalogue,
@@ -132,6 +135,7 @@ def _configuration() -> tuple[_Settings | None, bool]:
             _interval("EXPIRY_INTERVAL_SECONDS", "60"),
             _interval("PERIODIC_REPORT_INTERVAL_SECONDS", "3600"),
             reconciliation_horizon_days,
+            exchange_source,
         ), True
     except (ValueError, OSError):
         return None, False
@@ -291,6 +295,7 @@ async def _expiry_loop(
                 writer=writer,
                 catalogue=settings.catalogue,
                 clock=clock,
+                source=settings.exchange_source,
             ),
         )
         await _pause(stop, settings.expiry_interval)
@@ -309,6 +314,7 @@ async def _periodic_report_loop(
                 catalogue=settings.catalogue,
                 clock=clock,
                 horizon_days=settings.reconciliation_horizon_days,
+                source=settings.exchange_source,
             ),
         )
         await _pause(stop, settings.periodic_report_interval)

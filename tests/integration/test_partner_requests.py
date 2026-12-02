@@ -50,6 +50,7 @@ class PartnerRequestFlow:
     applications: tuple[str, str]
     tokens: PartnerTokens
     local_source: str
+    exchange_source: str
     holder: str
     clock: ManualClock
     local: ServiceBusTransport
@@ -106,6 +107,8 @@ def partner_request_flow(
     monkeypatch.setenv("PARTNER_TOKEN_AUDIENCE", partner_tokens.audience)
     monkeypatch.setenv("PARTNER_JWKS_URL", "https://partner-test.example.test/jwks")
     monkeypatch.setenv("DATABASE_CONNECTION_STRING", "test-only")
+    exchange_source = new_source("cloud")
+    monkeypatch.setenv("EXCHANGE_SOURCE", exchange_source)
     monkeypatch.setattr(
         partner_exchange_app,
         "PartnerJwksKeySource",
@@ -120,6 +123,7 @@ def partner_request_flow(
         applications=applications,
         tokens=partner_tokens,
         local_source=new_source("local"),
+        exchange_source=exchange_source,
         holder=f"partner-requests-{uuid4()}",
         clock=ManualClock(datetime.now(UTC).replace(microsecond=0)),
         local=exchange_transport("local"),
@@ -226,11 +230,6 @@ def _handoff_requests(case: PartnerRequestFlow) -> None:
         )
 
 
-def _report_source(request_ref: str, *, relay: bool = False) -> str:
-    unit = "exchange-relay" if relay else "partner-exchange"
-    return f"urn:zone:cloud:{unit}-{request_ref.lower()}"
-
-
 def _outbox_rows(case: PartnerRequestFlow, source: str) -> list[tuple[str, str, str]]:
     connection = case.cloud_admin()
     try:
@@ -251,29 +250,32 @@ def _outbox_rows(case: PartnerRequestFlow, source: str) -> list[tuple[str, str, 
 def _dispatch_report(case: PartnerRequestFlow, source: str, request_ref: str) -> str:
     case.clock.set(max(datetime.now(UTC), case.clock.now()) + timedelta(seconds=30))
     rows = _outbox_rows(case, source)
-    message_id = rows[-1][0]
-    assert rows[-1][2] == "pending"
-    result = dispatcher.dispatch_pass(
-        case.cloud_connections["exchange-relay"],
-        case.cloud,
-        case.config.catalogue,
-        zone="cloud",
-        unit="exchange-relay",
-        holder=case.holder,
-        writer=AuditWriter(case.clock),
-        clock=case.clock,
-        source=source,
-        limit=1,
-    )
-    assert result.sent == 1
-    assert (result.expired, result.refused, result.failed) == (0, 0, 0)
-    partition = next(
-        partition
-        for partition, request in case.requests.items()
-        if request.request_ref == request_ref
-    )
-    case.track(case.config.catalogue.queue(PARTNER_REPORT_TYPE), message_id, partition)
-    return message_id
+    matching = [row for row in rows if json.loads(row[1])["data"]["requestRef"] == request_ref]
+    assert matching
+    pending = [row for row in rows if row[2] == "pending"]
+    if pending:
+        result = dispatcher.dispatch_pass(
+            case.cloud_connections["exchange-relay"],
+            case.cloud,
+            case.config.catalogue,
+            zone="cloud",
+            unit="exchange-relay",
+            holder=case.holder,
+            writer=AuditWriter(case.clock),
+            clock=case.clock,
+            source=source,
+            limit=len(pending),
+        )
+        assert result.sent == len(pending)
+        assert (result.expired, result.refused, result.failed) == (0, 0, 0)
+        for message_id, encoded, _ in pending:
+            data = json.loads(encoded)["data"]
+            case.track(
+                case.config.catalogue.queue(PARTNER_REPORT_TYPE),
+                message_id,
+                str(data["partner"]),
+            )
+    return matching[-1][0]
 
 
 def _receive_report(case: PartnerRequestFlow, partition: str, source: str) -> None:
@@ -426,17 +428,7 @@ def _finish_outbox(admin: Factory, factory: Factory, source: str, now: datetime)
 def _cleanup(case: PartnerRequestFlow) -> None:
     case.local.close()
     case.cloud.close()
-    sources = {
-        case.local_source,
-        *(
-            source
-            for request in case.requests.values()
-            for source in (
-                _report_source(request.request_ref),
-                _report_source(request.request_ref, relay=True),
-            )
-        ),
-    }
+    sources = {case.local_source, case.exchange_source}
     with ExitStack() as cleanup:
         for (queue, session), ids in case.queues.items():
             cleanup.callback(_cleanup_queue, case.servicebus, queue, session, ids)
@@ -564,9 +556,8 @@ def test_partner_reads_and_answers_only_its_requests(
     assert declined_audit[0][0] == "action.refused"
     assert json.loads(declined_audit[0][1]) == {"type": "system", "ref": case.partitions[1]}
     assert declined_audit[0][2] == "refused"
-    declined_source = _report_source(declined_request.request_ref)
-    _dispatch_report(case, declined_source, declined_request.request_ref)
-    _receive_report(case, case.partitions[1], declined_source)
+    _dispatch_report(case, case.exchange_source, declined_request.request_ref)
+    _receive_report(case, case.partitions[1], case.exchange_source)
     assert _local_request_state(case, case.partitions[1]) == "Refused"
 
     cloud_transitions = _cloud_rows(
@@ -595,9 +586,8 @@ def test_partner_reads_and_answers_only_its_requests(
     assert json.loads(audit[0][2]) == {"type": "system", "ref": case.partitions[0]}
     assert tuple(audit[0][4:]) == ("Accepted", 1)
 
-    source = _report_source(request.request_ref)
-    _dispatch_report(case, source, request.request_ref)
-    _receive_report(case, case.partitions[0], source)
+    _dispatch_report(case, case.exchange_source, request.request_ref)
+    _receive_report(case, case.partitions[0], case.exchange_source)
     assert _local_request_state(case, case.partitions[0]) == "Accepted"
 
 
@@ -620,8 +610,7 @@ def test_lost_final_report_is_recovered_by_periodic_report(
         _request_correlation(case, request.request_ref),
     )[0][0]
 
-    transition_source = _report_source(request.request_ref)
-    transition_id = _dispatch_report(case, transition_source, request.request_ref)
+    transition_id = _dispatch_report(case, case.exchange_source, request.request_ref)
     _lost_report(case, transition_id, case.partitions[0])
     assert _local_request_state(case, case.partitions[0]) == "Requested"
 
@@ -631,12 +620,12 @@ def test_lost_final_report_is_recovered_by_periodic_report(
             catalogue=case.config.catalogue,
             clock=case.clock,
             partner=case.partitions[0],
+            source=case.exchange_source,
         )
         == 1
     )
-    periodic_source = _report_source(request.request_ref, relay=True)
-    _dispatch_report(case, periodic_source, request.request_ref)
-    _receive_report(case, case.partitions[0], periodic_source)
+    _dispatch_report(case, case.exchange_source, request.request_ref)
+    _receive_report(case, case.partitions[0], case.exchange_source)
     assert _local_request_state(case, case.partitions[0]) == "Accepted"
     connection = case.sql_admin()
     try:
@@ -663,23 +652,28 @@ def test_lost_final_report_is_recovered_by_periodic_report(
             catalogue=case.config.catalogue,
             clock=case.clock,
             partner=case.partitions[0],
+            source=case.exchange_source,
         )
         == 1
     )
-    _dispatch_report(case, periodic_source, request.request_ref)
-    _receive_report(case, case.partitions[0], periodic_source)
+    _dispatch_report(case, case.exchange_source, request.request_ref)
+    _receive_report(case, case.partitions[0], case.exchange_source)
     assert _local_request_state(case, case.partitions[0]) == "Accepted"
-    assert (
-        len(
-            _cloud_rows(
-                case,
-                "SELECT record_id FROM log.audit_record WHERE correlation_id = ? "
-                "AND event_type = N'action.accepted'",
-                _request_correlation(case, request.request_ref),
+    connection = case.sql_admin()
+    try:
+        accepted = (
+            connection.cursor()
+            .execute(
+                "SELECT occurred_at, late_entry, actor FROM log.audit_record "
+                "WHERE action_id = ? AND event_type = N'action.accepted'",
+                request.action_id,
             )
+            .fetchall()
         )
-        == 1
-    )
+    finally:
+        connection.close()
+    assert len(accepted) == 1
+    assert tuple(accepted[0]) == tuple(recovered[0])
 
 
 def test_expired_request_is_reported_and_cannot_be_answered(
@@ -696,6 +690,7 @@ def test_expired_request_is_reported_and_cannot_be_answered(
             catalogue=case.config.catalogue,
             clock=case.clock,
             partner=case.partitions[0],
+            source=case.exchange_source,
         )
         == 1
     )
@@ -719,9 +714,8 @@ def test_expired_request_is_reported_and_cannot_be_answered(
     assert expiry_audit[0][0] == "action.expired"
     assert json.loads(expiry_audit[0][1]) == {"type": "workload", "ref": "exchange-relay"}
     assert expiry_audit[0][2] == "expired"
-    source = _report_source(request.request_ref, relay=True)
-    _dispatch_report(case, source, request.request_ref)
-    _receive_report(case, case.partitions[0], source)
+    _dispatch_report(case, case.exchange_source, request.request_ref)
+    _receive_report(case, case.partitions[0], case.exchange_source)
     assert _local_request_state(case, case.partitions[0]) == "Expired"
 
     refused = case.client.post(

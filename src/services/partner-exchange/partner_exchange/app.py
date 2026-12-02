@@ -85,6 +85,7 @@ def create() -> FastAPI:
     app.state.partner_token_validator = validator
     app.state.message_catalogue = catalogue
     app.state.database_connection = _database_connection
+    app.state.exchange_source = os.environ.get("EXCHANGE_SOURCE", "urn:zone:cloud:exchange-relay")
     app.include_router(router, prefix="/partner/v1")
     return app
 
