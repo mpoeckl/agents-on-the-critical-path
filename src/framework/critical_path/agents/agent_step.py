@@ -1,0 +1,588 @@
+"""Bounded model exploration and nomination under sections 4.4, 4.6 and 4.12."""
+
+import json
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol, cast
+
+from jsonschema import Draft202012Validator, ValidationError  # type: ignore[import-untyped]
+
+from critical_path.agents.definitions import WorkflowDefinition
+from critical_path.agents.prompts import assemble, declarations, tool_result
+from critical_path.agents.specifications import AgentSpecification
+from critical_path.agents.workflow import Ports, candidates
+from critical_path.core.clock import parse_utc_timestamp
+from critical_path.core.errors import ContentFreeError
+from critical_path.models import ModelCallError, ModelRole
+
+
+class ModelPort(Protocol):
+    """Make bounded model requests under sections 4.10 and 4.12."""
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None,
+        response_schema: dict[str, Any] | None,
+        schema_name: str,
+        timeout_seconds: float,
+        max_output_tokens: int,
+    ) -> dict[str, Any]: ...
+
+
+class AgentToolPort(Protocol):
+    """Forward model-proposed and workflow tool calls through the gateway under section 4.6."""
+
+    def invoke_proposed(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
+
+    def invoke(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
+
+
+class SwitchPort(Protocol):
+    """Read the agent-step switch before each model call under section 15.4."""
+
+    def agent_step_on(self) -> bool: ...
+
+
+class AgentRecordPort(Protocol):
+    """Record content-free workflow-side agent events under section 4.6."""
+
+    def record(self, event_type: str, outcome: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class AgentStepPorts:
+    """Ports used by the bounded agent step under section 4.15."""
+
+    model: ModelPort
+    tools: AgentToolPort
+    switch: SwitchPort
+    records: AgentRecordPort
+    role: ModelRole
+    tool_declarations: dict[str, dict[str, Any]]
+
+
+class AgentStepFailed(ContentFreeError):  # noqa: N818
+    """Stop an agent step with a content-free outcome under section 4.10."""
+
+
+def _budget_use(state: dict[str, Any]) -> dict[str, int]:
+    use = state.setdefault("budgetUse", {"rounds": 0, "tokens": 0, "modelCalls": 0})
+    if not isinstance(use, dict):
+        raise AgentStepFailed("output-invalid")
+    for key in ("rounds", "tokens", "modelCalls"):
+        value = use.get(key, 0)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise AgentStepFailed("output-invalid")
+        use[key] = value
+    return use
+
+
+def _mark_budget_stop(state: dict[str, Any], ports: AgentStepPorts) -> None:
+    if state.get("budgetStop") != "budget-exhausted":
+        state["budgetStop"] = "budget-exhausted"
+        ports.records.record("budget.exhausted", "budget-exhausted")
+
+
+def _budget_stop(state: dict[str, Any], ports: AgentStepPorts) -> None:
+    _mark_budget_stop(state, ports)
+    raise AgentStepFailed("budget-exhausted")
+
+
+def _tool_calls_used(state: dict[str, Any], definition: WorkflowDefinition) -> int:
+    value = state.setdefault("toolCallsUsed", len(definition.context_tools))
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise AgentStepFailed("output-invalid")
+    state["toolCallsUsed"] = max(value, len(definition.context_tools))
+    return int(state["toolCallsUsed"])
+
+
+def _before_model_call(
+    state: dict[str, Any],
+    specification: AgentSpecification,
+    ports: AgentStepPorts,
+    definition: WorkflowDefinition,
+) -> tuple[float, int]:
+    if not ports.switch.agent_step_on():
+        raise AgentStepFailed("agent-step-off")
+    if state.get("budgetStop") == "budget-exhausted":
+        raise AgentStepFailed("budget-exhausted")
+    use = _budget_use(state)
+    if use["tokens"] >= specification.budgets.tokens:
+        _budget_stop(state, ports)
+    if not state.get("agentRoundActive"):
+        if use["rounds"] >= specification.budgets.rounds:
+            _budget_stop(state, ports)
+        use["rounds"] += 1
+        state["agentRoundActive"] = True
+    try:
+        start = parse_utc_timestamp(state["runStartedAt"])
+    except (KeyError, TypeError, ValueError):
+        raise AgentStepFailed("output-invalid") from None
+    remaining = (
+        start + timedelta(seconds=specification.budgets.wall_clock_seconds) - datetime.now(UTC)
+    ).total_seconds()
+    if remaining <= 0:
+        _budget_stop(state, ports)
+    if _tool_calls_used(state, definition) >= specification.budgets.tool_calls:
+        _budget_stop(state, ports)
+    use["modelCalls"] += 1
+    return remaining, min(
+        ports.role.max_output_tokens, specification.budgets.tokens - use["tokens"]
+    )
+
+
+def _call_model(
+    state: dict[str, Any],
+    definition: WorkflowDefinition,
+    specification: AgentSpecification,
+    ports: AgentStepPorts,
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None,
+    response_schema: dict[str, Any] | None = None,
+    schema_name: str = "nomination",
+) -> dict[str, Any]:
+    timeout, max_output_tokens = _before_model_call(state, specification, ports, definition)
+    use = _budget_use(state)
+    try:
+        response = ports.model.complete(
+            messages,
+            tools=tools,
+            response_schema=response_schema,
+            schema_name=schema_name,
+            timeout_seconds=timeout,
+            max_output_tokens=max_output_tokens,
+        )
+    except ModelCallError as error:
+        use["tokens"] += error.charged_tokens
+        raise AgentStepFailed(error.code) from None
+    if not isinstance(response, dict):
+        raise AgentStepFailed("model-unavailable")
+    input_tokens = response.get("inputTokens")
+    output_tokens = response.get("outputTokens")
+    if (
+        not isinstance(input_tokens, int)
+        or isinstance(input_tokens, bool)
+        or input_tokens < 0
+        or not isinstance(output_tokens, int)
+        or isinstance(output_tokens, bool)
+        or output_tokens < 0
+    ):
+        raise AgentStepFailed("model-unavailable")
+    use["tokens"] += input_tokens + output_tokens
+    if use["tokens"] > specification.budgets.tokens:
+        _budget_stop(state, ports)
+    if (
+        not isinstance(response.get("toolCalls"), list)
+        or not isinstance(response.get("interactionHash"), str)
+        or not response["interactionHash"]
+        or not isinstance(response.get("model"), str)
+    ):
+        raise AgentStepFailed("model-unavailable")
+    return response
+
+
+def _tool_call_messages(response: dict[str, Any]) -> dict[str, Any]:
+    calls = response["toolCalls"]
+    if not calls:
+        return {"role": "assistant", "content": response.get("content")}
+    formatted = []
+    for call in calls:
+        if (
+            not isinstance(call, dict)
+            or not isinstance(call.get("id"), str)
+            or not call["id"]
+            or not isinstance(call.get("name"), str)
+            or not isinstance(call.get("arguments"), str)
+        ):
+            raise AgentStepFailed("model-rejected")
+        formatted.append(
+            {
+                "id": call["id"],
+                "type": "function",
+                "function": {"name": call["name"], "arguments": call["arguments"]},
+            }
+        )
+    return {"role": "assistant", "content": None, "tool_calls": formatted}
+
+
+def _add_sources(state: dict[str, Any], records: object) -> None:
+    if not isinstance(records, list):
+        return
+    source_ids = state.setdefault("agentSourceIds", [])
+    if not isinstance(source_ids, list):
+        raise AgentStepFailed("output-invalid")
+    for record in records:
+        if (
+            isinstance(record, dict)
+            and isinstance(record.get("sourceId"), str)
+            and record["sourceId"] not in source_ids
+        ):
+            source_ids.append(record["sourceId"])
+
+
+def _invoke_proposed(
+    state: dict[str, Any],
+    definition: WorkflowDefinition,
+    ports: AgentStepPorts,
+    tool: str,
+    arguments_text: str,
+) -> dict[str, Any]:
+    try:
+        arguments = json.loads(arguments_text)
+    except (json.JSONDecodeError, TypeError):
+        return {"outcome": "invalid-arguments"}
+    if not isinstance(arguments, dict):
+        return {"outcome": "invalid-arguments"}
+    state["toolCallsUsed"] = _tool_calls_used(state, definition) + 1
+    try:
+        result = ports.tools.invoke_proposed(tool, arguments)
+    except ContentFreeError as error:
+        if error.code == "budget-exhausted":
+            _mark_budget_stop(state, ports)
+        return {"outcome": error.code}
+    if not isinstance(result, dict):
+        return {"outcome": "tools-unavailable"}
+    outcome = result.get("outcome")
+    if isinstance(outcome, str):
+        if outcome == "budget-exhausted":
+            _mark_budget_stop(state, ports)
+        return {"outcome": outcome}
+    records = result.get("records")
+    if not isinstance(records, list):
+        return {"outcome": "tools-unavailable"}
+    _add_sources(state, records)
+    return {"records": records}
+
+
+def _do_exploration(
+    state: dict[str, Any],
+    definition: WorkflowDefinition,
+    specification: AgentSpecification,
+    ports: AgentStepPorts,
+    messages: list[dict[str, Any]],
+    tool_declarations: list[dict[str, Any]],
+    interaction_hashes: list[str],
+) -> None:
+    while True:
+        used = _tool_calls_used(state, definition)
+        if used >= specification.budgets.tool_calls - 1:
+            return
+        response = _call_model(
+            state,
+            definition,
+            specification,
+            ports,
+            messages,
+            tools=tool_declarations,
+            response_schema=None,
+        )
+        interaction_hashes.append(response["interactionHash"])
+        calls = response["toolCalls"]
+        if not calls:
+            return
+        messages.append(_tool_call_messages(response))
+        for index, call in enumerate(calls):
+            if (
+                not isinstance(call, dict)
+                or not isinstance(call.get("id"), str)
+                or not isinstance(call.get("name"), str)
+                or not isinstance(call.get("arguments"), str)
+            ):
+                raise AgentStepFailed("model-rejected")
+            result = _invoke_proposed(state, definition, ports, call["name"], call["arguments"])
+            messages.append(tool_result(call["id"], result))
+            if state.get("budgetStop") == "budget-exhausted":
+                for remaining_call in calls[index + 1 :]:
+                    if isinstance(remaining_call, dict) and isinstance(
+                        remaining_call.get("id"), str
+                    ):
+                        messages.append(
+                            tool_result(
+                                remaining_call["id"],
+                                {"outcome": "budget-exhausted"},
+                            )
+                        )
+                raise AgentStepFailed("budget-exhausted")
+            if _tool_calls_used(state, definition) >= specification.budgets.tool_calls - 1:
+                for remaining_call in calls[index + 1 :]:
+                    if isinstance(remaining_call, dict) and isinstance(
+                        remaining_call.get("id"), str
+                    ):
+                        messages.append(
+                            tool_result(
+                                remaining_call["id"],
+                                {"outcome": "budget-exhausted"},
+                            )
+                        )
+                return
+
+
+def _parse_nomination(
+    content: object,
+    specification: AgentSpecification,
+    valid_sources: list[str],
+    valid_options: set[str] | None,
+) -> list[dict[str, Any]] | None:
+    if not isinstance(content, str):
+        return None
+    try:
+        answer = json.loads(content)
+        Draft202012Validator(specification.output_schemas["nomination"]).validate(answer)
+    except (json.JSONDecodeError, TypeError, ValidationError):
+        return None
+    candidates_raw = answer["candidates"]
+    option_ids = [candidate["optionId"] for candidate in candidates_raw]
+    if len(set(option_ids)) != len(option_ids):
+        return None
+    if any(source not in valid_sources for item in candidates_raw for source in item["sources"]):
+        return None
+    if valid_options is not None and any(item not in valid_options for item in option_ids):
+        return None
+    return cast(list[dict[str, Any]], candidates_raw)
+
+
+def _nomination_call(
+    state: dict[str, Any],
+    definition: WorkflowDefinition,
+    specification: AgentSpecification,
+    ports: AgentStepPorts,
+    messages: list[dict[str, Any]],
+    interaction_hashes: list[str],
+    data: object | None = None,
+    *,
+    load_candidates: bool,
+    excluded_options: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    if data is not None:
+        messages.append({"role": "user", "content": assemble("", data)[1]["content"]})
+    for attempt in range(2):
+        response = _call_model(
+            state,
+            definition,
+            specification,
+            ports,
+            messages,
+            tools=[],
+            response_schema=specification.output_schemas["nomination"],
+            schema_name="nomination",
+        )
+        interaction_hashes.append(response["interactionHash"])
+        valid_sources = state.setdefault("agentSourceIds", [])
+        if not isinstance(valid_sources, list):
+            raise AgentStepFailed("output-invalid")
+        option_ids = _parse_nomination(
+            response.get("content"),
+            specification,
+            valid_sources,
+            None,
+        )
+        if (
+            option_ids is not None
+            and excluded_options
+            and any(item["optionId"] in excluded_options for item in option_ids)
+        ):
+            option_ids = None
+        valid_options: set[str] | None = None
+        if option_ids is not None and load_candidates:
+            _load_candidate_pool(state, definition, specification, ports)
+            valid_options = _candidate_option_ids(state)
+            if any(item["optionId"] not in valid_options for item in option_ids):
+                option_ids = None
+        elif option_ids is not None:
+            valid_options = _candidate_option_ids(state)
+            if any(item["optionId"] not in valid_options for item in option_ids):
+                option_ids = None
+        if option_ids is not None:
+            return option_ids
+        if attempt == 1:
+            ports.records.record("output.invalid", "output-invalid")
+            raise AgentStepFailed("output-invalid")
+        messages.append(
+            {
+                "role": "user",
+                "content": assemble(
+                    "", {"output": response.get("content"), "outcome": "output-invalid"}
+                )[1]["content"],
+            }
+        )
+    raise AgentStepFailed("output-invalid")
+
+
+def _load_candidate_pool(
+    state: dict[str, Any],
+    definition: WorkflowDefinition,
+    specification: AgentSpecification,
+    ports: AgentStepPorts,
+) -> None:
+    if state.get("agentCandidatePoolLoaded") is True:
+        return
+    if _tool_calls_used(state, definition) >= specification.budgets.tool_calls:
+        _budget_stop(state, ports)
+    state["toolCallsUsed"] = _tool_calls_used(state, definition) + 1
+    try:
+        candidates(state, definition, cast(Ports, _WorkflowPorts(ports.tools)))
+    except ContentFreeError as error:
+        if error.code == "budget-exhausted":
+            _budget_stop(state, ports)
+        raise AgentStepFailed(error.code) from None
+    state["agentCandidateRecords"] = deepcopy(state["candidateRecords"])
+    state["agentCandidateOptions"] = deepcopy(state["options"])
+    state["agentCandidatePoolLoaded"] = True
+    _add_sources(state, state["candidateRecords"])
+
+
+class _WorkflowPorts:
+    """Expose the gateway tool port to the standard candidate-provider step."""
+
+    def __init__(self, tools: AgentToolPort) -> None:
+        self.tools = tools
+
+
+def _candidate_option_ids(state: dict[str, Any]) -> set[str]:
+    pool = state.get("agentCandidateOptions")
+    if not isinstance(pool, list):
+        raise AgentStepFailed("output-invalid")
+    option_ids = [item.get("optionId") for item in pool if isinstance(item, dict)]
+    if len(option_ids) != len(pool) or any(not isinstance(item, str) for item in option_ids):
+        raise AgentStepFailed("output-invalid")
+    if len(set(option_ids)) != len(option_ids):
+        raise AgentStepFailed("output-invalid")
+    return {str(option_id) for option_id in option_ids}
+
+
+def _apply_nominations(
+    state: dict[str, Any], option_ids: list[str], *, append: bool = False
+) -> None:
+    pool_records = state["agentCandidateRecords"]
+    pool_options = state["agentCandidateOptions"]
+    records_by_id = {
+        record["fields"]["optionId"]: record
+        for record in pool_records
+        if isinstance(record, dict)
+        and isinstance(record.get("fields"), dict)
+        and isinstance(record["fields"].get("optionId"), str)
+    }
+    options_by_id = {option["optionId"]: option for option in pool_options}
+    try:
+        selected_records = [records_by_id[option_id] for option_id in option_ids]
+        selected_options = [options_by_id[option_id] for option_id in option_ids]
+    except KeyError:
+        raise AgentStepFailed("output-invalid") from None
+    if append:
+        state["candidateRecords"].extend(deepcopy(selected_records))
+        state["options"].extend(deepcopy(selected_options))
+    else:
+        state["candidateRecords"] = deepcopy(selected_records)
+        state["options"] = deepcopy(selected_options)
+
+
+def explore(
+    state: dict[str, Any],
+    definition: WorkflowDefinition,
+    specification: AgentSpecification,
+    ports: AgentStepPorts,
+    *,
+    data: object,
+) -> list[str]:
+    """Explore with manifest tools and nominate options under sections 4.4 and 4.6."""
+    if isinstance(data, dict):
+        first_data = {
+            **data,
+            "records": state.get("records", []),
+            "objectIds": state.get("objectIds", []),
+        }
+    else:
+        first_data = {
+            "records": state.get("records", []),
+            "objectIds": state.get("objectIds", []),
+            "trigger": data,
+        }
+    messages = assemble(specification.prompt_text, first_data)
+    configured_tools = declarations(specification, ports.tool_declarations)
+    interaction_hashes: list[str] = []
+    _do_exploration(
+        state, definition, specification, ports, messages, configured_tools, interaction_hashes
+    )
+    nominations = _nomination_call(
+        state,
+        definition,
+        specification,
+        ports,
+        messages,
+        interaction_hashes,
+        load_candidates=True,
+    )
+    _apply_nominations(state, [item["optionId"] for item in nominations])
+    state["agentNominations"] = deepcopy(nominations)
+    state["agentRoundActive"] = False
+    return interaction_hashes
+
+
+def second_round(
+    state: dict[str, Any],
+    definition: WorkflowDefinition,
+    specification: AgentSpecification,
+    ports: AgentStepPorts,
+) -> list[str]:
+    """Nominate additional provider-backed options only on the configured rule trigger."""
+    evaluated_options = state.get("options", [])
+    if (
+        "no_feasible_option" not in specification.second_round_triggers
+        or not isinstance(evaluated_options, list)
+        or not evaluated_options
+        or any(
+            not isinstance(option, dict) or option.get("feasible") is not False
+            for option in evaluated_options
+        )
+        or state.get("budgetStop") is not None
+    ):
+        return []
+    if _budget_use(state)["rounds"] >= specification.budgets.rounds:
+        _budget_stop(state, ports)
+    rule_results = [
+        {
+            "optionId": option.get("optionId"),
+            "feasible": option.get("feasible"),
+            "reasonCodes": [
+                result.get("reason")
+                for result in option.get("ruleResults", [])
+                if isinstance(result, dict) and isinstance(result.get("reason"), str)
+            ],
+        }
+        for option in state.get("options", [])
+        if isinstance(option, dict)
+    ]
+    messages = assemble(
+        specification.prompt_text,
+        {"evaluatedOptions": rule_results},
+    )
+    interaction_hashes: list[str] = []
+    nominations = _nomination_call(
+        state,
+        definition,
+        specification,
+        ports,
+        messages,
+        interaction_hashes,
+        load_candidates=False,
+        excluded_options={
+            option["optionId"]
+            for option in evaluated_options
+            if isinstance(option, dict) and isinstance(option.get("optionId"), str)
+        },
+    )
+    _apply_nominations(
+        state,
+        [item["optionId"] for item in nominations],
+        append=True,
+    )
+    saved_nominations = state.setdefault("agentNominations", [])
+    if not isinstance(saved_nominations, list):
+        raise AgentStepFailed("output-invalid")
+    saved_nominations.extend(deepcopy(nominations))
+    state["agentRoundActive"] = False
+    return interaction_hashes

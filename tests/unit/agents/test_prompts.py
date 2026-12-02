@@ -57,7 +57,10 @@ def test_tool_results_are_delimited_data() -> None:
 
 def test_declarations_include_only_manifest_tools() -> None:
     specification = _specification()
-    loaded = load_tool_declarations(TOOL_DECLARATIONS)
+    loaded = load_tool_declarations(
+        TOOL_DECLARATIONS,
+        load_profiles(ROOT / "config" / "models" / "profiles")["chat-tools-structured-v1"],
+    )
 
     tools = declarations(specification, loaded)
 

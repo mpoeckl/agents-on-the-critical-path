@@ -3,8 +3,8 @@
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
+from jsonschema.exceptions import SchemaError  # type: ignore[import-untyped]
 
 from critical_path.agents.specifications import AgentSpecification
 from critical_path.core.canonical import canonical_json
