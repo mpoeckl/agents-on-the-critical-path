@@ -104,6 +104,8 @@ def _before_model_call(
     specification: AgentSpecification,
     ports: AgentStepPorts,
     definition: WorkflowDefinition,
+    *,
+    opens_round: bool = True,
 ) -> tuple[float, int]:
     if not ports.switch.agent_step_on():
         raise AgentStepFailed("agent-step-off")
@@ -112,7 +114,7 @@ def _before_model_call(
     use = _budget_use(state)
     if use["tokens"] >= specification.budgets.tokens:
         _budget_stop(state, ports)
-    if not state.get("agentRoundActive"):
+    if opens_round and not state.get("agentRoundActive"):
         if use["rounds"] >= specification.budgets.rounds:
             _budget_stop(state, ports)
         use["rounds"] += 1
@@ -125,8 +127,6 @@ def _before_model_call(
         start + timedelta(seconds=specification.budgets.wall_clock_seconds) - datetime.now(UTC)
     ).total_seconds()
     if remaining <= 0:
-        _budget_stop(state, ports)
-    if _tool_calls_used(state, definition) >= specification.budgets.tool_calls:
         _budget_stop(state, ports)
     use["modelCalls"] += 1
     return remaining, min(
@@ -144,8 +144,11 @@ def _call_model(
     tools: list[dict[str, Any]] | None,
     response_schema: dict[str, Any] | None = None,
     schema_name: str = "nomination",
+    opens_round: bool = True,
 ) -> dict[str, Any]:
-    timeout, max_output_tokens = _before_model_call(state, specification, ports, definition)
+    timeout, max_output_tokens = _before_model_call(
+        state, specification, ports, definition, opens_round=opens_round
+    )
     use = _budget_use(state)
     try:
         response = ports.model.complete(
@@ -213,15 +216,22 @@ def _add_sources(state: dict[str, Any], records: object) -> None:
     if not isinstance(records, list):
         return
     source_ids = state.setdefault("agentSourceIds", [])
-    if not isinstance(source_ids, list):
+    retrieved = state.setdefault("retrieved", [])
+    if not isinstance(source_ids, list) or not isinstance(retrieved, list):
         raise AgentStepFailed("output-invalid")
     for record in records:
-        if (
-            isinstance(record, dict)
-            and isinstance(record.get("sourceId"), str)
-            and record["sourceId"] not in source_ids
-        ):
+        if not isinstance(record, dict):
+            continue
+        if isinstance(record.get("sourceId"), str) and record["sourceId"] not in source_ids:
             source_ids.append(record["sourceId"])
+        if not any(
+            isinstance(existing, dict)
+            and existing.get("sourceId") == record.get("sourceId")
+            and existing.get("sourceVersion") == record.get("sourceVersion")
+            and existing.get("fields") == record.get("fields")
+            for existing in retrieved
+        ):
+            retrieved.append(record)
 
 
 def _invoke_proposed(
@@ -360,6 +370,12 @@ def _nomination_call(
     if data is not None:
         messages.append({"role": "user", "content": assemble("", data)[1]["content"]})
     for attempt in range(2):
+        if (
+            load_candidates
+            and state.get("agentCandidatePoolLoaded") is not True
+            and _tool_calls_used(state, definition) >= specification.budgets.tool_calls
+        ):
+            _budget_stop(state, ports)
         response = _call_model(
             state,
             definition,
@@ -562,7 +578,11 @@ def second_round(
     ]
     messages = assemble(
         specification.prompt_text,
-        {"evaluatedOptions": rule_results},
+        {
+            "records": state.get("records", []),
+            "objectIds": state.get("objectIds", []),
+            "evaluatedOptions": rule_results,
+        },
     )
     interaction_hashes: list[str] = []
     nominations = _nomination_call(

@@ -249,6 +249,12 @@ def test_tool_loop_returns_gateway_records_as_data_and_nominates_provider_values
         "candidate-source-a",
         "candidate-source-b",
     ]
+    assert state["retrieved"] == [
+        _record("source-case"),
+        _record("source-guidance"),
+        _record("candidate-source-a", "option-a"),
+        _record("candidate-source-b", "option-b"),
+    ]
     assert json.loads(json.dumps(state))["budgetUse"] == {
         "rounds": 1,
         "tokens": 45,
@@ -269,6 +275,19 @@ def test_tool_budget_reserves_candidate_provider_call() -> None:
     assert "tools" not in model.requests[0]
     assert "parallel_tool_calls" not in model.requests[0]
     assert [tool for tool, _ in ports.tools.workflow] == ["list_hello_options"]
+
+
+def test_context_reads_using_tool_budget_stop_before_any_model_call() -> None:
+    model = ScriptedModel()
+    ports = _ports(model)
+    specification = replace(SPECIFICATION, budgets=Budgets(1, 2, 240, 30000))
+    state = _state()
+
+    with pytest.raises(AgentStepFailed, match="budget-exhausted"):
+        explore(state, DEFINITION, specification, ports, data={})
+
+    assert model.requests == []
+    assert ports.records.events == [("budget.exhausted", "budget-exhausted")]
 
 
 def test_context_record_sources_are_valid_without_proposed_tool_calls() -> None:
@@ -510,4 +529,38 @@ def test_second_round_requires_trigger_and_appends_new_provider_values() -> None
         {"optionId": "option-a", "sources": []},
         {"optionId": "option-b", "sources": []},
     ]
+    assert len(ports.tools.workflow) == 1
+    second_round_data = json.loads(model.requests[2]["messages"][-1]["content"][6:-7])
+    assert second_round_data == {
+        "evaluatedOptions": [
+            {
+                "feasible": False,
+                "optionId": "option-a",
+                "reasonCodes": ["not-feasible"],
+            }
+        ],
+        "objectIds": ["case-1"],
+        "records": [_record("source-case")],
+    }
+
+
+def test_second_round_calls_model_when_only_tool_budget_was_used() -> None:
+    model = ScriptedModel()
+    model.queue(
+        Content("done"),
+        Content(_nomination()),
+        Content(_nomination("option-b")),
+    )
+    ports = _ports(model)
+    specification = replace(
+        SPECIFICATION,
+        budgets=Budgets(2, 2, 240, 30000),
+    )
+    state = _state()
+
+    explore(state, DEFINITION, specification, ports, data={})
+    state["options"][0]["feasible"] = False
+
+    assert len(second_round(state, DEFINITION, specification, ports)) == 1
+    assert len(model.requests) == 3
     assert len(ports.tools.workflow) == 1
