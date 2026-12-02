@@ -1,0 +1,357 @@
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+DISPATCHER = ROOT / "scripts/azure-ops.sh"
+LIBRARY = ROOT / "scripts/azure-ops.d/lib.sh"
+GUID = "12345678-9ABC-4def-8123-456789abcdef"
+
+
+@pytest.fixture
+def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    log_path = tmp_path / "az-arguments.txt"
+    az_path = tmp_path / "az"
+    az_path.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "$@" >> "$AZ_LOG"
+resource_group=""
+query=""
+for ((index = 1; index <= $#; index++)); do
+  if [ "${!index}" = "--resource-group" ]; then
+    next=$((index + 1))
+    resource_group="${!next}"
+  elif [ "${!index}" = "--query" ]; then
+    next=$((index + 1))
+    query="${!next}"
+  fi
+done
+case "$1 $2 $3" in
+  "stack group show")
+    if [ -n "${AZ_STACK_ERROR:-}" ]; then
+      printf '%s\\n' "$AZ_STACK_ERROR" >&2
+      exit 1
+    fi
+    if [ "$query" = "tags.generation" ]; then
+      printf '%s\\n' "${AZ_STACK_GENERATION:-None}"
+    elif [ "$query" = "provisioningState" ]; then
+      printf '%s\\n' "${AZ_STACK_STATE:-Succeeded}"
+    else
+      printf '{}\\n'
+    fi
+    ;;
+  "stack group list")
+    variable="AZ_STACKS_${resource_group//-/_}"
+    printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
+    ;;
+  "stack group delete") exit 0 ;;
+  group\\ list\\ *) printf '%s\\n' "${AZ_GROUPS:-[]}" ;;
+  "connectedk8s list") printf '%s\\n' "${AZ_CLUSTERS:-[]}" ;;
+  "vm list -d")
+    variable="AZ_VMS_${resource_group//-/_}"
+    printf '%s\\n' "${!variable:-${AZ_VMS:-[]}}"
+    ;;
+  "apim list") printf '%s\\n' "${AZ_APIM:-[]}" ;;
+  "network application-gateway list") printf '%s\\n' "${AZ_GATEWAYS:-[]}" ;;
+  resource\\ list\\ *) printf '%s\\n' "${AZ_RESOURCES:-[]}" ;;
+  "keyvault list-deleted") printf '%s\\n' "${AZ_DELETED_KV:-[]}" ;;
+  "cognitiveservices account list-deleted") printf '%s\\n' "${AZ_DELETED_AI:-[]}" ;;
+  "apim deletedservice list") printf '%s\\n' "${AZ_DELETED_APIM:-[]}" ;;
+  *) printf '{}\\n' ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    az_path.chmod(0o755)
+    env = os.environ | {
+        "AZ_LOG": str(log_path),
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
+    return env, log_path
+
+
+def run_azure(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(DISPATCHER), command],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+
+def test_help_lists_command_file_usage(fake_az: tuple[dict[str, str], Path]) -> None:
+    output = run_azure("/azure help", fake_az[0]).stdout
+    assert "Deployment, test and removal" in output
+    assert "`/azure status`" in output
+
+
+@pytest.mark.parametrize("word", ["missing", "bad/name", "..", "unknown-command"])
+def test_dispatcher_refuses_unknown_and_invalid_words(
+    fake_az: tuple[dict[str, str], Path], word: str
+) -> None:
+    result = run_azure(f"/azure {word}", fake_az[0])
+    assert result.returncode == 1
+    assert "Unknown command" in result.stdout
+
+
+def test_status_outputs_tables_without_identifiers(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env.update(
+        {
+            "PLATFORM_RESOURCE_GROUP": "rg-platform",
+            "CLOUD_RESOURCE_GROUP": "rg-cloud",
+            "SITE_RESOURCE_GROUP": "rg-site",
+            "AZ_STACKS_rg_site": (
+                '[{"name":"cp-site-r1a2b3c","provisioningState":"Succeeded",'
+                '"resources":[{"id":"/subscriptions/' + GUID + '/managed"}],'
+                '"tags":{"run":"r1a2b3c","createdAt":"2026-12-01T00:00:00Z",'
+                '"layer":"site","generation":"g123abc"}}]'
+            ),
+            "AZ_VMS_rg_platform": '[{"name":"build-vm","powerState":"VM running"}]',
+            "AZ_VMS_rg_cloud": '[{"name":"cloud-vm","powerState":"VM deallocated"}]',
+            "AZ_VMS_rg_site": '[{"name":"site-vm","powerState":"VM running"}]',
+        }
+    )
+    env["AZ_RESOURCES"] = (
+        '[{"id":"/subscriptions/' + GUID + '/resourceGroups/rg-test/providers/example/a",'
+        '"name":"id-critical-path-github","type":"Microsoft.ManagedIdentity/userAssignedIdentities"},'
+        '{"id":"/subscriptions/' + GUID + '/resourceGroups/rg-test/providers/example/b",'
+        '"name":"id-critical-path-github/github-main",'
+        '"type":"Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials"},'
+        '{"id":"/subscriptions/' + GUID + '/resourceGroups/rg-test/providers/example/c",'
+        '"name":"' + GUID + '","type":"Example/unmanaged"}]'
+    )
+    result = run_azure("/azure status", env)
+    assert result.returncode == 0, result.stdout
+    assert "## Deployment stacks" in result.stdout
+    assert "## Site runs" in result.stdout
+    assert "| r1a2b3c | Succeeded |" in result.stdout
+    assert "| cp-site-r1a2b3c | Succeeded | site | g123abc | r1a2b3c |" in result.stdout
+    assert "build-vm" in result.stdout
+    assert "cloud-vm" in result.stdout
+    assert "site-vm" in result.stdout
+    assert "| none |" in result.stdout
+    assert "pipeline identity (not managed by a stack)" in result.stdout
+    assert "<id>" in result.stdout
+    assert GUID.lower() not in result.stdout.lower()
+
+
+def test_sanitise_replaces_upper_and_lowercase_guids() -> None:
+    result = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; printf '%s\\n' '{GUID} {GUID.lower()}' | cp_sanitise"],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    assert result.stdout == "<id> <id>\n"
+
+
+def test_generation_reads_existing_tag_and_creates_new_value(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    existing = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; cp_generation stack rg"],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env | {"AZ_STACK_GENERATION": "g123abc"},
+    )
+    assert existing.stdout.strip() == "g123abc"
+    generated = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; cp_generation stack rg"],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env | {"AZ_STACK_GENERATION": ""},
+    )
+    assert re.fullmatch(r"g[0-9a-f]{6}", generated.stdout.strip())
+
+
+def test_missing_stack_generation_and_removal_succeed(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_STACK_ERROR"] = "DeploymentStackNotFound"
+    generated = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; cp_generation cp-platform rg"],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env,
+    )
+    assert re.fullmatch(r"g[0-9a-f]{6}\n", generated.stdout)
+    removed = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; cp_stack_down cp-platform rg"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert removed.returncode == 0
+
+
+def test_stack_state_uses_top_level_cli_field(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    result = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; cp_stack_state cp-platform rg"],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env | {"AZ_STACK_STATE": "Failed"},
+    )
+    assert result.stdout == "Failed\n"
+    assert "--query\nprovisioningState\n" in log_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "operation", ["cp_generation cp-platform rg", "cp_stack_down cp-platform rg"]
+)
+def test_stack_reads_fail_on_non_not_found_errors(
+    fake_az: tuple[dict[str, str], Path], operation: str
+) -> None:
+    env, _ = fake_az
+    env["AZ_STACK_ERROR"] = "AuthorizationFailed"
+    result = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; {operation}"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert result.returncode != 0
+    assert "Unable to read deployment stack" in result.stderr
+
+
+def test_stack_up_fails_on_non_not_found_error(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = fake_az
+    params = tmp_path / "parameters.json"
+    params.write_text("{}", encoding="utf-8")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_stack_up cp-platform rg main.bicep '{params}' DenyDelete",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env | {"AZ_STACK_ERROR": "InternalServerError"},
+    )
+    assert result.returncode != 0
+    assert "Unable to read deployment stack generation." in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("name", "layer"),
+    [
+        ("cp-platform", "layer=platform"),
+        ("cp-cloud", "layer=cloud-zone"),
+        ("cp-site-r1a2b3c", "layer=site"),
+    ],
+)
+def test_stack_up_derives_layer_from_name(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path, name: str, layer: str
+) -> None:
+    env, log_path = fake_az
+    params = tmp_path / "parameters.json"
+    params.write_text("{}", encoding="utf-8")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_stack_up '{name}' rg main.bicep '{params}' DenyDelete",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert layer in log_path.read_text(encoding="utf-8").splitlines()
+
+
+def test_stack_up_refuses_unknown_stack_name(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log_path = fake_az
+    params = tmp_path / "parameters.json"
+    params.write_text("{}", encoding="utf-8")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_stack_up stack rg main.bicep '{params}' DenyDelete",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert result.returncode != 0
+    assert "Unsupported deployment stack name." in result.stderr
+    assert not log_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("run_id", "valid"),
+    [
+        ("r1a2b3c", True),
+        ("r1a2b3", False),
+        ("R1A2B3C", False),
+        ("r1a2b3c;x", False),
+    ],
+)
+def test_run_id_validation(run_id: str, valid: bool) -> None:
+    result = subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; cp_run_id_ok \"$1\"", "bash", run_id],
+        check=False,
+    )
+    assert (result.returncode == 0) is valid
+
+
+def test_stack_up_passes_deny_mode_and_excluded_actions(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log_path = fake_az
+    params = tmp_path / "parameters.json"
+    params.write_text("{}", encoding="utf-8")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; cp_init; cp_stack_up cp-platform rg main.bicep '{params}' "
+            "DenyDelete Microsoft.Network/virtualNetworks/write "
+            "Microsoft.Network/networkSecurityGroups/write -- --parameters region=west",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env | {"AZ_STACK_GENERATION": ""},
+    )
+    assert result.returncode == 0, result.stderr
+    args = log_path.read_text(encoding="utf-8").splitlines()
+    assert "--action-on-unmanage" in args
+    assert "deleteAll" in args
+    assert "--deny-settings-mode" in args
+    assert "DenyDelete" in args
+    assert "--deny-settings-excluded-actions" in args
+    assert "Microsoft.Network/virtualNetworks/write" in args
+    assert "Microsoft.Network/networkSecurityGroups/write" in args
+    assert "layer=platform" in args

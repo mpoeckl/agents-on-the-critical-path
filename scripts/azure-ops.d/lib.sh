@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# Variables set here are consumed by the command files that source this library.
+# shellcheck disable=SC2034
+cp_init() {
+  set -euo pipefail
+  RG_PLATFORM="${PLATFORM_RESOURCE_GROUP:-${AZURE_RESOURCE_GROUP:-}}"
+  RG_CLOUD="${CLOUD_RESOURCE_GROUP:-${AZURE_RESOURCE_GROUP:-}}"
+  RG_SITE="${SITE_RESOURCE_GROUP:-${AZURE_RESOURCE_GROUP:-}}"
+  CP_LOCATION="${AZURE_LOCATION:-}"
+  for variable in RG_PLATFORM RG_CLOUD RG_SITE CP_LOCATION; do
+    if [ -z "${!variable}" ]; then
+      echo "Required Azure environment setting is missing: $variable"
+      return 1
+    fi
+  done
+}
+
+cp_sanitise() {
+  sed -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g'
+}
+
+cp_run_id_ok() {
+  [[ "${1:-}" =~ ^r[0-9a-f]{6}$ ]]
+}
+
+cp_new_run_id() {
+  printf 'r%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+}
+
+cp_generation() {
+  local stack="$1" resource_group="$2" generation response
+  if response="$(az stack group show --name "$stack" --resource-group "$resource_group" \
+    --query tags.generation -o tsv --only-show-errors 2>&1)"; then
+    generation="$response"
+  elif grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$response"; then
+    generation=""
+  else
+    echo "Unable to read deployment stack generation." >&2
+    return 1
+  fi
+  if [ -n "$generation" ] && [ "$generation" != "None" ]; then
+    printf '%s\n' "$generation"
+  else
+    printf 'g%s\n' "${CP_NEW_GENERATION:-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')}"
+  fi
+}
+
+cp_deadline() {
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || { echo "Deadline must be a number of minutes."; return 1; }
+  CP_DEADLINE=$((SECONDS + $1 * 60))
+}
+
+cp_remaining() {
+  local deadline="${CP_DEADLINE:-0}"
+  local remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || remaining=0
+  printf '%s\n' "$remaining"
+}
+
+cp_wait() {
+  local description="$1" timeout="$2"
+  shift 2
+  local started="$SECONDS" stop=$((SECONDS + timeout)) next_progress=60 elapsed remaining
+  while true; do
+    if "$@" >/dev/null 2>&1; then
+      return 0
+    fi
+    elapsed=$((SECONDS - started))
+    if (( SECONDS >= stop )) || { [ "${CP_DEADLINE:-0}" -gt 0 ] && [ "$SECONDS" -ge "$CP_DEADLINE" ]; }; then
+      echo "Timed out waiting for $description after ${elapsed}s."
+      return 1
+    fi
+    if (( elapsed >= next_progress )); then
+      echo "Waiting for $description (${elapsed}s elapsed)."
+      next_progress=$((next_progress + 60))
+    fi
+    remaining=$((stop - SECONDS))
+    if [ "${CP_DEADLINE:-0}" -gt 0 ] && (( CP_DEADLINE - SECONDS < remaining )); then
+      remaining=$((CP_DEADLINE - SECONDS))
+    fi
+    (( remaining > 15 )) || { sleep "$remaining"; continue; }
+    sleep 15
+  done
+}
+
+cp_stack_up() {
+  [ "$#" -ge 5 ] || { echo "cp_stack_up requires a name, group, template, parameters file and deny mode."; return 1; }
+  local name="$1" resource_group="$2" template="$3" parameters="$4" deny_mode="$5"
+  shift 5
+  local generation layer
+  local -a excluded=() overrides=() tags args
+  case "$name" in
+    cp-platform) layer=platform ;;
+    cp-cloud) layer=cloud-zone ;;
+    cp-site-r[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) layer=site ;;
+    *)
+      echo "Unsupported deployment stack name." >&2
+      return 1
+      ;;
+  esac
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--" ]; then
+      shift
+      overrides=("$@")
+      break
+    fi
+    excluded+=("$1")
+    shift
+  done
+  generation="$(cp_generation "$name" "$resource_group")" || return $?
+  tags=(project=agents-on-the-critical-path "layer=$layer" "generation=$generation")
+  if [ -n "${CP_RUN_ID:-}" ]; then
+    cp_run_id_ok "$CP_RUN_ID" || { echo "Invalid CP_RUN_ID."; return 1; }
+    tags+=("run=$CP_RUN_ID")
+  fi
+  [ -z "${CP_CREATED_AT:-}" ] || tags+=("createdAt=$CP_CREATED_AT")
+  args=(stack group create --name "$name" --resource-group "$resource_group"
+    --template-file "$template" --parameters "@$parameters"
+    --action-on-unmanage deleteAll --deny-settings-mode "$deny_mode")
+  if [ "${#excluded[@]}" -gt 0 ]; then
+    args+=(--deny-settings-excluded-actions)
+    for action in "${excluded[@]}"; do args+=("$action"); done
+  fi
+  args+=(--tags "${tags[@]}" --yes --only-show-errors)
+  args+=("${overrides[@]}")
+  az "${args[@]}"
+}
+
+cp_stack_down() {
+  local name="$1" resource_group="$2" state
+  state="$(cp_stack_state "$name" "$resource_group")" || return $?
+  [[ "$state" != "not-found" ]] || return 0
+  az stack group delete --name "$name" --resource-group "$resource_group" \
+    --action-on-unmanage deleteAll --yes --only-show-errors
+}
+
+cp_stack_output() {
+  az stack group show --name "$1" --resource-group "$2" \
+    --query "outputs.$3.value" -o json --only-show-errors
+}
+
+cp_stack_state() {
+  local state
+  if state="$(az stack group show --name "$1" --resource-group "$2" \
+    --query provisioningState -o tsv --only-show-errors 2>&1)"; then
+    printf '%s\n' "${state:-unknown}"
+  elif grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$state"; then
+    printf 'not-found\n'
+  else
+    echo "Unable to read deployment stack state." >&2
+    return 1
+  fi
+}
+
+cp_az_extension() {
+  local name="$1" version="$2" installed
+  installed="$(az extension show --name "$name" --query version -o tsv --only-show-errors 2>/dev/null || true)"
+  [ "$installed" = "$version" ] && return 0
+  [ -z "$installed" ] || az extension remove --name "$name" --only-show-errors
+  az extension add --name "$name" --version "$version" --yes --only-show-errors
+}
+
+cp_section() {
+  printf '## %s\n\n' "$1"
+}
+
+cp_table() {
+  local -a headers=("$@")
+  local index data row
+  data="$(cat)"
+  printf '|'
+  for index in "${!headers[@]}"; do printf ' %s |' "${headers[index]}"; done
+  printf '\n|'
+  for _ in "${headers[@]}"; do printf ' --- |'; done
+  printf '\n'
+  if [ -z "$data" ]; then
+    printf '| none |'
+    for ((index = 1; index < ${#headers[@]}; index++)); do printf '  |'; done
+    printf '\n'
+    return
+  fi
+  while IFS= read -r row; do
+    printf '| %s |\n' "${row//$'\t'/ | }"
+  done <<< "$data"
+}
+
+cp_fail() {
+  echo "$1"
+  exit 1
+}
