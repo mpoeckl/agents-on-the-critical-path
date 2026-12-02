@@ -3,4 +3,4 @@ kind: Namespace
 metadata:
   name: local-data
   annotations:
-    critical-path/images: mssql/server
+    critical-path/images: mssql/server,decision-service

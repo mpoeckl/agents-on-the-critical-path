@@ -112,7 +112,9 @@ digest for images in the site registry. `restrict-unit-images` also requires
 each image repository to match the namespace's `critical-path/unit` label or
 the comma-separated `critical-path/images` annotation. The cloud `local-data`
 and `model-serving` namespaces declare their approved SQL Server and model
-server repositories in that annotation. `restrict-pod-privileges` requires
+server repositories in that annotation; `local-data` also admits the
+`decision-service` image, which runs its database provisioning job (every
+service image carries the migrations). `restrict-pod-privileges` requires
 `automountServiceAccountToken: false` and refuses privileged containers, host
 namespaces and `hostPath` volumes. `protect-platform-objects` refuses changes
 to roles, role bindings, network policies, quotas and limit ranges by workload

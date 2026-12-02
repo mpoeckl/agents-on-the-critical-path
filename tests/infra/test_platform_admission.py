@@ -326,7 +326,9 @@ def test_both_site_infrastructure_roots_render(
         for resource in by_kind(cloud, "Namespace")
         if resource["metadata"]["name"] == "model-serving"
     )
-    assert cloud_local_data["metadata"]["annotations"]["critical-path/images"] == ("mssql/server")
+    assert cloud_local_data["metadata"]["annotations"]["critical-path/images"] == (
+        "mssql/server,decision-service"
+    )
     assert cloud_model_serving["metadata"]["annotations"]["critical-path/images"] == (
         "vllm/vllm-openai"
     )
