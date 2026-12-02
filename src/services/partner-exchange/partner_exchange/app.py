@@ -44,7 +44,12 @@ def create() -> FastAPI:
         issuer = os.environ.get("PARTNER_TOKEN_ISSUER")
         audience = os.environ.get("PARTNER_TOKEN_AUDIENCE")
         jwks_url = os.environ.get("PARTNER_JWKS_URL")
-        if not issuer or not audience or not jwks_url:
+        if (
+            not os.environ.get("DATABASE_CONNECTION_STRING")
+            or not issuer
+            or not audience
+            or not jwks_url
+        ):
             validator = None
         else:
             validator = PartnerTokenValidator(

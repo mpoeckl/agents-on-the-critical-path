@@ -8,6 +8,7 @@ from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
+from critical_path.service.auth import _bearer
 from critical_path.telemetry.correlation import get_correlation
 from fastapi import APIRouter, Depends, Path, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -36,11 +37,7 @@ def require_partner_identity(request: Request) -> PartnerIdentity:
     validator: PartnerTokenValidator | None = request.app.state.partner_token_validator
     if validator is None:
         raise ContentFreeError("authentication-failed")
-    header = request.headers.get("authorization", "")
-    scheme, separator, token = header.partition(" ")
-    if scheme.lower() != "bearer" or not separator or not token or token.strip() != token:
-        raise ContentFreeError("authentication-failed")
-    return validator.validate(token)
+    return validator.validate(_bearer(request))
 
 
 def _partition_connection(request: Request, identity: PartnerIdentity) -> Any:

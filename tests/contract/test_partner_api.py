@@ -3,8 +3,10 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
 from openapi_spec_validator import validate
 
 ROOT = Path(__file__).parents[2]
@@ -47,17 +49,21 @@ def test_partner_operations_require_bearer_and_exclude_partner_fields() -> None:
         "description": "App-only Microsoft Entra access token for this partner API.",
     }
     operations = [
-        operation
+        (path_item, operation)
         for path_item in api["paths"].values()
         for method, operation in path_item.items()
         if method in METHODS
     ]
     assert len(operations) == 4
-    for operation in operations:
+    for path_item, operation in operations:
         assert operation["security"] == [{"partnerBearer": []}]
-        assert not any(
-            parameter.get("name") == "partner" for parameter in operation.get("parameters", [])
-        )
+        for parameter in [*path_item.get("parameters", []), *operation.get("parameters", [])]:
+            resolved = _resolve(parameter["$ref"], api) if "$ref" in parameter else parameter
+            assert resolved.get("name") != "partner"
+    assert all(
+        "partner" not in schema.get("properties", {})
+        for schema in api["components"]["schemas"].values()
+    )
     message_schema = _resolve(
         api["paths"]["/partner/v1/messages"]["post"]["requestBody"]["content"]["application/json"][
             "schema"
@@ -98,3 +104,28 @@ def test_implemented_message_routes_match_the_contract() -> None:
                 if operation[0].startswith("/partner/v1/messages"):
                     actual_operations.add(operation)
     assert actual_operations == implemented_operations
+
+
+def test_unconfigured_partner_service_rejects_requests_and_is_not_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import critical_path.service.app as service_app
+    from partner_exchange.app import create
+
+    monkeypatch.setattr(service_app, "_configure", lambda _name: None)
+    for setting in (
+        "DATABASE_CONNECTION_STRING",
+        "PARTNER_DIRECTORY_FILE",
+        "PARTNER_TOKEN_ISSUER",
+        "PARTNER_TOKEN_AUDIENCE",
+        "PARTNER_JWKS_URL",
+    ):
+        monkeypatch.delenv(setting, raising=False)
+    with TestClient(create()) as client:
+        response = client.post(
+            "/partner/v1/messages",
+            json={"type": "sample-report", "references": ["sample-1"], "text": "sample"},
+        )
+        assert response.status_code == 401
+        assert response.json()["type"].endswith("authentication-failed")
+        assert client.get("/readyz").status_code == 503

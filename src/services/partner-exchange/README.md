@@ -26,7 +26,7 @@ Cloud-zone backend for the partner API, partitioned per partner.
 | `PARTNER_TOKEN_AUDIENCE` | Required audience for the partner API |
 | `PARTNER_JWKS_URL` | HTTPS JWKS endpoint used to verify token signatures |
 
-Every request validates the bearer token, maps its `azp` or `appid` claim to a partner partition, and sets that partition on the database connection before any other SQL statement. The database row-level security predicate enforces the same partition on reads and writes. Partner headers are not used; extra body properties, including `partner`, fail validation. Missing or invalid settings make readiness fail and protected routes return `authentication-failed`.
+Every request validates the bearer token, maps its `azp` or `appid` claim to a partner partition, and sets that partition on the database connection before any other SQL statement. The database row-level security predicate enforces the same partition on reads and writes. Partner headers are not used; extra body properties, including `partner`, fail validation. Missing required settings make readiness fail and protected routes return `authentication-failed`.
 
 In Azure, the Application Gateway terminates the internet-facing TLS connection and routes the partner path to API Management. API Management validates the partner certificate, token and request, and removes client-supplied partner headers before forwarding the call. `partner-exchange` independently validates the app-only token and derives the partition again. Gateway policies, mutual TLS enforcement and rate limits are added in M6.
 
