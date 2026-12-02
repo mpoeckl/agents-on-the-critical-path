@@ -219,7 +219,17 @@ case "$1 $2 $3" in
     elif [ "$query" = "outputs.logAnalyticsWorkspaceId.value" ]; then printf '%s\\n' '"<workspace>"'
     else printf '%s\\n' '{"outputs":{"cloudVnetName":{"value":"vnet-cp-cloud-12345678"}}}'; fi
     ;;
-  "stack group create") exit 0 ;;
+  "stack group create")
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--parameters" ]; then
+        next=$((index + 1))
+        parameter_argument="${!next}"
+        parameter_file="${parameter_argument#@}"
+        cp "$parameter_file" "$AZ_PARAMETER_CAPTURE"
+      fi
+    done
+    exit 0
+    ;;
   "stack group delete") exit 0 ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
   resource\\ list\\ *) printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}" ;;
@@ -236,8 +246,30 @@ esac
         encoding="utf-8",
     )
     az.chmod(0o755)
+    bicep = tmp_path / "bicep"
+    bicep.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+
+if sys.argv[1:] != ["build-params", "infra/cloud-zone/test.bicepparam", "--stdout"]:
+    raise SystemExit(2)
+values = {
+    "generation": os.environ["CP_GENERATION"],
+    "platformVnetId": os.environ["CP_PLATFORM_VNET_ID"],
+    "resolverInboundIp": os.environ["CP_RESOLVER_INBOUND_IP"],
+    "privateDnsZoneIds": json.loads(os.environ["CP_PRIVATE_DNS_ZONE_IDS"]),
+    "logAnalyticsWorkspaceId": os.environ["CP_LOG_ANALYTICS_WORKSPACE_ID"],
+}
+print(json.dumps({"parameters": {key: {"value": value} for key, value in values.items()}}))
+""",
+        encoding="utf-8",
+    )
+    bicep.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(log),
+        "AZ_PARAMETER_CAPTURE": str(tmp_path / "parameters.json"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
@@ -279,6 +311,12 @@ def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     assert "CP_RESOLVER_INBOUND_IP=10.40.1.34" in log_text
     assert 'CP_PRIVATE_DNS_ZONE_IDS={"privatelink.database.windows.net"' in log_text
     assert "CP_LOG_ANALYTICS_WORKSPACE_ID=<workspace>" in log_text
+    compiled_parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
+    assert compiled_parameters["parameters"]["generation"]["value"] == "g123abc"
+    assert compiled_parameters["parameters"]["platformVnetId"]["value"] == "<platform-vnet>"
+    assert compiled_parameters["parameters"]["resolverInboundIp"]["value"] == "10.40.1.34"
+    assert "--parameters @" in log_text
+    assert ".bicepparam" not in log_text
     args = log_text
     assert "denyWriteAndDelete" in args
     assert "deleteAll" in args

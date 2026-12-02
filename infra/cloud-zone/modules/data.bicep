@@ -198,7 +198,7 @@ resource blobDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2
   }
 }
 
-resource sqlDiagnostics 'Microsoft.Insights/diagnosticSettings@2016-09-01' = {
+resource sqlDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   scope: database
   name: 'metrics-only'
   properties: {
@@ -213,7 +213,7 @@ resource sqlDiagnostics 'Microsoft.Insights/diagnosticSettings@2016-09-01' = {
   }
 }
 
-resource blobDiagnostics 'Microsoft.Insights/diagnosticSettings@2016-09-01' = {
+resource blobDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   scope: blobService
   name: 'metrics-only'
   properties: {

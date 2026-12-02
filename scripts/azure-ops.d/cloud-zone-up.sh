@@ -31,7 +31,7 @@ main() {
   cp_init || return 1
   cp_deadline 75 || return 1
 
-  local state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet
+  local state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = "Succeeded" ] || {
     echo "The cp-platform stack must have succeeded. Run /azure platform-up first."
@@ -76,9 +76,16 @@ main() {
   }
   export CP_GENERATION="$generation"
 
+  parameters_file="$(mktemp)"
+  trap 'rm -f "$parameters_file"' EXIT
+  bicep build-params infra/cloud-zone/test.bicepparam --stdout >"$parameters_file" || {
+    echo "Unable to compile the cloud-zone parameter file."
+    return 1
+  }
+
   started="$SECONDS"
   cp_stack_up cp-cloud "$RG_CLOUD" infra/cloud-zone/main.bicep \
-    infra/cloud-zone/test.bicepparam denyWriteAndDelete \
+    "$parameters_file" denyWriteAndDelete \
     Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write \
     Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete \
     Microsoft.Network/virtualNetworks/peer/action \

@@ -263,6 +263,22 @@ module vnetModule 'br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.
     dnsServers: [resolverInboundIp]
     tags: tags
     enableTelemetry: false
+    peerings: [
+      {
+        name: 'peer-cloud-${suffix}-to-platform'
+        remoteVirtualNetworkResourceId: platformVnetId
+        allowVirtualNetworkAccess: true
+        allowForwardedTraffic: true
+        allowGatewayTransit: false
+        useRemoteGateways: false
+        remotePeeringEnabled: true
+        remotePeeringName: 'peer-platform-to-cloud-${suffix}'
+        remotePeeringAllowVirtualNetworkAccess: true
+        remotePeeringAllowForwardedTraffic: true
+        remotePeeringAllowGatewayTransit: false
+        remotePeeringUseRemoteGateways: false
+      }
+    ]
     subnets: [
       {
         name: 'snet-appgw'
@@ -299,42 +315,6 @@ module vnetModule 'br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.
 
 resource vnet 'Microsoft.Network/virtualNetworks@2026-03-01' existing = {
   name: vnetName
-}
-
-var platformParts = split(platformVnetId, '/')
-resource platformVnet 'Microsoft.Network/virtualNetworks@2026-03-01' existing = {
-  scope: resourceGroup(platformParts[2], platformParts[4])
-  name: platformParts[8]
-}
-
-resource peerCloudToPlatform 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2026-03-01' = {
-  parent: vnet
-  name: 'peer-cloud-${suffix}-to-platform'
-  properties: {
-    remoteVirtualNetwork: {
-      id: platformVnetId
-    }
-    allowVirtualNetworkAccess: true
-    allowForwardedTraffic: true
-    allowGatewayTransit: false
-    useRemoteGateways: false
-  }
-  dependsOn: [vnetModule]
-}
-
-resource peerPlatformToCloud 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2026-03-01' = {
-  parent: platformVnet
-  name: 'peer-platform-to-cloud-${suffix}'
-  properties: {
-    remoteVirtualNetwork: {
-      id: vnet.id
-    }
-    allowVirtualNetworkAccess: true
-    allowForwardedTraffic: true
-    allowGatewayTransit: false
-    useRemoteGateways: false
-  }
-  dependsOn: [vnetModule]
 }
 
 output cloudVnetId string = vnet.id
