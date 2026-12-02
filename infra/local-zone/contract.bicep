@@ -17,6 +17,7 @@ type egressSettings = {
   @description('The explicit proxy URL, or an empty string when mode is direct.')
   proxy: string
   @description('Addresses and names that bypass the proxy.')
+  @minLength(1)
   noProxy: string[]
 }
 
@@ -27,6 +28,7 @@ type artefactReference = {
   @minLength(1)
   tag: string
   @description('Optional SHA-256 digest that takes precedence over the tag.')
+  @minLength(1)
   digest: string?
 }
 
@@ -58,6 +60,10 @@ type siteContract = {
   @description('HTTPS OpenAI-compatible endpoints keyed by model role.')
   modelEndpoints: {
     @minLength(1)
+    reasoning: string
+    @minLength(1)
+    embedding: string
+    @minLength(1)
     *: string
   }
   @description('Registry hostname, optionally with a port, without a scheme.')
@@ -66,6 +72,7 @@ type siteContract = {
   @description('The site egress mode, proxy and bypass list.')
   egress: egressSettings
   @description('IPv4 addresses of the site DNS servers.')
+  @minLength(1)
   dnsServers: string[]
   @description('CIDR range of private endpoints reached by the site.')
   @minLength(1)
