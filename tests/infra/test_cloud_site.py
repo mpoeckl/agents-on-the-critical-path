@@ -402,7 +402,11 @@ def test_site_up_requires_persistent_stacks_and_renderer(
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
     env.pop("AZ_PLATFORM_STATE")
-    env["CP_FIRST_BOOT_RENDERER"] = str(ROOT / "infra/sites/cloud/first-boot/render.sh")
+    # A renderer path that does not exist; the real renderer of M6-13b is tested in
+    # tests/infra/test_first_boot.py.
+    env["CP_FIRST_BOOT_RENDERER"] = str(
+        Path(env["CP_FIRST_BOOT_RENDERER"]).with_name("missing-renderer.sh")
+    )
     missing_renderer = run_command(UP, env, RUN)
     assert missing_renderer.returncode == 1
     assert "Install M6-13b" in missing_renderer.stdout
