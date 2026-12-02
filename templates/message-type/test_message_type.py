@@ -390,7 +390,7 @@ class TestMessageTypeContract:
             case.dispatch()
         if stage == "apply":
             assert case.receive() == receiver.ReceiveResult(1, 0, 0, 0)
-        case.clock.advance(timedelta(minutes=6))
+        case.clock.advance(case.expires_at - case.clock.now() + timedelta(seconds=1))
         if stage == "dispatch":
             case.dispatch()
             assert case.rows(

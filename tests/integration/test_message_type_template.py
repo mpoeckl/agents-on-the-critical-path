@@ -192,6 +192,17 @@ def message_type_case(
 class TestSampleMessageTypeContract(template.TestMessageTypeContract):  # type: ignore[misc, valid-type]
     """Run all reusable section 11.8 checks against partner-request."""
 
+    @pytest.mark.parametrize("request_minutes", [5, 60])
+    @pytest.mark.parametrize("stage", ["dispatch", "receive", "apply"])
+    def test_expired_request(
+        self, message_type_case: Case, stage: str, request_minutes: int
+    ) -> None:  # type: ignore[valid-type]
+        """Qualify short and long request deadlines with the reusable test, section 11.8."""
+        message_type_case.expires_at = message_type_case.clock.now() + timedelta(
+            minutes=request_minutes
+        )
+        super().test_expired_request(message_type_case, stage)
+
 
 def test_cleanup_reaches_own_dead_letters(monkeypatch: pytest.MonkeyPatch) -> None:
     """Unrelated dead letters must not hide this test's messages, section 11.8."""
