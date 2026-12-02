@@ -106,6 +106,7 @@ def relay_case(
     finally:
         now = case.clock.now() + timedelta(days=1)
         with ExitStack() as cleanup:
+            cleanup.callback(_cleanup_effects, cloud_admin_sql_connections, case)
             cleanup.callback(_finish_inbox, cloud_sql_connections["exchange-relay"], case, now)
             cleanup.callback(
                 _finish_outbox,
@@ -134,6 +135,29 @@ def relay_case(
                 )
             cleanup.callback(case.local.close)
             cleanup.callback(case.cloud.close)
+
+
+def _cleanup_effects(factory: Factory, case: RelayCase) -> None:
+    connection = factory()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            "EXEC sys.sp_set_session_context @key=N'partner', @value=?", case.config.partner
+        )
+        cursor.execute(
+            "DELETE FROM xs.partner_request WHERE partner = ? AND message_id IN "
+            "(SELECT message_id FROM ops.inbox_entry WHERE source = ?)",
+            case.config.partner,
+            case.local_source,
+        )
+        cursor.execute(
+            "DELETE FROM xs.notification_request WHERE message_id IN "
+            "(SELECT message_id FROM ops.inbox_entry WHERE source = ?)",
+            case.local_source,
+        )
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def _release_inbox_lease(factory: Factory, case: RelayCase) -> None:
@@ -361,6 +385,15 @@ def test_request_receipt_apply_partition_and_duplicate(
         )[0][0]
         == 1
     )
+    _cleanup_effects(cloud_admin_sql_connections, case)
+    assert (
+        _rows(
+            relay,
+            "SELECT COUNT(*) FROM xs.partner_request WHERE message_id = ?",
+            entry.message_id,
+        )[0][0]
+        == 0
+    )
 
 
 @pytest.mark.parametrize(
@@ -430,6 +463,15 @@ def test_notification_is_applied_pending(
         "WHERE message_id = ?",
         entry.message_id,
     ) == [["HelloApprover", entry.envelope["data"]["decisionId"], "pending", 0]]
+    _cleanup_effects(cloud_admin_sql_connections, case)
+    assert (
+        _rows(
+            cloud_admin_sql_connections,
+            "SELECT COUNT(*) FROM xs.notification_request WHERE message_id = ?",
+            entry.message_id,
+        )[0][0]
+        == 0
+    )
 
 
 def test_apply_uses_one_instant_during_processing(
