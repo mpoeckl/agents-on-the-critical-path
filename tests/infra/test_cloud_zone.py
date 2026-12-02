@@ -201,6 +201,8 @@ printf 'CP_PLATFORM_VNET_ID=%s\\n' "${CP_PLATFORM_VNET_ID:-}" >> "$AZ_LOG"
 printf 'CP_RESOLVER_INBOUND_IP=%s\\n' "${CP_RESOLVER_INBOUND_IP:-}" >> "$AZ_LOG"
 printf 'CP_PRIVATE_DNS_ZONE_IDS=%s\\n' "${CP_PRIVATE_DNS_ZONE_IDS:-}" >> "$AZ_LOG"
 printf 'CP_LOG_ANALYTICS_WORKSPACE_ID=%s\\n' "${CP_LOG_ANALYTICS_WORKSPACE_ID:-}" >> "$AZ_LOG"
+printf 'CP_DEPLOY_APPS=%s\\n' "${CP_DEPLOY_APPS:-}" >> "$AZ_LOG"
+printf 'CP_CLOUD_IMAGES=%s\\n' "${CP_CLOUD_IMAGES:-}" >> "$AZ_LOG"
         query=""
 name=""
 for ((index = 1; index <= $#; index++)); do
@@ -213,6 +215,7 @@ case "$1 $2 $3" in
     elif [ "$query" = "provisioningState" ]; then
       if [ "$name" = "cp-platform" ]; then printf '%s\\n' "${AZ_PLATFORM_STATE:-Succeeded}"
       else printf '%s\\n' "${AZ_CLOUD_STATE:-Succeeded}"; fi
+    elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
     elif [ "$query" = "outputs.platformVnetId.value" ]; then printf '%s\\n' '"<platform-vnet>"'
     elif [ "$query" = "outputs.resolverInboundIp.value" ]; then printf '%s\\n' '"10.40.1.34"'
     elif [ "$query" = "outputs.privateDnsZoneIds.value" ]; then
@@ -221,6 +224,11 @@ case "$1 $2 $3" in
       printf '%s\\n' '"privatelink.openai.azure.com":"<openai-zone>",'
       printf '%s\\n' '"privatelink.cognitiveservices.azure.com":"<safety-zone>"}'
     elif [ "$query" = "outputs.logAnalyticsWorkspaceId.value" ]; then printf '%s\\n' '"<workspace>"'
+    elif [ "$query" = "outputs.serviceBusHost.value" ]; then printf '%s\\n' '"sb.example.test"'
+    elif [ "$query" = "outputs.queueIds.value" ]; then printf '%s\\n' '{"l2c-example":"<queue>"}'
+    elif [ "$query" = "outputs.registryId.value" ]; then printf '%s\\n' '"<registry>"'
+    elif [ "$query" = "outputs.registryLoginServer.value" ]; then
+      printf '%s\\n' '"registry.example.test"'
     else printf '%s\\n' '{"outputs":{"cloudVnetName":{"value":"vnet-cp-cloud-12345678"}}}'; fi
     ;;
   "stack group create")
@@ -242,6 +250,16 @@ case "$1 $2 $3" in
     ;;
   "network private-dns record-set")
     printf '%s\\n' "${AZ_DNS_RECORDS:-[]}"
+    ;;
+  "containerapp job start") printf '%s\\n' 'execution-1' ;;
+  "containerapp job execution") printf '%s\\n' "${AZ_EXECUTION_STATUS:-Succeeded}" ;;
+  "containerapp job logs")
+    printf '%s\\n' 'failed:provisioning step=connection error=RuntimeError'
+    ;;
+  "containerapp show "*) printf '%s\\n' 'revision-1' ;;
+  "containerapp revision show")
+    printf '%s' '{"properties":{"provisioningState":"Provisioned",'
+    printf '%s\\n' '"runningState":"Running","healthState":"Healthy"}}'
     ;;
   "cognitiveservices account list-deleted") printf '%s\\n' "${AZ_DELETED_AI:-[]}" ;;
   *) printf '{}\\n' ;;
@@ -265,6 +283,12 @@ values = {
     "resolverInboundIp": os.environ["CP_RESOLVER_INBOUND_IP"],
     "privateDnsZoneIds": json.loads(os.environ["CP_PRIVATE_DNS_ZONE_IDS"]),
     "logAnalyticsWorkspaceId": os.environ["CP_LOG_ANALYTICS_WORKSPACE_ID"],
+    "serviceBusHost": os.environ["CP_SERVICE_BUS_HOST"],
+    "queueIds": json.loads(os.environ["CP_QUEUE_IDS"]),
+    "registryId": os.environ["CP_REGISTRY_ID"],
+    "registryLoginServer": os.environ["CP_REGISTRY_LOGIN_SERVER"],
+    "images": json.loads(os.environ["CP_CLOUD_IMAGES"]),
+    "deployApps": json.loads(os.environ["CP_DEPLOY_APPS"]),
 }
 parameters = {"parameters": {key: {"value": value} for key, value in values.items()}}
 print(json.dumps({"parametersJson": json.dumps(parameters), "templateSpecId": None}))

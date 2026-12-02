@@ -8,6 +8,7 @@ from pathlib import Path
 
 from critical_path.core.provisioning import load_provisioning_spec
 
+from tests.infra.test_cloud_zone import fake_az as fake_az
 from tests.infra.tools import require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -199,3 +200,96 @@ def test_provisioning_spec_and_job(tmp_path: Path) -> None:
     container = job["properties"]["template"]["containers"][0]
     assert "critical_path.core.provisioning" in container["command"]
     assert "/app/config/provisioning/cloud.json" in container["command"]
+
+
+def _run_up(env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/cloud-zone-up.sh"), *arguments],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+
+
+def _release_stub(tmp_path: Path, env: dict[str, str]) -> None:
+    references = {
+        unit: f"registry.example.test/{unit}@sha256:{'a' * 64}"
+        for unit in ("workflow-host", "exchange-relay", "partner-exchange", "notification-service")
+    }
+    stub = tmp_path / "release-lookup"
+    stub.write_text(
+        f"cp_release_images() {{ printf '%s\\n' '{json.dumps(references)}'; }}\n",
+        encoding="utf-8",
+    )
+    env["BASH_ENV"] = str(stub)
+
+
+def test_missing_platform_service_outputs_refuse_deployment(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_MISSING_OUTPUT"] = "queueIds"
+    result = _run_up(env)
+    assert result.returncode == 1
+    assert "/azure platform-up" in result.stdout
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
+def test_unversioned_deploy_has_no_images_or_job(fake_az: tuple[dict[str, str], Path]) -> None:
+    env, log = fake_az
+    result = _run_up(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    assert commands.count("stack group create") == 1
+    assert "containerapp job start" not in commands
+    parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
+    assert parameters["parameters"]["images"]["value"] == {}
+    assert parameters["parameters"]["deployApps"]["value"] is False
+
+
+def test_bad_version_and_missing_release_helper_do_not_call_azure(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    for version in ("BAD-1", "123abcd-1"):
+        result = _run_up(env, version)
+        assert result.returncode == 1
+        assert not log.exists()
+    assert "without a version" in result.stdout
+
+
+def test_release_provisions_before_deploying_workers(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    first = commands.index("stack group create")
+    job = commands.index("containerapp job start")
+    wait = commands.index("containerapp job execution")
+    second = commands.index("stack group create", first + 1)
+    health = commands.index("containerapp revision show")
+    assert first < job < wait < second < health
+    assert "CP_DEPLOY_APPS=false" in commands[first:job]
+    assert "CP_DEPLOY_APPS=true" in commands[second:health]
+    assert "Healthy" in result.stdout
+    assert "sha256" not in result.stdout
+
+
+def test_failed_provisioning_never_deploys_workers(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, log = fake_az
+    _release_stub(tmp_path, env)
+    env["AZ_EXECUTION_STATUS"] = "Failed"
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 1
+    commands = log.read_text(encoding="utf-8")
+    assert commands.count("stack group create") == 1
+    assert "containerapp job logs" in commands
+    assert "Provisioning execution status: Failed" in result.stdout
+    assert "failed:provisioning step=connection error=RuntimeError" in result.stdout
