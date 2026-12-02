@@ -265,7 +265,8 @@ def test_tool_budget_reserves_candidate_provider_call() -> None:
     explore(state, DEFINITION, specification, ports, data={})
 
     assert len(model.requests) == 1
-    assert model.requests[0]["tools"] == []
+    assert "tools" not in model.requests[0]
+    assert "parallel_tool_calls" not in model.requests[0]
     assert [tool for tool, _ in ports.tools.workflow] == ["list_hello_options"]
 
 

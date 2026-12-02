@@ -366,7 +366,7 @@ def _nomination_call(
             specification,
             ports,
             messages,
-            tools=[],
+            tools=None,
             response_schema=specification.output_schemas["nomination"],
             schema_name="nomination",
         )
