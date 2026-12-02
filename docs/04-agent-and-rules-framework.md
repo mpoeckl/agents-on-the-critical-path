@@ -325,7 +325,7 @@ The rules-only flow serves three purposes:
 
 ## 4.10 Model access
 
-- Code refers to **model roles** such as `extraction`, `reasoning`, `drafting` and `embedding`. Configuration maps each role, per zone, to an endpoint, a deployment or model name, an authentication mode and limits.
+- Code refers to **model roles** such as `extraction`, `reasoning`, `drafting` and `embedding`. Configuration maps each role, per zone, to an endpoint, a deployment or model name, an authentication mode, limits and an optional sampling temperature (a change of it passes the [release gate](14-evaluation-and-governance.md#145-release-gate) like any other setting behind a model role).
 - All endpoints are **OpenAI-compatible**. Chat Completions with tool calling and structured output is the common denominator. Features that store state on the provider side (stored responses, threads, files, server-side vector stores) are not used.
 - Agent roles require a model with reliable tool calling and structured output in the languages of the use case; the evaluation confirms it per model.
 - Each model role has a **client profile**: the operation it uses (chat completions with tool calling and structured output, or embeddings), the JSON Schema subset that its endpoints accept for structured output and tool arguments, whether tool calls are requested one at a time, and which optional request parameters its endpoints accept, such as the name of the output limit parameter and the number of embedding dimensions. The release pipeline checks output and tool schemas against the profile, and a new model or endpoint passes the profile tests before the evaluation.
