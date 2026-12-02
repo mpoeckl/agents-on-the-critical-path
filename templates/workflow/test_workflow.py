@@ -11,6 +11,12 @@ from critical_path.agents.definitions import WorkflowDefinition, load_workflow_d
 from critical_path.agents.workflow import RunResult
 
 Candidate = Mapping[str, Any]
+AgentStepOffResult = tuple[
+    RunResult,
+    Sequence[Mapping[str, Any]],
+    Sequence[tuple[str, str]],
+    Sequence[str],
+]
 
 
 @pytest.fixture
@@ -35,6 +41,12 @@ def list_candidates() -> Callable[[], tuple[Sequence[Candidate], Sequence[Candid
 def resume_with() -> Callable[[WorkflowDefinition], RunResult]:
     """Resume checkpoints written by the fixture's original workflow version."""
     raise NotImplementedError("Bind this fixture to versioned checkpoint storage.")
+
+
+@pytest.fixture
+def run_agent_step_off() -> Callable[[], AgentStepOffResult]:
+    """Run an agent definition with the agent switch off under section 4.9."""
+    raise NotImplementedError("Bind this fixture to an isolated switched-off agent run.")
 
 
 def _identity(candidate: Candidate) -> tuple[object, ...]:
@@ -116,6 +128,22 @@ class TestWorkflowContract:
         result = resume_with(changed)
         assert result.outcome == "workflow-version-changed"
         assert result.proposal is None
+
+    def test_agent_step_off_uses_provider_candidates_without_a_model_call(
+        self, run_agent_step_off: Callable[[], AgentStepOffResult]
+    ) -> None:
+        result, model_requests, events, provider_candidate_ids = run_agent_step_off()
+        assert result.outcome == "proposal"
+        assert result.proposal is not None
+        assert model_requests == []
+        assert ("run.fallback", "agent-step-off") in events, (
+            result.fallback_cause,
+            [(step.name, step.outcome) for step in result.trace],
+            events,
+        )
+        assert {option["optionId"] for option in result.proposal["options"]} == set(
+            provider_candidate_ids
+        )
 
     @pytest.mark.parametrize("missing", ["rule-set", "tool"])
     def test_unreleased_rule_set_or_tool_is_refused(

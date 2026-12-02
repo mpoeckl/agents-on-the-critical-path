@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib.util
+import shutil
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ from critical_path.agents.definitions import (
     load_workflow_definitions,
     reference,
 )
-from critical_path.agents.execution import execute_run, register_case
+from critical_path.agents.execution import AgentRuntimeConfiguration, execute_run, register_case
 from critical_path.agents.outcomes import record_outcome
 from critical_path.agents.runtime import resume, run
 from critical_path.agents.workflow import Ports, RunInput
@@ -36,6 +37,7 @@ from tool_gateway.sample_tools import REGISTRY as TOOL_REGISTRY
 
 from tests.integration.decision_test_support import seed_hello_record
 from tests.integration.workflow_test_support import WorkflowServices
+from tests.model_double import ScriptedModel
 from tests.unit.agents.test_workflow import Rules, Snapshots, Submitter, Tools
 
 pytestmark = pytest.mark.integration
@@ -63,7 +65,10 @@ def _registered_case(units: Connections, object_id: str) -> str:
     clock = SystemClock()
     source = f"urn:test:workflow-template:{uuid4().hex}"
     message_id = new_id(IdPrefix.MESSAGE)
-    message = {"messageId": message_id}
+    message = {
+        "messageId": message_id,
+        "data": {"sender": "example-sender", "note": "Example input"},
+    }
     boundary = units["boundary-gateway"]()
     try:
         inbox.receive(
@@ -117,9 +122,16 @@ def _registered_case(units: Connections, object_id: str) -> str:
         connection.close()
 
 
-def _execute(services: WorkflowServices, units: Connections, object_id: str) -> Any:
-    definition = services.definitions[("hello-request", 1)]
-    case_id = _registered_case(units, object_id)
+def _execute(
+    services: WorkflowServices,
+    units: Connections,
+    object_id: str,
+    version: int = 1,
+    case_id: str | None = None,
+) -> Any:
+    definition = services.definitions[("hello-request", version)]
+    if case_id is None:
+        case_id = _registered_case(units, object_id)
     return execute_run(
         unit="workflow-host",
         connection_factory=services.connection_factory,
@@ -130,6 +142,15 @@ def _execute(services: WorkflowServices, units: Connections, object_id: str) -> 
         case_id=case_id,
         subjects=[object_id],
         clock=SystemClock(),
+        agent_runtime=(
+            AgentRuntimeConfiguration(
+                agents=services.agents,
+                model_clients=services.model_clients,
+                tool_declarations=services.tool_declarations,
+            )
+            if definition.agent is not None
+            else None
+        ),
         checkpoint_storage_factory=lambda run_id, workflow: SqlCheckpointStorage(
             services.connection_factory, run_id=run_id, workflow=workflow
         ),
@@ -289,6 +310,116 @@ def resume_with(
 
 class TestHelloWorkflowTemplate(template_tests.TestWorkflowContract):
     """Apply the reusable workflow suite to the released hello workflow."""
+
+
+@pytest.fixture
+def run_agent_step_off(
+    tmp_path: Path,
+    workflow_services: Callable[..., WorkflowServices],
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> Callable[[], template_tests.AgentStepOffResult]:
+    """Run a temporary agent workflow with its shared switch safely restored."""
+    config = tmp_path / "agent-config"
+    shutil.copytree(ROOT / "config", config)
+    agent = yaml.safe_load((config / "agents/hello-explorer-1.yaml").read_text(encoding="utf-8"))
+    agent["agent"] = "workflow-template-agent"
+    agent["tools"] = ["get_reference_record"]
+    (config / "agents/workflow-template-agent-1.yaml").write_text(
+        yaml.safe_dump(agent), encoding="utf-8"
+    )
+    workflow = yaml.safe_load(
+        (config / "workflows/hello-request-1.yaml").read_text(encoding="utf-8")
+    )
+    workflow.update(version=2, agent="workflow-template-agent@1")
+    (config / "workflows/hello-request-2.yaml").write_text(
+        yaml.safe_dump(workflow), encoding="utf-8"
+    )
+    model = ScriptedModel()
+    services = workflow_services("workflow-host", config, model)
+
+    def execute() -> template_tests.AgentStepOffResult:
+        object_id = f"workflow-template-agent-off:{uuid4().hex}"
+        candidate_options = (("PROVIDER-A", 6), ("PROVIDER-B", 9))
+        seed_hello_record(sql_connections, object_id, options=candidate_options)
+        case_id = _registered_case(unit_sql_connections, object_id)
+        connection = sql_connections()
+        try:
+            original = (
+                connection.cursor()
+                .execute(
+                    "SELECT agent_step, r3, intake, suspended, updated_at "
+                    "FROM ops.[switch] WHERE decision_type_id = ?",
+                    "hello-decision",
+                )
+                .fetchone()
+            )
+            if original is None:
+                defaults = services.decision_types[("hello-decision", 1)]["switches"]
+                connection.cursor().execute(
+                    "INSERT INTO ops.[switch] "
+                    "(agent_step, r3, intake, suspended, updated_at, decision_type_id) "
+                    "VALUES (0, ?, ?, ?, SYSUTCDATETIME(), ?)",
+                    defaults["r3"],
+                    defaults["intake"],
+                    defaults["suspended"],
+                    "hello-decision",
+                )
+            else:
+                connection.cursor().execute(
+                    "UPDATE ops.[switch] SET agent_step = 0 WHERE decision_type_id = ?",
+                    "hello-decision",
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
+        try:
+            result = _execute(services, unit_sql_connections, object_id, version=2, case_id=case_id)
+            connection = sql_connections()
+            try:
+                events = [
+                    (str(row[0]), str(row[1]))
+                    for row in connection.cursor()
+                    .execute(
+                        "SELECT event_type, outcome FROM log.audit_record "
+                        "WHERE case_id = ? AND event_type = 'run.fallback'",
+                        case_id,
+                    )
+                    .fetchall()
+                ]
+            finally:
+                connection.close()
+            return result, model.requests, events, [option_id for option_id, _ in candidate_options]
+        finally:
+            connection = sql_connections()
+            try:
+                cursor = connection.cursor()
+                if original is None:
+                    cursor.execute(
+                        "DELETE FROM ops.[switch] WHERE decision_type_id = ?",
+                        "hello-decision",
+                    )
+                else:
+                    cursor.execute(
+                        "UPDATE ops.[switch] SET agent_step = ?, r3 = ?, intake = ?, "
+                        "suspended = ?, updated_at = ? WHERE decision_type_id = ?",
+                        *original,
+                        "hello-decision",
+                    )
+                connection.commit()
+                restored = cursor.execute(
+                    "SELECT agent_step, r3, intake, suspended, updated_at "
+                    "FROM ops.[switch] WHERE decision_type_id = ?",
+                    "hello-decision",
+                ).fetchone()
+                assert (
+                    (restored is None) if original is None else tuple(restored) == tuple(original)
+                )
+            finally:
+                connection.close()
+
+    return execute
 
 
 def test_workflow_template_loads_with_released_configuration(
