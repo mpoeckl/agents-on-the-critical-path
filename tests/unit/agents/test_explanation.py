@@ -194,8 +194,9 @@ def test_free_number_is_repaired_once_and_second_invalid_is_recorded() -> None:
         explain_with_agent(state, DEFINITION, SPECIFICATION, ports, excerpts=Excerpts())
 
     assert len(model.requests) == 4
-    repair = json.loads(model.requests[-1]["messages"][-1]["content"][6:-7])
+    repair = json.loads(model.requests[-1]["messages"][-1]["content"].split("<data>", 1)[1][:-7])
     assert repair == {
+        "failedChecks": [{"code": "number-in-text", "optionId": "option-a"}],
         "outcome": "output-invalid",
         "output": _answer(("option-a", "Cost is 6.", [])),
     }

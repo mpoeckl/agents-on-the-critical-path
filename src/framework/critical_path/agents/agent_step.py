@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator, ValidationError  # type: ignore[imp
 
 from critical_path.agents.definitions import WorkflowDefinition
 from critical_path.agents.narrowing import narrow_schema
-from critical_path.agents.prompts import assemble, declarations, tool_result
+from critical_path.agents.prompts import assemble, declarations, repair_message, tool_result
 from critical_path.agents.specifications import AgentSpecification
 from critical_path.agents.workflow import Ports, candidates
 from critical_path.core.clock import parse_utc_timestamp
@@ -341,23 +341,42 @@ def _parse_nomination(
     specification: AgentSpecification,
     valid_sources: list[str],
     valid_options: set[str] | None,
+    excluded_options: set[str] | None = None,
 ) -> list[dict[str, Any]] | None:
-    if not isinstance(content, str):
+    if nomination_checks(content, specification, valid_sources, valid_options, excluded_options):
         return None
+    return cast(list[dict[str, Any]], json.loads(cast(str, content))["candidates"])
+
+
+def nomination_checks(
+    content: object,
+    specification: AgentSpecification,
+    valid_sources: list[str],
+    valid_options: set[str] | None,
+    excluded_options: set[str] | None = None,
+) -> list[dict[str, str]]:
+    """Report nomination failures without trusting output instructions under section 4.4."""
+    if not isinstance(content, str):
+        return [{"code": "schema"}]
     try:
         answer = json.loads(content)
         Draft202012Validator(specification.output_schemas["nomination"]).validate(answer)
     except (json.JSONDecodeError, TypeError, ValidationError):
-        return None
+        return [{"code": "schema"}]
     candidates_raw = answer["candidates"]
     option_ids = [candidate["optionId"] for candidate in candidates_raw]
     if len(set(option_ids)) != len(option_ids):
-        return None
-    if any(source not in valid_sources for item in candidates_raw for source in item["sources"]):
-        return None
-    if valid_options is not None and any(item not in valid_options for item in option_ids):
-        return None
-    return cast(list[dict[str, Any]], candidates_raw)
+        return [{"code": "schema"}]
+    checks = []
+    for item in candidates_raw:
+        option_id = item["optionId"]
+        if any(source not in valid_sources for source in item["sources"]):
+            checks.append({"code": "source-not-retrieved", "optionId": option_id})
+        if excluded_options and option_id in excluded_options:
+            checks.append({"code": "evaluated-option", "optionId": option_id})
+        if valid_options is not None and option_id not in valid_options:
+            checks.append({"code": "unknown-option", "optionId": option_id})
+    return checks
 
 
 def _nomination_call(
@@ -403,41 +422,31 @@ def _nomination_call(
             schema_name="nomination",
         )
         interaction_hashes.append(response["interactionHash"])
-        option_ids = _parse_nomination(
+        checks = nomination_checks(
             response.get("content"),
             specification,
             valid_sources,
             None,
+            excluded_options,
         )
-        if (
-            option_ids is not None
-            and excluded_options
-            and any(item["optionId"] in excluded_options for item in option_ids)
-        ):
-            option_ids = None
         valid_options: set[str] | None = None
-        if option_ids is not None and load_candidates:
-            _load_candidate_pool(state, definition, specification, ports)
+        if not checks:
+            if load_candidates:
+                _load_candidate_pool(state, definition, specification, ports)
             valid_options = _candidate_option_ids(state)
-            if any(item["optionId"] not in valid_options for item in option_ids):
-                option_ids = None
-        elif option_ids is not None:
-            valid_options = _candidate_option_ids(state)
-            if any(item["optionId"] not in valid_options for item in option_ids):
-                option_ids = None
-        if option_ids is not None:
-            return option_ids
+            checks = nomination_checks(
+                response.get("content"),
+                specification,
+                valid_sources,
+                valid_options,
+                excluded_options,
+            )
+        if not checks:
+            return cast(list[dict[str, Any]], json.loads(response["content"])["candidates"])
         if attempt == 1:
             ports.records.record("output.invalid", "output-invalid")
             raise AgentStepFailed("output-invalid")
-        messages.append(
-            {
-                "role": "user",
-                "content": assemble(
-                    "", {"output": response.get("content"), "outcome": "output-invalid"}
-                )[1]["content"],
-            }
-        )
+        messages.append(repair_message(response.get("content"), checks))
     raise AgentStepFailed("output-invalid")
 
 

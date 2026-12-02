@@ -12,6 +12,50 @@ from critical_path.core.canonical import canonical_json
 from critical_path.core.configuration import load_yaml
 from critical_path.models import ClientProfile, check_schema
 
+_REPAIR_CHECKS = {
+    "schema": "The output does not match the response format.",
+    "unknown-option": "Nominate only option IDs that the data lists.",
+    "evaluated-option": (
+        "In a second round, nominate only options that were not evaluated before; "
+        "an empty list of candidates is a valid answer."
+    ),
+    "source-not-retrieved": "Name only source IDs of records returned in this run, copied exactly.",
+    "rationale-set": "Give exactly one rationale for each option of the data.",
+    "number-in-text": (
+        "Write no number in a text; refer to a value only as {{value:<name>}} "
+        "with the name of one of that option's values."
+    ),
+    "unknown-value": "Refer only to value names that the option lists.",
+    "citation-not-retrieved": (
+        "Cite only source IDs of records returned in this run, copied exactly, "
+        "without prefixes or suffixes."
+    ),
+}
+
+
+def failed_checks_outcome(checks: list[dict[str, str]]) -> str:
+    """Keep citation-only failures distinct from invalid output under section 4.4."""
+    return (
+        "citations-failed"
+        if checks and all(check["code"] == "citation-not-retrieved" for check in checks)
+        else "output-invalid"
+    )
+
+
+def repair_message(output: object, checks: list[dict[str, str]]) -> dict[str, str]:
+    """Keep fixed repair instructions apart from untrusted output under section 4.11."""
+    codes = dict.fromkeys(check["code"] for check in checks)
+    text = "The previous output failed the listed checks.\n"
+    text += "\n".join(_REPAIR_CHECKS[code] for code in codes)
+    text += "\nReturn the complete corrected output in the same format.\n"
+    return {
+        "role": "user",
+        "content": text
+        + _data_element(
+            {"output": output, "outcome": failed_checks_outcome(checks), "failedChecks": checks}
+        ),
+    }
+
 
 def _data_element(value: object) -> str:
     """Encode untrusted JSON inside a closed data element under section 4.11."""
