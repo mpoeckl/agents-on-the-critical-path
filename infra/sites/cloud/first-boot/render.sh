@@ -59,7 +59,7 @@ def hostname(name, value, port=False):
         invalid(name)
 
 matches("SITE_RUN", r"r[0-9a-f]{6}")
-matches("SITE_CLUSTER_NAME", r"[a-zA-Z0-9][a-zA-Z0-9-]{0,62}")
+matches("SITE_CLUSTER_NAME", r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 matches("SITE_RESOURCE_GROUP", r"(?:[a-zA-Z0-9_().-]{0,89}[a-zA-Z0-9_()-])")
 matches("SITE_LOCATION", r"[a-zA-Z0-9]{1,64}")
 guid("SITE_SUBSCRIPTION_ID")
@@ -67,6 +67,8 @@ guid("SITE_TENANT_ID")
 hostname("SITE_REGISTRY", values["SITE_REGISTRY"], port=True)
 matches("SITE_REGISTRY_TOKEN", r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 matches("SITE_KEY_VAULT_NAME", r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{1,22}[a-zA-Z0-9])")
+if "--" in values["SITE_KEY_VAULT_NAME"]:
+    invalid("SITE_KEY_VAULT_NAME")
 matches("SITE_REGISTRY_SECRET", r"[a-zA-Z0-9-]{1,127}")
 matches("SITE_IDENTITY_MODE", r"certificate|workload-identity")
 certificate = values["SITE_IDENTITY_MODE"] == "certificate"
@@ -85,6 +87,14 @@ for label in labels:
         re.ASCII,
     ):
         invalid("SITE_NODE_LABELS")
+    key = label.split("=", 1)[0]
+    if "/" in key:
+        prefix = key.split("/", 1)[0]
+        if len(prefix) > 253 or any(
+            not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+            for part in prefix.split(".")
+        ):
+            invalid("SITE_NODE_LABELS")
 
 sql = values["SITE_SQL_ENDPOINT"].rsplit(",", 1)
 if len(sql) != 2 or not sql[1].isascii() or not sql[1].isdigit() or not 1 <= int(sql[1]) <= 65535:

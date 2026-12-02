@@ -63,6 +63,7 @@ def test_missing_setting_is_refused_without_document(renderer: Path, name: str) 
     [
         ("SITE_RUN", "invalid"),
         ("SITE_CLUSTER_NAME", "bad/name"),
+        ("SITE_CLUSTER_NAME", "bad-"),
         ("SITE_RESOURCE_GROUP", "bad/group"),
         ("SITE_LOCATION", "west europe"),
         ("SITE_SUBSCRIPTION_ID", "invalid"),
@@ -70,10 +71,12 @@ def test_missing_setting_is_refused_without_document(renderer: Path, name: str) 
         ("SITE_REGISTRY", "https://registry.azurecr.io"),
         ("SITE_REGISTRY_TOKEN", "bad token"),
         ("SITE_KEY_VAULT_NAME", "bad/name"),
+        ("SITE_KEY_VAULT_NAME", "bad--vault"),
         ("SITE_REGISTRY_SECRET", "bad/name"),
         ("SITE_IDENTITY_MODE", "unknown"),
         ("SITE_EXCHANGE_CERTIFICATE_SECRET", "bad/name"),
         ("SITE_NODE_LABELS", "bad label"),
+        ("SITE_NODE_LABELS", "bad..domain/name=true"),
         ("SITE_SQL_ENDPOINT", "host,99999"),
         ("SITE_EXCHANGE_NAMESPACE", "bad/name"),
         ("SITE_PRIVATE_ENDPOINT_PREFIX", "10.40.0.1/24"),
@@ -123,3 +126,26 @@ def test_certificate_mode_requires_certificate_settings(renderer: Path, name: st
     assert result.returncode != 0
     assert not result.stdout
     assert result.stderr == f"first-boot: invalid {name}\n"
+
+
+def test_certificate_mode_renders_valid_settings(renderer: Path) -> None:
+    settings = SETTINGS | {
+        "SITE_IDENTITY_MODE": "certificate",
+        "SITE_EXCHANGE_CERTIFICATE_SECRET": "exchange-certificate",
+        "SITE_GATEWAY_CLIENT_ID": "33333333-3333-3333-3333-333333333333",
+        "SITE_GATEWAY_TENANT_ID": "44444444-4444-4444-4444-444444444444",
+    }
+    result = render(renderer, settings)
+    assert result.returncode == 0, result.stderr
+    files = yaml.safe_load(result.stdout)["write_files"]
+    content = next(entry["content"] for entry in files if entry["path"].endswith("/settings"))
+    assert "SITE_IDENTITY_MODE=certificate\n" in content
+    assert "SITE_EXCHANGE_CERTIFICATE_SECRET=exchange-certificate\n" in content
+
+
+def test_renderer_refuses_missing_script_without_partial_output(renderer: Path) -> None:
+    renderer.with_name("site-secrets.sh").unlink()
+    result = render(renderer, SETTINGS)
+    assert result.returncode != 0
+    assert not result.stdout
+    assert result.stderr == "first-boot: renderer unavailable\n"
