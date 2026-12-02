@@ -16,6 +16,7 @@ class ClientProfile:
     schema_subset: frozenset[str]
     parallel_tool_calls: bool
     output_limit_parameter: str | None
+    dimensions_parameter: bool = False
 
 
 def load_profiles(directory: str | Path) -> dict[str, ClientProfile]:
@@ -31,6 +32,7 @@ def load_profiles(directory: str | Path) -> dict[str, ClientProfile]:
             "schemaSubset",
             "parallelToolCalls",
             "outputLimitParameter",
+            "dimensionsParameter",
         }
         if set(raw) - allowed or not isinstance(raw.get("profile"), str) or not raw["profile"]:
             raise ValueError("Invalid model profile")
@@ -44,8 +46,11 @@ def load_profiles(directory: str | Path) -> dict[str, ClientProfile]:
             raise ValueError("Invalid model profile")
         parallel = raw.get("parallelToolCalls", False)
         output_limit = raw.get("outputLimitParameter")
-        if not isinstance(parallel, bool) or (
-            output_limit is not None and not isinstance(output_limit, str)
+        dimensions_parameter = raw.get("dimensionsParameter", False)
+        if (
+            not isinstance(parallel, bool)
+            or not isinstance(dimensions_parameter, bool)
+            or (output_limit is not None and not isinstance(output_limit, str))
         ):
             raise ValueError("Invalid model profile")
         profile = ClientProfile(
@@ -54,6 +59,7 @@ def load_profiles(directory: str | Path) -> dict[str, ClientProfile]:
             schema_subset=frozenset(schema_subset),
             parallel_tool_calls=parallel,
             output_limit_parameter=output_limit,
+            dimensions_parameter=dimensions_parameter,
         )
         if profile.name in profiles:
             raise ValueError("Duplicate model profile")

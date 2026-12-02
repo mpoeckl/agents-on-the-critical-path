@@ -173,11 +173,13 @@ class EmbeddingModel:
     def __init__(
         self,
         role: ModelRole,
+        profile: ClientProfile,
         client: OpenAI,
         *,
         owns_client: bool,
     ) -> None:
         self._role = role
+        self._profile = profile
         self._client = client
         self._owns_client = owns_client
 
@@ -204,12 +206,14 @@ class EmbeddingModel:
             if remaining <= 0:
                 raise ModelCallError("model-unavailable")
             try:
-                response = self._client.embeddings.create(
-                    model=self._role.model,
-                    input=texts,
-                    dimensions=self._role.dimensions,
-                    timeout=remaining,
-                )
+                request: dict[str, Any] = {
+                    "model": self._role.model,
+                    "input": texts,
+                    "timeout": remaining,
+                }
+                if self._profile.dimensions_parameter:
+                    request["dimensions"] = self._role.dimensions
+                response = self._client.embeddings.create(**request)
                 break
             except APITimeoutError as error:
                 if isinstance(error.__cause__, (httpx.ConnectTimeout, httpx.PoolTimeout)):
@@ -267,7 +271,7 @@ def create_embedding_model(
     if role.profile != profile.name or profile.operation != "embeddings" or role.dimensions is None:
         raise ValueError("Model role and client profile do not match")
     client, owns = _openai_client(role, token_path, http_client)
-    return EmbeddingModel(role, client, owns_client=owns)
+    return EmbeddingModel(role, profile, client, owns_client=owns)
 
 
 def _openai_client(

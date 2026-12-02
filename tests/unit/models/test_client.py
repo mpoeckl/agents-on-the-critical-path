@@ -267,3 +267,37 @@ def test_embeddings_have_expected_dimension_and_finite_values() -> None:
     assert all(len(vector) == 384 for vector in vectors)
     assert all(math.isfinite(value) for vector in vectors for value in vector)
     assert sum(left * right for left, right in zip(*vectors, strict=True)) > 0.5
+    assert "dimensions" not in script.requests[0]
+
+
+def test_embedding_dimensions_parameter_is_sent_when_profile_requests_it() -> None:
+    script = ScriptedModel()
+    model = create_embedding_model(
+        _ROLES["embedding"],
+        replace(_PROFILES["embeddings-v1"], dimensions_parameter=True),
+        http_client=script.client(),
+    )
+    model.embed(["text"])
+    assert script.requests[0]["dimensions"] == 384
+
+
+def test_embedding_with_wrong_vector_length_is_unavailable() -> None:
+    def short_vector(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "data": [{"object": "embedding", "index": 0, "embedding": [0.1] * 383}],
+                "model": "test-model",
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            },
+        )
+
+    model = create_embedding_model(
+        _ROLES["embedding"],
+        _PROFILES["embeddings-v1"],
+        http_client=httpx.Client(transport=httpx.MockTransport(short_vector)),
+    )
+    with pytest.raises(ModelCallError) as error:
+        model.embed(["text"])
+    assert error.value.code == "model-unavailable"

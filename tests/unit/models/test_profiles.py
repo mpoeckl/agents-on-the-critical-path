@@ -10,6 +10,15 @@ def test_loads_profiles() -> None:
     profiles = load_profiles(_ROOT / "config" / "models" / "profiles")
     assert profiles["chat-tools-structured-v1"].parallel_tool_calls is False
     assert profiles["embeddings-v1"].operation == "embeddings"
+    assert profiles["embeddings-v1"].dimensions_parameter is False
+
+
+def test_loads_dimensions_parameter_from_profile(tmp_path: Path) -> None:
+    (tmp_path / "dimensions.yaml").write_text(
+        "profile: dimensions\noperation: embeddings\ndimensionsParameter: true\n",
+        encoding="utf-8",
+    )
+    assert load_profiles(tmp_path)["dimensions"].dimensions_parameter is True
 
 
 def test_check_schema_accepts_nested_agent_schema() -> None:
