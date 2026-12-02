@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from tests.integration.decision_test_support import seed_protocol_record
+from tests.integration.decision_test_support import agent_specifications, seed_protocol_record
 from tests.integration.test_operational_decisions import _approve_and_hand_off, _protocol_submission
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -469,6 +469,7 @@ def test_hidden_citation_masks_proposal_content_and_blocks_eligibility(
             run_id=run_id,
             submission=submission,
             decision_types=decision_types,
+            agents=agent_specifications(),
             contracts_dir=ROOT / "contracts",
             writer=AuditWriter(SystemClock()),
             clock=SystemClock(),
@@ -620,6 +621,7 @@ def _create_proposed_decision(
             run_id=run_id,
             submission=submission,
             decision_types=decision_types,
+            agents=agent_specifications(),
             contracts_dir=ROOT / "contracts",
             writer=AuditWriter(SystemClock()),
             clock=SystemClock(),
