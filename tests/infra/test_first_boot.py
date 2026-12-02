@@ -111,6 +111,13 @@ def test_renderer_produces_cloud_init_with_protected_settings(renderer: Path) ->
     assert document["runcmd"] == [["bash", "/opt/critical-path/first-boot.sh"]]
 
 
+def test_identical_settings_produce_identical_cloud_init(renderer: Path) -> None:
+    first = render(renderer, SETTINGS)
+    second = render(renderer, SETTINGS)
+    assert first.returncode == second.returncode == 0
+    assert first.stdout == second.stdout
+
+
 @pytest.mark.parametrize(
     "name",
     ["SITE_EXCHANGE_CERTIFICATE_SECRET", "SITE_GATEWAY_CLIENT_ID", "SITE_GATEWAY_TENANT_ID"],
