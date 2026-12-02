@@ -87,17 +87,6 @@ def module_template(resources: list[dict[str, Any]], name: str) -> dict[str, Any
     return deployment["properties"]["template"]
 
 
-def module_values(parameter: dict[str, Any]) -> list[Any]:
-    """Values of a module parameter: its literal list, or the input of its copy loop."""
-    if "copy" in parameter:
-        loops = parameter["copy"]
-        assert len(loops) == 1
-        assert loops[0]["name"] == "value"
-        return [loops[0]["input"]]
-    value = parameter["value"]
-    return value if isinstance(value, list) else [value]
-
-
 def platform_test_parameters() -> dict[str, Any]:
     result = subprocess.run(
         [
@@ -170,24 +159,20 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
     }
     # The queues are a loop over the manifest that servicebus.bicep loads with loadJsonContent.
     assert manifest in module_template(resources, "platform-servicebus")["variables"].values()
-    expected_queues = {queue["name"]: queue for queue in manifest}
-    queues = module_values(servicebus["queues"])
-    for queue in queues:
-        if isinstance(queue["name"], str) and queue["name"].startswith("["):
-            for key in ("name", "requiresSession", "defaultMessageTimeToLive"):
-                assert "queues" in queue[key]
-        else:
-            expected = expected_queues[queue["name"]]
-            assert queue["defaultMessageTimeToLive"] == expected["defaultMessageTimeToLive"]
-            assert queue["requiresSession"] is expected["requiresSession"]
-        assert queue["requiresDuplicateDetection"] is True
-        assert queue["duplicateDetectionHistoryTimeWindow"] == "PT10M"
-        assert queue["maxDeliveryCount"] == 5
-        assert queue["lockDuration"] == "PT1M"
-        assert queue["deadLetteringOnMessageExpiration"] is True
-        assert queue["enablePartitioning"] is False
-        assert not queue.get("forwardTo")
-        assert not queue.get("forwardDeadLetteredMessagesTo")
+    queue_copy = servicebus["queues"]["copy"][0]
+    assert queue_copy["name"] == "value"
+    queue_input = queue_copy["input"]
+    assert "queues" in queue_input["name"]
+    assert "queues" in queue_input["requiresSession"]
+    assert "queues" in queue_input["defaultMessageTimeToLive"]
+    assert queue_input["requiresDuplicateDetection"] is True
+    assert queue_input["duplicateDetectionHistoryTimeWindow"] == "PT10M"
+    assert queue_input["maxDeliveryCount"] == 5
+    assert queue_input["lockDuration"] == "PT1M"
+    assert queue_input["deadLetteringOnMessageExpiration"] is True
+    assert queue_input["enablePartitioning"] is False
+    assert not queue_input.get("forwardTo")
+    assert not queue_input.get("forwardDeadLetteredMessagesTo")
 
     registry = deployment_parameters(resources, "platform-registry-resource-")
     assert registry["acrSku"]["value"] == "Premium"
