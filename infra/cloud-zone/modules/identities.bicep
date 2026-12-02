@@ -42,18 +42,6 @@ module identities 'br:mcr.microsoft.com/bicep/avm/res/managed-identity/user-assi
   }
 ]
 
-var identityEntries = [
-  for (unit, index) in units: {
-    key: unit
-    value: {
-      name: identities[index]!.outputs.name
-      clientId: identities[index]!.outputs.clientId
-      principalId: identities[index]!.outputs.principalId
-      id: identities[index]!.outputs.resourceId
-    }
-  }
-]
-
 resource openAi 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
   name: last(split(openAiAccountId, '/'))
 }
@@ -126,4 +114,29 @@ resource queueRoles 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
   }
 ]
 
-output unitIdentities object = mode == 'identities' ? toObject(identityEntries, entry => entry.key, entry => entry.value) : {}
+output unitIdentities object = mode == 'identities' ? {
+  'workflow-host': {
+    name: identities[0]!.outputs.name
+    clientId: identities[0]!.outputs.clientId
+    principalId: identities[0]!.outputs.principalId
+    id: identities[0]!.outputs.resourceId
+  }
+  'exchange-relay': {
+    name: identities[1]!.outputs.name
+    clientId: identities[1]!.outputs.clientId
+    principalId: identities[1]!.outputs.principalId
+    id: identities[1]!.outputs.resourceId
+  }
+  'partner-exchange': {
+    name: identities[2]!.outputs.name
+    clientId: identities[2]!.outputs.clientId
+    principalId: identities[2]!.outputs.principalId
+    id: identities[2]!.outputs.resourceId
+  }
+  'notification-service': {
+    name: identities[3]!.outputs.name
+    clientId: identities[3]!.outputs.clientId
+    principalId: identities[3]!.outputs.principalId
+    id: identities[3]!.outputs.resourceId
+  }
+} : {}

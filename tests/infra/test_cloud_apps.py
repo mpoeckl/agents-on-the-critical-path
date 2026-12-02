@@ -102,6 +102,15 @@ def test_identity_roles_are_scoped_to_resources() -> None:
     )
     assert result.returncode == 0, result.stderr
     template = json.loads(result.stdout)
+    assert template["variables"]["units"] == [
+        "workflow-host",
+        "exchange-relay",
+        "partner-exchange",
+        "notification-service",
+    ]
+    unit_identities = json.dumps(template["outputs"]["unitIdentities"])
+    for unit in template["variables"]["units"]:
+        assert unit in unit_identities
     resources = template["resources"]
     if isinstance(resources, dict):
         resources = list(resources.values())
