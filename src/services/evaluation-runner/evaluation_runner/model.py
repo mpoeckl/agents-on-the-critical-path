@@ -185,3 +185,29 @@ def load_set(path: Path) -> EvaluationSet:
     evaluation_set = EvaluationSet.model_validate(data)
     validate_set(evaluation_set)
     return evaluation_set
+
+
+def select_cases(evaluation_set: EvaluationSet, case_ids: list[str]) -> EvaluationSet:
+    """Keep requested cases in set order and valid twins, section 14.3."""
+    selected = set(case_ids)
+    if len(selected) != len(case_ids) or selected - {case.id for case in evaluation_set.cases}:
+        raise ValueError("refused:unknown-case")
+    cases = [
+        case.model_copy(update={"twin_of": None})
+        if case.twin_of not in selected
+        else case.model_copy(deep=True)
+        for case in evaluation_set.cases
+        if case.id in selected
+    ]
+    reduced = evaluation_set.model_copy(deep=True, update={"cases": cases})
+    validate_set(reduced)
+    return reduced
+
+
+def with_repeats(evaluation_set: EvaluationSet, repeats: int) -> EvaluationSet:
+    """Change the number of evaluation repetitions within the diagnostic limit, section 14.3."""
+    if not isinstance(repeats, int) or isinstance(repeats, bool) or not 1 <= repeats <= 5:
+        raise ValueError("refused:invalid-repeats")
+    repeated = evaluation_set.model_copy(deep=True, update={"repeats": repeats})
+    validate_set(repeated)
+    return repeated

@@ -95,7 +95,7 @@ def configure(
         raise ValueError("Invalid telemetry resource configuration")
     resource = Resource(resource_attributes)
     base = collector_endpoint.rstrip("/")
-    metric_exporter = OTLPMetricExporter(endpoint=f"{base}/v1/metrics")
+    disabled = os.environ.get("OTEL_SDK_DISABLED", "").lower() == "true"
 
     # The counter and its exporter share the meter provider. The reference is set
     # before the periodic reader can perform its first collection.
@@ -107,10 +107,20 @@ def configure(
 
     counter = _Counter()
     filtering = Filter(allowlist, counter)
-    reader = PeriodicExportingMetricReader(FilteringMetricExporter(metric_exporter, filtering))
+    readers = (
+        []
+        if disabled
+        else [
+            PeriodicExportingMetricReader(
+                FilteringMetricExporter(
+                    OTLPMetricExporter(endpoint=f"{base}/v1/metrics"), filtering
+                )
+            )
+        ]
+    )
     meter_provider = MeterProvider(
         resource=resource,
-        metric_readers=[reader],
+        metric_readers=readers,
         views=[View(instrument_name="*", attribute_keys=set(allowlist.attributes))],
     )
     counter.counter = meter_provider.get_meter("critical_path").create_counter(
@@ -118,18 +128,20 @@ def configure(
     )
     tracer_provider = TracerProvider(resource=resource, meter_provider=meter_provider)
     tracer_provider.add_span_processor(_SpanCorrelation())
-    tracer_provider.add_span_processor(
-        BatchSpanProcessor(
-            FilteringSpanExporter(OTLPSpanExporter(endpoint=f"{base}/v1/traces"), filtering)
+    if not disabled:
+        tracer_provider.add_span_processor(
+            BatchSpanProcessor(
+                FilteringSpanExporter(OTLPSpanExporter(endpoint=f"{base}/v1/traces"), filtering)
+            )
         )
-    )
     logger_provider = LoggerProvider(resource=resource, meter_provider=meter_provider)
     logger_provider.add_log_record_processor(_LogCorrelation())
-    logger_provider.add_log_record_processor(
-        BatchLogRecordProcessor(
-            FilteringLogExporter(OTLPLogExporter(endpoint=f"{base}/v1/logs"), filtering)
+    if not disabled:
+        logger_provider.add_log_record_processor(
+            BatchLogRecordProcessor(
+                FilteringLogExporter(OTLPLogExporter(endpoint=f"{base}/v1/logs"), filtering)
+            )
         )
-    )
     propagate.set_global_textmap(TraceparentPropagator())
     trace.set_tracer_provider(tracer_provider)
     metrics.set_meter_provider(meter_provider)
