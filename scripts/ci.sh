@@ -15,6 +15,12 @@ if [ -f pyproject.toml ]; then
   uv run mypy src/framework src/services
   uv run pytest -m "not integration and not model" -q
 
+  if find infra -type f ! -name README.md -print -quit | grep -q . ||
+    find deploy -type f ! -name README.md ! -path 'deploy/inner-loop/*' -print -quit | grep -q .; then
+    bash scripts/install-tools.sh
+    bash scripts/check-infra.sh
+  fi
+
   if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
     for service in decision-service connector-host action-executor tool-gateway workflow-host boundary-gateway exchange-relay partner-exchange notification-service; do
       echo "$service image"
