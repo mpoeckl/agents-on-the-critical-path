@@ -27,6 +27,25 @@ case's `updated_at`, insert run outcomes, trace steps and decision events, and r
 switches. The `tool-gateway` role may read runs and insert run input labels. Other
 roles have no operational-store permissions.
 
+M3 adds the following operational-store permissions:
+
+- `boundary-gateway` and `evaluation-runner` receive inbox entries. `workflow-host`
+  claims and processes them, updates their final state and holds their leases.
+- `workflow-host` inserts each case trigger with its case ID, source and message ID.
+  The database trigger copies the data class and restrictions from the inbox entry;
+  `decision-service` reads the recorded trigger.
+- `tool-gateway` reads the run's case scope and recorded input labels. It appends
+  the labels of its tool results in the same transaction as the result evidence.
+- `workflow-host` reads and writes workflow cases and checkpoints, and reads and
+  updates object watermarks and feed positions. `decision-service` records and reads
+  configuration releases.
+- `evaluation-runner` has its own role. It can write evaluation cases, inbox entries,
+  case triggers, run outcomes, traces and decision events, and use the audit and
+  evidence writer procedures. Its event types are registered in
+  `log.event_type_writer`; the event-row trigger permits the role's assigned types.
+  Migration `0020` adds the read of recorded run outcomes required for retries.
+  Migration `0019` adds the tool gateway's read of recorded run labels.
+
 Commands lock the case row first and the decision row second with `UPDLOCK,
 HOLDLOCK`, retaining both locks until the state change, audit records and events
 commit together. The event sequencer uses an exclusive application lock to assign

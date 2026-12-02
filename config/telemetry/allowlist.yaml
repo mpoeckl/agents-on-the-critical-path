@@ -45,16 +45,16 @@ span_names:
   - POST /internal/v1/connectors/changes
   - POST /internal/v1/connectors/read
   - POST /internal/v1/connectors/read-back
+  - POST /internal/v1/connectors/validate
   - POST /internal/v1/object-changes
+  - POST /internal/v1/rules/evaluations
+  - POST /internal/v1/rules/rankings
   - POST /internal/v1/runs
   - POST /internal/v1/runs/{runId}/proposals
   - POST /internal/v1/runs/{runId}/token
   - POST /internal/v1/source-changes
-  - POST /internal/v1/rules/evaluations
-  - POST /internal/v1/rules/rankings
   - POST /internal/v1/tools/{tool}
   - POST /internal/v1/validations
-  - POST /internal/v1/connectors/validate
 log_bodies:
   - cp.event
   - cp.error
@@ -184,10 +184,10 @@ attributes:
       - source-unavailable
       - state-conflict
       - tools-unavailable
+      - units-differ
       - validation
       - validation-unavailable
       - workflow-version-changed
-      - units-differ
   cp.model_role: {type: string, values: [extraction, reasoning, drafting, embedding]}
   # Register reviewed deployment references before emitting them.
   cp.model: {type: string, values: []}
@@ -240,16 +240,16 @@ attributes:
       - /internal/v1/connectors/changes
       - /internal/v1/connectors/read
       - /internal/v1/connectors/read-back
+      - /internal/v1/connectors/validate
       - /internal/v1/object-changes
+      - /internal/v1/rules/evaluations
+      - /internal/v1/rules/rankings
       - /internal/v1/runs
       - /internal/v1/runs/{runId}/proposals
       - /internal/v1/runs/{runId}/token
       - /internal/v1/source-changes
-      - /internal/v1/rules/evaluations
-      - /internal/v1/rules/rankings
       - /internal/v1/tools/{tool}
       - /internal/v1/validations
-      - /internal/v1/connectors/validate
   http.request.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
   http.response.status_code: {type: integer, minimum: 100, maximum: 599}
   http.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}

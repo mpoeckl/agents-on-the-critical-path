@@ -5,7 +5,7 @@ Runs evaluation sets through the rules-only flow and writes evaluation reports.
 | Item | Value |
 | --- | --- |
 | Zone | Local |
-| May call | Evaluation copies of data; Model endpoints; Tool gateway and run registration of its environment, with run tokens of that environment |
+| May call | Evaluation copies of data; model endpoints; its own database identity; tool gateway and run registration of its environment, with run tokens of that environment |
 | Must not call | Action interfaces; Hand-offs; Production stores |
 | Guidance | [Evaluation and governance](../../../docs/14-evaluation-and-governance.md) |
 

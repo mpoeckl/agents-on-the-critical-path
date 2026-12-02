@@ -12,7 +12,8 @@ Reads systems of record: queries, change feeds and read-back of committed change
 ## Responsibilities
 
 - Read connectors behind the connector interface
-- Change feeds through an inbox
+- Change feeds consumed by `workflow-host` through its labelled inbox
+- Reference and sender validation for candidate intake
 - Read-back for reconciliation, with commit time, author and versions of each candidate
 
 ## Sample connector
@@ -22,9 +23,9 @@ identity. Queries select object IDs and apply the organisational unit, data
 class and restrictions in the supplied access scope. Results include provenance
 and labels. The feed returns the changes after a position in bounded batches
 (500 by default), in position order, including older source versions for the
-consumer to report rather than apply. The workflow host consumes the feed for signal intake.
-Feed processing
-and its idempotent inbox belong to the consumer.
+consumer to report rather than apply. The workflow host consumes complete feed batches for signal intake and advances
+the opaque feed position only after the labelled changes are stored in its inbox.
+Feed processing and the idempotent inbox belong to the consumer.
 
 Read-back selects commits by hand-off reference or by objects and time window,
 optionally constrained by author, never by field values. It returns all records

@@ -2,8 +2,9 @@
 
 The `critical-path-framework` distribution provides the `critical_path` import package.
 The initial skeleton contains `core`, `decision_log`, `telemetry`, `security` and `service`.
-Their responsibilities and the packages planned for later milestones are listed in
-[section 15.4](../../docs/15-implementation-plan.md#154-framework-packages).
+Milestone M3 adds `rules`, `exchange` and `agents`, and extends `decisions` and
+`connectors`. Their responsibilities and the packages planned for later milestones
+are listed in [section 15.4](../../docs/15-implementation-plan.md#154-framework-packages).
 
 From the repository root, install the workspace and run its checks:
 
@@ -28,6 +29,11 @@ provides unauthenticated health and readiness endpoints. Routes must declare
 there is no implicit authorisation for supplied routers. Register each reviewed
 route template and its HTTP span name in `config/telemetry/allowlist.yaml` when
 adding a route, or the telemetry filter replaces or drops them.
+
+## Configuration
+
+`critical_path.core.configuration` loads configuration YAML with strict parsing
+and content-free errors, so configuration failures do not expose file contents.
 
 ## Decision log
 
@@ -92,8 +98,11 @@ errors propagate unchanged and must not be logged with their messages.
 ## Decisions
 
 `critical_path.decisions` implements case and decision transactions, proposal
-versioning, approval routing, run registration and the hand-off protocol. Run
-requests are taken once by `runs.open_run`; the returned signed run token binds
+versioning, approval routing, run registration and the hand-off protocol. Case
+triggers bind a case to its inbox source and message, and copy the inbox label;
+run opening records that label and refuses unlabelled runs. Configuration releases
+record the versions and applicability of released decision types, workflows and
+rule sets. Run requests are taken once by `runs.open_run`; the returned signed run token binds
 the run to its case, decision type, workflow, agent and access scope. Token
 renewal is limited to open runs without a submitted outcome or proposal. Proposal
 submission records dependency versions and the run's access scope for later
@@ -112,14 +121,41 @@ change. `events.assign_positions` assigns monotonically increasing stream
 positions to committed events; clients resume with `events.read_after`, and
 purging advances the cursor-expiry watermark.
 
+## Rules
+
+`critical_path.rules` provides the rule result model, labelled facts and accepted
+sources, generic building blocks, deterministic ranking and released rule-set
+loading. Each result preserves its rule outcome, reason and supporting facts;
+unknown or insufficient facts remain `not_assessed` rather than becoming a pass.
+Rule-set releases bind the implementation and metadata to an immutable
+identifier and version.
+
+## Exchange
+
+`critical_path.exchange.inbox` receives messages with their source, label, session
+and processing state. Its transactional fence serialises claims, leases support
+bounded retries, and exhausted entries are dead-lettered rather than silently
+discarded.
+
+## Agents
+
+`critical_path.agents` defines released workflows, including the optional
+non-binding action binding, and provides clients for the tool gateway and run
+registration. The standard workflow runs on Microsoft Agent Framework with
+checkpoint storage and guarded resumption, executes and records each step, and
+supports candidate intake and signal intake. Run outcomes and traces are stored
+with checkpoint cleanup in the outcome transaction.
+
 ## Connectors
 
 `critical_path.connectors` defines typed queries, source records, versioned
 change batches and committed-change evidence. `ConnectorClient` provides the
-HTTPS service client for reads, change-feed polling and read-back. Reads always
-carry the supplied `AccessScope`; the connector host validates the service token
-and enforces that scope. Read-back matching uses either a hand-off reference or
-an object and time window, never proposed values.
+HTTPS service client for reads, change-feed polling, read-back and reference
+validation. Reads always carry the supplied `AccessScope`; the connector host
+validates the service token and enforces that scope. Read-back matching uses
+either a hand-off reference or an object and time window, never proposed values.
+Change batches carry their label and opaque end reference; consumers receive a
+whole batch before persisting its feed position.
 
 `digests.generate_digest(cursor)` returns a database ledger digest. Store each
 digest outside the database through the `DigestStore` interface: `FileDigestStore`

@@ -18,6 +18,9 @@ Use the spelling in the decision type configuration:
 - `candidateProvider` names a deterministic tool that lists every candidate.
 - `ruleSets` lists released rule sets applied to every candidate.
 - `rankingObjective` gives the ordered criteria, ending in `option_id`.
+- `action` optionally binds a non-binding action type to option values and a
+  validity period. The runtime requests it only when its limits pass and the
+  decision type permits the action.
 
 There is one active definition per trigger and decision type. Reject definitions
 that name an unreleased decision type or rule set, or an unregistered tool. The

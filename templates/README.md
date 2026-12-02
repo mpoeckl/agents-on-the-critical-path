@@ -2,14 +2,14 @@
 
 Copy-and-adapt templates for the extension points of the framework. The connector,
 action-adapter, decision-type, rule-set, tool, workflow and evaluation-set templates are
-available. The remaining templates are planned for the implementation phase
+available. Templates not marked available are planned for later milestones
 ([extending the framework](../docs/11-extending-the-framework.md)).
 Each template contains the files to fill in, the tests that must pass and the approval that is required.
 
 | Template | Content |
 | --- | --- |
 | `use-case-canvas.md` | The questions a use case answers before any code is written, including the applicability record |
-| [`workflow/`](workflow/README.md) (available) | Workflow definition, deterministic candidate provider stub, reusable rules-only and version-change tests |
+| [`workflow/`](workflow/README.md) (available) | Workflow definition with an optional non-binding action, deterministic candidate provider stub, reusable rules-only and version-change tests |
 | `agent/` | Agent specification, prompt template, output schema, evaluation set skeleton |
 | [`tool/`](tool/README.md) (available) | Tool definition with argument and result schemas, implementation stub, reusable tests |
 | [`rule-set/`](rule-set/README.md) (available) | Capability contract, rule set implementation composed from generic building blocks, parameters, golden tests |
