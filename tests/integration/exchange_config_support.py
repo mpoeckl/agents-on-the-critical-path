@@ -21,7 +21,12 @@ class ExchangeConfiguration:
 
 
 def exchange_configuration(
-    tmp_path: Path, *, partner: str, code: str = "C-12", volume_limit: int | None = None
+    tmp_path: Path,
+    *,
+    partner: str,
+    code: str = "C-12",
+    volume_limit: int | None = None,
+    more_partners: tuple[str, ...] = (),
 ) -> ExchangeConfiguration:
     """Add test-specific release values without changing repository configuration."""
     exchange = tmp_path / "exchange"
@@ -32,10 +37,13 @@ def exchange_configuration(
 
     lists_path = releases / "code-lists.yaml"
     lists = yaml.safe_load(lists_path.read_text(encoding="utf-8"))
-    for list_name, value in (("released-partners", partner), ("released-codes", code)):
-        values = lists["codeLists"][list_name]
-        if value not in values:
-            values.append(value)
+    released_partners = lists["codeLists"]["released-partners"]
+    for recipient in (partner, *more_partners):
+        if recipient not in released_partners:
+            released_partners.append(recipient)
+    released_codes = lists["codeLists"]["released-codes"]
+    if code not in released_codes:
+        released_codes.append(code)
     lists_path.write_text(yaml.safe_dump(lists, sort_keys=False), encoding="utf-8")
 
     if volume_limit is not None:

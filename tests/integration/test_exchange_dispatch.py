@@ -86,16 +86,18 @@ def _produce(
     source: str,
     clock: ManualClock,
     *,
+    partner: str | None = None,
     expires_at: datetime = EXPIRES,
 ) -> outbox.OutboxEntry:
     reference = new_id(IdPrefix.REFERENCE)
+    recipient = partner or config.partner
     connection = factory()
     entry = outbox.produce(
         connection.cursor(),  # type: ignore[arg-type]
         catalogue=config.catalogue,
         contracts=config.contracts,
         message_type=PARTNER_TYPE,
-        record=_record(config.partner, reference),
+        record=_record(recipient, reference),
         local_objects={reference: new_id(IdPrefix.ACTION)},
         source=source,
         correlation_id=new_id(IdPrefix.CORRELATION),
@@ -334,12 +336,18 @@ def test_link_loss_retries_in_order_and_reports_outbox_age(
     config, source, clock, _ = exchange_case
     first = _produce(unit_sql_connections["workflow-host"], config, source, clock)
     clock.advance(timedelta(seconds=1))
-    other_config = exchange_configuration(tmp_path / "other", partner=new_partner())
+    other_partner = new_partner()
+    config = exchange_configuration(
+        tmp_path / "multiple-partners",
+        partner=config.partner,
+        more_partners=(other_partner,),
+    )
     second = _produce(
         unit_sql_connections["workflow-host"],
-        other_config,
+        config,
         source,
         clock,
+        partner=other_partner,
     )
     monkeypatch.setattr(dispatcher, "retry_delay_seconds", lambda attempt: 5.0)
     holder = new_id(IdPrefix.CORRELATION)
@@ -383,7 +391,7 @@ def test_link_loss_retries_in_order_and_reports_outbox_age(
     )
     assert retried.sent == 2
     _receive(cloud, [first], config.partner)
-    _receive(cloud, [second], other_config.partner)
+    _receive(cloud, [second], other_partner)
 
 
 class _CommitFailure:
