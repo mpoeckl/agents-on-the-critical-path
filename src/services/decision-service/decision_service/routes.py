@@ -439,7 +439,7 @@ def _workflows(request: Request) -> dict[tuple[str, int], WorkflowDefinition]:
 def _agents(request: Request) -> dict[tuple[str, int], AgentSpecification]:
     return cast(
         dict[tuple[str, int], AgentSpecification],
-        request.app.state.agents,
+        getattr(request.app.state, "agents", {}),
     )
 
 
@@ -2960,7 +2960,7 @@ def register_run(
             if definition is not None and workflow != f"{definition.workflow}@{definition.version}":
                 definition = None
         agent = None
-        budgets: dict[str, int] = {}
+        budgets: dict[str, object] = {}
         if definition is not None and definition.agent is not None:
             agent_name, separator, agent_version = definition.agent.rpartition("@")
             if not separator or not agent_version.isdecimal():
