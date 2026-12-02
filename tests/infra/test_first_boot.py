@@ -157,3 +157,31 @@ def test_renderer_refuses_missing_script_without_partial_output(renderer: Path) 
     assert result.returncode != 0
     assert not result.stdout
     assert result.stderr == "first-boot: renderer unavailable\n"
+
+
+def test_metadata_failure_stops_boot_without_command_output(renderer: Path, tmp_path: Path) -> None:
+    document = yaml.safe_load(render(renderer, SETTINGS).stdout)
+    settings = next(
+        entry["content"]
+        for entry in document["write_files"]
+        if entry["path"] == "/opt/critical-path/settings"
+    )
+    root = tmp_path / "node"
+    boot = root / "opt/critical-path"
+    boot.mkdir(parents=True)
+    (boot / "settings").write_text(settings, encoding="utf-8")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    systemctl = fakebin / "systemctl"
+    systemctl.write_text("#!/bin/sh\necho suppressed-output\nexit 1\n", encoding="utf-8")
+    systemctl.chmod(0o755)
+    env = os.environ | {"FIRST_BOOT_ROOT": str(root), "PATH": f"{fakebin}:{os.environ['PATH']}"}
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(SOURCE / "first-boot.sh")], env=env, text=True, capture_output=True
+    )
+    assert result.returncode != 0
+    assert result.stdout == (
+        "first-boot: metadata-block started\nfirst-boot: metadata-block failed\n"
+    )
+    assert not result.stderr
+    assert not list((root / "run").glob("critical-path.*"))
