@@ -14,6 +14,7 @@ The hello-world sample demonstrates the framework end to end. It contains no use
 | `hello-request` workflow definition | Binds the trigger `org.example.exchange.candidate-event.v1`, a check of references and sender against the sample record, `list_hello_options`, `hello-explorer`, `hello-limits` and `hello-decision`; without `hello-explorer`, it runs as the rules-only flow (comparator and fallback) |
 | `list_hello_options` candidate provider | Lists the options of the sample catalogue for the rules-only flow and the fallback |
 | `hello-v1` evaluation set | Four synthetic case families with expected and forbidden outcomes, including a mandatory stop ([basic tests](../../docs/15-implementation-plan.md#157-basic-tests)) |
+| Frozen rules-only baseline | `samples/hello-world/evaluation/hello-v1.rules-only.report.json`, compared by `test_hello_v1::test_rules_only_report_matches_frozen_baseline` |
 | Use-case canvas | The canvas of the sample; its applicability record states that the sample uses synthetic data only and makes no compliance claim |
 
 ## Sample reference record

@@ -33,15 +33,14 @@ def poll_change_feed(
     connector: _ChangeFeed,
     feed: str,
     now: datetime,
-    limit: int = 100,
 ) -> int:
     """Receive one whole batch and its position atomically, sections 5.7 and 11.6.
 
     The connector controls the batch size: its opaque position identifies only the
-    end of the batch, so it cannot be truncated to the requested limit safely.
+    end of the batch, so the consumer must receive the entire batch before advancing.
     """
-    if not feed or len(f"urn:connector-host:{feed}") > 255 or type(limit) is not int or limit < 1:
-        raise ValueError("Invalid feed or limit")
+    if not feed or len(f"urn:connector-host:{feed}") > 255:
+        raise ValueError("Invalid feed")
     timestamp = utc_timestamp(now)
     connection = connection_factory()
     try:

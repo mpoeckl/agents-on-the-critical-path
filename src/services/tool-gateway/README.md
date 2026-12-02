@@ -5,7 +5,7 @@ Policy enforcement point for agent tools and home of the deterministic services.
 | Item | Value |
 | --- | --- |
 | Zone | Local and cloud |
-| May call | Local zone: Connector host read APIs, including reference and sender validation; retrieval index; embedding model endpoint for retrieval; calculation adapters on scenario copies; rule sets; run registration of decision-service, for withdrawn sources; run records and their cases (read) and the labels of its tool results (append) in the operational store; the decision log (append, its event types). Cloud zone: Rule sets for the intake workflow; released reference data within the partner partition of the stored message |
+| May call | Local zone: connector-host read APIs, including candidate reference and sender validation; retrieval index and its embedding model; calculation adapters on scenario copies; rule sets; run registration of `decision-service` for withdrawn sources; run records and cases (read) and tool-result labels (append) in the operational store; decision log (append, its event types). Cloud zone: rule sets for intake and released references within the partner partition of the stored message |
 | Must not call | Local zone: Action and commit interfaces; exchange queues; language model endpoints. Cloud zone: Local resources; partner interfaces; queues |
 | Guidance | [Tools and the tool gateway](../../../docs/04-agent-and-rules-framework.md#46-tools-and-the-tool-gateway) |
 

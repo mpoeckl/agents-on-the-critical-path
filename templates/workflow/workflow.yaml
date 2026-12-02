@@ -10,3 +10,8 @@ contextTools: [get_reference_record]
 candidateProvider: list_hello_options
 ruleSets: [hello-limits]
 rankingObjective: [no_unacknowledged_warning, "lowest:effortHours", option_id]
+# Optional non-binding action:
+# action:
+#   actionType: example-action
+#   parameters: {plannedEffort: effortHours}
+#   validitySeconds: 300

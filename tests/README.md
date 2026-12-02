@@ -22,7 +22,14 @@ later: it releases the legal holds that it sets and ends the read-back of the
 hand-offs that it creates.
 
 Inbox integration tests use a unique source, claim only that source and move
-every received entry to a final state before finishing.
+every received entry to `applied`, `rejected` or `dead-lettered` before finishing.
+
+Because integration tests share one database, each test also uses unique run
+requests for its own cases, and removes checkpoints with the recorded outcome.
+Change-feed tests start at the head position; configuration releases include a
+test-specific identifier. Evaluation runs use their own object IDs, apply inbox
+entries at receipt, and create neither approvals nor actions. Tests restore
+switches and cancel any actions they request.
 
 | Folder | Content |
 | --- | --- |
