@@ -1,6 +1,6 @@
 # Contract identity, referenced as <name>@1 by the catalogue.
 releaseContract: <name>
-# Contract version belonging to this major message version.
+# Contract version, independent of the message type's major version.
 version: 1
 # Exact outbound type, including major version.
 messageType: org.example.exchange.<name>.v1
@@ -30,5 +30,5 @@ combinations: {forbidden: []}
 volumeLimit: {perRecipientPerDay: 200}
 # Replace with the recorded data owner and any additional required approvals.
 approvedBy: [<data-owner-approval>]
-# Replace with the next approved ISO date; expired reviews prevent release.
+# Replace with the next approved ISO review date.
 reviewBy: <YYYY-MM-DD>

@@ -40,9 +40,10 @@ are conditional members, not additional settings to enable together.
 
 Construct `MessageTypeCase` with the loaded catalogue and contracts, outbound
 message type, valid producing record, local-object mappings, forbidden record
-variants, partner, source, clock and holder unique to the test, both zones'
-connection factories and transports. A `ForbiddenRecord` contains the producing
-record and its expected refusal code. `effect_count` counts only this case's
+variants, partner, source, clock and holder unique to the test, a fixed
+`expires_at` taken from the producing request, the producing unit's name and both
+zones' connection factories and transports. A `ForbiddenRecord` contains the
+producing record and its expected refusal code. `effect_count` counts only this case's
 applied effect; `changed_data` is a different but schema-valid payload for the
 known-ID conflict test. See the sample binding in
 `tests/integration/test_message_type_template.py`.
@@ -52,6 +53,16 @@ entries, release its leases and settle its own active and dead-letter messages,
 even on assertion failure. Do not drain other tests' sessions or assert global
 pass totals. The suite drives only the case's source and session. The sample
 relay supports the sample types; a new type also needs its receiving handler.
+
+The producer projects only explicitly mapped fields out of a producing record.
+An extra private source member is therefore omitted, not a reason to refuse the
+whole record. Use `extra_data` on a forbidden variant to test an attempted extra
+payload member: the suite verifies its omission by the producer and its refusal
+by the release check and gateway. Other forbidden variants must fail production.
+`producer_code` may specify an earlier producer refusal, such as a reference
+already assigned to another recipient, independently of the gateway refusal.
+Producer refusals are rolled back before the caller records the content-free
+release refusal and security signal.
 
 ## Schema evolution
 

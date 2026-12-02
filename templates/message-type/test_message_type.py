@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -30,6 +30,7 @@ class ForbiddenRecord:
     record: dict[str, Any]
     code: str
     extra_data: dict[str, Any] = field(default_factory=dict)
+    producer_code: str | None = None
 
 
 @dataclass
@@ -46,6 +47,8 @@ class MessageTypeCase:
     source: str
     holder: str
     clock: ManualClock
+    expires_at: datetime
+    producer_unit: str
     producer: Factory
     gateway: Factory
     relay: Factory
@@ -77,6 +80,7 @@ class MessageTypeCase:
     def produce(self, record: dict[str, Any] | None = None) -> outbox.OutboxEntry:
         """Commit a producing transaction with fixed request expiry, section 7.5."""
         connection = self.producer()
+        correlation = new_id(IdPrefix.CORRELATION)
         try:
             entry = outbox.produce(
                 connection.cursor(),
@@ -86,13 +90,29 @@ class MessageTypeCase:
                 record=self.record if record is None else record,
                 local_objects=self.local_objects,
                 source=self.source,
-                correlation_id=new_id(IdPrefix.CORRELATION),
+                correlation_id=correlation,
                 now=self.clock.now(),
-                expires_at=self.clock.now() + timedelta(minutes=5),
+                expires_at=self.expires_at,
                 idempotency_key=str(uuid4()),
             )
             connection.commit()
             return entry
+        except ContentFreeError as error:
+            connection.rollback()
+            outbox.record_release_refusal(
+                self.producer,
+                AuditWriter(self.clock),
+                unit=self.producer_unit,
+                outcome=error.code,
+                correlation_id=correlation,
+            )
+            assert self.rows(
+                self.local_admin,
+                "SELECT outcome FROM log.audit_record WHERE correlation_id = ? "
+                "AND event_type = N'release.refused'",
+                correlation,
+            ) == [[error.code]]
+            raise
         except Exception:
             connection.rollback()
             raise
@@ -108,7 +128,7 @@ class MessageTypeCase:
             data=data,
             correlation_id=new_id(IdPrefix.CORRELATION),
             time=self.clock.now(),
-            expires_at=self.clock.now() + timedelta(minutes=5),
+            expires_at=self.expires_at,
             idempotency_key=str(uuid4()),
         )
 
@@ -274,7 +294,7 @@ class TestMessageTypeContract:
             else:
                 with pytest.raises(ContentFreeError) as refusal:
                     case.produce(variant.record)
-                assert refusal.value.code == variant.code
+                assert refusal.value.code == (variant.producer_code or variant.code)
             connection = case.producer()
             try:
                 with pytest.raises(ContentFreeError):
