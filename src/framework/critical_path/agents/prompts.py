@@ -67,6 +67,14 @@ def load_tool_declarations(
                 or schema.get("additionalProperties") is not False
             ):
                 raise ValueError
+            properties = schema.get("properties")
+            required = schema.get("required")
+            if (
+                not isinstance(properties, dict)
+                or not isinstance(required, list)
+                or set(required) != set(properties)
+            ):
+                raise ValueError
             Draft202012Validator.check_schema(schema)
             if profile is not None:
                 check_schema(schema, profile)

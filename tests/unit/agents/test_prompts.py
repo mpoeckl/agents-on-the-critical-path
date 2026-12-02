@@ -76,3 +76,24 @@ def test_load_rejects_non_strict_declaration(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Invalid tool declarations"):
         load_tool_declarations(path)
+
+
+def test_load_rejects_declaration_with_optional_property(tmp_path: Path) -> None:
+    raw: dict[str, Any] = yaml.safe_load(TOOL_DECLARATIONS.read_text())
+    raw["tools"]["search_guidance"]["parameters"]["required"].remove("limit")
+    path = tmp_path / "declarations.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    with pytest.raises(ValueError, match="Invalid tool declarations"):
+        load_tool_declarations(path)
+
+
+def test_search_guidance_declaration_matches_gateway_bounds() -> None:
+    declarations = load_tool_declarations(TOOL_DECLARATIONS)
+    properties = declarations["search_guidance"]["parameters"]["properties"]
+
+    assert properties["text"]["minLength"] == 1
+    assert properties["text"]["maxLength"] == 200
+    assert properties["limit"]["minimum"] == 1
+    assert properties["limit"]["maximum"] == 5
+    assert declarations["search_guidance"]["parameters"]["required"] == ["text", "limit"]
