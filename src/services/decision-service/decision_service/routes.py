@@ -145,7 +145,7 @@ class SourceChangesRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    sources: list[str]
+    sources: dict[str, str | None]
 
 
 def _connection(request: Request) -> Any:

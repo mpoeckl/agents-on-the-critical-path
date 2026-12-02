@@ -113,6 +113,14 @@ class RunRegistrationClient:
             raise ContentFreeError("registration-unavailable")
         return superseded
 
+    def report_source_changes(self, sources: dict[str, str | None]) -> int:
+        """Report current or withdrawn source versions under section 10.7."""
+        result = self._request("POST", "/internal/v1/source-changes", body={"sources": sources})
+        superseded = result.get("superseded") if isinstance(result, dict) else None
+        if not isinstance(result, dict) or type(superseded) is not int or superseded < 0:
+            raise ContentFreeError("registration-unavailable")
+        return superseded
+
     def _request(
         self,
         method: str,
