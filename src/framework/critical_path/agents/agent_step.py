@@ -531,6 +531,8 @@ def second_round(
 ) -> list[str]:
     """Nominate additional provider-backed options only on the configured rule trigger."""
     evaluated_options = state.get("options", [])
+    budget_use = state.get("budgetUse")
+    rounds_used = budget_use.get("rounds", 0) if isinstance(budget_use, dict) else 0
     if (
         "no_feasible_option" not in specification.second_round_triggers
         or not isinstance(evaluated_options, list)
@@ -540,10 +542,11 @@ def second_round(
             for option in evaluated_options
         )
         or state.get("budgetStop") is not None
+        or not isinstance(rounds_used, int)
+        or isinstance(rounds_used, bool)
+        or rounds_used >= specification.budgets.rounds
     ):
         return []
-    if _budget_use(state)["rounds"] >= specification.budgets.rounds:
-        _budget_stop(state, ports)
     rule_results = [
         {
             "optionId": option.get("optionId"),

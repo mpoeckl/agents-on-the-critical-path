@@ -456,12 +456,14 @@ def test_exhausted_round_budget_stops_before_a_second_round() -> None:
 
     explore(state, DEFINITION, specification, ports, data={})
     state["options"][0]["feasible"] = False
+    state_before_second_round = json.loads(json.dumps(state))
+    switch_calls = ports.switch.calls
 
-    with pytest.raises(AgentStepFailed, match="budget-exhausted"):
-        second_round(state, DEFINITION, specification, ports)
+    assert second_round(state, DEFINITION, specification, ports) == []
 
-    assert state["budgetStop"] == "budget-exhausted"
-    assert ports.records.events == [("budget.exhausted", "budget-exhausted")]
+    assert state == state_before_second_round
+    assert ports.records.events == []
+    assert ports.switch.calls == switch_calls
     assert len(model.requests) == 2
 
 
