@@ -50,6 +50,36 @@ The time limit of a tool covers its connector response. A slow sender can hold t
 connector call until the client's HTTP timeouts end. A connector response larger than the
 tool's maximum result size is refused, even if the tool's own result would be smaller.
 
+## Sample guidance index
+
+The local SQL Server stores guidance segments in `retrieval.segment`. A guidance document
+is a `sample-guidance` record with `title` and `text` fields. The indexing function
+`tool_gateway.retrieval.index_documents` reads named documents through `connector-host`
+with the supplied unit and restrictions, splits their text at blank lines and into
+segments of at most 1000 characters, embeds the title and each segment, and replaces
+the document's segments in a transaction. A document no longer returned by the connector
+is removed from the index. If a read or embedding fails, the indexing pass removes the
+old segments rather than continuing to serve a potentially stale label.
+`remove_documents` removes named documents from the index.
+Indexing and removal are serialised, including the connector read, so a slow indexing
+pass cannot restore an older version after a later pass. Searches wait for replacement
+or removal to finish before reading the index.
+The caller supplies the document IDs, organisational units and restrictions; change-feed
+indexing and withdrawal reporting are not implemented here.
+
+`search_guidance` accepts `text` of 1 to 200 characters and an optional `limit` of 1 to 5
+(default 3). The run scope filters the index in SQL before exact cosine and keyword
+searches. Reciprocal rank fusion combines their top 20 results. Results carry their
+source ID, version, retrieval time and document label; an empty search returns `not-found`.
+The gateway records every returned segment's label and the result evidence as for other
+tools.
+
+The embedding model uses the `embedding` role in `models/local-${MODEL_ENVIRONMENT}.yaml`
+and must have 384 dimensions. For a service-account-token endpoint, set `MODEL_TOKEN_FILE`
+to the projected audience-bound token file. An index is tied to its embedding model name;
+re-index documents when that model changes. The gateway refuses a search before embedding
+when the role does not permit the run's input classes or all classes within its clearance.
+
 ## Internal rules API
 
 Both routes require a service account bearer token. `workflow-host` and `evaluation-runner`
