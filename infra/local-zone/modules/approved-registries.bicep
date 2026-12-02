@@ -21,7 +21,7 @@ resource assignment 'Microsoft.Authorization/policyAssignments@2025-11-01' = {
         value: 'Deny'
       }
       allowedContainerImagesRegex: {
-        value: '^${registry}/.+$'
+        value: '^${replace(registry, '.', '\\.')}/.+$'
       }
       excludedNamespaces: {
         value: excludedNamespaces

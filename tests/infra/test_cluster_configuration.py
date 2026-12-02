@@ -93,6 +93,7 @@ def _build_json(bicep: str, path: Path, *, params: bool = False) -> dict[str, An
         capture_output=True,
         text=True,
     )
+    assert "BCP081" not in result.stderr
     return cast(dict[str, Any], json.loads(result.stdout))
 
 
@@ -214,7 +215,7 @@ def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
         for resource in extensions
         if resource["properties"]["extensionType"] == "microsoft.azuremonitor.containers"
     )
-    assert monitor["properties"]["configurationSettings"]["useAADAuth"] == "true"
+    assert monitor["properties"]["configurationSettings"]["amalogs.useAADAuth"] == "true"
     assert monitor["properties"]["configurationSettings"]["logAnalyticsWorkspaceResourceID"] == (
         "[parameters('logAnalyticsWorkspaceId')]"
     )
@@ -298,7 +299,12 @@ def test_policy_assignment_and_container_insights_collection(
     )
     policy_parameters = assignment_properties["parameters"]
     assert policy_parameters["effect"]["value"].lower() == "deny"
-    assert "parameters('registry')" in policy_parameters["allowedContainerImagesRegex"]["value"]
+    registry_pattern = policy_parameters["allowedContainerImagesRegex"]["value"]
+    assert "replace(parameters('registry'), '.', '\\.')" in registry_pattern
+    registry = "example.azurecr.io"
+    escaped_pattern = "^" + re.sub(r"\.", r"\\.", registry) + r"/.+$"
+    assert re.fullmatch(escaped_pattern, f"{registry}/sample:v1")
+    assert not re.fullmatch(escaped_pattern, "exampleXazurecrXio/sample:v1")
     assert policy_parameters["excludedNamespaces"]["value"] == (
         "[parameters('excludedNamespaces')]"
     )
@@ -308,28 +314,24 @@ def test_policy_assignment_and_container_insights_collection(
     assert extension_settings["extensionName"] == "ContainerInsights"
     settings = extension_settings["extensionSettings"]["dataCollectionSettings"]
     assert settings["namespaceFilteringMode"] == "Off"
-    assert settings["enableContainerLogV2"] is True
-
-    data_flows = rule["properties"]["dataFlows"]
-    log_flow = next(flow for flow in data_flows if "Microsoft-ContainerLogV2" in flow["streams"])
-    assert log_flow["streams"] == ["Microsoft-ContainerLogV2"]
-    assert log_flow["transformKql"] == "[variables('containerLogFilter')]"
-    inventory_flow = next(
-        flow for flow in data_flows if "Microsoft-KubePodInventory" in flow["streams"]
+    assert settings["enableContainerLogV2"] == (
+        "[not(empty(parameters('containerLogNamespaces')))]"
     )
-    assert "Microsoft-ContainerLogV2" not in inventory_flow["streams"]
-    assert {
-        "Microsoft-KubeEvents",
-        "Microsoft-KubePodInventory",
-        "Microsoft-KubeNodeInventory",
-        "Microsoft-KubePVInventory",
-        "Microsoft-InsightsMetrics",
-    } <= set(inventory_flow["streams"])
+
+    data_flows = str(rule["properties"]["dataFlows"])
+    streams = str(rule["properties"]["dataSources"]["extensions"][0]["streams"])
+    assert "if(empty(parameters('containerLogNamespaces')), createArray(), createArray(" in (
+        data_flows
+    )
+    assert "variables('containerLogStreams')" in data_flows
+    assert "variables('inventoryStreams')" in data_flows
+    assert "variables('containerLogStreams')" in streams
+    assert "variables('inventoryStreams')" in streams
 
     _one_resource(
         resources,
         "Microsoft.Insights/dataCollectionRuleAssociations",
-        "container-insights",
+        "ContainerInsightsExtension",
     )
 
 
@@ -381,8 +383,9 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
     }
     assert actual == expected
 
+    monitoring_template = _build_json(bicep, LOCAL_ZONE / "modules/monitoring.bicep")
     monitoring = _one_resource(
-        _resources(_build_json(bicep, LOCAL_ZONE / "modules/monitoring.bicep")),
+        _resources(monitoring_template),
         "Microsoft.Insights/dataCollectionRules",
         "container-insights",
     )
@@ -391,4 +394,18 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
     ]["template"]["variables"]["containerLogFilter"]
     assert "PodNamespace" in filter_expression
     assert "string(parameters('containerLogNamespaces'))" in filter_expression
-    assert monitoring["properties"]["dataFlows"][0]["streams"] == ["Microsoft-ContainerLogV2"]
+    container_log_streams = monitoring_template["variables"]["containerLogStreams"]
+    assert (
+        "if(empty(parameters('containerLogNamespaces')), createArray(), "
+        "createArray('Microsoft-ContainerLogV2'))"
+    ) in container_log_streams
+    assert set(monitoring_template["variables"]["inventoryStreams"]) == {
+        "Microsoft-KubeEvents",
+        "Microsoft-KubePodInventory",
+        "Microsoft-KubeNodeInventory",
+        "Microsoft-KubePVInventory",
+        "Microsoft-InsightsMetrics",
+    }
+    assert "if(empty(parameters('containerLogNamespaces')), createArray(), createArray(" in str(
+        monitoring["properties"]["dataFlows"]
+    )

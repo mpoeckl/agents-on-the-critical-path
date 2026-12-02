@@ -93,14 +93,16 @@ source or weaken the policies that verify it.
 The cluster-scoped assignment uses the built-in Azure Policy definition
 **Kubernetes cluster containers should only use allowed images**
 (`febd0533-8e55-448f-b837-bd0e06f16469`). Its effect is `Deny`, and its
-allowed image pattern is `^<site.registry>/.+$`. The excluded namespaces are
+allowed image pattern is `^<escaped site.registry>/.+$`, with dots escaped so
+that only the literal registry hostname matches. The excluded namespaces are
 the module parameter described above.
 
 The Container Insights data collection rule sends cluster events, pod, node
 and persistent-volume inventory, and `InsightsMetrics` to the supplied
 workspace. A DCR transformation filters only the `ContainerLogV2` stream to
-the namespaces in `containerLogNamespaces`; an empty list filters out every
-container log. The namespace filter is not applied to inventory or metrics.
+the namespaces in `containerLogNamespaces`. When the list is empty, the rule
+omits the `ContainerLogV2` stream entirely. The namespace filter is not applied
+to inventory or metrics.
 For Tier A, the cloud site names `tier-a-tests`, whose test job writes only
 content-free result lines.
 

@@ -45,7 +45,7 @@ resource monitor 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
     autoUpgradeMinorVersion: false
     version: monitorExtensionVersion
     configurationSettings: {
-      useAADAuth: 'true'
+      'amalogs.useAADAuth': 'true'
       logAnalyticsWorkspaceResourceID: logAnalyticsWorkspaceId
     }
   }

@@ -16,6 +16,16 @@ resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' ex
 var containerLogFilter = empty(containerLogNamespaces)
   ? 'source | where false'
   : 'source | where PodNamespace in (dynamic(${string(containerLogNamespaces)}))'
+var containerLogStreams = empty(containerLogNamespaces) ? [] : [
+  'Microsoft-ContainerLogV2'
+]
+var inventoryStreams = [
+  'Microsoft-KubeEvents'
+  'Microsoft-KubePodInventory'
+  'Microsoft-KubeNodeInventory'
+  'Microsoft-KubePVInventory'
+  'Microsoft-InsightsMetrics'
+]
 
 resource containerInsights 'Microsoft.Insights/dataCollectionRules@2024-03-11' = {
   name: 'container-insights'
@@ -27,20 +37,13 @@ resource containerInsights 'Microsoft.Insights/dataCollectionRules@2024-03-11' =
         {
           name: 'ContainerInsightsExtension'
           extensionName: 'ContainerInsights'
-          streams: [
-            'Microsoft-ContainerLogV2'
-            'Microsoft-KubeEvents'
-            'Microsoft-KubePodInventory'
-            'Microsoft-KubeNodeInventory'
-            'Microsoft-KubePVInventory'
-            'Microsoft-InsightsMetrics'
-          ]
+          streams: concat(containerLogStreams, inventoryStreams)
           extensionSettings: {
             dataCollectionSettings: {
               interval: '1m'
               namespaceFilteringMode: 'Off'
               namespaces: []
-              enableContainerLogV2: true
+              enableContainerLogV2: !empty(containerLogNamespaces)
             }
           }
         }
@@ -54,35 +57,33 @@ resource containerInsights 'Microsoft.Insights/dataCollectionRules@2024-03-11' =
         }
       ]
     }
-    dataFlows: [
-      {
-        streams: [
-          'Microsoft-ContainerLogV2'
-        ]
-        destinations: [
-          'workspace'
-        ]
-        transformKql: containerLogFilter
-      }
-      {
-        streams: [
-          'Microsoft-KubeEvents'
-          'Microsoft-KubePodInventory'
-          'Microsoft-KubeNodeInventory'
-          'Microsoft-KubePVInventory'
-          'Microsoft-InsightsMetrics'
-        ]
-        destinations: [
-          'workspace'
-        ]
-      }
-    ]
+    dataFlows: concat(
+      empty(containerLogNamespaces)
+        ? []
+        : [
+            {
+              streams: containerLogStreams
+              destinations: [
+                'workspace'
+              ]
+              transformKql: containerLogFilter
+            }
+          ],
+      [
+        {
+          streams: inventoryStreams
+          destinations: [
+            'workspace'
+          ]
+        }
+      ]
+    )
   }
   tags: tags
 }
 
 resource association 'Microsoft.Insights/dataCollectionRuleAssociations@2024-03-11' = {
-  name: 'container-insights'
+  name: 'ContainerInsightsExtension'
   scope: connectedCluster
   properties: {
     dataCollectionRuleId: containerInsights.id
