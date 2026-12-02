@@ -27,6 +27,9 @@ spec:
             - ${SITE_REGISTRY}/*
           required: true
           verifyDigest: true
+          imageRegistryCredentials:
+            secrets:
+              - registry-pull
           attestors:
             - entries:
                 - keys:

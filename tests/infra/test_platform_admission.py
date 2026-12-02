@@ -133,6 +133,7 @@ def test_release_trust_root_is_generated_and_used(cloud: list[dict[str, Any]]) -
     assert verification["imageReferences"] == ["${SITE_REGISTRY}/*"]
     assert verification["required"] is True
     assert verification["verifyDigest"] is True
+    assert verification["imageRegistryCredentials"] == {"secrets": ["registry-pull"]}
     assert (
         verification["attestors"][0]["entries"][0]["keys"]["publicKeys"]
         == "k8s://kyverno/release-trust-root"

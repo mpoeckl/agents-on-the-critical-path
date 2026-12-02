@@ -93,8 +93,9 @@ Flux post-build substitution supplies `${SITE_REGISTRY}`,
 operator network values are CIDR prefixes. No site-specific values are
 committed in the shared manifests.
 
-Every site provides the `registry-pull` credential in `flux-system` and a
-`local-ca` ClusterIssuer. The cert-manager chart is pulled from the site's
+Every site provides the `registry-pull` credential in `flux-system`, in
+`kyverno` (the signature check reads the signatures from the site registry
+with it) and in each application namespace, and a `local-ca` ClusterIssuer. The cert-manager chart is pulled from the site's
 registry mirror and pinned by OCI digest; its controller, cainjector, webhook,
 startup API check and ACME solver images are also mirrored and digest-pinned.
 Prometheus objects are disabled and its pods use restricted security contexts.
