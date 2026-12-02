@@ -290,10 +290,8 @@ def _sql_login(connection: _Connection, principal: Principal) -> str:
     return "present"
 
 
-def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> UnitResult:
+def _check_user(cursor: _Cursor, unit: Unit) -> bool:
     principal = unit.principal
-    cursor = connection.cursor()
-    principal_state = _sql_login(server, principal) if server else "present"
     if principal.type == "sql-login":
         rows = _rows(
             cursor,
@@ -302,31 +300,50 @@ def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> Un
             principal.name,
             principal.name,
         )
-        if rows and rows[0][0] != 1:
-            raise ContentFreeError("refused:principal-mismatch")
-        if not rows:
-            cursor.execute(
-                f"CREATE USER {_quote(principal.name)} FOR LOGIN {_quote(principal.name)}"
-            )
-        user_state = "present" if rows else "created"
     else:
-        object_id = _guid(principal.object_id)
+        client_id = _guid(principal.client_id)
         rows = _rows(
             cursor,
             "SELECT CASE WHEN type = 'E' AND sid = CONVERT(varbinary(16), "
             "CONVERT(uniqueidentifier, ?)) THEN 1 ELSE 0 END "
             "FROM sys.database_principals WHERE name = ?",
-            object_id,
+            client_id,
             principal.name,
         )
-        if rows and rows[0][0] != 1:
-            raise ContentFreeError("refused:principal-mismatch")
-        if not rows:
+    if rows and rows[0][0] != 1:
+        raise ContentFreeError("refused:principal-mismatch")
+    if rows and _rows(
+        cursor,
+        "SELECT r.name FROM sys.database_role_members AS m "
+        "JOIN sys.database_principals AS r ON r.principal_id = m.role_principal_id "
+        "JOIN sys.database_principals AS p ON p.principal_id = m.member_principal_id "
+        "WHERE p.name = ? AND r.name <> ?",
+        principal.name,
+        unit.unit,
+    ):
+        raise ContentFreeError("refused:principal-role")
+    return bool(rows)
+
+
+def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> UnitResult:
+    principal = unit.principal
+    cursor = connection.cursor()
+    present = _check_user(cursor, unit)
+    principal_state = _sql_login(server, principal) if server else "present"
+    if principal.type == "sql-login":
+        if not present:
+            cursor.execute(
+                f"CREATE USER {_quote(principal.name)} FOR LOGIN {_quote(principal.name)}"
+            )
+        user_state = "present" if present else "created"
+    else:
+        object_id = _guid(principal.object_id)
+        if not present:
             cursor.execute(
                 f"CREATE USER {_quote(principal.name)} FROM EXTERNAL PROVIDER "
                 f"WITH OBJECT_ID = '{object_id}'"
             )
-        principal_state = user_state = "present" if rows else "created"
+        principal_state = user_state = "present" if present else "created"
     membership = _rows(
         cursor,
         "SELECT 1 FROM sys.database_role_members AS m "
@@ -384,6 +401,7 @@ def provision(
         applied = apply_migrations(_MigrationConnection(database), migrations_directory)
         for unit in spec.units:
             _check_mapping(database.cursor(), unit)
+            _check_user(database.cursor(), unit)
         database.commit()
         results = []
         for unit in spec.units:

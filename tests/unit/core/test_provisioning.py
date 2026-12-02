@@ -129,6 +129,8 @@ class RecordingConnection:
         self.rows: list[tuple[object, ...]] = []
         self.mapped_unit = mapped_unit
         self.autocommit = False
+        self.user_exists = False
+        self.member = False
 
     def cursor(self) -> "RecordingConnection":
         return self
@@ -141,6 +143,16 @@ class RecordingConnection:
             self.rows = [(self.mapped_unit,)] if self.mapped_unit else []
         elif query.startswith("INSERT INTO log.unit_principal"):
             self.mapped_unit = str(parameters[1])
+            self.rows = []
+        elif query.startswith("SELECT CASE WHEN type = 'E'"):
+            self.rows = [(1,)] if self.user_exists else []
+        elif query.startswith("CREATE USER"):
+            self.user_exists = True
+            self.rows = []
+        elif query.startswith("SELECT 1 FROM sys.database_role_members"):
+            self.rows = [(1,)] if self.member else []
+        elif query.startswith("ALTER ROLE"):
+            self.member = True
             self.rows = []
         else:
             self.rows = []
@@ -184,12 +196,43 @@ def test_cloud_provisioning_and_conflict(tmp_path: Path, monkeypatch: pytest.Mon
         and parameters == (f"{principal['clientId']}@{principal['tenantId']}", "workflow-host")
         for statement, parameters in connection.statements
     )
+    second = provisioning.provision(lambda database, autocommit: connection, spec, tmp_path)
+    assert second.units[0].principal == "present"
+    assert second.units[0].role == "present"
+    assert any(
+        statement.startswith("SELECT CASE WHEN type = 'E'")
+        and parameters[0] == principal["clientId"]
+        for statement, parameters in connection.statements
+    )
+    assert sum(statement.startswith("CREATE USER") for statement, _ in connection.statements) == 1
     conflict = RecordingConnection("partner-exchange")
     with pytest.raises(ContentFreeError, match="refused:principal-mapped"):
         provisioning.provision(lambda database, autocommit: conflict, spec, tmp_path)
     assert not any(
         sql.startswith(("CREATE USER", "ALTER ROLE", "INSERT")) for sql, _ in conflict.statements
     )
+
+
+def test_mismatched_user_refused_before_password_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _local()
+    data["createDatabase"] = False
+    data["units"][0]["principal"]["passwordFile"] = str(tmp_path / "secret")
+    spec = load_provisioning_spec(_write(tmp_path / "spec.json", data))
+    (tmp_path / "0001_test.sql").write_text("SELECT 1", encoding="utf-8")
+    monkeypatch.setattr(provisioning, "apply_migrations", lambda connection, directory: [])
+
+    class Mismatch(RecordingConnection):
+        def execute(self, query: str, *parameters: object) -> None:
+            super().execute(query, *parameters)
+            if query.startswith("SELECT CASE WHEN type = 'S'"):
+                self.rows = [(0,)]
+
+    connection = Mismatch()
+    with pytest.raises(ContentFreeError, match="refused:principal-mismatch"):
+        provisioning.provision(lambda database, autocommit: connection, spec, tmp_path)
+    assert not any("PASSWORD" in sql for sql, _ in connection.statements)
 
 
 def test_cli_content_free(
@@ -229,6 +272,34 @@ def test_cli_content_free(
     assert output.err == "failed:provisioning\n"
     assert "sensitive-value" not in output.out + output.err
     assert data["units"][0]["principal"]["objectId"] not in output.out + output.err
+
+
+def test_cli_retries_first_connection_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write(tmp_path / "spec.json", _cloud())
+    monkeypatch.setenv("PROVISIONING_ADMIN_CONNECTION_STRING", "sensitive-value")
+    monkeypatch.setattr(provisioning.time, "sleep", lambda delay: None)
+    connection = RecordingConnection()
+    attempts = 0
+
+    def connect(*args: object, **kwargs: object) -> RecordingConnection:
+        nonlocal attempts
+        attempts += 1
+        if attempts != 2:
+            raise RuntimeError("sensitive-value")
+        return connection
+
+    monkeypatch.setitem(sys.modules, "mssql_python", SimpleNamespace(connect=connect))
+
+    def fake_provision(factory: Callable, spec: provisioning.ProvisioningSpec, directory: Path):
+        assert factory(spec.database, False) is connection
+        factory(spec.database, False)
+
+    monkeypatch.setattr(provisioning, "provision", fake_provision)
+    assert provisioning.main(["--spec", str(path)]) == 1
+    assert attempts == 3
+    assert capsys.readouterr().err == "failed:provisioning\n"
 
 
 def test_service_image_includes_migrations() -> None:

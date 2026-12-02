@@ -1,5 +1,6 @@
 """Verify isolated database provisioning on the Tier 0 server (sections 9.3 and 15.4)."""
 
+import json
 import secrets
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -10,7 +11,7 @@ import pytest
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import new_id
-from critical_path.core.provisioning import Principal, ProvisioningSpec, Unit, provision
+from critical_path.core.provisioning import Principal, ProvisioningSpec, Unit, main, provision
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 
@@ -20,11 +21,16 @@ pytestmark = pytest.mark.integration
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "local"
 
 
-def test_local_provisioning(inner_loop_settings: dict[str, str], tmp_path: Path) -> None:
+def test_local_provisioning(
+    inner_loop_settings: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     database = f"cp_prov_{uuid4().hex}"
     units = ("decision-service", "workflow-host", "connector-host")
     logins = {unit: f"cp_prov_{uuid4().hex}" for unit in units}
-    passwords = {unit: secrets.token_urlsafe(32) for unit in units}
+    passwords = {unit: secrets.token_urlsafe(32) + "';]" for unit in units}
     paths = {unit: tmp_path / unit for unit in units}
     for unit in units:
         paths[unit].write_text(passwords[unit], encoding="utf-8")
@@ -107,7 +113,44 @@ def test_local_provisioning(inner_loop_settings: dict[str, str], tmp_path: Path)
         )
         assert [result.mapping for result in second.units] == ["present", "present", "not required"]
 
-        passwords["decision-service"] = secrets.token_urlsafe(32)
+        server_name = inner_loop_settings["server"].replace("localhost,1433", "127.0.0.1,1433")
+        credential = inner_loop_settings["password"].replace("}", "}}")
+        monkeypatch.setenv(
+            "PROVISIONING_ADMIN_CONNECTION_STRING",
+            f"Server={{{server_name}}};Database=master;UID=sa;"
+            + "PWD"
+            + f"={{{credential}}};Encrypt=yes;TrustServerCertificate=yes;",
+        )
+        spec_path = tmp_path / "spec.json"
+        spec_path.write_text(
+            json.dumps(
+                {
+                    "zone": "local",
+                    "database": database,
+                    "createDatabase": True,
+                    "units": [
+                        {
+                            "unit": unit,
+                            "writesAudit": unit != "connector-host",
+                            "principal": {
+                                "type": "sql-login",
+                                "login": logins[unit],
+                                "passwordFile": str(paths[unit]),
+                            },
+                        }
+                        for unit in units
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert main(["--spec", str(spec_path), "--migrations", str(MIGRATIONS)]) == 0
+        output = capsys.readouterr()
+        assert "database: present" in output.out
+        assert "migrations: 0 applied" in output.out
+        assert all(value not in output.out + output.err for value in passwords.values())
+
+        passwords["decision-service"] = secrets.token_urlsafe(32) + "';]"
         paths["decision-service"].write_text(passwords["decision-service"], encoding="utf-8")
         rotated = provision(factory, spec, MIGRATIONS)
         assert rotated.units[0].principal == "updated"
@@ -134,6 +177,25 @@ def test_local_provisioning(inner_loop_settings: dict[str, str], tmp_path: Path)
         connection.close()
         paths["decision-service"].write_text(passwords["decision-service"], encoding="utf-8")
         assert provision(factory, spec, MIGRATIONS).units[0].principal == "present"
+
+        admin = factory(database, True)
+        try:
+            admin.cursor().execute(
+                f"ALTER ROLE [sample-committer] ADD MEMBER [{logins['connector-host']}]"
+            )
+            paths["connector-host"].write_text(secrets.token_urlsafe(32), encoding="utf-8")
+            with pytest.raises(ContentFreeError, match="refused:principal-role"):
+                provision(factory, spec, MIGRATIONS)
+            connection = connect_sql(
+                inner_loop_settings,
+                database,
+                False,
+                logins["connector-host"],
+                passwords["connector-host"],
+            )
+            connection.close()
+        finally:
+            admin.close()
     finally:
         server = factory("master", True)
         try:
