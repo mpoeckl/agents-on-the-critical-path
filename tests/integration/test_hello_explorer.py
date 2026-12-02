@@ -15,6 +15,7 @@ import pytest
 import yaml
 from critical_path.actions import DecisionActionCancellations
 from critical_path.agents.intake import process_next_entry
+from critical_path.agents.signals import poll_change_feed
 from critical_path.connectors import ConnectorClient
 from critical_path.core.canonical import content_hash
 from critical_path.core.clock import SystemClock, utc_timestamp
@@ -405,6 +406,122 @@ def test_hello_explorer_submits_ranked_cited_proposal(
             sql_connections=sql_connections,
             tool_gateway_connections=tool_gateway_sql_connections,
         )
+
+
+def test_new_record_version_supersedes_proposals_citing_the_old_source(
+    request: pytest.FixtureRequest,
+    workflow_services: Callable[..., WorkflowServices],
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
+    sample_committer_sql_connections: Callable[[], mssql_python.Connection],
+    connector_client_for: Callable[[str], ConnectorClient],
+) -> None:
+    """Signal intake supersedes a cited source version, section 5.2."""
+    model = ScriptedModel()
+    services = workflow_services("workflow-host", REPOSITORY_CONFIGURATION, model)
+    subject, guidance_id = f"explorer:{uuid4().hex}", f"guidance:{uuid4().hex}"
+    unit, source = f"unit-{uuid4().hex}", f"urn:test:source-change:{uuid4().hex}"
+    feed = f"source-change-{uuid4().hex}"
+    _index_guidance(
+        model=model,
+        subject=subject,
+        guidance_id=guidance_id,
+        unit=unit,
+        sql_connections=sql_connections,
+        tool_gateway_connections=tool_gateway_sql_connections,
+        connector=connector_client_for("tool-gateway"),
+    )
+    request.addfinalizer(
+        lambda: _cleanup(
+            subject,
+            guidance_id,
+            sql_connections=sql_connections,
+            tool_gateway_connections=tool_gateway_sql_connections,
+        )
+    )
+    _queue_success(model, subject, guidance_id)
+    case_id, run_id, _ = _process(
+        services,
+        units=unit_sql_connections,
+        source=source,
+        subject=subject,
+        now=datetime.now(UTC),
+    )
+    proposal = _proposal(sql_connections, run_id)
+    decision_id = str(proposal["decisionId"])
+    dependencies = _rows(
+        sql_connections,
+        "SELECT source_version FROM ops.proposal_dependency WHERE decision_id = ? "
+        "AND version = 1 AND kind = 'source' AND reference = ?",
+        decision_id,
+        subject,
+    )
+    assert len(dependencies) == 1
+    assert str(dependencies[0][0]) == "1"
+
+    connection = sql_connections()
+    try:
+        position = str(
+            connection.cursor()
+            .execute("SELECT COALESCE(MAX(position), 0) FROM sample.change")
+            .fetchone()[0]
+        )
+        connection.cursor().execute(
+            "INSERT INTO ops.feed_position (feed, position, updated_at) VALUES (?, ?, ?)",
+            feed,
+            position,
+            datetime.now(UTC).isoformat(),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    script = ROOT / "samples" / "hello-world" / "commit_sample_change.py"
+    spec = importlib.util.spec_from_file_location("hello_source_change_committer", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.commit_sample_change(
+        sample_committer_sql_connections(),
+        changes={subject: {"plannedEffort": 6}},
+    )
+    assert (
+        poll_change_feed(
+            connection_factory=services.connection_factory,
+            connector=connector_client_for("workflow-host"),
+            feed=feed,
+            now=datetime.now(UTC),
+        )
+        == 1
+    )
+    assert (
+        process_next_entry(
+            connection_factory=services.connection_factory,
+            registration=services.registration,
+            gateway=services.gateway,
+            definitions=services.definitions,
+            decision_types=services.decision_types,
+            clock=SystemClock(),
+            holder=f"hello-explorer-change-{uuid4().hex}",
+            source=f"urn:connector-host:{feed}",
+            agent_runtime=services.agent_runtime,
+        )
+        == "applied"
+    )
+    superseded = _rows(
+        sql_connections,
+        "SELECT status FROM ops.proposal_version WHERE decision_id = ? AND version = 1",
+        decision_id,
+    )
+    assert [str(row[0]) for row in superseded] == ["superseded"]
+    events = _rows(
+        sql_connections,
+        "SELECT event_type FROM log.audit_record WHERE case_id = ? "
+        "AND event_type = 'proposal.superseded'",
+        case_id,
+    )
+    assert [str(row[0]) for row in events] == ["proposal.superseded"]
 
 
 def test_hello_explorer_manifest_refusal_returns_to_model_as_data(

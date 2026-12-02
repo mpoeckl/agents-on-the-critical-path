@@ -152,12 +152,18 @@ attributes:
   cp.outcome:
     type: string
     values:
+      - agent-step-off
       - authentication-failed
       - budget-exhausted
+      - called
+      - citations-failed
       - forbidden
       - invalid-arguments
       - model-rejected
       - model-refused
+      - model-timeout
+      - model-unavailable
+      - model-changed
       - no-supported-option
       - not-found
       - not-ready
@@ -169,6 +175,7 @@ attributes:
       - refused:checkpoint-not-json
       - refused:configuration
       - refused:database-error
+      - refused:data-class
       - refused:invalid-arguments
       - refused:manifest
       - refused:run-ended
@@ -190,9 +197,17 @@ attributes:
       - workflow-version-changed
   cp.model_role: {type: string, values: [extraction, reasoning, drafting, embedding]}
   # Register reviewed deployment references before emitting them.
-  cp.model: {type: string, values: []}
+  cp.model:
+    type: string
+    values:
+      - all-minilm:22m
+      - qwen2.5:7b-instruct
+      - test-model
+      - test-model-first
+      - test-model-second
   cp.rule_set: {type: string, values: []}
-  cp.prompt: {type: string, values: []}
+  cp.prompt: {type: string, values: [hello-explorer-v1]}
+  cp.decision_type: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}$'}
   cp.duration: {type: number}
   cp.count: {type: integer}
   cp.size: {type: integer}

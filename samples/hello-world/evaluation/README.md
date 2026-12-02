@@ -43,6 +43,12 @@ decision-method results and the recomputable gate result. Runtime-generated
 identifiers and timings are omitted so equivalent runs produce the same report.
 A change to this file is a reviewed change to the M4 baseline.
 
+The on-demand agent report is
+[`hello-v1.hello-explorer.report.json`](hello-v1.hello-explorer.report.json).
+`bash scripts/evaluate-agents.sh` runs the pinned model and checks it against the
+frozen baseline with
+`python -m evaluation_runner gate --report <agent-report> --baseline <baseline-report>`.
+
 ---
 
 Reviewed and curated with the help of AI.

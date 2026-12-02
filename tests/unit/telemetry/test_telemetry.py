@@ -1,7 +1,17 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from critical_path.agents.execution import _record_model_run_metrics
 from critical_path.core.ids import IdPrefix, is_generated_id, new_id
+from critical_path.models import (
+    ModelCallError,
+    create_chat_model,
+    create_embedding_model,
+    load_model_roles,
+    load_profiles,
+)
+from critical_path.models import client as model_client
 from critical_path.telemetry.allowlist import Allowlist
 from critical_path.telemetry.correlation import (
     accept_correlation,
@@ -35,8 +45,11 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Status, StatusCode
 
+from tests.model_double import Content, Refusal, ScriptedModel
+
 ROOT = Path(__file__).resolve().parents[3]
 ALLOWLIST = ROOT / "config/telemetry/allowlist.yaml"
+MODELS = ROOT / "config/models"
 CANARY = "CANARY-secret?private=content"
 
 
@@ -63,6 +76,14 @@ def test_allowlist_formats_and_catalogue() -> None:
     assert not allowlist.allows("cp.outcome", "sensitive-private-content")
     assert not allowlist.allows("cp.model", "https://example.test/private")
     assert not allowlist.allows("cp.prompt", "sensitive-private-content")
+    assert allowlist.allows("cp.model", "test-model")
+    assert allowlist.allows("cp.model", "test-model-first")
+    assert allowlist.allows("cp.model", "test-model-second")
+    assert allowlist.allows("cp.model", "qwen2.5:7b-instruct")
+    assert allowlist.allows("cp.model", "all-minilm:22m")
+    assert allowlist.allows("cp.prompt", "hello-explorer-v1")
+    assert allowlist.allows("cp.decision_type", "hello-decision")
+    assert allowlist.allows("cp.outcome", "called")
 
 
 def test_filtered_spans_and_logs(filtering: tuple[Filter, InMemoryMetricReader]) -> None:
@@ -159,6 +180,109 @@ def test_metric_export_filter(filtering: tuple[Filter, InMemoryMetricReader]) ->
     assert result[0].data.data_points[0].attributes == {"cp.zone": "local"}
     assert result[0].data.data_points[0].value == 2
     assert len(result[0].data.data_points) == 1
+
+
+def test_model_call_span_contains_only_allowlisted_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    filtering: tuple[Filter, InMemoryMetricReader],
+) -> None:
+    spans = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(FilteringSpanExporter(spans, filtering[0])))
+    monkeypatch.setattr(model_client.trace, "get_tracer", provider.get_tracer)
+    roles = load_model_roles(MODELS, zone="local", environment="inner-loop")
+    profiles = load_profiles(MODELS / "profiles")
+    role = replace(roles["reasoning"], input_price_per_million=2, output_price_per_million=4)
+    scripted = ScriptedModel()
+    scripted.queue(Content(CANARY), Refusal())
+    model = create_chat_model(
+        role,
+        profiles["chat-tools-structured-v1"],
+        http_client=scripted.client(),
+    )
+
+    model.complete(
+        [{"role": "user", "content": CANARY}],
+        timeout_seconds=5,
+        max_output_tokens=20,
+    )
+    with pytest.raises(ModelCallError, match="model-refused"):
+        model.complete(
+            [{"role": "user", "content": CANARY}],
+            timeout_seconds=5,
+            max_output_tokens=20,
+        )
+
+    finished = spans.get_finished_spans()
+    span = finished[0]
+    assert span.name == "cp.model.call"
+    assert span.attributes["cp.model_role"] == "reasoning"
+    assert span.attributes["cp.model"] == "test-model"
+    assert span.attributes["cp.tokens"] == 15
+    assert span.attributes["cp.cost"] == pytest.approx(36 / 1_000_000)
+    assert span.attributes["cp.outcome"] == "called"
+    assert span.attributes["cp.duration"] >= 0
+    assert CANARY not in span.to_json()
+    assert finished[1].attributes["cp.outcome"] == "model-refused"
+    assert finished[1].attributes["cp.cost"] == pytest.approx(36 / 1_000_000)
+    assert CANARY not in finished[1].to_json()
+
+
+def test_embedding_call_span_contains_no_text(
+    monkeypatch: pytest.MonkeyPatch,
+    filtering: tuple[Filter, InMemoryMetricReader],
+) -> None:
+    scripted = ScriptedModel()
+    spans = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(FilteringSpanExporter(spans, filtering[0])))
+    monkeypatch.setattr(model_client.trace, "get_tracer", provider.get_tracer)
+    role = load_model_roles(MODELS, zone="local", environment="inner-loop")["embedding"]
+    profiles = load_profiles(MODELS / "profiles")
+    model = create_embedding_model(
+        role,
+        profiles[role.profile],
+        http_client=scripted.client(),
+    )
+
+    model.embed([CANARY])
+
+    span = spans.get_finished_spans()[0]
+    assert span.name == "cp.model.call"
+    assert span.attributes["cp.model_role"] == "embedding"
+    assert span.attributes["cp.model"] == "test-model"
+    assert span.attributes["cp.tokens"] == 1
+    assert span.attributes["cp.outcome"] == "called"
+    assert CANARY not in span.to_json()
+
+
+def test_agent_run_metrics_are_aggregated_without_case_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import critical_path.agents.execution as execution
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader], shutdown_on_exit=False)
+    monkeypatch.setattr(execution.metrics, "get_meter", provider.get_meter)
+    role = load_model_roles(MODELS, zone="local", environment="inner-loop")["reasoning"]
+
+    _record_model_run_metrics(role, "hello-decision", 120, 3)
+
+    data = reader.get_metrics_data()
+    assert data is not None
+    metrics_by_name = {
+        metric.name: metric
+        for resource in data.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+    }
+    token_point = metrics_by_name["cp.tokens"].data.data_points[0]
+    cost_point = metrics_by_name["cp.cost"].data.data_points[0]
+    expected_attributes = {"cp.model_role": "reasoning", "cp.decision_type": "hello-decision"}
+    assert token_point.value == 123
+    assert token_point.attributes == expected_attributes
+    assert cost_point.sum == 0
+    assert cost_point.attributes == expected_attributes
 
 
 def test_correlation_header_is_validated() -> None:

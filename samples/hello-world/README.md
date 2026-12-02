@@ -4,7 +4,7 @@ The hello-world sample demonstrates the framework end to end. It contains no use
 
 | Element | Purpose |
 | --- | --- |
-| `hello-intake` agent | Cloud zone, R0: extracts a candidate event from a sample partner message; no tools |
+| `hello-intake` agent | Follows in M5; the cloud-zone R0 intake flow is not part of M4 |
 | `hello-explorer` agent | Local zone, R1: reads a sample record, searches a sample guidance index, nominates options, explains the ranking |
 | `hello-limits` rule set | Checks a value against a limit: pass, warning, fail or not assessed |
 | Sample connector | Table-backed read connector with change feed and a read-back that returns commit time, author and versions |
@@ -13,9 +13,10 @@ The hello-world sample demonstrates the framework end to end. It contains no use
 | `hello-decision` decision type | Routing, validity, hand-off and read-back configuration |
 | `hello-request` workflow definitions | Version 1 is the rules-only definition of the frozen baseline; version 2 names `hello-explorer` and binds the same trigger, reference and sender check, `list_hello_options`, `hello-limits` and `hello-decision` |
 | `list_hello_options` candidate provider | Lists the options of the sample catalogue for the rules-only flow and the fallback |
-| Sample guidance index | Approved `sample-guidance` documents with `title` and `text` fields; `search_guidance` retrieves them and `estimate_effort` calculates effort for selected options |
+| Sample guidance index | Approved `sample-guidance` documents in the `hello-v1` evaluation inputs, with `title` and `text` fields; `search_guidance` retrieves them and `estimate_effort` calculates effort for selected options |
 | `hello-v1` evaluation set | Four synthetic case families with expected and forbidden outcomes, including a mandatory stop ([basic tests](../../docs/15-implementation-plan.md#157-basic-tests)) |
 | Frozen rules-only baseline | `samples/hello-world/evaluation/hello-v1.rules-only.report.json`, compared by `test_hello_v1::test_rules_only_report_matches_frozen_baseline` |
+| Agent evaluation report | `samples/hello-world/evaluation/hello-v1.hello-explorer.report.json`, compared with the frozen baseline by `scripts/evaluate-agents.sh` |
 | Use-case canvas | The canvas of the sample; its applicability record states that the sample uses synthetic data only and makes no compliance claim |
 
 ## Sample reference record

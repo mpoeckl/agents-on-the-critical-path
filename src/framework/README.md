@@ -2,8 +2,9 @@
 
 The `critical-path-framework` distribution provides the `critical_path` import package.
 The initial skeleton contains `core`, `decision_log`, `telemetry`, `security` and `service`.
-Milestone M3 adds `rules`, `exchange` and `agents`, and extends `decisions` and
-`connectors`. Their responsibilities and the packages planned for later milestones
+Milestone M3 adds `rules`, `exchange` and the standard workflow, and extends
+`decisions` and `connectors`. M4 completes `agents` with bounded agent execution and
+adds `models`. Their responsibilities and the packages planned for later milestones
 are listed in [section 15.4](../../docs/15-implementation-plan.md#154-framework-packages).
 
 From the repository root, install the workspace and run its checks:
@@ -147,6 +148,29 @@ registration. The standard workflow runs on Microsoft Agent Framework with
 checkpoint storage and guarded resumption, executes and records each step, and
 supports candidate intake and signal intake. Run outcomes and traces are stored
 with checkpoint cleanup in the outcome transaction.
+
+Agent specifications bind one model role, prompt version, output schemas,
+budgets, access scope and tools. Tool manifests assign tool categories to each
+decision right and the loader refuses tools outside those rights. Prompt assembly
+keeps instructions separate from delimited data. `agent_step` enforces wall-clock,
+round, token and tool-call budgets and validates nominations before rules rank
+them. `explanation` checks cited source versions and verifies rendered numbers
+against provider values. Agent ports keep model, tool, switch, event and proposal
+operations behind the workflow; an agent failure either uses the configured
+rules-only fallback or escalates.
+
+## Models
+
+`critical_path.models` loads zone- and environment-specific model roles and
+client profiles, and the reviewed model register records model versions,
+provenance and deployment references. `create_chat_model` and
+`create_embedding_model` construct bounded OpenAI-compatible clients with
+timeouts, retries disabled in the SDK, token usage and configured cost estimates.
+Every request emits a content-free `cp.model.call` span with the role, reported
+model, token count, estimated cost, duration and outcome code. Prompts, messages,
+tool arguments and outputs are not span attributes. Client failures use content-free
+codes such as `model-unavailable`, `model-timeout`, `model-refused`,
+`model-rejected` and `output-truncated`.
 
 ## Connectors
 

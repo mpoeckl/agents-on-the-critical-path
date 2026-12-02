@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from connector_host.app import create as create_connector
 from critical_path.telemetry.allowlist import Allowlist
+from critical_path.telemetry.setup import configure
 from decision_service.app import create as create_decision
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
@@ -68,7 +69,9 @@ def _literal_strings(node: ast.AST) -> set[str]:
 def _m3_outcomes() -> set[str]:
     paths = [
         ROOT / "src/framework/critical_path/agents",
+        ROOT / "src/framework/critical_path/models",
         ROOT / "src/services/tool-gateway/tool_gateway",
+        ROOT / "src/services/evaluation-runner/evaluation_runner",
     ]
     outcomes: set[str] = set()
     for directory in paths:
@@ -83,7 +86,15 @@ def _m3_outcomes() -> set[str]:
                         if isinstance(node.func, ast.Attribute)
                         else ""
                     )
-                    if name == "ContentFreeError" and node.args:
+                    if (
+                        name
+                        in {
+                            "AgentStepFailed",
+                            "ContentFreeError",
+                            "ModelCallError",
+                        }
+                        and node.args
+                    ):
                         outcomes.update(_literal_strings(node.args[0]))
                     elif name == "_refuse" and len(node.args) >= 3:
                         outcomes.update(_literal_strings(node.args[2]))
@@ -101,12 +112,31 @@ def _m3_outcomes() -> set[str]:
     return outcomes
 
 
-def test_m3_outcomes_are_allowlisted() -> None:
-    """Every literal M3 run or tool outcome remains an approved telemetry value."""
+def test_m3_and_m4_outcomes_are_allowlisted() -> None:
+    """Every literal M3 and M4 run, model or tool outcome is approved under section 6.7."""
     allowlist = Allowlist(ALLOWLIST)
     outcomes = _m3_outcomes()
     assert outcomes
     assert all(allowlist.allows("cp.outcome", value) for value in outcomes)
+
+
+@pytest.mark.parametrize("service_name", ["workflow-host", "evaluation-runner"])
+@pytest.mark.parametrize(
+    "name", ["ENABLE_SENSITIVE_DATA", "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"]
+)
+def test_agent_services_reject_sensitive_capture(
+    monkeypatch: pytest.MonkeyPatch, service_name: str, name: str
+) -> None:
+    """Agent services never start with prompt or completion capture enabled, section 6.7."""
+    monkeypatch.setenv(name, "true")
+    with pytest.raises(ValueError, match="Sensitive telemetry capture is not permitted"):
+        configure(
+            service_name=service_name,
+            environment="test",
+            zone="local",
+            collector_endpoint="http://localhost:4318",
+            allowlist_path=ALLOWLIST,
+        )
 
 
 def test_route_allowlist_does_not_accept_values_or_queries() -> None:
