@@ -1,0 +1,102 @@
+"""Prompt and tool declaration assembly under sections 4.6 and 4.11."""
+
+from pathlib import Path
+from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+
+from critical_path.agents.specifications import AgentSpecification
+from critical_path.core.canonical import canonical_json
+from critical_path.core.configuration import load_yaml
+from critical_path.models import ClientProfile, check_schema
+
+
+def _data_element(value: object) -> str:
+    """Encode untrusted JSON inside a closed data element under section 4.11."""
+    content = canonical_json(value).decode("utf-8")
+    content = content.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    return f"<data>{content}</data>"
+
+
+def assemble(prompt_text: str, data: object) -> list[dict[str, str]]:
+    """Keep instructions in the system message and data in an escaped element under section 4.11."""
+    return [
+        {"role": "system", "content": prompt_text},
+        {"role": "user", "content": _data_element(data)},
+    ]
+
+
+def tool_result(call_id: str, result: object) -> dict[str, str]:
+    """Return a tool result as delimited data under section 4.6."""
+    return {
+        "role": "tool",
+        "tool_call_id": call_id,
+        "content": _data_element(result),
+    }
+
+
+def load_tool_declarations(
+    path: str | Path, profile: ClientProfile | None = None
+) -> dict[str, dict[str, Any]]:
+    """Load strict manifest tool declarations under sections 4.6 and 11.4."""
+    try:
+        raw = load_yaml(path)
+        if not isinstance(raw, dict) or set(raw) != {"tools"} or not isinstance(raw["tools"], dict):
+            raise ValueError
+        if set(raw["tools"]) != {
+            "get_reference_record",
+            "search_guidance",
+            "estimate_effort",
+        }:
+            raise ValueError
+        result: dict[str, dict[str, Any]] = {}
+        for name, declaration in raw["tools"].items():
+            if (
+                not isinstance(name, str)
+                or not isinstance(declaration, dict)
+                or set(declaration) != {"description", "parameters"}
+                or not isinstance(declaration["description"], str)
+                or not declaration["description"].strip()
+            ):
+                raise ValueError
+            schema = declaration["parameters"]
+            if (
+                not isinstance(schema, dict)
+                or schema.get("type") != "object"
+                or schema.get("additionalProperties") is not False
+            ):
+                raise ValueError
+            Draft202012Validator.check_schema(schema)
+            if profile is not None:
+                check_schema(schema, profile)
+            result[name] = {
+                "description": declaration["description"],
+                "parameters": schema,
+            }
+        return result
+    except (OSError, UnicodeDecodeError, SchemaError, TypeError, ValueError):
+        raise ValueError("Invalid tool declarations") from None
+
+
+def declarations(
+    specification: AgentSpecification, declarations_by_name: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Expose only the specification manifest as OpenAI function declarations under section 4.6."""
+    result: list[dict[str, Any]] = []
+    for name in specification.tools:
+        declaration = declarations_by_name.get(name)
+        if declaration is None:
+            raise ValueError("Invalid tool declarations")
+        result.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": declaration["description"],
+                    "parameters": declaration["parameters"],
+                    "strict": True,
+                },
+            }
+        )
+    return result
