@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -15,9 +15,10 @@ from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log._database import Connection
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
-from critical_path.exchange.catalogue import MessageCatalogue
-from critical_path.exchange.envelope import encode
-from critical_path.exchange.release import ReleaseContract
+from critical_path.exchange import envelope
+from critical_path.exchange.catalogue import MessageCatalogue, MessageType
+from critical_path.exchange.outbox import SqlReferenceLookup
+from critical_path.exchange.release import ReleaseContract, ReleaseRefused, check_release
 from critical_path.exchange.servicebus import ServiceBusTransport
 
 _UNIT_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
@@ -40,6 +41,7 @@ class _OutboxEntry:
     message_id: str
     source: str
     message_type: str
+    recipient: str
     session_id: str | None
     envelope: dict[str, Any]
     expires_at: datetime | None
@@ -183,6 +185,7 @@ def _entry(row: tuple[object, ...]) -> _OutboxEntry:
         message_id,
         source,
         message_type,
+        recipient,
         session_id,
         envelope,
         expires_at,
@@ -197,6 +200,7 @@ def _entry(row: tuple[object, ...]) -> _OutboxEntry:
         not isinstance(message_id, str)
         or not isinstance(source, str)
         or not isinstance(message_type, str)
+        or not isinstance(recipient, str)
         or (session_id is not None and not isinstance(session_id, str))
         or not isinstance(decoded, dict)
         or (expires_at is not None and not isinstance(expires_at, datetime))
@@ -208,6 +212,7 @@ def _entry(row: tuple[object, ...]) -> _OutboxEntry:
         message_id,
         source,
         message_type,
+        recipient,
         session_id,
         decoded,
         expires_at,
@@ -228,8 +233,8 @@ def _select_entry(
             connection.cursor()
             .execute(
                 "SELECT TOP (1) entry.message_id, entry.source, entry.message_type, "
-                "entry.session_id, entry.envelope, entry.expires_at, entry.attempts, "
-                "entry.created_at FROM ops.outbox_entry AS entry "
+                "entry.recipient, entry.session_id, entry.envelope, entry.expires_at, "
+                "entry.attempts, entry.created_at FROM ops.outbox_entry AS entry "
                 "WHERE entry.status = N'pending' AND entry.next_attempt_at <= ? "
                 "AND (? IS NULL OR entry.source = ?) "
                 "AND NOT EXISTS (SELECT 1 FROM ops.outbox_entry AS earlier "
@@ -299,6 +304,100 @@ def _record_status(
         )
         connection.commit()
         return True
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def _record_refusal(
+    connection_factory: Callable[[], _OwnedConnection],
+    entry: _OutboxEntry,
+    *,
+    writer: AuditWriter,
+    unit: str,
+    code: str,
+    release_refusal: bool,
+    now: datetime,
+) -> bool:
+    connection = connection_factory()
+    cursor = connection.cursor()
+    try:
+        result = cursor.execute(
+            "UPDATE ops.outbox_entry SET status = N'refused', outcome = ?, updated_at = ? "
+            "WHERE message_id = ? AND status = N'pending'",
+            code,
+            _timestamp(now),
+            entry.message_id,
+        )
+        if getattr(result, "rowcount", 0) != 1:
+            connection.commit()
+            return False
+        common = {
+            "chain_id": f"unit:{unit}",
+            "zone": "local",
+            "correlation_id": entry.envelope["correlationid"],
+            "actor": {"type": "workload", "ref": unit},
+            "versions": {},
+            "evidence": (),
+            "outcome": code,
+            "message_id": entry.message_id,
+        }
+        writer.append(cursor, AuditRecord(event_type="exchange.refused", **common))
+        if release_refusal:
+            writer.append(cursor, AuditRecord(event_type="release.refused", **common))
+        connection.commit()
+        return True
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def _check_boundary(
+    connection_factory: Callable[[], _OwnedConnection],
+    entry: _OutboxEntry,
+    *,
+    item: MessageType,
+    catalogue: MessageCatalogue,
+    contracts: Mapping[str, ReleaseContract],
+    now: datetime,
+) -> None:
+    checked = envelope.check(
+        envelope.encode(entry.envelope),
+        queue=catalogue.queue(entry.message_type),
+        catalogue=catalogue,
+        now=now,
+    )
+    release_contract = item.release_contract
+    if release_contract is None or release_contract not in contracts:
+        raise ReleaseRefused("refused:release-contract")
+
+    connection = connection_factory()
+    try:
+        cursor = connection.cursor()
+        day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        row = cursor.execute(
+            "SELECT COUNT_BIG(*) FROM ops.outbox_entry "
+            "WHERE status = N'sent' AND message_type = ? AND recipient = ? AND sent_at >= ?",
+            entry.message_type,
+            entry.recipient,
+            _timestamp(day),
+        ).fetchone()
+        if row is None or type(row[0]) is not int:
+            raise ContentFreeError("refused:database-error")
+        check_release(
+            contracts[release_contract],
+            checked.envelope["data"],
+            recipient=entry.recipient,
+            data_class=checked.envelope["dataclass"],
+            references=SqlReferenceLookup(cursor),
+            now=now,
+            sent_today=row[0],
+        )
+        connection.commit()
     except Exception:
         connection.rollback()
         raise
@@ -398,6 +497,7 @@ def dispatch_pass(
     writer: AuditWriter,
     clock: Clock,
     contracts: Mapping[str, ReleaseContract] | None = None,
+    on_security_event: Callable[[str, str], None] | None = None,
     source: str | None = None,
     limit: int = 50,
     lease_seconds: int = 30,
@@ -415,7 +515,6 @@ def dispatch_pass(
     )
     if not isinstance(catalogue, MessageCatalogue):
         raise ContentFreeError("refused:invalid-arguments")
-    del contracts
     if not _take_lease(
         connection_factory,
         holder=holder,
@@ -424,7 +523,7 @@ def dispatch_pass(
     ):
         return DispatchResult(0, 0, 0, 0, None)
 
-    sent = expired = failed = 0
+    sent = expired = refused = failed = 0
     for _ in range(limit):
         now = clock.now()
         entry = _select_entry(
@@ -441,7 +540,10 @@ def dispatch_pass(
             lease_seconds=lease_seconds,
         ):
             break
-        item = catalogue.type(entry.message_type)
+        try:
+            item = catalogue.type(entry.message_type)
+        except KeyError:
+            raise ContentFreeError("refused:database-error") from None
         expiry = entry.expires_at
         if item.request and (
             not isinstance(expiry, datetime) or expiry.tzinfo is None or expiry.utcoffset() is None
@@ -460,6 +562,33 @@ def dispatch_pass(
                 expired += 1
             continue
 
+        if contracts is not None:
+            try:
+                _check_boundary(
+                    connection_factory,
+                    entry,
+                    item=item,
+                    catalogue=catalogue,
+                    contracts=contracts,
+                    now=now,
+                )
+            except (envelope.EnvelopeRefused, ReleaseRefused) as error:
+                release_refusal = isinstance(error, ReleaseRefused)
+                event_type = "release.refused" if release_refusal else "exchange.refused"
+                if _record_refusal(
+                    connection_factory,
+                    entry,
+                    writer=writer,
+                    unit=unit,
+                    code=error.code,
+                    release_refusal=release_refusal,
+                    now=now,
+                ):
+                    if on_security_event is not None:
+                        on_security_event(event_type, error.code)
+                    refused += 1
+                continue
+
         if item.request:
             if expiry is None:
                 raise ContentFreeError("refused:database-error")
@@ -472,7 +601,7 @@ def dispatch_pass(
             transport.send(
                 catalogue.queue(entry.message_type),
                 message_id=entry.message_id,
-                body=encode(entry.envelope),
+                body=envelope.encode(entry.envelope),
                 session_id=entry.session_id,
                 time_to_live=time_to_live,
                 correlation_id=entry.envelope["correlationid"],
@@ -495,4 +624,55 @@ def dispatch_pass(
             sent += 1
 
     oldest = _oldest_pending_seconds(connection_factory, source=source, now=clock.now())
-    return DispatchResult(sent, expired, 0, failed, oldest)
+    return DispatchResult(sent, expired, refused, failed, oldest)
+
+
+def replay(
+    connection_factory: Callable[[], _OwnedConnection],
+    *,
+    message_ids: Iterable[str],
+    now: datetime,
+    replay_window_days: int = 7,
+) -> int:
+    """Return sent entries to pending within the replay window under section 7.5."""
+    if (
+        isinstance(message_ids, str)
+        or not isinstance(now, datetime)
+        or now.tzinfo is None
+        or now.utcoffset() is None
+        or type(replay_window_days) is not int
+        or replay_window_days < 0
+    ):
+        raise ContentFreeError("refused:invalid-arguments")
+    try:
+        ids = tuple(dict.fromkeys(message_ids))
+        cutoff = now.astimezone(UTC) - timedelta(days=replay_window_days)
+    except (OverflowError, TypeError):
+        raise ContentFreeError("refused:invalid-arguments") from None
+    if any(not isinstance(message_id, str) or not message_id for message_id in ids):
+        raise ContentFreeError("refused:invalid-arguments")
+    if not ids:
+        return 0
+    connection = connection_factory()
+    try:
+        result = connection.cursor().execute(
+            "UPDATE ops.outbox_entry SET status = N'pending', next_attempt_at = ?, "
+            "outcome = N'replayed', updated_at = ? "
+            "WHERE status = N'sent' AND sent_at >= ? AND sent_at <= ? "
+            "AND message_id IN (SELECT value FROM OPENJSON(?))",
+            _timestamp(now),
+            _timestamp(now),
+            _timestamp(cutoff),
+            _timestamp(now),
+            json.dumps(ids),
+        )
+        count = getattr(result, "rowcount", 0)
+        if type(count) is not int or count < 0:
+            raise ContentFreeError("refused:database-error")
+        connection.commit()
+        return count
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
