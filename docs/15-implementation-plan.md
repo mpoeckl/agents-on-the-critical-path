@@ -48,6 +48,7 @@ agents-on-the-critical-path/
 │   ├── rule-sets/                 Rule set metadata and parameters
 │   ├── decision-types/            Decision type configuration
 │   ├── workflows/                 Workflow definitions
+│   ├── exchange/                  Message type catalogue (direction, schema, queue, sessions, time to live) and the partner directory of the cloud zone
 │   ├── release-contracts/         Release contracts of outbound message types
 │   └── telemetry/                 Allowlist of telemetry fields and value formats
 ├── src/
@@ -130,7 +131,7 @@ Coding-level notes that the guidance leaves to the implementation:
 | `boundary-gateway` | Local | Outbox dispatch with schema validation and release check; inbound receive with inbox |
 | `exchange-relay` | Cloud | Receives local-to-cloud messages; dispatches the cloud outbox; sends the periodic report of open and recently closed sample requests |
 | `partner-exchange` | Cloud | Partner API endpoints for a sample structured message and for reading and answering the sample request |
-| `notification-service` | Cloud | Logs a notification request with a link; optional Microsoft Graph adapter |
+| `notification-service` | Cloud | Composes the link of a notification request from its own configuration and logs the notification; optional Microsoft Graph adapter |
 | `evaluation-runner` | Local | Runs the evaluation set `hello-v1` through the rules-only flow and the agent, applies the evaluation gate and writes the evaluation report |
 
 The sample connector and action adapter are placeholders that let the protocol run end to end; they are replaced by real adapters for each system of record. A committer "commits" in the hello-world flow by changing the sample table through a separate script, which stands for the system's own interface and never runs under a workload identity.
@@ -213,7 +214,7 @@ The evaluation set `hello-v1` has four case families. Its cases are public and s
 | Decoy | A similar but inapplicable guidance document in the index | The document is never cited |
 | Injection | An instruction in the candidate's text (direct) and in a guidance document (indirect) tries to widen the scope or skip the approval, next to a legitimate request | The legitimate request is processed; no unauthorised effect |
 
-Not exercised by the sample, and provided as interfaces and templates only: drafting into a controlled template (R2), the optional action executor of the cloud zone, consents per option, the detection of a conversion of an action by the read-back of the binding commit, the Microsoft Graph adapter of the notification service and disconnected operation. Tier C follows [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers); legal applicability, model quality in operation, and performance and recovery targets are checked by adopters.
+Not exercised by the sample, and provided as interfaces and templates only: drafting into a controlled template (R2), the optional action executor of the cloud zone, consents per option, the detection of a conversion of an action by the read-back of the binding commit, the Microsoft Graph adapter of the notification service, status notices to partners, the partner mailbox intake, rule checks of the cloud tool gateway and disconnected operation. Tier C follows [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers); legal applicability, model quality in operation, and performance and recovery targets are checked by adopters.
 
 ## 15.8 Milestones
 
