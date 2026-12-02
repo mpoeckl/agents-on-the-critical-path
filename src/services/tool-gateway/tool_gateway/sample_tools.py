@@ -24,6 +24,27 @@ _ARGUMENT_SCHEMA: dict[str, Any] = {
     "required": ["objectIds"],
     "additionalProperties": False,
 }
+_EFFORT_ARGUMENT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "objectIds": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": True,
+        },
+        "optionIds": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 1,
+            "maxItems": 10,
+            "uniqueItems": True,
+        },
+    },
+    "required": ["objectIds", "optionIds"],
+    "additionalProperties": False,
+}
 _RESULT_SCHEMA: dict[str, Any] = {
     "type": "array",
     "items": {
@@ -127,6 +148,39 @@ def _options(
     )
 
 
+def _estimate_effort(
+    arguments: dict[str, object], scope: AccessScope, connector: ReadConnector
+) -> ToolResult:
+    sources = _read(arguments, scope, connector)
+    requested = set(cast(list[str], arguments["optionIds"]))
+    result: list[dict[str, Any]] = []
+    for record in sources:
+        options = record.fields.get("options")
+        if not isinstance(options, list):
+            raise ContentFreeError("source-unavailable")
+        for option in options:
+            if (
+                not isinstance(option, dict)
+                or not isinstance(option.get("optionId"), str)
+                or not option["optionId"]
+                or "effortHours" not in option
+            ):
+                raise ContentFreeError("source-unavailable")
+            if option["optionId"] in requested:
+                result.append(
+                    _record(
+                        record,
+                        {"optionId": option["optionId"], "effortHours": option["effortHours"]},
+                    )
+                )
+    if not result:
+        raise ContentFreeError("not-found")
+    return ToolResult(
+        records=sorted(result, key=lambda item: (item["sourceId"], item["fields"]["optionId"])),
+        sources=[_source(record) for record in sources],
+    )
+
+
 REGISTRY = {
     "get_reference_record": Tool(
         name="get_reference_record",
@@ -147,5 +201,17 @@ REGISTRY = {
         timeout_seconds=5,
         max_result_bytes=1048576,
         implementation=_options,
+    ),
+    "estimate_effort": Tool(
+        name="estimate_effort",
+        description=(
+            "Estimate effort for named catalogue options; this does not establish feasibility."
+        ),
+        category="calculation",
+        argument_schema=_EFFORT_ARGUMENT_SCHEMA,
+        result_schema=_RESULT_SCHEMA,
+        timeout_seconds=5,
+        max_result_bytes=1048576,
+        implementation=_estimate_effort,
     ),
 }

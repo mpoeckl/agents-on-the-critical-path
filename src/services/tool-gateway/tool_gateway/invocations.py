@@ -1,5 +1,6 @@
 """Run-bound tool invocation under sections 4.6, 4.13 and 10.7."""
 
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -28,6 +29,7 @@ from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 router = APIRouter(prefix="/tools")
 _WRITER = AuditWriter(SystemClock())
 _EXECUTION_SLOTS = BoundedSemaphore(16)
+_DATA_CLASS_REFUSAL = "refused:data-class"
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,10 @@ class _Run:
     decision_id: str | None
     unit: str
     correlation_id: str
+    tool_call_budget: int | None
+    wall_clock_seconds: int | None
+    started_at: datetime | None
+    ended: bool
 
 
 def _connection(request: Request) -> Any:
@@ -63,6 +69,8 @@ def _audit(
     versions: dict[str, Any] = (
         {"decisionType": claims.decision_type, "workflow": claims.workflow} if claims else {}
     )
+    if claims and claims.agent is not None:
+        versions["agent"] = claims.agent
     if rule_sets is not None:
         versions["ruleSets"] = list(rule_sets)
     _WRITER.append(
@@ -102,7 +110,7 @@ def _read_run(connection: Any, claims: RunTokenClaims) -> _Run | None:
         connection.cursor()
         .execute(
             "SELECT r.case_id, r.decision_type, r.workflow, r.agent, r.access_scope, "
-            "r.decision_id, c.organisational_unit, c.correlation_id, "
+            "r.decision_id, c.organisational_unit, c.correlation_id, r.budgets, r.started_at, "
             "CASE WHEN o.run_id IS NULL THEN 0 ELSE 1 END "
             "FROM ops.run AS r JOIN ops.[case] AS c ON c.case_id = r.case_id "
             "LEFT JOIN ops.run_outcome AS o ON o.run_id = r.run_id WHERE r.run_id = ?",
@@ -124,10 +132,93 @@ def _read_run(connection: Any, claims: RunTokenClaims) -> _Run | None:
         matches = False
     if not matches:
         return None
-    run = _Run(claims, str(row[5]) if row[5] is not None else None, str(row[6]), str(row[7]))
-    if row[8]:
-        _refuse(connection, run, "refused:run-ended", "refused:run-ended")
+    tool_call_budget = None
+    wall_clock_seconds = None
+    started_at = row[9] if len(row) > 9 else None
+    if claims.agent is not None:
+        try:
+            budgets = json.loads(row[8]) if isinstance(row[8], str) else row[8]
+            tool_call_budget = budgets["toolCalls"]
+            wall_clock_seconds = budgets["wallClockSeconds"]
+            if (
+                not isinstance(budgets, dict)
+                or type(tool_call_budget) is not int
+                or tool_call_budget < 1
+                or type(wall_clock_seconds) is not int
+                or wall_clock_seconds < 1
+                or not isinstance(started_at, datetime)
+                or started_at.tzinfo is None
+                or started_at.utcoffset() is None
+            ):
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
+    outcome_index = 10 if len(row) > 10 else 8
+    run = _Run(
+        claims,
+        str(row[5]) if row[5] is not None else None,
+        str(row[6]),
+        str(row[7]),
+        tool_call_budget,
+        wall_clock_seconds,
+        started_at,
+        bool(row[outcome_index]),
+    )
     return run
+
+
+def _consume_agent_budget(connection: Any, run: _Run) -> None:
+    """Commit each agent-run tool use before manifest checks under section 4.6."""
+    if run.claims.agent is None:
+        return
+    if run.tool_call_budget is None or run.wall_clock_seconds is None or run.started_at is None:
+        _refuse(connection, run, "refused:configuration", "not-ready")
+    now = datetime.now(UTC)
+    try:
+        cursor = connection.cursor()
+        row = cursor.execute(
+            "SELECT tool_calls, exhausted_at FROM ops.run_budget_use WITH (UPDLOCK, HOLDLOCK) "
+            "WHERE run_id = ?",
+            run.claims.run_id,
+        ).fetchone()
+        exhausted = row is not None and row[1] is not None
+        if row is None:
+            cursor.execute(
+                "INSERT INTO ops.run_budget_use (run_id, tool_calls, exhausted_at, updated_at) "
+                "VALUES (?, 1, NULL, ?)",
+                run.claims.run_id,
+                now,
+            )
+            exhausted = False
+        elif not exhausted and row[0] < run.tool_call_budget:
+            cursor.execute(
+                "UPDATE ops.run_budget_use SET tool_calls = tool_calls + 1, updated_at = ? "
+                "WHERE run_id = ? AND tool_calls < ?",
+                now,
+                run.claims.run_id,
+                run.tool_call_budget,
+            )
+        else:
+            exhausted = True
+        exhausted = exhausted or (now - run.started_at >= timedelta(seconds=run.wall_clock_seconds))
+        if exhausted:
+            cursor.execute(
+                "UPDATE ops.run_budget_use SET exhausted_at = ?, updated_at = ? "
+                "WHERE run_id = ? AND exhausted_at IS NULL",
+                now,
+                now,
+                run.claims.run_id,
+            )
+            if cursor.rowcount == 1:
+                _audit(cursor, "budget.exhausted", "budget-exhausted", run)
+            connection.commit()
+        else:
+            connection.commit()
+    except Exception:
+        connection.rollback()
+        raise ContentFreeError("refused:database-error") from None
+    if exhausted:
+        _refuse(connection, run, "budget-exhausted", "budget-exhausted")
 
 
 def _labels(records: list[dict[str, Any]]) -> list[Label]:
@@ -195,6 +286,19 @@ def invoke(
         if run is None:
             connection.rollback()
             _refuse(connection, None, "authentication-failed", "authentication-failed")
+        _consume_agent_budget(connection, run)
+        if run.ended:
+            connection.rollback()
+            _refuse(connection, run, "refused:run-ended", "refused:run-ended")
+        if (
+            not isinstance(body, dict)
+            or set(body) - {"arguments", "origin"}
+            or ("origin" in body and body["origin"] != "agent")
+            or "arguments" not in body
+            or not isinstance(body["arguments"], dict)
+        ):
+            connection.rollback()
+            _refuse(connection, run, "refused:invalid-arguments", "validation")
         definition = next(
             (
                 item
@@ -203,11 +307,26 @@ def invoke(
             ),
             None,
         )
+        specification = None
+        if claims.agent is not None:
+            agent_name, separator, raw_version = claims.agent.partition("@")
+            if separator and raw_version.isdecimal():
+                specification = request.app.state.agents.get((agent_name, int(raw_version)))
+        agent_call = body.get("origin") == "agent"
+        manifest_allowed = (
+            specification is not None and tool in specification.tools
+            if agent_call
+            else definition is not None
+            and tool in (*definition.context_tools, definition.candidate_provider)
+        )
         if (
-            claims.agent is not None
-            or definition is None
+            definition is None
             or claims.decision_type.split("@", 1)[0] != definition.decision_type
-            or tool not in (*definition.context_tools, definition.candidate_provider)
+            or (
+                claims.agent is not None
+                and (definition.agent != claims.agent or specification is None)
+            )
+            or not manifest_allowed
             or tool not in request.app.state.tools
         ):
             connection.rollback()
@@ -223,13 +342,6 @@ def invoke(
             connection.rollback()
             _refuse(connection, run, "refused:configuration", "not-ready")
         selected = request.app.state.tools[tool]
-        if (
-            not isinstance(body, dict)
-            or set(body) != {"arguments"}
-            or not isinstance(body["arguments"], dict)
-        ):
-            connection.rollback()
-            _refuse(connection, run, "refused:invalid-arguments", "validation")
         arguments = body["arguments"]
         if not Draft202012Validator(selected.argument_schema).is_valid(arguments):
             connection.rollback()
@@ -239,6 +351,10 @@ def invoke(
             result = _execute(selected, arguments, claims, request.app.state.connector_client)
             records = result.records
             sources = result.sources
+            if claims.agent is not None and isinstance(arguments.get("objectIds"), list):
+                source_ids = {source.get("sourceId") for source in sources}
+                if set(arguments["objectIds"]) - source_ids:
+                    raise ContentFreeError("source-refused")
             if not records and not sources:
                 raise ContentFreeError("not-found")
             labels = _labels(records)
@@ -258,12 +374,26 @@ def invoke(
                 if error.code in {"not-found", "source-unavailable", "source-refused"}
                 else "source-unavailable"
             )
+            if (
+                code == "not-found"
+                and claims.agent is not None
+                and isinstance(arguments.get("objectIds"), list)
+            ):
+                code = "source-refused"
             _record_separately(connection, "tool.called", code, run)
             raise ContentFreeError(code) from None
         except Exception:
             connection.rollback()
             _record_separately(connection, "tool.called", "source-unavailable", run)
             raise ContentFreeError("source-unavailable") from None
+        if claims.agent is not None:
+            role = request.app.state.model_roles.get(specification.model_role)
+            if role is None:
+                connection.rollback()
+                _refuse(connection, run, "refused:configuration", "not-ready")
+            if any(label.data_class.name not in role.data_classes for label in labels):
+                connection.rollback()
+                _refuse(connection, run, _DATA_CLASS_REFUSAL, _DATA_CLASS_REFUSAL)
         duration = round((time.monotonic() - started) * 1000)
         label = combine(labels)
         try:

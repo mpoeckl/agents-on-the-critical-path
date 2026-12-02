@@ -147,6 +147,7 @@ def workflow_services(
                     decision_types=load_decision_types(config_root / "decision-types", contracts),
                     rule_sets=load_rule_sets(config_root / "rule-sets"),
                     tools=gateway_app.state.tools,
+                    agents=gateway_app.state.agents,
                 ),
                 connection_factory=unit_sql_connections[unit],
             )
