@@ -134,7 +134,7 @@ def _read_run(connection: Any, claims: RunTokenClaims) -> _Run | None:
         return None
     tool_call_budget = None
     wall_clock_seconds = None
-    started_at = row[9] if len(row) > 9 else None
+    started_at = row[9]
     if claims.agent is not None:
         try:
             budgets = json.loads(row[8]) if isinstance(row[8], str) else row[8]
@@ -153,7 +153,6 @@ def _read_run(connection: Any, claims: RunTokenClaims) -> _Run | None:
                 return None
         except (KeyError, TypeError, ValueError):
             return None
-    outcome_index = 10 if len(row) > 10 else 8
     run = _Run(
         claims,
         str(row[5]) if row[5] is not None else None,
@@ -162,7 +161,7 @@ def _read_run(connection: Any, claims: RunTokenClaims) -> _Run | None:
         tool_call_budget,
         wall_clock_seconds,
         started_at,
-        bool(row[outcome_index]),
+        bool(row[10]),
     )
     return run
 
