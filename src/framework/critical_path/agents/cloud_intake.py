@@ -30,6 +30,8 @@ _CANDIDATE_EVENT = "org.example.exchange.candidate-event.v1"
 _UNIT = "workflow-host"
 _AGENT_VERSION = "hello-intake@1"
 _PROMPT_VERSION = "hello-intake-v1"
+_SCREENING_PASSED = "passed"
+_SCREENING_ATTACK_DETECTED = "attack-detected"
 _WAITING_OUTCOMES = {"model-unavailable", "model-timeout"}
 _EVIDENCE_DAYS = 30
 
@@ -104,16 +106,18 @@ def _claim(
     ]
     query = (
         ";WITH next_message AS ("
-        "SELECT TOP (1) message_id, partner, content, attempts, received_at "
+        "SELECT TOP (1) message_id "
         "FROM xs.partner_message WITH (UPDLOCK, READPAST, ROWLOCK) "
         "WHERE status = N'received' AND next_attempt_at <= ? "
         "AND (lease_holder IS NULL OR lease_expires_at <= ?) "
         "AND (CAST(? AS nvarchar(63)) IS NULL OR partner = ?) "
         "ORDER BY received_at, message_id) "
-        "UPDATE next_message SET lease_holder = ?, lease_expires_at = ?, "
-        "attempts = attempts + 1, updated_at = ? "
+        "UPDATE message SET lease_holder = ?, lease_expires_at = ?, "
+        "attempts = message.attempts + 1, updated_at = ? "
         "OUTPUT inserted.message_id, inserted.partner, inserted.content, "
-        "inserted.attempts, inserted.received_at"
+        "inserted.attempts, inserted.received_at "
+        "FROM xs.partner_message AS message "
+        "JOIN next_message ON next_message.message_id = message.message_id "
     )
 
     def claim(cursor: Any) -> _Message | None:
@@ -153,7 +157,7 @@ def _append(
             event_type=event_type,
             zone="cloud",
             correlation_id=correlation_id,
-            actor={"type": "system", "ref": _UNIT},
+            actor={"type": "workload", "ref": _UNIT},
             versions=versions or {},
             evidence=evidence_hashes,
             outcome=outcome,
@@ -195,8 +199,8 @@ def _release(
     now = clock.now()
     next_attempt = now + timedelta(seconds=delay) if delay is not None else now
     query = (
-        "UPDATE xs.partner_message SET "
-        "status = COALESCE(?, status), candidate_message_id = COALESCE(?, candidate_message_id), "
+        "UPDATE xs.partner_message SET status = COALESCE(CAST(? AS nvarchar(20)), status), "
+        "candidate_message_id = COALESCE(CAST(? AS nvarchar(255)), candidate_message_id), "
         "next_attempt_at = ?, lease_holder = NULL, lease_expires_at = NULL, updated_at = ? "
         "WHERE message_id = ? AND lease_holder = ?"
     )
@@ -210,7 +214,9 @@ def _release(
     )
 
     def update(cursor: Any) -> None:
-        cursor.execute(query, *parameters)
+        result = cursor.execute(query, *parameters)
+        if getattr(result, "rowcount", 1) != 1:
+            raise ContentFreeError("state-conflict")
 
     _transaction(connection_factory, update)
 
@@ -322,7 +328,7 @@ def _hold(
                 correlation_id=correlation_id,
                 message_id=message.message_id,
             )
-        cursor.execute(
+        result = cursor.execute(
             "UPDATE xs.partner_message SET status = N'held', lease_holder = NULL, "
             "lease_expires_at = NULL, updated_at = ? "
             "WHERE message_id = ? AND lease_holder = ?",
@@ -330,6 +336,8 @@ def _hold(
             message.message_id,
             holder,
         )
+        if getattr(result, "rowcount", 1) != 1:
+            raise ContentFreeError("state-conflict")
 
     _transaction(connection_factory, finish)
     return "held"
@@ -407,7 +415,7 @@ def _candidate(
         message_hash = _put_evidence(cursor, outbox_entry.envelope, "exchange-message", clock=clock)
         screening_hash = _put_evidence(
             cursor,
-            {"messageId": message.message_id, "outcome": "passed"},
+            {"messageId": message.message_id, "outcome": _SCREENING_PASSED},
             "screening-result",
             clock=clock,
         )
@@ -429,7 +437,7 @@ def _candidate(
             message_id=outbox_entry.envelope["id"],
             evidence_hashes=(message_hash,),
         )
-        cursor.execute(
+        update = cursor.execute(
             "UPDATE xs.partner_message SET status = N'forwarded', candidate_message_id = ?, "
             "lease_holder = NULL, lease_expires_at = NULL, updated_at = ? "
             "WHERE message_id = ? AND lease_holder = ?",
@@ -438,6 +446,8 @@ def _candidate(
             message.message_id,
             holder,
         )
+        if getattr(update, "rowcount", 1) != 1:
+            raise ContentFreeError("state-conflict")
 
     _transaction(connection_factory, finish)
     return "forwarded"
@@ -493,7 +503,10 @@ def intake_next_message(
             def detected(cursor: Any) -> None:
                 evidence_hash = _put_evidence(
                     cursor,
-                    {"messageId": message.message_id, "outcome": "attack-detected"},
+                    {
+                        "messageId": message.message_id,
+                        "outcome": _SCREENING_ATTACK_DETECTED,
+                    },
                     "screening-result",
                     clock=clock,
                 )
@@ -515,7 +528,7 @@ def intake_next_message(
                     message_id=message.message_id,
                     evidence_hashes=(evidence_hash,),
                 )
-                cursor.execute(
+                update = cursor.execute(
                     "UPDATE xs.partner_message SET status = N'held', lease_holder = NULL, "
                     "lease_expires_at = NULL, updated_at = ? "
                     "WHERE message_id = ? AND lease_holder = ?",
@@ -523,6 +536,8 @@ def intake_next_message(
                     message.message_id,
                     holder,
                 )
+                if getattr(update, "rowcount", 1) != 1:
+                    raise ContentFreeError("state-conflict")
 
             _transaction(connection_factory, detected)
             return "held"

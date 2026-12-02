@@ -44,7 +44,7 @@ class _Cursor:
 
     def execute(self, query: str, *parameters: object) -> "_Cursor":
         self.database.queries.append(query)
-        if "UPDATE next_message" in query:
+        if "UPDATE message SET lease_holder" in query:
             if self.database.claimed or self.database.status != "received":
                 self.row = None
             else:

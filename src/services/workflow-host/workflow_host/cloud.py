@@ -19,6 +19,7 @@ from critical_path.agents.specifications import (
     load_agent_specifications,
 )
 from critical_path.core.clock import SystemClock
+from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange.catalogue import load_message_types
 from critical_path.models import (
@@ -98,7 +99,13 @@ def _configuration() -> tuple[_Settings | None, bool]:
         catalogue = load_message_types(config_root / "exchange" / "message-types.yaml", contracts)
         screening = screening_from_environment()
         interval = float(os.environ.get("INTAKE_INTERVAL_SECONDS", "2"))
-        if not math.isfinite(interval) or interval <= 0:
+        source = os.environ.get("EXCHANGE_SOURCE", "urn:zone:cloud:exchange-relay")
+        if (
+            not math.isfinite(interval)
+            or interval <= 0
+            or not source.startswith("urn:zone:cloud:")
+            or len(source) > 255
+        ):
             raise ValueError
         return (
             _Settings(
@@ -108,13 +115,13 @@ def _configuration() -> tuple[_Settings | None, bool]:
                     role=role,
                     screening=screening,
                     catalogue=catalogue,
-                    source=os.environ.get("EXCHANGE_SOURCE", "urn:zone:cloud:exchange-relay"),
+                    source=source,
                 ),
                 interval,
             ),
             True,
         )
-    except (OSError, TypeError, KeyError, ValueError):
+    except (ContentFreeError, OSError, TypeError, KeyError, ValueError):
         if model is not None:
             model.close()
         return None, False
