@@ -115,13 +115,22 @@ def workflow_services(
                     manifests=manifests,
                 )
                 rule_sets = load_rule_sets(config_root / "rule-sets")
+                gateway_app = create_tool_gateway_app(
+                    service_validator=UnitServiceValidator(),
+                    run_keys=run_token_keys,
+                )
+                gateway_app.state.connection_factory = unit_sql_connections["tool-gateway"]
+                gateway_app.state.connector_client = connector_client_for("tool-gateway")
                 definitions = load_workflow_definitions(
                     config_root / "workflows",
                     decision_types=decision_types,
                     rule_sets=rule_sets,
-                    tools=manifests.tools,
+                    tools=gateway_app.state.tools,
                     agents=agents,
                 )
+                gateway_test_client = TestClient(gateway_app, base_url="https://tool-gateway")
+                stack.callback(gateway_test_client.close)
+
                 decision_app = create_decision_service_app()
                 decision_app.state.connection_factory = unit_sql_connections["decision-service"]
                 decision_app.state.service_validator = UnitServiceValidator()
@@ -132,15 +141,6 @@ def workflow_services(
                 decision_app.state.contracts_dir = contracts
                 decision_test_client = TestClient(decision_app, base_url="https://decision-service")
                 stack.callback(decision_test_client.close)
-
-                gateway_app = create_tool_gateway_app(
-                    service_validator=UnitServiceValidator(),
-                    run_keys=run_token_keys,
-                )
-                gateway_app.state.connection_factory = unit_sql_connections["tool-gateway"]
-                gateway_app.state.connector_client = connector_client_for("tool-gateway")
-                gateway_test_client = TestClient(gateway_app, base_url="https://tool-gateway")
-                stack.callback(gateway_test_client.close)
 
             token_file = tmp_path / f"workflow-services-{unit}-{uuid4().hex}"
             token_file.write_text(unit, encoding="utf-8")
