@@ -19,7 +19,14 @@ param contentSafetyEndpoint string
 param notificationLinkBase string
 param tags object
 
-var validatedImages = {
+// Validate the images only when a phase uses them: without images and apps, nothing is checked.
+var noImages = {
+  'workflow-host': ''
+  'exchange-relay': ''
+  'notification-service': ''
+  'partner-exchange': ''
+}
+var validatedImages = empty(images) && !deployApps ? noImages : {
   'workflow-host': imageValid('workflow-host', registryLoginServer, images) ? images['workflow-host'] : fail('Invalid workflow-host image digest.')
   'exchange-relay': imageValid('exchange-relay', registryLoginServer, images) ? images['exchange-relay'] : fail('Invalid exchange-relay image digest.')
   'notification-service': imageValid('notification-service', registryLoginServer, images) ? images['notification-service'] : fail('Invalid notification-service image digest.')

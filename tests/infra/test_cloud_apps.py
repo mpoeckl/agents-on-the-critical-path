@@ -197,7 +197,9 @@ def test_workers_mount_released_configuration() -> None:
         [worker["extraEnvironment"] for worker in workers.values()]
     )
     assert not re.search(r"password|pwd|accountkey", environment, re.IGNORECASE)
-    assert all("fail(" in value for value in template["variables"]["validatedImages"].values())
+    validated = template["variables"]["validatedImages"]
+    assert "empty(parameters('images'))" in validated
+    assert validated.count("fail(") == 4
 
 
 def test_image_digest_validation() -> None:
