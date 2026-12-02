@@ -54,6 +54,7 @@ Workloads and cluster configuration are deployed by the same code on every site;
 | Model endpoints per model role | Foundry Local; the vLLM fallback where adopted | vLLM on CPU; vLLM on a GPU node in the `gpu` profile |
 | Registry for the release and images (`registry`) | Registry mirror of the data centre | Container Registry in the platform group, through its private endpoint |
 | Egress, proxy and DNS | Operator proxy, firewall and DNS | NAT gateway, or Azure Firewall with explicit proxy (`fidelity`); DNS Private Resolver |
+| Zone exchange namespace (`exchangeNamespace`) | Service Bus namespace of the environment, reached through its private endpoint over the operator network | Service Bus namespace in the platform group, through its private endpoint |
 | Identity mode | Certificate credential; workload identity only on clusters created after its general availability | The same as Azure Local where the test environment can register the gateway's application; otherwise workload identity for the gateway through a switch of the adapter ([test environment](12-test-environment.md#125-tier-a-design)) |
 
 The shared layers use only capabilities that are generally available on AKS on Azure Local. The capability matrix records the status per site; a pipeline check refuses shared manifests that use a capability outside it.
