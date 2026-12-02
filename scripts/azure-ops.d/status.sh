@@ -8,52 +8,45 @@ age_filter='def age: (.systemData.createdAt // .properties.createdAtUtc // .prop
 
 main() {
   cp_init
-  local group stacks rows runs clusters machines apim gateways_json resources managed
+  local group stacks rows clusters machines apim gateways_json resources managed site_stacks='[]'
   local pipeline_found=false
-  local -a groups=("$RG_PLATFORM" "$RG_CLOUD" "$RG_SITE") site_groups=("$RG_SITE")
+  local -a groups=("$RG_PLATFORM" "$RG_CLOUD" "$RG_SITE")
   declare -A seen=()
-  declare -A site_seen=()
+  declare -A machine_seen=()
   local stack_rows="" run_rows="" cluster_rows="" machine_rows="" gateway_rows="" unmanaged_rows=""
-
-  runs="$(az group list --tag project=agents-on-the-critical-path -o json --only-show-errors)"
-  rows="$(jq -r '.[] | select(.tags.run != null) | .name' <<<"$runs")"
-  while IFS= read -r group; do
-    [ -z "$group" ] || groups+=("$group")
-    [ -z "$group" ] || site_groups+=("$group")
-  done <<< "$rows"
 
   cp_section "Deployment stacks"
   for group in "${groups[@]}"; do
     [ -n "${seen[$group]:-}" ] && continue
     seen["$group"]=1
     stacks="$(az stack group list --resource-group "$group" -o json --only-show-errors)"
+    [ "$group" != "$RG_SITE" ] || site_stacks="$stacks"
     rows="$(jq -r --arg layer "$group" "$age_filter
-      .[] | [.name, (.properties.provisioningState // \"unknown\"), (.tags.layer // \$layer),
+      .[] | [.name, (.provisioningState // \"unknown\"), (.tags.layer // \$layer),
         (.tags.generation // \"unknown\"), (.tags.run // \"none\"), age] | @tsv" <<<"$stacks")"
     [ -z "$rows" ] || stack_rows+="$rows"$'\n'
   done
   printf '%s' "$stack_rows" | cp_table "Name" "State" "Layer" "Generation" "Run" "Age (hours)"
 
   cp_section "Site runs"
-  run_rows="$(jq -r "$age_filter
-    .[] | select(.tags.run != null) |
-      [.tags.run, (.tags.state // .properties.provisioningState // \"unknown\"), age] | @tsv" <<<"$runs")"
+  run_rows="$(jq -r '
+    .[] | select(.name | startswith("cp-site-")) | select(.tags.run != null) |
+      [ .tags.run, (.provisioningState // "unknown"),
+        (if (.tags.createdAt // "") == "" then "unknown"
+         else ((now - (.tags.createdAt | fromdateiso8601)) / 3600 | floor | tostring) end) ] | @tsv
+  ' <<<"$site_stacks")"
   printf '%s' "$run_rows" | cp_table "Run ID" "State" "Age (hours)"
 
   cp_section "Connected clusters"
-  for group in "${site_groups[@]}"; do
-    [ -n "${site_seen[$group]:-}" ] && continue
-    site_seen["$group"]=1
-    clusters="$(az connectedk8s list --resource-group "$group" -o json --only-show-errors)"
-    rows="$(jq -r "$age_filter
-      .[] | [.name, (.connectivityStatus // .connectivityState // \"unknown\"), age] | @tsv" <<<"$clusters")"
-    [ -z "$rows" ] || cluster_rows+="$rows"$'\n'
-  done
+  clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)"
+  cluster_rows="$(jq -r "$age_filter
+    .[] | [.name, (.connectivityStatus // .connectivityState // \"unknown\"), age] | @tsv" <<<"$clusters")"
   printf '%s' "$cluster_rows" | cp_table "Name" "Connectivity" "Age (hours)"
 
   cp_section "Virtual machines"
-  for group in "${site_groups[@]}"; do
-    [ -n "${site_seen[$group]:-}" ] || continue
+  for group in "${groups[@]}"; do
+    [ -n "${machine_seen[$group]:-}" ] && continue
+    machine_seen["$group"]=1
     machines="$(az vm list -d --resource-group "$group" -o json --only-show-errors)"
     rows="$(jq -r '.[] | [.name, (.powerState // "unknown")] | @tsv' <<<"$machines")"
     [ -z "$rows" ] || machine_rows+="$rows"$'\n'
@@ -77,7 +70,7 @@ main() {
     stacks="$(az stack group list --resource-group "$group" -o json --only-show-errors)"
     resources="$(az resource list --resource-group "$group" -o json --only-show-errors)"
     managed="$(jq -cn --argjson stacks "$stacks" \
-      '[$stacks[] | .properties.resources[]? | (.id // .resourceId // empty) | ascii_downcase]')"
+      '[$stacks[] | .resources[]?.id | ascii_downcase]')"
     rows="$(jq -r --argjson managed "$managed" '
       .[] as $resource |
       if (($resource.name | ascii_downcase) == "id-critical-path-github"

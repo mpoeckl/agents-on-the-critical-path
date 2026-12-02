@@ -29,9 +29,16 @@ cp_new_run_id() {
 }
 
 cp_generation() {
-  local stack="$1" resource_group="$2" generation
-  generation="$(az stack group show --name "$stack" --resource-group "$resource_group" \
-    --query tags.generation -o tsv --only-show-errors 2>/dev/null || true)"
+  local stack="$1" resource_group="$2" generation response
+  if response="$(az stack group show --name "$stack" --resource-group "$resource_group" \
+    --query tags.generation -o tsv --only-show-errors 2>&1)"; then
+    generation="$response"
+  elif grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$response"; then
+    generation=""
+  else
+    echo "Unable to read deployment stack generation." >&2
+    return 1
+  fi
   if [ -n "$generation" ] && [ "$generation" != "None" ]; then
     printf '%s\n' "$generation"
   else
@@ -81,8 +88,17 @@ cp_stack_up() {
   [ "$#" -ge 5 ] || { echo "cp_stack_up requires a name, group, template, parameters file and deny mode."; return 1; }
   local name="$1" resource_group="$2" template="$3" parameters="$4" deny_mode="$5"
   shift 5
-  local generation
+  local generation layer
   local -a excluded=() overrides=() tags args
+  case "$name" in
+    cp-platform) layer=platform ;;
+    cp-cloud) layer=cloud-zone ;;
+    cp-site-r[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) layer=site ;;
+    *)
+      echo "Unsupported deployment stack name." >&2
+      return 1
+      ;;
+  esac
   while [ "$#" -gt 0 ]; do
     if [ "$1" = "--" ]; then
       shift
@@ -92,8 +108,8 @@ cp_stack_up() {
     excluded+=("$1")
     shift
   done
-  generation="$(cp_generation "$name" "$resource_group")"
-  tags=(project=agents-on-the-critical-path "layer=$name" "generation=$generation")
+  generation="$(cp_generation "$name" "$resource_group")" || return $?
+  tags=(project=agents-on-the-critical-path "layer=$layer" "generation=$generation")
   if [ -n "${CP_RUN_ID:-}" ]; then
     cp_run_id_ok "$CP_RUN_ID" || { echo "Invalid CP_RUN_ID."; return 1; }
     tags+=("run=$CP_RUN_ID")
@@ -113,8 +129,8 @@ cp_stack_up() {
 
 cp_stack_down() {
   local name="$1" resource_group="$2" state
-  state="$(cp_stack_state "$name" "$resource_group")"
-  [[ "$state" != "not-found" && "$state" != "None" && -n "$state" ]] || return 0
+  state="$(cp_stack_state "$name" "$resource_group")" || return $?
+  [[ "$state" != "not-found" ]] || return 0
   az stack group delete --name "$name" --resource-group "$resource_group" \
     --action-on-unmanage deleteAll --yes --only-show-errors
 }
@@ -126,9 +142,15 @@ cp_stack_output() {
 
 cp_stack_state() {
   local state
-  state="$(az stack group show --name "$1" --resource-group "$2" \
-    --query properties.provisioningState -o tsv --only-show-errors 2>/dev/null || true)"
-  printf '%s\n' "${state:-not-found}"
+  if state="$(az stack group show --name "$1" --resource-group "$2" \
+    --query provisioningState -o tsv --only-show-errors 2>&1)"; then
+    printf '%s\n' "${state:-unknown}"
+  elif grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$state"; then
+    printf 'not-found\n'
+  else
+    echo "Unable to read deployment stack state." >&2
+    return 1
+  fi
 }
 
 cp_az_extension() {
