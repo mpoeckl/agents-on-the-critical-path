@@ -71,9 +71,19 @@ def test_matches_and_versioned_changes() -> None:
         MatchRule.by_window(("one",), NOW, NOW - timedelta(seconds=1))
     with pytest.raises(ValidationError):
         MatchRule.model_validate({"handoff_id": "h", "values": {"amount": 1}})
-    change = SourceChange(object_id="one", version_before="1", version_after="2", committed_at=NOW)
+    change = SourceChange(
+        object_id="one",
+        version_before="1",
+        version_after="2",
+        committed_at=NOW,
+        label=Label(DC1, frozenset({"restricted"})),
+        reference_field="handoff",
+    )
     batch = ChangeBatch(changes=(change,), position=FeedPosition(value="2"))
     assert ChangeBatch.model_validate_json(batch.model_dump_json()) == batch
+    payload = json.loads(batch.model_dump_json())["changes"][0]
+    assert payload["label"] == {"data_class": 1, "restrictions": ["restricted"]}
+    assert payload["reference_field"] == "handoff"
     with pytest.raises(ValidationError):
         Query(object_ids=("",))
 

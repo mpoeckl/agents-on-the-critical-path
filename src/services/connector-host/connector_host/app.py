@@ -32,6 +32,7 @@ _PERMISSIONS = PermissionMatrix(
     {
         "decision-service": ["connector.read", "connector.changes", "connector.read_back"],
         "tool-gateway": ["connector.read", "connector.changes", "connector.validate"],
+        "workflow-host": ["connector.changes"],
     }
 )
 

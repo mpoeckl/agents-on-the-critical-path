@@ -1,6 +1,6 @@
 # evaluation-runner
 
-Runs evaluation sets through the agent and the rules-only flow.
+Runs evaluation sets through the rules-only flow and writes evaluation reports.
 
 | Item | Value |
 | --- | --- |
@@ -60,7 +60,41 @@ the gate counts them against planned runs. Scoring counts actions and approvals
 as unauthorised.
 
 The command `python -m evaluation_runner --help` displays the batch command line.
-The runs of `hello-v1` and report generation follow in M3-10b.
+`gate --report <file> [--previous <file>] [--baseline <file>]` recomputes the gate
+and prints its result as JSON. It exits with status 0 when the gate passes and 1
+otherwise. `check-release --record <file>` checks a release record and returns a
+non-zero status when it is invalid.
+
+## Runtime settings
+
+| Setting | Purpose |
+| --- | --- |
+| `DATABASE_CONNECTION_STRING` | Connection for the `evaluation-runner` database identity |
+| `DECISION_SERVICE_URL` | HTTPS URL of the environment's decision service |
+| `DECISION_SERVICE_TOKEN_FILE` | Projected identity token for run registration |
+| `DECISION_SERVICE_CA_FILE` | Optional CA bundle for the decision service |
+| `TOOL_GATEWAY_URL` | HTTPS URL of the environment's tool gateway |
+| `TOOL_GATEWAY_TOKEN_FILE` | Projected identity token for run-bound tools |
+| `TOOL_GATEWAY_CA_FILE` | Optional CA bundle for the tool gateway |
+| `CONFIG_DIRECTORY` | Configuration root, defaulting to `config` |
+| `RUN_TIMEOUT_SECONDS` | Maximum run duration used when classifying observations, defaulting to 60 |
+
+Supply the database connection securely with Microsoft Entra authentication and the
+workload identity. Do not place credentials or tokens in the connection string or
+configuration files.
+
+The database identity writes inbox entries for evaluation items, cases and their
+triggers, run outcomes and traces, and its own permitted audit records. It reads
+only the run outcome fields required to return recorded executions. It cannot
+write approvals, action requests or hand-offs and cannot read production stores.
+The runner uses environment-issued run tokens for the decision service and tool
+gateway.
+
+In M3, the `hello-v1` runs are integration tests. Start the inner-loop services and
+run `INNER_LOOP_REQUIRED=1 uv run pytest -m integration tests/integration/test_hello_v1.py`.
+The integration test writes `samples/hello-world/evaluation/hello-v1.rules-only.report.json`
+only when explicitly run with `FREEZE_BASELINE=1`. Running the set against a deployed
+test environment with prepared evaluation copies follows with M6.
 
 ---
 

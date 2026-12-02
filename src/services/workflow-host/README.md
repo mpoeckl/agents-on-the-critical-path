@@ -19,7 +19,7 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 - Takes candidate events from the inbox as untrusted input and validates their references and sender through the tool gateway before opening a run.
 - Records stale reports without applying them. A newer validated report opens a case with its labelled inbox trigger or updates the existing case for the same workflow and subjects, without starting another run.
 - Commits the case effect, watermark, audit records and inbox status together; retries failed validation and dead-letters after five attempts. The `intake` switch pauses candidate processing for its decision type.
-- Consumes connector change feeds for signal intake in the local zone.
+- Receives each labelled connector change in the inbox and stores the feed position in the same transaction. Reports changes without a hand-off reference to `decision-service` for supersession; leaves hand-off commits to read-back. Signal intake is independent of the candidate intake switch.
 - Screens and extracts partner messages in the cloud zone.
 
 As a temporary fail-closed restriction, a person-requested or other noninitial run, or a resumed run, can replay an existing action request for the same run, option and action type but cannot create a new one. An attempt to create one stops with `state-conflict`. This also prevents legitimate noninitial and pre-action resumed runs from requesting actions until an authorised transactional decision-state check is available. The case-state check serialises action requests with handled-outside case closure, but it does not establish whether an individual decision has ended while the case remains open. Initial-run retries without a request or resume identifier are not covered by the temporary restriction.
@@ -31,6 +31,8 @@ As a temporary fail-closed restriction, a person-requested or other noninitial r
 `DECISION_SERVICE_URL` and `DECISION_SERVICE_TOKEN_FILE` configure run registration. `TOOL_GATEWAY_URL` and `TOOL_GATEWAY_TOKEN_FILE` configure validation, run-bound tools and rules. Each client also accepts an optional `DECISION_SERVICE_CA_FILE` or `TOOL_GATEWAY_CA_FILE`. The workers start only when the database and both clients are configured. `RUN_REQUESTS_INTERVAL_SECONDS` sets the run-request polling interval and defaults to `10`. `INTAKE_INTERVAL_SECONDS` sets the candidate intake interval and defaults to `2`; each pass processes at most 20 entries.
 
 `RESUME_INTERVAL_SECONDS` sets the independent recovery polling interval and defaults to `30`. `RESUME_AFTER_SECONDS` sets the minimum checkpoint age in seconds and defaults to `60`. Intervals must be positive and finite; the minimum checkpoint age must be non-negative and finite.
+
+`CONNECTOR_HOST_URL` and `CONNECTOR_HOST_TOKEN_FILE` configure signal intake, with optional `CONNECTOR_HOST_CA_FILE`. `CHANGE_FEED` selects the feed and defaults to `sample-record`; `CHANGE_FEED_INTERVAL_SECONDS` sets its polling interval and defaults to `5`. A whole connector batch is received before its position is advanced.
 
 The database, both clients and configuration may be omitted for local health checks. `PORT` selects the HTTP port and defaults to `8000`.
 

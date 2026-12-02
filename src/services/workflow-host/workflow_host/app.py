@@ -17,6 +17,8 @@ from critical_path.agents.execution import process_run_requests
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.intake import process_next_entry, resume_unfinished
 from critical_path.agents.registration import RunRegistrationClient
+from critical_path.agents.signals import poll_change_feed
+from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.decisions.config import load_decision_types
 from critical_path.rules.releases import RuleSetRelease, load_rule_sets
@@ -123,6 +125,15 @@ def _resume_pass(app: FastAPI, resume_after_seconds: float) -> None:
     )
 
 
+def _feed_pass(app: FastAPI) -> None:
+    poll_change_feed(
+        connection_factory=app.state.connection_factory,
+        connector=app.state.connector_client,
+        feed=os.environ.get("CHANGE_FEED", "sample-record"),
+        now=SystemClock().now(),
+    )
+
+
 async def _worker_loop(background_pass: Callable[[], None], interval: float) -> None:
     while True:
         try:
@@ -144,11 +155,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         run_interval = float(os.environ.get("RUN_REQUESTS_INTERVAL_SECONDS", "10"))
         intake_interval = float(os.environ.get("INTAKE_INTERVAL_SECONDS", "2"))
         resume_interval = float(os.environ.get("RESUME_INTERVAL_SECONDS", "30"))
+        feed_interval = float(os.environ.get("CHANGE_FEED_INTERVAL_SECONDS", "5"))
         resume_after = float(os.environ.get("RESUME_AFTER_SECONDS", "60"))
         if (
             not all(
                 math.isfinite(value) and value > 0
-                for value in (run_interval, intake_interval, resume_interval)
+                for value in (run_interval, intake_interval, resume_interval, feed_interval)
             )
             or not math.isfinite(resume_after)
             or resume_after < 0
@@ -158,6 +170,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             asyncio.create_task(_worker_loop(lambda: _run_requests_pass(app), run_interval))
         )
         tasks.append(asyncio.create_task(_worker_loop(lambda: _intake_pass(app), intake_interval)))
+        if app.state.connector_client is not None:
+            tasks.append(asyncio.create_task(_worker_loop(lambda: _feed_pass(app), feed_interval)))
         tasks.append(
             asyncio.create_task(
                 _worker_loop(lambda: _resume_pass(app, resume_after), resume_interval)
@@ -170,7 +184,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        for client in (app.state.registration_client, app.state.gateway_client):
+        for client in (
+            app.state.registration_client,
+            app.state.gateway_client,
+            app.state.connector_client,
+        ):
             if client is not None:
                 client.close()
 
@@ -193,6 +211,13 @@ def create() -> FastAPI:
             os.environ["TOOL_GATEWAY_TOKEN_FILE"],
             ca_path=os.environ.get("TOOL_GATEWAY_CA_FILE"),
         )
+    connector = None
+    if os.environ.get("CONNECTOR_HOST_URL") and os.environ.get("CONNECTOR_HOST_TOKEN_FILE"):
+        connector = ConnectorClient(
+            os.environ["CONNECTOR_HOST_URL"],
+            os.environ["CONNECTOR_HOST_TOKEN_FILE"],
+            ca_path=os.environ.get("CONNECTOR_HOST_CA_FILE"),
+        )
     app = create_app(
         "workflow-host",
         routers=[],
@@ -206,6 +231,7 @@ def create() -> FastAPI:
     app.state.configuration_valid = configuration_valid
     app.state.registration_client = registration
     app.state.gateway_client = gateway
+    app.state.connector_client = connector
     app.state.intake_holder = f"workflow-host-{uuid4().hex}"
     return app
 

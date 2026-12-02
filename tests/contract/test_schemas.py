@@ -97,6 +97,7 @@ def test_envelope_refusals(
         ("references", [""]),
         ("references", [str(i) for i in range(11)]),
         ("sender", ""),
+        ("sender", " \t\n"),
         ("reportedAt", "2026-13-15T10:00:00Z"),
         ("reportedAt", "2026-01-15T10:00:00+00:00"),
         ("note", "a" * 2001),

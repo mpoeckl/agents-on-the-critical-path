@@ -25,8 +25,15 @@ acceptable options, infeasible options and reasons, warnings, not-assessed
 rules and forbidden ranks and citation source IDs.
 
 Two repeats use the rules-only configuration. The declared targets are sample
-placeholders, not production thresholds. The runs will add the frozen rules-only
-report and baseline separately.
+placeholders, not production thresholds. The frozen report below is the rules-only
+baseline.
+
+[`hello-v1.rules-only.report.json`](hello-v1.rules-only.report.json) is the frozen
+rules-only report used as the baseline for M4 agent acceptance. It records every
+planned run, its outcome and score, the configuration versions, measures, case
+decision-method results and the recomputable gate result. Runtime-generated
+identifiers and timings are omitted so equivalent runs produce the same report.
+A change to this file is a reviewed change to the M4 baseline.
 
 ---
 
