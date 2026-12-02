@@ -387,6 +387,11 @@ elif args[:3] == ["acr", "repository", "list"]:
     refusal = "denied: client with IP '192.0.2.1' is not allowed access"
     print(os.environ.get("REGISTRY_REFUSAL", refusal), file=sys.stderr)
     sys.exit(int(os.environ.get("REGISTRY_REFUSAL_STATUS", "1")))
+elif args[:2] == ["acr", "show"]:
+    if os.environ.get("REGISTRY_SHOW_FAIL"):
+        print("private diagnostic", file=sys.stderr)
+        sys.exit(1)
+    print(os.environ.get("REGISTRY_PUBLIC_ACCESS", "Disabled"))
 elif args[:2] == ["vm", "get-instance-view"]:
     print(os.environ.get("REGISTRY_STATE", "PowerState/deallocated"))
 elif args[:2] == ["vm", "start"] and os.environ.get("REGISTRY_START_FAIL"):
@@ -460,6 +465,40 @@ def test_registry_check_refusal_is_specific(
     assert message not in result.stdout + result.stderr
     if not success:
         assert "| runner | failed |" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("access", "fail", "success"),
+    [
+        ("Disabled", False, True),
+        ("Enabled", False, False),
+        ("", False, False),
+        ("Disabled", True, False),
+    ],
+)
+def test_registry_check_azure_cli_masked_refusal(
+    registry_az: tuple[dict[str, str], Path], access: str, fail: bool, success: bool
+) -> None:
+    env, log = registry_az
+    env["REGISTRY_REFUSAL"] = (
+        "ERROR: Looks like you don't have access to registry 'example.azurecr.io'. "
+        "To see configured firewall rules, run 'az acr show --query networkRuleSet "
+        "--name example'. "
+        "To see if public network access is enabled, run 'az acr show --query publicNetworkAccess'."
+        "Please refer to https://aka.ms/acr/errors#connectivity_forbidden_error "
+        "for more information."
+    )
+    env["REGISTRY_PUBLIC_ACCESS"] = access
+    if fail:
+        env["REGISTRY_SHOW_FAIL"] = "1"
+    result = run_azure("registry-check", env)
+    assert (result.returncode == 0) is success
+    assert "example.azurecr.io" not in result.stdout + result.stderr
+    assert "private diagnostic" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    show = next(call for call in calls if call[:2] == ["acr", "show"])
+    assert show[show.index("--query") + 1] == "publicNetworkAccess"
+    assert show[show.index("--resource-group") + 1] == "rg-test"
 
 
 @pytest.mark.parametrize("failure", ["start", "cleanup", "guest"])

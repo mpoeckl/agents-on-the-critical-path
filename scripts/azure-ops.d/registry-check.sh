@@ -45,7 +45,8 @@ main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: /azure registry-check"
   cp_init
   cp_deadline 20
-  local outputs login data prefix client state runner status response guest count
+  local outputs login data prefix client state runner status response guest count public_access
+  local cli_refusal
   outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs --output json --only-show-errors 2>/dev/null)" ||
     cp_fail "Could not read platform outputs."
@@ -61,8 +62,18 @@ main() {
     cp_fail "Runner registry access was not refused."
   else
     status=$?
-    if (( status == 124 )) || ! grep -Eiq \
+    cli_refusal="Looks like you don't have access to registry '$login'. To see configured firewall rules, run 'az acr show --query networkRuleSet --name ${login%%.*}'. To see if public network access is enabled, run 'az acr show --query publicNetworkAccess'.Please refer to https://aka.ms/acr/errors#connectivity_forbidden_error for more information."
+    if (( status == 124 )); then
+      cp_fail "Runner registry refusal could not be verified."
+    elif grep -Eiq \
       'RegistryPublicNetworkAccessDenied|client with IP.{0,8}[0-9a-f:.]+.{0,8} is not allowed access' <<<"$runner"; then
+      :
+    elif [[ "$runner" == *"$cli_refusal"* ]]; then
+      public_access="$(run_bounded az acr show --resource-group "$RG_PLATFORM" \
+        --name "${login%%.*}" --query publicNetworkAccess --output tsv \
+        --only-show-errors 2>/dev/null)" || cp_fail "Runner registry refusal could not be verified."
+      [ "$public_access" = "Disabled" ] || cp_fail "Runner registry refusal could not be verified."
+    else
       cp_fail "Runner registry refusal could not be verified."
     fi
   fi
