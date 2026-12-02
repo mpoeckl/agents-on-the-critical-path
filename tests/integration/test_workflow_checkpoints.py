@@ -10,9 +10,8 @@ from uuid import uuid4
 
 import mssql_python
 import pytest
-import yaml
 from critical_path.agents.checkpoints import SqlCheckpointStorage
-from critical_path.agents.definitions import _load_definition, load_workflow_definitions
+from critical_path.agents.definitions import load_workflow_definitions
 from critical_path.agents.outcomes import record_outcome
 from critical_path.agents.runtime import resume, run
 from critical_path.agents.workflow import Ports, RunInput
@@ -207,11 +206,7 @@ def test_other_workflow_version_stops_and_records_outcome(
     """Stop rather than resume another workflow version (sections 4.4 and 11.2)."""
     item = make_run()
     tools, rules, submitter, ports = _crash(item, workflow_host_sql_connections)
-    source = (ROOT / "config" / "workflows" / "hello-request-1.yaml").read_text()
-    config = yaml.safe_load(source)
-    config["version"] = 2
-    definition = _load_definition(config, "hello-request-2.yaml")
-    changed = replace(item, workflow=definition)
+    changed = replace(item, workflow=replace(item.workflow, version=2))
     calls = list(tools.calls)
     result = asyncio.run(
         resume(
