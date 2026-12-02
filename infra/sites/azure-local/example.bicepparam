@@ -15,7 +15,7 @@ param vlan = 100
 param dnsServers = [
   '192.0.2.2'
 ]
-param kubernetesVersion = '1.32.9'
+param kubernetesVersion = '1.34.4'
 param controlPlaneIp = '192.0.2.10'
 param controlPlaneCount = 1
 param controlPlaneVmSize = 'Standard_A4_v2'

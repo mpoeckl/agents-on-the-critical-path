@@ -353,6 +353,9 @@ module sqlExtension 'br/public:avm/res/hybrid-compute/machine/extension:0.2.0' =
     autoUpgradeMinorVersion: false
     enableAutomaticUpgrade: false
     settings: {
+      SqlManagement: {
+        IsEnabled: true
+      }
       LicenseType: sqlLicenseType
     }
     tags: tags

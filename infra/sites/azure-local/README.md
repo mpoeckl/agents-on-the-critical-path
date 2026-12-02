@@ -23,7 +23,7 @@ workload uses them.
 
 The `egress` contract configures workloads, not the Arc agents. On a
 multi-rack instance using the
-[customer HTTPS proxy](https://learn.microsoft.com/en-us/azure/aks/aksarc/multi-rack/aks-customer-proxy),
+[customer HTTPS proxy](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/multi-rack/aks-customer-proxy),
 provide the `https-proxy` cluster tag in `tags` as an IPv4 address and port.
 Configure management connectivity for the instance and SQL VM separately
 according to the operator's proxy setup.
@@ -31,16 +31,18 @@ according to the operator's proxy setup.
 The logical network IP pool, control plane IP, SQL IP and MetalLB address
 range must not overlap. The MetalLB addresses must be reachable on the site
 network. The runtime application object ID is a tenant-specific deployment
-value, not an application client ID. Use `ARP` unless the Azure Local
-environment supports the selected mode: Microsoft's
-[MetalLB instructions](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/multi-rack/deploy-load-balancer-cli)
-currently document ARP, not BGP. Specify extension versions available at the
-site. The example uses Kubernetes 1.32.9, listed in Microsoft's
-[Azure Local 2602 release notes](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/aks-whats-new-local);
-the operator must select a version supported by the site's Azure Local release.
-The example's address values are placeholders, not a validated deployment
-configuration. If using BGP where supported, platform operations must create
-the required BGP peers separately.
+value, not an application client ID. Microsoft's
+[MetalLB instructions for AKS on Azure Local](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli)
+describe the modes `ARP` and `BGP`. The example uses `ARP`; `BGP` also needs
+BGP peers, which platform operations create separately (the adapter creates
+none). Specify extension versions available at the site. The example uses
+Kubernetes 1.34.4, listed in Microsoft's
+[Azure Local 2610 release notes](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/aks-whats-new-local)
+and within the Kubernetes versions that the pinned Istio release supports
+([Istio supported releases](https://istio.io/latest/docs/releases/supported-releases/));
+the operator selects a version that both the site's Azure Local release and
+the pinned platform components support. The example's address values are
+placeholders, not a validated deployment configuration.
 
 Platform operations provide Foundry Local, or the vLLM fallback, separately.
 The adapter supplies their HTTPS endpoints but does not deploy model serving:
@@ -104,8 +106,10 @@ the linked module changelogs identify each version:
 | Arc machine extension | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-compute/machine/extension/0.2.0/avm/res/hybrid-compute/machine/extension/CHANGELOG.md) |
 
 The SQL Server extension publisher `Microsoft.AzureData`, type
-`LinuxAgent.SqlServer` and setting `LicenseType` follow the
-[SQL Server enabled by Azure Arc instructions](https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/connect-already-enabled?view=sql-server-ver17).
+`LinuxAgent.SqlServer` and settings `SqlManagement.IsEnabled` and
+`LicenseType` follow the
+[SQL Server enabled by Azure Arc instructions](https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/connect-already-enabled?view=sql-server-ver17),
+which describe the extension for Linux as a preview.
 The VM instance and Arc machine use raw resources because the
 [VM instance module 0.3.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/virtual-machine-instance/0.3.0/avm/res/azure-stack-hci/virtual-machine-instance/main.bicep)
 emits an `adminPassword` property even when unset. The template supplies no

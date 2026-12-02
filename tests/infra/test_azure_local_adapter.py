@@ -171,6 +171,7 @@ def test_networking_and_sql(template: dict[str, Any]) -> None:
     assert extension["publisher"] == "Microsoft.AzureData"
     assert extension["type"] == "LinuxAgent.SqlServer"
     assert extension["settings"]["LicenseType"] == "[parameters('sqlLicenseType')]"
+    assert extension["settings"]["SqlManagement"] == {"IsEnabled": True}
     assert extension["autoUpgradeMinorVersion"] is False
 
 
