@@ -23,6 +23,7 @@ from critical_path.agents.registration import RunRegistrationClient
 from critical_path.connectors import ConnectorClient
 from critical_path.core.migrations import apply_migrations
 from critical_path.decisions.config import load_decision_types
+from critical_path.models import create_embedding_model, load_model_roles, load_profiles
 from critical_path.rules.releases import load_rule_sets
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from decision_service.app import create as create_decision_service_app
@@ -31,6 +32,7 @@ from tool_gateway.app import create as create_tool_gateway_app
 
 from tests.integration.decision_test_support import ConnectorServiceValidator, UnitServiceValidator
 from tests.integration.workflow_test_support import WorkflowServices
+from tests.model_double import ScriptedModel
 
 ENV_FILE = Path(__file__).resolve().parents[2] / "deploy" / "inner-loop" / ".env"
 MIGRATION_DIRECTORY = Path(__file__).resolve().parents[2] / "db" / "local"
@@ -92,13 +94,17 @@ def workflow_services(
     connector_client_for: Callable[[str], ConnectorClient],
     run_token_keys: LocalRunTokenKeys,
     tmp_path: Path,
-) -> Iterator[Callable[[str, Path | None], WorkflowServices]]:
+) -> Iterator[Callable[..., WorkflowServices]]:
     """Build the registered services and clients for an identity and config root."""
     root = Path(__file__).resolve().parents[2]
     contracts = root / "contracts"
     with ExitStack() as stack:
 
-        def create(unit: str, configuration_directory: Path | None = None) -> WorkflowServices:
+        def create(
+            unit: str,
+            configuration_directory: Path | None = None,
+            model: ScriptedModel | None = None,
+        ) -> WorkflowServices:
             config_root = configuration_directory or root / "config"
             environment = {
                 "CONFIG_DIRECTORY": str(config_root),
@@ -108,9 +114,21 @@ def workflow_services(
             with patch.dict(os.environ, environment):
                 decision_types = load_decision_types(config_root / "decision-types", contracts)
                 rule_sets = load_rule_sets(config_root / "rule-sets")
+                kwargs: dict[str, Any] = {}
+                if model is not None:
+                    models_directory = config_root / "models"
+                    roles = load_model_roles(
+                        models_directory, zone="local", environment="inner-loop"
+                    )
+                    role = roles["embedding"]
+                    profiles = load_profiles(models_directory / "profiles")
+                    http_client = model.client()
+                    stack.callback(http_client.close)
+                    kwargs["embedding_model"] = create_embedding_model(
+                        role, profiles[role.profile], http_client=http_client
+                    )
                 gateway_app = create_tool_gateway_app(
-                    service_validator=UnitServiceValidator(),
-                    run_keys=run_token_keys,
+                    service_validator=UnitServiceValidator(), run_keys=run_token_keys, **kwargs
                 )
                 gateway_app.state.connection_factory = unit_sql_connections["tool-gateway"]
                 gateway_app.state.connector_client = connector_client_for("tool-gateway")

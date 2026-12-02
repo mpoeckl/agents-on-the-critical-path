@@ -100,6 +100,35 @@ def seed_hello_record(
     connection.commit()
 
 
+def seed_guidance_document(
+    sql_connections: Callable[[], mssql_python.Connection],
+    object_id: str,
+    *,
+    title: str,
+    text: str,
+    unit: str,
+    data_class: int = 1,
+    restrictions: tuple[str, ...] = (),
+) -> None:
+    """Seed an authoritative sample guidance document for section 4.6."""
+    connection = sql_connections()
+    try:
+        connection.cursor().execute(
+            "INSERT INTO sample.record (object_id, source_id, organisational_unit, data_class, "
+            "restrictions, version, planned_effort, handoff_id, author, committed_at, fields) "
+            "VALUES (?, 'sample-guidance', ?, ?, ?, 1, 0, NULL, 'seed', "
+            "TODATETIMEOFFSET(SYSUTCDATETIME(), '+00:00'), ?)",
+            object_id,
+            unit,
+            data_class,
+            json.dumps(restrictions),
+            json.dumps({"title": title, "text": text}),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def seed_protocol_record(
     sql_connections: Callable[[], mssql_python.Connection], object_id: str
 ) -> None:
