@@ -120,6 +120,7 @@ def test_release_pass_records_all_loaded_configuration(monkeypatch: pytest.Monke
         "hello-decision@1",
         "hello-limits@1.2.0",
         "hello-request@1",
+        "hello-request@2",
     }
     connection.close.assert_called_once()
 
@@ -383,6 +384,7 @@ def test_internal_run_registration_idempotency_and_refusal_retry(
         *,
         decision_types: dict[tuple[str, int], dict[str, object]],
         request_id: str | None = None,
+        lifetime: timedelta = timedelta(minutes=10),
     ) -> tuple[str, str]:
         run_id = new_id(IdPrefix.RUN)
         token = issue(

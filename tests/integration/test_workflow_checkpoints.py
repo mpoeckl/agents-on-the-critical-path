@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from shutil import copyfile
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -51,11 +52,18 @@ def make_run(
     unit_sql_connections: dict[str, Connections],
     sql_connections: Connections,
     decision_types: dict[tuple[str, int], dict[str, Any]],
+    tmp_path: Path,
 ) -> Iterator[Callable[[], RunInput]]:
     """Create real runs and record a terminal outcome even when a test fails."""
     created: list[RunInput] = []
+    workflow_directory = tmp_path / "workflows"
+    workflow_directory.mkdir()
+    copyfile(
+        ROOT / "config" / "workflows" / "hello-request-1.yaml",
+        workflow_directory / "hello-request-1.yaml",
+    )
     definition = load_workflow_definitions(
-        ROOT / "config" / "workflows",
+        workflow_directory,
         decision_types=decision_types,
         rule_sets={("hello-limits", "1.2.0"): {}},
     )[("hello-request", 1)]

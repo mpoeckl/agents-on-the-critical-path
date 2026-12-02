@@ -11,7 +11,7 @@ from uuid import uuid4
 import mssql_python
 import pytest
 import yaml
-from critical_path.agents.execution import AgentRuntimeConfiguration, execute_run, register_case
+from critical_path.agents.execution import execute_run, register_case
 from critical_path.agents.intake import process_next_entry
 from critical_path.core.clock import ManualClock, SystemClock
 from critical_path.core.ids import IdPrefix, new_id
@@ -117,11 +117,7 @@ def _run(services: WorkflowServices, subject: str, version: int = 2) -> tuple[st
         case_id=case_id,
         subjects=[subject],
         clock=clock,
-        agent_runtime=AgentRuntimeConfiguration(
-            agents=services.agents,
-            model_clients=services.model_clients,
-            tool_declarations=services.tool_declarations,
-        ),
+        agent_runtime=services.agent_runtime,
     )
     outcomes = _rows(
         services.connection_factory,
@@ -455,11 +451,6 @@ def test_intake_passes_host_agent_configuration(
     """Run an agent through intake using host-scoped dependencies, section 4.15."""
     model = ScriptedModel()
     services = workflow_services("workflow-host", agent_configuration, model)
-    agent_runtime = AgentRuntimeConfiguration(
-        agents=services.agents,
-        model_clients=services.model_clients,
-        tool_declarations=services.tool_declarations,
-    )
     _success(model, subject)
     clock = ManualClock(datetime.now(UTC))
     source = f"urn:test:agent:{uuid4().hex}"
@@ -496,7 +487,7 @@ def test_intake_passes_host_agent_configuration(
             clock=clock,
             holder=f"agent-intake-{uuid4().hex}",
             source=source,
-            agent_runtime=agent_runtime,
+            agent_runtime=services.agent_runtime,
         )
         == "applied"
     )

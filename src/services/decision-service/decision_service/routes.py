@@ -7,7 +7,7 @@ import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from copy import deepcopy
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
 from urllib.parse import urlencode
@@ -2908,6 +2908,13 @@ def _run_keys(request: Request) -> LocalRunTokenKeys:
     return cast(LocalRunTokenKeys, keys)
 
 
+def _run_token_lifetime(request: Request) -> timedelta:
+    seconds = request.app.state.run_token_lifetime_seconds
+    if type(seconds) is not int or not 1 <= seconds <= 600:
+        raise ContentFreeError("not-ready")
+    return timedelta(seconds=seconds)
+
+
 @internal_router.post("/runs", name="registerRun")
 def register_run(
     request: Request,
@@ -2988,6 +2995,7 @@ def register_run(
             {"type": "system", "ref": "decision-service"},
             decision_types=_types(request),
             request_id=request_id,
+            lifetime=_run_token_lifetime(request),
         )
         response_body = {"runId": run_id, "runToken": token}
         store_response(cursor, scope, StoredResponse(201, None, response_body), case_id=case_id)
@@ -3009,7 +3017,13 @@ def renew_run_token(
     """Renew an open run token without changing run state, section 10.7."""
     connection = _connection(request)
     try:
-        token = runs.renew_token(connection.cursor(), SystemClock(), _run_keys(request), run_id)
+        token = runs.renew_token(
+            connection.cursor(),
+            SystemClock(),
+            _run_keys(request),
+            run_id,
+            lifetime=_run_token_lifetime(request),
+        )
         connection.commit()
         return {"runToken": token}
     except Exception:

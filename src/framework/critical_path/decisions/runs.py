@@ -3,6 +3,7 @@
 import json
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from critical_path.core.canonical import canonical_json
@@ -150,6 +151,7 @@ def open_run(
     *,
     decision_types: dict[tuple[str, int], dict[str, Any]],
     request_id: str | None = None,
+    lifetime: timedelta = timedelta(minutes=10),
 ) -> tuple[str, str]:
     """Register a run from released configuration and trusted budgets, sections 4.6 and 4.13."""
     try:
@@ -203,7 +205,7 @@ def open_run(
     reference = f"{type_id}@{version}"
     now = clock.now()
     claims = RunTokenClaims(run_id, case_id, reference, workflow, agent, scope)
-    token = issue(claims, keys, now=now)
+    token = issue(claims, keys, lifetime=lifetime, now=now)
     cursor.execute(
         "INSERT INTO ops.run (run_id, case_id, decision_type, decision_id, workflow, agent, "
         "access_scope, budgets, run_request_id, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -262,7 +264,14 @@ def open_run(
     return run_id, token
 
 
-def renew_token(cursor: Cursor, clock: Clock, keys: RunTokenKeys, run_id: str) -> str:
+def renew_token(
+    cursor: Cursor,
+    clock: Clock,
+    keys: RunTokenKeys,
+    run_id: str,
+    *,
+    lifetime: timedelta = timedelta(minutes=10),
+) -> str:
     """Renew only an open, unsubmitted run with unchanged claims, section 4.6."""
     row = cursor.execute("SELECT case_id FROM ops.run WHERE run_id = ?", run_id).fetchone()
     if row is None:
@@ -287,4 +296,4 @@ def renew_token(cursor: Cursor, clock: Clock, keys: RunTokenKeys, run_id: str) -
         str(row[3]) if row[3] is not None else None,
         _decode_scope(row[4]),
     )
-    return issue(claims, keys, now=clock.now())
+    return issue(claims, keys, lifetime=lifetime, now=clock.now())

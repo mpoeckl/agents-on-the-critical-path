@@ -1,6 +1,7 @@
 """Verify deterministic evaluation reports and command-line gate checks."""
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -109,12 +110,15 @@ def test_run_timeout_requires_a_positive_finite_value(
         _run_timeout_seconds()
 
 
-def test_stored_evaluation_envelope_matches_schema() -> None:
+def test_stored_evaluation_envelope_matches_schema(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[2]
+    workflow_directory = tmp_path / "workflows"
+    workflow_directory.mkdir()
+    shutil.copy(root / "config" / "workflows" / "hello-request-1.yaml", workflow_directory)
     evaluation_set = load_set(SET_PATH)
     case = evaluation_set.cases[0]
     definition = load_workflow_definitions(
-        root / "config" / "workflows",
+        workflow_directory,
         decision_types={("hello-decision", 1): {}},
         rule_sets={("hello-limits", "1.2.0"): {}},
     )[("hello-request", 1)]

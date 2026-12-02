@@ -305,6 +305,12 @@ def create() -> FastAPI:
     """Create routes and readiness checks while allowing a database-free startup."""
     app_configuration, _, _, workflow_definitions, agent_specifications = _configuration()
     try:
+        run_token_lifetime_seconds = int(os.environ.get("RUN_TOKEN_LIFETIME_SECONDS", "600"))
+        if not 1 <= run_token_lifetime_seconds <= 600:
+            raise ValueError
+    except ValueError:
+        run_token_lifetime_seconds = None
+    try:
         key_file = os.environ.get("RUN_TOKEN_PRIVATE_KEY_FILE")
         run_keys = (
             LocalRunTokenKeys.from_pem(
@@ -357,6 +363,7 @@ def create() -> FastAPI:
             _database_ready,
             lambda: _configuration_ready(app),
             lambda: run_keys is not None,
+            lambda: run_token_lifetime_seconds is not None,
         ],
         permissions=PermissionMatrix(
             {
@@ -384,6 +391,7 @@ def create() -> FastAPI:
     app.state.releases_ready = False
     app.state.recorded_releases = []
     app.state.run_token_keys = run_keys
+    app.state.run_token_lifetime_seconds = run_token_lifetime_seconds
     app.state.config_root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     app.state.contracts_dir = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
     connector_url = os.environ.get("CONNECTOR_HOST_URL")

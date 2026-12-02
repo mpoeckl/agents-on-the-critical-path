@@ -16,7 +16,7 @@ from critical_path.agents.definitions import WorkflowDefinition, load_workflow_d
 from critical_path.agents.execution import AgentRuntimeConfiguration, process_run_requests
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.intake import process_next_entry, resume_unfinished
-from critical_path.agents.prompts import load_tool_declarations
+from critical_path.agents.prompts import declarations, load_tool_declarations
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.agents.signals import poll_change_feed
 from critical_path.agents.specifications import (
@@ -119,8 +119,8 @@ def _load_configuration() -> tuple[
             agent = agents[(name, int(version))]
             role = roles[agent.model_role]
             profile = profiles[role.profile]
-            for tool in agent.tools:
-                check_schema(tool_declarations[tool]["parameters"], profile)
+            for declaration in declarations(agent, tool_declarations):
+                check_schema(declaration["function"]["parameters"], profile)
             if role.name not in model_clients:
                 model_clients[role.name] = (
                     create_chat_model(role, profile, token_path=os.environ.get("MODEL_TOKEN_FILE")),

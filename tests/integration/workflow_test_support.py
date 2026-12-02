@@ -6,6 +6,7 @@ from typing import Any
 
 import mssql_python
 from critical_path.agents.definitions import WorkflowDefinition
+from critical_path.agents.execution import AgentRuntimeConfiguration
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.registration import RunRegistrationClient
 from critical_path.agents.specifications import AgentSpecification
@@ -25,3 +26,12 @@ class WorkflowServices:
     agents: dict[tuple[str, int], AgentSpecification]
     model_clients: dict[str, tuple[ChatModel, ModelRole]]
     tool_declarations: dict[str, dict[str, Any]]
+
+    @property
+    def agent_runtime(self) -> AgentRuntimeConfiguration:
+        """Bind the host's agent dependencies under section 4.15."""
+        return AgentRuntimeConfiguration(
+            agents=self.agents,
+            model_clients=self.model_clients,
+            tool_declarations=self.tool_declarations,
+        )
