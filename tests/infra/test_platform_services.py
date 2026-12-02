@@ -76,7 +76,29 @@ def deployment_parameters(resources: list[dict[str, Any]], name_prefix: str) -> 
     return deployment["properties"]["parameters"]
 
 
-def test_parameters() -> dict[str, Any]:
+def module_template(resources: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    """Template of the module deployment named '<name>-<suffix>' in a Bicep file."""
+    deployment = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.Resources/deployments"
+        and f"'{name}-{{0}}'" in str(resource.get("name", ""))
+    )
+    return deployment["properties"]["template"]
+
+
+def module_values(parameter: dict[str, Any]) -> list[Any]:
+    """Values of a module parameter: its literal list, or the input of its copy loop."""
+    if "value" in parameter:
+        value = parameter["value"]
+        return value if isinstance(value, list) else [value]
+    loops = parameter["copy"]
+    assert len(loops) == 1
+    assert loops[0]["name"] == "value"
+    return [loops[0]["input"]]
+
+
+def platform_test_parameters() -> dict[str, Any]:
     result = subprocess.run(
         [
             require_tool("bicep"),
@@ -132,27 +154,32 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
         resource
         for resource in resources
         if resource.get("type") == "Microsoft.ServiceBus/namespaces/networkRuleSets"
-        if resource["properties"].get("defaultAction") == "Deny"
+        and isinstance(resource.get("properties"), dict)
+        and resource["properties"].get("defaultAction") == "Deny"
     )
     assert network_rules["properties"]["defaultAction"] == "Deny"
     assert network_rules["properties"]["trustedServiceAccessEnabled"] is False
     assert network_rules["properties"]["publicNetworkAccess"] == "Disabled"
 
-    queues = servicebus["queues"]["value"]
-    expected_queues = {
-        queue["name"]: queue
-        for queue in json.loads((PLATFORM / "queues.json").read_text(encoding="utf-8"))
-    }
-    assert {queue["name"] for queue in queues} == {
+    manifest = json.loads((PLATFORM / "queues.json").read_text(encoding="utf-8"))
+    assert {queue["name"] for queue in manifest} == {
         "l2c-partner-request",
         "l2c-notification-request",
         "c2l-candidate-event",
         "c2l-partner-report",
     }
+    # The queues are a loop over the manifest that servicebus.bicep loads with loadJsonContent.
+    assert manifest in module_template(resources, "platform-servicebus")["variables"].values()
+    expected_queues = {queue["name"]: queue for queue in manifest}
+    queues = module_values(servicebus["queues"])
     for queue in queues:
-        expected = expected_queues[queue["name"]]
-        assert queue["defaultMessageTimeToLive"] == expected["defaultMessageTimeToLive"]
-        assert queue["requiresSession"] is expected["requiresSession"]
+        if isinstance(queue["name"], str) and queue["name"].startswith("["):
+            for key in ("name", "requiresSession", "defaultMessageTimeToLive"):
+                assert "queues" in queue[key]
+        else:
+            expected = expected_queues[queue["name"]]
+            assert queue["defaultMessageTimeToLive"] == expected["defaultMessageTimeToLive"]
+            assert queue["requiresSession"] is expected["requiresSession"]
         assert queue["requiresDuplicateDetection"] is True
         assert queue["duplicateDetectionHistoryTimeWindow"] == "PT10M"
         assert queue["maxDeliveryCount"] == 5
@@ -201,20 +228,32 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
         )
     }
     actions = scope_map["actions"]
+    registry_variables = module_template(resources, "platform-registry")["variables"]
     if isinstance(actions, list):
         assert set(actions) == expected_actions
     else:
-        assert "pullTokenRepositories" in actions
-        assert "content/read" in actions
-        assert "metadata/read" in actions
-        assert "content/write" not in actions
-        assert "metadata/write" not in actions
-    assert test_parameters()["pullTokenRepositories"]["value"] == repositories
+        # A loop per action over pullTokenRepositories, concatenated in the variable actions.
+        assert "variables('actions')" in actions
+        assert "contentReadActions" in registry_variables["actions"]
+        assert "metadataReadActions" in registry_variables["actions"]
+        loops = {loop["name"]: loop for loop in registry_variables["copy"]}
+        assert set(loops) >= {"contentReadActions", "metadataReadActions"}
+        for name, action in (
+            ("contentReadActions", "content/read"),
+            ("metadataReadActions", "metadata/read"),
+        ):
+            assert "pullTokenRepositories" in loops[name]["count"]
+            assert f"repositories/{{0}}/{action}" in loops[name]["input"]
+            assert "write" not in loops[name]["input"]
+    assert platform_test_parameters()["pullTokenRepositories"]["value"] == repositories
     tokens = registry["tokens"]["value"]
     assert len(tokens) == 1
     assert tokens[0]["name"] == "site-pull"
     assert tokens[0]["status"] == "enabled"
-    assert "site-pull" in tokens[0]["scopeMapResourceId"]
+    scope_map_reference = tokens[0]["scopeMapResourceId"]
+    if "variables('scopeMapId')" in scope_map_reference:
+        scope_map_reference = registry_variables["scopeMapId"]
+    assert "site-pull" in scope_map_reference
     assert "passwords" not in tokens[0]
     registry_roles = registry["roleAssignments"]["value"]
     assert len(registry_roles) == 1
