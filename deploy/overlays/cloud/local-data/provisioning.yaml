@@ -1,0 +1,197 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provisioning-spec
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  local.json: |
+    {
+      "zone": "local",
+      "database": "critical_path",
+      "createDatabase": true,
+      "units": [
+        {
+          "unit": "decision-service",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "decision-service",
+            "passwordFile": "/var/run/secrets/unit-logins/decision-service"
+          }
+        },
+        {
+          "unit": "workflow-host",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "workflow-host",
+            "passwordFile": "/var/run/secrets/unit-logins/workflow-host"
+          }
+        },
+        {
+          "unit": "tool-gateway",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "tool-gateway",
+            "passwordFile": "/var/run/secrets/unit-logins/tool-gateway"
+          }
+        },
+        {
+          "unit": "connector-host",
+          "writesAudit": false,
+          "principal": {
+            "type": "sql-login",
+            "login": "connector-host",
+            "passwordFile": "/var/run/secrets/unit-logins/connector-host"
+          }
+        },
+        {
+          "unit": "action-executor",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "action-executor",
+            "passwordFile": "/var/run/secrets/unit-logins/action-executor"
+          }
+        },
+        {
+          "unit": "boundary-gateway",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "boundary-gateway",
+            "passwordFile": "/var/run/secrets/unit-logins/boundary-gateway"
+          }
+        },
+        {
+          "unit": "evaluation-runner",
+          "writesAudit": true,
+          "principal": {
+            "type": "sql-login",
+            "login": "evaluation-runner",
+            "passwordFile": "/var/run/secrets/unit-logins/evaluation-runner"
+          }
+        }
+      ]
+    }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: provision-local
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: provision-local
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: local-data
+    spec:
+      restartPolicy: Never
+      serviceAccountName: provisioning
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+      - name: registry-pull
+      nodeSelector:
+        ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: ${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: trust-bundle
+        image: decision-service
+        command:
+        - /bin/sh
+        - -c
+        - cat /etc/ssl/certs/ca-certificates.crt /var/run/tls/ca.crt > /var/run/trust/ca-bundle.pem
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: sql-tls
+          mountPath: /var/run/tls
+          readOnly: true
+        - name: trust
+          mountPath: /var/run/trust
+      containers:
+      - name: provision-local
+        image: decision-service
+        command:
+        - python
+        - -m
+        - critical_path.core.provisioning
+        - --spec
+        - /app/provisioning/local.json
+        env:
+        - name: PROVISIONING_ADMIN_CONNECTION_STRING
+          valueFrom:
+            secretKeyRef:
+              name: sql-admin
+              key: connection-string
+        - name: SSL_CERT_FILE
+          value: /var/run/trust/ca-bundle.pem
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: spec
+          mountPath: /app/provisioning
+          readOnly: true
+        - name: unit-logins
+          mountPath: /var/run/secrets/unit-logins
+          readOnly: true
+        - name: trust
+          mountPath: /var/run/trust
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+      volumes:
+      - name: spec
+        configMap:
+          name: provisioning-spec
+      - name: unit-logins
+        secret:
+          secretName: unit-logins
+          defaultMode: 288
+      - name: sql-tls
+        secret:
+          secretName: sql-tls
+          defaultMode: 288
+          items:
+          - key: ca.crt
+            path: ca.crt
+      - name: trust
+        emptyDir: {}
+      - name: scratch
+        emptyDir: {}

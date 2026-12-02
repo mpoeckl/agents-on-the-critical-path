@@ -1,0 +1,12 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: gateway-api-crds
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://${SITE_REGISTRY}/thirdparty/charts/gateway-api-crds
+  ref:
+    digest: sha256:f00526d82299597fe21e1db0b6c6032fa9740d4c4684ccd98ca72308e11fb54f
+  secretRef:
+    name: registry-pull

@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+generatorOptions:
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+configMapGenerator:
+  - name: config-release-contracts
+    files:
+      - ../../../../config/release-contracts/code-lists.yaml
+      - ../../../../config/release-contracts/notification-request-1.yaml
+      - ../../../../config/release-contracts/partner-request-1.yaml

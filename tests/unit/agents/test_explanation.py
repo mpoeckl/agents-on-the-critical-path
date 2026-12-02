@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from critical_path.agents.agent_step import AgentStepFailed, explore, second_round
 from critical_path.agents.explanation import (
+    _explanation_data,
     check_rationales,
     explain_with_agent,
     retrieved_sources,
@@ -165,9 +166,9 @@ def test_valid_explanation_stores_cited_records_and_combined_label() -> None:
     assert explanation_data["options"] == [
         {
             "optionId": "option-a",
-            "rank": 1,
             "feasible": True,
-            "values": [{"name": "effortHours", "value": 4}],
+            "ranked": True,
+            "valueNames": ["effortHours"],
             "ruleResults": [
                 {
                     "ruleSet": "hello-limits@1.2.0",
@@ -178,9 +179,9 @@ def test_valid_explanation_stores_cited_records_and_combined_label() -> None:
         },
         {
             "optionId": "option-b",
-            "rank": 2,
             "feasible": True,
-            "values": [{"name": "effortHours", "value": 4}],
+            "ranked": True,
+            "valueNames": ["effortHours"],
             "ruleResults": [
                 {
                     "ruleSet": "hello-limits@1.2.0",
@@ -190,6 +191,80 @@ def test_valid_explanation_stores_cited_records_and_combined_label() -> None:
             ],
         },
     ]
+
+
+def test_explanation_data_orders_options_and_summarises_citable_sources() -> None:
+    model = ScriptedModel()
+    state, _ = _ranked_state(model)
+    option = state["options"][0]
+    state["options"] = [
+        {**deepcopy(option), "optionId": "option-3", "rank": None, "feasible": False},
+        {**deepcopy(option), "optionId": "option-2", "rank": 2},
+        {**deepcopy(option), "optionId": "option-4", "rank": None, "feasible": False},
+        {
+            **deepcopy(option),
+            "optionId": "option-1",
+            "rank": 1,
+            "values": [*option["values"], {"name": "cost", "value": 123}],
+        },
+    ]
+    state["retrieved"] = [
+        {
+            **_record("source-17"),
+            "fields": {
+                "quantity": 42,
+                "timestamp": "2026-01-01",
+                "title": "Guidance",
+                "text": "first value",
+                "unsafe": "value 9",
+            },
+        },
+        {
+            **_record("source-17"),
+            "fields": {"text": "second value", "unsafe": "safe", "extra": "information"},
+        },
+        {**_record("source-18"), "fields": {"description": "more guidance"}},
+        _record("source-19"),
+        {**_record("source-19"), "sourceVersion": "2"},
+    ]
+
+    data = _explanation_data(state)
+
+    assert [option["optionId"] for option in data["options"]] == [
+        "option-1",
+        "option-2",
+        "option-3",
+        "option-4",
+    ]
+    assert [option["ranked"] for option in data["options"]] == [True, True, False, False]
+    assert [option["valueNames"] for option in data["options"]] == [
+        ["effortHours", "cost"],
+        ["effortHours"],
+        ["effortHours"],
+        ["effortHours"],
+    ]
+    assert data["sources"] == [
+        {
+            "sourceId": "source-17",
+            "source": "sample-record",
+            "fieldNames": ["extra", "quantity", "text", "timestamp", "title", "unsafe"],
+            "texts": {"extra": "information", "text": "first value", "title": "Guidance"},
+        },
+        {
+            "sourceId": "source-18",
+            "source": "sample-record",
+            "fieldNames": ["description"],
+            "texts": {"description": "more guidance"},
+        },
+    ]
+    without_identifiers = deepcopy(data)
+    for option in without_identifiers["options"]:
+        option.pop("optionId")
+        for result in option["ruleResults"]:
+            result.pop("ruleSet")
+    for source in without_identifiers["sources"]:
+        source.pop("sourceId")
+    assert not any(character.isdigit() for character in json.dumps(without_identifiers))
 
 
 def test_free_number_is_repaired_once_and_second_invalid_is_recorded() -> None:

@@ -202,6 +202,33 @@ def setup(tmp_path: Path) -> tuple[RunInput, Tools, Rules, Snapshots, Submitter,
     return run_input, tools, rules, snapshots, submitter, Ports(tools, rules, snapshots, submitter)
 
 
+def test_ranking_again_sends_only_candidate_values_and_replaces_results(setup: Any) -> None:
+    run_input, _, rules, _, _, ports = setup
+    state = initial_state(run_input)
+    context(state, run_input.workflow, ports)
+    candidates(state, run_input.workflow, ports)
+    rules.no_feasible = True
+    rank(state, run_input.workflow, ports)
+    assert all(option["reason"] == "over-limit" for option in state["options"])
+
+    rules.no_feasible = False
+    rank(state, run_input.workflow, ports)
+
+    assert all(set(option) == {"optionId", "values"} for option in rules.options)
+    assert all(
+        option["values"][0]["retrievedAt"] == record["retrievedAt"]
+        for option, record in zip(rules.options, state["candidateRecords"], strict=True)
+    )
+    assert [
+        (option["feasible"], option["rank"], option.get("reason")) for option in state["options"]
+    ] == [
+        (True, 1, None),
+        (True, 2, None),
+        (False, None, "over-limit"),
+    ]
+    assert state["options"][0]["ruleResults"][0]["result"] == "pass"
+
+
 def test_rules_only_proposal_and_snapshot(setup: Any) -> None:
     run_input, tools, rules, snapshots, submitter, ports = setup
     result = run_steps(run_input, ports)

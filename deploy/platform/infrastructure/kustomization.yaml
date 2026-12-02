@@ -6,3 +6,6 @@ resources:
   - quotas.yaml
   - auth-delegator.yaml
   - cert-manager
+  - kyverno
+  - gateway-api
+  - istio

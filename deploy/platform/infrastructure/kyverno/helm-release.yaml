@@ -1,0 +1,110 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kyverno
+  namespace: kyverno
+spec:
+  interval: 10m
+  chartRef:
+    kind: OCIRepository
+    name: kyverno
+    namespace: flux-system
+  install:
+    crds: Create
+  upgrade:
+    crds: CreateReplace
+  values:
+    config:
+      webhooks:
+        namespaceSelector:
+          matchExpressions:
+            - key: kubernetes.io/metadata.name
+              operator: NotIn
+              values:
+                - kube-system
+                - kube-public
+                - kube-node-lease
+                - kyverno
+                - flux-system
+                - cert-manager
+                - istio-system
+                - istio-ingress
+                - gatekeeper-system
+                - azure-arc
+                - azure-policy
+                - azure-policy-webhook
+                - azuremonitor
+                - arc-system
+                - local-path-storage
+    test:
+      enabled: false
+    upgrade:
+      legacyPolicyCheck:
+        enabled: false
+    crds:
+      migration:
+        enabled: false
+    reportsServer:
+      enabled: false
+    admissionController:
+      replicas: 3
+      podSecurityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainer:
+        image:
+          registry: ghcr.io
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      container:
+        image:
+          registry: ghcr.io
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: "1"
+            memory: 1Gi
+    backgroundController:
+      enabled: false
+      image:
+        registry: ghcr.io
+    cleanupController:
+      enabled: false
+      image:
+        registry: ghcr.io
+    reportsController:
+      enabled: false
+      image:
+        registry: ghcr.io
+  postRenderers:
+    - kustomize:
+        images:
+          - name: ghcr.io/kyverno/kyvernopre
+            newName: ${SITE_REGISTRY}/thirdparty/kyvernopre
+            digest: sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b
+          - name: ghcr.io/kyverno/kyverno
+            newName: ${SITE_REGISTRY}/thirdparty/kyverno
+            digest: sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d
+          - name: ghcr.io/kyverno/background-controller
+            newName: ${SITE_REGISTRY}/thirdparty/kyverno-background-controller
+            digest: sha256:c72df38320a48fc9de10f9d23d087a117853bb08207b7f60f6d1e8457fb3ddb7
+          - name: ghcr.io/kyverno/cleanup-controller
+            newName: ${SITE_REGISTRY}/thirdparty/kyverno-cleanup-controller
+            digest: sha256:0f9ce0c203561c52499e871a987ff987371f57385fcafe7af1a01dfd6db1feee
+          - name: ghcr.io/kyverno/reports-controller
+            newName: ${SITE_REGISTRY}/thirdparty/kyverno-reports-controller
+            digest: sha256:f54e3cc106fadb1a615d0ec11c42f741f51d3580a5f70dfbe7bd7ec58864ef03
+          - name: ghcr.io/kyverno/kyverno-cli
+            newName: ${SITE_REGISTRY}/thirdparty/kyverno-cli
+            digest: sha256:bd2b8b7c9d550ecf04e0bacaf351adce2f82ce67fd3f291075edcee7f8ab4ab4
+          - name: ghcr.io/kyverno/readiness-checker
+            newName: ${SITE_REGISTRY}/thirdparty/kyverno-readiness-checker
+            digest: sha256:6079a30d75fe7ba868a5a7e5dfa71ee92a3a8bae97adcea1c8cfb1009280ee6c

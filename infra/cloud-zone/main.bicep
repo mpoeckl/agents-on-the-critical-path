@@ -21,6 +21,14 @@ param platformVnetId string
 param resolverInboundIp string
 param privateDnsZoneIds object
 param logAnalyticsWorkspaceId string
+param registryId string
+param queueIds object
+param registryLoginServer string
+param serviceBusHost string
+param images object
+param deployApps bool
+param cloudModelEnvironment string
+param notificationLinkBase string
 param sqlSkuName string
 param sqlAutoPauseDelayMinutes int
 param zoneRedundant bool
@@ -86,6 +94,100 @@ module ai 'modules/ai.bicep' = {
   }
 }
 
+module appsEnvironment 'modules/apps-environment.bicep' = {
+  name: 'cloud-apps-environment'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    containerAppsSubnetId: network.outputs.containerAppsSubnetId
+    platformVnetId: platformVnetId
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    zoneRedundant: zoneRedundant
+    tags: tags
+  }
+}
+
+module identities 'modules/identities.bicep' = {
+  name: 'cloud-identities'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    tags: tags
+    mode: 'identities'
+    registryId: ''
+    queueIds: {}
+    openAiAccountId: ''
+    contentSafetyAccountId: ''
+    principals: {}
+    sqlAdminPrincipalId: ''
+  }
+}
+
+module cloudRoles 'modules/identities.bicep' = {
+  name: 'cloud-ai-roles'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    tags: tags
+    mode: 'cloud-roles'
+    registryId: ''
+    queueIds: {}
+    openAiAccountId: ai.outputs.openAiAccountId
+    contentSafetyAccountId: ai.outputs.contentSafetyAccountId
+    principals: identities.outputs.unitIdentities
+    sqlAdminPrincipalId: ''
+  }
+}
+
+resource sqlAdmin 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: 'id-${namePrefix}-sql-admin-${suffix}'
+}
+
+module platformRoles 'modules/identities.bicep' = {
+  name: 'cloud-platform-roles'
+  scope: resourceGroup(split(registryId, '/')[2], split(registryId, '/')[4])
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    tags: tags
+    mode: 'platform-roles'
+    registryId: registryId
+    queueIds: queueIds
+    openAiAccountId: ''
+    contentSafetyAccountId: ''
+    principals: identities.outputs.unitIdentities
+    sqlAdminPrincipalId: sqlAdmin.properties.principalId
+  }
+  dependsOn: [data]
+}
+
+module apps 'modules/apps.bicep' = {
+  name: 'cloud-apps'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    environmentName: appsEnvironment.outputs.appsEnvironmentName
+    unitIdentities: identities.outputs.unitIdentities
+    sqlAdminIdentityId: data.outputs.sqlAdminIdentityId
+    sqlAdminClientId: sqlAdmin.properties.clientId
+    images: images
+    deployApps: deployApps
+    registryLoginServer: registryLoginServer
+    sqlServerFqdn: data.outputs.sqlServerFqdn
+    sqlDatabaseName: data.outputs.sqlDatabaseName
+    serviceBusHost: serviceBusHost
+    cloudModelEnvironment: cloudModelEnvironment
+    contentSafetyEndpoint: ai.outputs.contentSafetyEndpoint
+    notificationLinkBase: notificationLinkBase
+    tags: tags
+  }
+  dependsOn: [cloudRoles, platformRoles]
+}
+
 output cloudVnetId string = network.outputs.cloudVnetId
 output cloudVnetName string = network.outputs.cloudVnetName
 output cloudAddressSpace string = addressSpace
@@ -111,3 +213,7 @@ output openAiDeploymentName string = openAiDeploymentName
 output contentSafetyAccountId string = ai.outputs.contentSafetyAccountId
 output contentSafetyAccountName string = ai.outputs.contentSafetyAccountName
 output contentSafetyEndpoint string = ai.outputs.contentSafetyEndpoint
+output appsEnvironmentName string = appsEnvironment.outputs.appsEnvironmentName
+output appsEnvironmentDefaultDomain string = appsEnvironment.outputs.appsEnvironmentDefaultDomain
+output appsEnvironmentStaticIp string = appsEnvironment.outputs.appsEnvironmentStaticIp
+output unitIdentities object = identities.outputs.unitIdentities

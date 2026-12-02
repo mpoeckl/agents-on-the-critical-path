@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - base/oci-repository.yaml
+  - base/helm-release.yaml
+  - istiod/oci-repository.yaml
+  - istiod/helm-release.yaml
+  - gateway/oci-repository.yaml
+  - gateway/helm-release.yaml
