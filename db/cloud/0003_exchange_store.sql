@@ -110,9 +110,9 @@ IF OBJECT_ID(N'xs.partner_filter', N'IF') IS NULL
     AS
     RETURN SELECT 1 AS permitted
     WHERE (
-        @partner = CONVERT(nvarchar(63), SESSION_CONTEXT(N''partner''))
+        @partner = CONVERT(nvarchar(4000), SESSION_CONTEXT(N''partner''))
             COLLATE Latin1_General_100_BIN2
-        AND DATALENGTH(@partner) = DATALENGTH(SESSION_CONTEXT(N''partner''))
+        AND DATALENGTH(@partner) = DATALENGTH(CONVERT(nvarchar(4000), SESSION_CONTEXT(N''partner'')))
     ) OR IS_ROLEMEMBER(N''exchange-relay'') = 1 OR IS_ROLEMEMBER(N''workflow-host'') = 1');
 GO
 
@@ -143,6 +143,7 @@ GRANT SELECT, INSERT ON OBJECT::xs.partner_message TO [partner-exchange];
 GRANT SELECT, INSERT ON OBJECT::xs.partner_request_transition TO [partner-exchange];
 GRANT SELECT ON OBJECT::xs.partner_request TO [partner-exchange];
 GRANT UPDATE (state, last_sequence, updated_at) ON OBJECT::xs.partner_request TO [partner-exchange];
+GRANT SELECT ON OBJECT::xs.partner_message TO [exchange-relay];
 GRANT SELECT, INSERT ON OBJECT::xs.partner_request TO [exchange-relay];
 GRANT UPDATE (state, last_sequence, updated_at) ON OBJECT::xs.partner_request TO [exchange-relay];
 GRANT SELECT, INSERT ON OBJECT::xs.partner_request_transition TO [exchange-relay];
