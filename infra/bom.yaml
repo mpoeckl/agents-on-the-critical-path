@@ -379,56 +379,28 @@ models: []
 azureLocal:
   - name: avm/res/azure-stack-hci/logical-network
     version: 0.3.1
-    source: br:mcr.microsoft.com/bicep/avm/res/azure-stack-hci/logical-network:0.3.1
+    source: br/public:avm/res/azure-stack-hci/logical-network:0.3.1
     supportEnd: unknown
     owner: Azure
     validatedIn:
       - tier-b
   - name: avm/res/hybrid-container-service/provisioned-cluster-instance
     version: 0.2.1
-    source: br:mcr.microsoft.com/bicep/avm/res/hybrid-container-service/provisioned-cluster-instance:0.2.1
-    supportEnd: unknown
-    owner: Azure
-    validatedIn:
-      - tier-b
-  - name: avm/res/kubernetes/connected-cluster
-    version: 0.1.1
-    source: br:mcr.microsoft.com/bicep/avm/res/kubernetes/connected-cluster:0.1.1
+    source: br/public:avm/res/hybrid-container-service/provisioned-cluster-instance:0.2.1
     supportEnd: unknown
     owner: Azure
     validatedIn:
       - tier-b
   - name: avm/res/azure-stack-hci/network-interface
     version: 0.2.0
-    source: br:mcr.microsoft.com/bicep/avm/res/azure-stack-hci/network-interface:0.2.0
-    supportEnd: unknown
-    owner: Azure
-    validatedIn:
-      - tier-b
-  - name: avm/res/azure-stack-hci/virtual-machine-instance
-    version: 0.3.0
-    source: br:mcr.microsoft.com/bicep/avm/res/azure-stack-hci/virtual-machine-instance:0.3.0
-    supportEnd: unknown
-    owner: Azure
-    validatedIn:
-      - tier-b
-  - name: avm/res/hybrid-compute/machine
-    version: 0.6.0
-    source: br:mcr.microsoft.com/bicep/avm/res/hybrid-compute/machine:0.6.0
-    supportEnd: unknown
-    owner: Azure
-    validatedIn:
-      - tier-b
-  - name: avm/res/kubernetes-configuration/extension
-    version: 0.4.0
-    source: br:mcr.microsoft.com/bicep/avm/res/kubernetes-configuration/extension:0.4.0
+    source: br/public:avm/res/azure-stack-hci/network-interface:0.2.0
     supportEnd: unknown
     owner: Azure
     validatedIn:
       - tier-b
   - name: avm/res/hybrid-compute/machine/extension
     version: 0.2.0
-    source: br:mcr.microsoft.com/bicep/avm/res/hybrid-compute/machine/extension:0.2.0
+    source: br/public:avm/res/hybrid-compute/machine/extension:0.2.0
     supportEnd: unknown
     owner: Azure
     validatedIn:

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess  # noqa: S404
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from critical_path.core.configuration import load_yaml
 
 from tests.infra.test_cluster_configuration import (
     EXPECTED_VARIABLES,
@@ -87,6 +89,23 @@ def test_resource_walker_handles_expression_properties() -> None:
         "example/two",
         "example/three",
     ]
+
+
+def test_module_references_are_in_bom() -> None:
+    references = {
+        reference
+        for path in SITE.rglob("*.bicep")
+        for reference in re.findall(
+            r"\bmodule\s+\w+\s+'(br/public:avm/[^']+)'", path.read_text(encoding="utf-8")
+        )
+    }
+    entries = load_yaml(ROOT / "infra/bom.yaml")["azureLocal"]
+    recorded = {entry["source"] for entry in entries if entry["source"].startswith("br/public:")}
+    assert references
+    assert references == recorded
+    for entry in entries:
+        if entry["source"] in references:
+            assert entry["source"] == f"br/public:{entry['name']}:{entry['version']}"
 
 
 def test_network_and_cluster(template: dict[str, Any]) -> None:
