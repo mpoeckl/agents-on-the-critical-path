@@ -3,6 +3,7 @@ import json
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+from shutil import copyfile
 from typing import Any
 
 import pytest
@@ -178,9 +179,15 @@ def _with_action(run_input: RunInput, ports: Ports) -> tuple[RunInput, Actions, 
 
 
 @pytest.fixture
-def setup() -> tuple[RunInput, Tools, Rules, Snapshots, Submitter, Ports]:
+def setup(tmp_path: Path) -> tuple[RunInput, Tools, Rules, Snapshots, Submitter, Ports]:
+    workflow_directory = tmp_path / "workflows"
+    workflow_directory.mkdir()
+    copyfile(
+        ROOT / "config" / "workflows" / "hello-request-1.yaml",
+        workflow_directory / "hello-request-1.yaml",
+    )
     definition = load_workflow_definitions(
-        ROOT / "config" / "workflows",
+        workflow_directory,
         decision_types={("hello-decision", 1): {}},
         rule_sets={("hello-limits", "1.2.0"): {}},
     )[("hello-request", 1)]

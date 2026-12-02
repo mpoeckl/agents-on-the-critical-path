@@ -44,6 +44,7 @@ def config_copy(tmp_path: Path) -> Path:
     """Keep test releases separate from the repository configuration (section 13.4)."""
     destination = tmp_path / "config"
     shutil.copytree(ROOT / "config", destination)
+    (destination / "workflows" / "hello-request-2.yaml").unlink()
     return destination
 
 

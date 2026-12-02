@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 from critical_path.agents.definitions import load_workflow_definitions
+from critical_path.agents.specifications import load_agent_specifications, load_tool_manifests
 from critical_path.core.canonical import content_hash
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
@@ -57,8 +58,18 @@ def connection_for(cursor: Cursor) -> Mock:
 def loaded() -> tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any]]:
     types = load_decision_types(ROOT / "config/decision-types", ROOT / "contracts")
     rules = load_rule_sets(ROOT / "config/rule-sets")
+    manifests = load_tool_manifests(ROOT / "config/tools/manifests.yaml")
+    agents = load_agent_specifications(
+        ROOT / "config/agents",
+        contracts_directory=ROOT / "contracts/agents",
+        manifests=manifests,
+    )
     workflows = load_workflow_definitions(
-        ROOT / "config/workflows", decision_types=types, rule_sets=rules
+        ROOT / "config/workflows",
+        decision_types=types,
+        rule_sets=rules,
+        tools=manifests.tools,
+        agents=agents,
     )
     return types, rules, workflows
 
@@ -71,7 +82,8 @@ def test_hashes_stable_for_loaded_content_and_change_with_parameter() -> None:
     workflow = next(iter(workflows.values()))
     assert baseline[0].content_hash == content_hash(next(iter(types.values())))
     assert baseline[1].content_hash == content_hash(asdict(rule))
-    assert baseline[2].content_hash == content_hash(asdict(workflow))
+    workflow_release = next(item for item in baseline if item.reference == "hello-request@1")
+    assert workflow_release.content_hash == content_hash(asdict(workflow))
     changed = replace(rule, parameters={**rule.parameters, "newParameter": 123})
     changed_rules = {**rules, (rule.identifier, rule.version): changed}
     altered = releases.releases_of(types, changed_rules, workflows)
