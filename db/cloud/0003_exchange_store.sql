@@ -143,7 +143,6 @@ GRANT SELECT, INSERT ON OBJECT::xs.partner_message TO [partner-exchange];
 GRANT SELECT, INSERT ON OBJECT::xs.partner_request_transition TO [partner-exchange];
 GRANT SELECT ON OBJECT::xs.partner_request TO [partner-exchange];
 GRANT UPDATE (state, last_sequence, updated_at) ON OBJECT::xs.partner_request TO [partner-exchange];
-GRANT SELECT ON OBJECT::xs.partner_message TO [exchange-relay];
 GRANT SELECT, INSERT ON OBJECT::xs.partner_request TO [exchange-relay];
 GRANT UPDATE (state, last_sequence, updated_at) ON OBJECT::xs.partner_request TO [exchange-relay];
 GRANT SELECT, INSERT ON OBJECT::xs.partner_request_transition TO [exchange-relay];

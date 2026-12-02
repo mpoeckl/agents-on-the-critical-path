@@ -73,8 +73,7 @@ def test_partner_partition_and_block_predicates(
         return {row[0] for row in rows}
 
     assert visible(partner) == {id_a}
-    for unit in ("exchange-relay", "workflow-host"):
-        assert visible(cloud_sql_connections[unit]()) == {id_a, id_b}
+    assert visible(cloud_sql_connections["workflow-host"]()) == {id_a, id_b}
     with pytest.raises(mssql_python.Error):
         _message(partner, partner_b, new_id("msg"))
     partner.rollback()
@@ -106,6 +105,7 @@ def test_cloud_store_permissions(
         ("workflow-host", "INSERT INTO xs.partner_request DEFAULT VALUES"),
         ("partner-exchange", "SELECT * FROM xs.notification_request"),
         ("partner-exchange", "SELECT * FROM ops.outbox_entry"),
+        ("exchange-relay", "SELECT * FROM xs.partner_message"),
         ("partner-exchange", "UPDATE ops.outbox_entry SET status = N'closed' WHERE 1 = 0"),
     ):
         connection = cloud_sql_connections[unit]()
@@ -156,6 +156,15 @@ def test_request_and_transition_partitions(
             NOW.isoformat(),
             partner,
         )
+    relay.commit()
+    rows = (
+        relay.cursor()
+        .execute(
+            "SELECT request_ref FROM xs.partner_request WHERE request_ref IN (?, ?)", ref_a, ref_b
+        )
+        .fetchall()
+    )
+    assert {row[0] for row in rows} == {ref_a, ref_b}
     relay.commit()
     connection = cloud_sql_connections["partner-exchange"]()
     _partition(connection, partner_a)
