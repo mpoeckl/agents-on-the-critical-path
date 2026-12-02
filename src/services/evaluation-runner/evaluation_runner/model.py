@@ -94,6 +94,9 @@ class ConfigurationVersions(Model):
     decision_type: str
     workflow: str
     rule_sets: dict[str, str]
+    agent: str | None = None
+    prompt: str | None = None
+    model: str | None = None
 
 
 class PlannedRun(Model):

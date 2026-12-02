@@ -16,20 +16,25 @@ from evaluation_runner.model import (
 )
 
 
-def planned_runs(evaluation_set: EvaluationSet) -> list[PlannedRun]:
+def planned_runs(
+    evaluation_set: EvaluationSet, configuration: str | None = None
+) -> list[PlannedRun]:
     """Plan every case and repeat for each configuration, section 14.3."""
     validate_set(evaluation_set)
+    if configuration is not None and configuration not in evaluation_set.configurations:
+        raise ValueError("refused:unknown-configuration")
     families = {family.id: family.set for family in evaluation_set.families}
     return [
         PlannedRun(
             case=case.id,
             repeat=repeat,
-            configuration=configuration,
+            configuration=selected_configuration,
             set=families[case.family],
             mandatory=case.mandatory,
             twin=case.twin_of is not None,
         )
-        for configuration in evaluation_set.configurations
+        for selected_configuration in evaluation_set.configurations
+        if configuration is None or selected_configuration == configuration
         for case in evaluation_set.cases
         for repeat in range(1, evaluation_set.repeats + 1)
     ]

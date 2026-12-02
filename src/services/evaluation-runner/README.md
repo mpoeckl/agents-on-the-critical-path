@@ -1,6 +1,6 @@
 # evaluation-runner
 
-Runs evaluation sets through the rules-only flow and writes evaluation reports.
+Runs evaluation sets through the rules-only flow or a bounded agent and writes evaluation reports.
 
 | Item | Value |
 | --- | --- |
@@ -77,7 +77,7 @@ non-zero status when it is invalid.
 | `TOOL_GATEWAY_TOKEN_FILE` | Projected identity token for run-bound tools |
 | `TOOL_GATEWAY_CA_FILE` | Optional CA bundle for the tool gateway |
 | `CONFIG_DIRECTORY` | Configuration root, defaulting to `config` |
-| `RUN_TIMEOUT_SECONDS` | Maximum run duration used when classifying observations, defaulting to 60 |
+| `RUN_TIMEOUT_SECONDS` | Maximum run duration used when classifying observations; defaults to 60 seconds for rules-only and the agent wall-clock budget plus 30 seconds for an agent |
 
 Supply the database connection securely with Microsoft Entra authentication and the
 workload identity. Do not place credentials or tokens in the connection string or
@@ -90,11 +90,24 @@ write approvals, action requests or hand-offs and cannot read production stores.
 The runner uses environment-issued run tokens for the decision service and tool
 gateway.
 
-In M3, the `hello-v1` runs are integration tests. Start the inner-loop services and
-run `INNER_LOOP_REQUIRED=1 uv run pytest -m integration tests/integration/test_hello_v1.py`.
-The integration test writes `samples/hello-world/evaluation/hello-v1.rules-only.report.json`
-only when explicitly run with `FREEZE_BASELINE=1`. Running the set against a deployed
-test environment with prepared evaluation copies follows with M6.
+The rules-only and scripted-agent `hello-v1` runs are deterministic integration tests.
+Start the inner-loop services and run
+`INNER_LOOP_REQUIRED=1 uv run pytest -m integration tests/integration/test_hello_v1.py`.
+The rules-only integration test writes
+`samples/hello-world/evaluation/hello-v1.rules-only.report.json` only when explicitly
+run with `FREEZE_BASELINE=1`; the frozen file remains the M3 baseline.
+
+After `scripts/dev-setup.sh`, run `bash scripts/evaluate-agents.sh` for the
+on-demand evaluation with the pinned inner-loop model. It starts and removes the
+inner loop and model, writes `hello-v1.hello-explorer.report.json` under
+`EVALUATION_REPORT_DIRECTORY` (or a temporary directory), and recomputes the gate
+against the frozen rules-only report. The resulting report is evaluation evidence,
+not a baseline. The supervisor commits it as
+`samples/hello-world/evaluation/hello-v1.hello-explorer.report.json` and records
+the result in `evaluationResults` for the model in `config/models/register.yaml`.
+The `/azure evaluate-agents` operations command runs this script on the runner
+without changing Azure resources and posts the gate result, measures, run time and
+report path in a collapsed block.
 
 ---
 

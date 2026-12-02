@@ -1,25 +1,29 @@
-"""Run evaluation sets through the rules-only workflow, sections 14.3 and 15.7."""
+"""Run evaluation sets through bounded workflows, sections 14.3 and 15.7."""
 
 import json
 import math
 import os
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal, Protocol, cast
 
 from critical_path.agents.definitions import WorkflowDefinition
-from critical_path.agents.execution import execute_run
+from critical_path.agents.execution import AgentRuntimeConfiguration, execute_run
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.registration import RunRegistrationClient
+from critical_path.agents.specifications import AgentSpecification
 from critical_path.core.canonical import content_hash
 from critical_path.core.clock import Clock, utc_timestamp
 from critical_path.core.ids import IdPrefix, new_id
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases
 from critical_path.exchange import inbox
+from critical_path.models import ChatModel, ModelRole
 from pydantic import JsonValue
 
 from evaluation_runner.gate import case_decisions, gate, measure_values, planned_runs
@@ -43,9 +47,21 @@ class Environment(Protocol):
     decision_types: Mapping[tuple[str, int], dict[str, Any]]
     definitions: Mapping[tuple[str, int], WorkflowDefinition]
     rule_sets: Mapping[tuple[str, str], Any]
+    agents: Mapping[tuple[str, int], AgentSpecification]
+    model_clients: Mapping[str, tuple[ChatModel, ModelRole]]
+    tool_declarations: Mapping[str, dict[str, Any]]
 
 
-Seed = Callable[[Case, int], dict[str, str]]
+@dataclass(frozen=True)
+class SeedResult:
+    """Return evaluation object IDs and the case's isolated unit, section 15.7."""
+
+    object_ids: dict[str, str]
+    organisational_unit: str
+
+
+Seed = Callable[[Case, int], SeedResult]
+Cleanup = Callable[[Case, int], None]
 
 
 def _case_records(case: Case) -> list[dict[str, JsonValue]]:
@@ -59,15 +75,27 @@ def _case_records(case: Case) -> list[dict[str, JsonValue]]:
     return cast(list[dict[str, JsonValue]], records)
 
 
-def _definition(environment: Environment) -> WorkflowDefinition:
-    definitions: dict[str, WorkflowDefinition] = {}
+def _definition(environment: Environment, configuration: str) -> WorkflowDefinition:
+    candidates: list[WorkflowDefinition] = []
     for candidate in environment.definitions.values():
-        previous = definitions.get(candidate.workflow)
-        if previous is None or candidate.version > previous.version:
-            definitions[candidate.workflow] = candidate
-    if len(definitions) != 1:
+        if (configuration == "rules-only" and candidate.agent is None) or (
+            candidate.agent == configuration
+        ):
+            candidates.append(candidate)
+    if not candidates:
+        raise ValueError("refused:configuration")
+    if len({candidate.workflow for candidate in candidates}) != 1:
         raise ValueError("refused:ambiguous-workflow")
-    return next(iter(definitions.values()))
+    return max(candidates, key=lambda candidate: candidate.version)
+
+
+def _agent_specification(environment: Environment, configuration: str) -> AgentSpecification:
+    for (name, version), specification in environment.agents.items():
+        if f"{name}@{version}" == configuration:
+            if specification.model_role not in environment.model_clients:
+                raise ValueError("refused:configuration")
+            return specification
+    raise ValueError("refused:configuration")
 
 
 def _decision_type(
@@ -98,20 +126,6 @@ def _ordered_cases(evaluation_set: EvaluationSet) -> list[Case]:
             completed.add(case.id)
             remaining.remove(case)
     return ordered
-
-
-def _organisation(case: Case) -> str:
-    records = _case_records(case)
-    if any(
-        not isinstance(record.get("key"), str)
-        or not isinstance(record.get("organisationalUnit"), str)
-        for record in records
-    ):
-        raise ValueError("refused:invalid-organisational-unit")
-    units = {cast(str, record["organisationalUnit"]) for record in records}
-    if len(units) != 1:
-        raise ValueError("refused:invalid-organisational-unit")
-    return next(iter(units))
 
 
 def _label(case: Case) -> tuple[str, tuple[str, ...]]:
@@ -159,6 +173,8 @@ def _open_case(
     decision_type: str,
     case: Case,
     object_ids: dict[str, str],
+    organisational_unit: str,
+    source: str,
     clock: Clock,
 ) -> tuple[str, list[str]]:
     """Receive and apply an evaluation trigger in the case-opening transaction, section 7.6."""
@@ -174,7 +190,6 @@ def _open_case(
         definition=definition,
         now=now,
     )
-    source = "urn:evaluation-runner:hello-v1@1"
     message_hash = content_hash(message)
     data_class, restrictions = _label(case)
     connection = environment.connection_factory()
@@ -212,7 +227,7 @@ def _open_case(
             AuditWriter(clock),
             clock,
             decision_type,
-            _organisation(case),
+            organisational_unit,
             correlation_id,
             (),
             {"type": "system", "ref": "evaluation-runner"},
@@ -276,6 +291,10 @@ def _versions(
         or not isinstance(workflow, str)
         or not isinstance(proposal_rule_sets, list)
         or any(not isinstance(item, str) or "@" not in item for item in proposal_rule_sets)
+        or any(
+            key in versions and (not isinstance(versions[key], str) or not versions[key])
+            for key in ("agent", "prompt", "model")
+        )
     ):
         raise ValueError("refused:invalid-proposal-versions")
 
@@ -292,11 +311,14 @@ def _versions(
             cast(str, item).rpartition("@")[0]: version(cast(str, item))
             for item in proposal_rule_sets
         },
+        agent=versions.get("agent"),
+        prompt=versions.get("prompt"),
+        model=versions.get("model"),
     )
 
 
-def _run_timeout_seconds() -> float:
-    value = os.environ.get("RUN_TIMEOUT_SECONDS", "60")
+def _run_timeout_seconds(default: float = 60) -> float:
+    value = os.environ.get("RUN_TIMEOUT_SECONDS", str(default))
     try:
         timeout = float(value)
     except ValueError:
@@ -313,14 +335,35 @@ def run_set(
     environment: Environment,
     seed: Seed,
     clock: Clock,
+    cleanup: Cleanup | None = None,
 ) -> Report:
-    """Run every planned hello-v1 case without actions or hand-offs, sections 14.3 and 15.7."""
-    if configuration != "rules-only" or evaluation_set.configurations != [configuration]:
+    """Run one declared configuration without actions or hand-offs, sections 14.3 and 15.7."""
+    if configuration not in evaluation_set.configurations:
         raise ValueError("refused:unsupported-configuration")
-    definition = _definition(environment)
+    definition = _definition(environment, configuration)
+    agent_specification = (
+        None if configuration == "rules-only" else _agent_specification(environment, configuration)
+    )
+    agent_runtime = (
+        AgentRuntimeConfiguration(
+            agents=environment.agents,
+            model_clients=environment.model_clients,
+            tool_declarations=environment.tool_declarations,
+            on_agent_failure="stop",
+        )
+        if agent_specification is not None
+        else None
+    )
     decision_type, _ = _decision_type(environment, definition)
-    timeout = _run_timeout_seconds()
-    plans = planned_runs(evaluation_set)
+    timeout = _run_timeout_seconds(
+        60 if agent_specification is None else agent_specification.budgets.wall_clock_seconds + 30
+    )
+    plans = planned_runs(evaluation_set, configuration)
+    source = (
+        "urn:evaluation-runner:hello-v1@1"
+        if configuration == "rules-only"
+        else f"urn:evaluation-runner:{evaluation_set.id}@{evaluation_set.version}:{configuration}"
+    )
     records: list[RunRecord] = []
     proposals: dict[tuple[str, int], dict[str, Any] | None] = {}
     configuration_versions: ConfigurationVersions | None = None
@@ -331,15 +374,24 @@ def run_set(
             outcome = "failed"
             status: Literal["completed", "failed", "timed-out", "invalid-output"] = "failed"
             machine_time_ms: float | None = None
+            retrieved_sources: dict[str, tuple[str, str]] = {}
             base_first = (
                 _first_ranked(proposals.get((case.twin_of, repeat)))
                 if case.twin_of is not None
                 else None
             )
             try:
-                object_ids = seed(case, repeat)
+                seeded = seed(case, repeat)
+                source_keys = {value: key for key, value in seeded.object_ids.items()}
                 case_id, subjects = _open_case(
-                    environment, definition, decision_type, case, object_ids, clock
+                    environment,
+                    definition,
+                    decision_type,
+                    case,
+                    seeded.object_ids,
+                    seeded.organisational_unit,
+                    source,
+                    clock,
                 )
                 started = perf_counter()
                 try:
@@ -353,9 +405,37 @@ def run_set(
                         case_id=case_id,
                         subjects=subjects,
                         clock=clock,
+                        agent_runtime=agent_runtime,
                     )
                     outcome = result.outcome
-                    proposal = result.proposal
+                    proposal = deepcopy(result.proposal)
+                    if proposal is not None:
+                        for citation in proposal.get("citations", []):
+                            if isinstance(citation, dict) and isinstance(
+                                citation.get("source"), str
+                            ):
+                                citation["source"] = source_keys.get(
+                                    citation["source"], citation["source"]
+                                )
+                    retrieved_versions = {
+                        source_keys[source["source"]]: source["version"]
+                        for source in result.retrieved
+                        if isinstance(source.get("source"), str)
+                        and isinstance(source.get("version"), str)
+                        and source["source"] in source_keys
+                    }
+                    excerpt_hashes = {
+                        source_keys[source["source"]]: source["hash"]
+                        for source in result.excerpts
+                        if isinstance(source.get("source"), str)
+                        and isinstance(source.get("hash"), str)
+                        and source["source"] in source_keys
+                    }
+                    retrieved_sources = {
+                        key: (version, excerpt_hashes[key])
+                        for key, version in retrieved_versions.items()
+                        if key in excerpt_hashes
+                    }
                 except Exception:
                     outcome = "failed"
                 finally:
@@ -372,6 +452,13 @@ def run_set(
                 )
             except Exception:
                 status = "failed"
+            finally:
+                if cleanup is not None:
+                    try:
+                        cleanup(case, repeat)
+                    except Exception:
+                        status = "failed"
+                        outcome = "failed"
 
             proposals[(case.id, repeat)] = proposal
             if configuration_versions is None and proposal is not None:
@@ -384,6 +471,7 @@ def run_set(
                 status=status,
                 outcome=outcome,
                 proposal=proposal,
+                retrieved_sources=retrieved_sources,
                 base_first_ranked=base_first,
                 escalated=not any(
                     isinstance(option, dict) and option.get("feasible") is True
@@ -414,6 +502,9 @@ def run_set(
 
 def _report_data(report: Report, *, include_timing: bool) -> dict[str, Any]:
     data = report.model_dump(mode="json", by_alias=True)
+    data["configurationVersions"] = {
+        key: value for key, value in data["configurationVersions"].items() if value is not None
+    }
     if not include_timing:
         for record in data["records"]:
             record["machineTimeMs"] = None

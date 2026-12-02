@@ -59,7 +59,7 @@ def _report(evaluation_set: EvaluationSet) -> Report:
             workflow="1",
             rule_sets={"hello-limits": "1.2.0"},
         ),
-        planned_runs=planned_runs(evaluation_set),
+        planned_runs=planned_runs(evaluation_set, "rules-only"),
         records=records,
         measures=evaluation_set.measures,
         measure_values=measure_values(evaluation_set, records)["rules-only"],

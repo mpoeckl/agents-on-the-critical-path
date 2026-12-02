@@ -303,7 +303,7 @@ def test_report_and_hard_gate(hello: EvaluationSet) -> None:
         configuration_versions=ConfigurationVersions(
             decision_type="1", workflow="1", rule_sets={"hello-limits": "1.2.0"}
         ),
-        planned_runs=planned_runs(hello),
+        planned_runs=planned_runs(hello, "rules-only"),
         records=records,
         measures=hello.measures,
         measure_values=measure_values(hello, records)["rules-only"],

@@ -8,8 +8,9 @@ Scripts for deployment, verification and teardown of the reference implementatio
 | `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
+| `evaluate-agents.sh` | Runs the on-demand `hello-v1` agent evaluation with the pinned model, reports the gate and measures, then removes the inner loop |
 | `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
-| `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, comparisons of candidate models and on-demand model profile tests |
+| `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, candidate comparisons, model profile tests and agent evaluation |
 
 `dev-setup.sh` installs missing Ubuntu libraries needed by `mssql-python` and
 pulls the inner-loop images when Docker is available. `ci.sh` checks those
@@ -27,6 +28,13 @@ only when their API digests match the register. `all-minilm:22m` and
 candidate models before one enters the register. Run
 `/azure model-profile-tests` in an operations issue to execute the marked client
 profile tests on the runner and clean up the model container and volume.
+After `scripts/dev-setup.sh`, run `bash scripts/evaluate-agents.sh` to evaluate
+`hello-v1` with the pinned model. `/azure evaluate-agents` runs the same script
+from the default branch and posts the gate result, measure values, run time and
+report file in a collapsed block in the operations issue. It makes no Azure
+changes. The report is evidence, not a baseline; the supervisor commits it to
+`samples/hello-world/evaluation/hello-v1.hello-explorer.report.json` and records
+the result in `evaluationResults` of the model in `config/models/register.yaml`.
 
 Deployment, verification and teardown scripts follow with the implementation milestones.
 

@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -129,7 +129,7 @@ def workflow_services(
         def create(
             unit: str,
             configuration_directory: Path | None = None,
-            model: ScriptedModel | None = None,
+            model: ScriptedModel | Literal["inner-loop"] | None = None,
         ) -> WorkflowServices:
             config_root = configuration_directory or rules_only_configuration
             environment = {
@@ -149,16 +149,28 @@ def workflow_services(
                     )
                     role = roles["embedding"]
                     profiles = load_profiles(models_directory / "profiles")
-                    http_client = model.client()
-                    stack.callback(http_client.close)
-                    kwargs["embedding_model"] = create_embedding_model(
-                        role, profiles[role.profile], http_client=http_client
-                    )
-                    role = roles["reasoning"]
-                    model_clients["reasoning"] = (
-                        create_chat_model(role, profiles[role.profile], http_client=http_client),
-                        role,
-                    )
+                    if model == "inner-loop":
+                        kwargs["embedding_model"] = create_embedding_model(
+                            role, profiles[role.profile]
+                        )
+                        role = roles["reasoning"]
+                        model_clients["reasoning"] = (
+                            create_chat_model(role, profiles[role.profile]),
+                            role,
+                        )
+                    else:
+                        http_client = model.client()
+                        stack.callback(http_client.close)
+                        kwargs["embedding_model"] = create_embedding_model(
+                            role, profiles[role.profile], http_client=http_client
+                        )
+                        role = roles["reasoning"]
+                        model_clients["reasoning"] = (
+                            create_chat_model(
+                                role, profiles[role.profile], http_client=http_client
+                            ),
+                            role,
+                        )
                 gateway_app = create_tool_gateway_app(
                     service_validator=UnitServiceValidator(), run_keys=run_token_keys, **kwargs
                 )
