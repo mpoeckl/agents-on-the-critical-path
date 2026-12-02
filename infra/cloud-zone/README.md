@@ -61,10 +61,13 @@ Telemetry export is disabled until the cloud collector and its allowlist verific
 When images are supplied, a manual Container Apps job uses the `exchange-relay` image and the SQL administrator identity. Its mounted `cloud.json` is generated from the database name and four unit identities, sets `createDatabase` to false, and grants audit writing to all units except `notification-service`, matching the cloud ledger. It runs `python -m critical_path.core.provisioning` against the migrations in the image. Its password-free administrator connection uses the same SQL driver keywords as the workers. The job has a 30-minute replica timeout and no retry; the command waits at most 15 minutes for an execution.
 
 The deployment also defines a manual `model-smoke` job using the
-`workflow-host` image and identity. `/azure cloud-smoke` starts it, waits up
-to ten minutes, reads its content-free JSON results from the platform Log
-Analytics workspace and prints the role, outcome, reported model and expected
-model. It exits unsuccessfully if the job fails or any model role is not `ok`.
+`workflow-host` image and identity. `/azure cloud-smoke` starts it and waits
+up to ten minutes, then prints the execution status and the deployed Azure
+OpenAI model, version and provisioning state. A successful execution confirms
+that every configured role answered and reported the model pinned in its role
+file. The smoke module's JSON result lines remain on standard output and can
+be seen in the Container Apps job's console log stream; console output is not
+collected in Log Analytics.
 
 ## Protection and naming
 
@@ -89,7 +92,9 @@ Resource names use the `cp` prefix and the generation-derived eight-character su
 
 `/azure cloud-smoke` runs the model smoke job after the cloud apps have been
 deployed. Its single extraction-role check verifies the reported
-`gpt-5.4-mini-2026-03-17` model recorded in the Tier A role file.
+`gpt-5.4-mini-2026-03-17` model recorded in the Tier A role file. The command
+reports the execution and deployment state; the job's result lines are visible
+in its console log stream and are not collected in Log Analytics.
 
 `/azure cloud-zone-down` refuses while a `cp-site-*` stack exists, removes `cp-cloud`, confirms no tagged resources remain and lists soft-deleted AI account names and deletion dates. Use `/azure sweep --all` before removing active site stacks.
 

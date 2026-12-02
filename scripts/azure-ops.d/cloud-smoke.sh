@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: /azure cloud-smoke
-# Runs the cloud-zone model endpoint smoke job and reports its content-free results.
+# Runs the cloud-zone model endpoint smoke job and reports its content-free result.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -15,43 +15,51 @@ execution_finished() {
   [[ "$status" == Succeeded || "$status" == Failed || "$status" == Stopped ]]
 }
 
+wait_for_execution() {
+  cp_wait "cloud model smoke" "$3" execution_finished "$1" "$2"
+}
+
 main() {
   [ "$#" -eq 0 ] || { echo "Usage: /azure cloud-smoke"; return 1; }
   cp_init || return 1
   cp_deadline 10 || return 1
 
-  local workspace execution status query result rows failed
-  workspace="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId)" || return 1
-  workspace="$(jq -er 'select(type == "string" and length > 0)' <<<"$workspace")" || {
-    echo "The platform Log Analytics workspace ID is unavailable."
-    return 1
-  }
+  local execution status account deployment details row model_name model_version provisioning_state
   execution="$(az containerapp job start --name cp-model-smoke --resource-group "$RG_CLOUD" \
     --query name -o tsv --only-show-errors)" || return 1
   [[ "$execution" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || {
     echo "The model smoke job did not return an execution."
     return 1
   }
-  cp_wait "cloud model smoke" 600 execution_finished cp-model-smoke "$execution" || true
+  wait_for_execution cp-model-smoke "$execution" 600 || true
   status="$(execution_status cp-model-smoke "$execution" 2>/dev/null || echo unknown)"
 
-  query="ContainerAppConsoleLogs_CL
-    | where ContainerAppName_s == 'cp-model-smoke'
-    | where ContainerName_s == 'model-smoke'
-    | where ContainerGroupName_s == '$execution'
-    | order by TimeGenerated asc
-    | project Log_s"
-  result="$(az monitor log-analytics query --workspace "$workspace" \
-    --analytics-query "$query" --timespan PT1H -o json --only-show-errors)" || return 1
-  rows="$(jq -cer '[.tables[0].rows[][0] | fromjson]' <<<"$result")" || {
-    echo "The model smoke job returned no valid result lines."
+  account="$(cp_stack_output cp-cloud "$RG_CLOUD" openAiAccountName)" || return 1
+  account="$(jq -er 'select(type == "string" and length > 0 and . != "None")' <<<"$account")" || {
+    echo "The cloud OpenAI account name is unavailable."
     return 1
   }
-  jq -r '.[] | [.role, .outcome, (.reportedModel // "unknown"), (.expectedModel // "unknown"), (.durationSeconds | tostring)] | @tsv' \
-    <<<"$rows" | cp_table "Role" "Outcome" "Reported model" "Expected model" "Duration (s)"
-  failed="$(jq -r 'length != 1 or any(.[]; .check != "model-role" or .zone != "cloud" or .outcome != "ok")' \
-    <<<"$rows")"
-  [ "$status" = Succeeded ] && [ "$failed" = false ]
+  deployment="$(cp_stack_output cp-cloud "$RG_CLOUD" openAiDeploymentName)" || return 1
+  deployment="$(jq -er 'select(type == "string" and length > 0 and . != "None")' <<<"$deployment")" || {
+    echo "The cloud OpenAI deployment name is unavailable."
+    return 1
+  }
+  details="$(az cognitiveservices account deployment show --resource-group "$RG_CLOUD" \
+    --name "$account" --deployment-name "$deployment" \
+    --query '{modelName:properties.model.name,modelVersion:properties.model.version,provisioningState:properties.provisioningState}' \
+    -o json --only-show-errors)" || return 1
+  row="$(jq -er '[.modelName, .modelVersion, .provisioningState] | select(all(.[]; type == "string" and length > 0)) | @tsv' \
+    <<<"$details")" || {
+    echo "The cloud OpenAI deployment details are unavailable."
+    return 1
+  }
+  IFS=$'\t' read -r model_name model_version provisioning_state <<<"$row"
+  printf 'Model smoke job\t%s\t\nModel deployment\t%s %s\t%s\n' \
+    "$status" "$model_name" "$model_version" "$provisioning_state" |
+    cp_table "Check" "Details" "State"
+  [ "$status" = Succeeded ]
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

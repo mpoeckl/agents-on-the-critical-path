@@ -12,6 +12,7 @@ import httpx
 
 from critical_path.models.client import (
     ModelCallError,
+    ModelClientSettings,
     create_chat_model,
     create_embedding_model,
     model_settings_from_environment,
@@ -59,7 +60,7 @@ def run_smoke(
 def _check_role(
     role: ModelRole,
     profile: Any,
-    settings: dict[str, str | None],
+    settings: ModelClientSettings,
     http_client: httpx.Client | None,
 ) -> tuple[dict[str, Any], bool]:
     started = time.monotonic()

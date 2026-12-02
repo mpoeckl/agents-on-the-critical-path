@@ -219,6 +219,15 @@ def test_workers_mount_released_configuration() -> None:
         "--zone",
         "cloud",
     ]
+    worker_client_id = next(
+        item["value"]
+        for item in workers["workflow-host"]["extraEnvironment"]
+        if item["name"] == "MODEL_CLIENT_ID"
+    )
+    smoke_client_id = next(
+        item["value"] for item in smoke_container["env"] if item["name"] == "MODEL_CLIENT_ID"
+    )
+    assert smoke_client_id == worker_client_id
 
 
 def test_image_digest_validation() -> None:

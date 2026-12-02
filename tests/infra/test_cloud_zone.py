@@ -218,6 +218,8 @@ case "$1 $2 $3" in
       if [ "$name" = "cp-platform" ]; then printf '%s\\n' "${AZ_PLATFORM_STATE:-Succeeded}"
       else printf '%s\\n' "${AZ_CLOUD_STATE:-Succeeded}"; fi
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
+    elif [ "$query" = "outputs.openAiAccountName.value" ]; then printf '%s\\n' '"oai-cp-test"'
+    elif [ "$query" = "outputs.openAiDeploymentName.value" ]; then printf '%s\\n' '"gpt-5.4-mini"'
     elif [ "$query" = "outputs.platformVnetId.value" ]; then printf '%s\\n' '"<platform-vnet>"'
     elif [ "$query" = "outputs.resolverInboundIp.value" ]; then printf '%s\\n' '"10.40.1.34"'
     elif [ "$query" = "outputs.privateDnsZoneIds.value" ]; then
@@ -257,8 +259,9 @@ case "$1 $2 $3" in
     ;;
   "containerapp job start") printf '%s\\n' 'execution-1' ;;
   "containerapp job execution") printf '%s\\n' "${AZ_EXECUTION_STATUS:-Succeeded}" ;;
-  "monitor log-analytics query")
-    printf '%s\\n' "${AZ_SMOKE_LOGS:-[]}"
+  "cognitiveservices account deployment")
+    printf '%s\\n' '{"modelName":"gpt-5.4-mini","modelVersion":"2026-03-17",'
+    printf '%s\\n' '"provisioningState":"Succeeded"}'
     ;;
   "containerapp job logs")
     printf '%s\\n' 'failed:provisioning step=connection error=RuntimeError'
@@ -393,66 +396,56 @@ def test_cloud_zone_down_deletes_and_detects_remaining_resources(
     assert "leftover" in failed.stdout
 
 
-def test_cloud_smoke_starts_waits_and_prints_content_free_table(
+def test_cloud_smoke_starts_waits_and_prints_deployment_table(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log = fake_az
-    log_line = json.dumps(
-        {
-            "check": "model-role",
-            "zone": "cloud",
-            "role": "extraction",
-            "outcome": "ok",
-            "reportedModel": "gpt-5.4-mini-2026-03-17",
-            "expectedModel": "gpt-5.4-mini-2026-03-17",
-            "durationSeconds": 1.0,
-        }
-    )
-    env["AZ_SMOKE_LOGS"] = json.dumps({"tables": [{"rows": [[log_line]]}]})
     result = run_command(SMOKE, env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "extraction" in result.stdout
-    assert "gpt-5.4-mini-2026-03-17" in result.stdout
-    assert "model-role" not in result.stdout
+    assert "Model smoke job" in result.stdout
+    assert "Model deployment" in result.stdout
+    assert "Succeeded" in result.stdout
+    assert "gpt-5.4-mini 2026-03-17" in result.stdout
     assert "<workspace-id>" not in result.stdout
+    assert "oai-cp-test" not in result.stdout
+    assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, flags=re.IGNORECASE)
     text = log.read_text(encoding="utf-8")
     assert "containerapp job start --name cp-model-smoke" in text
     assert "containerapp job execution show" in text
-    assert "monitor log-analytics query" in text
+    assert "outputs.openAiAccountName.value" in text
+    assert "outputs.openAiDeploymentName.value" in text
+    assert "cognitiveservices account deployment show" in text
+    assert "monitor log-analytics query" not in text
 
 
-@pytest.mark.parametrize(
-    ("status", "logs"),
-    [
-        ("Failed", None),
-        (
-            "Succeeded",
-            '{"tables":[{"rows":[["{\\"check\\":\\"model-role\\",\\"zone\\":\\"cloud\\",'
-            '\\"role\\":\\"extraction\\",\\"outcome\\":\\"model-changed\\",'
-            '\\"reportedModel\\":\\"different\\",\\"expectedModel\\":\\"expected\\",'
-            '\\"durationSeconds\\":1.0}"]]}]}',
-        ),
-    ],
-)
-def test_cloud_smoke_fails_on_job_or_role_failure(
-    fake_az: tuple[dict[str, str], Path], status: str, logs: str | None
+@pytest.mark.parametrize(("status", "expected_code"), [("Failed", 1), ("Succeeded", 0)])
+def test_cloud_smoke_exit_matches_execution_status(
+    fake_az: tuple[dict[str, str], Path], status: str, expected_code: int
 ) -> None:
     env, _ = fake_az
     env["AZ_EXECUTION_STATUS"] = status
-    if logs is not None:
-        env["AZ_SMOKE_LOGS"] = logs
-    else:
-        line = json.dumps(
-            {
-                "check": "model-role",
-                "zone": "cloud",
-                "role": "extraction",
-                "outcome": "ok",
-                "reportedModel": "expected",
-                "expectedModel": "expected",
-                "durationSeconds": 1,
-            }
-        )
-        env["AZ_SMOKE_LOGS"] = json.dumps({"tables": [{"rows": [[line]]}]})
     result = run_command(SMOKE, env)
+    assert result.returncode == expected_code, result.stdout + result.stderr
+
+
+def test_cloud_smoke_wait_reports_timeout_with_failed_exit(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_EXECUTION_STATUS"] = "Running"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; cp_init; wait_for_execution cp-model-smoke execution-1 0',
+            "cloud-smoke",
+            str(SMOKE),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
     assert result.returncode == 1
+    assert "Timed out waiting for cloud model smoke after" in result.stdout

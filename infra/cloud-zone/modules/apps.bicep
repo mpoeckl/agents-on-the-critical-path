@@ -197,7 +197,6 @@ resource provisioning 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
     userAssignedIdentities: {
       '${sqlAdminIdentityId}': {}
     }
-
   }
   properties: {
     environmentId: resourceId('Microsoft.App/managedEnvironments', environmentName)
@@ -283,7 +282,7 @@ resource modelSmoke 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
             { name: 'CONFIG_DIRECTORY', value: '/app/config' }
             { name: 'MODEL_ENVIRONMENT', value: 'tier-a' }
             { name: 'MODEL_ENDPOINT_EXTRACTION', value: '${openAiEndpoint}openai/v1' }
-            { name: 'MODEL_CLIENT_ID', value: workflowHostIdentityId }
+            { name: 'MODEL_CLIENT_ID', value: unitIdentities['workflow-host'].clientId }
             { name: 'OTEL_SDK_DISABLED', value: 'true' }
           ]
         }

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import httpx
 from azure.identity import ManagedIdentityCredential
@@ -476,7 +476,13 @@ def _openai_client(
     return sdk_client, owns_http_client, auth
 
 
-def model_settings_from_environment() -> dict[str, str | None]:
+class ModelClientSettings(TypedDict):
+    token_path: str | None
+    ca_file: str | None
+    client_id: str | None
+
+
+def model_settings_from_environment() -> ModelClientSettings:
     """Return model client settings under section 13.2."""
     return {
         "token_path": os.environ.get("MODEL_TOKEN_FILE"),
