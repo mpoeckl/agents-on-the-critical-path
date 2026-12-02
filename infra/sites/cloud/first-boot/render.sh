@@ -101,6 +101,7 @@ if len(sql) != 2 or not sql[1].isascii() or not sql[1].isdigit() or not 1 <= int
     invalid("SITE_SQL_ENDPOINT")
 hostname("SITE_SQL_ENDPOINT", sql[0])
 hostname("SITE_EXCHANGE_NAMESPACE", values["SITE_EXCHANGE_NAMESPACE"])
+matches("SITE_PRIVATE_ENDPOINT_PREFIX", r"[0-9.]+/(?:[0-9]|[12][0-9]|3[0-2])")
 try:
     ipaddress.IPv4Network(values["SITE_PRIVATE_ENDPOINT_PREFIX"], strict=True)
 except ValueError:

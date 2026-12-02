@@ -80,6 +80,7 @@ def test_missing_setting_is_refused_without_document(renderer: Path, name: str) 
         ("SITE_SQL_ENDPOINT", "host,99999"),
         ("SITE_EXCHANGE_NAMESPACE", "bad/name"),
         ("SITE_PRIVATE_ENDPOINT_PREFIX", "10.40.0.1/24"),
+        ("SITE_PRIVATE_ENDPOINT_PREFIX", "10.40.0.0/255.255.255.0"),
         ("SITE_GATEWAY_CLIENT_ID", "invalid"),
         ("SITE_GATEWAY_TENANT_ID", "invalid"),
     ],
