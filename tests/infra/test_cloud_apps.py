@@ -6,6 +6,8 @@ import json
 import subprocess  # noqa: S404
 from pathlib import Path
 
+from critical_path.core.provisioning import load_provisioning_spec
+
 from tests.infra.tools import require_tool
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -145,6 +147,55 @@ def test_workers_mount_released_configuration() -> None:
     assert "ingress" not in app["properties"]["configuration"]
     assert app["properties"]["template"]["scale"] == {"minReplicas": 1, "maxReplicas": 1}
     container = app["properties"]["template"]["containers"][0]
-    assert "imageReference" in container["image"]
+    assert "validatedImages" in container["image"]
     assert "Authentication=ActiveDirectoryMSI" in container["env"]
     assert "OTEL_SDK_DISABLED" in container["env"]
+
+
+def test_provisioning_spec_and_job(tmp_path: Path) -> None:
+    """Section 9.3 gives each cloud unit only its own database role."""
+    bicep = require_tool("bicep")
+    result = subprocess.run(
+        [
+            bicep,
+            "build-params",
+            "--stdout",
+            str(ROOT / "infra/cloud-zone/provisioning-test.bicepparam"),
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    parameters = json.loads(json.loads(result.stdout)["parametersJson"])
+    spec_path = tmp_path / "cloud.json"
+    spec_path.write_text(json.dumps(parameters["parameters"]["spec"]["value"]), encoding="utf-8")
+    spec = load_provisioning_spec(spec_path)
+    assert spec.zone == "cloud"
+    assert spec.database == "exchange"
+    assert spec.create_database is False
+    assert {unit.unit: unit.writes_audit for unit in spec.units} == {
+        "workflow-host": True,
+        "exchange-relay": True,
+        "partner-exchange": True,
+        "notification-service": False,
+    }
+    assert all(unit.principal.type == "managed-identity" for unit in spec.units)
+
+    template = json.loads(
+        subprocess.run(
+            [bicep, "build", "--stdout", str(APPS)],
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout
+    )
+    job = template["resources"]["provisioning"]
+    assert job["condition"] == "[not(empty(parameters('images')))]"
+    assert job["identity"]["type"] == "UserAssigned"
+    configuration = job["properties"]["configuration"]
+    assert configuration["triggerType"] == "Manual"
+    assert configuration["replicaTimeout"] == 1800
+    assert configuration["replicaRetryLimit"] == 0
+    container = job["properties"]["template"]["containers"][0]
+    assert "critical_path.core.provisioning" in container["command"]
+    assert "/app/config/provisioning/cloud.json" in container["command"]

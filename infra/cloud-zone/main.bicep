@@ -172,6 +172,8 @@ module apps 'modules/apps.bicep' = {
     namePrefix: namePrefix
     environmentName: appsEnvironment.outputs.appsEnvironmentName
     unitIdentities: identities.outputs.unitIdentities
+    sqlAdminIdentityId: data.outputs.sqlAdminIdentityId
+    sqlAdminClientId: sqlAdmin.properties.clientId
     images: images
     deployApps: deployApps
     registryLoginServer: registryLoginServer
