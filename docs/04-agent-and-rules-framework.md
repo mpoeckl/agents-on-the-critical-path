@@ -125,10 +125,12 @@ Every agent is declared in configuration. The specification is versioned and rel
 | Prompt template | Versioned instructions; no real data, no sensitive examples, no expected results |
 | Tool manifest | The closed list of tools; derived from the decision right and validated against it at release |
 | Output schema | JSON schema of the structured outputs: the nomination and the explanation |
-| Budgets | Tool calls, rounds, wall-clock time and tokens per run; model calls and tokens per message for cloud intake; optional cost limit |
+| Budgets | Tool calls, rounds, wall-clock time and tokens per run; model calls, tokens and time per message for cloud intake; optional cost limit |
 | Second-round triggers | The conditions that permit another round |
 | Access scope rule | How the scope of a run is determined ([section 4.13](#413-access-scope)) |
 | Evaluation set | The cases that qualify the agent ([evaluation](14-evaluation-and-governance.md)) |
+
+An intake agent of the cloud zone has decision right R0, no tools and the access scope `message`; its budgets limit, per message, the model calls (`rounds`: the extraction and at most one repair), the tokens and the time ([intake in the cloud zone](#intake-in-the-cloud-zone)).
 
 ```yaml
 # Illustrative specification of the hello-world agent of the reference implementation
@@ -198,9 +200,10 @@ The workflow host processes untrusted content and model output, so the policy th
 
 Cloud intake screens one partner message at a time and extracts a candidate event from it. It is not a run: it has no case, no tools and no access scope beyond its message, so it needs no run token. Its controls:
 
-- The cloud workflow host enforces limits on model calls and tokens per message from the specification of the intake agent; the quotas of the cloud model deployment are the backstop.
+- The cloud workflow host enforces limits on model calls, tokens and time per message from the specification of the intake agent; the quotas of the cloud model deployment are the backstop.
 - Rule checks on released reference data go to the cloud tool gateway, which takes the partner partition from the stored message, never from the request.
-- Intake records stay in the exchange store and reach the decision log through the zone exchange ([records in the cloud zone](06-decision-log-and-observability.md#records-in-the-cloud-zone)).
+- The sender and the time of a candidate event come from the partner partition and the receipt of the stored message, never from model output.
+- Intake records stay in the cloud zone, in the cloud ledger and the exchange store; they reach the decision log through the zone exchange only where an intake report type is configured ([records in the cloud zone](06-decision-log-and-observability.md#records-in-the-cloud-zone)).
 
 By default, agents in the cloud zone have no tools; cloud intake only screens and extracts. An adopter who adds tools for a cloud agent also adds run tokens in the cloud zone, issued outside the workflow host ([trust model of the run](#trust-model-of-the-run)); the reference architecture does not include them.
 

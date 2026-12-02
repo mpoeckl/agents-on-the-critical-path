@@ -181,7 +181,7 @@ sequenceDiagram
 | 13 and 14 | Local | The decision service re-checks sources and rules and hands the approved change to the committer. |
 | 15 to 19 | Local | The committer commits in the system of record. The decision service reads the change back through a read connector, at the interval set for the decision type, and reconciles it with the approval. |
 
-Steps in the local zone write their audit records in the same local transaction as their state change ([decision log](06-decision-log-and-observability.md)). Steps 1 to 3 are recorded in the cloud zone and reach the decision log later through the zone exchange, with their original time stamps ([records in the cloud zone](06-decision-log-and-observability.md#records-in-the-cloud-zone)). The commit in step 15 happens in the system of record; the decision log records the hand-off and the read-back, not the commit itself.
+Steps in the local zone write their audit records in the same local transaction as their state change ([decision log](06-decision-log-and-observability.md)). Steps 1 to 3 are recorded in the cloud zone; where an intake report type is configured, they reach the decision log later through the zone exchange, with their original time stamps ([records in the cloud zone](06-decision-log-and-observability.md#records-in-the-cloud-zone)). The commit in step 15 happens in the system of record; the decision log records the hand-off and the read-back, not the commit itself.
 
 ## 3.8 Mapping a use case to the building blocks
 
