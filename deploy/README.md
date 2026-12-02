@@ -42,7 +42,8 @@ gateway tenant and client IDs, HTTPS proxy and proxy bypass list. The
 strings, not expanded into these manifests.
 
 The site supplies `registry-pull` and a `database` Secret in each HTTP unit
-namespace. The `database` key `connection-string` holds the entire connection
+namespace, and `registry-pull` in `local-data` and the evaluation namespace.
+The `database` key `connection-string` holds the entire connection
 string, including the site's SQL Server endpoint (`Server`), the `critical_path`
 database (`Database`), the unit's login and password, `Encrypt=yes` and
 `TrustServerCertificate=no`. It is read directly through `secretKeyRef`, not
@@ -58,14 +59,18 @@ The site adapter creates these Secrets; no Secret values are in this source.
 The cloud `local-data` overlay provides SQL Server with a 16 GiB claim, a
 service and a certificate, and a provisioning job using the
 `decision-service` image. The job creates the database and the seven unit
-logins and applies the forward-only migrations. Flux replaces the completed
-job on release. The SQL configuration forces TLS 1.2 and encryption. SQL
-Server certificate renewal may require a SQL pod restart.
+logins and applies the forward-only migrations. The force annotation permits
+Flux to replace the completed job when its immutable pod template changes; an
+unchanged job is not guaranteed to run again. The release build must arrange
+for a template change when provisioning needs to run again. The SQL
+configuration forces TLS 1.2 and encryption. SQL Server certificate renewal
+may require a SQL pod restart.
 
 Each HTTP service uses a certificate from `local-ca`, serves HTTPS on port 8443
 and reloads its serving certificate and key after renewal. Its init container
-combines the system CA bundle with the issuer CA and sets `SSL_CERT_FILE` for
-the database driver. The documented driver behaviour for `Encrypt=yes` and
+combines the system CA bundle with the issuer CA, and the main container sets
+`SSL_CERT_FILE` to that bundle for the database driver. The documented driver
+behaviour for `Encrypt=yes` and
 `TrustServerCertificate=no` requires a trusted CA and hostname verification
 ([driver documentation](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/encryption-certificates?view=sql-server-ver17)).
 Whether the driver's active native path uses `SSL_CERT_FILE` must be verified
@@ -89,6 +94,16 @@ their required files read-only, including nested prompt and model profile
 directories. The image retains telemetry configuration. Local telemetry
 export is disabled until the M7 collector exists. User token configuration and
 ledger verification and audit export settings also follow in M7.
+
+| Unit | Configuration folders |
+| --- | --- |
+| `decision-service` | `agents` and `agents/prompts`, `decision-types`, `exchange`, `release-contracts`, `rule-sets`, `tools`, `workflows` |
+| `workflow-host` | `agents` and `agents/prompts`, `decision-types`, `exchange`, `models` and `models/profiles`, `rule-sets`, `tools`, `workflows` |
+| `tool-gateway` | `agents` and `agents/prompts`, `decision-types`, `models` and `models/profiles`, `rule-sets`, `tools`, `workflows` |
+| `connector-host` | None |
+| `action-executor` | `decision-types` |
+| `boundary-gateway` | `exchange`, `release-contracts` |
+| `evaluation-runner` | `agents` and `agents/prompts`, `decision-types`, `exchange`, `models` and `models/profiles`, `rule-sets`, `tools`, `workflows` |
 
 The model-serving overlay follows in M6-7, site model roles in M6-16 and the
 Tier A tests and release check in M6-17 and M6-18. Until the site roles exist,

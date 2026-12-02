@@ -132,7 +132,7 @@ thirdParty:
     version: 2025-CU1-ubuntu-22.04
     source: mcr.microsoft.com/mssql/server:2025-CU1-ubuntu-22.04
     digest: sha256:a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228
-    supportEnd: '2036-01-07'
+    supportEnd: 2036-01-07
     owner: Microsoft
     validatedIn:
       - tier-a
