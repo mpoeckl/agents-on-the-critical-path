@@ -4,7 +4,9 @@ The `cp-cloud` deployment stack contains the persistent cloud zone for one test 
 
 ## Resources
 
-The network module creates the spoke, its Application Gateway, API Management, Container Apps and private endpoint subnets, network security groups, NAT gateway, public IP and bidirectional peering with the platform VNet. All spoke DNS queries use the platform DNS Private Resolver. The spoke has no private DNS zone links; private endpoint DNS zone groups register SQL, Blob Storage, OpenAI and Content Safety records in the platform zones.
+The network module creates the spoke, its Application Gateway, API Management, Container Apps and private endpoint subnets, network security groups, NAT gateway, public IP and bidirectional peering with the platform VNet. All spoke DNS queries use the platform DNS Private Resolver. Private endpoint DNS zone groups register SQL, Blob Storage, OpenAI and Content Safety records in the platform zones.
+
+The internal Container Apps environment uses the Consumption workload profile in the Container Apps subnet. A private DNS zone for its default domain has wildcard and apex records pointing to its static private IP. The zone is linked to both the spoke and the platform VNet without registration, so the platform resolver can answer queries from the cloud and site networks. The environment forwards only system logs and metrics to Log Analytics; container console output is not collected.
 
 The data module creates the SQL administrator identity, an Entra-only serverless SQL server and empty `exchange` database, and a private Blob Storage account with the `partner-messages` container and seven-day test retention. The AI module creates one Azure OpenAI Data Zone deployment and one Content Safety account. Both require Entra tokens, have local authentication and public access disabled, and use private endpoints. Model names, versions, SKU and capacity are parameters because they are selected by the evaluation gate.
 
@@ -45,7 +47,7 @@ The NAT gateway and public IP, four private endpoints, storage and active server
 
 Production uses zone-redundant SQL and storage, a firewall route instead of the test NAT gateway, and private DNS zones and DNS from the organisation's landing zone. Add customer-managed keys and archive immutability where records policy requires them. Service Bus, Key Vault and Container Registry remain in the platform layer; see [platform resources](../platform/README.md).
 
-M6-11 adds the Container Apps environment, managed identities, applications and provisioning job. M6-12 adds Application Gateway, API Management, the test issuer and partner path.
+M6-11 adds managed identities, applications and the provisioning job. M6-12 adds Application Gateway, API Management, the test issuer and partner path.
 
 ---
 

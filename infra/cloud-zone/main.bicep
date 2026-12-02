@@ -86,6 +86,21 @@ module ai 'modules/ai.bicep' = {
   }
 }
 
+module appsEnvironment 'modules/apps-environment.bicep' = {
+  name: 'cloud-apps-environment'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    containerAppsSubnetId: network.outputs.containerAppsSubnetId
+    cloudVnetId: network.outputs.cloudVnetId
+    platformVnetId: platformVnetId
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    zoneRedundant: zoneRedundant
+    tags: tags
+  }
+}
+
 output cloudVnetId string = network.outputs.cloudVnetId
 output cloudVnetName string = network.outputs.cloudVnetName
 output cloudAddressSpace string = addressSpace
@@ -111,3 +126,6 @@ output openAiDeploymentName string = openAiDeploymentName
 output contentSafetyAccountId string = ai.outputs.contentSafetyAccountId
 output contentSafetyAccountName string = ai.outputs.contentSafetyAccountName
 output contentSafetyEndpoint string = ai.outputs.contentSafetyEndpoint
+output appsEnvironmentName string = appsEnvironment.outputs.appsEnvironmentName
+output appsEnvironmentDefaultDomain string = appsEnvironment.outputs.appsEnvironmentDefaultDomain
+output appsEnvironmentStaticIp string = appsEnvironment.outputs.appsEnvironmentStaticIp
