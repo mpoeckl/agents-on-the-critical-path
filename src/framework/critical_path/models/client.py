@@ -17,8 +17,6 @@ from critical_path.models.profiles import ClientProfile, check_schema
 from critical_path.models.roles import ModelRole
 from critical_path.security.in_cluster import ProjectedTokenAuth
 
-_DEFAULT_TOKEN_PATH = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
-
 
 class ModelCallError(ContentFreeError):  # noqa: N818
     """Content-free model outcome and token charge under section 4.10."""
@@ -277,19 +275,20 @@ def _openai_client(
     token_path: str | Path | None,
     http_client: httpx.Client | None,
 ) -> tuple[OpenAI, bool]:
+    auth = None
+    if role.authentication == "service-account-token":
+        if token_path is None:
+            raise ValueError("An audience-bound model token path is required")
+        auth = ProjectedTokenAuth(token_path)
     owns_http_client = http_client is None
     if http_client is None:
         http_client = httpx.Client(
-            auth=(
-                ProjectedTokenAuth(token_path or _DEFAULT_TOKEN_PATH)
-                if role.authentication == "service-account-token"
-                else None
-            ),
+            auth=auth,
             follow_redirects=False,
             trust_env=False,
         )
-    elif role.authentication == "service-account-token":
-        http_client.auth = ProjectedTokenAuth(token_path or _DEFAULT_TOKEN_PATH)
+    elif auth is not None:
+        http_client.auth = auth
     http_client.follow_redirects = False
     sdk_client = OpenAI(
         api_key="not-used",

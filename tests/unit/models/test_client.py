@@ -227,6 +227,17 @@ def test_projected_token_is_reread_for_each_request(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("with_http_client", [False, True])
+def test_service_account_token_requires_explicit_path(with_http_client: bool) -> None:
+    kwargs = {"http_client": httpx.Client()} if with_http_client else {}
+    with pytest.raises(ValueError, match="audience-bound model token path"):
+        create_chat_model(
+            replace(_ROLES["reasoning"], authentication="service-account-token"),
+            _PROFILES["chat-tools-structured-v1"],
+            **kwargs,
+        )
+
+
 def test_missing_projected_token_is_content_free_unavailability(tmp_path: Path) -> None:
     script = ScriptedModel()
     client = create_chat_model(
