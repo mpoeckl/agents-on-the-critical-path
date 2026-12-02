@@ -1,5 +1,6 @@
 """Check service route templates against the telemetry allowlist in section 6.7."""
 
+import ast
 from collections.abc import Callable
 from pathlib import Path
 
@@ -9,8 +10,11 @@ from critical_path.telemetry.allowlist import Allowlist
 from decision_service.app import create as create_decision
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
+from tool_gateway.app import create as create_tool_gateway
+from workflow_host.app import create as create_workflow_host
 
 ALLOWLIST = Path(__file__).resolve().parents[3] / "config/telemetry/allowlist.yaml"
+ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.mark.parametrize(
@@ -21,6 +25,16 @@ ALLOWLIST = Path(__file__).resolve().parents[3] / "config/telemetry/allowlist.ya
             create_connector,
             {"/internal/v1/connectors/read", "/internal/v1/connectors/validate"},
         ),
+        (
+            create_tool_gateway,
+            {
+                "/internal/v1/rules/evaluations",
+                "/internal/v1/rules/rankings",
+                "/internal/v1/tools/{tool}",
+                "/internal/v1/validations",
+            },
+        ),
+        (create_workflow_host, {"/healthz", "/readyz"}),
     ],
 )
 def test_service_routes_are_allowlisted(
@@ -38,11 +52,61 @@ def test_service_routes_are_allowlisted(
 
     assert expected_routes <= {route.path for route in routes}
     for route in routes:
-        if route.path == "/internal/v1/connectors/validate":
-            continue
         assert allowlist.allows("http.route", route.path), route.path
         for method in route.methods:
             assert f"{method} {route.path}" in allowlist.span_names
+
+
+def _literal_strings(node: ast.AST) -> set[str]:
+    return {
+        child.value
+        for child in ast.walk(node)
+        if isinstance(child, ast.Constant) and isinstance(child.value, str)
+    }
+
+
+def _m3_outcomes() -> set[str]:
+    paths = [
+        ROOT / "src/framework/critical_path/agents",
+        ROOT / "src/services/tool-gateway/tool_gateway",
+    ]
+    outcomes: set[str] = set()
+    for directory in paths:
+        for path in directory.glob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    name = (
+                        node.func.id
+                        if isinstance(node.func, ast.Name)
+                        else node.func.attr
+                        if isinstance(node.func, ast.Attribute)
+                        else ""
+                    )
+                    if name == "ContentFreeError" and node.args:
+                        outcomes.update(_literal_strings(node.args[0]))
+                    elif name == "_refuse" and len(node.args) >= 3:
+                        outcomes.update(_literal_strings(node.args[2]))
+                elif isinstance(node, ast.Dict):
+                    for key, value in zip(node.keys, node.values, strict=True):
+                        if isinstance(key, ast.Constant) and key.value == "outcome":
+                            outcomes.update(_literal_strings(value))
+                elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    if any(
+                        isinstance(target, ast.Name) and target.id == "_PROPOSAL_OUTCOMES"
+                        for target in targets
+                    ):
+                        outcomes.update(_literal_strings(node.value))
+    return outcomes
+
+
+def test_m3_outcomes_are_allowlisted() -> None:
+    """Every literal M3 run or tool outcome remains an approved telemetry value."""
+    allowlist = Allowlist(ALLOWLIST)
+    outcomes = _m3_outcomes()
+    assert outcomes
+    assert all(allowlist.allows("cp.outcome", value) for value in outcomes)
 
 
 def test_route_allowlist_does_not_accept_values_or_queries() -> None:

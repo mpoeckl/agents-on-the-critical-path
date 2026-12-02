@@ -50,6 +50,11 @@ span_names:
   - POST /internal/v1/runs/{runId}/proposals
   - POST /internal/v1/runs/{runId}/token
   - POST /internal/v1/source-changes
+  - POST /internal/v1/rules/evaluations
+  - POST /internal/v1/rules/rankings
+  - POST /internal/v1/tools/{tool}
+  - POST /internal/v1/validations
+  - POST /internal/v1/connectors/validate
 log_bodies:
   - cp.event
   - cp.error
@@ -146,7 +151,43 @@ attributes:
       - actor-reference.resolved
   cp.outcome:
     type: string
-    values: [source-unavailable, source-refused, not-found, budget-exhausted, invalid-arguments, workflow-version-changed, model-refused, output-truncated, model-rejected]
+    values:
+      - authentication-failed
+      - budget-exhausted
+      - forbidden
+      - invalid-arguments
+      - model-rejected
+      - model-refused
+      - no-supported-option
+      - not-found
+      - not-ready
+      - output-invalid
+      - output-truncated
+      - proposal
+      - proposal-incomplete
+      - r3-off
+      - refused:checkpoint-not-json
+      - refused:configuration
+      - refused:database-error
+      - refused:invalid-arguments
+      - refused:manifest
+      - refused:run-ended
+      - refused:run-submitted
+      - refused:unlabelled-run
+      - registration-unavailable
+      - requested
+      - rules-failed
+      - rules-unavailable
+      - sender-refused
+      - source-ambiguous
+      - source-refused
+      - source-unavailable
+      - state-conflict
+      - tools-unavailable
+      - validation
+      - validation-unavailable
+      - workflow-version-changed
+      - units-differ
   cp.model_role: {type: string, values: [extraction, reasoning, drafting, embedding]}
   # Register reviewed deployment references before emitting them.
   cp.model: {type: string, values: []}
@@ -204,6 +245,11 @@ attributes:
       - /internal/v1/runs/{runId}/proposals
       - /internal/v1/runs/{runId}/token
       - /internal/v1/source-changes
+      - /internal/v1/rules/evaluations
+      - /internal/v1/rules/rankings
+      - /internal/v1/tools/{tool}
+      - /internal/v1/validations
+      - /internal/v1/connectors/validate
   http.request.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
   http.response.status_code: {type: integer, minimum: 100, maximum: 599}
   http.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}

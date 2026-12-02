@@ -261,7 +261,6 @@ def test_replayed_batch_is_idempotent_and_versions_keep_order(
             connector=connector,
             feed=feed,
             now=datetime.now(UTC),
-            limit=1,
         )
         == 2
     )
