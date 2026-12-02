@@ -43,6 +43,7 @@ def _apply(
     *,
     clock: Clock,
 ) -> str:
+    now = clock.now()
     message = entry.message
     message_type = catalogue.type(entry.message_type)
     data = message.get("data")
@@ -65,11 +66,8 @@ def _apply(
         raise ContentFreeError("refused:schema")
 
     expiry = _timestamp(message["expiresat"])
-
-    def reject_if_expired(now: datetime) -> bool:
-        _sql_timestamp(now)
-        if expiry > now:
-            return False
+    timestamp = _sql_timestamp(now)
+    if expiry <= now:
         writer.append(
             cursor,
             AuditRecord(
@@ -85,12 +83,8 @@ def _apply(
             ),
         )
         inbox.complete(cursor, entry, status="rejected", now=now)
-        return True
-
-    if reject_if_expired(clock.now()):
         return "rejected"
 
-    inserted = False
     if entry.message_type == PARTNER_REQUEST_TYPE:
         existing = cursor.execute(
             "SELECT request_ref FROM xs.partner_request WITH (UPDLOCK, HOLDLOCK) "
@@ -105,14 +99,9 @@ def _apply(
                 "WHERE idempotency_key = ?",
                 key,
             ).fetchone()
-        now = clock.now()
-        if reject_if_expired(now):
-            return "rejected"
         if existing is None and existing_key is None:
             if not isinstance(key, str) or not key:
                 raise ContentFreeError("refused:schema")
-            timestamp = _sql_timestamp(now)
-            cursor.execute("SAVE TRANSACTION relay_request_insert")
             cursor.execute(
                 "INSERT INTO xs.partner_request "
                 "(request_ref, partner, idempotency_key, code, value, due_date, expires_at, "
@@ -130,13 +119,7 @@ def _apply(
                 timestamp,
                 timestamp,
             )
-            inserted = True
     else:
-        now = clock.now()
-        if reject_if_expired(now):
-            return "rejected"
-        timestamp = _sql_timestamp(now)
-        cursor.execute("SAVE TRANSACTION relay_request_insert")
         cursor.execute(
             "INSERT INTO xs.notification_request "
             "(message_id, recipient, decision_id, deadline, expires_at, status, attempts, "
@@ -150,12 +133,6 @@ def _apply(
             timestamp,
             timestamp,
         )
-        inserted = True
-    now = clock.now()
-    if expiry <= now and inserted:
-        cursor.execute("ROLLBACK TRANSACTION relay_request_insert")
-    if reject_if_expired(now):
-        return "rejected"
     inbox.complete(cursor, entry, status="applied", now=now)
     return "applied"
 
