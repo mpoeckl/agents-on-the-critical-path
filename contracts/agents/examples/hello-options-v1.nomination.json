@@ -1,0 +1,6 @@
+{
+  "kind": "nomination",
+  "candidates": [
+    {"optionId": "option-a", "sources": ["sample-record@1"]}
+  ]
+}

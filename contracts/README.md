@@ -10,6 +10,7 @@ resolved over the network.
 | `exchange/` | CloudEvents envelope profile and candidate-event schema | [Zone exchange](../docs/07-zone-exchange.md) |
 | `decision/` | Proposal version, decision, approval, hand-off, reconciliation, non-binding action | [Decision and action protocol](../docs/05-decision-and-action-protocol.md) |
 | `decision-log/` | Audit record and evidence reference | [Decision log and observability](../docs/06-decision-log-and-observability.md) |
+| `agents/` | Structured output schemas for hello-world agents | [Agent and rules framework](../docs/04-agent-and-rules-framework.md) |
 
 `common.schema.json` contains definitions shared by the contracts. Every schema uses JSON Schema
 Draft 2020-12, refuses unknown properties and carries its major version in its identifier. The
@@ -20,9 +21,9 @@ dot; for example, `audit-record.json` and `audit-record.<variant>.json` use
 `audit-record.schema.json`.
 
 The shared definitions, exchange envelope, inbound candidate event, decision-log contracts, decision
-object schemas and Decision API description are implemented. Agent output schemas follow in M4,
-and the other exchange message type schemas and the partner API follow in M5. Agent output schemas
-also stay within the JSON Schema subset of the client profile of their model role.
+object schemas, Decision API description and hello-world agent output schemas are implemented. The
+other exchange message type schemas and the partner API follow in M5. Agent output schemas also stay
+within the JSON Schema subset of the client profile of their model role.
 
 ---
 

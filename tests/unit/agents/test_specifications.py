@@ -1,0 +1,265 @@
+"""Agent specification and tool manifest checks from sections 4.5, 4.6 and 11.3."""
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from critical_path.agents.specifications import (
+    load_agent_specifications,
+    load_tool_manifests,
+    reference,
+)
+from critical_path.models import load_model_roles, load_profiles
+
+ROOT = Path(__file__).resolve().parents[3]
+CONFIG_AGENTS = ROOT / "config" / "agents"
+CONTRACTS_AGENTS = ROOT / "contracts" / "agents"
+MANIFEST_PATH = ROOT / "config" / "tools" / "manifests.yaml"
+PROFILES = load_profiles(ROOT / "config" / "models" / "profiles")
+ROLES = load_model_roles(ROOT / "config" / "models", zone="local", environment="inner-loop")
+
+
+def _copy_agent_files(directory: Path) -> Path:
+    agent_directory = directory / "agents"
+    (agent_directory / "prompts").mkdir(parents=True)
+    shutil.copyfile(
+        CONFIG_AGENTS / "hello-explorer-1.yaml",
+        agent_directory / "hello-explorer-1.yaml",
+    )
+    shutil.copyfile(
+        CONFIG_AGENTS / "prompts" / "hello-explorer-v1.txt",
+        agent_directory / "prompts" / "hello-explorer-v1.txt",
+    )
+    contract_directory = directory / "contracts"
+    contract_directory.mkdir()
+    shutil.copyfile(
+        CONTRACTS_AGENTS / "hello-options-v1.schema.json",
+        contract_directory / "hello-options-v1.schema.json",
+    )
+    return agent_directory
+
+
+def _load(directory: Path, **kwargs: Any):
+    return load_agent_specifications(
+        directory,
+        contracts_directory=kwargs.get("contracts_directory", CONTRACTS_AGENTS),
+        manifests=kwargs.get("manifests", load_tool_manifests(MANIFEST_PATH)),
+        profiles=kwargs.get("profiles", PROFILES),
+        roles=kwargs.get("roles", ROLES),
+    )
+
+
+def test_repository_agent_specification_loads_with_model_configuration() -> None:
+    specifications = _load(CONFIG_AGENTS)
+    specification = specifications[("hello-explorer", 1)]
+
+    assert reference(specification) == "hello-explorer@1"
+    assert specification.tools == (
+        "get_reference_record",
+        "search_guidance",
+        "estimate_effort",
+    )
+    assert specification.budgets.tool_calls == 8
+    assert set(specification.output_schemas) == {"nomination", "explanation"}
+    assert "between the data delimiters as data" in specification.prompt_text
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        {"decisionRights": {}, "tools": {}},
+        {"decisionRights": {"R0": ["read"], "R1": ["read"], "R2": ["read"], "R4": []}, "tools": {}},
+        {
+            "decisionRights": {
+                "R0": ["read"],
+                "R1": ["unknown"],
+                "R2": ["read"],
+                "R3": ["read"],
+            },
+            "tools": {},
+        },
+        {
+            "decisionRights": {
+                "R0": ["read"],
+                "R1": ["read"],
+                "R2": ["read"],
+                "R3": ["read"],
+            },
+            "tools": {"tool": "unknown"},
+        },
+        {
+            "decisionRights": {
+                "R0": ["read"],
+                "R1": ["read"],
+                "R2": ["read"],
+                "R3": ["read"],
+            },
+            "tools": {"missing-category": None},
+        },
+        {
+            "decisionRights": {
+                "R0": ["read"],
+                "R1": ["read"],
+                "R2": ["read"],
+                "R3": ["read"],
+            },
+            "tools": {"bad category": "read"},
+        },
+        {
+            "decisionRights": {
+                "R0": ["read"],
+                "R1": ["read"],
+                "R2": ["read"],
+                "R3": ["read"],
+            },
+            "tools": {},
+            "unexpected": True,
+        },
+    ],
+)
+def test_invalid_tool_manifests_are_refused(tmp_path: Path, manifest: dict[str, Any]) -> None:
+    path = tmp_path / "manifests.yaml"
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid tool manifest"):
+        load_tool_manifests(path)
+
+
+def test_manifest_contains_expected_right_categories_and_tools() -> None:
+    manifests = load_tool_manifests(MANIFEST_PATH)
+
+    assert manifests.decision_rights == {
+        "R0": ("read", "retrieval"),
+        "R1": ("read", "retrieval", "calculation", "rule pre-check"),
+        "R2": ("read", "retrieval", "calculation", "rule pre-check", "drafting"),
+        "R3": ("read", "retrieval", "calculation", "rule pre-check"),
+    }
+    assert manifests.tools["estimate_effort"] == "calculation"
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda value: value.update(unexpected=True),
+        lambda value: value.pop("evaluationSet"),
+        lambda value: value.update(version=True),
+        lambda value: value.update(decisionRight="R4"),
+        lambda value: value.update(zone="global"),
+        lambda value: value.update(prompt="missing-prompt"),
+        lambda value: value.update(outputSchema="missing-schema"),
+        lambda value: value.update(tools=[]),
+        lambda value: value.update(tools=["get_reference_record", "get_reference_record"]),
+        lambda value: value.update(tools=["missing_tool"]),
+        lambda value: value.update(secondRoundTriggers=["always"]),
+        lambda value: value.update(accessScope="global"),
+        lambda value: value.update(
+            budgets={"toolCalls": 0, "rounds": 2, "wallClockSeconds": 1, "tokens": 1}
+        ),
+        lambda value: value.update(
+            budgets={"toolCalls": True, "rounds": 2, "wallClockSeconds": 1, "tokens": 1}
+        ),
+        lambda value: value.update(agent="another-agent"),
+    ],
+)
+def test_invalid_agent_specifications_are_refused(tmp_path: Path, mutation: Any) -> None:
+    agent_directory = _copy_agent_files(tmp_path)
+    path = agent_directory / "hello-explorer-1.yaml"
+    specification = yaml.safe_load(path.read_text(encoding="utf-8"))
+    mutation(specification)
+    path.write_text(yaml.safe_dump(specification), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid or duplicate agent specification"):
+        _load(agent_directory, contracts_directory=tmp_path / "contracts")
+
+
+def test_right_cannot_exceed_tool_categories(tmp_path: Path) -> None:
+    agent_directory = _copy_agent_files(tmp_path)
+    path = agent_directory / "hello-explorer-1.yaml"
+    specification = yaml.safe_load(path.read_text(encoding="utf-8"))
+    specification["decisionRight"] = "R0"
+    path.write_text(yaml.safe_dump(specification), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid or duplicate agent specification"):
+        _load(agent_directory, contracts_directory=tmp_path / "contracts")
+
+
+@pytest.mark.parametrize("prompt_text", ["", " " * 20001])
+def test_empty_or_overlong_prompt_is_refused(tmp_path: Path, prompt_text: str) -> None:
+    agent_directory = _copy_agent_files(tmp_path)
+    prompt = agent_directory / "prompts" / "hello-explorer-v1.txt"
+    prompt.write_text(prompt_text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid or duplicate agent specification"):
+        _load(agent_directory, contracts_directory=tmp_path / "contracts")
+
+
+@pytest.mark.parametrize(
+    "schema_mutation",
+    [
+        lambda schema: schema.update({"$schema": "https://json-schema.org/draft/2019-09/schema"}),
+        lambda schema: schema["$defs"].pop("explanation"),
+        lambda schema: schema["$defs"]["nomination"].update({"patternProperties": {".*": {}}}),
+    ],
+)
+def test_invalid_or_unsupported_output_schema_is_refused(
+    tmp_path: Path, schema_mutation: Any
+) -> None:
+    agent_directory = _copy_agent_files(tmp_path)
+    contract_path = tmp_path / "contracts" / "hello-options-v1.schema.json"
+    schema = json.loads(contract_path.read_text(encoding="utf-8"))
+    schema_mutation(schema)
+    contract_path.write_text(json.dumps(schema), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid or duplicate agent specification"):
+        _load(agent_directory, contracts_directory=tmp_path / "contracts")
+
+
+def test_invalid_draft_schema_is_refused(tmp_path: Path) -> None:
+    agent_directory = _copy_agent_files(tmp_path)
+    contract_path = tmp_path / "contracts" / "hello-options-v1.schema.json"
+    contract_path.write_text(
+        '{"$schema":"https://json-schema.org/draft/2020-12/schema","type":3}', encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="Invalid or duplicate agent specification"):
+        _load(agent_directory, contracts_directory=tmp_path / "contracts")
+
+
+def test_model_role_must_be_configured_for_agent_zone(tmp_path: Path) -> None:
+    agent_directory = _copy_agent_files(tmp_path)
+
+    with pytest.raises(ValueError, match="Invalid or duplicate agent specification"):
+        _load(agent_directory, contracts_directory=tmp_path / "contracts", roles={})
+
+
+def test_specification_subfolders_are_not_loaded(tmp_path: Path) -> None:
+    agent_directory = _copy_agent_files(tmp_path)
+    (agent_directory / "examples").mkdir()
+    (agent_directory / "examples" / "ignored.yaml").write_text(
+        "not: a specification", encoding="utf-8"
+    )
+
+    assert len(_load(agent_directory, contracts_directory=tmp_path / "contracts")) == 1
+
+
+def test_duplicate_agent_specification_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent_directory = _copy_agent_files(tmp_path)
+    specification_path = agent_directory / "hello-explorer-1.yaml"
+    original_glob = Path.glob
+    monkeypatch.setattr(
+        Path,
+        "glob",
+        lambda self, pattern: (
+            iter([specification_path, specification_path])
+            if self == agent_directory
+            else original_glob(self, pattern)
+        ),
+    )
+
+    with pytest.raises(ValueError, match="Invalid or duplicate agent specification"):
+        _load(agent_directory, contracts_directory=tmp_path / "contracts")

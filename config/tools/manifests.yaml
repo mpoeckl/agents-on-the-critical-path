@@ -1,0 +1,10 @@
+decisionRights:
+  R0: [read, retrieval]
+  R1: [read, retrieval, calculation, rule pre-check]
+  R2: [read, retrieval, calculation, rule pre-check, drafting]
+  R3: [read, retrieval, calculation, rule pre-check]
+tools:
+  get_reference_record: read
+  list_hello_options: read
+  search_guidance: retrieval
+  estimate_effort: calculation

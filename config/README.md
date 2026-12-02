@@ -4,6 +4,9 @@ Configuration as code: every artefact here is versioned, reviewed and released t
 
 | Folder | Content | Approved by |
 | --- | --- | --- |
+| `models/` | Model roles per zone and environment, with client profiles | Design authority |
+| `agents/` | Agent specifications and prompt templates | Design authority |
+| `tools/` | Tool categories per decision right and the category of each tool | Design authority |
 | `rule-sets/` | Rule set metadata and parameters | Owning business function |
 | `decision-types/` | Decision type configuration: approvers, validity, hand-off, read-back with its deadline, limits with their scopes, switches | Use-case owner |
 | `workflows/` | Workflow definitions: trigger, validation, context tools, candidate provider, optional agent, rule sets with their ranking objective, decision type and optional non-binding action | Use-case owner, design authority |

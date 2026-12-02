@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:hello-options:1",
+  "$defs": {
+    "nomination": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "nomination"},
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "optionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9-]{0,63}$"
+              },
+              "sources": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 255},
+                "minItems": 0,
+                "maxItems": 10
+              }
+            },
+            "required": ["optionId", "sources"],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 10
+        }
+      },
+      "required": ["kind", "candidates"],
+      "additionalProperties": false
+    },
+    "explanation": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "explanation"},
+        "rationales": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "optionId": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9-]{0,63}$"
+              },
+              "text": {"type": "string", "minLength": 1, "maxLength": 1000},
+              "citations": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 255},
+                "minItems": 0,
+                "maxItems": 5
+              }
+            },
+            "required": ["optionId", "text", "citations"],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 10
+        }
+      },
+      "required": ["kind", "rationales"],
+      "additionalProperties": false
+    }
+  },
+  "anyOf": [
+    {"$ref": "#/$defs/nomination"},
+    {"$ref": "#/$defs/explanation"}
+  ]
+}
