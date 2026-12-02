@@ -40,7 +40,63 @@ tools:
     validatedIn:
       - tier-0
 platform: []
-cloudZone: []
+cloudZone:
+  - name: avm/res/network/virtual-network
+    version: 0.10.2
+    source: br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.10.2
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/network-security-group
+    version: 0.5.4
+    source: br:mcr.microsoft.com/bicep/avm/res/network/network-security-group:0.5.4
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/nat-gateway
+    version: 2.1.1
+    source: br:mcr.microsoft.com/bicep/avm/res/network/nat-gateway:2.1.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/public-ip-address
+    version: 0.12.0
+    source: br:mcr.microsoft.com/bicep/avm/res/network/public-ip-address:0.12.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/managed-identity/user-assigned-identity
+    version: 0.6.0
+    source: br:mcr.microsoft.com/bicep/avm/res/managed-identity/user-assigned-identity:0.6.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/sql/server
+    version: 0.23.2
+    source: br:mcr.microsoft.com/bicep/avm/res/sql/server:0.23.2
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/storage/storage-account
+    version: 0.33.3
+    source: br:mcr.microsoft.com/bicep/avm/res/storage/storage-account:0.33.3
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/cognitive-services/account
+    version: 0.19.3
+    source: br:mcr.microsoft.com/bicep/avm/res/cognitive-services/account:0.19.3
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
 site: []
 cluster: []
 thirdParty:
