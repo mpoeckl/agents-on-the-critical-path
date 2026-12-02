@@ -46,6 +46,7 @@ This repository holds the reference architecture "Agents on the critical path" a
 ## Pull requests
 
 - One issue per pull request. The description has the sections Summary, Documents implemented (with section numbers), Tests (what ran and the result), Documentation deviations and Open questions.
+- Answer every review on the pull request it belongs to: push the commits to that pull request's branch and reply there. Never open a new pull request for review changes; a pull request based on another pull request's branch cannot be merged.
 
 ---
 
