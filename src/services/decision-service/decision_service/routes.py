@@ -3054,7 +3054,7 @@ def submit_proposal(
             writer=writer,
             clock=SystemClock(),
             cancellations=DecisionActionCancellations(writer),
-            notifications=request.app.state.notifications,
+            notifications=getattr(request.app.state, "notifications", None),
         )
         return result
     except Exception:
