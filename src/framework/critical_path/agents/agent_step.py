@@ -235,7 +235,7 @@ def _add_sources(state: dict[str, Any], records: object) -> None:
             and existing.get("fields") == record.get("fields")
             for existing in retrieved
         ):
-            retrieved.append(record)
+            retrieved.append(deepcopy(record))
 
 
 def _invoke_proposed(

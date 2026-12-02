@@ -303,6 +303,21 @@ def test_context_record_sources_are_valid_without_proposed_tool_calls() -> None:
     assert state["agentNominations"] == [{"optionId": "option-a", "sources": ["source-case"]}]
 
 
+def test_retrieved_records_do_not_change_with_input_snapshot_records() -> None:
+    model = ScriptedModel()
+    model.queue(Content("done"), Content(_nomination("option-a", "source-case")))
+    state = _state()
+    ports = _ports(model)
+
+    explore(state, DEFINITION, SPECIFICATION, ports, data={})
+
+    retrieved_before_mutation = json.loads(json.dumps(state["retrieved"]))
+    state["records"][0]["fields"]["asOf"] = "changed"
+
+    assert state["retrieved"] == retrieved_before_mutation
+    assert state["records"][0]["fields"]["asOf"] == "changed"
+
+
 def test_tool_call_batch_is_fully_answered_at_candidate_budget_boundary() -> None:
     model = ScriptedModel()
     model.queue(
