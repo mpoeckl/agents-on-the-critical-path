@@ -102,12 +102,14 @@ ensure_pull_token_password() {
 
   if secret_details="$(az resource show --ids "$secret_resource_id" \
     --api-version 2023-07-01 --query '{name:name,expiry:properties.attributes.exp}' \
-    --output json --only-show-errors 2>/dev/null)"; then
+    --output json --only-show-errors 2>&1)"; then
     secret_exists="$(jq -r '.name // empty' <<<"$secret_details")"
     current_expiry="$(jq -r '.expiry // empty' <<<"$secret_details")"
-  else
+  elif grep -Eiq 'ResourceNotFound|could not be found|NotFound' <<<"$secret_details"; then
     secret_exists=""
     current_expiry=""
+  else
+    cp_fail "Could not read the site pull token secret attributes."
   fi
 
   if [ -n "$secret_exists" ] && [[ "$current_expiry" =~ ^[0-9]+$ ]] &&

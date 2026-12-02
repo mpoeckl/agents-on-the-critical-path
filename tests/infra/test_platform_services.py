@@ -261,7 +261,14 @@ case "$1 $2 $3" in
     esac
     ;;
   "resource show "*)
-    [ "$AZ_SECRET_STATE" != "missing" ] || exit 1
+    if [ "$AZ_SECRET_STATE" = "missing" ]; then
+      printf '%s\\n' "ResourceNotFound" >&2
+      exit 1
+    fi
+    if [ "$AZ_SECRET_STATE" = "error" ]; then
+      printf '%s\\n' "AuthorizationFailed" >&2
+      exit 1
+    fi
     printf '{"name":"registry-pull-password","expiry":%s}\\n' "$AZ_SECRET_EXPIRY"
     ;;
   "acr token credential")
@@ -374,3 +381,28 @@ def test_platform_up_manages_pull_token_password_safely(
     if generate:
         expected_files |= {"secret-capture.json", "file-mode.txt"}
     assert {path.name for path in tmp_path.iterdir()} == expected_files
+
+
+def test_platform_up_fails_closed_when_secret_attributes_cannot_be_read(
+    tmp_path: Path,
+) -> None:
+    env, az_log, _ = make_fake_tools(tmp_path)
+    env["AZ_SECRET_STATE"] = "error"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/platform-up.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 1
+    assert "Could not read the site pull token secret attributes." in result.stdout
+    assert PASSWORD not in result.stdout + result.stderr
+    arguments = az_log.read_text(encoding="utf-8")
+    assert "credential" not in arguments
+    assert {path.name for path in tmp_path.iterdir()} == {
+        "az",
+        "bicep",
+        "az-arguments.txt",
+    }
