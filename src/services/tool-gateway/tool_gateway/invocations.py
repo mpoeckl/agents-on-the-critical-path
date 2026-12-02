@@ -387,6 +387,9 @@ def invoke(
             _record_separately(connection, "tool.called", "source-unavailable", run)
             raise ContentFreeError("source-unavailable") from None
         if claims.agent is not None:
+            if specification is None:
+                connection.rollback()
+                _refuse(connection, run, "refused:configuration", "not-ready")
             role = request.app.state.model_roles.get(specification.model_role)
             if role is None:
                 connection.rollback()
