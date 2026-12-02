@@ -121,7 +121,7 @@ def test_invalid_time_audience_and_issuer_are_refused(
     now = datetime.now(UTC)
     token_kwargs: dict[str, Any] = {
         "expired": {"exp": now - timedelta(minutes=1)},
-        "not-yet-valid": {"nbf": now + timedelta(minutes=5)},
+        "not-yet-valid": {"nbf": now + timedelta(minutes=2)},
         "audience": {"audience": "api://another-api"},
         "issuer": {"issuer": "https://another-issuer.test"},
     }[invalid_claim]
