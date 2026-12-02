@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from opentelemetry import _logs
+from opentelemetry._logs import SeverityNumber
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -32,6 +35,14 @@ class LogChannel:
 
     def send(self, notification: Notification) -> None:
         """Record a fixed message and the request identifiers under section 6.7."""
+        _logs.get_logger(__name__).emit(
+            severity_number=SeverityNumber.INFO,
+            body="cp.event",
+            attributes={
+                "cp.message_id": notification.message_id,
+                "cp.decision_id": notification.decision_id,
+            },
+        )
         _LOGGER.info(
             "notification.requested",
             extra={"message_id": notification.message_id, "decision_id": notification.decision_id},

@@ -13,7 +13,8 @@ from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
 from fastapi.testclient import TestClient
 from notification_service import app as notification_app
-from notification_service.channels import Notification
+from notification_service import channels
+from notification_service.channels import LogChannel, Notification
 from notification_service.delivery import deliver_next
 
 pytestmark = pytest.mark.integration
@@ -327,3 +328,29 @@ def test_configured_worker_drains_and_checks_database(
 
         monkeypatch.setattr(notification_app, "_database_connection", unavailable)
         assert client.get("/readyz").status_code == 503
+
+
+def test_log_channel_uses_configured_telemetry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The log delivery effect reaches telemetry without URL or recipient values (6.7)."""
+    records: list[dict[str, object]] = []
+
+    class Logger:
+        def emit(self, **fields: object) -> None:
+            records.append(fields)
+
+    monkeypatch.setattr(channels._logs, "get_logger", lambda _: Logger())
+    LogChannel().send(
+        Notification(
+            "msg-test",
+            "private-recipient",
+            "dec-test",
+            datetime.now(UTC),
+            BASE + "/decisions/dec-test",
+        )
+    )
+    assert len(records) == 1
+    assert records[0]["body"] == "cp.event"
+    assert records[0]["attributes"] == {
+        "cp.message_id": "msg-test",
+        "cp.decision_id": "dec-test",
+    }
