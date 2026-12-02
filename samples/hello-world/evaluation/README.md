@@ -36,6 +36,13 @@ Two repeats run under each configuration. The declared targets are sample
 placeholders, not production thresholds. The frozen report below is the rules-only
 baseline and is unchanged by the agent evaluation.
 
+For a short diagnostic run, pass `--cases base-supported,stop-missing-input
+--repeats 1 --trace` to `scripts/evaluate-agents.sh` or `/azure evaluate-agents`.
+This writes `hello-v1.hello-explorer.diagnostic.json` and a JSON-lines model
+trace beside it. The diagnostic gate is informational; the command fails if the
+test fails or planned runs lack records. Traces contain synthetic evaluation
+messages and model responses and must not be used as service telemetry.
+
 [`hello-v1.rules-only.report.json`](hello-v1.rules-only.report.json) is the frozen
 rules-only report used as the baseline for M4 agent acceptance. It records every
 planned run, its outcome and score, the configuration versions, measures, case

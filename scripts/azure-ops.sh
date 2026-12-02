@@ -166,10 +166,36 @@ EOF
     ;;
 
   evaluate-agents)
-    [ "${#words[@]}" -eq 2 ] || {
-      echo "Usage: /azure evaluate-agents"
-      exit 1
-    }
+    arguments=("${words[@]:2}")
+    cases_seen=false
+    repeats_seen=false
+    trace_seen=false
+    index=0
+    while [ "$index" -lt "${#arguments[@]}" ]; do
+      case "${arguments[index]}" in
+        --cases)
+          [ "$cases_seen" = false ] && [ "$((index + 1))" -lt "${#arguments[@]}" ] || { echo "Invalid cases."; exit 1; }
+          cases_seen=true
+          cases="${arguments[index+1]}"
+          IFS=, read -r -a case_ids <<< "$cases"
+          [ "${#case_ids[@]}" -gt 0 ] && [ "${#case_ids[@]}" -le 8 ] &&
+            [[ "$cases" != ,* && "$cases" != *, && "$cases" != *,,* ]] || { echo "Invalid cases."; exit 1; }
+          for case_id in "${case_ids[@]}"; do
+            [[ "$case_id" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || { echo "Invalid case ID."; exit 1; }
+          done
+          index=$((index + 2)) ;;
+        --repeats)
+          [ "$repeats_seen" = false ] && [ "$((index + 1))" -lt "${#arguments[@]}" ] || { echo "Invalid repeats."; exit 1; }
+          repeats_seen=true
+          [[ "${arguments[index+1]}" =~ ^[1-5]$ ]] || { echo "Invalid repeats."; exit 1; }
+          index=$((index + 2)) ;;
+        --trace)
+          [ "$trace_seen" = false ] || { echo "Duplicate trace option."; exit 1; }
+          trace_seen=true
+          index=$((index + 1)) ;;
+        *) echo "Usage: /azure evaluate-agents [--cases <id>[,<id>...]] [--repeats <1-5>] [--trace]"; exit 1 ;;
+      esac
+    done
     root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     if ! command -v uv > /dev/null 2>&1; then
       uv_venv="${RUNNER_TEMP:-/tmp}/uv"
@@ -192,7 +218,7 @@ EOF
     echo '<details><summary>Agent evaluation</summary>'
     echo
     set +e
-    bash scripts/evaluate-agents.sh
+    bash scripts/evaluate-agents.sh "${arguments[@]}"
     evaluation_status=$?
     set -e
     echo

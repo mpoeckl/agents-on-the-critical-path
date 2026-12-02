@@ -35,6 +35,15 @@ report file in a nested collapsed block in the operations issue. It makes no
 Azure changes. The report is evidence, not a baseline; the supervisor commits it to
 `samples/hello-world/evaluation/hello-v1.hello-explorer.report.json` and records
 the result in `evaluationResults` of the model in `config/models/register.yaml`.
+Both commands accept `--cases base-supported,stop-missing-input --repeats 1 --trace`
+for a diagnostic run. Case identifiers are comma-separated (at most eight), and
+repeats must be between one and five. Reducing cases or overriding repeats writes
+`hello-v1.hello-explorer.diagnostic.json`, prints the gate for information and
+exits according to the test result rather than the gate. `--trace` writes
+`hello-v1.hello-explorer.trace.jsonl` next to the report and includes a bounded
+model trace in the command output. The trace contains synthetic test messages
+and model responses; it is a local test artefact, not telemetry. Evaluation
+disables OpenTelemetry export.
 
 Deployment, verification and teardown scripts follow with the implementation milestones.
 

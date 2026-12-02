@@ -130,6 +130,8 @@ def workflow_services(
             unit: str,
             configuration_directory: Path | None = None,
             model: ScriptedModel | Literal["inner-loop"] | None = None,
+            *,
+            trace_path: Path | None = None,
         ) -> WorkflowServices:
             config_root = configuration_directory or rules_only_configuration
             environment = {
@@ -154,7 +156,19 @@ def workflow_services(
                         stack.callback(embedding_client.close)
                         kwargs["embedding_model"] = embedding_client
                         role = roles["reasoning"]
-                        chat_client = create_chat_model(role, profiles[role.profile])
+                        if trace_path is not None:
+                            from tests.integration.model_trace import (
+                                current_run_label,
+                                traced_http_client,
+                            )
+
+                            traced_client = traced_http_client(trace_path, current_run_label)
+                            stack.callback(traced_client.close)
+                            chat_client = create_chat_model(
+                                role, profiles[role.profile], http_client=traced_client
+                            )
+                        else:
+                            chat_client = create_chat_model(role, profiles[role.profile])
                         stack.callback(chat_client.close)
                         model_clients["reasoning"] = (
                             chat_client,
@@ -162,6 +176,15 @@ def workflow_services(
                         )
                     else:
                         http_client = model.client()
+                        if trace_path is not None:
+                            from tests.integration.model_trace import (
+                                current_run_label,
+                                trace_response,
+                            )
+
+                            http_client.event_hooks["response"].append(
+                                trace_response(trace_path, current_run_label)
+                            )
                         stack.callback(http_client.close)
                         kwargs["embedding_model"] = create_embedding_model(
                             role, profiles[role.profile], http_client=http_client

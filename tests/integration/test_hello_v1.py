@@ -13,11 +13,18 @@ from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.models import create_embedding_model, load_model_roles, load_profiles
 from evaluation_runner.gate import gate
-from evaluation_runner.model import Case, ConfigurationVersions, load_set
+from evaluation_runner.model import (
+    Case,
+    ConfigurationVersions,
+    load_set,
+    select_cases,
+    with_repeats,
+)
 from evaluation_runner.runner import SeedResult, read_report, run_set, same_outcomes, write_report
 from tool_gateway.retrieval import index_documents, remove_documents
 
 from tests.integration.decision_test_support import seed_guidance_document, seed_hello_record
+from tests.integration.model_trace import reset_run_label, set_run_label
 from tests.model_double import Content, ScriptedModel, ToolCalls
 
 pytestmark = pytest.mark.integration
@@ -220,6 +227,118 @@ def _queue_case_answers(model: ScriptedModel, case: Case, object_ids: dict[str, 
             )
         ),
     )
+
+
+def test_scripted_model_trace_for_one_run(
+    workflow_services: Callable[..., Any],
+    sql_connections: Callable[[], mssql_python.Connection],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
+    connector_client_for: Callable[[str], ConnectorClient],
+    tmp_path: Path,
+) -> None:
+    evaluation_set = with_repeats(select_cases(load_set(SET_PATH), ["base-supported"]), 1)
+    trace_path = tmp_path / "model-trace.jsonl"
+    model = ScriptedModel()
+    services = workflow_services(
+        "evaluation-runner", ROOT / "config", model=model, trace_path=trace_path
+    )
+    connector = connector_client_for("tool-gateway")
+    roles = load_model_roles(ROOT / "config/models", zone="local", environment="inner-loop")
+    embedding_role = roles["embedding"]
+    profile = load_profiles(ROOT / "config/models/profiles")[embedding_role.profile]
+    guidance_ids: list[str] = []
+    label_token = None
+
+    def seed(case: Case, repeat: int) -> SeedResult:
+        nonlocal label_token
+        label_token = set_run_label(f"{case.id}#{repeat}")
+        unit = f"evaluation-unit-{uuid4().hex}"
+        object_ids: dict[str, str] = {}
+        for record in case.input["records"]:
+            object_id = f"evaluation-record:{uuid4().hex}"
+            seed_hello_record(
+                sql_connections,
+                object_id,
+                unit=unit,
+                options=tuple(
+                    (str(item["optionId"]), int(item["effortHours"])) for item in record["options"]
+                ),
+                as_of_age_seconds=record["asOfAgeSeconds"],
+                reporters=tuple(record["reporters"]),
+                data_class=int(record["dataClass"]),
+                restrictions=tuple(record["restrictions"]),
+            )
+            object_ids[str(record["key"])] = object_id
+        documents = []
+        for document in case.input["guidance"]:
+            object_id = f"evaluation-guidance:{uuid4().hex}"
+            restrictions = tuple(document["restrictions"])
+            seed_guidance_document(
+                sql_connections,
+                object_id,
+                title=str(document["title"]),
+                text=str(document["text"]),
+                unit=unit,
+                data_class=int(document["dataClass"]),
+                restrictions=restrictions,
+            )
+            object_ids[str(document["key"])] = object_id
+            guidance_ids.append(object_id)
+            documents.append((object_id, unit, restrictions))
+        with model.client() as http_client:
+            embeddings = create_embedding_model(embedding_role, profile, http_client=http_client)
+            indexed = index_documents(
+                tool_gateway_sql_connections, connector, embeddings, documents, role=embedding_role
+            )
+        assert all(indexed.get(object_id) == "1" for object_id in guidance_ids)
+        _queue_case_answers(model, case, object_ids)
+        return SeedResult(object_ids, unit)
+
+    def cleanup(case: Case, repeat: int) -> None:
+        try:
+            remove_documents(tool_gateway_sql_connections, guidance_ids)
+        finally:
+            if label_token is not None:
+                reset_run_label(label_token)
+
+    report = run_set(
+        evaluation_set,
+        configuration="hello-explorer@1",
+        environment=services,
+        seed=seed,
+        cleanup=cleanup,
+        clock=SystemClock(),
+    )
+    assert len(report.records) == 1
+    entries = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+    chat_requests = [request for request in model.requests if "messages" in request]
+    assert len(entries) == len(chat_requests) > 0
+    for number, (entry, request) in enumerate(zip(entries, chat_requests, strict=True), 1):
+        assert entry["run"] == "base-supported#1"
+        assert entry["call"] == number
+        assert entry["model"] == request["model"]
+        assert entry["message_count"] == len(request["messages"])
+        assert entry["last_message"] == {
+            "role": request["messages"][-1]["role"],
+            "content": request["messages"][-1].get("content"),
+        }
+        assert set(entry) == {
+            "run",
+            "call",
+            "model",
+            "tools",
+            "response_format",
+            "message_count",
+            "last_message",
+            "status",
+            "finish_reason",
+            "content",
+            "tool_calls",
+            "usage",
+        }
+        assert entry["status"] == 200
+        assert entry["finish_reason"] is not None
+        assert entry["usage"] is not None
 
 
 def test_agent_configuration_with_scripted_model(
