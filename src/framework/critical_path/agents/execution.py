@@ -285,16 +285,6 @@ def execute_run(
                         and decision_type["r3"]["allowed"]
                         and decision_type["maximumDecisionRight"] == "R3"
                     ):
-                        if request_id is not None or _resume_run_id is not None:
-                            existing = cursor.execute(
-                                "SELECT action_id FROM ops.action_request "
-                                "WHERE run_id = ? AND option_id = ? AND action_type = ?",
-                                run_id,
-                                option_id,
-                                action.action_type,
-                            ).fetchone()
-                            if existing is None:
-                                raise ContentFreeError("state-conflict")
                         requested = request_action(
                             cursor,
                             AuditWriter(clock),

@@ -499,8 +499,7 @@ def test_action_request_refuses_closed_or_missing_case_before_switches(
 
 
 @pytest.mark.parametrize("kind", ["request", "resume"])
-@pytest.mark.parametrize("exists", [True, False])
-def test_noninitial_action_only_replays_an_existing_request(monkeypatch, kind, exists) -> None:
+def test_noninitial_action_requests_are_allowed(monkeypatch, kind) -> None:
     definition = replace(
         _definition(),
         action=WorkflowActionDefinition(
@@ -515,21 +514,7 @@ def test_noninitial_action_only_replays_an_existing_request(monkeypatch, kind, e
         maximumDecisionRight="R3",
         r3={"allowed": True},
     )
-    queries: list[tuple[str, tuple[object, ...]]] = []
     calls: list[dict[str, Any]] = []
-
-    class Cursor(_Cursor):
-        def execute(self, query: str, *parameters: object) -> "Cursor":
-            super().execute(query, *parameters)
-            if "SELECT action_id FROM ops.action_request" in query:
-                queries.append((query, parameters))
-                self.row = ("action-1",) if exists else None
-            return self
-
-    class Connection(_Connection):
-        def __init__(self) -> None:
-            super().__init__()
-            self.cursor_value = Cursor()
 
     monkeypatch.setattr(execution, "record_outcome", lambda *args, **kwargs: None)
     monkeypatch.setattr(execution.switches, "get", lambda *args, **kwargs: SimpleNamespace(r3=True))
@@ -551,7 +536,7 @@ def test_noninitial_action_only_replays_an_existing_request(monkeypatch, kind, e
     monkeypatch.setattr(execution.runtime, "resume", run)
     result = execution.execute_run(
         unit="workflow-host",
-        connection_factory=Connection,
+        connection_factory=_Connection,
         registration=_Registration(),
         gateway=_Gateway(),
         definition=definition,
@@ -564,10 +549,11 @@ def test_noninitial_action_only_replays_an_existing_request(monkeypatch, kind, e
         _resume_run_id="run-1" if kind == "resume" else None,
         _resume_token="token" if kind == "resume" else None,
     )
-    assert result.outcome == ("proposal" if exists else "state-conflict")
-    assert len(queries) == 1
-    assert queries[0][1] == ("run-1", "option-1", "sample-hold")
-    assert len(calls) == int(exists)
+    assert result.outcome == "proposal"
+    assert len(calls) == 1
+    assert calls[0]["run_id"] == "run-1"
+    assert calls[0]["option_id"] == "option-1"
+    assert calls[0]["action_type"] == "sample-hold"
 
 
 def test_run_requests_pass_continues_after_a_case_error(caplog):

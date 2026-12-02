@@ -24,7 +24,11 @@ from critical_path.core.clock import SystemClock, utc_timestamp
 from critical_path.decision_log.writer import AuditWriter
 
 from tests.integration.decision_test_support import seed_hello_record
-from tests.integration.test_workflow_execution import _execute, _registered_case
+from tests.integration.test_workflow_execution import (
+    _commit_without_handoff,
+    _execute,
+    _registered_case,
+)
 from tests.integration.workflow_test_support import WorkflowServices
 
 pytestmark = pytest.mark.integration
@@ -210,6 +214,75 @@ def test_configured_action_requests_first_ranked_option(
             .fetchone()
         )
         assert row is not None and row[0] == "Accepted"
+    finally:
+        connection.close()
+
+
+def test_supersession_requests_action_for_new_run_and_cancels_previous_action(
+    workflow_services: Callable[[str, Path | None], WorkflowServices],
+    unit_sql_connections: dict[str, Connections],
+    sql_connections: Connections,
+    sample_committer_sql_connections: Connections,
+    action_cases: list[str],
+    action_config: Path,
+) -> None:
+    """Keep action requests bound to their proposal runs on supersession (section 15.7)."""
+    services = workflow_services("workflow-host", action_config)
+    case_id, object_id = _case(unit_sql_connections, sql_connections, action_cases)
+    first = _execute(services, case_id, object_id)
+    assert first.outcome == "proposal"
+    assert first.proposal is not None
+    before = _requests(sql_connections, case_id)
+    assert len(before) == 1
+    assert before[0][1] == first.proposal["runId"]
+
+    _commit_without_handoff(sample_committer_sql_connections, object_id)
+    assert services.registration.report_object_changes({object_id: "2"}) == 1
+    open_requests = services.registration.open_requests(case_id)
+    assert len(open_requests) == 1
+    request_id = open_requests[0]["requestId"]
+    second = _execute(services, case_id, object_id, request_id=request_id)
+    assert second.outcome == "proposal"
+    assert second.proposal is not None
+    assert second.proposal["decisionId"] == first.proposal["decisionId"]
+    assert second.proposal["runId"] != first.proposal["runId"]
+    assert [(step.name, step.outcome) for step in second.trace if step.name == "act"] == [
+        ("act", "requested")
+    ]
+
+    requests = _requests(sql_connections, case_id)
+    assert len(requests) == 2
+    by_run = {request[1]: request for request in requests}
+    assert set(by_run) == {first.proposal["runId"], second.proposal["runId"]}
+    first_action = by_run[first.proposal["runId"]][0]
+    second_action = by_run[second.proposal["runId"]][0]
+    assert first_action != second_action
+    connection = sql_connections()
+    try:
+        versions = (
+            connection.cursor()
+            .execute(
+                "SELECT p.version, p.run_id, r.run_request_id FROM ops.proposal_version p "
+                "JOIN ops.run r ON r.run_id = p.run_id "
+                "WHERE p.decision_id = ? ORDER BY p.version",
+                first.proposal["decisionId"],
+            )
+            .fetchall()
+        )
+        assert [tuple(row) for row in versions] == [
+            (1, first.proposal["runId"], None),
+            (2, second.proposal["runId"], request_id),
+        ]
+        cancellations = (
+            connection.cursor()
+            .execute(
+                "SELECT action_id, reason FROM ops.action_cancellation WHERE action_id IN (?, ?)",
+                first_action,
+                second_action,
+            )
+            .fetchall()
+        )
+        assert [tuple(row) for row in cancellations] == [(first_action, "supersession")]
     finally:
         connection.close()
 
