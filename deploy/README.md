@@ -17,8 +17,16 @@ Overlays differ in configuration only; `platform/` and `base/` are the same in e
 
 `inner-loop/compose.yaml` runs SQL Server 2025 and the Service Bus emulator for
 Tier 0. Both bind to localhost; the emulator uses the SQL Server container as
-its backend. The queue in `servicebus-config.json` serves the checks of the integration tests.
-The model container and sample message queues follow in later milestones.
+its backend. `servicebus-config.json` configures `l2c-inner-loop-check` for
+basic checks, `l2c-partner-request` and `c2l-partner-report` with sessions for
+ordered partner messages, and `l2c-notification-request` and
+`c2l-candidate-event` without sessions. All sample queues use duplicate
+detection, bounded delivery and lock settings, a one-day time to live, and
+dead-lettering for expired messages.
+
+The emulator has one namespace and no Microsoft Entra ID, so it cannot verify
+the per-queue sender and receiver rights. Those rights are tested on the test
+site.
 
 Run `bash scripts/inner-loop.sh up` to create the ignored `.env` file and wait
 for both services. The generated SQL password is retained there between runs;
