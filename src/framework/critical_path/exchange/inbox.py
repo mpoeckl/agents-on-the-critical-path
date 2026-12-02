@@ -354,6 +354,7 @@ def fail(
     unit: str,
     now: datetime,
     max_attempts: int = 5,
+    zone: str = "local",
 ) -> str:
     """Back off a failed entry or dead-letter and audit it at the attempt limit, section 7.6."""
     if (
@@ -364,6 +365,7 @@ def fail(
         or max_attempts < 1
         or not isinstance(unit, str)
         or re.fullmatch(r"[a-z][a-z0-9-]{0,62}", unit) is None
+        or zone not in ("local", "cloud")
     ):
         raise ContentFreeError("refused:invalid-arguments")
     cursor = connection.cursor()
@@ -409,9 +411,9 @@ def fail(
                 AuditRecord(
                     chain_id=f"unit:{unit}",
                     event_type="exchange.dead-lettered",
-                    zone="local",
+                    zone=zone,
                     correlation_id=correlation_id,
-                    actor={"type": "system", "ref": unit},
+                    actor={"type": "workload" if zone == "cloud" else "system", "ref": unit},
                     versions={},
                     evidence=(),
                     outcome="dead-lettered",

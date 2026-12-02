@@ -141,6 +141,107 @@ def _record_references(
             )
 
 
+def enqueue(
+    cursor: Cursor,
+    *,
+    catalogue: MessageCatalogue,
+    message_type: str,
+    data: dict[str, Any],
+    source: str,
+    correlation_id: str,
+    now: datetime,
+    session_id: str | None = None,
+    idempotency_key: str | None = None,
+    sequence: int | None = None,
+) -> OutboxEntry:
+    """Insert a cloud-to-local message in the caller's transaction, sections 5.7 and 7.5."""
+    try:
+        item = catalogue.type(message_type)
+    except (KeyError, TypeError, AttributeError):
+        raise ContentFreeError("refused:invalid-arguments") from None
+    if (
+        item.direction != "cloud-to-local"
+        or not isinstance(source, str)
+        or len(source) > 255
+        or not source.startswith("urn:zone:cloud:")
+        or (
+            item.sessions == "partner"
+            and (not isinstance(session_id, str) or not session_id or len(session_id) > 255)
+        )
+        or (item.sessions == "none" and session_id is not None)
+    ):
+        raise ContentFreeError("refused:invalid-arguments")
+    envelope = build(
+        item,
+        catalogue=catalogue,
+        source=source,
+        data=data,
+        correlation_id=correlation_id,
+        time=now,
+        idempotency_key=idempotency_key,
+        sequence=sequence,
+    )
+    try:
+        valid = catalogue.validator(message_type).is_valid(envelope["data"])
+    except Exception:
+        valid = False
+    if not valid:
+        raise ContentFreeError("refused:schema")
+    encoded = encode(envelope)
+    if len(encoded) > item.max_bytes:
+        raise ContentFreeError("refused:envelope")
+    timestamp = _timestamp(now)
+    digest = message_hash(envelope)
+    row = cursor.execute(
+        "SELECT ORIGINAL_LOGIN(), CONVERT(nvarchar(4000), SESSION_CONTEXT(N'partner'))"
+    ).fetchone()
+    if (
+        row is None
+        or not isinstance(row[0], str)
+        or (row[1] is not None and not isinstance(row[1], str))
+    ):
+        raise ContentFreeError("refused:database-error")
+    if item.sessions == "partner" and row[1] is not None and row[1] != session_id:
+        raise ContentFreeError("refused:invalid-arguments")
+    cursor.execute(
+        "INSERT INTO ops.outbox_entry "
+        "(message_id, source, message_type, recipient, session_id, envelope, message_hash, "
+        "data_class, expires_at, status, outcome, attempts, next_attempt_at, created_at, "
+        "sent_at, updated_at) VALUES (?, ?, ?, N'local', ?, ?, ?, ?, NULL, N'pending', "
+        "NULL, 0, ?, ?, NULL, ?)",
+        envelope["id"],
+        source,
+        message_type,
+        session_id,
+        encoded.decode("utf-8"),
+        digest,
+        item.data_class,
+        timestamp,
+        timestamp,
+        timestamp,
+    )
+    instant = now.astimezone(UTC)
+    return OutboxEntry(
+        envelope["id"],
+        source,
+        message_type,
+        "local",
+        session_id,
+        json.loads(encoded),
+        digest,
+        item.data_class,
+        None,
+        "pending",
+        None,
+        0,
+        instant,
+        instant,
+        None,
+        instant,
+        row[0],
+    )
+
+
 def produce(
     cursor: Cursor,
     *,
