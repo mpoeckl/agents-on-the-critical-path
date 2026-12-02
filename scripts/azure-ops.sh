@@ -115,8 +115,12 @@ EOF
     }
     root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     if ! command -v uv > /dev/null 2>&1; then
-      python -m pip install --disable-pip-version-check --quiet uv
+      uv_venv="${RUNNER_TEMP:-/tmp}/uv"
+      python3 -m venv "$uv_venv"
+      "$uv_venv/bin/pip" install --quiet uv
+      export PATH="$uv_venv/bin:$PATH"
     fi
+    cd "$root"
     uv sync
     cleanup_model() {
       MSSQL_SA_PASSWORD=unused docker compose --project-name critical-path-inner-loop \
@@ -126,7 +130,7 @@ EOF
     }
     trap cleanup_model EXIT
     pull_started=$SECONDS
-    if bash "$root/scripts/inner-loop.sh" model; then
+    if uv run bash scripts/inner-loop.sh model; then
       pull_status=0
     else
       pull_status=$?
