@@ -510,6 +510,12 @@ def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mo
     assert env["FAKE_TOKEN"] not in commands
     assert env["FAKE_VALUE"] not in commands
     assert ("--enable-oidc-issuer" in commands) == (mode == "workload-identity")
+    recorded = [json.loads(line) for line in commands.splitlines()]
+    connect = next(
+        command for command in recorded if command[:3] == ["az", "connectedk8s", "connect"]
+    )
+    tags = connect[connect.index("--tags") + 1 : connect.index("--tags") + 4]
+    assert tags == ["project=agents-on-the-critical-path", "layer=site", "run=r123abc"]
     assert not list((root / "run").glob("critical-path.*"))
 
 

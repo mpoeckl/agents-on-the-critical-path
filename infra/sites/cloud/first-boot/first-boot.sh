@@ -232,7 +232,7 @@ if ! az connectedk8s show --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RE
   fi
   az connectedk8s connect --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RESOURCE_GROUP" \
     --location "$SITE_LOCATION" --kube-config "$KUBECONFIG" --disable-auto-upgrade \
-    --tags project=critical-path layer=site "run=$SITE_RUN" "${arc_args[@]}"
+    --tags project=agents-on-the-critical-path layer=site "run=$SITE_RUN" "${arc_args[@]}"
 fi
 deadline=$((SECONDS + 600))
 until [ "$(az connectedk8s show --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RESOURCE_GROUP" \
