@@ -12,6 +12,8 @@ from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log.records import AuditRecord
 from critical_path.exchange import dispatcher
 from critical_path.exchange.catalogue import load_message_types
+from critical_path.exchange.envelope import EnvelopeRefused
+from critical_path.exchange.release import ReleaseRefused
 
 NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
 PARTNER_REQUEST = "org.example.exchange.partner-request.v1"
@@ -35,7 +37,28 @@ class FakeCursor:
         self.parameters = parameters
         self.rowcount = 1
         self.store.operations.append((sql, parameters))
-        if "UPDATE ops.outbox_entry SET status" in sql:
+        if "UPDATE ops.outbox_entry SET status = N'refused'" in sql:
+            message_id = str(parameters[2])
+            row = self.store.entries[message_id]
+            if row["status"] != "pending":
+                self.rowcount = 0
+            else:
+                row["status"] = "refused"
+                row["outcome"] = str(parameters[0])
+        elif "UPDATE ops.outbox_entry SET status = N'pending'" in sql:
+            cutoff = datetime.fromisoformat(str(parameters[2]))
+            now = datetime.fromisoformat(str(parameters[3]))
+            self.rowcount = 0
+            for message_id in json.loads(str(parameters[4])):
+                row = self.store.entries[str(message_id)]
+                sent_at = row["sent_at"]
+                if row["status"] == "sent" and cutoff <= sent_at <= now:
+                    row["status"] = "pending"
+                    row["next_attempt_at"] = datetime.fromisoformat(str(parameters[0]))
+                    row["outcome"] = "replayed"
+                    row["updated_at"] = datetime.fromisoformat(str(parameters[1]))
+                    self.rowcount += 1
+        elif "UPDATE ops.outbox_entry SET status" in sql:
             message_id = str(parameters[5])
             row = self.store.entries[message_id]
             if row["status"] != "pending":
@@ -102,6 +125,7 @@ class FakeCursor:
                 entry["message_id"],
                 entry["source"],
                 entry["message_type"],
+                entry["recipient"],
                 entry["session_id"],
                 json.dumps(entry["envelope"]),
                 entry["expires_at"],
@@ -190,6 +214,7 @@ def _entry(
         "message_id": message_id,
         "source": source,
         "message_type": message_type,
+        "recipient": session_id or "partner-a",
         "session_id": session_id,
         "envelope": {"id": message_id, "correlationid": "correlation-1"},
         "expires_at": expires_at,
@@ -210,6 +235,8 @@ def _dispatch(
     *,
     source: str | None = "urn:zone:local:test",
     holder: str = "dispatcher-a",
+    contracts: dict[str, Any] | None = None,
+    on_security_event: Callable[[str, str], None] | None = None,
 ) -> dispatcher.DispatchResult:
     return dispatcher.dispatch_pass(
         store.connection,
@@ -220,6 +247,8 @@ def _dispatch(
         holder=holder,
         writer=writer,  # type: ignore[arg-type]
         clock=clock,
+        contracts=contracts,
+        on_security_event=on_security_event,
         source=source,
     )
 
@@ -247,6 +276,80 @@ def test_dispatch_expires_entry_then_sends_next_in_its_session() -> None:
     selection = next(sql for sql, _ in store.operations if "SELECT TOP (1)" in sql)
     assert "ORDER BY entry.created_at, entry.message_id" in selection
     assert "earlier.status IN (N'pending', N'refused')" in selection
+
+
+def test_boundary_refusal_blocks_its_session_and_signals_security(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refused = _entry("message-1", session_id="partner-a")
+    blocked = _entry("message-2", session_id="partner-a", created_at=NOW + timedelta(seconds=1))
+    independent = _entry(
+        "message-3",
+        session_id="partner-b",
+        created_at=NOW + timedelta(seconds=2),
+    )
+    store = FakeStore([refused, blocked, independent])
+    transport = FakeTransport()
+    writer = FakeWriter()
+    events: list[tuple[str, str]] = []
+
+    def boundary_check(*args: object, **kwargs: object) -> None:
+        del kwargs
+        entry = args[1]
+        if entry.message_id == "message-1":  # type: ignore[attr-defined]
+            raise EnvelopeRefused("refused:schema")
+        if entry.message_id == "message-3":  # type: ignore[attr-defined]
+            raise ReleaseRefused("refused:release-value")
+
+    monkeypatch.setattr(dispatcher, "_check_boundary", boundary_check)
+    result = _dispatch(
+        store,
+        transport,
+        writer,
+        ManualClock(NOW),
+        contracts={},
+        on_security_event=lambda event, code: events.append((event, code)),
+    )
+
+    assert result.refused == 2
+    assert result.sent == 0
+    assert refused["status"] == "refused"
+    assert refused["outcome"] == "refused:schema"
+    assert blocked["status"] == "pending"
+    assert independent["status"] == "refused"
+    assert [record.event_type for record in writer.records] == [
+        "exchange.refused",
+        "exchange.refused",
+        "release.refused",
+    ]
+    assert events == [
+        ("exchange.refused", "refused:schema"),
+        ("release.refused", "refused:release-value"),
+    ]
+
+
+def test_replay_resets_only_sent_entries_within_window() -> None:
+    recent = _entry("message-recent")
+    recent["status"] = "sent"
+    recent["sent_at"] = NOW - timedelta(days=2)
+    old = _entry("message-old")
+    old["status"] = "sent"
+    old["sent_at"] = NOW - timedelta(days=8)
+    pending = _entry("message-pending")
+    sent = FakeStore([recent, old, pending])
+
+    replayed = dispatcher.replay(
+        sent.connection,
+        message_ids=["message-recent", "message-old", "message-pending"],
+        now=NOW,
+    )
+
+    assert replayed == 1
+    assert recent["status"] == "pending"
+    assert recent["next_attempt_at"] == NOW
+    assert recent["outcome"] == "replayed"
+    assert old["status"] == "sent"
+    assert pending["status"] == "pending"
 
 
 def test_dispatch_preserves_request_ttl_and_uses_catalogue_ttl_for_other_types() -> None:
