@@ -4,17 +4,17 @@ servingProfiles:
     image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     deployments: [local-inner-loop]
 models:
-  - model: qwen2.5:1.5b-instruct
+  - model: qwen2.5:7b-instruct
     source: https://ollama.com/library/qwen2.5
-    packagedFrom: Qwen/Qwen2.5-1.5B-Instruct
+    packagedFrom: Qwen/Qwen2.5-7B-Instruct
     chatTemplate: bundled
     licence: Apache-2.0
-    version: 1.5b-instruct
+    version: 7b-instruct
     pinnedBy: digest
-    digest: sha256:65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b
+    digest: sha256:845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e
     format: GGUF
     quantisation: Q4_K_M
-    parameters: 1.5B
+    parameters: 7.6B
     servingProfiles: [ollama-inner-loop]
     deployments: [local-inner-loop]
     roles: [reasoning]

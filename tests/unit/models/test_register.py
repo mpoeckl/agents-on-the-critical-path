@@ -25,9 +25,9 @@ def _load(tmp_path: Path, raw: dict[str, Any], roles: Any = None):
 def test_loads_repository_register_with_local_roles() -> None:
     roles = load_model_roles(_CONFIG, zone="local", environment="inner-loop")
     register = load_model_register(_REGISTER, roles=roles)
-    assert set(register.models) == {"qwen2.5:1.5b-instruct", "all-minilm:22m"}
-    assert register.models["qwen2.5:1.5b-instruct"].packaged_from == "Qwen/Qwen2.5-1.5B-Instruct"
-    assert register.models["qwen2.5:1.5b-instruct"].chat_template == "bundled"
+    assert set(register.models) == {"qwen2.5:7b-instruct", "all-minilm:22m"}
+    assert register.models["qwen2.5:7b-instruct"].packaged_from == "Qwen/Qwen2.5-7B-Instruct"
+    assert register.models["qwen2.5:7b-instruct"].chat_template == "bundled"
     assert register.models["all-minilm:22m"].chat_template == "none"
     assert register.models["all-minilm:22m"].digest.startswith("sha256:")
     assert register.serving_profiles["ollama-inner-loop"].runtime == "ollama"

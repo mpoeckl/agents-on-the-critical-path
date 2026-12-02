@@ -23,7 +23,8 @@ The Ollama service uses the image index digest in
 `up`, `pull` and development setup do not start or pull it. Run
 `bash scripts/inner-loop.sh model` to start it on demand and pull the model tags
 only when their API digests match the register. `all-minilm:22m` and
-`qwen2.5:1.5b-instruct` are pinned by model digest. Run
+`qwen2.5:7b-instruct` are pinned by model digest; `/azure model-trial` compares
+candidate models before one enters the register. Run
 `/azure model-profile-tests` in an operations issue to execute the marked client
 profile tests on the runner and clean up the model container and volume.
 
