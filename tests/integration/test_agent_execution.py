@@ -117,9 +117,11 @@ def _run(services: WorkflowServices, subject: str, version: int = 2) -> tuple[st
         case_id=case_id,
         subjects=[subject],
         clock=clock,
-        agents=services.agents,
-        model_clients=services.model_clients,
-        tool_declarations=services.tool_declarations,
+        agent_runtime=AgentRuntimeConfiguration(
+            agents=services.agents,
+            model_clients=services.model_clients,
+            tool_declarations=services.tool_declarations,
+        ),
     )
     outcomes = _rows(
         services.connection_factory,
@@ -453,7 +455,7 @@ def test_intake_passes_host_agent_configuration(
     """Run an agent through intake using host-scoped dependencies, section 4.15."""
     model = ScriptedModel()
     services = workflow_services("workflow-host", agent_configuration, model)
-    services.registration.agent_runtime = AgentRuntimeConfiguration(  # type: ignore[attr-defined]
+    agent_runtime = AgentRuntimeConfiguration(
         agents=services.agents,
         model_clients=services.model_clients,
         tool_declarations=services.tool_declarations,
@@ -494,6 +496,7 @@ def test_intake_passes_host_agent_configuration(
             clock=clock,
             holder=f"agent-intake-{uuid4().hex}",
             source=source,
+            agent_runtime=agent_runtime,
         )
         == "applied"
     )

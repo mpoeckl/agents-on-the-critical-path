@@ -68,6 +68,7 @@ def test_intake_pass_stops_when_empty_or_at_limit(monkeypatch, results, expected
     workflow_host._intake_pass(app)
     assert len(calls) == expected
     assert all(call["holder"] == app.state.intake_holder for call in calls)
+    assert all(call["agent_runtime"] is app.state.agent_runtime for call in calls)
 
 
 @pytest.mark.parametrize(
@@ -103,6 +104,17 @@ def test_resume_pass_uses_its_own_dependencies(monkeypatch) -> None:
     workflow_host._resume_pass(app, 60)
     assert calls[0]["resume_after_seconds"] == 60
     assert calls[0]["definitions"] is app.state.workflow_definitions
+    assert calls[0]["agent_runtime"] is app.state.agent_runtime
+
+
+def test_run_requests_pass_uses_agent_runtime(monkeypatch) -> None:
+    app = create()
+    calls = []
+    monkeypatch.setattr(
+        workflow_host, "process_run_requests", lambda **kwargs: calls.append(kwargs)
+    )
+    workflow_host._run_requests_pass(app)
+    assert calls[0]["agent_runtime"] is app.state.agent_runtime
 
 
 def test_feed_pass_uses_connector_and_configured_feed(monkeypatch) -> None:

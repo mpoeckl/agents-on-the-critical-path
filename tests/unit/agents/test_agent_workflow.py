@@ -8,6 +8,7 @@ import pytest
 from critical_path.agents import agent_step, explanation
 from critical_path.agents.agent_step import AgentStepFailed
 from critical_path.agents.runtime import run
+from critical_path.agents.specifications import Budgets
 from critical_path.agents.workflow import initial_state, result_from_state, run_steps
 from critical_path.core.errors import ContentFreeError
 
@@ -212,6 +213,34 @@ def test_second_round_budget_preserves_first_round(
     assert next(item for item in result.trace if item.name == "second_round").outcome == (
         "budget-exhausted"
     )
+
+
+def test_required_second_round_without_budget_keeps_infeasible_options(setup: Any) -> None:
+    model = ScriptedModel()
+    model.queue(Content("done"), Content(_nomination("OPT-1")))
+    run_input, ports = _configured(setup, model)
+    setup[2].no_feasible = True
+    ports = replace(
+        ports,
+        specification=replace(
+            SPECIFICATION,
+            budgets=Budgets(8, 1, 240, 30000),
+            second_round_triggers=("no_feasible_option",),
+        ),
+    )
+
+    result = run_steps(run_input, ports)
+
+    assert result.outcome == "no-supported-option"
+    assert result.proposal["searchComplete"] is False
+    assert [option["optionId"] for option in result.proposal["options"]] == ["OPT-1"]
+    assert result.proposal["options"][0]["feasible"] is False
+    assert result.proposal["options"][0]["rationale"]["origin"] == "calculated"
+    assert next(item for item in result.trace if item.name == "second_round").outcome == (
+        "budget-exhausted"
+    )
+    assert ports.agent.records.events == [("budget.exhausted", "budget-exhausted")]
+    assert len(model.requests) == 2
 
 
 def test_explanation_budget_trace(setup: Any, monkeypatch: pytest.MonkeyPatch) -> None:
