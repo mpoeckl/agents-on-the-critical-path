@@ -63,6 +63,13 @@ platform:
     owner: Azure
     validatedIn:
       - tier-a
+  - name: Ubuntu Server 24.04 LTS
+    version: 24.04.202411150
+    source: Canonical:ubuntu-24_04-lts:server:24.04.202411150
+    supportEnd: 2029-05-31
+    owner: Canonical
+    validatedIn:
+      - tier-a
   - name: avm/res/network/virtual-network
     version: 0.9.0
     source: br/public:avm/res/network/virtual-network:0.9.0

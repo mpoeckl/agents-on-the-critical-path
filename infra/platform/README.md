@@ -1,6 +1,6 @@
 # Platform layer
 
-The persistent platform stack provides the shared network, private name resolution, Service Bus Premium, Container Registry Premium, Key Vault and Log Analytics workspace described in [test environment sections 12.5 and 12.6](../../docs/12-test-environment.md#125-tier-a-design). The build machine itself, firewall and VPN gateways are separate work packages.
+The persistent platform stack provides the shared network, private name resolution, build machine, Service Bus Premium, Container Registry Premium, Key Vault and Log Analytics workspace described in [test environment sections 12.5 and 12.6](../../docs/12-test-environment.md#125-tier-a-design). Firewall and VPN gateways are separate work packages.
 
 ## Modules and parameters
 
@@ -18,6 +18,8 @@ The persistent platform stack provides the shared network, private name resoluti
 | `tags` | Resource tags |
 | `serviceBusCapacity` | Premium Service Bus messaging units, default 1 |
 | `pullTokenRepositories` | Required repository names and prefixes available to the site pull token |
+| `buildMachineSize` | Size of the build machine |
+| `buildMachineImage` | Marketplace image publisher, offer, SKU and explicit version |
 
 `keyVaultSoftDeleteDays` defaults to 7. `keyVaultPurgeProtection` is required: the test parameter file sets it to `false` for final cleanup, and production parameter files must set it to `true`. `serviceBusCapacity` defaults to one messaging unit and accepts 1, 2, 4, 8 or 16. `pullTokenRepositories` is required and lists repository names or prefixes ending in `/*`. Parameters contain no credentials.
 
@@ -31,7 +33,9 @@ The persistent platform stack provides the shared network, private name resoluti
 
 `modules/registry.bicep` deploys a Premium Container Registry with admin and anonymous pull disabled, public network access disabled, and trusted Azure service bypass enabled for image import. Its private endpoint is registered in `privatelink.azurecr.io`, including the regional data endpoint. The build identity alone receives `AcrPush`. The `site-pull` token is bound to the `site-pull` scope map, which grants only content and metadata reads for `pullTokenRepositories`.
 
-`modules/build-identity.bicep` creates the user-assigned identity for the build machine. It receives no registry-wide or Key Vault permissions beyond `AcrPush` on the registry and `Key Vault Crypto User` on the two signing keys. The build machine is deployed by the subsequent work package.
+`modules/build-identity.bicep` creates the user-assigned identity for the build machine. It receives no registry-wide or Key Vault permissions beyond `AcrPush` on the registry and `Key Vault Crypto User` on the two signing keys.
+
+`modules/build-machine.bicep` deploys the Ubuntu build machine in the build subnet with no public address and only the build identity. The subnet denies inbound connections. SSH password authentication is disabled and the lock public key has no retained private key. Operations drive the machine through Azure Resource Manager Run Command instead of an inbound connection. The 128 GiB Premium SSD operating system disk retains the build cache across deallocation. The operations workflow serialises commands so only one build runs at a time.
 
 `modules/monitoring.bicep` deploys a Log Analytics workspace with 30-day retention and a 1 GB daily ingestion cap. Public ingestion and query access are enabled for hosted-runner test-result queries; Microsoft Entra ID controls access.
 
@@ -39,7 +43,7 @@ All Azure Verified Module versions are pinned in [`bom.yaml`](../bom.yaml).
 
 ## Outputs
 
-`main.bicep` exposes the virtual network ID and name, private endpoint subnet ID and prefix, build subnet ID, resolver inbound IP, private DNS zone IDs keyed by zone name, Key Vault ID and name, Service Bus namespace ID and host, queue IDs keyed by queue name, registry ID, login server and regional data endpoint, pull token name, build identity ID, principal ID and client ID, signing key names, Log Analytics workspace ID and customer ID, and the generation-specific suffix. These outputs contain identifiers only. No secret values, token passwords or public key material are outputs.
+`main.bicep` exposes the virtual network ID and name, private endpoint subnet ID and prefix, build subnet ID, resolver inbound IP, private DNS zone IDs keyed by zone name, Key Vault ID and name, Service Bus namespace ID and host, queue IDs keyed by queue name, registry ID, login server and regional data endpoint, pull token name, build identity ID, principal ID and client ID, build machine name, signing key names, Log Analytics workspace ID and customer ID, and the generation-specific suffix. These outputs contain identifiers only. No secret values, token passwords or public key material are outputs.
 
 ## Names and generation
 
@@ -68,8 +72,10 @@ The excluded actions permit run-level operations without changing the stack's pr
 ## Commands
 
 - `/azure platform-whatif` previews the platform template with the current stack generation, or a new generation if the stack does not yet exist.
-- `/azure platform-up` reuses or creates a generation, updates the protected stack, and prints its duration and output names without resource identifiers.
+- `/azure platform-up` reuses or creates a generation, updates the protected stack, deallocates the build machine and prints its power state, duration and output names without resource identifiers.
 - `/azure platform-down` refuses while `cp-cloud` or a `cp-site-*` stack exists. Remove those dependent stacks first. It then deletes `cp-platform` and lists any remaining resources tagged `layer=platform`. Soft-deleted resources remain until the final cleanup.
+- `/azure mirror-images` checks the pinned third-party images and charts through the build machine's private registry connection and imports missing entries by digest. The [Azure CLI `az acr import` documentation](https://learn.microsoft.com/en-us/cli/azure/acr#az-acr-import) describes `--source` and `--repository`; the import runs in Azure through the trusted-service bypass without opening the registry to the runner. Signing follows in the release build.
+- `/azure registry-check` confirms that the hosted runner is refused and that the build machine resolves both registry endpoints privately, authenticates with its managed identity and lists the repository catalogue. Both commands start a deallocated build machine and deallocate it afterwards; a machine already running is left running.
 
 ## Indicative cost
 
