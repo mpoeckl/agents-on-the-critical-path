@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess  # noqa: S404
 from pathlib import Path
 
+import pytest
 from critical_path.core.provisioning import load_provisioning_spec
 
 from tests.infra.test_cloud_zone import fake_az as fake_az
@@ -98,9 +101,12 @@ def test_identity_roles_are_scoped_to_resources() -> None:
         text=True,
     )
     template = json.loads(result.stdout)
+    resources = template["resources"]
+    if isinstance(resources, dict):
+        resources = list(resources.values())
     roles = [
         resource
-        for resource in template["resources"]
+        for resource in resources
         if resource["type"] == "Microsoft.Authorization/roleAssignments"
     ]
     assert len(roles) == 4
@@ -140,6 +146,32 @@ def test_workers_mount_released_configuration() -> None:
     }
     for variable, path in expected.items():
         assert template["variables"][variable] == (ROOT / path).read_text(encoding="utf-8")
+    workers = {worker["name"]: worker for worker in template["variables"]["workers"]}
+    assert set(workers) == {"workflow-host", "exchange-relay", "notification-service"}
+    for worker in workers.values():
+        secrets = {item["name"]: item["value"] for item in worker["secrets"]}
+        mounts = {item["volumeName"]: item["mountPath"] for item in worker["mounts"]}
+        for volume in worker["volumes"]:
+            for item in volume["secrets"]:
+                reference = re.fullmatch(r"\[variables\('(\w+)'\)\]", secrets[item["secretRef"]])
+                assert reference is not None
+                variable = reference.group(1)
+                assert f"{mounts[volume['name']]}/{item['path']}" == f"/app/{expected[variable]}"
+    assert {item["name"] for item in workers["workflow-host"]["extraEnvironment"]} == {
+        "ZONE",
+        "MODEL_ENVIRONMENT",
+        "SCREENING",
+        "CONTENT_SAFETY_ENDPOINT",
+        "SCREENING_CLIENT_ID",
+    }
+    assert {item["name"] for item in workers["exchange-relay"]["extraEnvironment"]} == {
+        "SERVICEBUS_NAMESPACE",
+        "EXCHANGE_CLIENT_ID",
+    }
+    assert {item["name"] for item in workers["notification-service"]["extraEnvironment"]} == {
+        "NOTIFICATION_LINK_BASE",
+        "NOTIFICATION_CHANNEL",
+    }
     app = template["resources"]["apps"]
     assert app["type"] == "Microsoft.App/containerApps"
     assert app["condition"] == "[parameters('deployApps')]"
@@ -151,6 +183,39 @@ def test_workers_mount_released_configuration() -> None:
     assert "validatedImages" in container["image"]
     assert "Authentication=ActiveDirectoryMSI" in container["env"]
     assert "OTEL_SDK_DISABLED" in container["env"]
+    environment = container["env"] + json.dumps(
+        [worker["extraEnvironment"] for worker in workers.values()]
+    )
+    assert not re.search(r"password|pwd|accountkey", environment, re.IGNORECASE)
+    assert all("fail(" in value for value in template["variables"]["validatedImages"].values())
+
+
+def test_image_digest_validation() -> None:
+    """Section 13.1 deploys only the requested registry's digest-pinned images."""
+    bicep = require_tool("bicep")
+    prefix = "registry.example.test/workflow-host@sha256:"
+    for image, expected in (
+        (prefix + "a" * 64, True),
+        (prefix + "A" * 64, True),
+        (prefix + "a" * 63, False),
+        (prefix + "g" * 64, False),
+        ("other.example.test/workflow-host@sha256:" + "a" * 64, False),
+        ("registry.example.test/workflow-host:latest", False),
+    ):
+        result = subprocess.run(
+            [
+                bicep,
+                "build-params",
+                "--stdout",
+                str(ROOT / "infra/cloud-zone/images-test.bicepparam"),
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+            env=os.environ | {"TEST_CLOUD_IMAGE": image},
+        )
+        parameters = json.loads(json.loads(result.stdout)["parametersJson"])
+        assert parameters["parameters"]["valid"]["value"] is expected
 
 
 def test_provisioning_spec_and_job(tmp_path: Path) -> None:
@@ -226,11 +291,14 @@ def _release_stub(tmp_path: Path, env: dict[str, str]) -> None:
     env["BASH_ENV"] = str(stub)
 
 
+@pytest.mark.parametrize(
+    "output", ["serviceBusHost", "queueIds", "registryId", "registryLoginServer"]
+)
 def test_missing_platform_service_outputs_refuse_deployment(
-    fake_az: tuple[dict[str, str], Path],
+    fake_az: tuple[dict[str, str], Path], output: str
 ) -> None:
     env, log = fake_az
-    env["AZ_MISSING_OUTPUT"] = "queueIds"
+    env["AZ_MISSING_OUTPUT"] = output
     result = _run_up(env)
     assert result.returncode == 1
     assert "/azure platform-up" in result.stdout
@@ -265,6 +333,9 @@ def test_release_provisions_before_deploying_workers(
 ) -> None:
     env, log = fake_az
     _release_stub(tmp_path, env)
+    env["AZ_REMAINING_RESOURCES"] = (
+        '[{"name":"resource-00000000-0000-0000-0000-000000000001","type":"Example/resource"}]'
+    )
     result = _run_up(env, "123abcd-1")
     assert result.returncode == 0, result.stdout + result.stderr
     commands = log.read_text(encoding="utf-8")
@@ -278,6 +349,7 @@ def test_release_provisions_before_deploying_workers(
     assert "CP_DEPLOY_APPS=true" in commands[second:health]
     assert "Healthy" in result.stdout
     assert "sha256" not in result.stdout
+    assert not re.search(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", result.stdout)
 
 
 def test_failed_provisioning_never_deploys_workers(

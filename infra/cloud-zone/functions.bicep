@@ -15,3 +15,11 @@ func provisioningSpec(database string, identities object, tenantId string) objec
     }
   })
 }
+
+@export()
+func imageValid(repository string, registry string, references object) bool =>
+  !empty(registry) && startsWith(references[?repository] ?? '', '${registry}/${repository}@sha256:') && length(references[?repository] ?? '') == length('${registry}/${repository}@sha256:') + 64 && empty(filter(
+      range(0, length(last(split(references[?repository] ?? '', '@sha256:')))),
+      index =>
+        !contains('0123456789abcdefABCDEF', substring(last(split(references[?repository] ?? '', '@sha256:')), index, 1))
+    ))

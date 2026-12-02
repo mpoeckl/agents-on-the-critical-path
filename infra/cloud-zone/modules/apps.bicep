@@ -1,6 +1,6 @@
 targetScope = 'resourceGroup'
 
-import { provisioningSpec } from '../functions.bicep'
+import { imageValid, provisioningSpec } from '../functions.bicep'
 
 param location string
 param namePrefix string
@@ -19,20 +19,11 @@ param contentSafetyEndpoint string
 param notificationLinkBase string
 param tags object
 
-func imageReference(repository string, registry string, references object) string =>
-  startsWith(references[?repository] ?? '', '${registry}/${repository}@sha256:') && length(references[?repository] ?? '') == length('${registry}/${repository}@sha256:') + 64 && empty(filter(
-      range(0, length(last(split(references[?repository] ?? '', '@sha256:')))),
-      index =>
-        !contains('0123456789abcdef', substring(last(split(references[?repository] ?? '', '@sha256:')), index, 1))
-    ))
-    ? references[repository]
-    : fail('A release image must use the configured registry and a lowercase SHA-256 digest.')
-
 var validatedImages = {
-  'workflow-host': imageReference('workflow-host', registryLoginServer, images)
-  'exchange-relay': imageReference('exchange-relay', registryLoginServer, images)
-  'notification-service': imageReference('notification-service', registryLoginServer, images)
-  'partner-exchange': imageReference('partner-exchange', registryLoginServer, images)
+  'workflow-host': imageValid('workflow-host', registryLoginServer, images) ? images['workflow-host'] : fail('Invalid workflow-host image digest.')
+  'exchange-relay': imageValid('exchange-relay', registryLoginServer, images) ? images['exchange-relay'] : fail('Invalid exchange-relay image digest.')
+  'notification-service': imageValid('notification-service', registryLoginServer, images) ? images['notification-service'] : fail('Invalid notification-service image digest.')
+  'partner-exchange': imageValid('partner-exchange', registryLoginServer, images) ? images['partner-exchange'] : fail('Invalid partner-exchange image digest.')
 }
 
 var catalogue = loadTextContent('../../../config/exchange/message-types.yaml')
