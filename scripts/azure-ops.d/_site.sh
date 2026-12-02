@@ -1,0 +1,370 @@
+#!/usr/bin/env bash
+# Shared implementation for the cloud site commands.
+# shellcheck shell=bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+SITE_STACK=""
+SITE_CREATED=false
+SITE_PHASE="initialisation"
+SITE_PARAMETERS=""
+SITE_CUSTOM_DATA=""
+CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
+
+site_json_value() {
+  jq -er 'if type == "string" then select(length > 0) else tostring end' <<<"$1"
+}
+
+site_string_output() {
+  jq -er 'select(type == "string" and length > 0)' <<<"$1"
+}
+
+site_cluster_name() {
+  printf '%s\n' "${CP_SITE_CLUSTER_NAME:-arc-${CP_NAME_PREFIX}-${CP_RUN_ID}}"
+}
+
+site_node_name() {
+  printf '%s\n' "${CP_SITE_NODE_NAME:-vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-0}"
+}
+
+site_install_extensions() {
+  cp_az_extension connectedk8s "${CP_CONNECTEDK8S_EXTENSION_VERSION:-1.11.6}" &&
+    cp_az_extension k8s-configuration "${CP_K8S_CONFIGURATION_EXTENSION_VERSION:-2.15.0}"
+}
+
+site_required_output() {
+  local stack="$1" group="$2" output="$3" value
+  value="$(cp_stack_output "$stack" "$group" "$output")" || return 1
+  site_json_value "$value"
+}
+
+site_load_platform_values() {
+  local stack group state
+  for stack_group in "cp-platform:$RG_PLATFORM" "cp-cloud:$RG_CLOUD"; do
+    IFS=: read -r stack group <<<"$stack_group"
+    state="$(cp_stack_state "$stack" "$group")" || return 1
+    if [ "$state" != "Succeeded" ]; then
+      printf 'The %s stack must have succeeded. Run its /azure up command first.\n' "$stack"
+      return 1
+    fi
+  done
+
+  CP_PLATFORM_VNET_ID="$(site_required_output cp-platform "$RG_PLATFORM" platformVnetId)" || return 1
+  CP_RESOLVER_INBOUND_IP="$(site_required_output cp-platform "$RG_PLATFORM" resolverInboundIp)" || return 1
+  CP_PRIVATE_ENDPOINT_PREFIX="$(site_required_output cp-platform "$RG_PLATFORM" privateEndpointPrefix)" || return 1
+  CP_KEY_VAULT_ID="$(site_required_output cp-platform "$RG_PLATFORM" keyVaultId)" || return 1
+  CP_KEY_VAULT_NAME="$(site_required_output cp-platform "$RG_PLATFORM" keyVaultName)" || return 1
+  CP_LOG_ANALYTICS_WORKSPACE_ID="$(site_required_output cp-platform "$RG_PLATFORM" logAnalyticsWorkspaceId)" || return 1
+  CP_SERVICE_BUS_HOST="$(site_required_output cp-platform "$RG_PLATFORM" serviceBusHost)" || return 1
+  CP_QUEUE_IDS="$(site_required_output cp-platform "$RG_PLATFORM" queueIds)" || return 1
+  CP_REGISTRY_ID="$(site_required_output cp-platform "$RG_PLATFORM" registryId)" || return 1
+  CP_REGISTRY_LOGIN_SERVER="$(site_required_output cp-platform "$RG_PLATFORM" registryLoginServer)" || return 1
+  CP_PULL_TOKEN_NAME="$(site_required_output cp-platform "$RG_PLATFORM" pullTokenName)" || return 1
+  CP_CLOUD_VNET_ID="$(site_required_output cp-cloud "$RG_CLOUD" cloudVnetId)" || return 1
+  jq -e 'type == "object" and length > 0' <<<"$CP_QUEUE_IDS" >/dev/null || {
+    echo "Platform output queueIds is invalid."
+    return 1
+  }
+  export CP_PLATFORM_VNET_ID CP_RESOLVER_INBOUND_IP CP_PRIVATE_ENDPOINT_PREFIX
+  export CP_KEY_VAULT_ID CP_KEY_VAULT_NAME CP_LOG_ANALYTICS_WORKSPACE_ID
+  export CP_SERVICE_BUS_HOST CP_QUEUE_IDS CP_REGISTRY_ID CP_REGISTRY_LOGIN_SERVER
+  export CP_PULL_TOKEN_NAME CP_CLOUD_VNET_ID
+}
+
+site_render_custom_data() {
+  local renderer subscription tenant exchange_secret
+  renderer="${CP_FIRST_BOOT_RENDERER:-infra/sites/cloud/first-boot/render.sh}"
+  if [ ! -x "$renderer" ]; then
+    printf 'First-boot renderer is unavailable at %s. Install M6-13b or set CP_FIRST_BOOT_RENDERER for tests.\n' "$renderer"
+    return 1
+  fi
+  subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
+  tenant="$(az account show --query tenantId -o tsv --only-show-errors)" || return 1
+  exchange_secret=""
+  local gateway_client_id="" gateway_tenant_id=""
+  if [ "$CP_IDENTITY_MODE" = "certificate" ]; then
+    exchange_secret="exchange-certificate"
+    gateway_client_id="$CP_GATEWAY_CLIENT_ID"
+    gateway_tenant_id="$CP_GATEWAY_TENANT_ID"
+  fi
+  [ -z "${SITE_CUSTOM_DATA:-}" ] || rm -f "$SITE_CUSTOM_DATA"
+  SITE_CUSTOM_DATA="$(mktemp)"
+  chmod 0600 "$SITE_CUSTOM_DATA"
+  if ! env -i \
+    "PATH=$PATH" \
+    "SITE_RUN=$CP_RUN_ID" \
+    "SITE_CLUSTER_NAME=$(site_cluster_name)" \
+    "SITE_RESOURCE_GROUP=$RG_SITE" \
+    "SITE_LOCATION=$CP_LOCATION" \
+    "SITE_SUBSCRIPTION_ID=$subscription" \
+    "SITE_TENANT_ID=$tenant" \
+    "SITE_REGISTRY=$CP_REGISTRY_LOGIN_SERVER" \
+    "SITE_REGISTRY_TOKEN=$CP_PULL_TOKEN_NAME" \
+    "SITE_KEY_VAULT_NAME=$CP_KEY_VAULT_NAME" \
+    "SITE_REGISTRY_SECRET=registry-pull-password" \
+    "SITE_IDENTITY_MODE=$CP_IDENTITY_MODE" \
+    "SITE_EXCHANGE_CERTIFICATE_SECRET=$exchange_secret" \
+    "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" \
+    "SITE_SQL_ENDPOINT=sql.local-data.svc.cluster.local,1433" \
+    "SITE_EXCHANGE_NAMESPACE=$CP_SERVICE_BUS_HOST" \
+    "SITE_PRIVATE_ENDPOINT_PREFIX=$CP_PRIVATE_ENDPOINT_PREFIX" \
+    "SITE_GATEWAY_CLIENT_ID=$gateway_client_id" \
+    "SITE_GATEWAY_TENANT_ID=$gateway_tenant_id" \
+    "$renderer" >"$SITE_CUSTOM_DATA"; then
+    echo "The first-boot renderer failed."
+    return 1
+  fi
+  [ -s "$SITE_CUSTOM_DATA" ] || {
+    echo "The first-boot renderer returned an empty document."
+    return 1
+  }
+  CP_CUSTOM_DATA="$(cat "$SITE_CUSTOM_DATA")"
+  export CP_CUSTOM_DATA
+}
+
+site_prepare() {
+  local run="$1"
+  CP_RUN_ID="$run"
+  CP_CREATED_AT="${CP_CREATED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+  CP_IDENTITY_MODE="${CP_IDENTITY_MODE:-workload-identity}"
+  case "$CP_IDENTITY_MODE" in
+    workload-identity) ;;
+    certificate)
+      CP_GATEWAY_PRINCIPAL_ID="${CP_GATEWAY_PRINCIPAL_ID:-}"
+      CP_GATEWAY_CLIENT_ID="${CP_GATEWAY_CLIENT_ID:-}"
+      CP_GATEWAY_TENANT_ID="${CP_GATEWAY_TENANT_ID:-}"
+      if [ -z "$CP_GATEWAY_PRINCIPAL_ID" ] || [ -z "$CP_GATEWAY_CLIENT_ID" ] || [ -z "$CP_GATEWAY_TENANT_ID" ]; then
+        echo "Certificate mode requires CP_GATEWAY_PRINCIPAL_ID, CP_GATEWAY_CLIENT_ID and CP_GATEWAY_TENANT_ID."
+        return 1
+      fi
+      ;;
+    *)
+      echo "Identity mode must be workload-identity or certificate."
+      return 1
+      ;;
+  esac
+  export CP_RUN_ID CP_CREATED_AT CP_IDENTITY_MODE
+  export CP_GATEWAY_PRINCIPAL_ID="${CP_GATEWAY_PRINCIPAL_ID:-}"
+  export CP_GATEWAY_CLIENT_ID="${CP_GATEWAY_CLIENT_ID:-}"
+  export CP_GATEWAY_TENANT_ID="${CP_GATEWAY_TENANT_ID:-}"
+  export CP_NAME_PREFIX
+  site_load_platform_values || return 1
+  site_render_custom_data
+}
+
+site_load_stack_settings() {
+  local state mode issuer created_at cluster node
+  state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
+  [ "$state" != "not-found" ] || return 0
+  mode="$(cp_stack_output "$SITE_STACK" "$RG_SITE" identityMode)" || return 1
+  CP_IDENTITY_MODE="$(site_json_value "$mode")" || return 1
+  issuer="$(cp_stack_output "$SITE_STACK" "$RG_SITE" oidcIssuerUrl)" || return 1
+  CP_OIDC_ISSUER_URL="$(site_json_value "$issuer" 2>/dev/null || true)"
+  created_at="$(az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
+    --query tags.createdAt -o tsv --only-show-errors)" || return 1
+  [ -z "$created_at" ] || [ "$created_at" = "None" ] || CP_CREATED_AT="$created_at"
+  cluster="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterName 2>/dev/null || true)"
+  node="$(cp_stack_output "$SITE_STACK" "$RG_SITE" nodeName 2>/dev/null || true)"
+  CP_SITE_CLUSTER_NAME="$(site_string_output "$cluster" 2>/dev/null || printf 'arc-%s-%s' "$CP_NAME_PREFIX" "$CP_RUN_ID")"
+  CP_SITE_NODE_NAME="$(site_string_output "$node" 2>/dev/null || printf 'vm-%s-site-%s-0' "$CP_NAME_PREFIX" "$CP_RUN_ID")"
+  export CP_IDENTITY_MODE CP_OIDC_ISSUER_URL CP_CREATED_AT CP_SITE_CLUSTER_NAME CP_SITE_NODE_NAME
+}
+
+site_build_parameters() {
+  local configure="$1" issuer="$2" release_json="$3" path="$4"
+  CP_CONFIGURE_CLUSTER="$configure"
+  CP_OIDC_ISSUER_URL="$issuer"
+  CP_RELEASE_JSON="$release_json"
+  export CP_CONFIGURE_CLUSTER CP_OIDC_ISSUER_URL CP_RELEASE_JSON
+  if ! bicep build-params infra/sites/cloud/test.bicepparam --stdout |
+    jq -er '.parametersJson | select(type == "string" and length > 0)' >"$path"; then
+    echo "Unable to compile the cloud-site parameter file."
+    return 1
+  fi
+}
+
+site_stack_up() {
+  local configure="$1" issuer="$2" release_json="$3"
+  site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" || return 1
+  cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" \
+    none
+}
+
+site_cluster_connected() {
+  local state
+  state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
+    --query connectivityStatus -o tsv --only-show-errors 2>/dev/null)" || return 1
+  [ "$state" = "Connected" ]
+}
+
+site_cluster_absent() {
+  local clusters cluster_id
+  clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  cluster_id="$(jq -er --arg name "$(site_cluster_name)" --arg run "$CP_RUN_ID" \
+    '.[] | select(.name == $name and .tags.run == $run) | .id' <<<"$clusters" | head -n 1 || true)"
+  [ -z "$cluster_id" ]
+}
+
+site_flux_compliant() {
+  local configurations
+  configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
+  jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null
+}
+
+site_report_failure() {
+  local stack_state cluster_state vm_name serial flux name state
+  echo "Failed phase: ${SITE_PHASE:-unknown}"
+  stack_state="$(cp_stack_state "$SITE_STACK" "$RG_SITE" 2>/dev/null || echo unknown)"
+  cluster_state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
+    --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || echo unknown)"
+  printf 'Site stack state: %s\nConnected cluster state: %s\n' "$stack_state" "$cluster_state"
+  flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors 2>/dev/null || echo '[]')"
+  jq -r '.[] | [.name, (.complianceState // "unknown")] | @tsv' <<<"$flux" |
+    while IFS=$'\t' read -r name state; do
+      [ -z "$name" ] || printf 'Flux %s: %s\n' "$name" "$state"
+    done
+  vm_name="$(site_node_name)"
+  serial="$(az vm boot-diagnostics get-boot-log --resource-group "$RG_SITE" --name "$vm_name" \
+    --only-show-errors 2>/dev/null || true)"
+  grep '^first-boot:' <<<"$serial" | tail -n 20 || true
+}
+
+site_remove_cluster() {
+  local clusters cluster_id
+  clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  cluster_id="$(jq -er --arg name "$(site_cluster_name)" --arg run "$CP_RUN_ID" \
+    '.[] | select(.name == $name and .tags.run == $run) | .id' <<<"$clusters" | head -n 1 || true)"
+  [ -z "$cluster_id" ] && return 0
+  az resource delete --ids "$cluster_id" --only-show-errors
+  cp_wait "connected cluster deletion" 600 site_cluster_absent
+}
+
+site_tagged_resources() {
+  local group resources
+  for group in "$RG_SITE" "$RG_PLATFORM" "$RG_CLOUD"; do
+    resources="$(az resource list --resource-group "$group" --tag "run=$CP_RUN_ID" \
+      -o json --only-show-errors)" || return 1
+    jq -r '.[] | [.name, .type] | @tsv' <<<"$resources"
+  done
+}
+
+site_remove_run() {
+  local configured parameters release_json issuer leftovers row
+  SITE_PHASE="remove cluster configuration"
+  configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied 2>/dev/null || echo false)"
+  configured="$(site_json_value "$configured" 2>/dev/null || echo false)"
+  if [ "$configured" = "true" ]; then
+    parameters="$(mktemp)"
+    release_json='{}'
+    issuer="${CP_OIDC_ISSUER_URL:-}"
+    site_build_parameters false "$issuer" "$release_json" "$parameters" || {
+      rm -f "$parameters"
+      return 1
+    }
+    cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$parameters" \
+      none || {
+      rm -f "$parameters"
+      return 1
+    }
+    rm -f "$parameters"
+  fi
+
+  SITE_PHASE="delete connected cluster"
+  site_remove_cluster || return 1
+  SITE_PHASE="delete site stack"
+  cp_stack_down "$SITE_STACK" "$RG_SITE" || return 1
+  SITE_PHASE="verify run cleanup"
+  leftovers="$(site_tagged_resources)" || return 1
+  while IFS= read -r row; do
+    [ -z "$row" ] || printf 'Remaining resource: %s\n' "${row//$'\t'/ }"
+  done <<<"$leftovers"
+  [ -z "$leftovers" ]
+}
+
+site_sweep() {
+  local all="$1" stacks selected clusters active_runs run reason state
+  local rows="" result
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  selected="$(jq -r --arg all "$all" "$CP_JQ_TIME"'
+    .[] | select(.name | startswith("cp-site-")) |
+    . as $stack |
+    ($stack.tags.run // "") as $run |
+    ($stack.tags.createdAt // "") as $created |
+    (($stack.provisioningState // "unknown") == "deploying") as $deploying |
+    (if $created == "" then 0 else (now - ($created | cp_epoch)) end) as $age |
+    select($run | test("^r[0-9a-f]{6}$")) |
+    select($all == "true" or $age >= 86400 or ($deploying and $age >= 7800)) |
+    [$run, (if $all == "true" then "all" elif $age >= 86400 then "older than 24 hours" else "deploying over 130 minutes" end),
+      ($stack.provisioningState // "unknown")] | @tsv' <<<"$stacks")" || return 1
+  while IFS=$'\t' read -r run reason state; do
+    [ -n "$run" ] || continue
+    CP_RUN_ID="$run"
+    SITE_STACK="cp-site-$run"
+    if [ "$state" = "deploying" ]; then
+      cp_wait "site stack deployment" 10800 site_stack_not_deploying || return 1
+    fi
+    site_load_stack_settings || return 1
+    local configured prior_created_at="${CP_CREATED_AT:-}"
+    configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied 2>/dev/null || echo false)"
+    configured="$(site_json_value "$configured" 2>/dev/null || echo false)"
+    if [ "$configured" = "true" ]; then
+      CP_CREATED_AT=""
+      site_prepare "$run" || return 1
+      [ -z "$prior_created_at" ] || CP_CREATED_AT="$prior_created_at"
+    fi
+    if site_remove_run; then result=removed; else result=failed; fi
+    [ -z "${SITE_CUSTOM_DATA:-}" ] || rm -f "$SITE_CUSTOM_DATA"
+    SITE_CUSTOM_DATA=""
+    rows+="$run"$'\t'"$reason"$'\t'"$result"$'\n'
+    [ "$result" = removed ] || return 1
+  done <<<"$selected"
+
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  active_runs="$(jq -cn --argjson stacks "$stacks" \
+    '[$stacks[] | select(.name | startswith("cp-site-")) | .tags.run // empty]')"
+  clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  while IFS=$'\t' read -r run cluster; do
+    [ -n "$run" ] || continue
+    if ! jq -e --arg run "$run" 'index($run) != null' <<<"$active_runs" >/dev/null; then
+      CP_RUN_ID="$run"
+      az resource delete --ids "$cluster" --only-show-errors || return 1
+      rows+="$run"$'\t'"orphaned connected cluster"$'\t'"removed"$'\n'
+    fi
+  done < <(jq -r '.[] | select(.tags.layer == "site" and .tags.run != null) | [.tags.run, .id] | @tsv' <<<"$clusters")
+  printf '%s' "$rows" | cp_table "Run" "Reason" "Result"
+}
+
+site_stack_not_deploying() {
+  local state
+  state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
+  [ "$state" != "deploying" ]
+}
+
+site_on_exit() {
+  local status="$1"
+  [ "$status" -ne 0 ] || return 0
+  if [ "${SITE_CREATED:-false}" = true ]; then
+    site_report_failure || true
+    site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
+  fi
+}
+
+site_up_exit() {
+  local status=$?
+  site_on_exit "$status"
+  rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
+  return "$status"
+}
+
+site_remove_temp_files() {
+  local status=$?
+  rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
+  return "$status"
+}
+
+site_remove_custom_data() {
+  local status=$?
+  rm -f "${SITE_CUSTOM_DATA:-}"
+  return "$status"
+}

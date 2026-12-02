@@ -23,6 +23,7 @@ from critical_path.exchange.release import ReleaseContract, load_release_contrac
 from critical_path.exchange.reports import mark_unmatched, process_next_report
 from critical_path.exchange.servicebus import ServiceBusTransport, transport_from_environment
 from critical_path.service import create_app
+from critical_path.telemetry.logging import operations_alert, security_signal
 from fastapi import FastAPI
 
 _LOGGER = logging.getLogger("boundary_gateway")
@@ -164,11 +165,11 @@ def _configuration() -> tuple[_Settings | None, bool]:
 
 
 def _security_event(event_type: str, code: str) -> None:
-    _LOGGER.warning("%s %s", event_type, code)
+    security_signal(event_type, code)
 
 
 def _dead_letter_alert() -> None:
-    _LOGGER.warning("Boundary gateway inbox entry dead-lettered")
+    operations_alert("exchange.dead-lettered")
 
 
 def _log_failure(operation: str, error: Exception) -> None:

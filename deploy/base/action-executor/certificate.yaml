@@ -1,0 +1,17 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: action-executor-tls
+spec:
+  secretName: action-executor-tls
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  dnsNames:
+  - action-executor.action-executor.svc
+  - action-executor.action-executor.svc.cluster.local
+  issuerRef:
+    name: local-ca
+    kind: ClusterIssuer

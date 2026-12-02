@@ -1,0 +1,614 @@
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess  # noqa: S404
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.infra.tools import require_tool
+
+ROOT = Path(__file__).resolve().parents[2]
+CLOUD = ROOT / "infra/sites/cloud"
+UP = ROOT / "scripts/azure-ops.d/site-up.sh"
+DOWN = ROOT / "scripts/azure-ops.d/site-down.sh"
+SWEEP = ROOT / "scripts/azure-ops.d/sweep.sh"
+RUN = "r1a2b3c"
+SITE_VARIABLES = {
+    "SITE_NODE_POOL_LABELS_SYSTEM_KEY",
+    "SITE_NODE_POOL_LABELS_SYSTEM_VALUE",
+    "SITE_NODE_POOL_LABELS_APP_KEY",
+    "SITE_NODE_POOL_LABELS_APP_VALUE",
+    "SITE_NODE_POOL_LABELS_GPU_KEY",
+    "SITE_NODE_POOL_LABELS_GPU_VALUE",
+    "SITE_STORAGE_CLASS",
+    "SITE_GATEWAY_CLASS",
+    "SITE_LOAD_BALANCER_CLASS",
+    "SITE_SQL_ENDPOINT",
+    "SITE_SQL_AUTHENTICATION",
+    "SITE_MODEL_ENDPOINTS_REASONING",
+    "SITE_MODEL_ENDPOINTS_EMBEDDING",
+    "SITE_REGISTRY",
+    "SITE_EGRESS_MODE",
+    "SITE_EGRESS_PROXY",
+    "SITE_EGRESS_NO_PROXY",
+    "SITE_DNS_SERVERS",
+    "SITE_PRIVATE_ENDPOINT_PREFIX",
+    "SITE_API_SERVER_PREFIX",
+    "SITE_OPERATOR_NETWORK_PREFIX",
+    "SITE_EXCHANGE_NAMESPACE",
+    "SITE_IDENTITY_MODE",
+    "SITE_GATEWAY_TENANT_ID",
+    "SITE_GATEWAY_CLIENT_ID",
+}
+
+
+@pytest.fixture(scope="module")
+def bicep() -> str:
+    return require_tool("bicep")
+
+
+def build(bicep: str, *arguments: str, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(  # noqa: S603
+        [bicep, *arguments],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env,
+    )
+    return result.stdout
+
+
+def utc_iso(value: datetime) -> str:
+    return value.replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    expected_parameters = {
+        "location",
+        "namePrefix",
+        "run",
+        "profile",
+        "addressSpace",
+        "nodeSubnetPrefix",
+        "platformVnetId",
+        "cloudVnetId",
+        "resolverInboundIp",
+        "privateEndpointPrefix",
+        "keyVaultId",
+        "keyVaultName",
+        "logAnalyticsWorkspaceId",
+        "serviceBusHost",
+        "queueIds",
+        "registryId",
+        "registryLoginServer",
+        "pullTokenName",
+        "nodeSize",
+        "nodeImage",
+        "customData",
+        "identityMode",
+        "gatewayPrincipalId",
+        "gatewayClientId",
+        "gatewayTenantId",
+        "oidcIssuerUrl",
+        "configureCluster",
+        "release",
+        "fluxExtensionVersion",
+        "policyExtensionVersion",
+        "monitorExtensionVersion",
+        "tags",
+    }
+    assert expected_parameters <= set(template["parameters"])
+    assert template["parameters"]["customData"]["type"] == "securestring"
+    assert {"clusterName", "nodeName", "bootstrapIdentityName", "gatewayIdentityName"} <= set(
+        template["outputs"]
+    )
+    assert not any("secret" in name.lower() for name in template["outputs"])
+
+    sources = "\n".join(path.read_text(encoding="utf-8") for path in CLOUD.rglob("*.bicep"))
+    assert "kill-switch" in sources
+    assert "defaultOutboundAccess: false" in sources
+    assert "remoteVirtualNetwork" in sources
+    assert "Kubernetes Cluster - Azure Arc Onboarding" not in sources
+    assert "34e09817-6cbe-4d01-b1a2-e0eac5743d41" in sources
+    assert "4633458b-17de-408a-b874-0445c86b69e6" in sources
+    assert "69a216fc-b8fb-44d8-bc22-1f3c2cd27a39" in sources
+    assert "4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0" in sources
+    assert "system:serviceaccount:boundary-gateway:boundary-gateway" in sources
+    assert "api://AzureADTokenExchange" in sources
+    assert "TrustedLaunch" in sources
+    assert "secureBootEnabled: true" in sources
+    assert "vTpmEnabled: true" in sources
+    assert "disablePasswordAuthentication: true" in sources
+    assert (CLOUD / "node-lock.pub").read_text(encoding="utf-8").startswith("ssh-ed25519 ")
+    node = (CLOUD / "modules/node.bicep").read_text(encoding="utf-8")
+    assert "node-lock.pub" in node
+    assert "publicIPAddress" not in node
+    assert "if (configureCluster)" in (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    identities = (CLOUD / "modules/identities.bicep").read_text(encoding="utf-8")
+    assert "name: 'site-network-${checkedRun}'" in main
+    assert "name: 'platform-site-peering-${checkedRun}'" in main
+    assert "name: 'cloud-site-peering-${checkedRun}'" in main
+    assert "dependsOn: [\n    network\n  ]" in main
+    assert "dependsOn: [\n    gateway\n  ]" in identities
+
+
+def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
+    path = str(CLOUD / "test.bicepparam")
+    default_parameters = json.loads(
+        json.loads(build(bicep, "build-params", path, "--stdout"))["parametersJson"]
+    )
+    platform_vnet_id = (
+        "/subscriptions/sub/resourceGroups/rg-test/"
+        "providers/Microsoft.Network/virtualNetworks/platform"
+    )
+    cloud_vnet_id = (
+        "/subscriptions/sub/resourceGroups/rg-test/"
+        "providers/Microsoft.Network/virtualNetworks/cloud"
+    )
+    key_vault_id = (
+        "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.KeyVault/vaults/kv-test"
+    )
+    workspace_id = (
+        "/subscriptions/sub/resourceGroups/rg-test/"
+        "providers/Microsoft.OperationalInsights/workspaces/logs"
+    )
+    queue_id = (
+        "/subscriptions/sub/resourceGroups/rg-test/"
+        "providers/Microsoft.ServiceBus/namespaces/sb-test/queues/l2c-test"
+    )
+    registry_id = (
+        "/subscriptions/sub/resourceGroups/rg-test/"
+        "providers/Microsoft.ContainerRegistry/registries/registry"
+    )
+    env = os.environ | {
+        "AZURE_LOCATION": "swedencentral",
+        "CP_RUN_ID": RUN,
+        "CP_PLATFORM_VNET_ID": platform_vnet_id,
+        "CP_CLOUD_VNET_ID": cloud_vnet_id,
+        "CP_RESOLVER_INBOUND_IP": "10.40.1.34",
+        "CP_PRIVATE_ENDPOINT_PREFIX": "10.40.2.0/24",
+        "CP_KEY_VAULT_ID": key_vault_id,
+        "CP_KEY_VAULT_NAME": "kv-test",
+        "CP_LOG_ANALYTICS_WORKSPACE_ID": workspace_id,
+        "CP_SERVICE_BUS_HOST": "sb-test.servicebus.windows.net",
+        "CP_QUEUE_IDS": json.dumps({"l2c-test": queue_id}),
+        "CP_REGISTRY_ID": registry_id,
+        "CP_REGISTRY_LOGIN_SERVER": "registry.azurecr.io",
+        "CP_PULL_TOKEN_NAME": "registry-pull",
+        "CP_CUSTOM_DATA": "#cloud-config\n",
+    }
+    configured = json.loads(
+        json.loads(build(bicep, "build-params", path, "--stdout", env=env))["parametersJson"]
+    )["parameters"]
+    assert "parameters" in default_parameters
+    assert configured["addressSpace"]["value"] == "10.44.0.0/22"
+    assert configured["nodeSubnetPrefix"]["value"] == "10.44.0.0/24"
+    assert configured["nodeSize"]["value"] == "Standard_D8s_v6"
+    assert configured["nodeImage"]["value"]["publisher"] == "Canonical"
+    assert configured["nodeImage"]["value"]["version"] != "latest"
+    assert configured["profile"]["value"] == "lean"
+    contract = (ROOT / "infra/local-zone/contract.bicep").read_text(encoding="utf-8")
+    assert set(re.findall(r"^\s+(SITE_[A-Z_]+):", contract, re.MULTILINE)) == SITE_VARIABLES
+    main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    assert "storageClass: 'local-path'" in main
+    assert "gatewayClass: 'istio'" in main
+    assert "sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'" in main
+    assert "https://model-reasoning.model-serving.svc.cluster.local:8443/v1" in main
+    assert "https://model-embedding.model-serving.svc.cluster.local:8443/v1" in main
+
+
+@pytest.fixture
+def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    log = tmp_path / "az.log"
+    state = tmp_path / "state"
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$AZ_LOG"
+query=""
+name=""
+for ((index = 1; index <= $#; index++)); do
+  if [ "${!index}" = "--query" ]; then next=$((index + 1)); query="${!next}"; fi
+  if [ "${!index}" = "--name" ]; then next=$((index + 1)); name="${!next}"; fi
+done
+case "$1 $2 $3" in
+  "extension show "*)
+    if [ "$query" = "version" ]; then echo None
+    else echo '{}'; fi
+    ;;
+  "extension add "*)
+    ;;
+  "account show "*)
+    if [ "$query" = "id" ]; then echo test-subscription
+    else echo test-tenant; fi
+    ;;
+  "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
+  "stack group show")
+    case "$query" in
+      tags.generation) echo g123abc ;;
+      tags.createdAt) echo "${AZ_CREATED_AT:-2026-12-01T00:00:00Z}" ;;
+      provisioningState)
+        if [ "$name" = "cp-platform" ]; then echo "${AZ_PLATFORM_STATE:-Succeeded}"
+        elif [ "$name" = "cp-cloud" ]; then echo "${AZ_CLOUD_STATE:-Succeeded}"
+        else echo "${AZ_SITE_STATE:-Succeeded}"; fi
+        ;;
+      outputs.platformVnetId.value) printf '"%s"\\n' "$AZ_PLATFORM_VNET_ID" ;;
+      outputs.resolverInboundIp.value) echo '"10.40.1.34"' ;;
+      outputs.privateEndpointPrefix.value) echo '"10.40.2.0/24"' ;;
+      outputs.keyVaultId.value) printf '"%s"\\n' "$AZ_KEY_VAULT_ID" ;;
+      outputs.keyVaultName.value) echo '"kv-test"' ;;
+      outputs.logAnalyticsWorkspaceId.value) printf '"%s"\\n' "$AZ_WORKSPACE_ID" ;;
+      outputs.serviceBusHost.value) echo '"sb-test.servicebus.windows.net"' ;;
+      outputs.queueIds.value) printf '%s\\n' "$AZ_QUEUE_IDS" ;;
+      outputs.registryId.value) printf '"%s"\\n' "$AZ_REGISTRY_ID" ;;
+      outputs.registryLoginServer.value) echo '"registry.azurecr.io"' ;;
+      outputs.pullTokenName.value) echo '"registry-pull"' ;;
+      outputs.cloudVnetId.value) printf '"%s"\\n' "$AZ_CLOUD_VNET_ID" ;;
+      outputs.clusterConfigurationApplied.value) echo "${AZ_SITE_CONFIGURED:-false}" ;;
+      outputs.identityMode.value) printf '"%s"\\n' "${AZ_SITE_IDENTITY_MODE:-workload-identity}" ;;
+      outputs.oidcIssuerUrl.value) echo '"${AZ_SITE_ISSUER:-https://issuer.test}"' ;;
+      outputs.clusterName.value)
+        printf '"arc-%s-%s"\\n' "${CP_NAME_PREFIX:-cp}" "${AZ_RUN:-r1a2b3c}"
+        ;;
+      outputs.nodeName.value)
+        printf '"vm-%s-site-%s-0"\\n' "${CP_NAME_PREFIX:-cp}" "${AZ_RUN:-r1a2b3c}"
+        ;;
+      *) echo '{}' ;;
+    esac
+    ;;
+  "stack group create")
+    if [ "${AZ_CREATE_FAIL:-0}" = "1" ]; then exit 1; fi
+    ;;
+  "stack group delete") ;;
+  "connectedk8s list "*)
+    if [ -f "$AZ_STATE_FILE" ]; then echo '[]'
+    elif [ "${AZ_CLUSTER_EXISTS:-0}" = "1" ]; then
+      cluster_id="/subscriptions/sub/resourceGroups/rg-site/providers/"
+      cluster_id+="Microsoft.Kubernetes/connectedClusters/arc-cp-${AZ_RUN}"
+      printf '[{"id":"%s","name":"arc-cp-%s","tags":{"run":"%s","layer":"site"}}]\\n' \
+        "$cluster_id" "$AZ_RUN" "$AZ_RUN"
+    else echo '[]'; fi
+    ;;
+  "connectedk8s show "*)
+    if [ -f "$AZ_STATE_FILE" ]; then exit 1; fi
+    case "$query" in
+      connectivityStatus) echo "${AZ_CONNECTED_STATUS:-Connected}" ;;
+      oidcIssuerProfile.issuerUrl) echo "${AZ_SITE_ISSUER:-https://issuer.test}" ;;
+      *) echo "arc-cp-${AZ_RUN:-r1a2b3c}" ;;
+    esac
+    ;;
+  "resource delete "*)
+    touch "$AZ_STATE_FILE"
+    ;;
+  "k8s-configuration flux list")
+    printf '%s\\n' "$AZ_FLUX_CONFIGURATIONS"
+    ;;
+  "vm boot-diagnostics get-boot-log") echo 'first-boot: ready' ;;
+  resource\\ list\\ *)
+    printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}"
+    ;;
+  *) printf '{}\\n' ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    bicep = tmp_path / "bicep"
+    bicep.write_text(
+        """#!/usr/bin/env bash
+printf 'build-params:%s:%s:' "${CP_CONFIGURE_CLUSTER:-}" "${CP_OIDC_ISSUER_URL:-}" >> "$AZ_LOG"
+printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$AZ_LOG"
+printf '{"parametersJson":"{}","templateSpecId":null}\\n'
+""",
+        encoding="utf-8",
+    )
+    bicep.chmod(0o755)
+    renderer = tmp_path / "renderer"
+    renderer.write_text(
+        """#!/usr/bin/env bash
+env | grep '^SITE_' | sort > "$(dirname "$0")/renderer.env"
+printf '#cloud-config\\nwrite_files: []\\n'
+""",
+        encoding="utf-8",
+    )
+    renderer.chmod(0o755)
+    env = os.environ | {
+        "AZ_LOG": str(log),
+        "AZ_STATE_FILE": str(state),
+        "AZ_RUN": RUN,
+        "AZ_PLATFORM_VNET_ID": (
+            "/subscriptions/sub/resourceGroups/rg-platform/"
+            "providers/Microsoft.Network/virtualNetworks/platform"
+        ),
+        "AZ_CLOUD_VNET_ID": (
+            "/subscriptions/sub/resourceGroups/rg-cloud/"
+            "providers/Microsoft.Network/virtualNetworks/cloud"
+        ),
+        "AZ_KEY_VAULT_ID": (
+            "/subscriptions/sub/resourceGroups/rg-platform/"
+            "providers/Microsoft.KeyVault/vaults/kv-test"
+        ),
+        "AZ_WORKSPACE_ID": (
+            "/subscriptions/sub/resourceGroups/rg-platform/"
+            "providers/Microsoft.OperationalInsights/workspaces/logs"
+        ),
+        "AZ_QUEUE_IDS": json.dumps(
+            {
+                "l2c-test": (
+                    "/subscriptions/sub/resourceGroups/rg-platform/"
+                    "providers/Microsoft.ServiceBus/namespaces/sb-test/queues/l2c-test"
+                ),
+                "c2l-test": (
+                    "/subscriptions/sub/resourceGroups/rg-platform/"
+                    "providers/Microsoft.ServiceBus/namespaces/sb-test/queues/c2l-test"
+                ),
+            }
+        ),
+        "AZ_REGISTRY_ID": (
+            "/subscriptions/sub/resourceGroups/rg-platform/"
+            "providers/Microsoft.ContainerRegistry/registries/registry"
+        ),
+        "AZ_FLUX_CONFIGURATIONS": ('[{"name":"platform","complianceState":"Compliant"}]'),
+        "CP_FIRST_BOOT_RENDERER": str(renderer),
+        "AZURE_RESOURCE_GROUP": "rg-site",
+        "AZURE_LOCATION": "swedencentral",
+        "PATH": f"{tmp_path}:{ROOT / '.tools/bin'}:{os.environ['PATH']}",
+    }
+    return env, log
+
+
+def run_command(
+    path: Path,
+    env: dict[str, str],
+    *arguments: str,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(path), *arguments],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+
+
+def test_site_up_rejects_bad_run_and_release_without_azure_calls(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    invalid_run = run_command(UP, env, "bad")
+    invalid_release = run_command(UP, env, RUN, "bad")
+    assert invalid_run.returncode == invalid_release.returncode == 1
+    assert not log.exists()
+
+
+def test_site_up_requires_persistent_stacks_and_renderer(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_PLATFORM_STATE"] = "Failed"
+    failed_stack = run_command(UP, env, RUN)
+    assert failed_stack.returncode == 1
+    assert "cp-platform stack must have succeeded" in failed_stack.stdout
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+    env.pop("AZ_PLATFORM_STATE")
+    # A renderer path that does not exist; the real renderer of M6-13b is tested in
+    # tests/infra/test_first_boot.py.
+    env["CP_FIRST_BOOT_RENDERER"] = str(
+        Path(env["CP_FIRST_BOOT_RENDERER"]).with_name("missing-renderer.sh")
+    )
+    missing_renderer = run_command(UP, env, RUN)
+    assert missing_renderer.returncode == 1
+    assert "Install M6-13b" in missing_renderer.stdout
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
+def test_site_up_renders_exact_settings_and_runs_both_phases(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = log.read_text(encoding="utf-8").splitlines()
+    creates = [line for line in lines if line.startswith("stack group create")]
+    assert len(creates) == 2
+    assert all("--deny-settings-mode none" in line for line in creates)
+    assert all("--deny-settings-excluded-actions" not in line for line in creates)
+    assert next(i for i, line in enumerate(lines) if line.startswith("stack group list")) < next(
+        i for i, line in enumerate(lines) if line.startswith("stack group show")
+    )
+    assert lines.index("build-params:false::{}") < lines.index(
+        "build-params:false:https://issuer.test:{}"
+    )
+    renderer_output = Path(env["CP_FIRST_BOOT_RENDERER"]).with_name("renderer.env")
+    rendered = renderer_output.read_text(encoding="utf-8").splitlines()
+    assert {line.partition("=")[0] for line in rendered} == {
+        "SITE_RUN",
+        "SITE_CLUSTER_NAME",
+        "SITE_RESOURCE_GROUP",
+        "SITE_LOCATION",
+        "SITE_SUBSCRIPTION_ID",
+        "SITE_TENANT_ID",
+        "SITE_REGISTRY",
+        "SITE_REGISTRY_TOKEN",
+        "SITE_KEY_VAULT_NAME",
+        "SITE_REGISTRY_SECRET",
+        "SITE_IDENTITY_MODE",
+        "SITE_EXCHANGE_CERTIFICATE_SECRET",
+        "SITE_NODE_LABELS",
+        "SITE_SQL_ENDPOINT",
+        "SITE_EXCHANGE_NAMESPACE",
+        "SITE_PRIVATE_ENDPOINT_PREFIX",
+        "SITE_GATEWAY_CLIENT_ID",
+        "SITE_GATEWAY_TENANT_ID",
+    }
+    assert "SITE_CLUSTER_NAME=arc-cp-r1a2b3c" in rendered
+    assert "SITE_REGISTRY=registry.azurecr.io" in rendered
+    assert "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" in rendered
+    assert "SITE_EXCHANGE_NAMESPACE=sb-test.servicebus.windows.net" in rendered
+    assert "SITE_PRIVATE_ENDPOINT_PREFIX=10.40.2.0/24" in rendered
+    assert "SITE_GATEWAY_CLIENT_ID=" in rendered
+    assert "SITE_GATEWAY_TENANT_ID=" in rendered
+    assert any(
+        line.startswith("extension add --name connectedk8s --version 1.11.6 --yes")
+        for line in lines
+    )
+    assert any(
+        line.startswith("extension add --name k8s-configuration --version 2.15.0 --yes")
+        for line in lines
+    )
+    assert "| phase one (infrastructure) | Succeeded |" in result.stdout
+    assert "| Arc connection | Connected |" in result.stdout
+    assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, re.IGNORECASE)
+
+
+def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
+    fake_az: tuple[dict[str, str], Path],
+    tmp_path: Path,
+) -> None:
+    env, log = fake_az
+    missing_summary = run_command(UP, env, RUN, "abcdef0-1")
+    assert missing_summary.returncode == 1
+    assert "run without a version or install M6-9" in missing_summary.stdout
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+    env["AZ_CREATE_FAIL"] = "1"
+    failed = run_command(UP, env, RUN)
+    assert failed.returncode == 1
+    commands = log.read_text(encoding="utf-8")
+    assert "stack group delete" in commands
+    assert "Failed phase: deploy site resources (phase one)" in failed.stdout
+
+    release_stub = tmp_path / "release-summary.sh"
+    release_stub.write_text(
+        """cp_release_summary() {
+  printf '%s\\n' '{"platformRepository":"oci://registry/releases/platform","releaseRepository":"oci://registry/releases/local-zone","platformArtefact":{"tag":"v1"},"releaseArtefact":{"tag":"v1"},"platformPublicKey":"platform-key","releasePublicKey":"release-key"}'
+}
+""",
+        encoding="utf-8",
+    )
+    env["BASH_ENV"] = str(release_stub)
+    env.pop("AZ_CREATE_FAIL")
+    with_release = run_command(UP, env, RUN, "abcdef0-1")
+    assert with_release.returncode == 0, with_release.stdout + with_release.stderr
+    assert "build-params:true:https://issuer.test:" in log.read_text(encoding="utf-8")
+    assert "| Flux | Compliant |" in with_release.stdout
+
+
+def test_site_down_orders_configuration_cluster_and_stack_cleanup(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8").splitlines()
+    update = next(
+        index for index, line in enumerate(commands) if line.startswith("stack group create")
+    )
+    cluster_delete = next(
+        index for index, line in enumerate(commands) if line.startswith("resource delete --ids")
+    )
+    stack_delete = next(
+        index for index, line in enumerate(commands) if line.startswith("stack group delete")
+    )
+    assert update < cluster_delete < stack_delete
+
+
+def test_site_down_fails_when_a_tagged_resource_remains(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_REMAINING_RESOURCES"] = '[{"name":"leftover","type":"Example/resource"}]'
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 1
+    assert "Remaining resource: leftover Example/resource" in result.stdout
+
+
+def test_sweep_selects_stale_stacks_and_orphan_clusters(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    old = utc_iso(datetime.now(UTC) - timedelta(days=2))
+    deploying = utc_iso(datetime.now(UTC) - timedelta(hours=3))
+    fresh = utc_iso(datetime.now(UTC))
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": "cp-site-r111111",
+                "tags": {"run": "r111111", "createdAt": old},
+                "provisioningState": "Succeeded",
+            },
+            {
+                "name": "cp-site-r222222",
+                "tags": {"run": "r222222", "createdAt": deploying},
+                "provisioningState": "deploying",
+            },
+            {
+                "name": "cp-site-r333333",
+                "tags": {"run": "r333333", "createdAt": fresh},
+                "provisioningState": "Succeeded",
+            },
+        ]
+    )
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    env["AZ_RUN"] = "r444444"
+    result = run_command(SWEEP, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "r111111" in result.stdout
+    assert "r222222" in result.stdout
+    assert "r333333" not in result.stdout
+    assert "r444444" in result.stdout
+    assert "deploying over 130 minutes" in result.stdout
+    assert "resource delete --ids" in log.read_text(encoding="utf-8")
+
+
+def test_sweep_all_selects_fresh_stacks(fake_az: tuple[dict[str, str], Path]) -> None:
+    env, _ = fake_az
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [
+            {
+                "name": "cp-site-r333333",
+                "tags": {
+                    "run": "r333333",
+                    "createdAt": utc_iso(datetime.now(UTC)),
+                },
+                "provisioningState": "Succeeded",
+            }
+        ]
+    )
+    result = run_command(SWEEP, env, "--all")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "r333333" in result.stdout
+
+
+def test_site_modules_are_versioned_and_listed_in_bom() -> None:
+    bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
+    site_entries = {entry["source"] for entry in bom["site"]}
+    references = set()
+    for path in CLOUD.rglob("*.bicep"):
+        references.update(
+            re.findall(
+                r"""['"](br:[^'"]+)['"]""",
+                path.read_text(encoding="utf-8"),
+            )
+        )
+    assert references
+    # The section also lists the node image and the first-boot downloads of M6-13b.
+    assert references == {source for source in site_entries if source.startswith("br:")}
+    image = next(entry for entry in bom["site"] if entry["name"] == "Ubuntu Server 24.04 LTS")
+    assert image["version"] == "24.04.202411150"
+    tools = {entry["name"]: entry["version"] for entry in bom["tools"]}
+    assert tools["connectedk8s Azure CLI extension"] == "1.11.6"
+    assert tools["k8s-configuration Azure CLI extension"] == "2.15.0"

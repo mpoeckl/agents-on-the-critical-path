@@ -179,16 +179,16 @@ def _apply_template(
 
 def _explanation_data(state: dict[str, Any]) -> dict[str, Any]:
     options: list[dict[str, Any]] = []
-    for option in state["options"]:
+    for option in sorted(
+        state["options"],
+        key=lambda item: (item.get("rank") is None, item.get("rank") or 0),
+    ):
         options.append(
             {
                 "optionId": option["optionId"],
-                "rank": option.get("rank"),
                 "feasible": option.get("feasible"),
-                "values": [
-                    {"name": value["name"], "value": value["value"]}
-                    for value in option.get("values", [])
-                ],
+                "ranked": option.get("rank") is not None,
+                "valueNames": [value["name"] for value in option.get("values", [])],
                 "ruleResults": [
                     {
                         key: value[key]
@@ -199,22 +199,33 @@ def _explanation_data(state: dict[str, Any]) -> dict[str, Any]:
                 ],
             }
         )
-    records = [
-        {
-            "sourceId": record["sourceId"],
-            "sourceVersion": record["sourceVersion"],
-            "fields": record["fields"],
-        }
-        for record in state.get("retrieved", [])
-        if isinstance(record, dict)
-        and isinstance(record.get("sourceId"), str)
-        and isinstance(record.get("sourceVersion"), str)
-        and isinstance(record.get("fields"), dict)
-    ]
+    sources = []
+    for source_id, source in retrieved_sources(state).items():
+        if len(source["versions"]) != 1:
+            continue
+        fields: dict[str, Any] = {}
+        for record in source["records"]:
+            record_fields = record.get("fields")
+            if isinstance(record_fields, dict):
+                for name, value in record_fields.items():
+                    if name not in fields:
+                        fields[name] = value
+        sources.append(
+            {
+                "sourceId": source_id,
+                "source": source["records"][0].get("source"),
+                "fieldNames": sorted(fields),
+                "texts": {
+                    name: value
+                    for name, value in fields.items()
+                    if isinstance(value, str) and not re.search(r"\d", value)
+                },
+            }
+        )
     return {
         "rankingObjective": state.get("rankingObjective"),
         "options": options,
-        "records": records,
+        "sources": sources,
     }
 
 

@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
-# Usage: /azure cloud-zone-up
+# Usage: /azure cloud-zone-up [<release version>]
 # Creates or updates the cloud zone stack cp-cloud for a test session
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [[ ! "$1" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]]; }; then
+  echo "Invalid release version. Use /azure cloud-zone-up [<release version>]."
+  exit 1
+fi
+if [ "$#" -eq 1 ] && ! declare -F cp_release_images >/dev/null; then
+  echo "Release image lookup is not available. Run /azure cloud-zone-up without a version."
+  exit 1
+fi
 
 required_zones=(
   privatelink.database.windows.net
@@ -14,7 +23,62 @@ required_zones=(
 platform_output() {
   local output="$1" value
   value="$(cp_stack_output cp-platform "$RG_PLATFORM" "$output")"
-  jq -er 'if type == "string" then select(length > 0) else tostring end' <<<"$value"
+  jq -cer 'if type == "string" then select(length > 0) elif type == "object" then select(length > 0) | tojson else empty end' <<<"$value"
+}
+
+deploy_stack() {
+  local parameters_file="$1"
+  bicep build-params infra/cloud-zone/test.bicepparam --stdout |
+    jq -er '.parametersJson | select(type == "string" and length > 0)' >"$parameters_file" || {
+    echo "Unable to compile the cloud-zone parameter file."
+    return 1
+  }
+  cp_stack_up cp-cloud "$RG_CLOUD" infra/cloud-zone/main.bicep \
+    "$parameters_file" denyWriteAndDelete \
+    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write \
+    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete \
+    Microsoft.Network/virtualNetworks/peer/action \
+    Microsoft.Authorization/roleAssignments/write \
+    Microsoft.Authorization/roleAssignments/delete \
+    Microsoft.App/jobs/start/action >/dev/null || return 1
+}
+
+execution_status() {
+  az containerapp job execution show --name "$1" --resource-group "$RG_CLOUD" \
+    --job-execution-name "$2" --query properties.status -o tsv --only-show-errors
+}
+
+execution_finished() {
+  local status
+  status="$(execution_status "$1" "$2")" || return 1
+  [[ "$status" == Succeeded || "$status" == Failed || "$status" == Stopped ]]
+}
+
+revision() {
+  local app="$1" latest
+  latest="$(az containerapp show --name "$app" --resource-group "$RG_CLOUD" \
+    --query properties.latestRevisionName -o tsv --only-show-errors)" || return 1
+  [ -n "$latest" ] && [ "$latest" != None ] || return 1
+  az containerapp revision show --name "$app" --resource-group "$RG_CLOUD" \
+    --revision "$latest" -o json --only-show-errors
+}
+
+apps_healthy() {
+  local unit state
+  for unit in workflow-host exchange-relay notification-service; do
+    state="$(revision "cp-$unit")" || return 1
+    jq -e '.properties.healthState == "Healthy"' <<<"$state" >/dev/null || return 1
+  done
+}
+
+report_app_states() {
+  local unit state
+  for unit in workflow-host exchange-relay notification-service; do
+    state="$(revision "cp-$unit" 2>/dev/null || printf '{}')"
+    jq -r --arg name "cp-$unit" \
+      '[$name, (.properties.provisioningState // "unknown"), (.properties.runningState // "unknown"), (.properties.healthState // "unknown")] | @tsv' \
+      <<<"$state"
+  done | cp_table "App" "Provisioning" "Running" "Health"
 }
 
 report_failed_resources() {
@@ -31,7 +95,8 @@ main() {
   cp_init || return 1
   cp_deadline 75 || return 1
 
-  local state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
+  local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
+  local job execution job_status healthy
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = "Succeeded" ] || {
     echo "The cp-platform stack must have succeeded. Run /azure platform-up first."
@@ -54,6 +119,20 @@ main() {
     echo "Platform output logAnalyticsWorkspaceId is empty."
     return 1
   }
+  CP_SERVICE_BUS_HOST="$(platform_output serviceBusHost)" &&
+    CP_QUEUE_IDS="$(platform_output queueIds)" &&
+    CP_REGISTRY_ID="$(platform_output registryId)" &&
+    CP_REGISTRY_LOGIN_SERVER="$(platform_output registryLoginServer)" || {
+    echo "The platform Service Bus and registry outputs are missing. Run /azure platform-up first."
+    return 1
+  }
+  jq -e 'type == "object" and length > 0 and all(.[]; type == "string" and length > 0)' \
+    <<<"$CP_QUEUE_IDS" >/dev/null || {
+    echo "The platform queue outputs are invalid. Run /azure platform-up first."
+    return 1
+  }
+  CP_QUEUE_IDS="$(jq -c . <<<"$CP_QUEUE_IDS")"
+  export CP_SERVICE_BUS_HOST CP_QUEUE_IDS CP_REGISTRY_ID CP_REGISTRY_LOGIN_SERVER
   export CP_PLATFORM_VNET_ID CP_RESOLVER_INBOUND_IP CP_PRIVATE_DNS_ZONE_IDS
   export CP_LOG_ANALYTICS_WORKSPACE_ID
   zones="$(jq -er 'select(type == "object")' <<<"$CP_PRIVATE_DNS_ZONE_IDS")" || {
@@ -75,24 +154,54 @@ main() {
     return 1
   }
   export CP_GENERATION="$generation"
+  CP_CLOUD_IMAGES='{}'
+  CP_DEPLOY_APPS=false
+  if [ -n "$version" ]; then
+    CP_CLOUD_IMAGES="$(cp_release_images "$version")" || {
+      echo "Unable to read the release images."
+      return 1
+    }
+    CP_CLOUD_IMAGES="$(jq -ce 'select(type == "object" and length > 0)' <<<"$CP_CLOUD_IMAGES")" || {
+      echo "The release image manifest is invalid."
+      return 1
+    }
+  fi
+  export CP_CLOUD_IMAGES CP_DEPLOY_APPS
 
   parameters_file="$(mktemp)"
   trap 'rm -f "$parameters_file"' EXIT
-  bicep build-params infra/cloud-zone/test.bicepparam --stdout |
-    jq -er '.parametersJson | select(type == "string" and length > 0)' >"$parameters_file" || {
-    echo "Unable to compile the cloud-zone parameter file."
-    return 1
-  }
-
   started="$SECONDS"
-  cp_stack_up cp-cloud "$RG_CLOUD" infra/cloud-zone/main.bicep \
-    "$parameters_file" denyWriteAndDelete \
-    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write \
-    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete \
-    Microsoft.Network/virtualNetworks/peer/action \
-    Microsoft.Authorization/roleAssignments/write \
-    Microsoft.Authorization/roleAssignments/delete \
-    Microsoft.App/jobs/start/action || return 1
+  deploy_stack "$parameters_file" || return 1
+
+  if [ -n "$version" ]; then
+    job='cp-provision-cloud'
+    execution="$(az containerapp job start --name "$job" --resource-group "$RG_CLOUD" \
+      --query name -o tsv --only-show-errors)" || return 1
+    [ -n "$execution" ] && [ "$execution" != None ] || {
+      echo "The provisioning job did not return an execution."
+      return 1
+    }
+    cp_wait "cloud provisioning" 900 execution_finished "$job" "$execution" || true
+    job_status="$(execution_status "$job" "$execution" 2>/dev/null || echo unknown)"
+    [[ "$job_status" =~ ^(Succeeded|Failed|Stopped|Running|Processing|unknown)$ ]] || job_status=unknown
+    if [ "$job_status" != Succeeded ]; then
+      printf 'Provisioning execution status: %s\n' "$job_status"
+      az containerapp job logs show --name "$job" --resource-group "$RG_CLOUD" \
+        --execution "$execution" --container provision --format text --tail 100 \
+        --only-show-errors 2>/dev/null | grep -E \
+        '^(database: (created|present)|migrations: [0-9]+ applied|unit (workflow-host|exchange-relay|partner-exchange|notification-service): identity (present|created), user (present|created), role (present|created), mapping (present|created|not required)|(failed|refused):[a-z-]+ step=[a-z:-]+ error=[A-Za-z0-9]+( sql=[0-9]+)?)$' || true
+      return 1
+    fi
+    echo "Provisioning execution status: Succeeded"
+    CP_DEPLOY_APPS=true
+    export CP_DEPLOY_APPS
+    deploy_stack "$parameters_file" || return 1
+    healthy=true
+    cp_wait "cloud app health" 600 apps_healthy || healthy=false
+    cp_section "Cloud worker apps"
+    report_app_states
+    [ "$healthy" = true ] || return 1
+  fi
 
   duration=$((SECONDS - started))
   printf 'Generation: %s\nDuration: %ss\n' "$generation" "$duration"

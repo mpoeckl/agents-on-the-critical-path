@@ -291,9 +291,10 @@ def test_context_reads_using_tool_budget_stop_before_any_model_call() -> None:
     assert ports.records.events == [("budget.exhausted", "budget-exhausted")]
 
 
-def test_context_record_sources_are_valid_without_proposed_tool_calls() -> None:
+@pytest.mark.parametrize("reply", ["done", "A longer response without a tool call."])
+def test_context_record_sources_are_valid_without_proposed_tool_calls(reply: str) -> None:
     model = ScriptedModel()
-    model.queue(Content("done"), Content(_nomination("option-a", "source-case")))
+    model.queue(Content(reply), Content(_nomination("option-a", "source-case")))
     ports = _ports(model)
     state = _state()
 

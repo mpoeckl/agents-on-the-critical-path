@@ -171,6 +171,7 @@ def rules_only_configuration(tmp_path_factory: pytest.TempPathFactory) -> Path:
     shutil.copytree(root / "config", config)
     (config / "workflows" / "hello-request-2.yaml").unlink()
     (config / "workflows" / "hello-request-3.yaml").unlink()
+    (config / "workflows" / "hello-request-4.yaml").unlink()
     return config
 
 

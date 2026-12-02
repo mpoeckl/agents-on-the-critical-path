@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -113,6 +114,11 @@ def test_status_outputs_tables_without_identifiers(
             "PLATFORM_RESOURCE_GROUP": "rg-platform",
             "CLOUD_RESOURCE_GROUP": "rg-cloud",
             "SITE_RESOURCE_GROUP": "rg-site",
+            "AZ_STACKS_rg_platform": (
+                '[{"name":"cp-platform","provisioningState":"succeeded",'
+                '"systemData":{"createdAt":"2026-12-01T20:50:30.812101+00:00"},'
+                '"tags":{"layer":"platform","generation":"g351f93"}}]'
+            ),
             "AZ_STACKS_rg_site": (
                 '[{"name":"cp-site-r1a2b3c","provisioningState":"Succeeded",'
                 '"resources":[{"id":"/subscriptions/' + GUID + '/managed"}],'
@@ -139,6 +145,8 @@ def test_status_outputs_tables_without_identifiers(
     assert "## Site runs" in result.stdout
     assert "| r1a2b3c | Succeeded |" in result.stdout
     assert "| cp-site-r1a2b3c | Succeeded | site | g123abc | r1a2b3c |" in result.stdout
+    platform_row = r"\| cp-platform \| succeeded \| platform \| g351f93 \| none \| [0-9]+ \|"
+    assert re.search(platform_row, result.stdout)
     assert "build-vm" in result.stdout
     assert "cloud-vm" in result.stdout
     assert "site-vm" in result.stdout
@@ -146,6 +154,53 @@ def test_status_outputs_tables_without_identifiers(
     assert "pipeline identity (not managed by a stack)" in result.stdout
     assert "<id>" in result.stdout
     assert GUID.lower() not in result.stdout.lower()
+
+
+def test_status_lists_a_shared_group_once_and_skips_endpoint_interfaces(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    group = f"/subscriptions/{GUID}/resourceGroups/rg-test/providers"
+    endpoint = f"{group}/Microsoft.Network/privateEndpoints/pe-kv-cp-abc"
+    env["AZ_STACKS_rg_test"] = (
+        '[{"name":"cp-platform","provisioningState":"succeeded",'
+        '"resources":[{"id":"' + endpoint + '"}],'
+        '"tags":{"layer":"platform","generation":"g351f93"}}]'
+    )
+    env["AZ_RESOURCES"] = (
+        '[{"id":"' + endpoint + '","name":"pe-kv-cp-abc",'
+        '"type":"Microsoft.Network/privateEndpoints"},'
+        '{"id":"' + group + "/Microsoft.Network/networkInterfaces/pe-kv-cp-abc.nic." + GUID + '",'
+        '"name":"pe-kv-cp-abc.nic.' + GUID + '","type":"Microsoft.Network/networkInterfaces"},'
+        '{"id":"' + group + '/Example/leftover","name":"leftover","type":"Example/leftover"}]'
+    )
+    result = run_azure("/azure status", env)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout.count("| leftover | Example/leftover |") == 1
+    assert "networkInterfaces" not in result.stdout
+    assert "\n\n## Site runs\n" in result.stdout
+
+
+def test_epoch_reads_the_time_formats_of_azure() -> None:
+    times = [
+        "2026-12-01T20:50:30Z",
+        "2026-12-01T20:50:30.812101+00:00",
+        "2026-12-01T21:50:30+01:00",
+        "2026-12-01T15:50:30.5-05:00",
+    ]
+    program = "map(cp_epoch)"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"source '{LIBRARY}'; jq -nc --argjson times '{json.dumps(times)}' "
+            f"\"$CP_JQ_TIME\"'$times | {program}'",
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    assert json.loads(result.stdout) == [1796158230] * len(times)
 
 
 def test_sanitise_replaces_upper_and_lowercase_guids() -> None:
@@ -351,7 +406,9 @@ def test_stack_up_passes_deny_mode_and_excluded_actions(
     assert "deleteAll" in args
     assert "--deny-settings-mode" in args
     assert "DenyDelete" in args
-    assert "--deny-settings-excluded-actions" in args
-    assert "Microsoft.Network/virtualNetworks/write" in args
-    assert "Microsoft.Network/networkSecurityGroups/write" in args
+    excluded = args[args.index("--deny-settings-excluded-actions") + 1].split(" ")
+    assert excluded == [
+        "Microsoft.Network/virtualNetworks/write",
+        "Microsoft.Network/networkSecurityGroups/write",
+    ]
     assert "layer=platform" in args

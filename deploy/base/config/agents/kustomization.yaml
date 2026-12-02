@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+generatorOptions:
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+configMapGenerator:
+  - name: config-agents
+    files:
+      - ../../../../config/agents/hello-explorer-1.yaml
+      - ../../../../config/agents/hello-explorer-2.yaml
+      - ../../../../config/agents/hello-explorer-3.yaml
+      - ../../../../config/agents/hello-intake-1.yaml

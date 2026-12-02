@@ -1,0 +1,72 @@
+"""Tests for the extension version command of the Azure operations dispatcher."""
+
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+DISPATCHER = ROOT / "scripts/azure-ops.sh"
+INDEX = {
+    "k8s-configuration": [
+        {"metadata": {"version": "2.2.0"}, "sha256Digest": "a" * 64},
+        {"metadata": {"version": "2.10.1"}, "sha256Digest": "b" * 64},
+        {"metadata": {"version": "1.7.0"}, "sha256Digest": "c" * 64},
+    ],
+}
+
+
+def _environment(tmp_path: Path) -> dict[str, str]:
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$AZ_LOG"
+printf '%s\\n' "$AZ_INDEX"
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    return {
+        **os.environ,
+        "AZ_INDEX": json.dumps(INDEX),
+        "AZ_LOG": str(tmp_path / "az-arguments.txt"),
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
+
+
+def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(DISPATCHER), command],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+
+def test_lists_newest_versions_with_digests(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    result = _run("/azure extension-versions k8s-configuration unknown-extension", env)
+    assert result.returncode == 0, result.stdout
+    newest = f"| k8s-configuration | 2.10.1 | sha256:{'b' * 64} |"
+    older = f"| k8s-configuration | 2.2.0 | sha256:{'a' * 64} |"
+    assert newest in result.stdout
+    assert older in result.stdout
+    assert result.stdout.index(newest) < result.stdout.index(older)
+    assert "| unknown-extension | not found | none |" in result.stdout
+    arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
+    assert arguments == ["extension list-available --show-details -o json --only-show-errors"]
+
+
+@pytest.mark.parametrize("name", ["Bad_Name", "$(id)", "-x"])
+def test_refuses_invalid_names(tmp_path: Path, name: str) -> None:
+    env = _environment(tmp_path)
+    result = _run(f"/azure extension-versions {name}", env)
+    assert result.returncode != 0
+    assert not Path(env["AZ_LOG"]).exists()

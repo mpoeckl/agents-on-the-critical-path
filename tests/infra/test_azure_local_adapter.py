@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess  # noqa: S404
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from critical_path.core.configuration import load_yaml
+
+from tests.infra.test_cluster_configuration import (
+    EXPECTED_VARIABLES,
+    _resolve_site_expression,
+)
+from tests.infra.tools import require_tool
+
+ROOT = Path(__file__).resolve().parents[2]
+SITE = ROOT / "infra/sites/azure-local"
+
+
+def _build(bicep: str, path: Path, *, params: bool = False) -> dict[str, Any]:
+    result = subprocess.run(  # noqa: S603
+        [bicep, "build-params" if params else "build", str(path), "--stdout"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode and "BCP192" in result.stderr and os.getenv("INFRA_TOOLS_REQUIRED") != "1":
+        pytest.skip("Bicep module restore is unavailable")
+    result.check_returncode()
+    assert "BCP081" not in result.stderr
+    return cast(dict[str, Any], json.loads(result.stdout))
+
+
+@pytest.fixture(scope="module")
+def bicep() -> str:
+    return require_tool("bicep")
+
+
+@pytest.fixture(scope="module")
+def template(bicep: str) -> dict[str, Any]:
+    return _build(bicep, SITE / "main.bicep")
+
+
+@pytest.fixture(scope="module")
+def example(bicep: str) -> dict[str, Any]:
+    result = _build(bicep, SITE / "example.bicepparam", params=True)
+    return {
+        name: item["value"]
+        for name, item in json.loads(result["parametersJson"])["parameters"].items()
+    }
+
+
+def _module_params(template: dict[str, Any], name: str) -> dict[str, Any]:
+    return {
+        key: value["value"]
+        for key, value in template["resources"][name]["properties"]["parameters"].items()
+    }
+
+
+def _resources(template: dict[str, Any]) -> list[dict[str, Any]]:
+    resources = template.get("resources", {})
+    entries = resources.values() if isinstance(resources, dict) else resources
+    result: list[dict[str, Any]] = []
+    for resource in entries:
+        result.append(resource)
+        properties = resource.get("properties")
+        if isinstance(properties, dict) and isinstance(properties.get("template"), dict):
+            result.extend(_resources(properties["template"]))
+    return result
+
+
+def test_resource_walker_handles_expression_properties() -> None:
+    template = {
+        "resources": {
+            "expression": {"type": "example/one", "properties": "[variables('properties')]"},
+            "nested": {
+                "type": "example/two",
+                "properties": {
+                    "template": {"resources": [{"type": "example/three", "properties": {}}]}
+                },
+            },
+        }
+    }
+    assert [resource["type"] for resource in _resources(template)] == [
+        "example/one",
+        "example/two",
+        "example/three",
+    ]
+
+
+def test_module_references_are_in_bom() -> None:
+    references = {
+        reference
+        for path in SITE.rglob("*.bicep")
+        for reference in re.findall(
+            r"\bmodule\s+\w+\s+'(br/public:avm/[^']+)'", path.read_text(encoding="utf-8")
+        )
+    }
+    entries = load_yaml(ROOT / "infra/bom.yaml")["azureLocal"]
+    recorded = {entry["source"] for entry in entries if entry["source"].startswith("br/public:")}
+    assert references
+    assert references == recorded
+    for entry in entries:
+        if entry["source"] in references:
+            assert entry["source"] == f"br/public:{entry['name']}:{entry['version']}"
+
+
+def test_network_and_cluster(template: dict[str, Any]) -> None:
+    network = _module_params(template, "logicalNetwork")
+    assert network["ipAllocationMethod"] == "Static"
+    assert network["ipPools"][0]["start"] == "[parameters('ipPoolStart')]"
+    assert network["ipPools"][0]["end"] == "[parameters('ipPoolEnd')]"
+    cluster = _module_params(template, "cluster")
+    assert cluster["aadProfile"]["enableAzureRBAC"] is True
+    assert cluster["oidcIssuerProfile"]["enabled"] is False
+    assert cluster["securityProfile"]["workloadIdentity"]["enabled"] is False
+    assert cluster["networkProfile"]["networkPolicy"] == "calico"
+    assert cluster["storageProfile"]["nfsCsiDriver"]["enabled"] is False
+    assert cluster["storageProfile"]["smbCsiDriver"]["enabled"] is False
+    assert "concat(variables('pools'), variables('gpuPools'))" in cluster["agentPoolProfiles"]
+    pools = template["variables"]["pools"]
+    assert [pool["name"] for pool in pools] == ["system", "app"]
+    for pool in pools:
+        assert "nodePoolLabels" in json.dumps(pool["nodeLabels"])
+    gpu = str(template["variables"]["gpuPools"])
+    assert "gpuNodeCount" in gpu and "gpu" in gpu and "nodePoolLabels" in gpu
+    resources = _resources(template)
+    assert any(
+        item["type"].lower() == "microsoft.kubernetes/connectedclusters"
+        and item.get("kind") == "ProvisionedCluster"
+        for item in resources
+    )
+    assert any(
+        item["type"].lower() == "microsoft.hybridcontainerservice/provisionedclusterinstances"
+        for item in resources
+    )
+
+
+def test_networking_and_sql(template: dict[str, Any]) -> None:
+    network = template["resources"]["arcNetworking"]["properties"]
+    assert network["extensionType"] == "microsoft.arcnetworking"
+    assert network["autoUpgradeMinorVersion"] is False
+    assert network["version"] == "[parameters('arcNetworkingExtensionVersion')]"
+    assert template["parameters"]["arcNetworkingExtensionVersion"]["minLength"] == 1
+    assert network["configurationSettings"]["k8sRuntimeFpaObjectId"] == (
+        "[parameters('k8sRuntimeFpaObjectId')]"
+    )
+    resources = _resources(template)
+    lb = next(
+        item
+        for item in resources
+        if item["type"].lower() == "microsoft.kubernetesruntime/loadbalancers"
+    )
+    assert lb["properties"]["addresses"] == "[parameters('loadBalancerAddresses')]"
+    assert lb["properties"]["advertiseMode"] == "[parameters('advertiseMode')]"
+    machine = template["resources"]["sqlMachine"]
+    assert machine["kind"] == "HCI"
+    assert machine["identity"]["type"] == "SystemAssigned"
+    vm = template["resources"]["sqlVm"]["properties"]
+    assert vm["securityProfile"]["uefiSettings"]["secureBootEnabled"] is True
+    linux = vm["osProfile"]["linuxConfiguration"]
+    assert linux["disablePasswordAuthentication"] is True
+    assert linux["provisionVMAgent"] is True
+    assert linux["provisionVMConfigAgent"] is True
+    assert "adminPassword" not in vm["osProfile"]
+    assert linux["ssh"]["publicKeys"][0]["keyData"] == "[parameters('sshPublicKey')]"
+    extension = _module_params(template, "sqlExtension")
+    assert extension["publisher"] == "Microsoft.AzureData"
+    assert extension["type"] == "LinuxAgent.SqlServer"
+    assert extension["settings"]["LicenseType"] == "[parameters('sqlLicenseType')]"
+    assert extension["settings"]["SqlManagement"] == {"IsEnabled": True}
+    assert extension["autoUpgradeMinorVersion"] is False
+
+
+def test_template_contains_no_password_credentials(template: dict[str, Any]) -> None:
+    def keys(value: Any) -> list[str]:
+        if isinstance(value, dict):
+            return list(value) + [key for child in value.values() for key in keys(child)]
+        if isinstance(value, list):
+            return [key for child in value for key in keys(child)]
+        return []
+
+    assert {key for key in keys(template) if "password" in key.lower()} == {
+        "disablePasswordAuthentication"
+    }
+
+
+def test_contract_and_example_variables(
+    bicep: str, template: dict[str, Any], example: dict[str, Any]
+) -> None:
+    site = template["variables"]["site"]
+    assert site["identityMode"] == "certificate"
+    assert site["gatewayClass"] == "istio"
+    assert "controlPlaneIp" in site["apiServerPrefix"] and "/32" in site["apiServerPrefix"]
+    assert "sqlHostName" in site["sqlEndpoint"] and ",1433" in site["sqlEndpoint"]
+    assert _module_params(template, "clusterConfiguration")["site"] == "[variables('site')]"
+    assert set(template["outputs"]) == {
+        "clusterResourceId",
+        "extensionNames",
+        "fluxConfigurationNames",
+    }
+    evaluated_site = {
+        **{
+            key: example[key]
+            for key in (
+                "nodePoolLabels",
+                "storageClass",
+                "loadBalancerClass",
+                "modelEndpoints",
+                "registry",
+                "egress",
+                "dnsServers",
+                "privateEndpointPrefix",
+                "operatorNetworkPrefix",
+                "exchangeNamespace",
+                "gatewayTenantId",
+                "gatewayClientId",
+            )
+        },
+        "gatewayClass": "istio",
+        "identityMode": "certificate",
+        "sqlEndpoint": f"{example['sqlHostName']},1433",
+        "sqlAuthentication": "sql-login",
+        "apiServerPrefix": f"{example['controlPlaneIp']}/32",
+    }
+    for key in evaluated_site.keys() - {
+        "gatewayClass",
+        "identityMode",
+        "sqlEndpoint",
+        "sqlAuthentication",
+        "apiServerPrefix",
+    }:
+        assert site[key] == f"[parameters('{key}')]"
+    contract = _build(bicep, ROOT / "infra/local-zone/contract.bicep")
+    expressions = next(
+        function["members"]["siteVariables"]["output"]["value"]
+        for function in contract["functions"]
+        if "siteVariables" in function["members"]
+    )
+    assert set(expressions) == EXPECTED_VARIABLES
+    variables = {
+        name: _resolve_site_expression(expression, evaluated_site)
+        for name, expression in expressions.items()
+    }
+    assert len(variables) == 25
+    assert variables["SITE_IDENTITY_MODE"] == "certificate"
+    assert variables["SITE_GATEWAY_CLASS"] == "istio"
+    assert variables["SITE_SQL_ENDPOINT"] == "sql.example.invalid,1433"
+    assert variables["SITE_API_SERVER_PREFIX"] == "192.0.2.10/32"
+    assert example["gpuNodeCount"] == 0

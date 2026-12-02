@@ -4,7 +4,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-age_filter='def age: (.systemData.createdAt // .properties.createdAtUtc // .properties.timestamp // .tags.createdAt // "") as $created | if $created == "" then "unknown" else ((now - ($created | fromdateiso8601)) / 3600 | floor | tostring) end;'
+age_filter="$CP_JQ_TIME"' def age: (.systemData.createdAt // .properties.createdAtUtc // .properties.timestamp // .tags.createdAt // "") as $created | if $created == "" then "unknown" else (try ((now - ($created | cp_epoch)) / 3600 | floor | tostring) catch "unknown") end;'
 
 main() {
   cp_init
@@ -13,6 +13,7 @@ main() {
   local -a groups=("$RG_PLATFORM" "$RG_CLOUD" "$RG_SITE")
   declare -A seen=()
   declare -A machine_seen=()
+  declare -A unmanaged_seen=()
   local stack_rows="" run_rows="" cluster_rows="" machine_rows="" gateway_rows="" unmanaged_rows=""
 
   cp_section "Deployment stacks"
@@ -29,11 +30,11 @@ main() {
   printf '%s' "$stack_rows" | cp_table "Name" "State" "Layer" "Generation" "Run" "Age (hours)"
 
   cp_section "Site runs"
-  run_rows="$(jq -r '
+  run_rows="$(jq -r "$CP_JQ_TIME"'
     .[] | select(.name | startswith("cp-site-")) | select(.tags.run != null) |
       [ .tags.run, (.provisioningState // "unknown"),
         (if (.tags.createdAt // "") == "" then "unknown"
-         else ((now - (.tags.createdAt | fromdateiso8601)) / 3600 | floor | tostring) end) ] | @tsv
+         else (try ((now - (.tags.createdAt | cp_epoch)) / 3600 | floor | tostring) catch "unknown") end) ] | @tsv
   ' <<<"$site_stacks")"
   printf '%s' "$run_rows" | cp_table "Run ID" "State" "Age (hours)"
 
@@ -66,11 +67,14 @@ main() {
 
   cp_section "Unmanaged resources"
   for group in "${groups[@]}"; do
-    [ -n "${seen[$group]:-}" ] || continue
+    # The three layers may share one resource group; list each group once.
+    [ -z "${unmanaged_seen[$group]:-}" ] || continue
+    unmanaged_seen["$group"]=1
     stacks="$(az stack group list --resource-group "$group" -o json --only-show-errors)"
     resources="$(az resource list --resource-group "$group" -o json --only-show-errors)"
     managed="$(jq -cn --argjson stacks "$stacks" \
       '[$stacks[] | .resources[]?.id | ascii_downcase]')"
+    # The network interface of a private endpoint that a stack manages goes with its endpoint.
     rows="$(jq -r --argjson managed "$managed" '
       .[] as $resource |
       if (($resource.name | ascii_downcase) == "id-critical-path-github"
@@ -78,6 +82,11 @@ main() {
         "pipeline identity (not managed by a stack)"
       elif (($resource.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities/federatedidentitycredentials"
           and ($resource.name | ascii_downcase | startswith("id-critical-path-github/"))) then
+        empty
+      elif (($resource.type | ascii_downcase) == "microsoft.network/networkinterfaces"
+          and ($resource.name | ascii_downcase | test("\\.nic\\.[0-9a-f-]{36}$"))
+          and (($resource.name | ascii_downcase | sub("\\.nic\\.[0-9a-f-]{36}$"; "")) as $endpoint
+            | $managed | any(endswith("/providers/microsoft.network/privateendpoints/" + $endpoint)))) then
         empty
       elif (($managed | index($resource.id | ascii_downcase)) == null) then
         [$resource.name, $resource.type] | @tsv
@@ -98,7 +107,7 @@ main() {
   local deleted_kv deleted_ai deleted_apim deleted_rows=""
   deleted_kv="$(az keyvault list-deleted -o json --only-show-errors)"
   deleted_ai="$(az cognitiveservices account list-deleted -o json --only-show-errors)"
-  deleted_apim="$(az apim deletedservice list --location "$CP_LOCATION" -o json --only-show-errors)"
+  deleted_apim="$(az apim deletedservice list -o json --only-show-errors)"
   deleted_rows="$(jq -r '.[] | select(.name | startswith("kv-cp-")) | [.name, "Key Vault"] | @tsv' <<<"$deleted_kv")"
   rows="$(jq -r '.[] | select(.name | startswith("oai-cp-") or startswith("cs-cp-")) | [.name, "Azure AI services"] | @tsv' <<<"$deleted_ai")"
   deleted_rows+="${rows:+$'\n'$rows}"

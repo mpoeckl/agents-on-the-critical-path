@@ -1,17 +1,145 @@
-# Site adapter: cloud site
+# Cloud site adapter
 
-Bicep and scripts that create a local-zone site in Azure for the Tier A test site and for development, and fill the site contract ([site adapters](../../../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone)). Planned for the implementation phase:
+The cloud site adapter creates one isolated Tier A test site per run. A run
+uses the `lean` profile: a site virtual network and node subnet, bidirectional
+peerings with the persistent platform and cloud-zone networks, one NAT gateway,
+a K3s virtual machine without a public address, run-scoped identities and the
+shared Arc cluster configuration when a release is requested. Every deployment
+is contained in the site resource group, except the two remote VNet peerings
+and role assignments on platform resources. Those are created at their
+individual resource scopes and removed with the run.
 
-- an isolated site virtual network without public addresses;
-- a security group that denies inbound traffic from outside the site, also from the platform and cloud test networks, and allows traffic between the site's machines;
-- egress through a NAT gateway or, in the `fidelity` profile, Azure Firewall with explicit proxy;
-- K3s virtual machines with the same network policy engine and Gateway API implementation as Azure Local, connected to Azure Arc;
-- SQL Server 2025 in a container (`lean`) or on an Azure VM (`fidelity`), and a GPU node in the `gpu` profile;
-- the connection to the platform network by peering or VPN, and to the cloud test network by peering;
-- bootstrap at first boot with an identity created for the run; a cleanup step that always runs, and a scheduled sweep of stale runs;
-- the site contract output for the shared cluster configuration in [`local-zone/`](../../local-zone/README.md).
+The Bicep stack is `cp-site-<run>`. It adds the `run`, `layer`, `profile` and
+`createdAt` tags to resources that support tags. For resources that do not
+support tags, including role assignments and remote peering resources, their
+name or scope is tied to the run-specific identity or run ID.
 
-A test run deploys the site, connects it to Arc, applies the shared cluster configuration with the `cloud` overlay, runs the tests and removes the site ([test environment](../../../docs/12-test-environment.md#125-tier-a-design)).
+## Deploy and remove
+
+`/azure site-up <run> [<release version>]` first installs the pinned
+`connectedk8s` and `k8s-configuration` Azure CLI extensions, removes stale runs, verifies
+that `cp-platform` and `cp-cloud` succeeded, and refuses to start while another
+site stack is deploying. It requires the first-boot renderer from M6-13b at
+`infra/sites/cloud/first-boot/render.sh`; tests can set
+`CP_FIRST_BOOT_RENDERER` to a fake executable.
+
+The command deploys in two phases:
+
+1. Create the network, identities and node with cluster configuration disabled.
+   The node's first boot connects K3s to Azure Arc. The command waits up to 30
+   minutes for the connected cluster to report `Connected`. In workload
+   identity mode it then reads the cluster's OIDC issuer URL.
+2. Update the stack with the OIDC issuer URL, creating the gateway's federated
+   identity credential. Without a release version this is the final phase.
+   With a version, the command obtains the signed platform and workload
+   artefact summary from `cp_release_summary`, enables the shared cluster
+   configuration, and waits up to 25 minutes for every Flux configuration to
+   report `Compliant`.
+
+The command has a 55-minute deadline and prints each phase and duration. If a
+phase fails after stack creation, it reports the phase, stack and connection
+states, and the last content-free `first-boot:` lines from the node serial log.
+It then attempts the same cleanup as `site-down`.
+
+`/azure site-down <run>` first updates a configured stack without the shared
+cluster configuration, so the node can remove its extensions and Flux
+configurations cleanly. It then deletes the run-tagged Arc-connected cluster,
+deletes the stack with `deleteAll`, and checks all three resource groups for
+resources tagged with the run ID. A remaining resource is listed by name and
+type and makes the command fail. The command has a 25-minute deadline.
+
+`/azure sweep` removes runs whose `createdAt` tag is older than 24 hours, or
+whose stack has remained in `deploying` for more than 130 minutes. It waits for
+an active Resource Manager deployment before removing that run, and removes
+orphaned `layer=site` Arc-connected clusters without a stack. `/azure sweep
+--all` selects every `cp-site-*` stack. The site-up command performs the stale
+sweep before creating a new run.
+
+## Identities and permissions
+
+| Identity | Permission | Scope |
+| --- | --- | --- |
+| `id-cp-site-<run>` | Kubernetes Cluster - Azure Arc Onboarding | Site resource group |
+| `id-cp-site-<run>` | Key Vault Secrets User | `registry-pull-password` secret in the platform Key Vault |
+| `id-cp-site-<run>` in certificate mode | Key Vault Secrets User | `exchange-certificate` secret in the platform Key Vault |
+| `id-cp-gateway-<run>` in workload identity mode, or the supplied gateway application in certificate mode | Azure Service Bus Data Sender for each `l2c-` queue | Individual Service Bus queue |
+| Same gateway identity | Azure Service Bus Data Receiver for each `c2l-` queue | Individual Service Bus queue |
+| `id-cp-gateway-<run>` in workload identity mode | Federated identity for `system:serviceaccount:boundary-gateway:boundary-gateway`, audience `api://AzureADTokenExchange` | Gateway user-assigned identity, only after an issuer URL is supplied |
+
+The VM has only the bootstrap identity. Pods cannot use it: first boot must
+block the instance metadata endpoint. The node accepts SSH key authentication
+only, has no public IP, and uses the public key in `node-lock.pub`. Its private
+part was discarded; the key does not provide an operator login path. Key Vault
+and Service Bus assignments never apply to the vault or namespace.
+
+## Cloud site contract
+
+The stack supplies the imported `siteContract` to the shared cluster module.
+The `lean` node carries both the system and application labels. The GPU label
+is declared for contract compatibility, but no GPU node is deployed.
+
+| Contract item | Cloud site value | Source |
+| --- | --- | --- |
+| `clusterResourceId` | `arc-cp-<run>` in the site resource group | Site run and resource group |
+| `nodePoolLabels.system` | `critical-path/system=true` | Lean node |
+| `nodePoolLabels.app` | `critical-path/app=true` | Lean node |
+| `nodePoolLabels.gpu` | `critical-path/gpu=true` | Contract default for the later GPU profile |
+| `storageClass` | `local-path` | K3s local storage |
+| `gatewayClass` | `istio` | Cloud overlay Gateway API implementation |
+| `loadBalancerClass` | Empty | K3s service load balancer |
+| `sqlEndpoint` | `sql.local-data.svc.cluster.local,1433` | Cloud overlay SQL service |
+| `sqlAuthentication` | `sql-login` | Shared local-zone contract |
+| `modelEndpoints.reasoning` | `https://model-reasoning.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
+| `modelEndpoints.embedding` | `https://model-embedding.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
+| `registry` | Platform registry login server | `registryLoginServer` output of `cp-platform` |
+| `egress` | Direct; empty proxy; no-proxy list includes `10.42.0.0/16`, `10.43.0.0/16`, site CIDR, `.svc`, `.cluster.local`, private endpoint CIDR and SQL service name | K3s ranges, site parameters and platform output |
+| `dnsServers` | Resolver inbound IP | `resolverInboundIp` output of `cp-platform` |
+| `privateEndpointPrefix` | Platform private endpoint CIDR | `privateEndpointPrefix` output of `cp-platform` |
+| `apiServerPrefix` | Node subnet CIDR | `nodeSubnetPrefix` parameter |
+| `operatorNetworkPrefix` | Site address space | `addressSpace` parameter |
+| `exchangeNamespace` | Service Bus namespace FQDN | `serviceBusHost` output of `cp-platform` |
+| `identityMode` | `workload-identity` by default, or `certificate` | `CP_IDENTITY_MODE` |
+| `gatewayTenantId` | Current Azure tenant in workload identity mode | `tenant().tenantId`, or supplied certificate tenant |
+| `gatewayClientId` | Gateway managed identity client ID, or supplied application client ID | Site identity or certificate-mode parameters |
+
+## Network and first boot
+
+The node subnet has no default outbound access. The subnet NSG permits traffic
+within the site CIDR, denies inbound traffic from the internet and other
+peered virtual networks, and sends outbound traffic through the NAT gateway.
+The outbound `kill-switch` rule has priority 100 and allows traffic to
+`privateEndpointPrefix`. The link-failure verification can change this rule's
+access to `Deny` to block new exchange connections.
+
+The first-boot renderer receives only these settings as `SITE_*` environment
+variables: `SITE_RUN`, `SITE_CLUSTER_NAME`, `SITE_RESOURCE_GROUP`,
+`SITE_LOCATION`, `SITE_SUBSCRIPTION_ID`, `SITE_TENANT_ID`, `SITE_REGISTRY`,
+`SITE_REGISTRY_TOKEN`, `SITE_KEY_VAULT_NAME`, `SITE_REGISTRY_SECRET`,
+`SITE_IDENTITY_MODE`, `SITE_EXCHANGE_CERTIFICATE_SECRET`,
+`SITE_NODE_LABELS`, `SITE_SQL_ENDPOINT`, `SITE_EXCHANGE_NAMESPACE`,
+`SITE_PRIVATE_ENDPOINT_PREFIX`, `SITE_GATEWAY_CLIENT_ID` and
+`SITE_GATEWAY_TENANT_ID`. The gateway IDs are empty in workload identity mode.
+The registry token value is its Key Vault secret name, not a credential. The
+rendered cloud-init document is passed as a secure Bicep parameter and is not
+an output.
+
+The renderer is deterministic for the same settings. The cluster-configuration
+removal update reruns it and relies on identical custom data so that Azure does
+not attempt to change the existing VM's immutable `customData`.
+
+The test address space is `10.44.0.0/22`, with `10.44.0.0/24` for the node.
+It does not overlap the platform (`10.40.0.0/22`), cloud zone
+(`10.41.0.0/22`), K3s pod (`10.42.0.0/16`) or service (`10.43.0.0/16`)
+ranges.
+
+## Bill of materials and cost
+
+`infra/bom.yaml` pins the Azure Verified Modules used by this adapter and the
+explicit Ubuntu Server 24.04 LTS marketplace image version, whose standard
+support ends on 31 May 2029. The first `site-up` deployment confirms that this
+image version is still published in the selected region. The indicative
+cost of a `lean` run is about USD 0.5 per hour while it exists. This estimate
+is regional and excludes the persistent platform and cloud-zone resources.
 
 ---
 

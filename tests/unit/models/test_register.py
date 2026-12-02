@@ -32,6 +32,13 @@ def test_loads_repository_register_with_local_roles() -> None:
     assert register.models["all-minilm:22m"].digest.startswith("sha256:")
     assert register.serving_profiles["ollama-inner-loop"].runtime == "ollama"
 
+    cloud_roles = load_model_roles(_CONFIG, zone="cloud", environment="inner-loop")
+    cloud_register = load_model_register(_REGISTER, roles=cloud_roles)
+    assert set(cloud_register.models[cloud_roles["extraction"].model].roles) == {
+        "extraction",
+        "reasoning",
+    }
+
 
 def test_register_records_service_image() -> None:
     compose = yaml.safe_load(
@@ -73,13 +80,13 @@ def test_refuses_invalid_register(tmp_path: Path, mutate: Any) -> None:
 def test_refuses_duplicate_serving_profile_mapping(tmp_path: Path) -> None:
     text = _REGISTER.read_text(encoding="utf-8")
     text = text.replace(
-        "    deployments: [local-inner-loop]\nmodels:",
-        "    deployments: [local-inner-loop]\n"
+        "    deployments: [local-inner-loop, cloud-inner-loop]\nmodels:",
+        "    deployments: [local-inner-loop, cloud-inner-loop]\n"
         "  ollama-inner-loop:\n"
         "    runtime: ollama\n"
         "    image: ollama/ollama:0.40.19@sha256:"
         "7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4\n"
-        "    deployments: [local-inner-loop]\nmodels:",
+        "    deployments: [local-inner-loop, cloud-inner-loop]\nmodels:",
         1,
     )
     path = tmp_path / "register.yaml"

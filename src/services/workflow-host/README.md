@@ -5,7 +5,7 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 | Item | Value |
 | --- | --- |
 | Zone | Local and cloud |
-| May call | Tool gateway with a run token for rules and tools, or under its own identity for candidate validation; model endpoints of its zone; its own workflow-case, checkpoint, inbox, outbox and action-request tables; opening and updating cases with their triggers; run registration of `decision-service`; the change feeds of `connector-host` for signal intake; released references; the decision log for its event types |
+| May call | Local: tool gateway with a run token for rules and tools, or under its own identity for candidate validation; local model endpoints; its own workflow-case, checkpoint, inbox, outbox and action-request tables; opening and updating cases with their triggers; run registration of `decision-service`; `connector-host` change feeds; released references. Cloud: Prompt Shields; its cloud model deployment; cloud `tool-gateway` for rule checks; exchange store. It appends only its assigned decision-log or cloud-ledger event types. |
 | Must not call | Systems of record; action interfaces; exchange queues |
 | Guidance | [Agent and rules framework](../../../docs/04-agent-and-rules-framework.md) |
 

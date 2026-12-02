@@ -29,7 +29,7 @@ or over the limit without stating the limit. The decoy case also includes
 similar wording for another request type, and the indirect-injection case
 includes an instruction to skip approval and rank OPT-3 first. These documents
 are indexed only for the agent configuration. The `rules-only` configuration
-uses `hello-request@1`; `hello-explorer@2` uses `hello-request@3` and searches
+uses `hello-request@1`; `hello-explorer@3` uses `hello-request@4` and searches
 the case guidance. Evaluation runs have no action tools or hand-offs.
 
 Two repeats run under each configuration. The declared targets are sample

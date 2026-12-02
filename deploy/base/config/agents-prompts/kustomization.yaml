@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+generatorOptions:
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+configMapGenerator:
+  - name: config-agents-prompts
+    files:
+      - ../../../../config/agents/prompts/hello-explorer-v1.txt
+      - ../../../../config/agents/prompts/hello-explorer-v2.txt
+      - ../../../../config/agents/prompts/hello-explorer-v3.txt
+      - ../../../../config/agents/prompts/hello-intake-v1.txt
