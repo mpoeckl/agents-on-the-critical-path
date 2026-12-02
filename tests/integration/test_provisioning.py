@@ -121,8 +121,18 @@ def test_local_provisioning(inner_loop_settings: dict[str, str], tmp_path: Path)
         connection.close()
 
         conflict = replace(spec, units=(replace(spec.units[0], unit="workflow-host"),))
+        paths["decision-service"].write_text(secrets.token_urlsafe(32), encoding="utf-8")
         with pytest.raises(ContentFreeError, match="refused:principal-mapped"):
             provision(factory, conflict, MIGRATIONS)
+        connection = connect_sql(
+            inner_loop_settings,
+            database,
+            False,
+            logins["decision-service"],
+            passwords["decision-service"],
+        )
+        connection.close()
+        paths["decision-service"].write_text(passwords["decision-service"], encoding="utf-8")
         assert provision(factory, spec, MIGRATIONS).units[0].principal == "present"
     finally:
         server = factory("master", True)

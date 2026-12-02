@@ -112,6 +112,17 @@ def test_refuses_missing_environment_and_bad_cloud_principal(tmp_path: Path) -> 
         load_provisioning_spec(_write(tmp_path / "spec.json", data))
 
 
+def test_refuses_duplicate_keys_and_cloud_identities(tmp_path: Path) -> None:
+    path = tmp_path / "spec.json"
+    path.write_text('{"zone":"local","zone":"cloud"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="^refused:provisioning-spec$"):
+        load_provisioning_spec(path)
+    data = _cloud()
+    data["units"].append({**data["units"][0], "unit": "partner-exchange"})
+    with pytest.raises(ValueError, match="^refused:provisioning-spec$"):
+        load_provisioning_spec(_write(path, data))
+
+
 class RecordingConnection:
     def __init__(self, mapped_unit: str | None = None) -> None:
         self.statements: list[tuple[str, tuple[object, ...]]] = []
@@ -208,6 +219,16 @@ def test_cli_content_free(
     assert "sensitive-value" not in output.out + output.err
     for key in ("objectId", "clientId", "tenantId"):
         assert data["units"][0]["principal"][key] not in output.out + output.err
+
+    def fail_provision(factory: Callable, spec: provisioning.ProvisioningSpec, directory: Path):
+        raise RuntimeError("sensitive-value " + data["units"][0]["principal"]["objectId"])
+
+    monkeypatch.setattr(provisioning, "provision", fail_provision)
+    assert provisioning.main(["--spec", str(path)]) == 1
+    output = capsys.readouterr()
+    assert output.err == "failed:provisioning\n"
+    assert "sensitive-value" not in output.out + output.err
+    assert data["units"][0]["principal"]["objectId"] not in output.out + output.err
 
 
 def test_service_image_includes_migrations() -> None:
