@@ -26,7 +26,7 @@ flowchart TD
 
 - **Build once.** Each service image is built once per commit, scanned, accompanied by a software bill of materials, signed and pushed to Azure Container Registry. Environments differ only by configuration.
 - **Cloud zone.** The pipeline deploys infrastructure with Bicep and new Container Apps revisions, authenticating to Azure with workload identity federation (no stored secrets).
-- **Build runner.** Image push and signing, release publication and smoke tests run on self-hosted runners with a network path to the registry's private endpoint (default), one job per runner instance. The registry is never opened to public access, not even for the first deployment.
+- **Build machine.** Image push and signing, release publication and smoke tests run on a build machine with a network path to the registry's private endpoint (default): a self-hosted runner of the source control service, or a virtual machine in the platform network that the pipeline drives through Azure Resource Manager (for example Run Command), without inbound connections; one build at a time. The registry is never opened to public access, not even for the first deployment.
 - **Local zone.** The pipeline does not reach into the local zone. It publishes the release (rendered manifests with image digests, configuration and the migration version) as a signed OCI artifact to Azure Container Registry, or as a signed commit to a Git release repository in the operator network; the registry mirror of each data centre pulls it with the images. Flux verifies the release signature before applying it, and admission control verifies the image signatures ([ADR-0014](adr/ADR-0014-gitops-signed-images.md)). The platform source follows the same path from its own pipeline ([supply chain](09-security.md#97-supply-chain)).
 - **Independent releases.** The zones take releases at different times, also while the local zone is disconnected; message type versions keep them compatible ([schema evolution](07-zone-exchange.md#711-schema-evolution)). Database migrations are forward only and compatible with the previous release, so that a rollback runs the previous images against the migrated database; ledger tables are only extended.
 - **Workers.** Container Apps run in single revision mode, since a revision without traffic still consumes queues. Runs resume only under the workflow version that wrote their checkpoint ([workflow definition](11-extending-the-framework.md#workflow-definition)).
@@ -36,7 +36,7 @@ flowchart TD
 
 | Scope | Tooling |
 | --- | --- |
-| Cloud zone and the Azure side of the local zone | Bicep with Azure Verified Modules where available; deployment stacks with deny settings to protect deployed resources; parameter files per environment without secrets; what-if output in every pull request |
+| Cloud zone and the Azure side of the local zone | Bicep with Azure Verified Modules where available; deployment stacks with deny settings to protect deployed resources (the deploying identity needs the Azure Deployment Stack Owner role); operations that test runs perform on persistent resources, such as peerings and role assignments, are excluded actions of the deny settings; parameter files per environment without secrets; Bicep build and lint in every pull request; what-if output before every infrastructure change is applied |
 | Infrastructure of a local-zone site | A site adapter per site type: `azure-local` (AKS clusters, logical networks and VMs through the Azure Local resource providers) and `cloud` (the Tier A environment, [test environment](12-test-environment.md)) |
 | Cluster configuration of the local zone | One Bicep module for the Arc cluster extensions, the Flux configurations and policy assignments, the same for every site |
 | Kubernetes workloads in the local zone | Kustomize base with overlays per environment (`cloud`, `pre-production`, `production`), rendered into the signed release artefact |
@@ -54,7 +54,7 @@ Workloads and cluster configuration are deployed by the same code on every site;
 | Model endpoints per model role | Foundry Local; the vLLM fallback where adopted | vLLM on CPU; vLLM on a GPU node in the `gpu` profile |
 | Registry for the release and images (`registry`) | Registry mirror of the data centre | Container Registry in the platform group, through its private endpoint |
 | Egress, proxy and DNS | Operator proxy, firewall and DNS | NAT gateway, or Azure Firewall with explicit proxy (`fidelity`); DNS Private Resolver |
-| Identity mode | Certificate credential; workload identity only on clusters created after its general availability | The same as Azure Local |
+| Identity mode | Certificate credential; workload identity only on clusters created after its general availability | The same as Azure Local where the test environment can register the gateway's application; otherwise workload identity for the gateway through a switch of the adapter ([test environment](12-test-environment.md#125-tier-a-design)) |
 
 The shared layers use only capabilities that are generally available on AKS on Azure Local. The capability matrix records the status per site; a pipeline check refuses shared manifests that use a capability outside it.
 
@@ -77,7 +77,7 @@ What the cloud cannot prove is tracked in the [assumptions register](12-test-env
 | Change | Gates |
 | --- | --- |
 | Any code change | Lint, type checks, unit and contract tests, golden tests of rule sets, security tests, telemetry allowlist test, dependency audit, secret scanning |
-| Infrastructure | Bicep build and lint; what-if review; policy compliance check |
+| Infrastructure | Bicep build and lint; what-if review before the change is applied; policy compliance check |
 | Rule set | Golden tests; the evaluation gate of the flows that use it; approval of the owning business function |
 | Change that can alter agent behaviour, for example a model, prompt, tool or fallback profile ([section 14.5](14-evaluation-and-governance.md#145-release-gate)) | The evaluation gate on the agent's evaluation set against the targets and the rules-only flow; approval of the design authority; exceptions as in [section 14.7](14-evaluation-and-governance.md#147-governance) |
 | Release contract or message schema | Release refusal tests; approval of the data owner |
@@ -158,7 +158,7 @@ The behaviour under failures follows from explicit dependencies:
 | --- | --- |
 | GPU capacity in the local zone (fixed cost) | Smaller models for extraction and drafting; deterministic computation of all numbers; batch work outside peak hours |
 | Tokens of cloud models | Budgets per run; cost per case as a metric; model choice per role |
-| Always-on platform services (Service Bus Premium, DNS resolver endpoints, Container Registry Premium, build runners, firewall, gateways) | Shared platform resources across non-production environments; a dated monthly estimate |
+| Always-on platform services (Service Bus Premium, DNS resolver endpoints, Container Registry Premium, build machines, firewall, gateways) | Shared platform resources across non-production environments; a dated monthly estimate |
 | Non-production compute | Scale to zero where possible; ephemeral test sites ([test environment](12-test-environment.md)) |
 | Log ingestion | Telemetry without content is small by design; sampling for traces; retention per table |
 
