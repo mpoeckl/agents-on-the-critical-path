@@ -54,6 +54,10 @@ class MessageCatalogue:
         """Return the allowlisted type or raise KeyError under section 7.4."""
         return self._types[message_type]
 
+    def message_types(self) -> tuple[MessageType, ...]:
+        """Return all allowlisted types in catalogue order under section 7.8."""
+        return tuple(self._types.values())
+
     def queue(self, message_type: str) -> str:
         """Return the direction-specific queue name under section 7.3."""
         item = self.type(message_type)

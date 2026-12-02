@@ -1,0 +1,17 @@
+releaseContract: notification-request
+version: 1
+messageType: org.example.exchange.notification-request.v1
+direction: local-to-cloud
+schema: urn:schema:notification-request:1
+resultingDataClass: DC1
+recipient: decision.notificationRecipient
+recipients: {values: [notification-service]}
+fields:
+  recipient: {kind: code, codeList: notification-recipients, source: decision.approverRole}
+  decisionId: {kind: opaque-reference, source: decision.decisionId, releasedTo: recipient}
+  deadline: {kind: date-time, windowDays: 30, source: decision.deadline}
+forbidden: [free-text, internal-identifiers, document-references, attachments]
+combinations: {forbidden: []}
+volumeLimit: {perRecipientPerDay: 1000}
+approvedBy: [data owner, export control]
+reviewBy: 2027-06-30
