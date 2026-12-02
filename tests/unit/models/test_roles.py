@@ -12,7 +12,7 @@ _CONFIG = _ROOT / "config" / "models"
 
 def test_loads_inner_loop_model_roles() -> None:
     roles = load_model_roles(_CONFIG, zone="local", environment="inner-loop")
-    assert roles["reasoning"].model == "qwen2.5:1.5b-instruct"
+    assert roles["reasoning"].model == "qwen2.5:7b-instruct"
     assert roles["embedding"].dimensions == 384
     assert roles["embedding"].data_classes == {"DC1", "DC2", "DC3", "DC4"}
 

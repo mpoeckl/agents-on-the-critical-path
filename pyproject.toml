@@ -49,7 +49,10 @@ strict = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers --import-mode=importlib"
-markers = ["integration: tests that need containers"]
+markers = [
+    "integration: tests that need containers",
+    "model: tests that need the small model of the inner loop",
+]
 
 [dependency-groups]
 dev = [

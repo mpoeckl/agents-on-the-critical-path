@@ -20,7 +20,6 @@ from connector_host.sample import SqlReadConnector
 from critical_path.agents.definitions import load_workflow_definitions
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.registration import RunRegistrationClient
-from critical_path.agents.specifications import load_agent_specifications, load_tool_manifests
 from critical_path.connectors import ConnectorClient
 from critical_path.core.migrations import apply_migrations
 from critical_path.decisions.config import load_decision_types
@@ -108,12 +107,6 @@ def workflow_services(
             }
             with patch.dict(os.environ, environment):
                 decision_types = load_decision_types(config_root / "decision-types", contracts)
-                manifests = load_tool_manifests(config_root / "tools" / "manifests.yaml")
-                agents = load_agent_specifications(
-                    config_root / "agents",
-                    contracts_directory=contracts / "agents",
-                    manifests=manifests,
-                )
                 rule_sets = load_rule_sets(config_root / "rule-sets")
                 gateway_app = create_tool_gateway_app(
                     service_validator=UnitServiceValidator(),
@@ -121,6 +114,7 @@ def workflow_services(
                 )
                 gateway_app.state.connection_factory = unit_sql_connections["tool-gateway"]
                 gateway_app.state.connector_client = connector_client_for("tool-gateway")
+                agents = gateway_app.state.agents
                 definitions = load_workflow_definitions(
                     config_root / "workflows",
                     decision_types=decision_types,

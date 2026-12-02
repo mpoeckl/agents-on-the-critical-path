@@ -84,6 +84,9 @@ def gateway(monkeypatch):
         "unit",
         new_id(IdPrefix.CORRELATION),
         0,
+        "{}",
+        None,
+        0,
     )
     connection = Connection(run)
     audits = []
