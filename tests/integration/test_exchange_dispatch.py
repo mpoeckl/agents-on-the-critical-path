@@ -325,6 +325,7 @@ class _UnavailableTransport:
 
 def test_link_loss_retries_in_order_and_reports_outbox_age(
     exchange_case: tuple[ExchangeConfiguration, str, ManualClock, set[str]],
+    tmp_path: Path,
     unit_sql_connections: Connections,
     exchange_transport: Callable[[str], ServiceBusTransport],
     sql_connections: Callable[[], mssql_python.Connection],
@@ -333,7 +334,13 @@ def test_link_loss_retries_in_order_and_reports_outbox_age(
     config, source, clock, _ = exchange_case
     first = _produce(unit_sql_connections["workflow-host"], config, source, clock)
     clock.advance(timedelta(seconds=1))
-    second = _produce(unit_sql_connections["workflow-host"], config, source, clock)
+    other_config = exchange_configuration(tmp_path / "other", partner=new_partner())
+    second = _produce(
+        unit_sql_connections["workflow-host"],
+        other_config,
+        source,
+        clock,
+    )
     monkeypatch.setattr(dispatcher, "retry_delay_seconds", lambda attempt: 5.0)
     holder = new_id(IdPrefix.CORRELATION)
 
@@ -356,20 +363,14 @@ def test_link_loss_retries_in_order_and_reports_outbox_age(
     )
     assert rows[0][0:4] == [first.message_id, "pending", 1, "exchange-unavailable"]
     assert rows[0][4] == NOW + timedelta(seconds=6)
-
-    clock.advance(timedelta(seconds=1))
-    waiting = _dispatch(
-        unit_sql_connections["boundary-gateway"],
-        _UnavailableTransport(),  # type: ignore[arg-type]
-        config,
-        source,
-        clock,
-        holder,
+    other = _query(
+        sql_connections,
+        "SELECT status, attempts FROM ops.outbox_entry WHERE message_id = ?",
+        second.message_id,
     )
-    assert waiting.sent == 0
-    assert waiting.oldest_pending_seconds == 2.0
+    assert other == [["pending", 0]]
 
-    clock.advance(timedelta(seconds=4))
+    clock.advance(timedelta(seconds=5))
     local = exchange_transport("local")
     cloud = exchange_transport("cloud")
     retried = _dispatch(
@@ -381,7 +382,8 @@ def test_link_loss_retries_in_order_and_reports_outbox_age(
         holder,
     )
     assert retried.sent == 2
-    _receive(cloud, [first, second], config.partner)
+    _receive(cloud, [first], config.partner)
+    _receive(cloud, [second], other_config.partner)
 
 
 class _CommitFailure:

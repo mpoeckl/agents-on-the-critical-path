@@ -153,6 +153,31 @@ def _take_lease(
         connection.close()
 
 
+def _renew_lease(
+    connection_factory: Callable[[], _OwnedConnection],
+    *,
+    holder: str,
+    now: datetime,
+    lease_seconds: int,
+) -> bool:
+    connection = connection_factory()
+    try:
+        result = connection.cursor().execute(
+            "UPDATE ops.outbox_lease SET expires_at = ? "
+            "WHERE lease_name = N'dispatcher' AND holder = ?",
+            _timestamp(now + timedelta(seconds=lease_seconds)),
+            holder,
+        )
+        renewed = getattr(result, "rowcount", 0) == 1
+        connection.commit()
+        return renewed
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
 def _entry(row: tuple[object, ...]) -> _OutboxEntry:
     (
         message_id,
@@ -196,7 +221,6 @@ def _select_entry(
     *,
     now: datetime,
     source: str | None,
-    blocked_sessions: set[str],
 ) -> _OutboxEntry | None:
     connection = connection_factory()
     try:
@@ -208,11 +232,6 @@ def _select_entry(
                 "entry.created_at FROM ops.outbox_entry AS entry "
                 "WHERE entry.status = N'pending' AND entry.next_attempt_at <= ? "
                 "AND (? IS NULL OR entry.source = ?) "
-                "AND NOT EXISTS (SELECT 1 FROM OPENJSON(?) AS blocked "
-                "WHERE COALESCE(entry.session_id, entry.message_id) "
-                "COLLATE Latin1_General_100_BIN2 = blocked.value COLLATE Latin1_General_100_BIN2 "
-                "AND DATALENGTH(COALESCE(entry.session_id, entry.message_id)) "
-                "= DATALENGTH(blocked.value)) "
                 "AND NOT EXISTS (SELECT 1 FROM ops.outbox_entry AS earlier "
                 "WHERE earlier.status IN (N'pending', N'refused') "
                 "AND ((entry.session_id IS NOT NULL AND earlier.session_id = entry.session_id) "
@@ -225,7 +244,6 @@ def _select_entry(
                 utc_timestamp(now),
                 source,
                 source,
-                json.dumps(sorted(blocked_sessions)),
             )
             .fetchone()
         )
@@ -407,16 +425,21 @@ def dispatch_pass(
         return DispatchResult(0, 0, 0, 0, None)
 
     sent = expired = failed = 0
-    blocked_sessions: set[str] = set()
     for _ in range(limit):
         now = clock.now()
         entry = _select_entry(
             connection_factory,
             now=now,
             source=source,
-            blocked_sessions=blocked_sessions,
         )
         if entry is None:
+            break
+        if not _renew_lease(
+            connection_factory,
+            holder=holder,
+            now=now,
+            lease_seconds=lease_seconds,
+        ):
             break
         item = catalogue.type(entry.message_type)
         expiry = entry.expires_at
@@ -459,8 +482,7 @@ def dispatch_pass(
                 raise
             _record_failure(connection_factory, entry, now=now)
             failed += 1
-            blocked_sessions.add(entry.session_key)
-            continue
+            break
         if _record_status(
             connection_factory,
             entry,

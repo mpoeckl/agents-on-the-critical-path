@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,15 @@ class FakeCursor:
             row["attempts"] += 1
             row["next_attempt_at"] = datetime.fromisoformat(str(parameters[0]))
             row["outcome"] = "exchange-unavailable"
-        elif "INSERT INTO ops.outbox_lease" in sql or "UPDATE ops.outbox_lease" in sql:
+        elif "UPDATE ops.outbox_lease SET expires_at" in sql:
+            if self.store.lease is None or self.store.lease[0] != parameters[1]:
+                self.rowcount = 0
+            else:
+                self.store.lease = (
+                    self.store.lease[0],
+                    datetime.fromisoformat(str(parameters[0])),
+                )
+        elif "INSERT INTO ops.outbox_lease" in sql or "UPDATE ops.outbox_lease SET holder" in sql:
             self.store.lease = (str(parameters[0]), datetime.fromisoformat(str(parameters[1])))
         elif (
             "DELETE FROM ops.outbox_lease" in sql
@@ -67,7 +76,6 @@ class FakeCursor:
         if "SELECT TOP (1)" in self.sql:
             now = datetime.fromisoformat(str(self.parameters[0]))
             source = self.parameters[1]
-            blocked = set(json.loads(str(self.parameters[3])))
             eligible = []
             for entry in self.store.entries.values():
                 key = entry["session_id"] or entry["message_id"]
@@ -75,7 +83,6 @@ class FakeCursor:
                     entry["status"] != "pending"
                     or entry["next_attempt_at"] > now
                     or (source is not None and entry["source"] != source)
-                    or key in blocked
                 ):
                     continue
                 earlier = any(
@@ -156,12 +163,17 @@ class FakeTransport:
     def __init__(self, *, fail_sessions: set[str] | None = None) -> None:
         self.fail_sessions = fail_sessions or set()
         self.sent: list[tuple[str, dict[str, object]]] = []
+        self.attempted: list[tuple[str, dict[str, object]]] = []
+        self.on_send: Callable[[], None] | None = None
 
     def send(self, queue: str, **kwargs: object) -> None:
+        self.attempted.append((queue, kwargs))
         session_id = kwargs.get("session_id")
         if session_id in self.fail_sessions:
             raise ContentFreeError("exchange-unavailable")
         self.sent.append((queue, kwargs))
+        if self.on_send is not None:
+            self.on_send()
 
 
 def _entry(
@@ -288,7 +300,7 @@ def test_dispatch_backs_off_failed_session_and_reports_pending_age(
     assert not transport.sent
 
 
-def test_dispatch_failure_blocks_only_its_own_session(
+def test_dispatch_stops_after_first_unavailable_send(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     failed = _entry("message-1", session_id="partner-a")
@@ -304,9 +316,33 @@ def test_dispatch_failure_blocks_only_its_own_session(
     result = _dispatch(store, transport, FakeWriter(), ManualClock(NOW))
 
     assert result.failed == 1
-    assert result.sent == 1
+    assert result.sent == 0
     assert failed["status"] == "pending"
-    assert independent["status"] == "sent"
+    assert independent["status"] == "pending"
+    assert [kwargs["message_id"] for _, kwargs in transport.attempted] == ["message-1"]
+
+
+def test_dispatch_stops_when_lease_is_taken_during_pass() -> None:
+    first = _entry("message-1", session_id="partner-a")
+    second = _entry(
+        "message-2",
+        session_id="partner-b",
+        created_at=NOW + timedelta(seconds=1),
+    )
+    store = FakeStore([first, second])
+    transport = FakeTransport()
+    store.lease = ("dispatcher-a", NOW + timedelta(seconds=30))
+
+    def take_lease() -> None:
+        store.lease = ("dispatcher-b", NOW + timedelta(seconds=30))
+
+    transport.on_send = take_lease
+
+    result = _dispatch(store, transport, FakeWriter(), ManualClock(NOW))
+
+    assert result.sent == 1
+    assert [kwargs["message_id"] for _, kwargs in transport.sent] == ["message-1"]
+    assert second["status"] == "pending"
 
 
 def test_another_holder_cannot_dispatch_and_release_is_fenced() -> None:
