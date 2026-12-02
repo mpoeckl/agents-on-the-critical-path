@@ -164,6 +164,10 @@ def test_capability_matrix_has_complete_site_support_and_features() -> None:
             assert site["reference"]
 
 
+def test_cloud_capability_scan_includes_model_serving_overlay() -> None:
+    assert ROOT / "deploy/overlays/cloud/model-serving" in _site_roots("cloud")
+
+
 def test_shared_layer_rejects_capability_not_ga_on_every_site() -> None:
     fixture_matrix = {
         "gateway-api": {

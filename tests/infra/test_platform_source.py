@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 from tests.infra.tools import require_tool
 
@@ -273,21 +273,19 @@ def _network_flows(policies: list[dict[str, Any]], direction: str) -> set[tuple[
     field, peer_key = ("egress", "to") if direction == "egress" else ("ingress", "from")
     flows: set[tuple[str, str, int]] = set()
     for policy in policies:
-        source = policy["metadata"]["namespace"] if direction == "egress" else None
-        destination = policy["metadata"]["namespace"] if direction == "ingress" else None
+        namespace = str(policy["metadata"]["namespace"])
+        source = namespace if direction == "egress" else None
+        destination = namespace if direction == "ingress" else None
         for rule in policy["spec"].get(field, []):
             peers = _namespace_peers(rule, peer_key)
             for port in rule.get("ports", []):
-                if port.get("protocol") != "TCP" or not isinstance(port.get("port"), int):
+                number = port.get("port")
+                if port.get("protocol") != "TCP" or not isinstance(number, int):
                     continue
                 for peer in peers:
-                    flows.add(
-                        (
-                            source or peer,
-                            peer if direction == "egress" else destination,
-                            port["port"],
-                        )
-                    )
+                    target = peer if direction == "egress" else destination
+                    if target is not None:
+                        flows.add((source or peer, target, number))
     return flows
 
 
@@ -325,6 +323,37 @@ def test_cross_namespace_flows_match_the_permission_matrix(cloud: list[dict[str,
         for rule in decision_ingress["spec"]["ingress"]
         for peer in rule["from"]
     )
+
+
+def test_model_fetch_has_only_public_https_egress(cloud: list[dict[str, Any]]) -> None:
+    policy = next(
+        policy
+        for policy in by_kind(cloud, "NetworkPolicy")
+        if policy["metadata"]["name"] == "allow-model-fetch-egress"
+    )
+    assert policy["metadata"]["namespace"] == "model-serving"
+    assert policy["spec"]["podSelector"]["matchLabels"] == {"app.kubernetes.io/name": "model-fetch"}
+    assert policy["spec"]["policyTypes"] == ["Egress"]
+    assert policy["spec"]["egress"] == [
+        {
+            "to": [
+                {
+                    "ipBlock": {
+                        "cidr": "0.0.0.0/0",
+                        "except": [
+                            "10.0.0.0/8",
+                            "172.16.0.0/12",
+                            "192.168.0.0/16",
+                            "100.64.0.0/10",
+                            "169.254.0.0/16",
+                            "168.63.129.16/32",
+                        ],
+                    }
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 443}],
+        }
+    ]
 
 
 def test_cert_manager_images_and_bom_are_pinned(cloud: list[dict[str, Any]]) -> None:

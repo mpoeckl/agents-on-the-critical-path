@@ -111,6 +111,42 @@ workflow-host and tool-gateway use the inner-loop model configuration, and
 agent steps fall back as configured. Kustomize builds of these bases require
 `--load-restrictor LoadRestrictionsNone` for the shared configuration files.
 
+## Model serving on the cloud site
+
+The cloud `model-serving` overlay runs one CPU vLLM server for each of the
+`reasoning` and `embedding` roles. The servers bind only to `127.0.0.1:8000`;
+the Services expose the sidecars on port 8443. Each kube-rbac-proxy requires a
+projected token with audience `model-serving`, checks it through TokenReview,
+and authorises `services/proxy` with SubjectAccessReview. Its service-specific
+resource attributes make Kubernetes RBAC enforce the `model-caller` Role.
+The proxy serves TLS certificates issued by `local-ca` and polls the mounted
+certificate files every minute with `--tls-reload-interval=1m`.
+
+The `model-fetch` job retrieves the revision-pinned model files from
+Hugging Face into the 8 GiB `model-weights` claim. Its egress is limited to
+TCP 443 on public addresses outside private, shared, link-local and Azure
+platform ranges. The standard-library fetch script honours `HTTPS_PROXY` when
+provided. It verifies each pinned weight SHA-256, records the manifest-entry
+hash, and logs only a content-free status per file. It writes a full-manifest
+completion marker only after every file is fetched. Before starting, each
+server's init container checks that marker, its manifest-entry hash and pinned
+weight hashes. The vLLM containers run offline after the fetch job completes.
+
+The served names are `qwen2.5-1.5b-instruct` and `all-minilm-l6-v2`; the
+embedding model has 384 dimensions. The reasoning server requests 3 CPUs and
+10 GiB of memory, with limits of 4 CPUs and 10 GiB. It uses
+`VLLM_CPU_KVCACHE_SPACE=2` (GiB), `VLLM_CPU_OMP_THREADS_BIND=auto` and
+`VLLM_CPU_NUM_OF_RESERVED_CPU=1` to reserve a CPU for the serving framework.
+These settings follow the [vLLM v0.34.0 CPU documentation](https://docs.vllm.ai/en/v0.34.0/getting_started/installation/cpu.html).
+The embedding server requests 0.5 CPU and 2 GiB and is limited to 1 CPU and
+3 GiB. Each proxy requests 50m CPU and 64 MiB, with a 128 MiB memory limit.
+The fetch job requests 100m CPU and 256 MiB, with a 1 GiB memory limit.
+
+Fetching about 3.2 GB of model files precedes loading both models. Startup can
+take up to 15 minutes after the fetch job completes. These endpoints use
+`local-ca`; the model client's trust of that issuer and the model role
+configuration for the test site follow in M6-16.
+
 ## Inner loop
 
 `inner-loop/compose.yaml` runs SQL Server 2025 and the Service Bus emulator for

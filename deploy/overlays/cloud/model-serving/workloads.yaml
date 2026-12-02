@@ -283,16 +283,19 @@ spec:
           httpGet:
             path: /healthz
             port: proxy-health
+            scheme: HTTPS
           periodSeconds: 10
           failureThreshold: 30
         readinessProbe:
           httpGet:
             path: /healthz
             port: proxy-health
+            scheme: HTTPS
         livenessProbe:
           httpGet:
             path: /healthz
             port: proxy-health
+            scheme: HTTPS
       volumes:
       - name: model-weights
         persistentVolumeClaim:
@@ -487,7 +490,7 @@ spec:
         args:
         - --secure-listen-address=0.0.0.0:8443
         - --upstream=http://127.0.0.1:8000/
-        - --config-file=/etc/kube-rbac-proxy/proxy-config.yaml
+        - --config-file=/etc/kube-rbac-proxy/proxy-embedding-config.yaml
         - --auth-token-audiences=model-serving
         - --tls-cert-file=/var/run/tls/tls.crt
         - --tls-private-key-file=/var/run/tls/tls.key
@@ -528,16 +531,19 @@ spec:
           httpGet:
             path: /healthz
             port: proxy-health
+            scheme: HTTPS
           periodSeconds: 10
           failureThreshold: 30
         readinessProbe:
           httpGet:
             path: /healthz
             port: proxy-health
+            scheme: HTTPS
         livenessProbe:
           httpGet:
             path: /healthz
             port: proxy-health
+            scheme: HTTPS
       volumes:
       - name: model-weights
         persistentVolumeClaim:

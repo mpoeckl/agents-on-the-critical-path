@@ -375,5 +375,37 @@ thirdParty:
     owner: Istio maintainers
     validatedIn:
       - tier-a
-models: []
+  - name: vLLM CPU
+    version: v0.34.0
+    source: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64
+    digest: sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
+    supportEnd: unknown
+    owner: vLLM project
+    validatedIn:
+      - tier-a
+  - name: kube-rbac-proxy
+    version: v0.23.1
+    source: quay.io/brancz/kube-rbac-proxy:v0.23.1
+    digest: sha256:bb7c6fbfbb00cc2892e97fd102b8f01eb19eef09ce216385a7cf68ea7a9e7fac
+    supportEnd: unknown
+    owner: kube-rbac-proxy maintainers
+    validatedIn:
+      - tier-a
+models:
+  - name: Qwen2.5-1.5B-Instruct
+    version: 989aa7980e4cf806f80c7fef2b1adb7bc71aa306
+    source: https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct
+    digest: sha256:dd924a11b4c220f385b51ffa522daea7c9f3d850e31b162bb5661df483c6d3ee
+    supportEnd: unknown
+    owner: Qwen
+    validatedIn:
+      - tier-a
+  - name: all-MiniLM-L6-v2
+    version: c9745ed1d9f207416be6d2e6f8de32d1f16199bf
+    source: https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2
+    digest: sha256:53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db
+    supportEnd: unknown
+    owner: Sentence Transformers
+    validatedIn:
+      - tier-a
 azureLocal: []

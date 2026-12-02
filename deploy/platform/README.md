@@ -65,6 +65,7 @@ rules.
 | `local-data` | `local-data` (cloud site) | 1433 | SQL Server provisioning job |
 | `boundary-gateway` | `${SITE_PRIVATE_ENDPOINT_PREFIX}` | 5671, 443 | `boundary-gateway` |
 | `boundary-gateway` | Public addresses outside private IPv4 ranges | 443 | `boundary-gateway` |
+| Cloud `model-fetch` job | Public addresses outside private, shared, and link-local ranges | 443 | Fetch pinned model files |
 | `decision-service`, `tool-gateway`, `connector-host`, and cloud `model-serving` | `${SITE_API_SERVER_PREFIX}` | 6443 | TokenReview, section 9.2 |
 
 `decision-service` also accepts TCP 8443 ingress from `istio-ingress`, installed
@@ -81,6 +82,11 @@ provisioning job in `local-data` to SQL Server in the same namespace. Azure
 Local's database and model endpoints are outside Kubernetes and are handled by
 the site network. The permission matrix is in
 [section 9.3](../../docs/09-security.md#93-permission-matrix).
+
+The cloud model-serving namespace grants the `model-fetch` job only TCP 443
+egress to public addresses. Its policy excludes private IPv4, shared address,
+link-local and Azure platform addresses. The two vLLM pods retain only DNS and
+Kubernetes API egress for TokenReview and SubjectAccessReview.
 
 The cloud `local-data` quota is 1 CPU request, 4Gi memory requests, 6Gi memory
 limits and 10 pods. The `model-serving` quota is 6 CPU requests, 16Gi memory
