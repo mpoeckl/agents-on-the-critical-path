@@ -327,8 +327,8 @@ def test_both_site_infrastructure_roots_render(
         if resource["metadata"]["name"] == "model-serving"
     )
     assert cloud_local_data["metadata"]["annotations"]["critical-path/images"] == (
-        "mssql/server,decision-service"
+        "thirdparty/mssql-server,decision-service"
     )
     assert cloud_model_serving["metadata"]["annotations"]["critical-path/images"] == (
-        "vllm/vllm-openai"
+        "thirdparty/vllm-openai-cpu,thirdparty/kube-rbac-proxy"
     )

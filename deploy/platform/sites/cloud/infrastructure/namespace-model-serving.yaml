@@ -3,4 +3,4 @@ kind: Namespace
 metadata:
   name: model-serving
   annotations:
-    critical-path/images: vllm/vllm-openai
+    critical-path/images: thirdparty/vllm-openai-cpu,thirdparty/kube-rbac-proxy
