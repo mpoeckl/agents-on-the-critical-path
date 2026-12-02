@@ -137,6 +137,20 @@ def test_contract_version_independent_of_type_version(tmp_path: Path) -> None:
     assert "partner-request@9" in load_release_contracts(path.parent, catalogue)
 
 
+def test_shared_reference_cannot_hide_an_outbound_type(tmp_path: Path) -> None:
+    shutil.copytree(CONFIG, tmp_path / "releases")
+    (tmp_path / "releases/notification-request-1.yaml").unlink()
+    catalogue_data = yaml.safe_load(
+        (ROOT / "config/exchange/message-types.yaml").read_text(encoding="utf-8")
+    )
+    catalogue_data["messageTypes"][1]["releaseContract"] = "partner-request@1"
+    catalogue_path = tmp_path / "catalogue.yaml"
+    catalogue_path.write_text(yaml.safe_dump(catalogue_data), encoding="utf-8")
+    catalogue = load_message_types(catalogue_path, ROOT / "contracts")
+    with pytest.raises(ValueError, match="^Invalid release contract configuration$"):
+        load_release_contracts(tmp_path / "releases", catalogue)
+
+
 @pytest.mark.parametrize(
     ("name", "record", "data", "recipient"),
     [
@@ -226,6 +240,9 @@ def test_recipient_reference_class_volume_and_combinations(contracts: Any) -> No
         with pytest.raises(ReleaseRefused) as exc:
             _check(contract, PARTNER, **options)
         assert exc.value.code == code
+    with pytest.raises(ReleaseRefused) as exc:
+        _check(contract, {**PARTNER, "partner": "partner-018"})
+    assert exc.value.code == "refused:release-recipient"
     partner_list = {
         "released-partners": ("partner-017", "partner-018"),
         "released-codes": ("C-12",),

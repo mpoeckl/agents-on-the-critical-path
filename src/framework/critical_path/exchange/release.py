@@ -263,15 +263,13 @@ def load_release_contracts(
             if contract.reference in contracts:
                 raise ValueError
             contracts[contract.reference] = contract
-        outbound = {
-            item.release_contract: item.type
-            for item in catalogue._types.values()
-            if item.direction == "local-to-cloud"
-        }
-        if set(contracts) != set(outbound) or any(
-            contracts[ref].message_type != message_type
-            for ref, message_type in outbound.items()
-            if ref is not None
+        outbound = [
+            item for item in catalogue._types.values() if item.direction == "local-to-cloud"
+        ]
+        if set(contracts) != {item.release_contract for item in outbound} or any(
+            item.release_contract is None
+            or contracts[item.release_contract].message_type != item.type
+            for item in outbound
         ):
             raise ValueError
         return contracts
@@ -374,10 +372,10 @@ def check_release(
             ):
                 raise ReleaseRefused("refused:release-reference")
         elif rule.kind == "code":
+            if isinstance(value, str) and rule.must_equal_recipient and value != recipient:
+                raise ReleaseRefused("refused:release-recipient")
             if not isinstance(value, str) or value not in contract.code_lists[rule.code_list or ""]:
                 raise ReleaseRefused("refused:release-value")
-            if rule.must_equal_recipient and value != recipient:
-                raise ReleaseRefused("refused:release-recipient")
         elif rule.kind == "integer":
             if (
                 type(value) is not int
