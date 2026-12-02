@@ -80,8 +80,6 @@ spec:
             secretKeyRef:
               name: database
               key: connection-string
-        - name: CONFIG_DIRECTORY
-          value: /app/config
         - name: DECISION_TYPES_DIRECTORY
           value: /app/config/decision-types
         resources: *id002

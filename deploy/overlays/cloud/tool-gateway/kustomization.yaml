@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tool-gateway
+resources:
+- ../../../base/tool-gateway
+images:
+- name: tool-gateway
+  newName: ${SITE_REGISTRY}/tool-gateway
+patches:
+- patch: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: tool-gateway\nspec:\n  template:\n    spec:\n      containers:\n\
+    \      - name: tool-gateway\n        env:\n        - name: DEPLOYMENT_ENVIRONMENT\n          value: tier-a\n        -\
+    \ name: RUN_TOKEN_ENVIRONMENT\n          value: tier-a\n"

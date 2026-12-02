@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: action-executor
+resources:
+- ../../../base/action-executor
+images:
+- name: action-executor
+  newName: ${SITE_REGISTRY}/action-executor
+patches:
+- patch: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: action-executor\nspec:\n  template:\n    spec:\n     \
+    \ containers:\n      - name: action-executor\n        env:\n        - name: DEPLOYMENT_ENVIRONMENT\n          value: tier-a\n"

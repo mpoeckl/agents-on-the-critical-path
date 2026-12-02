@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: workflow-host
+resources:
+- ../../../base/workflow-host
+images:
+- name: workflow-host
+  newName: ${SITE_REGISTRY}/workflow-host
+patches:
+- patch: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: workflow-host\nspec:\n  template:\n    spec:\n      containers:\n\
+    \      - name: workflow-host\n        env:\n        - name: DEPLOYMENT_ENVIRONMENT\n          value: tier-a\n"

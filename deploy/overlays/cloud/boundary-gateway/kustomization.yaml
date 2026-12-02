@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: boundary-gateway
+resources:
+- ../../../base/boundary-gateway
+images:
+- name: boundary-gateway
+  newName: ${SITE_REGISTRY}/boundary-gateway
+patches:
+- patch: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: boundary-gateway\nspec:\n  template:\n    spec:\n    \
+    \  containers:\n      - name: boundary-gateway\n        env:\n        - name: DEPLOYMENT_ENVIRONMENT\n          value:\
+    \ tier-a\n"
