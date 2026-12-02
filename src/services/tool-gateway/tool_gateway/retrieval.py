@@ -77,11 +77,17 @@ def index_documents(
     documents: Iterable[tuple[str, str, Iterable[str]]],
     *,
     role: ModelRole,
-) -> None:
+) -> dict[str, str | None]:
     """Replace each document's segments from connector reads under section 4.6."""
+    results: dict[str, str | None] = {}
     for object_id, unit, restrictions in documents:
         with _document_connection(connection_factory, object_id) as connection:
-            _index_document(connection, connector, embeddings, role, object_id, unit, restrictions)
+            processed, version = _index_document(
+                connection, connector, embeddings, role, object_id, unit, restrictions
+            )
+            if processed:
+                results[object_id] = version
+    return results
 
 
 def _index_document(
@@ -92,21 +98,23 @@ def _index_document(
     object_id: str,
     unit: str,
     restrictions: Iterable[str],
-) -> None:
+) -> tuple[bool, str | None]:
     try:
         record, title, segments, vectors = _prepare_document(
             connector, embeddings, role, object_id, unit, restrictions
         )
-        _delete_document(connection, object_id)
+        deleted = _delete_document(connection, object_id)
         _replace_document(connection, role, record, title, segments, vectors)
         connection.commit()
+        return record is not None or deleted, record.source_version if segments else None
     except Exception:
         connection.rollback()
         raise
 
 
-def _delete_document(connection: Any, object_id: str) -> None:
-    connection.cursor().execute(
+def _delete_document(connection: Any, object_id: str) -> bool:
+    cursor = connection.cursor()
+    cursor.execute(
         "DELETE FROM retrieval.segment WHERE source = ? "
         "AND source_id COLLATE Latin1_General_100_BIN2 = ? COLLATE Latin1_General_100_BIN2 "
         "AND DATALENGTH(source_id) = DATALENGTH(CAST(? AS nvarchar(255)))",
@@ -114,6 +122,7 @@ def _delete_document(connection: Any, object_id: str) -> None:
         object_id,
         object_id,
     )
+    return bool(cursor.rowcount > 0)
 
 
 def _prepare_document(
@@ -142,13 +151,14 @@ def _prepare_document(
     if record is not None:
         raw_title, raw_text = record.fields.get("title"), record.fields.get("text")
         if (
-            not isinstance(raw_title, str)
+            record.fields.get("withdrawn") is True
+            or not isinstance(raw_title, str)
             or not raw_title
             or len(raw_title) > 2000
             or not isinstance(raw_text, str)
             or record.label.data_class.name not in role.data_classes
         ):
-            return None, "", [], []
+            return record, "", [], []
         title = raw_title
         segments = _segments(raw_text)
         for offset in range(0, len(segments), 64):

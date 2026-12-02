@@ -89,7 +89,8 @@ refused with `refused:unlabelled-run`.
 | `POST` | `/internal/v1/source-changes` | `tool-gateway` (`sources.report`) |
 
 `/internal/v1/object-changes` accepts `{"objects":{"<object ID>":"<version>"}}`
-and `/internal/v1/source-changes` accepts `{"sources":["<source>"]}`. Both
+and `/internal/v1/source-changes` accepts `{"sources":{"<source ID>":"<current version>"}}`,
+with `null` for a withdrawn source. Both
 return `{"superseded":<count>}`. Reports are idempotent and do not require an
 `Idempotency-Key`.
 

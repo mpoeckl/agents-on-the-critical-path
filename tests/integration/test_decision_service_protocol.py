@@ -319,15 +319,26 @@ def test_run_registration_reports_supersede_dependants_and_enforce_permissions(
         submission=source_proposal,
         now=datetime.now(UTC),
     )
+    current_proposal = _protocol_submission(f"m28b1-current-object:{uuid4().hex}")
+    current_proposal["citations"] = [
+        {"source": source_id, "version": "2", "hash": "sha256:" + (uuid4().hex * 2)}
+    ]
+    current_proposal["options"][0]["rationale"]["citations"] = [f"{source_id}@2"]
+    _case_id, current_decision_id = _queued_decision(
+        unit_sql_connections,
+        decision_types,
+        submission=current_proposal,
+        now=datetime.now(UTC),
+    )
     forbidden = client.post(
         "/internal/v1/source-changes",
         headers=object_headers,
-        json={"sources": [source_id]},
+        json={"sources": {source_id: "2"}},
     )
     assert forbidden.status_code == 403
 
     source_headers = {"Authorization": "Bearer " + "tool-gateway"}
-    source_body = {"sources": [source_id]}
+    source_body = {"sources": {source_id: "2"}}
     source_report = client.post(
         "/internal/v1/source-changes",
         headers=source_headers,
@@ -342,10 +353,17 @@ def test_run_registration_reports_supersede_dependants_and_enforce_permissions(
     )
     assert repeated.status_code == 200
     assert repeated.json() == {"superseded": 0}
+    withdrawn = client.post(
+        "/internal/v1/source-changes",
+        headers=source_headers,
+        json={"sources": {source_id: None}},
+    )
+    assert withdrawn.status_code == 200
+    assert withdrawn.json() == {"superseded": 1}
 
     connection = decision_service_sql_connections()
     try:
-        for decision_id in (object_decision_id, source_decision_id):
+        for decision_id in (object_decision_id, source_decision_id, current_decision_id):
             assert (
                 connection.cursor()
                 .execute(

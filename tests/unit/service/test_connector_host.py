@@ -64,8 +64,8 @@ def test_read_filters_class_restrictions_and_unit() -> None:
 def test_feed_returns_source_versions_including_stale() -> None:
     db = Database(
         [
-            (1, "one", 4, 5, NOW, 2, '["restricted"]', "handoff"),
-            (2, "one", 2, 3, NOW, 1, "[]", None),
+            (1, "one", 4, 5, NOW, 2, '["restricted"]', "handoff", "sample-guidance", "unit"),
+            (2, "one", 2, 3, NOW, 1, "[]", None, "sample-record", "other"),
         ]
     )
     batch = SqlReadConnector(lambda: db).changes(FeedPosition(value="0"))
@@ -77,6 +77,8 @@ def test_feed_returns_source_versions_including_stale() -> None:
     assert batch.changes[0].label.data_class == DataClass.DC2
     assert batch.changes[0].label.restrictions == frozenset({"restricted"})
     assert batch.changes[0].reference_field == "handoff"
+    assert batch.changes[0].source_system == "sample-guidance"
+    assert batch.changes[0].organisational_unit == "unit"
     assert "fields" not in batch.changes[0].model_dump()
     assert db.parameters == (0,)
     assert db.closed
@@ -190,7 +192,7 @@ def test_internal_routes_authentication_and_matrix() -> None:
 
 
 def test_change_route_returns_label_and_reference_without_values() -> None:
-    db = Database([(1, "one", 1, 2, NOW, 2, '["restricted"]', "handoff")])
+    db = Database([(1, "one", 1, 2, NOW, 2, '["restricted"]', "handoff", "sample", "unit")])
     client = TestClient(
         create(
             connector=SqlReadConnector(lambda: db),
@@ -206,6 +208,8 @@ def test_change_route_returns_label_and_reference_without_values() -> None:
     change = response.json()["changes"][0]
     assert change["label"] == {"data_class": 2, "restrictions": ["restricted"]}
     assert change["reference_field"] == "handoff"
+    assert change["source_system"] == "sample"
+    assert change["organisational_unit"] == "unit"
     assert "fields" not in change
 
 

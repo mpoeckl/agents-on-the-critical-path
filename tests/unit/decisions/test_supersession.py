@@ -47,3 +47,19 @@ def test_supersede_dependants_batches_large_reports_to_sql_parameter_limit() -> 
 
     assert count == 0
     assert connection._cursor.parameter_counts == [1500, 603]
+
+
+def test_source_reports_and_combined_reports_respect_sql_parameter_limit() -> None:
+    connection = _EmptyConnection()
+    objects = {f"object-{index}": "2" for index in range(500)}
+    sources = {f"source-{index}": "2" for index in range(500)}
+    count = supersede_dependants(
+        connection,
+        AuditWriter(SystemClock()),
+        objects=objects,
+        sources=sources,
+        clock=SystemClock(),
+        cancellations=DecisionActionCancellations(AuditWriter(SystemClock())),
+    )
+    assert count == 0
+    assert connection._cursor.parameter_counts == [1500, 1500]
