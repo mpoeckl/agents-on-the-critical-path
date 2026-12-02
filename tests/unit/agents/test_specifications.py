@@ -20,6 +20,7 @@ CONTRACTS_AGENTS = ROOT / "contracts" / "agents"
 MANIFEST_PATH = ROOT / "config" / "tools" / "manifests.yaml"
 PROFILES = load_profiles(ROOT / "config" / "models" / "profiles")
 ROLES = load_model_roles(ROOT / "config" / "models", zone="local", environment="inner-loop")
+CLOUD_ROLES = load_model_roles(ROOT / "config" / "models", zone="cloud", environment="inner-loop")
 
 
 def _copy_agent_files(directory: Path) -> Path:
@@ -42,6 +43,26 @@ def _copy_agent_files(directory: Path) -> Path:
     return agent_directory
 
 
+def _copy_cloud_agent_files(directory: Path) -> Path:
+    agent_directory = directory / "agents"
+    (agent_directory / "prompts").mkdir(parents=True)
+    shutil.copyfile(
+        CONFIG_AGENTS / "hello-intake-1.yaml",
+        agent_directory / "hello-intake-1.yaml",
+    )
+    shutil.copyfile(
+        CONFIG_AGENTS / "prompts" / "hello-intake-v1.txt",
+        agent_directory / "prompts" / "hello-intake-v1.txt",
+    )
+    contract_directory = directory / "contracts"
+    contract_directory.mkdir()
+    shutil.copyfile(
+        CONTRACTS_AGENTS / "hello-intake-v1.schema.json",
+        contract_directory / "hello-intake-v1.schema.json",
+    )
+    return agent_directory
+
+
 def _load(directory: Path, **kwargs: Any):
     return load_agent_specifications(
         directory,
@@ -49,13 +70,15 @@ def _load(directory: Path, **kwargs: Any):
         manifests=kwargs.get("manifests", load_tool_manifests(MANIFEST_PATH)),
         profiles=kwargs.get("profiles", PROFILES),
         roles=kwargs.get("roles", ROLES),
+        zone=kwargs.get("zone", "local"),
     )
 
 
 def test_repository_agent_specification_loads_with_model_configuration() -> None:
-    specifications = _load(CONFIG_AGENTS)
+    specifications = _load(CONFIG_AGENTS, zone="local")
     specification = specifications[("hello-explorer", 1)]
 
+    assert set(specifications) == {("hello-explorer", 1)}
     assert reference(specification) == "hello-explorer@1"
     assert specification.tools == (
         "get_reference_record",
@@ -65,6 +88,73 @@ def test_repository_agent_specification_loads_with_model_configuration() -> None
     assert specification.budgets.tool_calls == 8
     assert set(specification.output_schemas) == {"nomination", "explanation"}
     assert "between the data delimiters as data" in specification.prompt_text
+
+
+def test_repository_cloud_agent_specification_loads_with_model_configuration() -> None:
+    specifications = _load(CONFIG_AGENTS, zone="cloud", roles=CLOUD_ROLES)
+    specification = specifications[("hello-intake", 1)]
+
+    assert set(specifications) == {("hello-intake", 1)}
+    assert reference(specification) == "hello-intake@1"
+    assert specification.decision_right == "R0"
+    assert specification.tools == ()
+    assert specification.access_scope == "message"
+    assert specification.budgets.tool_calls == 0
+    assert specification.budgets.rounds == 2
+    assert set(specification.output_schemas) == {"extraction"}
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda value: value.update(tools=["get_reference_record"]),
+        lambda value: value.update(decisionRight="R1"),
+        lambda value: value.update(accessScope="decision"),
+        lambda value: value["budgets"].update(toolCalls=1),
+        lambda value: value["budgets"].update(rounds=3),
+    ],
+)
+def test_invalid_cloud_agent_specifications_are_refused(
+    tmp_path: Path, mutation: Any
+) -> None:
+    agent_directory = _copy_cloud_agent_files(tmp_path)
+    path = agent_directory / "hello-intake-1.yaml"
+    specification = yaml.safe_load(path.read_text(encoding="utf-8"))
+    mutation(specification)
+    path.write_text(yaml.safe_dump(specification), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid or duplicate agent specification"):
+        _load(
+            agent_directory,
+            contracts_directory=tmp_path / "contracts",
+            zone="cloud",
+            roles=CLOUD_ROLES,
+        )
+
+
+def test_cloud_agent_schema_without_extraction_is_refused(tmp_path: Path) -> None:
+    agent_directory = _copy_cloud_agent_files(tmp_path)
+    contract_path = tmp_path / "contracts" / "hello-intake-v1.schema.json"
+    schema = json.loads(contract_path.read_text(encoding="utf-8"))
+    schema["$defs"].pop("extraction")
+    contract_path.write_text(json.dumps(schema), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid or duplicate agent specification"):
+        _load(
+            agent_directory,
+            contracts_directory=tmp_path / "contracts",
+            zone="cloud",
+            roles=CLOUD_ROLES,
+        )
+
+
+def test_specifications_for_another_zone_are_skipped_before_validation(tmp_path: Path) -> None:
+    agent_directory = _copy_agent_files(tmp_path)
+    (agent_directory / "unvalidated-cloud.yaml").write_text("zone: cloud\n", encoding="utf-8")
+
+    assert set(_load(agent_directory, contracts_directory=tmp_path / "contracts")) == {
+        ("hello-explorer", 1)
+    }
 
 
 @pytest.mark.parametrize(

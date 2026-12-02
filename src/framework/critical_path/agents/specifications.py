@@ -137,7 +137,7 @@ def _string_list(value: object, *, nonempty: bool) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _read_schema(path: Path) -> dict[str, Any]:
+def _read_schema(path: Path, *, zone: str) -> dict[str, Any]:
     try:
         schema = json.loads(path.read_text(encoding="utf-8"))
         if (
@@ -150,7 +150,10 @@ def _read_schema(path: Path) -> dict[str, Any]:
         if not isinstance(definitions, dict):
             raise ValueError
         output_schemas: dict[str, dict[str, Any]] = {}
-        for name in ("nomination", "explanation"):
+        names = ("extraction",) if zone == "cloud" else ("nomination", "explanation")
+        if zone == "cloud" and set(definitions) != {"extraction"}:
+            raise ValueError
+        for name in names:
             member = definitions.get(name)
             if (
                 not isinstance(member, dict)
@@ -186,19 +189,26 @@ def load_agent_specifications(
     manifests: ToolManifests,
     profiles: Mapping[str, ClientProfile] | None = None,
     roles: Mapping[str, ModelRole] | None = None,
+    zone: str = "local",
 ) -> dict[tuple[str, int], AgentSpecification]:
-    """Load released agent specifications and enforce their manifest and model bounds."""
+    """Load zone-specific released agents under sections 4.5, 4.6 and 4.16."""
+    if not isinstance(zone, str) or zone not in {"local", "cloud"}:
+        raise ValueError("Invalid agent specification zone")
     specifications: dict[tuple[str, int], AgentSpecification] = {}
     root = Path(directory)
     for path in sorted(root.glob("*.yaml")):
         try:
             raw = load_yaml(path)
-            if not isinstance(raw, dict) or set(raw) != _SPECIFICATION_FIELDS:
+            if not isinstance(raw, dict):
+                raise ValueError
+            if raw.get("zone") in {"local", "cloud"} and raw["zone"] != zone:
+                continue
+            if set(raw) != _SPECIFICATION_FIELDS:
                 raise ValueError
             agent = raw["agent"]
             version = raw["version"]
             decision_right = raw["decisionRight"]
-            zone = raw["zone"]
+            specification_zone = raw["zone"]
             model_role = raw["modelRole"]
             prompt = raw["prompt"]
             output_schema = raw["outputSchema"]
@@ -208,7 +218,7 @@ def load_agent_specifications(
                 or not _positive_integer(version)
                 or path.name != f"{agent}-{version}.yaml"
                 or decision_right not in _RIGHTS
-                or zone not in {"local", "cloud"}
+                or specification_zone != zone
                 or not isinstance(model_role, str)
                 or not _IDENTIFIER.fullmatch(model_role)
                 or not isinstance(prompt, str)
@@ -219,17 +229,33 @@ def load_agent_specifications(
                 or not raw["purpose"].strip()
                 or not isinstance(raw["evaluationSet"], str)
                 or not raw["evaluationSet"].strip()
-                or raw["accessScope"] != "decision"
+                or raw["accessScope"] != ("message" if zone == "cloud" else "decision")
+                or (zone == "cloud" and decision_right != "R0")
             ):
                 raise ValueError
             budgets_raw = raw["budgets"]
             if (
                 not isinstance(budgets_raw, dict)
                 or set(budgets_raw) != _BUDGET_FIELDS
-                or any(not _positive_integer(value) for value in budgets_raw.values())
+                or any(
+                    not _positive_integer(value)
+                    for name, value in budgets_raw.items()
+                    if not (zone == "cloud" and name == "toolCalls")
+                )
+                or (
+                    zone == "cloud"
+                    and (
+                        not isinstance(budgets_raw["toolCalls"], int)
+                        or isinstance(budgets_raw["toolCalls"], bool)
+                        or budgets_raw["toolCalls"] != 0
+                        or budgets_raw["rounds"] not in {1, 2}
+                    )
+                )
             ):
                 raise ValueError
-            tools = _string_list(raw["tools"], nonempty=True)
+            tools = _string_list(raw["tools"], nonempty=zone == "local")
+            if zone == "cloud" and tools:
+                raise ValueError
             if any(
                 tool not in manifests.tools
                 or manifests.tools[tool] not in manifests.decision_rights[decision_right]
@@ -239,13 +265,18 @@ def load_agent_specifications(
             triggers = _string_list(raw["secondRoundTriggers"], nonempty=False)
             if any(trigger != "no_feasible_option" for trigger in triggers):
                 raise ValueError
+            if zone == "cloud" and triggers:
+                raise ValueError
 
             prompt_path = root / "prompts" / f"{prompt}.txt"
             prompt_text = prompt_path.read_text(encoding="utf-8")
             if not prompt_text or not prompt_text.strip() or len(prompt_text) > 20000:
                 raise ValueError
-            schema = _read_schema(Path(contracts_directory) / f"{output_schema}.schema.json")
-            member_schemas = {name: schema["$defs"][name] for name in ("nomination", "explanation")}
+            schema = _read_schema(
+                Path(contracts_directory) / f"{output_schema}.schema.json", zone=zone
+            )
+            member_names = ("extraction",) if zone == "cloud" else ("nomination", "explanation")
+            member_schemas = {name: schema["$defs"][name] for name in member_names}
             if profiles is not None and roles is not None:
                 role = roles.get(model_role)
                 if role is None or role.zone != zone:
@@ -264,7 +295,7 @@ def load_agent_specifications(
                 version=version,
                 purpose=raw["purpose"],
                 decision_right=decision_right,
-                zone=zone,
+                zone=specification_zone,
                 model_role=model_role,
                 prompt=prompt,
                 output_schema=output_schema,

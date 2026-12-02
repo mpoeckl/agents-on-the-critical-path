@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:hello-intake:1",
+  "$ref": "#/$defs/extraction",
+  "$defs": {
+    "extraction": {
+      "type": "object",
+      "properties": {
+        "references": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 255},
+          "minItems": 1,
+          "maxItems": 10
+        },
+        "note": {"type": "string", "maxLength": 2000}
+      },
+      "required": ["references", "note"],
+      "additionalProperties": false
+    }
+  }
+}

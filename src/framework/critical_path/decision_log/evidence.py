@@ -29,6 +29,7 @@ class EvidenceKind(StrEnum):
     READBACK = "readback"
     EXCHANGE_MESSAGE = "exchange-message"
     DECISION_RECORD = "decision-record"
+    SCREENING_RESULT = "screening-result"
 
 
 @dataclass(frozen=True, slots=True)
