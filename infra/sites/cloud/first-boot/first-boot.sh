@@ -20,6 +20,8 @@ trap 'printf "first-boot: %s failed\n" "$step" >&3' ERR
 mkdir -p "${root}/run"
 work="$(mktemp -d "${root}/run/critical-path.XXXXXXXX")"
 export KUBECONFIG="${root}/etc/rancher/k3s/k3s.yaml"
+export AZURE_CONFIG_DIR="$work/azure"
+mkdir -m 700 "$AZURE_CONFIG_DIR"
 
 start() {
   step="$1"
@@ -76,7 +78,9 @@ apt-get install -y --no-install-recommends ca-certificates curl gnupg iptables z
 curl --fail --silent --show-error --location --retry 3 \
   https://packages.microsoft.com/keys/microsoft.asc -o "$work/microsoft.asc"
 gpg --show-keys --with-colons "$work/microsoft.asc" >"$work/key-info"
-grep -q '^fpr:::::::::BC528686B50D79E339D3721CEB3E94ADBE1229CF:' "$work/key-info"
+mapfile -t fingerprints < <(awk -F: '$1 == "fpr" {print $10}' "$work/key-info")
+[ "${#fingerprints[@]}" -eq 1 ]
+[ "${fingerprints[0]}" = BC528686B50D79E339D3721CEB3E94ADBE1229CF ]
 install -d -m 755 "${root}/etc/apt/keyrings" "${root}/etc/apt/sources.list.d"
 gpg --dearmor <"$work/microsoft.asc" >"${root}/etc/apt/keyrings/microsoft.gpg"
 chmod 644 "${root}/etc/apt/keyrings/microsoft.gpg"
