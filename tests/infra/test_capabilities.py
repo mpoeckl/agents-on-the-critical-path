@@ -110,6 +110,7 @@ def _manifest_roots(root: Path) -> list[Path]:
         path.parent
         for path in root.rglob("kustomization.yaml")
         if "components" not in path.relative_to(root).parts
+        and yaml.safe_load(path.read_text(encoding="utf-8")).get("kind") == "Kustomization"
     )
 
 
