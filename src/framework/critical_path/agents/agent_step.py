@@ -575,6 +575,14 @@ def second_round(
         or isinstance(rounds_used, bool)
     ):
         return []
+    excluded_options = {
+        option["optionId"]
+        for option in evaluated_options
+        if isinstance(option, dict) and isinstance(option.get("optionId"), str)
+    }
+    if not (_candidate_option_ids(state) - excluded_options):
+        state["agentRoundActive"] = False
+        return []
     if rounds_used >= specification.budgets.rounds:
         _budget_stop(state, ports)
     rule_results = [
@@ -607,11 +615,7 @@ def second_round(
         messages,
         interaction_hashes,
         load_candidates=False,
-        excluded_options={
-            option["optionId"]
-            for option in evaluated_options
-            if isinstance(option, dict) and isinstance(option.get("optionId"), str)
-        },
+        excluded_options=excluded_options,
     )
     _apply_nominations(
         state,

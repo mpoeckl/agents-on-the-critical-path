@@ -583,3 +583,22 @@ def test_second_round_calls_model_when_only_tool_budget_was_used() -> None:
     assert len(second_round(state, DEFINITION, specification, ports)) == 1
     assert len(model.requests) == 3
     assert len(ports.tools.workflow) == 1
+
+
+def test_second_round_without_remaining_options_makes_no_call_or_budget_charge() -> None:
+    model = ScriptedModel()
+    model.queue(Content("done"), Content(_nomination()))
+    tools = Tools()
+    tools.candidates = tools.candidates[:1]
+    ports = _ports(model, tools=tools)
+    state = _state()
+    explore(state, DEFINITION, SPECIFICATION, ports, data={})
+    state["options"][0]["feasible"] = False
+    before = json.loads(json.dumps(state))
+    switch_calls = ports.switch.calls
+
+    assert second_round(state, DEFINITION, SPECIFICATION, ports) == []
+
+    assert state == before
+    assert ports.switch.calls == switch_calls
+    assert len(model.requests) == 2
