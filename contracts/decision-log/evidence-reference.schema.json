@@ -18,7 +18,8 @@
         "handoff-record",
         "readback",
         "exchange-message",
-        "decision-record"
+        "decision-record",
+        "screening-result"
       ]
     },
     "dataClass": {

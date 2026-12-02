@@ -1,0 +1,17 @@
+agent: hello-intake
+version: 1
+purpose: Extract references and a neutral note from a partner message.
+decisionRight: R0
+zone: cloud
+modelRole: extraction
+prompt: hello-intake-v1
+outputSchema: hello-intake-v1
+tools: []
+budgets:
+  toolCalls: 0
+  rounds: 2
+  wallClockSeconds: 60
+  tokens: 4000
+secondRoundTriggers: []
+accessScope: message
+evaluationSet: hello-intake-v1

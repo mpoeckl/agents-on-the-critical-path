@@ -1,0 +1,4 @@
+{
+  "references": ["request-123", "document-456"],
+  "note": "The message refers to a request and a supporting document."
+}
