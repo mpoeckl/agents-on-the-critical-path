@@ -5,7 +5,7 @@ The only path between the zones; opens every connection to the exchange queues.
 | Item | Value |
 | --- | --- |
 | Zone | Local |
-| May call | Send to local-to-cloud queues; Receive from cloud-to-local queues; Outbox and inbox tables; Released references (read); Decision log (append, its event types) |
+| May call | Send to `l2c` queues; receive from `c2l` queues; outbox and inbox tables; partner-request state from cloud reports; released references (read); decision log (append, its event types) |
 | Must not call | Any other Azure resource; Local resources other than its tables and the decision log |
 | Guidance | [Zone exchange](../../../docs/07-zone-exchange.md) |
 
@@ -22,8 +22,7 @@ The gateway runs three independent workers:
 - Dispatch sends the local outbox with schema validation and release contracts,
   using a database dispatcher lease and an instance holder `boundary-gateway-<uuid>`.
   Ordering is per session, not across queues or sessions. The last dispatch pass
-  stores its oldest pending age in `app.state.oldest_pending_seconds`; binding this
-  value to telemetry is deferred to M5-17.
+  stores its oldest pending age in `app.state.oldest_pending_seconds`.
 - Receipt visits every cloud-to-local queue in the catalogue, taking the next
   available session where sessions are enabled. It commits the labelled inbox
   entry, evidence and audit record before completing the message. A crash between
@@ -98,9 +97,9 @@ recorded reason. A refused inbound message is dead-lettered on its queue with th
 outcome code as its reason. Its content stays only in that dead-letter queue for
 platform operations; refusal evidence and logs contain no message content.
 A duplicate is completed without effect and recorded as `exchange.duplicate`.
-Each refusal appends its audit record and reaches the app's single security
-function with the event type and outcome code only. M5-17 binds this signal to
-telemetry.
+Each refusal appends its audit record and emits the content-free security signal
+with the event type and outcome code only. Inbox dead letters emit a content-free
+operations alert with the event type only.
 
 When the link, private endpoint or token renewal is unavailable, the failed pass
 logs only its operation and error class and retries after its interval. Outbound

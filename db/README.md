@@ -61,6 +61,24 @@ M4 migrations `0021` to `0025` add the agent-specific rights:
   `model.changed`, `budget.exhausted`, `output.invalid` and `citations.failed`
   audit events.
 
+M5 local migrations `0026` and `0027` add the exchange outbox, released-reference
+and dispatcher-lease tables, plus cloud report storage and the restricted cloud
+event catalogue. `workflow-host` and `decision-service` can insert outbox entries
+and released references; `boundary-gateway` reads those records, updates only
+outbox delivery fields, reads released references, and owns the dispatcher lease.
+It can insert and update cloud reports, while the database permits it to append
+only the registered cloud report event types.
+
+Cloud migrations `0001` to `0005` create the append-only cloud ledger, writer
+catalogue and evidence procedures (`0001`); relay inbox, outbox and leases with
+per-column permissions (`0002`); partner messages, requests, transitions and
+notification requests with partner-partition access (`0003`); notification
+delivery update rights (`0004`); and the `budget.exhausted` writer registration
+for cloud `workflow-host` (`0005`). The cloud relay can receive from `l2c` and
+send to `c2l`, but partner and notification services receive no queue rights.
+Cloud intake can read and update partner messages and append only its assigned
+cloud-ledger event types.
+
 Commands lock the case row first and the decision row second with `UPDLOCK,
 HOLDLOCK`, retaining both locks until the state change, audit records and events
 commit together. The event sequencer uses an exclusive application lock to assign

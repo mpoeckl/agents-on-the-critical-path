@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 
+from opentelemetry import _logs
 from opentelemetry._logs import SeverityNumber
 from opentelemetry.sdk._logs import LoggerProvider
 
@@ -23,4 +24,22 @@ def log(
         severity_number=severity,
         body=code,
         attributes=filtering.attributes(fields),
+    )
+
+
+def security_signal(event_type: str, outcome: str) -> None:
+    """Emit a content-free security signal for a refusal or screening hold (sections 7.1, 6.7)."""
+    _logs.get_logger("critical_path").emit(
+        severity_number=SeverityNumber.WARN,
+        body="cp.event",
+        attributes={"cp.event_type": event_type, "cp.outcome": outcome},
+    )
+
+
+def operations_alert(event_type: str) -> None:
+    """Emit a content-free operations alert (sections 6.7 and 9.8)."""
+    _logs.get_logger("critical_path").emit(
+        severity_number=SeverityNumber.WARN,
+        body="cp.event",
+        attributes={"cp.event_type": event_type},
     )

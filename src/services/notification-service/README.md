@@ -5,7 +5,7 @@ Tells a person that a decision waits, with a link and no content.
 | Item | Value |
 | --- | --- |
 | Zone | Cloud |
-| May call | Notification requests in the exchange store; Microsoft Graph send permissions |
+| May call | Send Teams activity feed notifications and e-mail, containing a link only, through Microsoft Graph |
 | Must not call | Mailbox content; Decision content |
 | Guidance | [Building blocks](../../../docs/03-logical-architecture.md#34-building-blocks) |
 

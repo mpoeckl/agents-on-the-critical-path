@@ -1,4 +1,5 @@
 import math
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 from critical_path.agents.execution import _record_model_run_metrics
 from critical_path.core.canonical import canonical_json
 from critical_path.core.ids import IdPrefix, is_generated_id, new_id
+from critical_path.exchange.outbox import record_release_refusal
 from critical_path.models import (
     ModelCallError,
     create_chat_model,
@@ -29,10 +31,12 @@ from critical_path.telemetry.exporters import (
     FilteringMetricExporter,
     FilteringSpanExporter,
 )
-from critical_path.telemetry.logging import log
+from critical_path.telemetry import logging as telemetry_logging
+from critical_path.telemetry.logging import log, operations_alert, security_signal
 from critical_path.telemetry.setup import _LogCorrelation, _SpanCorrelation, configure
 from opentelemetry import baggage, propagate
 from opentelemetry.context import Context
+from opentelemetry._logs import SeverityNumber
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
@@ -47,6 +51,10 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Status, StatusCode
+from boundary_gateway.app import _dead_letter_alert as boundary_dead_letter_alert
+from boundary_gateway.app import _security_event as boundary_security_event
+from exchange_relay.app import _dead_letter_alert as relay_dead_letter_alert
+from exchange_relay.app import _security_event as relay_security_event
 
 from tests.model_double import Content, Refusal, ScriptedModel
 
@@ -140,6 +148,84 @@ def test_filtered_spans_and_logs(filtering: tuple[Filter, InMemoryMetricReader])
     data = reader.get_metrics_data()
     assert data is not None
     assert data.resource_metrics[0].scope_metrics[0].metrics[0].data.data_points[0].value > 0
+
+
+def test_security_and_operations_signals_are_content_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exporter = InMemoryLogRecordExporter()
+    provider = LoggerProvider(shutdown_on_exit=False)
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    monkeypatch.setattr(telemetry_logging._logs, "get_logger", provider.get_logger)
+
+    def assert_one(call: Callable[[], None], expected: dict[str, str]) -> None:
+        before = len(exporter.get_finished_logs())
+        call()
+        records = exporter.get_finished_logs()
+        assert len(records) == before + 1
+        record = records[-1].log_record
+        assert record.severity_number == SeverityNumber.WARN
+        assert record.body == "cp.event"
+        assert dict(record.attributes or {}) == expected
+
+    class _Connection:
+        def cursor(self) -> object:
+            return object()
+
+        def commit(self) -> None:
+            pass
+
+        def rollback(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    class _Writer:
+        def append(self, cursor: object, record: object) -> None:
+            pass
+
+    calls: list[tuple[Callable[[], None], dict[str, str]]] = [
+        (
+            lambda: security_signal("exchange.refused", "refused:envelope"),
+            {"cp.event_type": "exchange.refused", "cp.outcome": "refused:envelope"},
+        ),
+        (
+            lambda: operations_alert("exchange.dead-lettered"),
+            {"cp.event_type": "exchange.dead-lettered"},
+        ),
+        (
+            lambda: relay_security_event("exchange.refused", "refused:envelope"),
+            {"cp.event_type": "exchange.refused", "cp.outcome": "refused:envelope"},
+        ),
+        (
+            lambda: boundary_security_event("exchange.refused", "refused:envelope"),
+            {"cp.event_type": "exchange.refused", "cp.outcome": "refused:envelope"},
+        ),
+        (
+            relay_dead_letter_alert,
+            {"cp.event_type": "exchange.dead-lettered"},
+        ),
+        (
+            boundary_dead_letter_alert,
+            {"cp.event_type": "exchange.dead-lettered"},
+        ),
+        (
+            lambda: record_release_refusal(
+                _Connection,
+                _Writer(),  # type: ignore[arg-type]
+                unit="workflow-host",
+                outcome="refused:release-recipient",
+                correlation_id=new_id(IdPrefix.CORRELATION),
+            ),
+            {"cp.event_type": "release.refused", "cp.outcome": "refused:release-recipient"},
+        ),
+    ]
+    try:
+        for call, expected in calls:
+            assert_one(call, expected)
+    finally:
+        provider.shutdown()
 
 
 class _MetricSink(MetricExporter):

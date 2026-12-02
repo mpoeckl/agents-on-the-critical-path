@@ -16,6 +16,12 @@ Build a member with `docker build -f src/services/Dockerfile --build-arg SERVICE
 | [`notification-service`](notification-service/README.md) | Cloud | Notifications with links only |
 | [`evaluation-runner`](evaluation-runner/README.md) | Local | Evaluation against the rules-only flow |
 
+M5's cloud units include `exchange-relay`, `partner-exchange`, `notification-service`
+and the cloud instance of `workflow-host` for `hello-intake`. Exchange refusals and
+screening holds emit the shared content-free OpenTelemetry security signal:
+`cp.event` with the event type and outcome only. Dead-letter alerts use the same
+fixed body with the event type only.
+
 ---
 
 Reviewed and curated with the help of AI.

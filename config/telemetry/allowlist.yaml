@@ -55,6 +55,10 @@ span_names:
   - POST /internal/v1/source-changes
   - POST /internal/v1/tools/{tool}
   - POST /internal/v1/validations
+  - POST /partner/v1/messages
+  - GET /partner/v1/messages/{messageId}
+  - GET /partner/v1/requests
+  - POST /partner/v1/requests/{requestRef}/responses
 log_bodies:
   - cp.event
   - cp.error
@@ -153,12 +157,20 @@ attributes:
     type: string
     values:
       - agent-step-off
+      - attack-detected
       - authentication-failed
       - budget-exhausted
       - called
       - citations-failed
+      - created
+      - dead-lettered
+      - duplicate
+      - exchange-unavailable
+      - expired
+      - held
       - forbidden
       - invalid-arguments
+      - lock-lost
       - model-rejected
       - model-refused
       - model-timeout
@@ -171,16 +183,36 @@ attributes:
       - output-truncated
       - proposal
       - proposal-incomplete
+      - passed
+      - received
       - r3-off
       - refused:checkpoint-not-json
       - refused:configuration
       - refused:database-error
       - refused:data-class
+      - refused:envelope
+      - refused:expired
+      - refused:future-time
       - refused:invalid-arguments
       - refused:manifest
+      - refused:message-conflict
+      - refused:queue-direction
+      - refused:queue-type
+      - refused:release-class
+      - refused:release-combination
+      - refused:release-contract
+      - refused:release-field
+      - refused:release-recipient
+      - refused:release-reference
+      - refused:release-value
+      - refused:release-volume
+      - refused:request-closed
       - refused:run-ended
       - refused:run-submitted
       - refused:unlabelled-run
+      - refused:schema
+      - refused:unknown-request
+      - refused:unknown-type
       - registration-unavailable
       - requested
       - rules-failed
@@ -191,6 +223,7 @@ attributes:
       - source-unavailable
       - state-conflict
       - tools-unavailable
+      - unmatched
       - units-differ
       - validation
       - validation-unavailable
@@ -206,7 +239,9 @@ attributes:
       - test-model-first
       - test-model-second
   cp.rule_set: {type: string, values: []}
-  cp.prompt: {type: string, values: [hello-explorer-v1]}
+  cp.prompt:
+    type: string
+    values: [hello-explorer-v1, hello-explorer-v2, hello-intake-v1]
   cp.decision_type: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}$'}
   cp.duration: {type: number}
   cp.count: {type: integer}
@@ -265,6 +300,10 @@ attributes:
       - /internal/v1/source-changes
       - /internal/v1/tools/{tool}
       - /internal/v1/validations
+      - /partner/v1/messages
+      - /partner/v1/messages/{messageId}
+      - /partner/v1/requests
+      - /partner/v1/requests/{requestRef}/responses
   http.request.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
   http.response.status_code: {type: integer, minimum: 100, maximum: 599}
   http.method: {type: string, values: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]}
