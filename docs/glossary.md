@@ -18,7 +18,7 @@
 | Capability contract | The inputs with their accepted sources, method and owner, output, not-assessable behaviour and tests of a deterministic capability |
 | Case | One issue that the solution works on; it can span several runs and decisions |
 | Case family | A case with its twins, paraphrases and translations; it belongs wholly to the development or the held-out set |
-| Client profile | The operation, JSON Schema subset and tool call setting of a model role |
+| Client profile | The operation, JSON Schema subset, tool call setting and accepted request parameters of a model role |
 | Cloud site | A local-zone site in Azure created by the `cloud` site adapter; the Tier A test site and an environment for development |
 | Cloud zone | The hosting zone in an Azure region for the exchange with partners and for data classes released for the cloud |
 | Commit | The entry of a binding change by a person in the system of record's own interface |
