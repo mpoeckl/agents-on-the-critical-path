@@ -107,8 +107,11 @@ module keyVault 'br/public:avm/res/key-vault/vault:0.9.0' = {
     ]
     location: location
     name: 'kv-${namePrefix}-${suffix}'
+    // Azure Resource Manager creates the signing keys and writes the pull token secret through
+    // the vault's firewall as a trusted Azure service; authorisation still applies to every caller,
+    // and public network access stays disabled.
     networkAcls: {
-      bypass: 'None'
+      bypass: 'AzureServices'
       defaultAction: 'Deny'
     }
     privateEndpoints: [
