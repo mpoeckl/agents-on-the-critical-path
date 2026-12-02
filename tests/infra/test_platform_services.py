@@ -89,13 +89,13 @@ def module_template(resources: list[dict[str, Any]], name: str) -> dict[str, Any
 
 def module_values(parameter: dict[str, Any]) -> list[Any]:
     """Values of a module parameter: its literal list, or the input of its copy loop."""
-    if "value" in parameter:
-        value = parameter["value"]
-        return value if isinstance(value, list) else [value]
-    loops = parameter["copy"]
-    assert len(loops) == 1
-    assert loops[0]["name"] == "value"
-    return [loops[0]["input"]]
+    if "copy" in parameter:
+        loops = parameter["copy"]
+        assert len(loops) == 1
+        assert loops[0]["name"] == "value"
+        return [loops[0]["input"]]
+    value = parameter["value"]
+    return value if isinstance(value, list) else [value]
 
 
 def platform_test_parameters() -> dict[str, Any]:
