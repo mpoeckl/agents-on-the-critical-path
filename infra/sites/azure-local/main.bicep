@@ -32,6 +32,7 @@ param nodePoolLabels {
   app: nodeLabel
   gpu: nodeLabel
 }
+@minLength(1)
 param arcNetworkingExtensionVersion string
 param k8sRuntimeFpaObjectId string
 param loadBalancerAddresses string[]

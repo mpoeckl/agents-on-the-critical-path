@@ -94,6 +94,7 @@ def test_networking_and_sql(template: dict[str, Any]) -> None:
     network = _module_params(template, "arcNetworking")
     assert network["extensionType"] == "microsoft.arcnetworking"
     assert network["version"] == "[parameters('arcNetworkingExtensionVersion')]"
+    assert template["parameters"]["arcNetworkingExtensionVersion"]["minLength"] == 1
     assert network["configurationSettings"]["k8sRuntimeFpaObjectId"] == (
         "[parameters('k8sRuntimeFpaObjectId')]"
     )
@@ -126,6 +127,7 @@ def test_contract_and_example_variables(
     assert site["identityMode"] == "certificate"
     assert site["gatewayClass"] == "istio"
     assert "controlPlaneIp" in site["apiServerPrefix"] and "/32" in site["apiServerPrefix"]
+    assert "sqlHostName" in site["sqlEndpoint"] and ",1433" in site["sqlEndpoint"]
     assert _module_params(template, "clusterConfiguration")["site"] == "[variables('site')]"
     assert set(template["outputs"]) == {
         "clusterResourceId",
@@ -156,6 +158,14 @@ def test_contract_and_example_variables(
         "sqlAuthentication": "sql-login",
         "apiServerPrefix": f"{example['controlPlaneIp']}/32",
     }
+    for key in evaluated_site.keys() - {
+        "gatewayClass",
+        "identityMode",
+        "sqlEndpoint",
+        "sqlAuthentication",
+        "apiServerPrefix",
+    }:
+        assert site[key] == f"[parameters('{key}')]"
     contract = _build(bicep, ROOT / "infra/local-zone/contract.bicep")
     expressions = next(
         function["members"]["siteVariables"]["output"]["value"]
