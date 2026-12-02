@@ -133,9 +133,11 @@ identifier and version.
 ## Exchange
 
 `critical_path.exchange.inbox` receives messages with their source, label, session
-and processing state. Its transactional fence serialises claims, leases support
-bounded retries, and exhausted entries are dead-lettered rather than silently
-discarded.
+and processing state. A claim takes the oldest due entry of a session under a
+renewable lease, so that the entries of a session are processed in order; the
+completion is fenced on the received state in the transaction of its effect; failed
+entries are retried with back-off and dead-lettered after the attempt limit rather
+than silently discarded.
 
 ## Agents
 
@@ -154,8 +156,9 @@ HTTPS service client for reads, change-feed polling, read-back and reference
 validation. Reads always carry the supplied `AccessScope`; the connector host
 validates the service token and enforces that scope. Read-back matching uses
 either a hand-off reference or an object and time window, never proposed values.
-Change batches carry their label and opaque end reference; consumers receive a
-whole batch before persisting its feed position.
+Each change carries the label of the changed record and, for the commit of a
+hand-off, its reference; a batch ends with an opaque position, and consumers receive
+a whole batch before they store that position.
 
 `digests.generate_digest(cursor)` returns a database ledger digest. Store each
 digest outside the database through the `DigestStore` interface: `FileDigestStore`

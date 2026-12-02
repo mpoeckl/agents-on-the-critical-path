@@ -24,8 +24,10 @@ hand-offs that it creates.
 Inbox integration tests use a unique source, claim only that source and move
 every received entry to `applied`, `rejected` or `dead-lettered` before finishing.
 
-Because integration tests share one database, each test also uses unique run
-requests for its own cases, and removes checkpoints with the recorded outcome.
+Because integration tests share one database, each test also drives the runs of
+its own cases (`process_run_requests` with `case_ids`) and asserts only on them,
+because earlier tests leave run requests behind, and removes checkpoints with the
+recorded outcome.
 Change-feed tests start at the head position; configuration releases include a
 test-specific identifier. Evaluation runs use their own object IDs, apply inbox
 entries at receipt, and create neither approvals nor actions. Tests restore

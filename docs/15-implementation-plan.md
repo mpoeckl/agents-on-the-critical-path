@@ -79,6 +79,8 @@ agents-on-the-critical-path/
 └── LICENSE                        MIT License
 ```
 
+The tree shows the complete layout; each folder is added with the milestone that first needs it ([section 15.8](#158-milestones)).
+
 ## 15.4 Framework packages
 
 | Package | Responsibility |

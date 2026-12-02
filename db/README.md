@@ -36,8 +36,8 @@ M3 adds the following operational-store permissions:
   `decision-service` reads the recorded trigger.
 - `tool-gateway` reads the run's case scope and recorded input labels. It appends
   the labels of its tool results in the same transaction as the result evidence.
-- `workflow-host` reads and writes workflow cases and checkpoints, and reads and
-  updates object watermarks and feed positions. `decision-service` records and reads
+- `workflow-host` reads and writes workflow cases and checkpoints, and reads,
+  inserts and updates object watermarks and feed positions. `decision-service` records and reads
   configuration releases.
 - `evaluation-runner` has its own role. It can write evaluation cases, inbox entries,
   case triggers, run outcomes, traces and decision events, and use the audit and
