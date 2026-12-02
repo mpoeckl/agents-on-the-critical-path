@@ -12,7 +12,8 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] && [ -z "$cases" ] || { echo "Invalid cases."; exit 1; }
       cases="$2"
       IFS=, read -r -a case_ids <<< "$cases"
-      [ "${#case_ids[@]}" -le 8 ] && [[ "$cases" != ,* && "$cases" != *, && "$cases" != *,,* ]] || { echo "Invalid cases."; exit 1; }
+      [ "${#case_ids[@]}" -gt 0 ] && [ "${#case_ids[@]}" -le 8 ] &&
+        [[ "$cases" != ,* && "$cases" != *, && "$cases" != *,,* ]] || { echo "Invalid cases."; exit 1; }
       for case_id in "${case_ids[@]}"; do
         [[ "$case_id" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || { echo "Invalid case ID."; exit 1; }
       done

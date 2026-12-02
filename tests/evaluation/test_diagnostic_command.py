@@ -34,6 +34,7 @@ def fake_commands(tmp_path: Path) -> dict[str, str]:
         ["--cases", "Bad"],
         ["--cases", "a,b,c,d,e,f,g,h,i"],
         ["--cases", "a,,b"],
+        ["--cases", ""],
         ["--repeats", "0"],
         ["--repeats", "6"],
         ["--repeats", "1x"],
