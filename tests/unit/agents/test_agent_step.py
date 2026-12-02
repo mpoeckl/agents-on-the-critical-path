@@ -207,6 +207,7 @@ def test_tool_loop_returns_gateway_records_as_data_and_nominates_provider_values
         Content(_nomination("option-a", "source-guidance")),
     )
     tools = Tools()
+    tools.records.insert(0, _record("source-case"))
     ports = _ports(model, tools=tools)
     state = _state()
 
