@@ -106,25 +106,35 @@ def workflow_services(
                 "CONTRACTS_DIRECTORY": str(contracts),
             }
             with patch.dict(os.environ, environment):
-                decision_app = create_decision_service_app()
-                decision_app.state.connection_factory = unit_sql_connections["decision-service"]
-                decision_app.state.service_validator = UnitServiceValidator()
-                decision_app.state.run_token_keys = run_token_keys
-                decision_app.state.decision_types = load_decision_types(
-                    config_root / "decision-types", contracts
-                )
-                decision_app.state.contracts_dir = contracts
-                decision_test_client = TestClient(decision_app, base_url="https://decision-service")
-                stack.callback(decision_test_client.close)
-
+                decision_types = load_decision_types(config_root / "decision-types", contracts)
+                rule_sets = load_rule_sets(config_root / "rule-sets")
                 gateway_app = create_tool_gateway_app(
                     service_validator=UnitServiceValidator(),
                     run_keys=run_token_keys,
                 )
                 gateway_app.state.connection_factory = unit_sql_connections["tool-gateway"]
                 gateway_app.state.connector_client = connector_client_for("tool-gateway")
+                agents = gateway_app.state.agents
+                definitions = load_workflow_definitions(
+                    config_root / "workflows",
+                    decision_types=decision_types,
+                    rule_sets=rule_sets,
+                    tools=gateway_app.state.tools,
+                    agents=agents,
+                )
                 gateway_test_client = TestClient(gateway_app, base_url="https://tool-gateway")
                 stack.callback(gateway_test_client.close)
+
+                decision_app = create_decision_service_app()
+                decision_app.state.connection_factory = unit_sql_connections["decision-service"]
+                decision_app.state.service_validator = UnitServiceValidator()
+                decision_app.state.run_token_keys = run_token_keys
+                decision_app.state.decision_types = decision_types
+                decision_app.state.workflows = definitions
+                decision_app.state.agents = agents
+                decision_app.state.contracts_dir = contracts
+                decision_test_client = TestClient(decision_app, base_url="https://decision-service")
+                stack.callback(decision_test_client.close)
 
             token_file = tmp_path / f"workflow-services-{unit}-{uuid4().hex}"
             token_file.write_text(unit, encoding="utf-8")
@@ -140,15 +150,9 @@ def workflow_services(
             return WorkflowServices(
                 registration=registration,
                 gateway=gateway,
-                decision_types=load_decision_types(config_root / "decision-types", contracts),
-                rule_sets=load_rule_sets(config_root / "rule-sets"),
-                definitions=load_workflow_definitions(
-                    config_root / "workflows",
-                    decision_types=load_decision_types(config_root / "decision-types", contracts),
-                    rule_sets=load_rule_sets(config_root / "rule-sets"),
-                    tools=gateway_app.state.tools,
-                    agents=gateway_app.state.agents,
-                ),
+                decision_types=decision_types,
+                rule_sets=rule_sets,
+                definitions=definitions,
                 connection_factory=unit_sql_connections[unit],
             )
 

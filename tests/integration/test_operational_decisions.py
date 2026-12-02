@@ -43,6 +43,7 @@ from referencing import Registry, Resource
 
 from tests.integration.decision_test_support import (
     ConnectorServiceValidator,
+    agent_specifications,
     record_run_label,
     seed_protocol_record,
 )
@@ -143,6 +144,7 @@ def _submit(
         run_id=run_id,
         submission=submission,
         decision_types=decision_types,
+        agents=agent_specifications(),
         contracts_dir=CONTRACTS,
         writer=AuditWriter(clock),
         clock=clock,
@@ -2245,6 +2247,7 @@ def test_tool_label_waits_for_submission_and_follows_transaction_outcome(
         AuditWriter(clock),
         clock,
         Cancellations(),
+        agent_specifications(),
     )
     started = threading.Event()
 

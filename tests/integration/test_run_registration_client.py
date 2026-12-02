@@ -134,6 +134,8 @@ def test_registration_client_and_run_outcomes(
         for field in ("decisionId", "runId", "version", "contentHash", "label", "status"):
             submission.pop(field, None)
         submission["versions"].pop("agent", None)
+        submission["versions"].pop("prompt", None)
+        submission["versions"].pop("model", None)
         submission["inputSnapshot"] = {
             "hash": _SNAPSHOT_HASH,
             "baseVersions": [{"object": object_id, "version": "1"}],
