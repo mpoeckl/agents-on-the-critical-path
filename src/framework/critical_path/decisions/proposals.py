@@ -21,6 +21,7 @@ from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases, events, releases, supersession, switches
 from critical_path.decisions.interfaces import ActionCancellations
+from critical_path.decisions.notifications import NotificationSettings, request_notification
 from critical_path.security.labels import DataClass, Label, combine
 
 _OWNED = {"decisionId", "runId", "version", "label", "contentHash"}
@@ -143,6 +144,7 @@ def submit(
     clock: Clock,
     cancellations: ActionCancellations,
     agents: Mapping[tuple[str, int], object] | None = None,
+    notifications: NotificationSettings | None = None,
 ) -> dict[str, Any]:
     """Submit one version per latest run atomically under sections 4.4 and 5.2."""
     try:
@@ -156,6 +158,7 @@ def submit(
             clock,
             cancellations,
             agents,
+            notifications,
         )
         connection.commit()
         return result
@@ -174,6 +177,7 @@ def _submit(
     clock: Clock,
     cancellations: ActionCancellations,
     agents: Mapping[tuple[str, int], object] | None = None,
+    notifications: NotificationSettings | None = None,
 ) -> dict[str, Any]:
     run = cursor.execute(
         "SELECT case_id, decision_type, decision_id, workflow, agent "
@@ -422,6 +426,17 @@ def _submit(
         unit="decision-service",
         state_sequence=sequence,
     )
+    if feasible and notifications is not None:
+        request_notification(
+            cursor,
+            writer,
+            settings=notifications,
+            decision_id=decision_id,
+            decision_type=config,
+            deadline=deadline,
+            correlation_id=correlation_id,
+            now=now,
+        )
     if not feasible:
         cancellations.cancel_decision(cursor, decision_id, reason="no-supported-option")
         cases.settle(cursor, writer, clock, case_id, "Escalated", "no-supported-option", actor)

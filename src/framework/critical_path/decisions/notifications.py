@@ -8,7 +8,7 @@ from typing import Any
 from opentelemetry import _logs
 from opentelemetry._logs import SeverityNumber
 
-from critical_path.core.clock import utc_timestamp
+from critical_path.core.clock import parse_utc_timestamp, utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log._database import Cursor
 from critical_path.decision_log.records import AuditRecord
@@ -58,7 +58,7 @@ def request_notification(
             source=settings.source,
             correlation_id=correlation_id,
             now=now,
-            expires_at=deadline,
+            expires_at=parse_utc_timestamp(utc_timestamp(deadline)),
         )
     except ContentFreeError as error:
         cursor.execute("ROLLBACK TRANSACTION notification_request")
