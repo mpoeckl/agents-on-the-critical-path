@@ -13,6 +13,10 @@ members = [
     "src/services/evaluation-runner",
     "src/services/tool-gateway",
     "src/services/workflow-host",
+    "src/services/boundary-gateway",
+    "src/services/exchange-relay",
+    "src/services/partner-exchange",
+    "src/services/notification-service",
 ]
 
 [tool.uv.sources]
@@ -23,6 +27,10 @@ action-executor = { workspace = true }
 evaluation-runner = { workspace = true }
 tool-gateway = { workspace = true }
 workflow-host = { workspace = true }
+boundary-gateway = { workspace = true }
+exchange-relay = { workspace = true }
+partner-exchange = { workspace = true }
+notification-service = { workspace = true }
 
 [tool.ruff]
 target-version = "py312"
@@ -56,13 +64,16 @@ markers = [
 
 [dependency-groups]
 dev = [
-    "azure-servicebus>=7.15.0",
     "connector-host",
     "decision-service",
     "action-executor",
     "evaluation-runner",
     "tool-gateway",
     "workflow-host",
+    "boundary-gateway",
+    "exchange-relay",
+    "partner-exchange",
+    "notification-service",
     "jsonschema>=4.26.0",
     "mssql-python>=1.19.0",
     "mypy>=2.4.1",
