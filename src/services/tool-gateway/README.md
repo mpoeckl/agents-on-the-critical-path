@@ -29,6 +29,9 @@ manifest. For agent runs, every call consumes the recorded run budget before man
 argument checks. Tool-call use survives token renewal, and the wall-clock limit starts when
 the run opens. Exhaustion and results outside the model role's data classes are recorded as
 refusals and returned as `409` outcomes.
+In an agent run, if any requested object is absent from the records returned within the run's
+scope, the whole call answers `source-refused`; the gateway records no result label or evidence.
+This keeps the model from distinguishing an object outside its scope from one that does not exist.
 
 `get_reference_record` returns matching source records. `list_hello_options` returns the
 options in those records in deterministic source and option order. Each result includes
