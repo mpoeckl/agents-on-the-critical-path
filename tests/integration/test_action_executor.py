@@ -29,7 +29,7 @@ from critical_path.security.run_tokens import LocalRunTokenKeys
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from tests.integration.decision_test_support import record_run_label
+from tests.integration.decision_test_support import agent_specifications, record_run_label
 
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
@@ -250,6 +250,7 @@ def _submit_first_proposal(
             run_id=run_id,
             submission=proposal,
             decision_types=decision_types,
+            agents=agent_specifications(),
             contracts_dir=CONTRACTS,
             writer=AuditWriter(clock),
             clock=clock,

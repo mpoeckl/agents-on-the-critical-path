@@ -210,6 +210,8 @@ def _submission() -> dict[str, Any]:
     for field in ("decisionId", "runId", "version", "contentHash", "label", "status"):
         submission.pop(field, None)
     submission["versions"].pop("agent", None)
+    submission["versions"].pop("prompt", None)
+    submission["versions"].pop("model", None)
     return submission
 
 

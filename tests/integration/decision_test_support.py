@@ -3,9 +3,28 @@
 import json
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
 
 import mssql_python
+from critical_path.agents.specifications import (
+    AgentSpecification,
+    load_agent_specifications,
+    load_tool_manifests,
+)
 from critical_path.security.service_tokens import ServiceIdentity
+
+
+@lru_cache(maxsize=1)
+def agent_specifications() -> dict[tuple[str, int], AgentSpecification]:
+    """Load released repository agent specifications once for integration tests."""
+    root = Path(__file__).resolve().parents[2]
+    manifests = load_tool_manifests(root / "config" / "tools" / "manifests.yaml")
+    return load_agent_specifications(
+        root / "config" / "agents",
+        contracts_directory=root / "contracts" / "agents",
+        manifests=manifests,
+    )
 
 
 class ConnectorServiceValidator:

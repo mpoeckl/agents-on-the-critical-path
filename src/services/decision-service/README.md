@@ -159,6 +159,12 @@ and `TELEMETRY_ALLOWLIST_PATH` (default `config/telemetry/allowlist.yaml`).
 The collector is the only telemetry exporter.
 `PROBLEM_BASE_URI` optionally changes the base URI for problem types.
 
+Runs use the agent reference and budgets from the released workflow and agent
+specification; run requests cannot supply an agent. The workflow host checks
+the `agentStep` switch before each model call. Proposal versions of agent runs
+record the agent and prompt versions, and the model version when a model call
+contributed to the proposal.
+
 ---
 
 Reviewed and curated with the help of AI.

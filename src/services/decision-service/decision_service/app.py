@@ -14,6 +14,10 @@ import mssql_python
 from critical_path.actions import DecisionActionCancellations
 from critical_path.agents.definitions import load_workflow_definitions
 from critical_path.agents.gateway import GatewayRuleEvaluator, ToolGatewayClient
+from critical_path.agents.specifications import (
+    load_agent_specifications,
+    load_tool_manifests,
+)
 from critical_path.connectors import ConnectorClient
 from critical_path.core.clock import SystemClock
 from critical_path.core.errors import ContentFreeError
@@ -192,27 +196,49 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
             gateway_client.close()
 
 
-def _configuration() -> tuple[dict[tuple[str, int], dict[str, Any]], list[releases.Release], bool]:
+def _configuration() -> tuple[
+    dict[tuple[str, int], dict[str, Any]],
+    list[releases.Release],
+    bool,
+    dict[tuple[str, int], Any],
+    dict[tuple[str, int], Any],
+]:
     root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     directory = Path(os.environ.get("DECISION_TYPES_DIRECTORY", str(root / "decision-types")))
-    if not all(path.is_dir() for path in (directory, root / "rule-sets", root / "workflows")):
-        return {}, [], False
-    try:
-        types = decision_config.load_decision_types(
+    if not all(
+        path.is_dir()
+        for path in (
             directory,
-            Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts")),
+            root / "agents",
+            root / "rule-sets",
+            root / "workflows",
+        )
+    ):
+        return {}, [], False, {}, {}
+    try:
+        contracts = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
+        types = decision_config.load_decision_types(directory, contracts)
+        manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
+        agents = load_agent_specifications(
+            root / "agents",
+            contracts_directory=contracts / "agents",
+            manifests=manifests,
         )
         rule_sets = load_rule_sets(root / "rule-sets")
         workflows = load_workflow_definitions(
-            root / "workflows", decision_types=types, rule_sets=rule_sets
+            root / "workflows",
+            decision_types=types,
+            rule_sets=rule_sets,
+            tools=manifests.tools,
+            agents=agents,
         )
-        return types, releases.releases_of(types, rule_sets, workflows), True
+        return types, releases.releases_of(types, rule_sets, workflows), True, workflows, agents
     except (OSError, ValueError, ContentFreeError):
-        return {}, [], False
+        return {}, [], False, {}, {}
 
 
 def _record_configuration(app: FastAPI) -> bool:
-    types, configuration_releases, valid = _configuration()
+    types, configuration_releases, valid, workflows, agents = _configuration()
     if not valid or app.state.connection_factory is None:
         return False
     connection = None
@@ -241,6 +267,8 @@ def _record_configuration(app: FastAPI) -> bool:
         if connection is not None:
             connection.close()
     app.state.decision_types = types
+    app.state.workflows = workflows
+    app.state.agents = agents
     app.state.recorded_releases = configuration_releases
     return True
 
@@ -269,13 +297,13 @@ def _retained_rule_sets(connection: Any, configuration_releases: list[releases.R
 def _configuration_ready(app: FastAPI) -> bool:
     if not app.state.releases_ready:
         return False
-    _, current, valid = _configuration()
+    _, current, valid, _, _ = _configuration()
     return valid and current == app.state.recorded_releases
 
 
 def create() -> FastAPI:
     """Create routes and readiness checks while allowing a database-free startup."""
-    app_configuration, _, _ = _configuration()
+    app_configuration, _, _, workflow_definitions, agent_specifications = _configuration()
     try:
         key_file = os.environ.get("RUN_TOKEN_PRIVATE_KEY_FILE")
         run_keys = (
@@ -351,6 +379,8 @@ def create() -> FastAPI:
         _database_connection if os.environ.get("DATABASE_CONNECTION_STRING") else None
     )
     app.state.decision_types = app_configuration
+    app.state.workflows = workflow_definitions
+    app.state.agents = agent_specifications
     app.state.releases_ready = False
     app.state.recorded_releases = []
     app.state.run_token_keys = run_keys

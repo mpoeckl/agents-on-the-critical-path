@@ -352,12 +352,12 @@ Screening and delimiting reduce the risk; neither establishes trust or stops eve
 | Budget | Typical use |
 | --- | --- |
 | Tool calls per run | Limits exploration and cost |
-| Rounds per run | One round by default; a second round only on defined triggers |
+| Rounds per run | Agent rounds of exploration and nomination: one by default, a second only on defined triggers. The explanation is not a round |
 | Wall-clock time per run | Keeps the machine path within its response-time target; waiting for people or actions does not count |
 | Tokens per run | Bounds model cost and latency |
 | Cost per case (optional) | Derived from tokens and list prices |
 
-The first exhausted budget stops further model requests and tool calls. The run then presents the options already validated, marked as incomplete, or ends as "no supported option". If no model call is left for the explanation, the workflow uses the fixed text template of the rules-only flow.
+A budget is exhausted when the run needs more of it than is left: a tool call when every tool call of the run is used, a model request when no tokens or no time are left, and a new round when every round is used. A model request without tools needs no tool call, and the exploration ends while the calls that the workflow still needs, such as the call of the candidate provider, are left. The first exhausted budget stops further model requests and tool calls. The run then presents the options already validated, marked as incomplete, or ends as "no supported option". If no model call is left for the explanation, the workflow uses the fixed text template of the rules-only flow.
 
 ## 4.13 Access scope
 
