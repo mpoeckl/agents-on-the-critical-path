@@ -508,6 +508,110 @@ def test_competing_producers_are_serialised(
     admin.rollback()
 
 
+@pytest.mark.parametrize("scenario", ["volume", "reference-conflict", "reference-reuse"])
+def test_snapshot_producer_observes_commits_after_its_snapshot(
+    scenario: str,
+    tmp_path: Path,
+    exchange_case: tuple[ExchangeConfiguration, str],
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    config, source = exchange_case
+    config = exchange_configuration(
+        tmp_path / "snapshot",
+        partner=config.partner,
+        volume_limit=1 if scenario == "volume" else 2,
+    )
+    factory = unit_sql_connections["workflow-host"]
+    snapshot = factory()
+    current = factory()
+    try:
+        snapshot.cursor().execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
+        snapshot.commit()
+        assert _count(snapshot, "ops.outbox_entry", "source", source) == 0
+
+        reference = new_id(IdPrefix.REFERENCE)
+        local_object = new_id(IdPrefix.ACTION)
+        _produce(
+            current,
+            config,
+            source,
+            reference,
+            local_object=local_object,
+            correlation=new_id(IdPrefix.CORRELATION),
+        )
+        current.commit()
+        assert _count(snapshot, "ops.outbox_entry", "source", source) == 0
+
+        attempted_reference = new_id(IdPrefix.REFERENCE) if scenario == "volume" else reference
+        attempted_object = (
+            local_object if scenario == "reference-reuse" else new_id(IdPrefix.ACTION)
+        )
+        if scenario == "reference-reuse":
+            _produce(
+                snapshot,
+                config,
+                source,
+                attempted_reference,
+                local_object=attempted_object,
+                correlation=new_id(IdPrefix.CORRELATION),
+            )
+            snapshot.commit()
+        else:
+            with pytest.raises(ContentFreeError) as refusal:
+                _produce(
+                    snapshot,
+                    config,
+                    source,
+                    attempted_reference,
+                    local_object=attempted_object,
+                    correlation=new_id(IdPrefix.CORRELATION),
+                )
+            assert refusal.value.code == (
+                "refused:release-volume" if scenario == "volume" else "refused:release-reference"
+            )
+            snapshot.rollback()
+
+        admin = sql_connections()
+        assert _count(admin, "ops.outbox_entry", "source", source) == (
+            2 if scenario == "reference-reuse" else 1
+        )
+        assert _count(admin, "ops.released_reference", "reference", reference) == 1
+        if scenario == "volume":
+            assert _count(admin, "ops.released_reference", "reference", attempted_reference) == 0
+        admin.rollback()
+    finally:
+        try:
+            try:
+                snapshot.rollback()
+            finally:
+                snapshot.close()
+        finally:
+            try:
+                current.rollback()
+            finally:
+                current.close()
+
+
+def test_local_producer_refuses_cloud_source(
+    exchange_case: tuple[ExchangeConfiguration, str],
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+) -> None:
+    config, _ = exchange_case
+    source = new_source("cloud")
+    reference = new_id(IdPrefix.REFERENCE)
+    connection = unit_sql_connections["workflow-host"]()
+    with pytest.raises(ContentFreeError) as refusal:
+        _produce(connection, config, source, reference, correlation=new_id(IdPrefix.CORRELATION))
+    assert refusal.value.code == "refused:invalid-arguments"
+    connection.rollback()
+    admin = sql_connections()
+    assert _count(admin, "ops.outbox_entry", "source", source) == 0
+    assert _count(admin, "ops.released_reference", "reference", reference) == 0
+    admin.rollback()
+
+
 def test_notification_permissions_and_close(
     exchange_case: tuple[ExchangeConfiguration, str],
     unit_sql_connections: Connections,
