@@ -115,6 +115,8 @@ def action_cases(
         try:
             admin.rollback()
             cursor = admin.cursor()
+            for case_id in created:
+                cursor.execute("DELETE FROM ops.workflow_case WHERE case_id = ?", case_id)
             cursor.execute("DELETE FROM ops.[switch] WHERE decision_type_id = N'hello-decision'")
             if previous is not None:
                 cursor.execute(
