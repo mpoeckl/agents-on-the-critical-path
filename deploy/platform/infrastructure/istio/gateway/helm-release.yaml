@@ -1,0 +1,38 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: istio-ingressgateway
+  namespace: istio-ingress
+spec:
+  interval: 10m
+  dependsOn:
+    - name: istiod
+      namespace: istio-system
+  chartRef:
+    kind: OCIRepository
+    name: istio-gateway
+    namespace: flux-system
+  values:
+    global:
+      hub: docker.io/istio
+      tag: 1.32.1
+    service:
+      type: LoadBalancer
+      ports:
+        - name: https
+          port: 8443
+          protocol: TCP
+          targetPort: 8443
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+  postRenderers:
+    - kustomize:
+        images:
+          - name: docker.io/istio/proxyv2
+            newName: ${SITE_REGISTRY}/thirdparty/istio-proxyv2
+            digest: sha256:1fff279f1949f8739496a194dd7ea73745303f6d20d0abff5d7fdb7ce5411384

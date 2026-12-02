@@ -45,6 +45,8 @@ EXPECTED_VARIABLES = {
     "SITE_REGISTRY",
     "SITE_PRIVATE_ENDPOINT_PREFIX",
     "SITE_API_SERVER_PREFIX",
+    "SITE_GATEWAY_CLASS",
+    "SITE_LOAD_BALANCER_CLASS",
 }
 EXPECTED_IMAGES = {
     (
@@ -134,7 +136,7 @@ def test_application_namespaces_have_security_posture_and_quotas(
     namespaces = {
         resource["metadata"]["name"]: resource
         for resource in by_kind(cloud, "Namespace")
-        if resource["metadata"]["name"] != "cert-manager"
+        if "critical-path/unit" in resource["metadata"].get("labels", {})
     }
     assert set(namespaces) == BASE_UNITS | CLOUD_UNITS
     for name, namespace in namespaces.items():

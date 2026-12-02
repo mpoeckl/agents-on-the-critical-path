@@ -1,0 +1,12 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: istio-gateway
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://${SITE_REGISTRY}/thirdparty/charts/istio-gateway
+  ref:
+    digest: sha256:32eb0cd99191e539a899eb0a4e5446785822ae2137c9ab8bd20687feeb8e3b7a
+  secretRef:
+    name: registry-pull

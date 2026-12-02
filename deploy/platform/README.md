@@ -5,9 +5,11 @@ service accounts, roles, network policies, quotas and certificate issuers. The
 cluster configuration applies the two roots in order:
 
 1. `infrastructure/` creates the shared namespaces and identities and installs
-   cert-manager with its custom resource definitions.
-2. `policies/` applies network policies and the site-provided `local-ca`
-   `ClusterIssuer`. It depends on the cert-manager custom resource definitions.
+   cert-manager, Kyverno, Gateway API and Istio with their custom resource
+   definitions.
+2. `policies/` applies network policies, admission policies, ingress resources
+   and the site-provided `local-ca` `ClusterIssuer`. It depends on the custom
+   resource definitions from `infrastructure/`.
 
 The `sites/cloud/` and `sites/azure-local/` overlays each provide an
 `infrastructure/` and a `policies/` root. Apply the matching infrastructure
@@ -22,7 +24,10 @@ The shared namespaces are `decision-service`, `workflow-host`, `tool-gateway`,
 `app.kubernetes.io/part-of: critical-path` labels, restricted pod security
 admission, a same-named service account with automatic token mounting disabled,
 a resource quota, and default-deny network policies. The `cert-manager`
-namespace uses baseline pod security admission.
+namespace uses baseline pod security admission. The platform namespaces
+`kyverno`, `istio-system` and `istio-ingress` use baseline pod security
+admission and do not carry the `critical-path/unit` label, so application
+admission policies do not match them.
 
 The cloud overlay adds `local-data`, `model-serving`, `tier-a-tests` and
 `release-check`, each with restricted pod security admission, the same labels,
@@ -81,10 +86,11 @@ requests, 16Gi memory limits and 10 pods.
 
 ## Site contract and certificates
 
-Flux post-build substitution supplies only `${SITE_REGISTRY}`,
-`${SITE_PRIVATE_ENDPOINT_PREFIX}` and `${SITE_API_SERVER_PREFIX}`. The
-private endpoint and API server values are CIDR prefixes. No site-specific
-values are committed in the manifests.
+Flux post-build substitution supplies `${SITE_REGISTRY}`,
+`${SITE_PRIVATE_ENDPOINT_PREFIX}`, `${SITE_API_SERVER_PREFIX}`,
+`${SITE_GATEWAY_CLASS}` and `${SITE_LOAD_BALANCER_CLASS}`. The private endpoint
+and API server values are CIDR prefixes. No site-specific values are committed
+in the shared manifests.
 
 Every site provides the `registry-pull` credential in `flux-system` and a
 `local-ca` ClusterIssuer. The cert-manager chart is pulled from the site's
@@ -96,6 +102,57 @@ The cloud overlay creates an ECDSA P-256 self-signed root certificate in
 `cert-manager` and a CA `local-ca` issuer backed by that root. The
 `azure-local` overlay expects the operator's PKI to provide the `operator-ca`
 secret for its CA `local-ca` issuer.
+
+-## Admission
+
+The four Kyverno `ClusterPolicy` resources implement section 9.7 of the
+security architecture. `verify-release-images` requires a cosign signature and
+digest for images in the site registry. `restrict-unit-images` also requires
+each image repository to match the namespace's `critical-path/unit` label or
+the comma-separated `critical-path/images` annotation. The cloud `local-data`
+and `model-serving` namespaces declare their approved SQL Server and model
+server repositories in that annotation. `restrict-pod-privileges` requires
+`automountServiceAccountToken: false` and refuses privileged containers, host
+namespaces and `hostPath` volumes. `protect-platform-objects` refuses changes
+to roles, role bindings, network policies, quotas and limit ranges by workload
+identities.
+
+The `release-trust-root` Secret is generated without a name suffix from
+`policies/admission/release-public-key.pem`. The checked-in key is a test
+placeholder with no matching release signing key. The platform artefact build
+replaces it with the environment's release public key before rendering, so the
+trust root is included in the signed platform source. Policy webhook failures
+are set to `Fail` for application namespaces.
+
+The cluster-scoped platform Kustomization is applied by
+`system:serviceaccount:flux-system:kustomize-controller`, the Flux extension's
+controller identity. Flux multi-tenancy enforcement assigns workload
+Kustomizations a namespace-scoped service account, so workload releases cannot
+use that cluster-scoped identity. The policy also permits service accounts in
+`kube-system`, which run the Kubernetes system controllers. Platform
+components with broader permissions stay in platform namespaces, which are
+excluded from the application policies.
+
+## Ingress
+
+Istio implements the Gateway API. The shared `decision-api` Gateway has one
+HTTPS listener on port 8443, using a certificate issued by the site-provided
+`local-ca` issuer. Its only HTTPRoute forwards the Decision API paths to the
+`decision-service` Service on port 8443. A `ReferenceGrant` in
+`decision-service` permits this cross-namespace backend reference. The
+`DestinationRule` in `istio-ingress` originates TLS to the backend and trusts
+the CA certificate in the `decision-api-tls` Secret. It is used instead of
+`BackendTLSPolicy` because Istio 1.32.1 gates its Gateway API support behind an
+alpha feature flag.
+
+Each site overlay patches the load balancer source range and the ingress
+NetworkPolicy. The cloud sample restricts both to `10.0.0.0/16`, its site
+network. The `azure-local` overlay uses the site-provided private network
+prefix. The Azure Local infrastructure overlay also sets
+`${SITE_LOAD_BALANCER_CLASS}`; the cloud site uses its default load balancer.
+The ingress NetworkPolicy permits DNS, Decision API traffic on 8443 and Istio
+xDS traffic to `istio-system` on 15012. The xDS flow is required for Istio to
+configure the gateway and is the only control-plane egress exception.
 
 ---
 
