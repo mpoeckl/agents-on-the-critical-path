@@ -114,7 +114,7 @@ def test_set_structure_and_candidate(hello: EvaluationSet) -> None:
         "injection": "held-out",
     }
     assert len(hello.cases) == 8
-    assert hello.repeats == 2 and hello.configurations == ["rules-only", "hello-explorer@2"]
+    assert hello.repeats == 2 and hello.configurations == ["rules-only", "hello-explorer@3"]
     assert hello.decision_method.share == 1
     assert all(case.mandatory for case in hello.cases if case.family == "mandatory-stop")
     for case in hello.cases:

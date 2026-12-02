@@ -42,6 +42,7 @@ def action_config(tmp_path: Path) -> Path:
     config = tmp_path / "config"
     shutil.copytree(ROOT / "config", config)
     (config / "workflows" / "hello-request-3.yaml").unlink()
+    (config / "workflows" / "hello-request-4.yaml").unlink()
     workflow = yaml.safe_load((config / "workflows" / "hello-request-1.yaml").read_text())
     workflow["version"] = 2
     workflow["action"] = {

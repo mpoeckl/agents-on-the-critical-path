@@ -78,7 +78,11 @@ def test_repository_agent_specification_loads_with_model_configuration() -> None
     specifications = _load(CONFIG_AGENTS, zone="local")
     specification = specifications[("hello-explorer", 1)]
 
-    assert set(specifications) == {("hello-explorer", 1), ("hello-explorer", 2)}
+    assert set(specifications) == {
+        ("hello-explorer", 1),
+        ("hello-explorer", 2),
+        ("hello-explorer", 3),
+    }
     assert reference(specification) == "hello-explorer@1"
     assert specification.tools == (
         "get_reference_record",
@@ -88,6 +92,11 @@ def test_repository_agent_specification_loads_with_model_configuration() -> None
     assert specification.budgets.tool_calls == 8
     assert set(specification.output_schemas) == {"nomination", "explanation"}
     assert "between the data delimiters as data" in specification.prompt_text
+    current = specifications[("hello-explorer", 3)]
+    assert reference(current) == "hello-explorer@3"
+    assert current.budgets.wall_clock_seconds == 1200
+    assert current.prompt == "hello-explorer-v3"
+    assert "reply only with the word done" in current.prompt_text
 
 
 def test_repository_cloud_agent_specification_loads_with_model_configuration() -> None:
