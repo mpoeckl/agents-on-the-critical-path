@@ -4,7 +4,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-age_filter='def age: (.systemData.createdAt // .properties.createdAtUtc // .properties.timestamp // .tags.createdAt // "") as $created | if $created == "" then "unknown" else ((now - ($created | fromdateiso8601)) / 3600 | floor | tostring) end;'
+age_filter="$CP_JQ_TIME"' def age: (.systemData.createdAt // .properties.createdAtUtc // .properties.timestamp // .tags.createdAt // "") as $created | if $created == "" then "unknown" else (try ((now - ($created | cp_epoch)) / 3600 | floor | tostring) catch "unknown") end;'
 
 main() {
   cp_init
@@ -29,11 +29,11 @@ main() {
   printf '%s' "$stack_rows" | cp_table "Name" "State" "Layer" "Generation" "Run" "Age (hours)"
 
   cp_section "Site runs"
-  run_rows="$(jq -r '
+  run_rows="$(jq -r "$CP_JQ_TIME"'
     .[] | select(.name | startswith("cp-site-")) | select(.tags.run != null) |
       [ .tags.run, (.provisioningState // "unknown"),
         (if (.tags.createdAt // "") == "" then "unknown"
-         else ((now - (.tags.createdAt | fromdateiso8601)) / 3600 | floor | tostring) end) ] | @tsv
+         else (try ((now - (.tags.createdAt | cp_epoch)) / 3600 | floor | tostring) catch "unknown") end) ] | @tsv
   ' <<<"$site_stacks")"
   printf '%s' "$run_rows" | cp_table "Run ID" "State" "Age (hours)"
 

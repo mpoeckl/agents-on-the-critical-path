@@ -16,6 +16,20 @@ cp_init() {
   done
 }
 
+# jq definition: cp_epoch converts a time as Azure returns it (ISO 8601 with optional fractional
+# seconds and Z or a numeric offset, such as 2026-12-02T20:50:30.812101+00:00) to seconds since
+# the epoch; the built-in fromdateiso8601 accepts only whole seconds with Z.
+# shellcheck disable=SC2034
+CP_JQ_TIME='def cp_epoch:
+  (capture("^(?<base>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<zone>Z|[+-][0-9]{2}:?[0-9]{2})$")
+    // error("unsupported time")) as $t
+  | ((($t.base + "Z") | fromdateiso8601)
+    - (if $t.zone == "Z" then 0
+       else ($t.zone | sub(":"; "")) as $z
+         | (if ($z | .[0:1]) == "-" then -1 else 1 end)
+           * ((($z | .[1:3]) | tonumber) * 3600 + (($z | .[3:5]) | tonumber) * 60)
+       end));'
+
 cp_sanitise() {
   sed -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g'
 }
