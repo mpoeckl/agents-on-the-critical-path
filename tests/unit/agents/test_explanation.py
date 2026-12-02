@@ -19,11 +19,20 @@ from critical_path.core.canonical import content_hash
 from critical_path.core.clock import utc_timestamp
 from critical_path.core.errors import ContentFreeError
 
-from tests.model_double import Content, Refusal, ScriptedModel, Status, Stopped, Truncated
+from tests.model_double import (
+    Content,
+    Refusal,
+    ScriptedModel,
+    Status,
+    Stopped,
+    ToolCalls,
+    Truncated,
+)
 from tests.unit.agents.test_agent_step import (
     DEFINITION,
     SPECIFICATION,
     Switch,
+    Tools,
     _nomination,
     _ports,
     _record,
@@ -281,6 +290,27 @@ def test_budget_stop_uses_template_without_call_and_records_once(stop: str) -> N
     assert state["searchComplete"] is False
     assert state["options"][0]["rationale"]["origin"] == "calculated"
     assert ports.records.events == [("budget.exhausted", "budget-exhausted")]
+
+
+def test_gateway_budget_stop_is_not_recorded_again_by_template() -> None:
+    model = ScriptedModel()
+    model.queue(ToolCalls([("search_guidance", {"text": "guidance", "limit": 1})]))
+    tools = Tools()
+    tools.error = "budget-exhausted"
+    ports = _ports(model, tools=tools)
+    state = _state()
+
+    with pytest.raises(AgentStepFailed, match="budget-exhausted"):
+        explore(state, DEFINITION, SPECIFICATION, ports, data={})
+
+    assert state["budgetStop"] == "budget-exhausted"
+    assert ports.records.events == []
+    state["options"] = [{"optionId": "option-a", "ruleResults": []}]
+
+    assert explain_with_agent(state, DEFINITION, SPECIFICATION, ports, excerpts=Excerpts()) == []
+
+    assert state["options"][0]["rationale"]["origin"] == "calculated"
+    assert ports.records.events == []
 
 
 def test_explanation_token_overrun_uses_template_without_repair() -> None:

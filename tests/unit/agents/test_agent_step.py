@@ -500,7 +500,7 @@ def test_gateway_budget_exhaustion_stops_without_another_model_call() -> None:
         explore(state, DEFINITION, SPECIFICATION, ports, data={})
 
     assert state["budgetStop"] == "budget-exhausted"
-    assert ports.records.events == [("budget.exhausted", "budget-exhausted")]
+    assert ports.records.events == []
     assert len(model.requests) == 1
 
 

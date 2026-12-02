@@ -86,6 +86,10 @@ def _mark_budget_stop(state: dict[str, Any], ports: AgentStepPorts) -> None:
         ports.records.record("budget.exhausted", "budget-exhausted")
 
 
+def _set_budget_stop(state: dict[str, Any]) -> None:
+    state["budgetStop"] = "budget-exhausted"
+
+
 def _budget_stop(state: dict[str, Any], ports: AgentStepPorts) -> None:
     _mark_budget_stop(state, ports)
     raise AgentStepFailed("budget-exhausted")
@@ -252,14 +256,14 @@ def _invoke_proposed(
         result = ports.tools.invoke_proposed(tool, arguments)
     except ContentFreeError as error:
         if error.code == "budget-exhausted":
-            _mark_budget_stop(state, ports)
+            _set_budget_stop(state)
         return {"outcome": error.code}
     if not isinstance(result, dict):
         return {"outcome": "tools-unavailable"}
     outcome = result.get("outcome")
     if isinstance(outcome, str):
         if outcome == "budget-exhausted":
-            _mark_budget_stop(state, ports)
+            _set_budget_stop(state)
         return {"outcome": outcome}
     records = result.get("records")
     if not isinstance(records, list):
@@ -443,7 +447,7 @@ def _load_candidate_pool(
         candidates(state, definition, cast(Ports, _WorkflowPorts(ports.tools)))
     except ContentFreeError as error:
         if error.code == "budget-exhausted":
-            _budget_stop(state, ports)
+            _set_budget_stop(state)
         raise AgentStepFailed(error.code) from None
     state["agentCandidateRecords"] = deepcopy(state["candidateRecords"])
     state["agentCandidateOptions"] = deepcopy(state["options"])
