@@ -96,7 +96,7 @@ Changes that affect safety-relevant functions also pass the operator's own modif
 
 | Switch | Effect |
 | --- | --- |
-| Agent step off | The workflow uses the rules-only flow where the decision type enables it; otherwise new cases are escalated |
+| Agent step off | The workflow uses the rules-only flow where the decision type enables it; otherwise runs submit a proposal version without options, which is escalated as having no supported option |
 | R3 off | No action request is sent after the change; open actions are cancelled. A request sent before the change can still be accepted and is then cancelled or expires |
 | Intake paused | Partner messages wait in the cloud zone until their time to live expires |
 | Decision type suspended | No new proposals; open decisions can still be decided or expire |

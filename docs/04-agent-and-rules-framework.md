@@ -91,7 +91,7 @@ sequenceDiagram
 | Open the run | Workflow and decision service | A validated event opens or updates a case. The workflow asks the decision service to open a run; the decision service creates the run record (workflow and agent with their versions, access scope, budgets), records the label of the input that triggered the case and issues a signed run token. |
 | Gather context | Workflow | Deterministic reads through the tool gateway; no model involved. The values read form the input snapshot of the run, with their source versions. |
 | Agent rounds | Agent, within budgets | The model proposes tool calls; the workflow executes them through the tool gateway and returns results as data. A second round runs only on triggers defined in the agent specification. |
-| Nominate | Agent | Structured output: candidate options and the sources they rely on. The agent may nominate a candidate it expects to fail, so that the comparison shows why it was rejected. |
+| Nominate | Agent | Structured output: candidate options and the sources they rely on. The values of a nominated option come from tool results, never from model output: the standard workflow takes them from the candidate provider of the workflow definition, and a nominated option that the provider does not list is an invalid output. The agent may nominate a candidate it expects to fail, so that the comparison shows why it was rejected. |
 | Evaluate | Rules service | Every candidate is evaluated by the authoritative rule sets, regardless of any pre-check during the rounds. |
 | Rank | Rules service, requested by the workflow | The rules service ranks feasible options by the objective of the use-case owner. |
 | Act within limits | Workflow and action executor | The workflow requests the non-binding action that its workflow definition names for the first-ranked option, only if R3 is switched on for the decision type and the limits rule set of the decision type passes for that option; the action executor enforces the limits at dispatch ([protocol](05-decision-and-action-protocol.md#55-non-binding-actions)). |
@@ -106,7 +106,9 @@ sequenceDiagram
 | Proposal | `proposal` | At least one feasible option and a valid output | Queued to the accountable approver |
 | Proposal, search incomplete | `proposal-incomplete` | A budget stopped the search after at least one feasible option was validated | Queued, marked as incomplete; the approver may request a new search |
 | No supported option | `no-supported-option` | No feasible option after the permitted rounds, including no candidate at all (the proposal version then lists no options), or a budget stop without a validated feasible option | Escalated to the escalation owner of the decision type; non-binding actions are cancelled |
-| Stopped | The code of the cause, for example `workflow-version-changed`, `output-invalid` or `source-unavailable` | Invalid input, failed validation, an output still invalid after one repair, failed citations, or a checkpoint of another workflow version (`workflow-version-changed`) | Visible failure with an outcome code in the run trace; no proposal; non-binding actions of the run are cancelled |
+| Stopped | The code of the cause, for example `workflow-version-changed`, `output-invalid` or `source-unavailable` | Invalid input, a source that cannot be read, a failed validation of the values of the workflow itself, or a checkpoint of another workflow version (`workflow-version-changed`) | Visible failure with an outcome code in the run trace; no proposal; non-binding actions of the run are cancelled |
+
+When the agent step is switched off or fails (an output still invalid after one repair, failed citations, a refusal, a truncated output, a rejected request or an unavailable model endpoint), the run does not stop. Where the decision type enables the rules-only fallback, the rules-only flow replaces the agent step in the same run (`run.fallback`); otherwise the run submits a proposal version without options, which is escalated as having no supported option. The run trace records the outcome code of the agent step in both cases.
 
 An unknown fact (for example a missing document or an unavailable source) stays unknown. It never counts as a pass.
 
@@ -122,7 +124,7 @@ Every agent is declared in configuration. The specification is versioned and rel
 | Zone and model role | Where it runs and which model role it uses |
 | Prompt template | Versioned instructions; no real data, no sensitive examples, no expected results |
 | Tool manifest | The closed list of tools; derived from the decision right and validated against it at release |
-| Output schema | JSON schema of the structured output |
+| Output schema | JSON schema of the structured outputs: the nomination and the explanation |
 | Budgets | Tool calls, rounds, wall-clock time and tokens per run; model calls and tokens per message for cloud intake; optional cost limit |
 | Second-round triggers | The conditions that permit another round |
 | Access scope rule | How the scope of a run is determined ([section 4.13](#413-access-scope)) |
@@ -156,7 +158,7 @@ evaluationSet: hello-v1
 
 ### Tool design rules
 
-- **Typed and strict.** Each tool has a JSON schema for its arguments with `additionalProperties: false`. Free-form paths, URLs, queries, methods or identities are not arguments.
+- **Typed and strict.** Each tool has a JSON schema for its arguments with `additionalProperties: false`. Free-form paths, URLs, query languages, methods or identities are not arguments; a retrieval tool takes a bounded search text.
 - **Categorised.** Each tool declares its category: read, retrieval, calculation, rule pre-check or drafting. The release pipeline checks the categories against the decision right of every agent that uses the tool.
 - **Scoped to the run.** The tool gateway takes the access scope from the verified run token. The model cannot widen it through arguments.
 - **No writes to systems of record.** Agents read. Drafting tools (R2) write only into the solution's draft store: draft records in the operational store, linked to their evidence, which become controlled records only when a person approves and releases them in the target system.
@@ -170,11 +172,11 @@ evaluationSet: hello-v1
 | Check | Behaviour |
 | --- | --- |
 | Callers | With a run token: the workflow host for context reads, the candidate provider, agent tool calls and rule evaluation, and the evaluation runner for its runs. Under their own identity: the workflow host for the validation tool of its workflow definition, limited to the objects that the candidate references; the decision service for re-checks ([trust model of the run](#trust-model-of-the-run)); and, in the cloud zone, the intake workflow for rule checks ([intake in the cloud zone](#intake-in-the-cloud-zone)) |
-| Manifest | The tool must be in the manifest of the agent and version that the run token names; in a run without an agent, it must be a context tool or the candidate provider of the workflow definition that the run token names |
+| Manifest | A call that the model proposed must name a tool in the manifest of the agent and version that the run token names; the workflow host marks such calls when it forwards them. A call of the workflow itself, in a run with or without an agent, must name a context tool or the candidate provider of the workflow definition that the run token names |
 | Arguments | Validated against the tool schema before any call |
 | Access scope | Taken from the run token for the calls of a run and from the proposal version for a re-check, never from the request, and applied by the tool implementation, for example as a filter before retrieval. A validation call has no access scope: it checks the objects that the candidate references and returns only the validation result, never record content |
 | Rule evaluation | Within a run, the rule sets and the ranking objective of the workflow definition that the run token names; for a re-check, the rule set versions recorded in the proposal version; never from the request. A ranking evaluates the options again and never ranks results that the caller supplies |
-| Budget | Tool calls and time are counted against the run's budget; an exhausted budget refuses further calls. Rounds and model tokens are counted by the workflow host, because model calls do not pass through the gateway; model endpoints enforce quotas per caller as a backstop |
+| Budget | Tool calls and time are counted against the run's budget: in a run with an agent, every tool call counts, including the reads of the workflow, and wall-clock time runs from the opening of the run; an exhausted budget refuses further calls. Rounds and model tokens are counted by the workflow host, because model calls do not pass through the gateway; model endpoints enforce quotas per caller as a backstop |
 | Data class | A result may reach a model only if its data class is permitted for the model endpoint of the zone |
 | Record | Each call is logged: run, agent, tool, arguments hash, result hash, sources with their data class and access attributes, duration and outcome code; the result content is stored as evidence, and the label of the result is recorded for the run ([access scope](#413-access-scope)) |
 
@@ -211,7 +213,7 @@ Retrieval tools search an index of approved sources in the local zone (vector an
 | Sources | Only approved, current versions of documents from their authoritative systems; drafts and unapproved content are never indexed |
 | Indexing | An indexing job in the `tool-gateway` unit reads source changes through `connector-host`, splits documents into segments, computes embeddings with the embedding model of the local zone and stores each segment with source ID, version and access attributes. When the embedding model changes, the index is re-embedded before the new model serves queries |
 | Withdrawal | A superseded or withdrawn source is removed from the index within one indexing cycle and supersedes every open proposal version that cites it ([protocol](05-decision-and-action-protocol.md#52-decision-lifecycle)) |
-| Search | The access filter of the run is applied before the search; exact vector search is combined with full-text search; results carry source ID and version for citations |
+| Search | The access filter of the run is applied before the search; exact vector search is combined with a keyword search, which uses full-text search where the instance provides it; results carry source ID and version for citations |
 | Evidence | Cited excerpts are stored as evidence content as they were shown, so that decisions stay verifiable after the source changes |
 
 ## 4.7 Rule sets
@@ -315,7 +317,7 @@ For every workflow, the rules-only flow is built first. It is the same workflow 
 The rules-only flow serves three purposes:
 
 - **Comparator.** The evaluation runs both flows on the same cases ([evaluation](14-evaluation-and-governance.md)).
-- **Fallback.** When the agent step is switched off, a model endpoint is unavailable or a run is stopped, the rules-only flow replaces the agent step where the decision type enables the fallback (`run.fallback`); otherwise new cases are escalated.
+- **Fallback.** When the agent step is switched off or fails ([outcomes of a run](#outcomes-of-a-run)), the rules-only flow replaces it in the same run where the decision type enables the fallback (`run.fallback`); otherwise the run submits a proposal version without options, which the decision service escalates to the escalation owner as having no supported option.
 - **Core.** The agent uses the same rule sets, calculations and ranking.
 
 ## 4.10 Model access
@@ -370,7 +372,7 @@ The first exhausted budget stops further model requests and tool calls. The run 
 ## 4.14 Structured output, citations and labels
 
 - Every agent output follows its JSON schema and is validated before any further step.
-- Every statement that relies on a source cites the source ID and version. A deterministic check confirms that each cited source was retrieved in the same run and is still current. A proposal without valid citations is blocked.
+- Every statement that relies on a source cites the source ID and version. A deterministic check confirms that each cited source was retrieved in the same run, in the version cited; the re-check before the hand-off confirms that it is still current ([decision lifecycle](05-decision-and-action-protocol.md#52-decision-lifecycle)). A proposal without valid citations is blocked.
 - Client applications label each element of a proposal by its origin: **AI-generated** (model text), **calculated** (deterministic services) or **person** (approvals, reasons, commits).
 - No hidden reasoning of the model is requested or stored.
 
@@ -394,7 +396,7 @@ The reference implementation will contain no use-case logic. Two hello-world age
 | Agent | Zone | Right | Purpose |
 | --- | --- | --- | --- |
 | `hello-intake` | Cloud | R0 | Extracts a candidate event from a sample partner message; has no tools |
-| `hello-explorer` | Local | R1 | Reads a sample reference record, searches a sample guidance index, nominates two options, explains the ranking |
+| `hello-explorer` | Local | R1 | Reads a sample reference record, searches a sample guidance index, nominates the candidate options it examined, including those it expects to fail, and explains the ranking |
 
 They use a sample rule set (`hello-limits`), a sample connector backed by a table, and a sample message type. Their scope and tests are described in the [implementation plan](15-implementation-plan.md).
 
