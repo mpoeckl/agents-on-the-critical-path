@@ -207,6 +207,7 @@ def test_tool_loop_returns_gateway_records_as_data_and_nominates_provider_values
         Content(_nomination("option-a", "source-guidance")),
     )
     tools = Tools()
+    tools.records.insert(0, _record("source-case"))
     ports = _ports(model, tools=tools)
     state = _state()
 
@@ -249,6 +250,12 @@ def test_tool_loop_returns_gateway_records_as_data_and_nominates_provider_values
         "candidate-source-a",
         "candidate-source-b",
     ]
+    assert state["retrieved"] == [
+        _record("source-case"),
+        _record("source-guidance"),
+        _record("candidate-source-a", "option-a"),
+        _record("candidate-source-b", "option-b"),
+    ]
     assert json.loads(json.dumps(state))["budgetUse"] == {
         "rounds": 1,
         "tokens": 45,
@@ -271,6 +278,19 @@ def test_tool_budget_reserves_candidate_provider_call() -> None:
     assert [tool for tool, _ in ports.tools.workflow] == ["list_hello_options"]
 
 
+def test_context_reads_using_tool_budget_stop_before_any_model_call() -> None:
+    model = ScriptedModel()
+    ports = _ports(model)
+    specification = replace(SPECIFICATION, budgets=Budgets(1, 2, 240, 30000))
+    state = _state()
+
+    with pytest.raises(AgentStepFailed, match="budget-exhausted"):
+        explore(state, DEFINITION, specification, ports, data={})
+
+    assert model.requests == []
+    assert ports.records.events == [("budget.exhausted", "budget-exhausted")]
+
+
 def test_context_record_sources_are_valid_without_proposed_tool_calls() -> None:
     model = ScriptedModel()
     model.queue(Content("done"), Content(_nomination("option-a", "source-case")))
@@ -281,6 +301,21 @@ def test_context_record_sources_are_valid_without_proposed_tool_calls() -> None:
 
     assert ports.tools.proposed == []
     assert state["agentNominations"] == [{"optionId": "option-a", "sources": ["source-case"]}]
+
+
+def test_retrieved_records_do_not_change_with_input_snapshot_records() -> None:
+    model = ScriptedModel()
+    model.queue(Content("done"), Content(_nomination("option-a", "source-case")))
+    state = _state()
+    ports = _ports(model)
+
+    explore(state, DEFINITION, SPECIFICATION, ports, data={})
+
+    retrieved_before_mutation = json.loads(json.dumps(state["retrieved"]))
+    state["records"][0]["fields"]["asOf"] = "changed"
+
+    assert state["retrieved"] == retrieved_before_mutation
+    assert state["records"][0]["fields"]["asOf"] == "changed"
 
 
 def test_tool_call_batch_is_fully_answered_at_candidate_budget_boundary() -> None:
@@ -480,7 +515,7 @@ def test_gateway_budget_exhaustion_stops_without_another_model_call() -> None:
         explore(state, DEFINITION, SPECIFICATION, ports, data={})
 
     assert state["budgetStop"] == "budget-exhausted"
-    assert ports.records.events == [("budget.exhausted", "budget-exhausted")]
+    assert ports.records.events == []
     assert len(model.requests) == 1
 
 
@@ -510,4 +545,38 @@ def test_second_round_requires_trigger_and_appends_new_provider_values() -> None
         {"optionId": "option-a", "sources": []},
         {"optionId": "option-b", "sources": []},
     ]
+    assert len(ports.tools.workflow) == 1
+    second_round_data = json.loads(model.requests[2]["messages"][-1]["content"][6:-7])
+    assert second_round_data == {
+        "evaluatedOptions": [
+            {
+                "feasible": False,
+                "optionId": "option-a",
+                "reasonCodes": ["not-feasible"],
+            }
+        ],
+        "objectIds": ["case-1"],
+        "records": [_record("source-case")],
+    }
+
+
+def test_second_round_calls_model_when_only_tool_budget_was_used() -> None:
+    model = ScriptedModel()
+    model.queue(
+        Content("done"),
+        Content(_nomination()),
+        Content(_nomination("option-b")),
+    )
+    ports = _ports(model)
+    specification = replace(
+        SPECIFICATION,
+        budgets=Budgets(2, 2, 240, 30000),
+    )
+    state = _state()
+
+    explore(state, DEFINITION, specification, ports, data={})
+    state["options"][0]["feasible"] = False
+
+    assert len(second_round(state, DEFINITION, specification, ports)) == 1
+    assert len(model.requests) == 3
     assert len(ports.tools.workflow) == 1
