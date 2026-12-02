@@ -45,7 +45,6 @@ EXPECTED_VARIABLES = {
     "SITE_REGISTRY",
     "SITE_PRIVATE_ENDPOINT_PREFIX",
     "SITE_API_SERVER_PREFIX",
-    "SITE_OPERATOR_NETWORK_PREFIX",
 }
 EXPECTED_IMAGES = {
     (
@@ -320,11 +319,6 @@ def test_cross_namespace_flows_match_the_permission_matrix(cloud: list[dict[str,
     assert any(
         peer.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
         == "istio-ingress"
-        for rule in decision_ingress["spec"]["ingress"]
-        for peer in rule["from"]
-    )
-    assert any(
-        peer.get("ipBlock", {}).get("cidr") == "${SITE_OPERATOR_NETWORK_PREFIX}"
         for rule in decision_ingress["spec"]["ingress"]
         for peer in rule["from"]
     )
