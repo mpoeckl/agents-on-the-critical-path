@@ -121,7 +121,7 @@ EOF
       export PATH="$uv_venv/bin:$PATH"
     fi
     cd "$root"
-    uv sync
+    uv sync --python 3.12
     cleanup_model() {
       MSSQL_SA_PASSWORD=unused docker compose --project-name critical-path-inner-loop \
         --env-file /dev/null --profile model -f "$root/deploy/inner-loop/compose.yaml" \
@@ -138,6 +138,15 @@ EOF
     echo "Model pull and startup time: $((SECONDS - pull_started)) seconds"
     if [ "$pull_status" -ne 0 ]; then
       echo "Model profile test time: not run because model setup failed"
+      model_id="$(MSSQL_SA_PASSWORD=unused docker compose --project-name critical-path-inner-loop \
+        --env-file /dev/null --profile model -f "$root/deploy/inner-loop/compose.yaml" ps -q model)"
+      if [ -n "$model_id" ]; then
+        echo
+        echo "Last lines of the model server log:"
+        echo '```text'
+        docker logs --tail 40 "$model_id" 2>&1 | cut -c1-300
+        echo '```'
+      fi
       exit "$pull_status"
     fi
     test_started=$SECONDS

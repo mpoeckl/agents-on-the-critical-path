@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pull and verify deployment-pinned Ollama models using the standard library."""
 
+import contextlib
 import json
 import os
 import re
@@ -81,6 +82,22 @@ def _endpoint() -> str:
     return endpoint.rstrip("/").removesuffix("/v1")
 
 
+class ServerError(OSError):
+    """A response of the model server other than 200, with its status and error text."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(status, detail)
+        self.status = status
+        self.detail = detail
+
+
+def _describe(error: BaseException) -> str:
+    """Describe a failed request by its status and the server's error text, or its kind."""
+    if isinstance(error, ServerError):
+        return f"HTTP {error.status}: {error.detail}" if error.detail else f"HTTP {error.status}"
+    return type(error).__name__
+
+
 def _request(url: str, data: bytes | None = None) -> object:
     parts = urlsplit(url)
     if parts.scheme != "http" or not parts.hostname:
@@ -95,9 +112,15 @@ def _request(url: str, data: bytes | None = None) -> object:
             headers=headers,
         )
         response = connection.getresponse()
+        body = response.read()
         if response.status != 200:
-            raise OSError
-        return json.loads(response.read())
+            detail = ""
+            with contextlib.suppress(ValueError):
+                parsed = json.loads(body)
+                if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+                    detail = parsed["error"][:300]
+            raise ServerError(response.status, detail)
+        return json.loads(body)
     finally:
         connection.close()
 
@@ -119,15 +142,18 @@ def main() -> int:
                 f"{endpoint}/api/pull",
                 json.dumps({"model": model, "stream": False}).encode("utf-8"),
             )
-        except (HTTPException, OSError, TimeoutError, ValueError):
+        except (HTTPException, OSError, TimeoutError, ValueError) as error:
             print(
-                f"Failed to pull model {model} in {time.monotonic() - started:.2f}s.",
+                f"Failed to pull model {model} in {time.monotonic() - started:.2f}s "
+                f"({_describe(error)}).",
                 file=sys.stderr,
             )
             return 1
         if not isinstance(result, dict) or result.get("error"):
+            error_text = result.get("error") if isinstance(result, dict) else None
+            detail = f" ({str(error_text)[:300]})" if error_text else ""
             print(
-                f"Failed to pull model {model} in {time.monotonic() - started:.2f}s.",
+                f"Failed to pull model {model} in {time.monotonic() - started:.2f}s{detail}.",
                 file=sys.stderr,
             )
             return 1
