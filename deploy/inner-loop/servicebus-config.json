@@ -22,8 +22,8 @@
             "Name": "l2c-partner-request",
             "Properties": {
               "DeadLetteringOnMessageExpiration": true,
-              "DefaultMessageTimeToLive": "P1D",
-              "DuplicateDetectionHistoryTimeWindow": "PT10M",
+              "DefaultMessageTimeToLive": "PT1H",
+              "DuplicateDetectionHistoryTimeWindow": "PT5M",
               "ForwardDeadLetteredMessagesTo": "",
               "ForwardTo": "",
               "LockDuration": "PT1M",
@@ -36,8 +36,8 @@
             "Name": "c2l-partner-report",
             "Properties": {
               "DeadLetteringOnMessageExpiration": true,
-              "DefaultMessageTimeToLive": "P1D",
-              "DuplicateDetectionHistoryTimeWindow": "PT10M",
+              "DefaultMessageTimeToLive": "PT1H",
+              "DuplicateDetectionHistoryTimeWindow": "PT5M",
               "ForwardDeadLetteredMessagesTo": "",
               "ForwardTo": "",
               "LockDuration": "PT1M",
@@ -50,8 +50,8 @@
             "Name": "l2c-notification-request",
             "Properties": {
               "DeadLetteringOnMessageExpiration": true,
-              "DefaultMessageTimeToLive": "P1D",
-              "DuplicateDetectionHistoryTimeWindow": "PT10M",
+              "DefaultMessageTimeToLive": "PT1H",
+              "DuplicateDetectionHistoryTimeWindow": "PT5M",
               "ForwardDeadLetteredMessagesTo": "",
               "ForwardTo": "",
               "LockDuration": "PT1M",
@@ -64,8 +64,8 @@
             "Name": "c2l-candidate-event",
             "Properties": {
               "DeadLetteringOnMessageExpiration": true,
-              "DefaultMessageTimeToLive": "P1D",
-              "DuplicateDetectionHistoryTimeWindow": "PT10M",
+              "DefaultMessageTimeToLive": "PT1H",
+              "DuplicateDetectionHistoryTimeWindow": "PT5M",
               "ForwardDeadLetteredMessagesTo": "",
               "ForwardTo": "",
               "LockDuration": "PT1M",

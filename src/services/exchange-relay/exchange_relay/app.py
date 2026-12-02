@@ -8,11 +8,21 @@ from critical_path.service import create_app
 from fastapi import FastAPI
 
 
+def _database_connection() -> Any:
+    connection_string = os.environ.get("DATABASE_CONNECTION_STRING")
+    if not connection_string:
+        raise RuntimeError("Database is not configured")
+    timeout = int(os.environ.get("DATABASE_LOGIN_TIMEOUT_SECONDS", "5"))
+    if timeout <= 0:
+        raise RuntimeError("Database timeout is invalid")
+    return mssql_python.connect(connection_string, timeout=timeout)
+
+
 def _database_ready() -> bool:
     if not os.environ.get("DATABASE_CONNECTION_STRING"):
         return True
     try:
-        connection: Any = mssql_python.connect(os.environ["DATABASE_CONNECTION_STRING"])
+        connection = _database_connection()
         connection.close()
         return True
     except Exception:

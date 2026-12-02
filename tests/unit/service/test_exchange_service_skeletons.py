@@ -26,8 +26,11 @@ def test_exchange_service_skeleton_health_and_routes(
     monkeypatch.delenv("DATABASE_CONNECTION_STRING", raising=False)
     app = create()
 
-    with TestClient(app) as client:
+    client = TestClient(app)
+    try:
         assert client.get("/healthz").status_code == 200
         assert client.get("/readyz").status_code == 200
+    finally:
+        client.close()
     assert all(not route.path.startswith(("/api/v1", "/internal/v1")) for route in app.routes)
     assert app.title == service
