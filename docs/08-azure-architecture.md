@@ -25,7 +25,7 @@ This document realises the logical architecture with Azure services: the local z
 | Operational store | n/a | SQL Server 2025 on Azure Local VMs, enabled by Azure Arc |
 | Decision log | Exchange records forwarded to the local zone | SQL Server 2025 ledger tables (audit records) and ordinary tables (evidence content) |
 | Exchange store | Azure SQL Database with row-level security per partner; Blob Storage for the message archive | n/a |
-| Configuration | Source control and pipelines; runtime copy in Azure SQL Database or app configuration | Flux GitOps; runtime copy in SQL Server |
+| Configuration | Source control and pipelines; runtime copy as files mounted into each app from the release (for example Container Apps secret volumes), or in Azure SQL Database or App Configuration | Flux GitOps; runtime copy in SQL Server |
 | System-of-record connectors | n/a | `connector-host` on AKS |
 | Action executor | Optional `action-executor` on Container Apps for partner-side actions | `action-executor` on AKS |
 | Boundary gateway and exchange | Service Bus Premium queues; `exchange-relay` on Container Apps | `boundary-gateway` on AKS |
@@ -49,7 +49,7 @@ This document realises the logical architecture with Azure services: the local z
 | Azure SQL Database | Exchange store with outbox and inbox; row-level security per partner; zone redundant; customer-managed keys where required; private endpoint only |
 | Azure Service Bus Premium | Exchange queues ([zone exchange](07-zone-exchange.md)); private endpoint; shared access keys disabled; customer-managed keys where required |
 | Azure Blob Storage | Archive of original partner messages with a retention policy; private endpoint |
-| Azure Key Vault | Keys and certificates of the cloud zone; purge protection; private endpoint |
+| Azure Key Vault | Keys and certificates of the cloud zone; purge protection in production and pre-production; test environments may turn it off so that a final cleanup can purge the vault; private endpoint |
 | Azure Container Registry | Premium tier, which private endpoints require. Signed images and release artefacts for both zones; public network access disabled; a private endpoint for the login server and the data endpoint of each registry region, reachable from the local zone over ExpressRoute |
 | Microsoft Graph | Partner mailbox access limited to that mailbox by role-based access control for applications in Exchange Online. E-mail notifications are sent from one mailbox, with send rights scoped the same way. Teams notifications go to the activity feed of a Teams app installed for each recipient, with the application permission for activity feed notifications or resource-specific consent per user. Notifications carry a link only |
 | Azure Monitor | Application Insights and Log Analytics through an Azure Monitor private link scope |
@@ -71,7 +71,7 @@ This document realises the logical architecture with Azure services: the local z
 | Application Gateway | Application Gateway WAF_v2 | Internet, HTTPS 443 | API Management private endpoint |
 | API Management | Outbound integration of API Management | n/a | Container Apps environment |
 | Container Apps | Workload profiles environment | From the API Management subnet only, to apps with `external: true` | Private endpoints; through the firewall, the platform dependencies of Container Apps, Microsoft Entra ID and Microsoft Graph |
-| Build runner | Self-hosted runners of the pipeline ([delivery model](13-deployment-and-operations.md#131-delivery-model)) | n/a | Private endpoints of the registry and of the services that smoke tests call; the source control service through the firewall |
+| Build machine | Build machines of the pipeline ([delivery model](13-deployment-and-operations.md#131-delivery-model)) | n/a | Private endpoints of the registry and of the services that smoke tests call; the source control service through the firewall |
 | Private endpoints | Service Bus, SQL Database, Blob Storage, Key Vault, Container Registry, Azure OpenAI, Content Safety, API Management inbound, Azure Monitor | From the spoke; Service Bus and Container Registry also from the local zone over ExpressRoute | n/a |
 
 Default routes differ per subnet; there is no default outbound access. Hub routing, including gateway route propagation, follows the organisation's landing zone.
@@ -81,7 +81,7 @@ Default routes differ per subnet; there is no default outbound access. Hub routi
 | Application Gateway | Internet; Application Gateway v2 supports a route through a firewall only with network isolation, the alternative where policy requires it | n/a |
 | API Management | Azure Firewall | The outbound dependencies that API Management documents |
 | Container Apps | Azure Firewall | The platform dependencies that Container Apps documents (for example Microsoft Container Registry), Microsoft Entra ID, Microsoft Graph |
-| Build runner | Azure Firewall | The source control service and the package sources of the build |
+| Build machine | Azure Firewall | The source control service and the package sources of the build |
 
 Name resolution:
 
@@ -107,7 +107,7 @@ Azure Policy denies public network access on every service; the Application Gate
 | Ingress | Istio as the Gateway API implementation, because Foundry Local requires it; it serves the Decision API, reachable only from the operator network |
 | Certificates | cert-manager with an issuer of the operator's PKI; no local key material in Azure |
 | GitOps | Flux extension: a cluster-scoped Flux configuration applies the platform source, and namespace-scoped ones apply the workload releases (default) ([deployment and operations](13-deployment-and-operations.md#131-delivery-model)) |
-| Policy and admission | Azure Policy extension for admission rules: approved registries, no privileged containers, required labels. Image signatures are verified by an open-source admission controller, for example Ratify with Gatekeeper or Kyverno, because Azure Policy alone does not verify signatures on Arc-enabled clusters. In each application namespace, admission allows only the images of its deployment unit, and refuses host mounts, automatically mounted API tokens and changes to roles or network policies from workload releases ([supply chain](09-security.md#97-supply-chain)) |
+| Policy and admission | Azure Policy extension for admission rules: approved registries, no privileged containers, required labels. Image signatures are verified by an open-source admission controller, Kyverno in the reference implementation (Ratify needs a Gatekeeper of its own beside the one of the Azure Policy extension), because Azure Policy alone does not verify signatures on Arc-enabled clusters. In each application namespace, admission allows only the images of its deployment unit, and refuses host mounts, automatically mounted API tokens and changes to roles or network policies from workload releases ([supply chain](09-security.md#97-supply-chain)) |
 | Model serving | Foundry Local as the baseline, with an optional vLLM fallback ([model serving profiles](#model-serving-profiles)) |
 | SQL Server 2025 | On Azure Local VMs, enabled by Azure Arc for inventory and Defender. Operational store and decision log in one database (separate schemas): an ordinary database whose audit record tables are ledger tables ([ADR-0010](adr/ADR-0010-one-sql-engine.md)); retrieval index in the same instance. Availability group with synchronous commit across the instances where a second site exists, with a quorum witness in a third location outside both data centres ([resilience and recovery](13-deployment-and-operations.md#135-resilience-and-recovery)). Platform operations apply cumulative updates replica by replica. Transparent data encryption with keys in the operator's HSM through extensible key management. Native backups to backup servers in each data centre |
 | Arc resource bridge | Lifecycle of Azure Local VMs and AKS clusters requested through Azure Resource Manager |
@@ -120,7 +120,7 @@ Azure Policy denies public network access on every service; the Application Gate
 | --- | --- | --- | --- | --- | --- |
 | Foundry Local (baseline) | GPU node pool, as an Azure Arc extension | Inference generally available | From the Foundry catalogue or an own model, in the format of the selected runtime | Built-in service account token authentication for callers in the same cluster (audience `foundry-local`), switched on explicitly | Platform operations (Microsoft extension) |
 | vLLM on Azure Local VMs (optional fallback) | Azure Local VMs with GPU passthrough | Platform generally available; vLLM is open source | The same model and revision in the format vLLM loads; Foundry catalogue artefacts, for example ONNX, are not interchangeable with it | An authenticating proxy that validates the callers' service account tokens through the cluster's TokenReview API by the rules of [identities](09-security.md#92-identities); it depends on the cluster's Kubernetes API | Platform operations |
-| vLLM on CPU (tests) | The `cloud` site | Open source | A small open-weight model | The same authenticating proxy | Reference implementation |
+| vLLM on CPU (tests) | The `cloud` site | Open source | A small open-weight model | The same authenticating proxy: TokenReview with the audience of the model service and SubjectAccessReview against the units that the [permission matrix](09-security.md#93-permission-matrix) allows | Reference implementation |
 
 - Every profile receives the same token audience, path and request format from the same client. The model register records per profile the model, revision, format, quantisation and chat template; a profile serves a model role only after the evaluation gate on that profile.
 - The fallback is optional (default) and required only where the selected GPU is in preview for GPU node pools of AKS on Azure Local; elsewhere, the rules-only flow, where enabled, is the degradation path. It needs GPUs outside the node pool, reserved or released in a planned procedure, and its artefacts in the registry mirror of each data centre; its activation time is measured on validated hardware (Tier C).
@@ -222,7 +222,7 @@ Services are selected by the following rules:
 | Flux GitOps, Azure Policy and Container insights extensions | Generally available | Delivery, admission and monitoring |
 | Azure Key Vault Secret Store extension | Generally available; authenticates through workload identity | Not used in the local zone until workload identity is generally available on AKS enabled by Azure Arc |
 | Workload identity on AKS enabled by Azure Arc | Preview; can be enabled only at cluster creation, cannot be disabled, and changes token signing | Not enabled (default); certificate credential for the boundary gateway; new clusters after general availability |
-| Image signature verification on Arc-enabled clusters | Open-source admission controllers (for example Ratify or Kyverno) | Admission of signed images in the local zone |
+| Image signature verification on Arc-enabled clusters | Open-source admission controllers (for example Ratify or Kyverno) | Admission of signed images in the local zone; Kyverno in the reference implementation |
 | Arc gateway | Generally available for the Azure Local infrastructure, Azure Local VMs and Arc-enabled Kubernetes; [preview for AKS on Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-azure-arc-gateway-overview?view=azloc-2611) | Azure Local infrastructure; operator proxy for AKS clusters until generally available |
 | KAITO on AKS enabled by Azure Arc | Preview | Not used |
 | Defender for Containers on Arc-enabled clusters | Plan generally available; runtime threat detection for Arc clusters in preview | Posture and admission; runtime threat detection is not relied on until it is generally available |

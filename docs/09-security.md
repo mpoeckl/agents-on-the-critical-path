@@ -33,6 +33,8 @@ Connections are opened from the zone with the higher security level: the local z
 
 **Service account tokens.** Each service validates the token of every call itself, by default through the TokenReview API of its cluster with its own audience, and caches a positive result for at most five minutes. It maps the service account (namespace and name) to the operations that the permission matrix allows and refuses any other call. A token that cannot be validated is refused, so calls between services depend on the Kubernetes API of the local cluster, not on Azure. Pods do not mount the default token for the Kubernetes API; each projects only the audience-bound tokens of the services it calls. Foundry Local validates its tokens itself; the reference enables its inference authentication.
 
+**Test identities.** In a test environment whose pipeline cannot register applications, the tokens of test partners and test users come from a test issuer, validated by the same rules ([test environment](12-test-environment.md#125-tier-a-design)).
+
 ## 9.3 Permission matrix
 
 The matrix below is the default for the deployment units. Every row is tested ([section 9.10](#910-security-tests-in-the-reference-implementation)). In addition, each local deployment unit can append to the decision log, and each cloud deployment unit to the cloud ledger, only the event types assigned to it ([event catalogue](06-decision-log-and-observability.md#64-event-catalogue)); no unit can update or delete records, and only the retention job deletes evidence content and run trace entries.
@@ -62,7 +64,7 @@ The matrix below is the default for the deployment units. Every row is tested ([
 | Zone | Controls |
 | --- | --- |
 | Local zone | Data-centre firewall: HTTPS from user networks to the ingress, specific ports to systems of record, outbound only to the Service Bus and Container Registry private endpoints in Azure (including the registry's data endpoint), and through the proxy to the Microsoft Entra ID token and key endpoints and the Azure Arc and management endpoints. Kubernetes network policies deny by default and allow only the documented flows between deployment units. No route to control networks |
-| Cloud zone | Private endpoints for the services that offer private endpoints, an internal environment for Container Apps; public network access disabled by policy; the Application Gateway listener is the only public endpoint; default route through Azure Firewall with FQDN rules for the API Management, Container Apps and runner subnets ([network](08-azure-architecture.md#network)); network security groups per subnet |
+| Cloud zone | Private endpoints for the services that offer private endpoints, an internal environment for Container Apps; public network access disabled by policy; the Application Gateway listener is the only public endpoint; default route through Azure Firewall with FQDN rules for the API Management, Container Apps and build machine subnets ([network](08-azure-architecture.md#network)); network security groups per subnet |
 | Between the zones | ExpressRoute private peering or VPN; the local firewall permits only outbound connections to the Service Bus and Container Registry endpoints |
 
 ## 9.5 Data protection
