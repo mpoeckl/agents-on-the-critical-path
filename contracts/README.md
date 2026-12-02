@@ -21,9 +21,9 @@ dot; for example, `audit-record.json` and `audit-record.<variant>.json` use
 `audit-record.schema.json`.
 
 The shared definitions, exchange envelope, inbound candidate event, decision-log contracts, decision
-object schemas, Decision API description and hello-world agent output schemas are implemented. The
-other exchange message type schemas and the partner API follow in M5. Agent output schemas also stay
-within the JSON Schema subset of the client profile of their model role.
+object schemas, Decision API description and the `hello-explorer` output schemas are implemented.
+Cloud exchange message types and the `hello-intake` flow follow in M5. Agent output schemas also
+stay within the JSON Schema subset of the client profile of their model role.
 
 ---
 

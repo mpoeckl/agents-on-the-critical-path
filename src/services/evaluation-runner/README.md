@@ -5,7 +5,7 @@ Runs evaluation sets through the rules-only flow or a bounded agent and writes e
 | Item | Value |
 | --- | --- |
 | Zone | Local |
-| May call | Evaluation copies of data; model endpoints; its own database identity; tool gateway and run registration of its environment, with run tokens of that environment |
+| May call | Evaluation copies of data; model endpoints; its own database identity and permitted writer entries; tool gateway and run registration of its environment, with run tokens of that environment |
 | Must not call | Action interfaces; Hand-offs; Production stores |
 | Guidance | [Evaluation and governance](../../../docs/14-evaluation-and-governance.md) |
 
@@ -15,6 +15,7 @@ Runs evaluation sets through the rules-only flow or a bounded agent and writes e
 - Basic measures and a comparison with the rules-only flow
 - Runs without action tools and without hand-offs
 - The evaluation gate and the evaluation report ([evaluation gate](../../../docs/14-evaluation-and-governance.md#145-release-gate))
+- At the end of each agent run, records token use and estimated cost by model role and decision type, without a case identifier.
 
 This batch workload provides models for evaluation sets, run records and reports. The
 gate counts every planned run, checks hard gates, evidence, held-out targets, regression

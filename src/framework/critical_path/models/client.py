@@ -2,6 +2,8 @@
 
 import math
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -10,20 +12,74 @@ from typing import Any
 
 import httpx
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
+from opentelemetry import trace
 
 from critical_path.core.canonical import canonical_json
 from critical_path.core.errors import ContentFreeError
 from critical_path.models.profiles import ClientProfile, check_schema
-from critical_path.models.roles import ModelRole
+from critical_path.models.roles import ModelRole, cost
 from critical_path.security.in_cluster import ProjectedTokenAuth
+
+
+@dataclass
+class _CallTelemetry:
+    role: ModelRole
+    model: str
+    tokens: int = 0
+    estimated_cost: float = 0
+    outcome: str = "called"
+
+    def record(self, model: str, input_tokens: int, output_tokens: int) -> None:
+        self.model = model
+        self.tokens = input_tokens + output_tokens
+        self.estimated_cost = cost(self.role, input_tokens, output_tokens)
+
+
+@contextmanager
+def _model_call(role: ModelRole) -> Iterator[_CallTelemetry]:
+    telemetry = _CallTelemetry(role=role, model=role.model)
+    started = time.monotonic()
+    with trace.get_tracer("critical_path.models").start_as_current_span("cp.model.call") as span:
+        try:
+            yield telemetry
+        except ModelCallError as error:
+            telemetry.tokens = error.charged_tokens
+            input_tokens = (
+                error.input_tokens
+                if error.input_tokens + error.output_tokens
+                else error.charged_tokens
+            )
+            telemetry.estimated_cost = cost(role, input_tokens, error.output_tokens)
+            telemetry.outcome = error.code
+            raise
+        finally:
+            span.set_attributes(
+                {
+                    "cp.model_role": role.name,
+                    "cp.model": telemetry.model,
+                    "cp.tokens": telemetry.tokens,
+                    "cp.cost": telemetry.estimated_cost,
+                    "cp.duration": time.monotonic() - started,
+                    "cp.outcome": telemetry.outcome,
+                }
+            )
 
 
 class ModelCallError(ContentFreeError):  # noqa: N818
     """Content-free model outcome and token charge under section 4.10."""
 
-    def __init__(self, code: str, charged_tokens: int = 0) -> None:
+    def __init__(
+        self,
+        code: str,
+        charged_tokens: int = 0,
+        *,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+    ) -> None:
         """Create a model outcome without retaining endpoint content."""
         self.charged_tokens = charged_tokens
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
         super().__init__(code)
 
 
@@ -61,6 +117,29 @@ class ChatModel:
             self._client.close()
 
     def complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        response_schema: dict[str, Any] | None = None,
+        schema_name: str = "output",
+        timeout_seconds: float,
+        max_output_tokens: int,
+    ) -> ModelResponse:
+        """Complete a bounded chat request and emit content-free telemetry, section 6.7."""
+        with _model_call(self._role) as telemetry:
+            response = self._complete(
+                messages,
+                tools=tools,
+                response_schema=response_schema,
+                schema_name=schema_name,
+                timeout_seconds=timeout_seconds,
+                max_output_tokens=max_output_tokens,
+            )
+            telemetry.record(response.model, response.input_tokens, response.output_tokens)
+            return response
+
+    def _complete(
         self,
         messages: list[dict[str, Any]],
         *,
@@ -110,17 +189,31 @@ class ChatModel:
                 },
             }
         input_estimate = _token_estimate({"messages": messages, "tools": tools})
-        max_charge = input_estimate + min(max_output_tokens, self._role.max_output_tokens)
+        output_estimate = min(max_output_tokens, self._role.max_output_tokens)
         timeout = min(timeout_seconds, self._role.timeout_seconds)
         started = time.monotonic()
-        response = self._request_chat(request, timeout, started, max_charge)
+        response = self._request_chat(request, timeout, started, input_estimate, output_estimate)
         try:
             choice = response.choices[0]
             message = choice.message
             if message.refusal or choice.finish_reason == "content_filter":
-                raise ModelCallError("model-refused", _usage(response, "total_tokens"))
+                input_tokens = _usage(response, "prompt_tokens")
+                output_tokens = _usage(response, "completion_tokens")
+                raise ModelCallError(
+                    "model-refused",
+                    input_tokens + output_tokens,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                )
             if choice.finish_reason == "length":
-                raise ModelCallError("output-truncated", _usage(response, "total_tokens"))
+                input_tokens = _usage(response, "prompt_tokens")
+                output_tokens = _usage(response, "completion_tokens")
+                raise ModelCallError(
+                    "output-truncated",
+                    input_tokens + output_tokens,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                )
             calls = tuple(
                 (call.id, call.function.name, call.function.arguments)
                 for call in (message.tool_calls or [])
@@ -139,7 +232,12 @@ class ChatModel:
             raise ModelCallError("model-unavailable") from None
 
     def _request_chat(
-        self, request: dict[str, Any], timeout: float, started: float, max_charge: int
+        self,
+        request: dict[str, Any],
+        timeout: float,
+        started: float,
+        input_estimate: int,
+        output_estimate: int,
     ) -> Any:
         for attempt in range(2):
             remaining = timeout - (time.monotonic() - started)
@@ -150,7 +248,12 @@ class ChatModel:
             except APITimeoutError as error:
                 if isinstance(error.__cause__, (httpx.ConnectTimeout, httpx.PoolTimeout)):
                     raise ModelCallError("model-unavailable") from None
-                raise ModelCallError("model-timeout", max_charge) from None
+                raise ModelCallError(
+                    "model-timeout",
+                    input_estimate + output_estimate,
+                    input_tokens=input_estimate,
+                    output_tokens=output_estimate,
+                ) from None
             except APIConnectionError:
                 raise ModelCallError("model-unavailable") from None
             except ContentFreeError:
@@ -189,6 +292,11 @@ class EmbeddingModel:
             self._client.close()
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        """Embed bounded text and emit content-free telemetry, section 6.7."""
+        with _model_call(self._role) as telemetry:
+            return self._embed(texts, telemetry)
+
+    def _embed(self, texts: list[str], telemetry: _CallTelemetry) -> list[list[float]]:
         """Embed one to 64 texts and validate vectors under section 4.10."""
         if (
             self._role.dimensions is None
@@ -233,6 +341,11 @@ class EmbeddingModel:
                     time.sleep(delay)
         if response is None:
             raise ModelCallError("model-unavailable")
+        telemetry.record(
+            getattr(response, "model", None) or self._role.model,
+            _usage(response, "prompt_tokens"),
+            0,
+        )
         try:
             vectors = [item.embedding for item in response.data]
             if len(vectors) != len(texts) or any(

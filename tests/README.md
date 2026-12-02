@@ -33,6 +33,15 @@ test-specific identifier. Evaluation runs use their own object IDs, apply inbox
 entries at receipt, and create neither approvals nor actions. Tests restore
 switches and cancel any actions they request.
 
+Agent integration tests restore the agent-step switch, seed guidance using
+test-specific object IDs and units, remove their indexed segments, and begin feed
+indexing at the current head. Evaluation cases use a `ScriptedModel` per test and
+assert that agent runs complete without fallback. Tests marked `model` use the
+pinned inner-loop model. Run the on-demand acceptance evaluation with
+`bash scripts/evaluate-agents.sh`; it starts the inner loop and model, runs
+`INNER_LOOP_REQUIRED=1 MODEL_REQUIRED=1 uv run pytest -m model -q tests/integration/test_hello_v1_agent.py`,
+recomputes the gate against the frozen baseline and removes the containers.
+
 | Folder | Content |
 | --- | --- |
 | `unit/` | Framework core, rule sets, protocol state machine, release check |

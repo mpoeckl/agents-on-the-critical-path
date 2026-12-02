@@ -13,6 +13,10 @@ Configuration as code: every artefact here is versioned, reviewed and released t
 | `telemetry/` | Allowlist of telemetry fields and value formats | Security |
 
 Configuration never contains secrets, real data or expected results of evaluations.
+The model-role files select a model by role, while `models/register.yaml` records
+reviewed model references and provenance. The local M4 agent is `hello-explorer@1`
+with prompt version `hello-explorer-v1`; its model response is constrained by the
+agent output schemas.
 
 The hello-world rule set uses `effortHours` values from `list_hello_options` and
 `estimate_effort`, and checks the `asOf` field of records from `sample-record`.

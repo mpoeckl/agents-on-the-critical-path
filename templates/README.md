@@ -6,6 +6,9 @@ and evaluation-set templates are available. Templates not marked available are
 planned for later milestones
 ([extending the framework](../docs/11-extending-the-framework.md)).
 Each template contains the files to fill in, the tests that must pass and the approval that is required.
+The available model-role template includes role bounds, client profile and model
+register entry; the available agent template includes its specification, prompt,
+tool manifest references and structured output contracts.
 
 | Template | Content |
 | --- | --- |
