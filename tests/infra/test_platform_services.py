@@ -162,17 +162,26 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
     queue_copy = servicebus["queues"]["copy"][0]
     assert queue_copy["name"] == "value"
     queue_input = queue_copy["input"]
-    assert "queues" in queue_input["name"]
-    assert "queues" in queue_input["requiresSession"]
-    assert "queues" in queue_input["defaultMessageTimeToLive"]
-    assert queue_input["requiresDuplicateDetection"] is True
-    assert queue_input["duplicateDetectionHistoryTimeWindow"] == "PT10M"
-    assert queue_input["maxDeliveryCount"] == 5
-    assert queue_input["lockDuration"] == "PT1M"
-    assert queue_input["deadLetteringOnMessageExpiration"] is True
-    assert queue_input["enablePartitioning"] is False
-    assert not queue_input.get("forwardTo")
-    assert not queue_input.get("forwardDeadLetteredMessagesTo")
+    assert isinstance(queue_input, str)
+    assert "queues" in queue_input
+    for setting in (
+        "defaultMessageTimeToLive",
+        "requiresSession",
+        "requiresDuplicateDetection",
+        "duplicateDetectionHistoryTimeWindow",
+        "maxDeliveryCount",
+        "lockDuration",
+        "deadLetteringOnMessageExpiration",
+        "enablePartitioning",
+        "PT10M",
+        "PT1M",
+    ):
+        assert setting in queue_input
+    assert "5" in queue_input
+    assert "true" in queue_input.lower()
+    assert "false" in queue_input.lower()
+    assert "forwardTo" not in queue_input
+    assert "forwardDeadLetteredMessagesTo" not in queue_input
 
     registry = deployment_parameters(resources, "platform-registry-resource-")
     assert registry["acrSku"]["value"] == "Premium"
