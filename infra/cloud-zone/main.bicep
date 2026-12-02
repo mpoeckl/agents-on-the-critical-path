@@ -21,6 +21,8 @@ param platformVnetId string
 param resolverInboundIp string
 param privateDnsZoneIds object
 param logAnalyticsWorkspaceId string
+param registryId string
+param queueIds object
 param sqlSkuName string
 param sqlAutoPauseDelayMinutes int
 param zoneRedundant bool
@@ -100,6 +102,63 @@ module appsEnvironment 'modules/apps-environment.bicep' = {
   }
 }
 
+module identities 'modules/identities.bicep' = {
+  name: 'cloud-identities'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    tags: tags
+    mode: 'identities'
+    registryId: ''
+    queueIds: {}
+    openAiAccountId: ''
+    contentSafetyAccountId: ''
+    principals: {}
+    sqlAdminPrincipalId: ''
+  }
+}
+
+module cloudRoles 'modules/identities.bicep' = {
+  name: 'cloud-ai-roles'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    tags: tags
+    mode: 'cloud-roles'
+    registryId: ''
+    queueIds: {}
+    openAiAccountId: ai.outputs.openAiAccountId
+    contentSafetyAccountId: ai.outputs.contentSafetyAccountId
+    principals: identities.outputs.unitIdentities
+    sqlAdminPrincipalId: ''
+  }
+}
+
+resource sqlAdmin 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: 'id-${namePrefix}-sql-admin-${suffix}'
+}
+
+module platformRoles 'modules/identities.bicep' = {
+  name: 'cloud-platform-roles'
+  scope: resourceGroup(split(registryId, '/')[2], split(registryId, '/')[4])
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    tags: tags
+    mode: 'platform-roles'
+    registryId: registryId
+    queueIds: queueIds
+    openAiAccountId: ''
+    contentSafetyAccountId: ''
+    principals: identities.outputs.unitIdentities
+    sqlAdminPrincipalId: sqlAdmin.properties.principalId
+  }
+  dependsOn: [data]
+}
+
 output cloudVnetId string = network.outputs.cloudVnetId
 output cloudVnetName string = network.outputs.cloudVnetName
 output cloudAddressSpace string = addressSpace
@@ -128,3 +187,4 @@ output contentSafetyEndpoint string = ai.outputs.contentSafetyEndpoint
 output appsEnvironmentName string = appsEnvironment.outputs.appsEnvironmentName
 output appsEnvironmentDefaultDomain string = appsEnvironment.outputs.appsEnvironmentDefaultDomain
 output appsEnvironmentStaticIp string = appsEnvironment.outputs.appsEnvironmentStaticIp
+output unitIdentities object = identities.outputs.unitIdentities

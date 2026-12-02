@@ -11,6 +11,7 @@ from tests.infra.tools import require_tool
 ROOT = Path(__file__).resolve().parents[2]
 ENVIRONMENT = ROOT / "infra/cloud-zone/modules/apps-environment.bicep"
 DNS = ROOT / "infra/cloud-zone/modules/apps-dns.bicep"
+IDENTITIES = ROOT / "infra/cloud-zone/modules/identities.bicep"
 
 
 def test_environment_and_private_dns_template() -> None:
@@ -81,3 +82,35 @@ def test_private_dns_template() -> None:
     assert "copy" not in links[0]
     assert links[0]["properties"]["virtualNetwork"]["id"] == "[parameters('platformVnetId')]"
     assert links[0]["properties"]["registrationEnabled"] is False
+
+
+def test_identity_roles_are_scoped_to_resources() -> None:
+    """Section 9.3 limits cloud identity roles to individual resources."""
+    bicep = require_tool("bicep")
+    result = subprocess.run(
+        [bicep, "build", "--stdout", str(IDENTITIES)],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    template = json.loads(result.stdout)
+    roles = [
+        resource
+        for resource in template["resources"]
+        if resource["type"] == "Microsoft.Authorization/roleAssignments"
+    ]
+    assert len(roles) == 4
+    assert all(role["properties"]["principalType"] == "ServicePrincipal" for role in roles)
+    assert all("scope" in role for role in roles)
+    assert all("guid(" in role["name"] for role in roles)
+    compiled = json.dumps(template)
+    for role_id in (
+        "7f951dda-4ed3-4680-a7ca-43fe172d538d",
+        "4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0",
+        "69a216fc-b8fb-44d8-bc22-1f3c2cd27a39",
+        "a97b65f3-24c7-4388-baec-2e87135dc908",
+        "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",
+    ):
+        assert role_id in compiled
+    assert "l2c-" in compiled
+    assert "c2l-" in compiled
