@@ -44,11 +44,11 @@ module openAiModule 'br:mcr.microsoft.com/bicep/avm/res/cognitive-services/accou
   }
 }
 
-resource openAi 'Microsoft.CognitiveServices/accounts@2023-10-01-preview' existing = {
+resource openAi 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
   name: openAiAccountName
 }
 
-resource openAiDeployment 'Microsoft.CognitiveServices/accounts/deployments@2023-10-01-preview' = {
+resource openAiDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01' = {
   parent: openAi
   name: openAiDeploymentName
   sku: {
@@ -67,7 +67,7 @@ resource openAiDeployment 'Microsoft.CognitiveServices/accounts/deployments@2023
   dependsOn: [openAiModule]
 }
 
-resource openAiEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
+resource openAiEndpoint 'Microsoft.Network/privateEndpoints@2026-03-01' = {
   name: 'pe-${namePrefix}-openai-${suffix}'
   location: location
   tags: tags
@@ -87,7 +87,7 @@ resource openAiEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
   }
 }
 
-resource openAiDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = {
+resource openAiDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2026-03-01' = {
   parent: openAiEndpoint
   name: 'default'
   properties: {
@@ -130,11 +130,11 @@ module contentSafetyModule 'br:mcr.microsoft.com/bicep/avm/res/cognitive-service
   }
 }
 
-resource contentSafety 'Microsoft.CognitiveServices/accounts@2023-10-01-preview' existing = {
+resource contentSafety 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
   name: contentSafetyAccountName
 }
 
-resource contentSafetyEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
+resource contentSafetyEndpoint 'Microsoft.Network/privateEndpoints@2026-03-01' = {
   name: 'pe-${namePrefix}-contentsafety-${suffix}'
   location: location
   tags: tags
@@ -154,7 +154,7 @@ resource contentSafetyEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' =
   }
 }
 
-resource contentSafetyDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = {
+resource contentSafetyDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2026-03-01' = {
   parent: contentSafetyEndpoint
   name: 'default'
   properties: {

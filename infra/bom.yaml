@@ -77,8 +77,8 @@ cloudZone:
     validatedIn:
       - tier-a
   - name: avm/res/sql/server
-    version: 0.23.3
-    source: br:mcr.microsoft.com/bicep/avm/res/sql/server:0.23.3
+    version: 0.23.2
+    source: br:mcr.microsoft.com/bicep/avm/res/sql/server:0.23.2
     supportEnd: unknown
     owner: Azure
     validatedIn:

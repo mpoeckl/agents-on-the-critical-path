@@ -4,6 +4,7 @@ targetScope = 'resourceGroup'
 param location string
 
 @description('Lower-case resource-name prefix.')
+@minLength(1)
 param namePrefix string
 
 @minLength(7)
@@ -29,7 +30,6 @@ param openAiModelName string
 param openAiModelVersion string
 param openAiDeploymentSku string
 param openAiCapacity int
-@minLength(1)
 param tags object
 
 var suffix = take(uniqueString(resourceGroup().id, 'cloud', generation), 8)

@@ -5,20 +5,21 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 main() {
-  cp_init
-  cp_deadline 60
+  cp_init || return 1
+  cp_deadline 60 || return 1
 
   local stacks site_stack remaining deleted rows
-  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)"
-  site_stack="$(jq -r '.[] | select(.name | startswith("cp-site-")) | .name' <<<"$stacks" | head -n 1)"
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  site_stack="$(jq -r '[.[] | select(.name | startswith("cp-site-")) | .name][0] // ""' \
+    <<<"$stacks")" || return 1
   [ -z "$site_stack" ] || {
     echo "A site stack is still present. Run /azure sweep --all first."
     return 1
   }
 
-  cp_stack_down cp-cloud "$RG_CLOUD"
+  cp_stack_down cp-cloud "$RG_CLOUD" || return 1
   remaining="$(az resource list --resource-group "$RG_CLOUD" --tag layer=cloud-zone \
-    -o json --only-show-errors)"
+    -o json --only-show-errors)" || return 1
   rows="$(jq -r '.[] | [.type, .name] | @tsv' <<<"$remaining")"
   if [ -n "$rows" ]; then
     while IFS=$'\t' read -r type name; do
@@ -28,7 +29,7 @@ main() {
   fi
 
   cp_section "Soft-deleted Azure AI services accounts"
-  deleted="$(az cognitiveservices account list-deleted -o json --only-show-errors)"
+  deleted="$(az cognitiveservices account list-deleted -o json --only-show-errors)" || return 1
   rows="$(jq -r '.[] | select(.name | startswith("oai-cp-") or startswith("cs-cp-")) |
     [.name, (.deletionDate // .systemData.deletedAt // "unknown")] | @tsv' <<<"$deleted")"
   printf '%s' "$rows" | cp_table "Name" "Deletion date"

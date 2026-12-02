@@ -21,10 +21,11 @@ module sqlAdminIdentity 'br:mcr.microsoft.com/bicep/avm/res/managed-identity/use
     name: 'id-${namePrefix}-sql-admin-${suffix}'
     location: location
     tags: tags
+    enableTelemetry: false
   }
 }
 
-module sqlServerModule 'br:mcr.microsoft.com/bicep/avm/res/sql/server:0.23.3' = {
+module sqlServerModule 'br:mcr.microsoft.com/bicep/avm/res/sql/server:0.23.2' = {
   name: 'sql-server'
   params: {
     name: sqlServerName
@@ -39,14 +40,15 @@ module sqlServerModule 'br:mcr.microsoft.com/bicep/avm/res/sql/server:0.23.3' = 
     }
     minimalTlsVersion: '1.2'
     publicNetworkAccess: 'Disabled'
+    enableTelemetry: false
   }
 }
 
-resource sqlServer 'Microsoft.Sql/servers@2023-08-01-preview' existing = {
+resource sqlServer 'Microsoft.Sql/servers@2025-08-01-preview' existing = {
   name: sqlServerName
 }
 
-resource database 'Microsoft.Sql/servers/databases@2023-08-01-preview' = {
+resource database 'Microsoft.Sql/servers/databases@2025-08-01-preview' = {
   parent: sqlServer
   name: 'exchange'
   location: location
@@ -56,7 +58,7 @@ resource database 'Microsoft.Sql/servers/databases@2023-08-01-preview' = {
   }
   properties: {
     autoPauseDelay: sqlAutoPauseDelayMinutes
-    minCapacity: 0.5
+    minCapacity: json('0.5')
     zoneRedundant: zoneRedundant
     requestedBackupStorageRedundancy: zoneRedundant ? 'Zone' : 'Local'
     createMode: 'Default'
@@ -64,7 +66,7 @@ resource database 'Microsoft.Sql/servers/databases@2023-08-01-preview' = {
   dependsOn: [sqlServerModule]
 }
 
-resource sqlEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
+resource sqlEndpoint 'Microsoft.Network/privateEndpoints@2026-03-01' = {
   name: 'pe-${namePrefix}-sql-${suffix}'
   location: location
   tags: tags
@@ -85,7 +87,7 @@ resource sqlEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
   dependsOn: [sqlServerModule]
 }
 
-resource sqlDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = {
+resource sqlDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2026-03-01' = {
   parent: sqlEndpoint
   name: 'default'
   properties: {
@@ -93,7 +95,7 @@ resource sqlDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@20
       {
         name: 'sql'
         properties: {
-          privateDnsZoneId: privateDnsZoneIds['privatelink.database.windows.net']
+          privateDnsZoneId: privateDnsZoneIds['privatelink.${environment().suffixes.sqlServerHostname}']
         }
       }
     ]
@@ -137,20 +139,21 @@ module storageModule 'br:mcr.microsoft.com/bicep/avm/res/storage/storage-account
         }
       }
     ]
+    enableTelemetry: false
   }
 }
 
-resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' existing = {
+resource storage 'Microsoft.Storage/storageAccounts@2026-09-01' existing = {
   name: storageAccountName
 }
 
-resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
+resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2026-09-01' = {
   parent: storage
   name: 'default'
   dependsOn: [storageModule]
 }
 
-resource archiveContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+resource archiveContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2026-09-01' = {
   parent: blobService
   name: 'partner-messages'
   properties: {
@@ -159,7 +162,7 @@ resource archiveContainer 'Microsoft.Storage/storageAccounts/blobServices/contai
   dependsOn: [storageModule]
 }
 
-resource blobEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
+resource blobEndpoint 'Microsoft.Network/privateEndpoints@2026-03-01' = {
   name: 'pe-${namePrefix}-blob-${suffix}'
   location: location
   tags: tags
@@ -180,7 +183,7 @@ resource blobEndpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {
   dependsOn: [storageModule]
 }
 
-resource blobDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2024-05-01' = {
+resource blobDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2026-03-01' = {
   parent: blobEndpoint
   name: 'default'
   properties: {
@@ -188,14 +191,14 @@ resource blobDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2
       {
         name: 'blob'
         properties: {
-          privateDnsZoneId: privateDnsZoneIds['privatelink.blob.core.windows.net']
+          privateDnsZoneId: privateDnsZoneIds['privatelink.${environment().suffixes.storage}']
         }
       }
     ]
   }
 }
 
-resource sqlDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+resource sqlDiagnostics 'Microsoft.Insights/diagnosticSettings@2016-09-01' = {
   scope: database
   name: 'metrics-only'
   properties: {
@@ -210,7 +213,7 @@ resource sqlDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-previe
   }
 }
 
-resource blobDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+resource blobDiagnostics 'Microsoft.Insights/diagnosticSettings@2016-09-01' = {
   scope: blobService
   name: 'metrics-only'
   properties: {

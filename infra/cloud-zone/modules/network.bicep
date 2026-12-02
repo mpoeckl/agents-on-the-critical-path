@@ -224,6 +224,7 @@ module nsg 'br:mcr.microsoft.com/bicep/avm/res/network/network-security-group:0.
     location: location
     securityRules: securityRules[index]
     tags: tags
+    enableTelemetry: false
   }
 }]
 
@@ -236,6 +237,7 @@ module publicIp 'br:mcr.microsoft.com/bicep/avm/res/network/public-ip-address:0.
     publicIPAllocationMethod: 'Static'
     availabilityZones: []
     tags: tags
+    enableTelemetry: false
   }
 }
 
@@ -248,6 +250,7 @@ module natGateway 'br:mcr.microsoft.com/bicep/avm/res/network/nat-gateway:2.1.1'
     natGatewaySku: 'Standard'
     publicIpResourceIds: [publicIp.outputs.resourceId]
     tags: tags
+    enableTelemetry: false
   }
 }
 
@@ -259,6 +262,7 @@ module vnetModule 'br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.
     addressPrefixes: [addressSpace]
     dnsServers: [resolverInboundIp]
     tags: tags
+    enableTelemetry: false
     subnets: [
       {
         name: 'snet-appgw'
@@ -293,17 +297,17 @@ module vnetModule 'br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.
   }
 }
 
-resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' existing = {
+resource vnet 'Microsoft.Network/virtualNetworks@2026-03-01' existing = {
   name: vnetName
 }
 
 var platformParts = split(platformVnetId, '/')
-resource platformVnet 'Microsoft.Network/virtualNetworks@2024-05-01' existing = {
+resource platformVnet 'Microsoft.Network/virtualNetworks@2026-03-01' existing = {
   scope: resourceGroup(platformParts[2], platformParts[4])
   name: platformParts[8]
 }
 
-resource peerCloudToPlatform 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2024-05-01' = {
+resource peerCloudToPlatform 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2026-03-01' = {
   parent: vnet
   name: 'peer-cloud-${suffix}-to-platform'
   properties: {
@@ -318,8 +322,7 @@ resource peerCloudToPlatform 'Microsoft.Network/virtualNetworks/virtualNetworkPe
   dependsOn: [vnetModule]
 }
 
-resource peerPlatformToCloud 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2024-05-01' = {
-  scope: resourceGroup(platformParts[2], platformParts[4])
+resource peerPlatformToCloud 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2026-03-01' = {
   parent: platformVnet
   name: 'peer-platform-to-cloud-${suffix}'
   properties: {
