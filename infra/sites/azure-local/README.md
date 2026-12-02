@@ -16,7 +16,17 @@ the registry mirror, operator PKI, secret store, DNS, a proxy for Azure Arc and
 management traffic, and a private connection to the Service Bus private
 endpoint. Register the SQL host name in DNS for the static SQL IP address and
 ensure the SQL Server certificate names that host. Supply an administrative
-SSH public key and an Azure RBAC administrator group.
+SSH public key and an Azure RBAC administrator group. The operator must
+configure SQL Server encryption, including TDE with an HSM-backed key through
+EKM, and provision the databases and least-privilege SQL logins before any
+workload uses them.
+
+The `egress` contract configures workloads, not the Arc agents. On a
+multi-rack instance using the
+[customer HTTPS proxy](https://learn.microsoft.com/en-us/azure/aks/aksarc/multi-rack/aks-customer-proxy),
+provide the `https-proxy` cluster tag in `tags` as an IPv4 address and port.
+Configure management connectivity for the instance and SQL VM separately
+according to the operator's proxy setup.
 
 The logical network IP pool, control plane IP, SQL IP and MetalLB address
 range must not overlap. The MetalLB addresses must be reachable on the site
@@ -26,7 +36,8 @@ environment supports the selected mode: Microsoft's
 [MetalLB instructions](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/multi-rack/deploy-load-balancer-cli)
 currently document ARP, not BGP. Specify extension versions available at the
 site. The example's version and address values are placeholders, not a
-validated deployment configuration.
+validated deployment configuration. If using BGP where supported, platform
+operations must create the required BGP peers separately.
 
 Platform operations provide Foundry Local, or the vLLM fallback, separately.
 The adapter supplies their HTTPS endpoints but does not deploy model serving:
