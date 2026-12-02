@@ -332,3 +332,54 @@ def test_cloud_enqueue(
                 session_id=session,
             )
         connection.rollback()
+
+
+def test_enqueue_requires_session_to_match_connection_partition(
+    cloud_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+) -> None:
+    partner = new_partner()
+    source = new_source("cloud")
+    report = {
+        "requestRef": new_id("ref"),
+        "partner": partner,
+        "kind": "periodic",
+        "state": "Requested",
+        "transitions": [],
+    }
+    connection = cloud_sql_connections["partner-exchange"]()
+    relay = cloud_sql_connections["exchange-relay"]()
+    _partition(connection, partner)
+    for session in (new_partner(), partner.upper(), partner + " "):
+        with pytest.raises(ContentFreeError, match="refused:invalid-arguments"):
+            outbox.enqueue(
+                connection.cursor(),  # type: ignore[arg-type]
+                catalogue=CATALOGUE,
+                message_type=REPORT,
+                data=report,
+                source=source,
+                correlation_id=new_id("cor"),
+                now=NOW,
+                session_id=session,
+            )
+        connection.rollback()
+    assert (
+        relay.cursor()
+        .execute("SELECT COUNT(*) FROM ops.outbox_entry WHERE source = ?", source)
+        .fetchone()[0]
+        == 0
+    )
+    relay.commit()
+
+    workflow = cloud_sql_connections["workflow-host"]()
+    entry = outbox.enqueue(
+        workflow.cursor(),  # type: ignore[arg-type]
+        catalogue=CATALOGUE,
+        message_type=REPORT,
+        data=report,
+        source=source,
+        correlation_id=new_id("cor"),
+        now=NOW,
+        session_id=partner,
+    )
+    workflow.commit()
+    outbox.close(relay, entry.message_id, outcome="closed", now=NOW)  # type: ignore[arg-type]

@@ -192,9 +192,17 @@ def enqueue(
         raise ContentFreeError("refused:envelope")
     timestamp = _timestamp(now)
     digest = message_hash(envelope)
-    row = cursor.execute("SELECT ORIGINAL_LOGIN()").fetchone()
-    if row is None or not isinstance(row[0], str):
+    row = cursor.execute(
+        "SELECT ORIGINAL_LOGIN(), CONVERT(nvarchar(4000), SESSION_CONTEXT(N'partner'))"
+    ).fetchone()
+    if (
+        row is None
+        or not isinstance(row[0], str)
+        or (row[1] is not None and not isinstance(row[1], str))
+    ):
         raise ContentFreeError("refused:database-error")
+    if item.sessions == "partner" and row[1] is not None and row[1] != session_id:
+        raise ContentFreeError("refused:invalid-arguments")
     cursor.execute(
         "INSERT INTO ops.outbox_entry "
         "(message_id, source, message_type, recipient, session_id, envelope, message_hash, "
