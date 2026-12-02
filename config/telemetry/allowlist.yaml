@@ -206,7 +206,7 @@ attributes:
       - test-model-first
       - test-model-second
   cp.rule_set: {type: string, values: []}
-  cp.prompt: {type: string, values: [hello-explorer-v1]}
+  cp.prompt: {type: string, values: [hello-explorer-v1, hello-explorer-v2, hello-explorer-v3, hello-intake-v1]}
   cp.decision_type: {type: string, pattern: '^[a-z][a-z0-9-]{0,62}$'}
   cp.duration: {type: number}
   cp.count: {type: integer}
