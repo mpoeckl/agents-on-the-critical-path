@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: application
+  namespace: local-data
+spec:
+  hard:
+    limits.memory: 6Gi
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: application
+  namespace: model-serving
+spec:
+  hard:
+    requests.cpu: "6"
+    requests.memory: 2Gi
+    limits.memory: 16Gi
+    pods: "10"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: application
+  namespace: tier-a-tests
+spec:
+  hard:
+    requests.cpu: "1"
+    requests.memory: 2Gi
+    limits.memory: 4Gi
+    pods: "10"
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: application
+  namespace: release-check
+spec:
+  hard:
+    requests.cpu: "1"
+    requests.memory: 2Gi
+    limits.memory: 4Gi
+    pods: "10"

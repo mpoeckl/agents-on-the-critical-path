@@ -1,0 +1,12 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: cert-manager
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://${SITE_REGISTRY}/thirdparty/charts/cert-manager
+  ref:
+    digest: sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240
+  secretRef:
+    name: registry-pull

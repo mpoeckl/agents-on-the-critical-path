@@ -1,0 +1,18 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: critical-path-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: decision-service
+    namespace: decision-service
+  - kind: ServiceAccount
+    name: tool-gateway
+    namespace: tool-gateway
+  - kind: ServiceAccount
+    name: connector-host
+    namespace: connector-host

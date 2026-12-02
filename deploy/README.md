@@ -4,7 +4,7 @@ Kubernetes manifests and GitOps configuration for the local zone. Planned for th
 
 | Folder | Content |
 | --- | --- |
-| `platform/` | Platform source: one namespace per deployment unit, service accounts, roles, network policies (deny by default), resource quotas, admission policies and their trust roots, the OpenTelemetry collector |
+| `platform/` | Platform source: namespaces, service accounts, roles, network policies (deny by default), resource quotas and certificate issuers |
 | `base/` | Kustomize base of the deployment units, applied by namespace-scoped Flux configurations, one per deployment unit |
 | `overlays/cloud/` | Cloud site for Tier A and for development: CPU model endpoint, sample connector |
 | `overlays/pre-production/` | Pre-production on Azure Local: no action identity, replay mode |
@@ -12,6 +12,17 @@ Kubernetes manifests and GitOps configuration for the local zone. Planned for th
 | `flux/` | Flux sources and kustomizations that the local cluster pulls |
 
 Overlays differ in configuration only; `platform/` and `base/` are the same in every environment. Site values (storage and ingress classes, SQL Server and model endpoints, `registry`, proxy) come from the site contract through Flux post-build substitution ([site adapters](../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone)).
+
+## Platform source
+
+The cluster-scoped platform source lives in `platform/`. Its
+`infrastructure/` root installs cert-manager and its custom resource
+definitions and establishes namespaces, service accounts, roles and quotas.
+Apply the matching `policies/` root afterwards; it provides default-deny
+network policies, the documented permitted flows and the site's `local-ca`
+issuer. The cloud and Azure Local site overlays follow the same order. See
+[`platform/README.md`](platform/README.md) for the namespace, identity, network
+and certificate contract.
 
 ## Inner loop
 

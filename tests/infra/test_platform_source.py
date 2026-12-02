@@ -1,0 +1,341 @@
+from __future__ import annotations
+
+import re
+import subprocess  # noqa: S404
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tests.infra.tools import require_tool
+
+ROOT = Path(__file__).resolve().parents[2]
+PLATFORM = ROOT / "deploy/platform"
+BASE_UNITS = {
+    "decision-service",
+    "workflow-host",
+    "tool-gateway",
+    "connector-host",
+    "action-executor",
+    "boundary-gateway",
+    "evaluation-runner",
+}
+CLOUD_UNITS = {"local-data", "model-serving", "tier-a-tests", "release-check"}
+DB_UNITS = BASE_UNITS
+EXPECTED_FLOWS = {
+    ("workflow-host", "tool-gateway", 8443),
+    ("workflow-host", "decision-service", 8443),
+    ("workflow-host", "connector-host", 8443),
+    ("workflow-host", "model-serving", 8443),
+    ("tool-gateway", "connector-host", 8443),
+    ("tool-gateway", "decision-service", 8443),
+    ("tool-gateway", "model-serving", 8443),
+    ("decision-service", "connector-host", 8443),
+    ("decision-service", "tool-gateway", 8443),
+    ("evaluation-runner", "tool-gateway", 8443),
+    ("evaluation-runner", "decision-service", 8443),
+    ("evaluation-runner", "model-serving", 8443),
+    *((unit, "local-data", 1433) for unit in DB_UNITS),
+    *(("tier-a-tests", unit, 8443) for unit in BASE_UNITS | {"model-serving"}),
+    ("tier-a-tests", "local-data", 1433),
+}
+EXPECTED_VARIABLES = {
+    "SITE_REGISTRY",
+    "SITE_PRIVATE_ENDPOINT_PREFIX",
+    "SITE_API_SERVER_PREFIX",
+}
+EXPECTED_IMAGES = {
+    (
+        "cert-manager-controller",
+        "sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc",
+    ),
+    (
+        "cert-manager-cainjector",
+        "sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f",
+    ),
+    (
+        "cert-manager-webhook",
+        "sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458",
+    ),
+    (
+        "cert-manager-startupapicheck",
+        "sha256:1c519d4afca1413d1e4ccd78bdc756184418ab55a34569a3b3de39d32f9974e1",
+    ),
+    (
+        "cert-manager-acmesolver",
+        "sha256:c8c1225bb2fe8ab37a330b77f0d8c2ee6a41210fcb54fc07ca606ab9a022b8b7",
+    ),
+}
+
+
+def render(kustomize: str, path: Path) -> list[dict[str, Any]]:
+    result = subprocess.run(  # noqa: S603
+        [kustomize, "build", "--load-restrictor", "LoadRestrictionsNone", str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return [document for document in yaml.safe_load_all(result.stdout) if document]
+
+
+@pytest.fixture(scope="module")
+def kustomize() -> str:
+    return require_tool("kustomize")
+
+
+@pytest.fixture(scope="module")
+def cloud(kustomize: str) -> list[dict[str, Any]]:
+    return [
+        *render(kustomize, PLATFORM / "sites/cloud/infrastructure"),
+        *render(kustomize, PLATFORM / "sites/cloud/policies"),
+    ]
+
+
+@pytest.fixture(scope="module")
+def azure_local(kustomize: str) -> list[dict[str, Any]]:
+    return [
+        *render(kustomize, PLATFORM / "sites/azure-local/infrastructure"),
+        *render(kustomize, PLATFORM / "sites/azure-local/policies"),
+    ]
+
+
+def by_kind(resources: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    return [resource for resource in resources if resource["kind"] == kind]
+
+
+def test_both_site_overlays_render(
+    cloud: list[dict[str, Any]], azure_local: list[dict[str, Any]]
+) -> None:
+    assert any(resource["kind"] == "Namespace" for resource in cloud)
+    assert any(resource["kind"] == "Namespace" for resource in azure_local)
+    assert {resource["metadata"]["name"] for resource in by_kind(cloud, "ClusterIssuer")} == {
+        "local-ca",
+        "local-ca-root",
+    }
+    assert {resource["metadata"]["name"] for resource in by_kind(azure_local, "ClusterIssuer")} == {
+        "local-ca"
+    }
+
+
+def test_application_namespaces_have_security_posture_and_quotas(
+    cloud: list[dict[str, Any]],
+) -> None:
+    namespaces = {
+        resource["metadata"]["name"]: resource
+        for resource in by_kind(cloud, "Namespace")
+        if resource["metadata"]["name"] != "cert-manager"
+    }
+    assert set(namespaces) == BASE_UNITS | CLOUD_UNITS
+    for name, namespace in namespaces.items():
+        labels = namespace["metadata"]["labels"]
+        assert labels["app.kubernetes.io/part-of"] == "critical-path"
+        assert labels["critical-path/unit"] == name
+        assert {
+            labels[f"pod-security.kubernetes.io/{mode}"] for mode in ("enforce", "audit", "warn")
+        } == {"restricted"}
+
+    policies = by_kind(cloud, "NetworkPolicy")
+    quotas = {
+        resource["metadata"]["namespace"]: resource for resource in by_kind(cloud, "ResourceQuota")
+    }
+    for name in namespaces:
+        namespace_policies = [
+            policy for policy in policies if policy["metadata"]["namespace"] == name
+        ]
+        assert any(
+            policy["metadata"]["name"] == "deny-all"
+            and set(policy["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+            for policy in namespace_policies
+        )
+        dns = next(
+            policy for policy in namespace_policies if policy["metadata"]["name"] == "allow-dns"
+        )
+        dns_ports = {
+            (port["protocol"], port["port"])
+            for rule in dns["spec"]["egress"]
+            for port in rule["ports"]
+        }
+        assert dns_ports == {("UDP", 53), ("TCP", 53)}
+        assert name in quotas
+        hard = quotas[name]["spec"]["hard"]
+        if name == "model-serving":
+            assert hard["requests.cpu"] == "6"
+            assert hard["limits.memory"] == "16Gi"
+        elif name == "local-data":
+            assert hard == {"limits.memory": "6Gi"}
+        else:
+            assert hard == {
+                "requests.cpu": "1",
+                "requests.memory": "2Gi",
+                "limits.memory": "4Gi",
+                "pods": "10",
+            }
+
+
+def test_service_accounts_disable_automatic_tokens(cloud: list[dict[str, Any]]) -> None:
+    accounts = by_kind(cloud, "ServiceAccount")
+    assert accounts
+    assert all(account["automountServiceAccountToken"] is False for account in accounts)
+    assert {
+        (account["metadata"]["namespace"], account["metadata"]["name"]) for account in accounts
+    } == {
+        *((unit, unit) for unit in BASE_UNITS),
+        ("local-data", "provisioning"),
+        ("model-serving", "model-proxy"),
+        ("tier-a-tests", "tier-a-tests"),
+    }
+
+
+def test_only_documented_roles_and_bindings_are_rendered(cloud: list[dict[str, Any]]) -> None:
+    bindings = by_kind(cloud, "ClusterRoleBinding")
+    assert {(binding["metadata"]["name"], binding["roleRef"]["name"]) for binding in bindings} == {
+        ("critical-path-auth-delegator", "system:auth-delegator"),
+        ("model-proxy-auth-delegator", "system:auth-delegator"),
+    }
+    subjects = {
+        (subject["namespace"], subject["name"])
+        for binding in bindings
+        for subject in binding["subjects"]
+    }
+    assert subjects == {
+        ("decision-service", "decision-service"),
+        ("tool-gateway", "tool-gateway"),
+        ("connector-host", "connector-host"),
+        ("model-serving", "model-proxy"),
+    }
+
+    roles = by_kind(cloud, "Role")
+    assert len(roles) == 1
+    assert roles[0]["metadata"]["name"] == "model-caller"
+    assert roles[0]["metadata"]["namespace"] == "model-serving"
+    assert roles[0]["rules"] == [
+        {
+            "apiGroups": [""],
+            "resources": ["services/proxy"],
+            "resourceNames": ["model-reasoning", "model-embedding"],
+            "verbs": ["get"],
+        }
+    ]
+    role_bindings = by_kind(cloud, "RoleBinding")
+    assert len(role_bindings) == 1
+    assert role_bindings[0]["metadata"]["name"] == "model-caller"
+    assert {
+        (subject["namespace"], subject["name"]) for subject in role_bindings[0]["subjects"]
+    } == {
+        ("workflow-host", "workflow-host"),
+        ("tool-gateway", "tool-gateway"),
+        ("evaluation-runner", "evaluation-runner"),
+        ("tier-a-tests", "tier-a-tests"),
+    }
+
+
+def _namespace_peers(rule: dict[str, Any], key: str) -> set[str]:
+    peers = rule.get(key, [])
+    return {
+        peer["namespaceSelector"]["matchLabels"]["critical-path/unit"]
+        for peer in peers
+        if "critical-path/unit" in peer.get("namespaceSelector", {}).get("matchLabels", {})
+    }
+
+
+def _network_flows(policies: list[dict[str, Any]], direction: str) -> set[tuple[str, str, int]]:
+    field, peer_key = ("egress", "to") if direction == "egress" else ("ingress", "from")
+    flows: set[tuple[str, str, int]] = set()
+    for policy in policies:
+        source = policy["metadata"]["namespace"] if direction == "egress" else None
+        destination = policy["metadata"]["namespace"] if direction == "ingress" else None
+        for rule in policy["spec"].get(field, []):
+            peers = _namespace_peers(rule, peer_key)
+            for port in rule.get("ports", []):
+                if port.get("protocol") != "TCP" or not isinstance(port.get("port"), int):
+                    continue
+                for peer in peers:
+                    flows.add(
+                        (
+                            source or peer,
+                            peer if direction == "egress" else destination,
+                            port["port"],
+                        )
+                    )
+    return flows
+
+
+def test_cross_namespace_flows_match_the_permission_matrix(cloud: list[dict[str, Any]]) -> None:
+    policies = by_kind(cloud, "NetworkPolicy")
+    assert _network_flows(policies, "egress") == EXPECTED_FLOWS
+    assert _network_flows(policies, "ingress") == EXPECTED_FLOWS
+
+    api_namespaces = {
+        policy["metadata"]["namespace"]
+        for policy in policies
+        if policy["metadata"]["name"] == "allow-api-egress"
+    }
+    assert api_namespaces == {
+        "decision-service",
+        "tool-gateway",
+        "connector-host",
+        "model-serving",
+    }
+    boundary = next(
+        policy for policy in policies if policy["metadata"]["name"] == "allow-boundary-egress"
+    )
+    internet = boundary["spec"]["egress"][1]["to"][0]["ipBlock"]
+    assert internet["cidr"] == "0.0.0.0/0"
+    assert set(internet["except"]) == {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+    decision_ingress = next(
+        policy
+        for policy in policies
+        if policy["metadata"]["namespace"] == "decision-service"
+        and policy["metadata"]["name"] == "allow-service-ingress"
+    )
+    assert any(
+        peer.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name")
+        == "istio-ingress"
+        for rule in decision_ingress["spec"]["ingress"]
+        for peer in rule["from"]
+    )
+
+
+def test_cert_manager_images_and_bom_are_pinned(cloud: list[dict[str, Any]]) -> None:
+    release = next(resource for resource in by_kind(cloud, "HelmRelease"))
+    values = release["spec"]["values"]
+    assert values["crds"]["enabled"] is True
+    assert values["prometheus"]["enabled"] is False
+    images = {
+        (image["repository"].rsplit("/", 1)[-1], image["digest"])
+        for image in (
+            values["image"],
+            values["cainjector"]["image"],
+            values["webhook"]["image"],
+            values["startupapicheck"]["image"],
+            values["acmesolver"]["image"],
+        )
+    }
+    assert images == EXPECTED_IMAGES
+    for component in ("", "cainjector", "webhook", "startupapicheck"):
+        settings = values if not component else values[component]
+        assert settings["securityContext"]["runAsNonRoot"] is True
+        assert settings["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+        assert settings["containerSecurityContext"]["allowPrivilegeEscalation"] is False
+        assert settings["containerSecurityContext"]["readOnlyRootFilesystem"] is True
+        assert settings["containerSecurityContext"]["capabilities"]["drop"] == ["ALL"]
+    for name, digest in images:
+        reference = f"${{SITE_REGISTRY}}/thirdparty/{name}@{digest}"
+        assert re.fullmatch(r"\$\{SITE_REGISTRY\}/thirdparty/[^@]+@sha256:[0-9a-f]{64}", reference)
+
+    bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
+    recorded = {entry["digest"] for entry in bom["thirdParty"]}
+    assert {digest for _, digest in images} <= recorded
+    assert "sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240" in recorded
+
+
+def test_platform_source_uses_only_site_contract_variables() -> None:
+    variables: set[str] = set()
+    for path in PLATFORM.rglob("*"):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        variables.update(re.findall(r"\$\{([^}]+)\}", text))
+        assert text.count("${") == len(re.findall(r"\$\{[^}]+\}", text)), path
+    assert variables == EXPECTED_VARIABLES
