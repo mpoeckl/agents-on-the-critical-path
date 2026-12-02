@@ -65,18 +65,20 @@ def serve(application: str | Callable[..., Any], *, factory: bool = False) -> No
             (item.st_ino, item.st_size, item.st_mtime_ns)
             for item in (os.stat(certificate), os.stat(key))
         )
-        config = uvicorn.Config(
-            application,
-            factory=factory,
-            host="0.0.0.0",  # noqa: S104
-            port=port,
-            access_log=False,
-            ssl_certfile=certificate,
-            ssl_keyfile=key,
-        )
-        config.load()
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate, key)
     except (OSError, ssl.SSLError):
         raise RuntimeError("tls-certificate-invalid") from None
+    config = uvicorn.Config(
+        application,
+        factory=factory,
+        host="0.0.0.0",  # noqa: S104
+        port=port,
+        access_log=False,
+        ssl_certfile=certificate,
+        ssl_keyfile=key,
+    )
+    config.load()
     if config.ssl is None:
         raise RuntimeError("tls-configuration-invalid")
     config.ssl.minimum_version = ssl.TLSVersion.TLSv1_2

@@ -86,6 +86,21 @@ def test_incomplete_pair_refused(monkeypatch: pytest.MonkeyPatch, setting: str) 
         serve("module:app")
 
 
+def test_application_error_is_not_a_tls_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cert, key = tmp_path / "tls.crt", tmp_path / "tls.key"
+    _write_certificate(cert, key, "test")
+    monkeypatch.setenv("TLS_CERTIFICATE_FILE", str(cert))
+    monkeypatch.setenv("TLS_KEY_FILE", str(key))
+
+    def factory() -> None:
+        raise OSError("application-error")
+
+    with pytest.raises(OSError, match="^application-error$"):
+        serve(factory, factory=True)
+
+
 def test_tls_context_and_reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cert, key = tmp_path / "tls.crt", tmp_path / "tls.key"
     _write_certificate(cert, key, "first")
