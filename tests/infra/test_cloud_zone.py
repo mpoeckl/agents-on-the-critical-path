@@ -1,0 +1,319 @@
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import subprocess  # noqa: S404
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.infra.tools import require_tool
+
+ROOT = Path(__file__).resolve().parents[2]
+CLOUD = ROOT / "infra/cloud-zone"
+UP = ROOT / "scripts/azure-ops.d/cloud-zone-up.sh"
+DOWN = ROOT / "scripts/azure-ops.d/cloud-zone-down.sh"
+ZONES = {
+    "privatelink.database.windows.net",
+    "privatelink.blob.core.windows.net",
+    "privatelink.openai.azure.com",
+    "privatelink.cognitiveservices.azure.com",
+}
+EXCLUDED_ACTIONS = {
+    "Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write",
+    "Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete",
+    "Microsoft.Network/virtualNetworks/peer/action",
+    "Microsoft.Authorization/roleAssignments/write",
+    "Microsoft.Authorization/roleAssignments/delete",
+    "Microsoft.App/jobs/start/action",
+}
+
+
+@pytest.fixture(scope="module")
+def bicep() -> str:
+    return require_tool("bicep")
+
+
+def build(bicep: str, *arguments: str, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(  # noqa: S603
+        [bicep, *arguments],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env,
+    )
+    return result.stdout
+
+
+def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    expected_parameters = {
+        "location",
+        "namePrefix",
+        "generation",
+        "addressSpace",
+        "appGatewaySubnetPrefix",
+        "apiManagementSubnetPrefix",
+        "containerAppsSubnetPrefix",
+        "privateEndpointSubnetPrefix",
+        "platformVnetId",
+        "resolverInboundIp",
+        "privateDnsZoneIds",
+        "logAnalyticsWorkspaceId",
+        "sqlSkuName",
+        "sqlAutoPauseDelayMinutes",
+        "zoneRedundant",
+        "archiveRetentionDays",
+        "openAiDeploymentName",
+        "openAiModelName",
+        "openAiModelVersion",
+        "openAiDeploymentSku",
+        "openAiCapacity",
+        "tags",
+    }
+    assert expected_parameters <= set(template["parameters"])
+    assert all("defaultValue" not in template["parameters"][name] for name in expected_parameters)
+    expected_outputs = {
+        "cloudVnetId",
+        "cloudVnetName",
+        "cloudAddressSpace",
+        "appGatewaySubnetId",
+        "apiManagementSubnetId",
+        "containerAppsSubnetId",
+        "privateEndpointSubnetId",
+        "suffix",
+        "sqlServerId",
+        "sqlServerName",
+        "sqlServerFqdn",
+        "sqlDatabaseName",
+        "sqlAdminIdentityId",
+        "sqlAdminIdentityName",
+        "storageAccountId",
+        "storageAccountName",
+        "blobEndpoint",
+        "archiveContainerName",
+        "openAiAccountId",
+        "openAiAccountName",
+        "openAiEndpoint",
+        "openAiDeploymentName",
+        "contentSafetyAccountId",
+        "contentSafetyAccountName",
+        "contentSafetyEndpoint",
+    }
+    assert expected_outputs <= set(template["outputs"])
+    assert not any("secret" in name.lower() for name in template["outputs"])
+    assert all(
+        not output.get("metadata", {}).get("secret", False)
+        for output in template["outputs"].values()
+    )
+
+
+def test_all_external_modules_are_versioned_and_listed_in_bom() -> None:
+    bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
+    versions = {entry["source"] for entry in bom["cloudZone"]}
+    references = set()
+    for path in CLOUD.rglob("*.bicep"):
+        references.update(
+            re.findall(
+                r"""['"](br:[^'"]+)['"]""",
+                path.read_text(encoding="utf-8"),
+            )
+        )
+    assert references
+    assert all(
+        re.fullmatch(r"br:mcr\.microsoft\.com/bicep/avm/.+:\d+\.\d+\.\d+", item)
+        for item in references
+    )
+    assert references == versions
+
+
+def test_test_parameters_build_with_empty_and_placeholder_environment(bicep: str) -> None:
+    path = str(CLOUD / "test.bicepparam")
+    default_parameters = json.loads(build(bicep, "build-params", path, "--stdout"))
+    placeholder_environment = os.environ | {
+        "AZURE_LOCATION": "swedencentral",
+        "CP_GENERATION": "g123abc",
+        "CP_PLATFORM_VNET_ID": (
+            "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-test/"
+            "providers/Microsoft.Network/virtualNetworks/vnet-test"
+        ),
+        "CP_RESOLVER_INBOUND_IP": "10.40.1.34",
+        "CP_PRIVATE_DNS_ZONE_IDS": json.dumps(
+            {zone: f"/subscriptions/00000000-0000-0000-0000-000000000000/{zone}" for zone in ZONES}
+        ),
+        "CP_LOG_ANALYTICS_WORKSPACE_ID": (
+            "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-test/"
+            "providers/Microsoft.OperationalInsights/workspaces/logs"
+        ),
+    }
+    configured = json.loads(
+        build(bicep, "build-params", path, "--stdout", env=placeholder_environment)
+    )
+    assert "parameters" in default_parameters
+    assert configured["parameters"]["zoneRedundant"]["value"] is False
+    assert configured["parameters"]["openAiDeploymentName"]["value"] == "gpt-5.4-mini"
+    assert configured["parameters"]["openAiModelName"]["value"] == "gpt-5.4-mini"
+    assert configured["parameters"]["openAiModelVersion"]["value"] == "2026-03-17"
+    assert configured["parameters"]["openAiDeploymentSku"]["value"] == "DataZoneStandard"
+    assert configured["parameters"]["openAiCapacity"]["value"] == 10
+
+
+def test_address_plan_is_disjoint_and_has_delegated_subnet_sizes() -> None:
+    text = (CLOUD / "test.bicepparam").read_text(encoding="utf-8")
+    values = dict(re.findall(r"^param (\w+) = '([^']+)'$", text, flags=re.MULTILINE))
+    address_space = ipaddress.ip_network(values["addressSpace"])
+    prefixes = [
+        ipaddress.ip_network(values[name])
+        for name in (
+            "appGatewaySubnetPrefix",
+            "apiManagementSubnetPrefix",
+            "containerAppsSubnetPrefix",
+            "privateEndpointSubnetPrefix",
+        )
+    ]
+    assert all(prefix.subnet_of(address_space) for prefix in prefixes)
+    assert all(
+        not left.overlaps(right)
+        for index, left in enumerate(prefixes)
+        for right in prefixes[index + 1 :]
+    )
+    assert all(prefix.prefixlen <= 27 for prefix in prefixes[1:3])
+    assert all(not prefix.overlaps(ipaddress.ip_network("10.40.0.0/22")) for prefix in prefixes)
+
+
+@pytest.fixture
+def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    log = tmp_path / "az.log"
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$AZ_LOG"
+printf 'CP_PLATFORM_VNET_ID=%s\\n' "${CP_PLATFORM_VNET_ID:-}" >> "$AZ_LOG"
+printf 'CP_RESOLVER_INBOUND_IP=%s\\n' "${CP_RESOLVER_INBOUND_IP:-}" >> "$AZ_LOG"
+printf 'CP_PRIVATE_DNS_ZONE_IDS=%s\\n' "${CP_PRIVATE_DNS_ZONE_IDS:-}" >> "$AZ_LOG"
+printf 'CP_LOG_ANALYTICS_WORKSPACE_ID=%s\\n' "${CP_LOG_ANALYTICS_WORKSPACE_ID:-}" >> "$AZ_LOG"
+        query=""
+name=""
+for ((index = 1; index <= $#; index++)); do
+  if [ "${!index}" = "--query" ]; then next=$((index + 1)); query="${!next}"; fi
+  if [ "${!index}" = "--name" ]; then next=$((index + 1)); name="${!next}"; fi
+done
+case "$1 $2 $3" in
+  "stack group show")
+    if [ "$query" = "tags.generation" ]; then printf '%s\\n' "${AZ_CLOUD_GENERATION:-None}"
+    elif [ "$query" = "provisioningState" ]; then
+      if [ "$name" = "cp-platform" ]; then printf '%s\\n' "${AZ_PLATFORM_STATE:-Succeeded}"
+      else printf '%s\\n' "${AZ_CLOUD_STATE:-Succeeded}"; fi
+    elif [ "$query" = "outputs.platformVnetId.value" ]; then printf '%s\\n' '"<platform-vnet>"'
+    elif [ "$query" = "outputs.resolverInboundIp.value" ]; then printf '%s\\n' '"10.40.1.34"'
+    elif [ "$query" = "outputs.privateDnsZoneIds.value" ]; then
+      printf '%s\\n' '{"privatelink.database.windows.net":"<sql-zone>",'
+      printf '%s\\n' '"privatelink.blob.core.windows.net":"<blob-zone>",'
+      printf '%s\\n' '"privatelink.openai.azure.com":"<openai-zone>",'
+      printf '%s\\n' '"privatelink.cognitiveservices.azure.com":"<safety-zone>"}'
+    elif [ "$query" = "outputs.logAnalyticsWorkspaceId.value" ]; then printf '%s\\n' '"<workspace>"'
+    else printf '%s\\n' '{"outputs":{"cloudVnetName":{"value":"vnet-cp-cloud-12345678"}}}'; fi
+    ;;
+  "stack group create") exit 0 ;;
+  "stack group delete") exit 0 ;;
+  "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
+  resource\\ list\\ *) printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}" ;;
+  "network vnet subnet")
+    if [ "$query" = "addressPrefix" ]; then printf '%s\\n' '10.41.1.64/26'; else printf '{}\\n'; fi
+    ;;
+  "network private-dns record-set")
+    printf '%s\\n' "${AZ_DNS_RECORDS:-[]}"
+    ;;
+  "cognitiveservices account list-deleted") printf '%s\\n' "${AZ_DELETED_AI:-[]}" ;;
+  *) printf '{}\\n' ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    env = os.environ | {
+        "AZ_LOG": str(log),
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
+    return env, log
+
+
+def run_command(path: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(path)],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+
+
+def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], Path]) -> None:
+    env, log = fake_az
+    env["AZ_PLATFORM_STATE"] = "Failed"
+    result = run_command(UP, env)
+    assert result.returncode == 1
+    assert "Run /azure platform-up first" in result.stdout
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
+def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_CLOUD_GENERATION"] = "g123abc"
+    env["AZ_DNS_RECORDS"] = '[{"name":"sql","arecords":[{"ipv4Address":"10.41.1.65"}]}]'
+    result = run_command(UP, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Generation: g123abc" in result.stdout
+    log_text = log.read_text(encoding="utf-8")
+    assert "CP_PLATFORM_VNET_ID=<platform-vnet>" in log_text
+    assert "CP_RESOLVER_INBOUND_IP=10.40.1.34" in log_text
+    assert 'CP_PRIVATE_DNS_ZONE_IDS={"privatelink.database.windows.net"' in log_text
+    assert "CP_LOG_ANALYTICS_WORKSPACE_ID=<workspace>" in log_text
+    args = log_text
+    assert "denyWriteAndDelete" in args
+    assert "deleteAll" in args
+    assert all(action in args for action in EXCLUDED_ACTIONS)
+    assert "<platform-vnet>" not in result.stdout
+    assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, flags=re.IGNORECASE)
+
+
+def test_cloud_zone_up_generates_a_valid_generation_when_missing(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    result = run_command(UP, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    match = re.search(r"Generation: (g[0-9a-f]{6})", result.stdout)
+    assert match
+
+
+def test_cloud_zone_down_refuses_site_stack(fake_az: tuple[dict[str, str], Path]) -> None:
+    env, log = fake_az
+    env["AZ_SITE_STACKS"] = '[{"name":"cp-site-r1a2b3c"}]'
+    result = run_command(DOWN, env)
+    assert result.returncode == 1
+    assert "Run /azure sweep --all first" in result.stdout
+    assert "stack group delete" not in log.read_text(encoding="utf-8")
+
+
+def test_cloud_zone_down_deletes_and_detects_remaining_resources(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    result = run_command(DOWN, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "deleteAll" in log.read_text(encoding="utf-8")
+    env["AZ_REMAINING_RESOURCES"] = '[{"name":"leftover","type":"Example/resource"}]'
+    failed = run_command(DOWN, env)
+    assert failed.returncode == 1
+    assert "leftover" in failed.stdout
