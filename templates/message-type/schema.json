@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:schema:<name>:1",
+  "title": "Message payload",
+  "type": "object",
+  "properties": {
+    "requestRef": {"type": "string", "pattern": "^ref-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "partner": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,62}$"},
+    "value": {"type": "integer", "minimum": 1, "maximum": 100}
+  },
+  "required": ["requestRef", "partner", "value"],
+  "additionalProperties": false
+}

@@ -1,0 +1,13 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: decision-api
+  namespace: istio-ingress
+spec:
+  secretName: decision-api-tls
+  issuerRef:
+    name: local-ca
+    kind: ClusterIssuer
+    group: cert-manager.io
+  dnsNames:
+    - decision-api.critical-path.local

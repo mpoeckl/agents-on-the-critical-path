@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+generatorOptions:
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+configMapGenerator:
+  - name: config-exchange
+    files:
+      - ../../../../config/exchange/message-types.yaml
+      - ../../../../config/exchange/partners.yaml

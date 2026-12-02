@@ -1,0 +1,20 @@
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: decision-service-tls
+  namespace: istio-ingress
+spec:
+  host: decision-service.decision-service.svc.cluster.local
+  workloadSelector:
+    matchLabels:
+      istio: ingressgateway
+  trafficPolicy:
+    portLevelSettings:
+      - port:
+          number: 8443
+        tls:
+          mode: SIMPLE
+          credentialName: decision-api-tls
+          sni: decision-service.decision-service.svc.cluster.local
+          subjectAltNames:
+            - decision-service.decision-service.svc.cluster.local

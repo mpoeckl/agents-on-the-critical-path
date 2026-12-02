@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - policies.yaml
+secretGenerator:
+  - name: release-trust-root
+    files:
+      - cosign.pub=release-public-key.pem
+    options:
+      disableNameSuffixHash: true
+patches:
+  - target:
+      kind: Secret
+      name: release-trust-root
+    patch: |-
+      - op: add
+        path: /metadata/namespace
+        value: kyverno
