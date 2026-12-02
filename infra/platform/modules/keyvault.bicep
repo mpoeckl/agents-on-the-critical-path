@@ -44,6 +44,24 @@ module keyVault 'br/public:avm/res/key-vault/vault:0.9.0' = {
         ]
         kty: 'EC'
         name: 'release-signing'
+        // The key module refuses a key without a rotation policy (InvalidKeyRotationPolicy:
+        // 'lifetimeActions' is null). The policy only notifies before an expiry and gives a
+        // rotated version two years; rotation stays manual, with a new release of the public key.
+        rotationPolicy: {
+          attributes: {
+            expiryTime: 'P2Y'
+          }
+          lifetimeActions: [
+            {
+              action: {
+                type: 'Notify'
+              }
+              trigger: {
+                timeBeforeExpiry: 'P30D'
+              }
+            }
+          ]
+        }
         roleAssignments: [
           {
             principalId: buildIdentityPrincipalId
@@ -60,6 +78,24 @@ module keyVault 'br/public:avm/res/key-vault/vault:0.9.0' = {
         ]
         kty: 'EC'
         name: 'platform-signing'
+        // The key module refuses a key without a rotation policy (InvalidKeyRotationPolicy:
+        // 'lifetimeActions' is null). The policy only notifies before an expiry and gives a
+        // rotated version two years; rotation stays manual, with a new release of the public key.
+        rotationPolicy: {
+          attributes: {
+            expiryTime: 'P2Y'
+          }
+          lifetimeActions: [
+            {
+              action: {
+                type: 'Notify'
+              }
+              trigger: {
+                timeBeforeExpiry: 'P30D'
+              }
+            }
+          ]
+        }
         roleAssignments: [
           {
             principalId: buildIdentityPrincipalId

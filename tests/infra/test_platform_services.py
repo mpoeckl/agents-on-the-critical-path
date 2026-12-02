@@ -269,6 +269,12 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
         assert key["curveName"] == "P-256"
         assert set(key["keyOps"]) == {"sign", "verify"}
         assert key.get("attributes", {}).get("exportable", False) is False
+        policy = key["rotationPolicy"]
+        assert policy["lifetimeActions"]
+        assert all(
+            action["action"]["type"] == "Notify" and action["trigger"]
+            for action in policy["lifetimeActions"]
+        )
         key_roles = key["roleAssignments"]
         assert len(key_roles) == 1
         assert key_roles[0]["roleDefinitionIdOrName"] == "Key Vault Crypto User"
