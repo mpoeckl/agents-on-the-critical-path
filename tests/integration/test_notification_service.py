@@ -11,6 +11,8 @@ import mssql_python
 import pytest
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
+from fastapi.testclient import TestClient
+from notification_service import app as notification_app
 from notification_service.channels import Notification
 from notification_service.delivery import deliver_next
 
@@ -239,3 +241,89 @@ def test_migration_is_idempotent(cloud_admin_sql_connections: Factory) -> None:
         connection.commit()
     finally:
         connection.close()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("NOTIFICATION_CHANNEL", "graph"),
+        ("NOTIFICATION_LINK_BASE", "http://notifications.example.test"),
+        ("NOTIFICATION_LINK_BASE", BASE + "?private=value"),
+        ("NOTIFICATION_LINK_BASE", BASE + "#private"),
+        ("NOTIFICATION_LINK_BASE", "https://person@notifications.example.test"),
+        ("NOTIFICATION_LINK_BASE", BASE + "\n"),
+        ("DELIVERY_INTERVAL_SECONDS", "0"),
+        ("DELIVERY_INTERVAL_SECONDS", "nan"),
+        ("DELIVERY_INTERVAL_SECONDS", "inf"),
+        ("DATABASE_CONNECTION_STRING", ""),
+    ],
+)
+def test_invalid_settings_are_not_ready(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    """Unsupported channels and invalid settings fail closed without starting work."""
+    for setting in notification_app._SETTINGS:
+        monkeypatch.delenv(setting, raising=False)
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "not-used")
+    monkeypatch.setenv("NOTIFICATION_LINK_BASE", BASE)
+    monkeypatch.setenv(name, value)
+    monkeypatch.setattr(notification_app, "_database_ready", lambda: True)
+    with TestClient(notification_app.create()) as client:
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/readyz").status_code == 503
+        assert client.app.state.settings is None
+
+
+def test_without_settings_starts_no_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unconfigured service remains health-only, as in the other worker skeletons."""
+    for setting in notification_app._SETTINGS:
+        monkeypatch.delenv(setting, raising=False)
+
+    def unexpected_connection() -> None:
+        pytest.fail("Unconfigured worker attempted database access")
+
+    monkeypatch.setattr(notification_app, "_database_connection", unexpected_connection)
+    with TestClient(notification_app.create()) as client:
+        assert client.get("/readyz").status_code == 200
+        assert client.app.state.settings is None
+
+
+def test_configured_worker_drains_and_checks_database(
+    monkeypatch: pytest.MonkeyPatch, cloud_sql_connections: dict[str, Factory]
+) -> None:
+    """A configured worker drains one pass and database unavailability fails readiness."""
+    from threading import Event
+
+    for setting in notification_app._SETTINGS:
+        monkeypatch.delenv(setting, raising=False)
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "not-used")
+    monkeypatch.setenv("NOTIFICATION_LINK_BASE", BASE)
+    monkeypatch.setenv("DELIVERY_INTERVAL_SECONDS", "60")
+    monkeypatch.setattr(
+        notification_app, "_database_connection", cloud_sql_connections["notification-service"]
+    )
+    drained = Event()
+    outcomes = iter(["delivered", "expired", "waiting", "failed", None])
+    calls = []
+
+    def deliver(**kwargs: object) -> str | None:
+        calls.append(kwargs)
+        outcome = next(outcomes)
+        if outcome is None:
+            drained.set()
+        return outcome
+
+    monkeypatch.setattr(notification_app, "deliver_next", deliver)
+    with TestClient(notification_app.create()) as client:
+        assert drained.wait(timeout=5)
+        assert len(calls) == 5
+        assert all(call["link_base"] == BASE for call in calls)
+        assert client.get("/readyz").status_code == 200
+        monkeypatch.setattr(notification_app, "_database_ready", lambda: False)
+
+        # Readiness holds the original check, which resolves this factory on each call.
+        def unavailable() -> None:
+            raise ContentFreeError("database-unavailable")
+
+        monkeypatch.setattr(notification_app, "_database_connection", unavailable)
+        assert client.get("/readyz").status_code == 503
