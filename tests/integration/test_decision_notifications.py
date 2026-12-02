@@ -13,11 +13,15 @@ from critical_path.core.clock import SystemClock, utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import new_id
 from critical_path.decision_log.writer import AuditWriter
+from critical_path.decisions import proposals
 from critical_path.decisions.notifications import NotificationSettings, request_notification
 from critical_path.exchange import outbox
 from critical_path.exchange.release import load_release_contracts
+from critical_path.telemetry.allowlist import Allowlist
 from decision_service import app as decision_service_app
 from fastapi.testclient import TestClient
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 
 from tests.integration.decision_test_support import record_run_label
 from tests.integration.exchange_config_support import exchange_configuration
@@ -73,6 +77,7 @@ def _submit(
     settings: NotificationSettings | None,
     *,
     feasible: bool = True,
+    expected_status: int = 200,
 ) -> tuple[str, str, str]:
     now = datetime.now(UTC)
     case_id = _new_case(units, now=now)
@@ -95,7 +100,9 @@ def _submit(
         headers={"Authorization": "Bearer " + "workflow-host"},
         json=submission,
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == expected_status, response.text
+    if expected_status != 200:
+        return case_id, run_id, ""
     replay = client.post(
         f"/internal/v1/runs/{run_id}/proposals",
         headers={"Authorization": "Bearer " + "workflow-host"},
@@ -200,6 +207,7 @@ def test_refused_request_keeps_decision_queued(
     unit_sql_connections: Connections,
     sql_connections: Callable[[], mssql_python.Connection],
     decision_types: dict[tuple[str, int], dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     lists_path = tmp_path / "release-contracts" / "code-lists.yaml"
     lists = yaml.safe_load(lists_path.read_text(encoding="utf-8"))
@@ -210,7 +218,14 @@ def test_refused_request_keeps_decision_queued(
         load_release_contracts(lists_path.parent, notification_settings.catalogue),
         notification_settings.source,
     )
-    _, _, decision_id = _submit(unit_sql_connections, decision_types, settings)
+    exporter = InMemoryLogRecordExporter()
+    provider = LoggerProvider(shutdown_on_exit=False)
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    monkeypatch.setattr(proposals._logs, "get_logger", lambda *args: provider.get_logger("test"))
+    try:
+        _, _, decision_id = _submit(unit_sql_connections, decision_types, settings)
+    finally:
+        provider.shutdown()
     connection = sql_connections()
     try:
         cursor = connection.cursor()
@@ -240,8 +255,78 @@ def test_refused_request_keeps_decision_queued(
         assert row[0] == "unit:decision-service"
         assert json.loads(row[1]) == {"type": "workload", "ref": "decision-service"}
         assert row[2] == "refused:release-value"
+        logs = exporter.get_finished_logs()
+        assert len(logs) == 1
+        signal = logs[0].log_record
+        assert signal.body == "cp.event"
+        assert dict(signal.attributes or {}) == {
+            "cp.event_type": "release.refused",
+            "cp.correlation_id": correlation_id,
+        }
+        policy = Allowlist(Path(__file__).resolve().parents[2] / "config/telemetry/allowlist.yaml")
+        assert signal.body in policy.log_bodies
+        assert all(policy.allows(name, value) for name, value in (signal.attributes or {}).items())
     finally:
         connection.close()
+
+
+def test_rolled_back_refusal_emits_no_signal(
+    tmp_path: Path,
+    notification_settings: NotificationSettings,
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lists_path = tmp_path / "release-contracts" / "code-lists.yaml"
+    lists = yaml.safe_load(lists_path.read_text(encoding="utf-8"))
+    lists["codeLists"]["notification-recipients"] = ["AnotherApprover"]
+    lists_path.write_text(yaml.safe_dump(lists), encoding="utf-8")
+    settings = NotificationSettings(
+        notification_settings.catalogue,
+        load_release_contracts(lists_path.parent, notification_settings.catalogue),
+        notification_settings.source,
+    )
+    exporter = InMemoryLogRecordExporter()
+    provider = LoggerProvider(shutdown_on_exit=False)
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    monkeypatch.setattr(proposals._logs, "get_logger", lambda *args: provider.get_logger("test"))
+    original_submit = proposals._submit
+    correlations: list[str] = []
+
+    def fail_after_refusal(*args: Any, **kwargs: Any) -> Any:
+        result = original_submit(*args, **kwargs)
+        correlations.extend(args[-1])
+        assert result
+        raise RuntimeError("Simulated failure")
+
+    monkeypatch.setattr(proposals, "_submit", fail_after_refusal)
+    try:
+        case_id, _, _ = _submit(unit_sql_connections, decision_types, settings, expected_status=500)
+        assert len(correlations) == 1
+        assert exporter.get_finished_logs() == ()
+        connection = sql_connections()
+        try:
+            assert (
+                connection.cursor()
+                .execute(
+                    "SELECT COUNT(*) FROM log.audit_record "
+                    "WHERE event_type = 'release.refused' AND correlation_id = ?",
+                    correlations[0],
+                )
+                .fetchone()[0]
+                == 0
+            )
+            assert (
+                connection.cursor()
+                .execute("SELECT COUNT(*) FROM ops.decision WHERE case_id = ?", case_id)
+                .fetchone()[0]
+                == 0
+            )
+        finally:
+            connection.close()
+    finally:
+        provider.shutdown()
 
 
 def test_enabled_configuration_controls_readiness(

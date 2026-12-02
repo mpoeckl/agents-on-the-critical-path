@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
+from opentelemetry import _logs
+from opentelemetry._logs import SeverityNumber
 from referencing import Registry, Resource
 
 from critical_path.core.canonical import canonical_json, content_hash, proposal_content_hash
@@ -147,6 +149,7 @@ def submit(
     notifications: NotificationSettings | None = None,
 ) -> dict[str, Any]:
     """Submit one version per latest run atomically under sections 4.4 and 5.2."""
+    refusal_signals: list[str] = []
     try:
         result = _submit(
             connection.cursor(),
@@ -159,12 +162,19 @@ def submit(
             cancellations,
             agents,
             notifications,
+            refusal_signals,
         )
         connection.commit()
-        return result
     except Exception:
         connection.rollback()
         raise
+    for correlation_id in refusal_signals:
+        _logs.get_logger("critical_path").emit(
+            severity_number=SeverityNumber.WARN,
+            body="cp.event",
+            attributes={"cp.event_type": "release.refused", "cp.correlation_id": correlation_id},
+        )
+    return result
 
 
 def _submit(
@@ -178,6 +188,7 @@ def _submit(
     cancellations: ActionCancellations,
     agents: Mapping[tuple[str, int], object] | None = None,
     notifications: NotificationSettings | None = None,
+    refusal_signals: list[str] | None = None,
 ) -> dict[str, Any]:
     run = cursor.execute(
         "SELECT case_id, decision_type, decision_id, workflow, agent "
@@ -427,7 +438,7 @@ def _submit(
         state_sequence=sequence,
     )
     if feasible and notifications is not None:
-        request_notification(
+        message_id = request_notification(
             cursor,
             writer,
             settings=notifications,
@@ -437,6 +448,8 @@ def _submit(
             correlation_id=correlation_id,
             now=now,
         )
+        if message_id is None and refusal_signals is not None:
+            refusal_signals.append(correlation_id)
     if not feasible:
         cancellations.cancel_decision(cursor, decision_id, reason="no-supported-option")
         cases.settle(cursor, writer, clock, case_id, "Escalated", "no-supported-option", actor)

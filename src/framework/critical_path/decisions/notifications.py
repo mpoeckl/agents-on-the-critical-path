@@ -5,9 +5,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from opentelemetry import _logs
-from opentelemetry._logs import SeverityNumber
-
 from critical_path.core.clock import parse_utc_timestamp, utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log._database import Cursor
@@ -76,11 +73,6 @@ def request_notification(
                 evidence=(),
                 outcome=error.code,
             ),
-        )
-        _logs.get_logger("critical_path").emit(
-            severity_number=SeverityNumber.WARN,
-            body="cp.event",
-            attributes={"cp.event_type": "release.refused", "cp.correlation_id": correlation_id},
         )
         return None
     return entry.message_id
