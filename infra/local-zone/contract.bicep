@@ -83,6 +83,9 @@ type siteContract = {
   @description('CIDR range of the operator network allowed to reach the Decision API through the local-zone ingress gateway.')
   @minLength(1)
   operatorNetworkPrefix: string
+  @description('Fully qualified host name of the Service Bus namespace of the zone exchange.')
+  @minLength(1)
+  exchangeNamespace: string
   @description('Credential mode used by the boundary gateway.')
   identityMode: 'certificate' | 'workload-identity'
   @description('Tenant ID of the boundary gateway identity.')
@@ -117,6 +120,7 @@ func siteVariables(site siteContract) object => {
   SITE_PRIVATE_ENDPOINT_PREFIX: site.privateEndpointPrefix
   SITE_API_SERVER_PREFIX: site.apiServerPrefix
   SITE_OPERATOR_NETWORK_PREFIX: site.operatorNetworkPrefix
+  SITE_EXCHANGE_NAMESPACE: site.exchangeNamespace
   SITE_IDENTITY_MODE: site.identityMode
   SITE_GATEWAY_TENANT_ID: site.gatewayTenantId
   SITE_GATEWAY_CLIENT_ID: site.gatewayClientId
