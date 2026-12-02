@@ -26,6 +26,16 @@ EXPECTED_MODELS = {
         "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
         "servedName": "qwen2.5-1.5b-instruct",
         "directory": "qwen2.5-1.5b-instruct",
+        "license": "Apache-2.0",
+        "files": {
+            "config.json",
+            "generation_config.json",
+            "merges.txt",
+            "model.safetensors",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "vocab.json",
+        },
         "sha256": "dd924a11b4c220f385b51ffa522daea7c9f3d850e31b162bb5661df483c6d3ee",
     },
     "embedding": {
@@ -33,6 +43,19 @@ EXPECTED_MODELS = {
         "revision": "c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
         "servedName": "all-minilm-l6-v2",
         "directory": "all-minilm-l6-v2",
+        "license": "Apache-2.0",
+        "files": {
+            "config.json",
+            "config_sentence_transformers.json",
+            "modules.json",
+            "sentence_bert_config.json",
+            "special_tokens_map.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "vocab.txt",
+            "1_Pooling/config.json",
+            "model.safetensors",
+        },
         "sha256": "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
     },
 }
@@ -157,6 +180,14 @@ def test_pods_use_restricted_security_and_only_pinned_approved_images(
             assert prefixed_repository in allowed_repositories
             assert digest == bom_digests[prefixed_repository]
     assert _by_kind(rendered, "Secret") == []
+    fetch = next(workload for workload in workloads if workload["kind"] == "Job")
+    fetch_spec = fetch["spec"]
+    fetch_pod = fetch_spec["template"]["spec"]
+    assert fetch["metadata"]["annotations"]["kustomize.toolkit.fluxcd.io/force"] == "enabled"
+    assert fetch_spec["backoffLimit"] == 6
+    assert fetch_spec["activeDeadlineSeconds"] == 1800
+    assert fetch_pod["serviceAccountName"] == "default"
+    assert fetch_pod["automountServiceAccountToken"] is False
 
 
 def test_all_pod_resources_fit_model_serving_quota(
@@ -231,6 +262,13 @@ def test_servers_are_offline_and_proxies_authorize_their_service(
         assert "--tls-reload-interval=1m" in args
         assert "--secure-listen-address=0.0.0.0:8443" in args
         assert "--upstream=http://127.0.0.1:8000/" in args
+        assert "--proxy-endpoints-port=9090" in args
+        for probe_name in ("startupProbe", "readinessProbe", "livenessProbe"):
+            assert proxy[probe_name]["httpGet"] == {
+                "path": "/healthz",
+                "port": "proxy-health",
+                "scheme": "HTTPS",
+            }
         config_path = next(arg.split("=", 1)[1] for arg in args if arg.startswith("--config-file="))
         config_key = Path(config_path).name
         proxy_config = next(
@@ -292,6 +330,25 @@ def test_services_match_permission_matrix_and_model_endpoint_contract(
         ]
 
 
+def test_services_have_local_ca_ecdsa_certificates(rendered: list[dict[str, Any]]) -> None:
+    certificates = {
+        certificate["metadata"]["name"]: certificate
+        for certificate in _by_kind(rendered, "Certificate")
+    }
+    assert set(certificates) == {"model-reasoning-tls", "model-embedding-tls"}
+    for service_name in EXPECTED_ENDPOINTS:
+        certificate = certificates[f"{service_name}-tls"]
+        spec = certificate["spec"]
+        assert spec["duration"] == "2160h"
+        assert spec["renewBefore"] == "720h"
+        assert spec["privateKey"] == {"algorithm": "ECDSA", "size": 256}
+        assert spec["dnsNames"] == [
+            f"{service_name}.model-serving.svc",
+            f"{service_name}.model-serving.svc.cluster.local",
+        ]
+        assert spec["issuerRef"] == {"name": "local-ca", "kind": "ClusterIssuer"}
+
+
 def test_pinned_model_manifest_and_disabled_substitution(rendered: list[dict[str, Any]]) -> None:
     config = next(
         config
@@ -303,13 +360,25 @@ def test_pinned_model_manifest_and_disabled_substitution(rendered: list[dict[str
     assert {model["role"] for model in manifest["models"]} == set(EXPECTED_MODELS)
     for model in manifest["models"]:
         expected = EXPECTED_MODELS[model["role"]]
-        assert {key: model[key] for key in expected if key != "sha256"} == {
-            key: value for key, value in expected.items() if key != "sha256"
+        assert {key: model[key] for key in expected if key not in {"sha256", "files"}} == {
+            key: value for key, value in expected.items() if key not in {"sha256", "files"}
         }
+        assert model["license"] == expected["license"]
+        assert {file["path"] for file in model["files"]} == expected["files"]
         assert "/" not in model["servedName"]
         weights = [file for file in model["files"] if file["path"].endswith(".safetensors")]
-        assert weights and all(re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) for item in weights)
+        assert len(weights) == 1
+        assert weights[0]["sha256"] == expected["sha256"]
+        assert re.fullmatch(r"[0-9a-f]{64}", weights[0]["sha256"])
     assert any(model.get("dimensions") == 384 for model in manifest["models"])
+    bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
+    bom_models = {model["version"]: model for model in bom["models"]}
+    for model in manifest["models"]:
+        entry = bom_models[model["revision"]]
+        weight = next(file for file in model["files"] if file["path"].endswith(".safetensors"))
+        assert entry["source"] == f"https://huggingface.co/{model['repository']}"
+        assert entry["digest"] == f"sha256:{weight['sha256']}"
+        assert entry["validatedIn"] == ["tier-a"]
 
     text = "\n".join(json.dumps(resource, sort_keys=True) for resource in rendered)
     assert "$(" not in text
@@ -329,6 +398,10 @@ def test_fetch_downloads_verifies_skips_and_rejects_changed_weights(
         config
         for config in _by_kind(rendered, "ConfigMap")
         if config["metadata"]["name"].startswith("model-fetch-script-")
+    )
+    assert (
+        script_config["metadata"]["annotations"]["kustomize.toolkit.fluxcd.io/substitute"]
+        == "disabled"
     )
     script = tmp_path / "fetch.py"
     script.write_text(script_config["data"]["fetch.py"], encoding="utf-8")
