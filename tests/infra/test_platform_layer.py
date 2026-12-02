@@ -108,7 +108,9 @@ def test_platform_parameter_file_uses_environment_and_disables_test_purge_protec
     if result_without_values.returncode and avm_registry_unavailable(result_without_values.stderr):
         pytest.skip("Bicep AVM restore is unavailable from this network.")
     assert result_without_values.returncode == 0, result_without_values.stderr
-    parameters_without_values = json.loads(result_without_values.stdout)["parameters"]
+    parameters_without_values = json.loads(
+        json.loads(result_without_values.stdout)["parametersJson"]
+    )["parameters"]
     assert parameters_without_values["location"]["value"] == ""
     assert parameters_without_values["generation"]["value"] == "g000000"
     assert parameters_without_values["tags"]["value"]["generation"] == "g000000"
@@ -123,7 +125,7 @@ def test_platform_parameter_file_uses_environment_and_disables_test_purge_protec
     if result.returncode and avm_registry_unavailable(result.stderr):
         pytest.skip("Bicep AVM restore is unavailable from this network.")
     assert result.returncode == 0, result.stderr
-    parameters = json.loads(result.stdout)["parameters"]
+    parameters = json.loads(json.loads(result.stdout)["parametersJson"])["parameters"]
     assert parameters["location"]["value"] == "swedencentral"
     assert parameters["generation"]["value"] == "g123abc"
     assert parameters["tags"]["value"]["generation"] == "g123abc"
