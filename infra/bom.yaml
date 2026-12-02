@@ -42,13 +42,15 @@ tools:
   - name: connectedk8s Azure CLI extension
     version: 1.11.6
     source: https://github.com/Azure/azure-cli-extensions/tree/main/src/connectedk8s
+    digest: sha256:5080400ba06dff8c4fde2003e2ee5cc15f72ffa619864fc8a6a8cb964458421d
     supportEnd: unknown
     owner: Microsoft
     validatedIn:
       - tier-a
   - name: k8s-configuration Azure CLI extension
-    version: 2.15.0
+    version: 2.3.0
     source: https://github.com/Azure/azure-cli-extensions/tree/main/src/k8s-configuration
+    digest: sha256:00190060bd7dc1022207ec6ebb6cbff68b694a1fd24b181bb9786fe51ac73f67
     supportEnd: unknown
     owner: Microsoft
     validatedIn:
