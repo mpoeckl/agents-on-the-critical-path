@@ -114,9 +114,7 @@ def test_repository_cloud_agent_specification_loads_with_model_configuration() -
         lambda value: value["budgets"].update(rounds=3),
     ],
 )
-def test_invalid_cloud_agent_specifications_are_refused(
-    tmp_path: Path, mutation: Any
-) -> None:
+def test_invalid_cloud_agent_specifications_are_refused(tmp_path: Path, mutation: Any) -> None:
     agent_directory = _copy_cloud_agent_files(tmp_path)
     path = agent_directory / "hello-intake-1.yaml"
     specification = yaml.safe_load(path.read_text(encoding="utf-8"))
