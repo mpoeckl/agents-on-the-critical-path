@@ -11,7 +11,6 @@ import pytest
 from tests.infra.test_cluster_configuration import (
     EXPECTED_VARIABLES,
     _resolve_site_expression,
-    _resources,
 )
 from tests.infra.tools import require_tool
 
@@ -57,6 +56,37 @@ def _module_params(template: dict[str, Any], name: str) -> dict[str, Any]:
         key: value["value"]
         for key, value in template["resources"][name]["properties"]["parameters"].items()
     }
+
+
+def _resources(template: dict[str, Any]) -> list[dict[str, Any]]:
+    resources = template.get("resources", {})
+    entries = resources.values() if isinstance(resources, dict) else resources
+    result: list[dict[str, Any]] = []
+    for resource in entries:
+        result.append(resource)
+        properties = resource.get("properties")
+        if isinstance(properties, dict) and isinstance(properties.get("template"), dict):
+            result.extend(_resources(properties["template"]))
+    return result
+
+
+def test_resource_walker_handles_expression_properties() -> None:
+    template = {
+        "resources": {
+            "expression": {"type": "example/one", "properties": "[variables('properties')]"},
+            "nested": {
+                "type": "example/two",
+                "properties": {
+                    "template": {"resources": [{"type": "example/three", "properties": {}}]}
+                },
+            },
+        }
+    }
+    assert [resource["type"] for resource in _resources(template)] == [
+        "example/one",
+        "example/two",
+        "example/three",
+    ]
 
 
 def test_network_and_cluster(template: dict[str, Any]) -> None:
