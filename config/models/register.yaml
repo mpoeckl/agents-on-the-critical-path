@@ -1,0 +1,40 @@
+servingProfiles:
+  ollama-inner-loop:
+    runtime: ollama
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    deployments: [local-inner-loop]
+models:
+  - model: qwen2.5:1.5b-instruct
+    source: https://ollama.com/library/qwen2.5
+    packagedFrom: Qwen/Qwen2.5-1.5B-Instruct
+    chatTemplate: bundled
+    licence: Apache-2.0
+    version: 1.5b-instruct
+    pinnedBy: digest
+    digest: sha256:65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b
+    format: GGUF
+    quantisation: Q4_K_M
+    parameters: 1.5B
+    servingProfiles: [ollama-inner-loop]
+    deployments: [local-inner-loop]
+    roles: [reasoning]
+    evaluationResults: []
+    retirementDate: null
+    replacement: null
+  - model: all-minilm:22m
+    source: https://ollama.com/library/all-minilm
+    packagedFrom: sentence-transformers/all-MiniLM-L6-v2
+    chatTemplate: none
+    licence: Apache-2.0
+    version: 22m
+    pinnedBy: digest
+    digest: sha256:1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef
+    format: GGUF
+    quantisation: F16
+    parameters: 23M
+    servingProfiles: [ollama-inner-loop]
+    deployments: [local-inner-loop]
+    roles: [embedding]
+    evaluationResults: []
+    retirementDate: null
+    replacement: null

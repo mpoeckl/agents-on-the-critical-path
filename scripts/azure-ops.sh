@@ -31,6 +31,7 @@ Commands (read-only):
 - `/azure rg`: resources in the test resource group
 - `/azure deployments`: deployments in the test resource group, with the errors of failed ones
 - `/azure model-digests <ollama-image-tag> <model> [<model> ...]`: pulls the Ollama image and the models on the runner (nothing on Azure) and prints their digests, for pinning in the inner loop and the model register
+- `/azure model-profile-tests`: starts the pinned Tier 0 model on the runner, runs its client profile tests and removes the model container and volume (nothing on Azure)
 EOF
     ;;
 
@@ -105,6 +106,43 @@ EOF
         --query "[?properties.provisioningState=='Failed'].properties.statusMessage.error.message | [0:20]" -o tsv \
         | sed 's/^/- /'
     done
+    ;;
+
+  model-profile-tests)
+    [ "${#words[@]}" -eq 2 ] || {
+      echo "Usage: /azure model-profile-tests"
+      exit 1
+    }
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    if ! command -v uv > /dev/null 2>&1; then
+      uv_venv="${RUNNER_TEMP:-/tmp}/uv"
+      python3 -m venv "$uv_venv"
+      "$uv_venv/bin/pip" install --quiet uv
+      export PATH="$uv_venv/bin:$PATH"
+    fi
+    cd "$root"
+    uv sync
+    cleanup_model() {
+      MSSQL_SA_PASSWORD=unused docker compose --project-name critical-path-inner-loop \
+        --env-file /dev/null --profile model -f "$root/deploy/inner-loop/compose.yaml" \
+        rm --force --stop model > /dev/null 2>&1 || true
+      docker volume rm critical-path-inner-loop_model-data > /dev/null 2>&1 || true
+    }
+    trap cleanup_model EXIT
+    pull_started=$SECONDS
+    if uv run bash scripts/inner-loop.sh model; then
+      pull_status=0
+    else
+      pull_status=$?
+    fi
+    echo "Model pull and startup time: $((SECONDS - pull_started)) seconds"
+    if [ "$pull_status" -ne 0 ]; then
+      echo "Model profile test time: not run because model setup failed"
+      exit "$pull_status"
+    fi
+    test_started=$SECONDS
+    MODEL_REQUIRED=1 uv run pytest -m model -q -rA tests/models
+    echo "Model profile test time: $((SECONDS - test_started)) seconds"
     ;;
 
   model-digests)
