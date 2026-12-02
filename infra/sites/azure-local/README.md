@@ -98,16 +98,17 @@ the linked module changelogs identify each version:
 | Logical network | [0.3.1](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/logical-network/0.3.1/avm/res/azure-stack-hci/logical-network/CHANGELOG.md) |
 | Provisioned cluster instance | [0.2.1](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-container-service/provisioned-cluster-instance/0.2.1/avm/res/hybrid-container-service/provisioned-cluster-instance/CHANGELOG.md); includes connected cluster 0.1.1 |
 | Network interface | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/network-interface/0.2.0/avm/res/azure-stack-hci/network-interface/CHANGELOG.md) |
-| VM instance | [0.3.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/virtual-machine-instance/0.3.0/avm/res/azure-stack-hci/virtual-machine-instance/CHANGELOG.md); includes Arc machine 0.6.0 |
 | Kubernetes extension | [0.4.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/kubernetes-configuration/extension/0.4.0/avm/res/kubernetes-configuration/extension/CHANGELOG.md) |
 | Arc machine extension | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-compute/machine/extension/0.2.0/avm/res/hybrid-compute/machine/extension/CHANGELOG.md) |
 
 The SQL Server extension publisher `Microsoft.AzureData`, type
 `LinuxAgent.SqlServer` and setting `LicenseType` follow the
 [SQL Server enabled by Azure Arc instructions](https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/connect-already-enabled?view=sql-server-ver17).
-The VM module declares an optional password parameter and emits an
-`adminPassword` property even when it is null; this adapter supplies neither
-and explicitly disables password authentication.
+The VM instance and Arc machine use raw resources because the
+[VM instance module 0.3.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/virtual-machine-instance/0.3.0/avm/res/azure-stack-hci/virtual-machine-instance/main.bicep)
+emits an `adminPassword` property even when unset. The template supplies no
+password credential and explicitly sets `disablePasswordAuthentication` to
+enforce SSH key authentication.
 
 ## Deployment and validation
 

@@ -272,12 +272,25 @@ module sqlNetworkInterface 'br/public:avm/res/azure-stack-hci/network-interface:
   }
 }
 
-module sqlVm 'br/public:avm/res/azure-stack-hci/virtual-machine-instance:0.3.0' = {
-  name: 'azureLocalSqlVm'
-  params: {
-    name: 'sql-${namePrefix}'
-    location: location
-    customLocationResourceId: customLocationId
+// The VM instance AVM emits an adminPassword property even when it is unset.
+resource sqlMachine 'Microsoft.HybridCompute/machines@2024-07-10' = {
+  name: 'sql-${namePrefix}'
+  location: location
+  tags: tags
+  kind: 'HCI'
+  identity: {
+    type: 'SystemAssigned'
+  }
+}
+
+resource sqlVm 'Microsoft.AzureStackHCI/virtualMachineInstances@2024-01-01' = {
+  scope: sqlMachine
+  name: 'default'
+  extendedLocation: {
+    name: customLocationId
+    type: 'CustomLocation'
+  }
+  properties: {
     hardwareProfile: {
       processors: sqlProcessors
       memoryMB: sqlMemoryMb
@@ -315,7 +328,6 @@ module sqlVm 'br/public:avm/res/azure-stack-hci/virtual-machine-instance:0.3.0' 
         osType: 'Linux'
       }
     }
-    enableTelemetry: false
   }
 }
 

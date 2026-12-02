@@ -136,7 +136,10 @@ def test_networking_and_sql(template: dict[str, Any]) -> None:
     )
     assert lb["properties"]["addresses"] == "[parameters('loadBalancerAddresses')]"
     assert lb["properties"]["advertiseMode"] == "[parameters('advertiseMode')]"
-    vm = _module_params(template, "sqlVm")
+    machine = template["resources"]["sqlMachine"]
+    assert machine["kind"] == "HCI"
+    assert machine["identity"]["type"] == "SystemAssigned"
+    vm = template["resources"]["sqlVm"]["properties"]
     linux = vm["osProfile"]["linuxConfiguration"]
     assert linux["disablePasswordAuthentication"] is True
     assert linux["provisionVMAgent"] is True
@@ -148,6 +151,19 @@ def test_networking_and_sql(template: dict[str, Any]) -> None:
     assert extension["type"] == "LinuxAgent.SqlServer"
     assert extension["settings"]["LicenseType"] == "[parameters('sqlLicenseType')]"
     assert extension["autoUpgradeMinorVersion"] is False
+
+
+def test_template_contains_no_password_credentials(template: dict[str, Any]) -> None:
+    def keys(value: Any) -> list[str]:
+        if isinstance(value, dict):
+            return list(value) + [key for child in value.values() for key in keys(child)]
+        if isinstance(value, list):
+            return [key for child in value for key in keys(child)]
+        return []
+
+    assert {key for key in keys(template) if "password" in key.lower()} == {
+        "disablePasswordAuthentication"
+    }
 
 
 def test_contract_and_example_variables(
