@@ -5,11 +5,14 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
+from typing import Protocol
 
 from critical_path.core.configuration import load_yaml
+from critical_path.core.errors import ContentFreeError
+from critical_path.core.ids import is_generated_id
 from critical_path.exchange.catalogue import MessageCatalogue
 
 _NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -274,3 +277,119 @@ def load_release_contracts(
         return contracts
     except Exception:
         raise ValueError("Invalid release contract configuration") from None
+
+
+class ReleaseRefused(ContentFreeError):  # noqa: N818
+    """A content-free release refusal under sections 7.5 and 7.10."""
+
+
+class ReferenceLookup(Protocol):
+    """Find the recipient of a released reference under section 7.7."""
+
+    def recipient_of(self, reference: str, message_type: str) -> str | None:
+        """Return the recorded recipient for the reference and type under section 7.7."""
+        ...
+
+
+def _source(record: Mapping[str, object], path: str) -> object:
+    value: object = record
+    for part in path.split("."):
+        if not isinstance(value, Mapping) or part not in value:
+            raise ReleaseRefused("refused:release-field")
+        value = value[part]
+    return value
+
+
+def build_data(contract: ReleaseContract, record: Mapping[str, object]) -> dict[str, object]:
+    """Map released fields from the producing record under section 7.5."""
+    return {name: _source(record, rule.source) for name, rule in contract.fields.items()}
+
+
+def recipient_of(contract: ReleaseContract, record: Mapping[str, object]) -> str:
+    """Take the recipient from the producing record under section 7.7."""
+    recipient = _source(record, contract.recipient)
+    if not isinstance(recipient, str):
+        raise ReleaseRefused("refused:release-recipient")
+    return recipient
+
+
+def _in_window(value: object, rule: FieldRule, now: datetime) -> bool:
+    if not isinstance(value, str) or rule.window_days is None:
+        return False
+    try:
+        if rule.kind == "date":
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is None:
+                return False
+            day = date.fromisoformat(value)
+            return now.date() <= day <= now.date() + timedelta(days=rule.window_days)
+        if (
+            re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})",
+                value,
+            )
+            is None
+        ):
+            return False
+        instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if now.utcoffset() is None or instant.utcoffset() is None:
+            return False
+        return now <= instant <= now + timedelta(days=rule.window_days)
+    except (ValueError, OverflowError):
+        return False
+
+
+def check_release(
+    contract: ReleaseContract,
+    data: Mapping[str, object],
+    *,
+    recipient: str,
+    data_class: str,
+    references: ReferenceLookup,
+    now: datetime,
+    sent_today: int,
+) -> None:
+    """Apply the independent release control under sections 7.5 and 7.7."""
+    if not isinstance(data, Mapping) or set(data) != set(contract.fields):
+        raise ReleaseRefused("refused:release-field")
+    if recipient not in contract.recipients:
+        raise ReleaseRefused("refused:release-recipient")
+    if data_class != contract.resulting_data_class:
+        raise ReleaseRefused("refused:release-class")
+    if (
+        type(sent_today) is not int
+        or sent_today < 0
+        or sent_today >= contract.per_recipient_per_day
+    ):
+        raise ReleaseRefused("refused:release-volume")
+    for first, second in contract.forbidden_combinations:
+        if first in data and second in data:
+            raise ReleaseRefused("refused:release-combination")
+    for name, rule in contract.fields.items():
+        value = data[name]
+        if rule.kind == "opaque-reference":
+            if (
+                not is_generated_id(value)
+                or not isinstance(value, str)
+                or references.recipient_of(value, contract.message_type) != recipient
+            ):
+                raise ReleaseRefused("refused:release-reference")
+        elif rule.kind == "code":
+            if not isinstance(value, str) or value not in contract.code_lists[rule.code_list or ""]:
+                raise ReleaseRefused("refused:release-value")
+            if rule.must_equal_recipient and value != recipient:
+                raise ReleaseRefused("refused:release-recipient")
+        elif rule.kind == "integer":
+            if (
+                type(value) is not int
+                or rule.minimum is None
+                or rule.maximum is None
+                or not rule.minimum <= value <= rule.maximum
+            ):
+                raise ReleaseRefused("refused:release-value")
+        elif rule.kind in {"date", "date-time"}:
+            if not _in_window(value, rule, now):
+                raise ReleaseRefused("refused:release-value")
+        elif rule.kind == "enumeration" and (
+            not isinstance(value, str) or value not in rule.values
+        ):
+            raise ReleaseRefused("refused:release-value")
