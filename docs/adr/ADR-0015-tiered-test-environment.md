@@ -16,7 +16,7 @@ A tiered approach, described in the [test environment](../12-test-environment.md
 
 - **Tier 0, inner loop:** containers on a developer machine for application logic.
 - **Tier A, default cloud-only test site,** deployed by the `cloud` site adapter ([ADR-0016](ADR-0016-site-adapters.md)):
-  - K3s on Azure virtual machines in an isolated site virtual network, connected to Azure Arc with the same extensions and credentials as production (Flux, Azure Policy, Azure Monitor; the gateway's certificate credential);
+  - K3s on Azure virtual machines in an isolated site virtual network, connected to Azure Arc with the same extensions and credentials as production (Flux, Azure Policy, Azure Monitor; the gateway's certificate credential where the test environment can register the gateway's application, otherwise the workload identity switch of the `cloud` adapter, with the certificate path verified only where an application is registered);
   - a SQL Server 2025 container with full-text search;
   - a small CPU model behind the same OpenAI-compatible interface, token audience and client;
   - outbound-only connectivity and private endpoints to the cloud zone.

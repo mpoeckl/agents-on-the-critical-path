@@ -13,6 +13,7 @@
 | Audit record | An append-only record of one transition, with identifiers, an actor reference, states, versions and evidence hashes |
 | Binding change | An entry in a system of record that commits the organisation, for example a stock movement, an order, a plan change or a signed quality record |
 | Boundary gateway | The only path between the zones in the local zone; it opens every connection and applies schema validation and the release check |
+| Build machine | The machine with a network path to the registry's private endpoint on which image push and signing, release publication and smoke tests run: a self-hosted runner of the source control service, or a virtual machine in the platform network that the pipeline drives through Azure Resource Manager without inbound connections; one build at a time ([delivery model](13-deployment-and-operations.md#131-delivery-model)) |
 | Candidate event | An unvalidated interpretation of a signal, for example the facts extracted from a partner message |
 | Candidate provider | A deterministic tool that lists every candidate option for a case; the candidate source of the rules-only flow and of the fallback |
 | Capability contract | The inputs with their accepted sources, method and owner, output, not-assessable behaviour and tests of a deterministic capability |
@@ -27,6 +28,7 @@
 | Decision log | Audit records and evidence content in the local zone |
 | Decision right | The maximum that the solution may do for a decision type: R0 inform, R1 recommend, R2 draft for approval, R3 act within limits; R4 commit is not granted |
 | Decision type | The configuration of a kind of decision: approvers, committers, validity, hand-off, read-back with its deadline, limits and switches |
+| Deployment stack | An Azure resource that deploys a set of resources and manages them as one unit; its deny settings refuse changes to the managed resources other than through updates of the stack, except the excluded actions. The test environment uses one stack per layer: the persistent platform layer, the cloud zone layer and each run ([test environment](12-test-environment.md#125-tier-a-design)) |
 | Escalation owner | The role that receives escalated cases and decisions whose outcome stays unknown; it can request a new run, close such a decision as not verified or close the case as handled outside the solution |
 | Evaluation gate | The conditions that a change able to alter agent behaviour meets before production: hard gates, complete evidence, targets, no regression beyond tolerance, and the comparison with the rules-only flow |
 | Evidence content | The content a decision was based on, stored apart from the audit records and addressed by a salted hash |
