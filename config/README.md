@@ -1,6 +1,6 @@
 # Configuration
 
-Configuration as code: every artefact here is versioned, reviewed and released through the pipeline, and every audit record names the versions that applied. A release of a decision type, rule set or workflow definition (with its ranking objective) declares what it "applies to": `new-proposals` (the default) or also `open-decisions`. The hello-world releases are `hello-limits` 1.2.0 and `hello-request` 1.
+Configuration as code: every artefact here is versioned, reviewed and released through the pipeline, and every audit record names the versions that applied. A release of a decision type, rule set or workflow definition (with its ranking objective) declares what it "applies to": `new-proposals` (the default) or also `open-decisions`. The hello-world releases are `hello-limits` 1.2.0 and `hello-request` 1 and 2. `hello-request` 1 is the rules-only definition of the frozen baseline; `hello-request` 2 names `hello-explorer`.
 
 | Folder | Content | Approved by |
 | --- | --- | --- |
@@ -20,6 +20,10 @@ Every sample reference record stores `plannedEffort` (integer hours, changed by
 the hand-off), `asOf` (UTC confirmation time), `reporters` (permitted senders)
 and `options` (catalogue entries with `optionId` and integer `effortHours`) in
 its `fields` object. See the [sample reference record](../samples/hello-world/README.md#sample-reference-record).
+
+The sample guidance index contains approved `sample-guidance` documents with
+`title` and `text` fields. `search_guidance` searches those documents and
+`estimate_effort` calculates effort for selected options.
 
 ---
 

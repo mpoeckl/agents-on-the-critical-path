@@ -78,14 +78,15 @@ def test_load_rejects_non_strict_declaration(tmp_path: Path) -> None:
         load_tool_declarations(path)
 
 
-def test_load_rejects_declaration_with_optional_property(tmp_path: Path) -> None:
+def test_load_accepts_optional_declaration_property(tmp_path: Path) -> None:
     raw: dict[str, Any] = yaml.safe_load(TOOL_DECLARATIONS.read_text())
+    raw["tools"]["search_guidance"]["parameters"]["required"].append("limit")
     raw["tools"]["search_guidance"]["parameters"]["required"].remove("limit")
     path = tmp_path / "declarations.yaml"
     path.write_text(yaml.safe_dump(raw))
 
-    with pytest.raises(ValueError, match="Invalid tool declarations"):
-        load_tool_declarations(path)
+    loaded = load_tool_declarations(path)
+    assert loaded["search_guidance"]["parameters"]["required"] == ["text"]
 
 
 def test_search_guidance_declaration_matches_gateway_bounds() -> None:
@@ -96,4 +97,26 @@ def test_search_guidance_declaration_matches_gateway_bounds() -> None:
     assert properties["text"]["maxLength"] == 200
     assert properties["limit"]["minimum"] == 1
     assert properties["limit"]["maximum"] == 5
-    assert declarations["search_guidance"]["parameters"]["required"] == ["text", "limit"]
+    assert declarations["search_guidance"]["parameters"]["required"] == ["text"]
+
+
+def test_model_declarations_require_every_property_for_strict_schema() -> None:
+    specification = _specification()
+    loaded = load_tool_declarations(TOOL_DECLARATIONS)
+
+    tools = declarations(specification, loaded)
+    search = next(item for item in tools if item["function"]["name"] == "search_guidance")
+
+    assert search["function"]["parameters"]["required"] == ["text", "limit"]
+
+
+def test_model_declarations_omit_gateway_only_schema_keywords() -> None:
+    specification = _specification()
+    loaded = load_tool_declarations(TOOL_DECLARATIONS)
+
+    tools = declarations(specification, loaded)
+    get_record = next(
+        item for item in tools if item["function"]["name"] == "get_reference_record"
+    )
+
+    assert "uniqueItems" not in get_record["function"]["parameters"]["properties"]["objectIds"]

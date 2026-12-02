@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import secrets
+import shutil
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
@@ -101,12 +102,23 @@ def decision_types() -> dict[tuple[str, int], dict[str, Any]]:
     return load_decision_types(root / "config" / "decision-types", root / "contracts")
 
 
+@pytest.fixture(scope="session")
+def rules_only_configuration(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Keep the M3 workflow as the default configuration for section 15.7."""
+    root = Path(__file__).resolve().parents[2]
+    config = tmp_path_factory.mktemp("rules-only-config") / "config"
+    shutil.copytree(root / "config", config)
+    (config / "workflows" / "hello-request-2.yaml").unlink()
+    return config
+
+
 @pytest.fixture
 def workflow_services(
     unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
     connector_client_for: Callable[[str], ConnectorClient],
     run_token_keys: LocalRunTokenKeys,
     tmp_path: Path,
+    rules_only_configuration: Path,
 ) -> Iterator[Callable[..., WorkflowServices]]:
     """Build the registered services and clients for an identity and config root."""
     root = Path(__file__).resolve().parents[2]
@@ -118,7 +130,7 @@ def workflow_services(
             configuration_directory: Path | None = None,
             model: ScriptedModel | None = None,
         ) -> WorkflowServices:
-            config_root = configuration_directory or root / "config"
+            config_root = configuration_directory or rules_only_configuration
             environment = {
                 "CONFIG_DIRECTORY": str(config_root),
                 "DECISION_TYPES_DIRECTORY": str(config_root / "decision-types"),

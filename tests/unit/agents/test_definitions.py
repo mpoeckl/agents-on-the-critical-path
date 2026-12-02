@@ -277,15 +277,20 @@ def test_repository_workflow_loads_with_released_decision_and_rules() -> None:
         decision_types=decision_types,
         rule_sets=rule_sets,
         tools=TOOLS,
+        agents=_repository_agents(),
     )
 
+    assert definitions[("hello-request", 1)].agent is None
+    assert definitions[("hello-request", 2)].agent == "hello-explorer@1"
     definition = active(definitions, DEFINITION["trigger"])
-    assert definition is not None
-    assert reference(definition) == "hello-request@1"
+    assert definition is not None and reference(definition) == "hello-request@2"
 
 
-def test_repository_workflow_remains_rules_only_without_agents() -> None:
-    definitions = _load(ROOT / "config" / "workflows", agents=None)
+def test_repository_workflow_version_one_remains_rules_only_without_agents(
+    tmp_path: Path,
+) -> None:
+    _write_definition(tmp_path, DEFINITION)
+    definitions = _load(tmp_path, agents=None)
 
     assert definitions[("hello-request", 1)].agent is None
 

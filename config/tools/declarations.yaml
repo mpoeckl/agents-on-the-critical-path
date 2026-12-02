@@ -9,6 +9,7 @@ tools:
           items:
             type: string
             minLength: 1
+          uniqueItems: true
           minItems: 1
           maxItems: 10
       required: [objectIds]
@@ -26,7 +27,7 @@ tools:
           type: integer
           minimum: 1
           maximum: 5
-      required: [text, limit]
+      required: [text]
       additionalProperties: false
   estimate_effort:
     description: Estimate effort; the estimate does not establish feasibility or actual effort.
@@ -38,6 +39,7 @@ tools:
           items:
             type: string
             minLength: 1
+          uniqueItems: true
           minItems: 1
           maxItems: 10
         optionIds:
@@ -45,6 +47,7 @@ tools:
           items:
             type: string
             minLength: 1
+          uniqueItems: true
           minItems: 1
           maxItems: 10
       required: [objectIds, optionIds]

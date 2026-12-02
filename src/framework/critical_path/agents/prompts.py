@@ -1,5 +1,6 @@
 """Prompt and tool declaration assembly under sections 4.6 and 4.11."""
 
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,26 @@ def tool_result(call_id: str, result: object) -> dict[str, str]:
         "tool_call_id": call_id,
         "content": _data_element(result),
     }
+
+
+def _strict_tool_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Adapt optional properties to the model endpoint's strict schema subset."""
+    result = deepcopy(schema)
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            value.pop("uniqueItems", None)
+            properties = value.get("properties")
+            if isinstance(properties, dict):
+                value["required"] = list(properties)
+            for nested in value.values():
+                visit(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                visit(nested)
+
+    visit(result)
+    return result
 
 
 def load_tool_declarations(
@@ -72,12 +93,14 @@ def load_tool_declarations(
             if (
                 not isinstance(properties, dict)
                 or not isinstance(required, list)
-                or set(required) != set(properties)
+                or any(not isinstance(item, str) for item in required)
+                or len(required) != len(set(required))
+                or not set(required).issubset(properties)
             ):
                 raise ValueError
             Draft202012Validator.check_schema(schema)
             if profile is not None:
-                check_schema(schema, profile)
+                check_schema(_strict_tool_schema(schema), profile)
             result[name] = {
                 "description": declaration["description"],
                 "parameters": schema,
@@ -96,13 +119,14 @@ def declarations(
         declaration = declarations_by_name.get(name)
         if declaration is None:
             raise ValueError("Invalid tool declarations")
+        parameters = _strict_tool_schema(declaration["parameters"])
         result.append(
             {
                 "type": "function",
                 "function": {
                     "name": name,
                     "description": declaration["description"],
-                    "parameters": declaration["parameters"],
+                    "parameters": parameters,
                     "strict": True,
                 },
             }
