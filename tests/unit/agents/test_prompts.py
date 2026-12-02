@@ -115,8 +115,6 @@ def test_model_declarations_omit_gateway_only_schema_keywords() -> None:
     loaded = load_tool_declarations(TOOL_DECLARATIONS)
 
     tools = declarations(specification, loaded)
-    get_record = next(
-        item for item in tools if item["function"]["name"] == "get_reference_record"
-    )
+    get_record = next(item for item in tools if item["function"]["name"] == "get_reference_record")
 
     assert "uniqueItems" not in get_record["function"]["parameters"]["properties"]["objectIds"]

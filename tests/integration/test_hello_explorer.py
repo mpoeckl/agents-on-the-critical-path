@@ -172,9 +172,7 @@ def _process(
     return str(rows[0][0]), str(rows[0][1]), message_id
 
 
-def _proposal(
-    factory: Callable[[], mssql_python.Connection], run_id: str
-) -> dict[str, Any]:
+def _proposal(factory: Callable[[], mssql_python.Connection], run_id: str) -> dict[str, Any]:
     row = _rows(
         factory,
         "SELECT evidence_hash FROM ops.proposal_version WHERE run_id = ?",
@@ -189,17 +187,19 @@ def _proposal(
     return item.content
 
 
-def _tool_names(
-    factory: Callable[[], mssql_python.Connection], case_id: str
-) -> set[str]:
+def _tool_names(factory: Callable[[], mssql_python.Connection], case_id: str) -> set[str]:
     result: set[str] = set()
     connection = factory()
     try:
-        records = connection.cursor().execute(
-            "SELECT evidence FROM log.audit_record WHERE case_id = ? "
-            "AND event_type = 'tool.called'",
-            case_id,
-        ).fetchall()
+        records = (
+            connection.cursor()
+            .execute(
+                "SELECT evidence FROM log.audit_record WHERE case_id = ? "
+                "AND event_type = 'tool.called'",
+                case_id,
+            )
+            .fetchall()
+        )
         for (raw,) in records:
             for hash_value in json.loads(raw):
                 item = evidence.get(connection.cursor(), hash_value)
@@ -210,9 +210,7 @@ def _tool_names(
     return result
 
 
-def _events(
-    factory: Callable[[], mssql_python.Connection], case_id: str
-) -> list[tuple[str, str]]:
+def _events(factory: Callable[[], mssql_python.Connection], case_id: str) -> list[tuple[str, str]]:
     return [
         (str(row[0]), str(row[1]))
         for row in _rows(
@@ -221,9 +219,6 @@ def _events(
             case_id,
         )
     ]
-
-
-
 
 
 def _queue_success(
@@ -315,16 +310,12 @@ def _test_configuration(
     agent.update(agent="test-explorer")
     if tokens is not None:
         agent["budgets"]["tokens"] = tokens
-    (config / "agents" / "test-explorer-1.yaml").write_text(
-        yaml.safe_dump(agent), encoding="utf-8"
-    )
+    (config / "agents" / "test-explorer-1.yaml").write_text(yaml.safe_dump(agent), encoding="utf-8")
     workflow = yaml.safe_load((config / "workflows" / "hello-request-2.yaml").read_text())
     workflow.update(version=3, agent="test-explorer@1")
     if label_scope:
         decision_path = config / "decision-types" / "test-label-decision.yaml"
-        decision = yaml.safe_load(
-            (config / "decision-types" / "hello-decision.yaml").read_text()
-        )
+        decision = yaml.safe_load((config / "decision-types" / "hello-decision.yaml").read_text())
         decision.update(id="test-label-decision")
         decision["approverMapping"].update(
             clearance="DC2", restrictions=["r-guide", "r-record", "r-intake"]
@@ -520,9 +511,7 @@ def test_hello_explorer_rejects_repeated_unretrieved_citations(
         connector=connector,
     )
     missing = f"guidance:not-retrieved-{uuid4().hex}"
-    _queue_success(
-        model, subject, guidance_id, citations=[missing], repeat_explanation=True
-    )
+    _queue_success(model, subject, guidance_id, citations=[missing], repeat_explanation=True)
     case_id, run_id, _ = _process(
         services,
         units=unit_sql_connections,
@@ -795,11 +784,14 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
         finally:
             connection.close()
         assert ("run.completed", "proposal") in _events(sql_connections, case_id)
-        assert _rows(
-            sql_connections,
-            "SELECT outcome FROM ops.reconciliation WHERE handoff_id = ?",
-            handoff_id,
-        )[0][0] == "committed-as-approved"
+        assert (
+            _rows(
+                sql_connections,
+                "SELECT outcome FROM ops.reconciliation WHERE handoff_id = ?",
+                handoff_id,
+            )[0][0]
+            == "committed-as-approved"
+        )
     finally:
         _cleanup(
             subject,

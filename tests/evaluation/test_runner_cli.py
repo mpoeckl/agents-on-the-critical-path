@@ -114,9 +114,7 @@ def test_stored_evaluation_envelope_matches_schema(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[2]
     workflow_directory = tmp_path / "workflows"
     workflow_directory.mkdir()
-    shutil.copy(
-        root / "config" / "workflows" / "hello-request-1.yaml", workflow_directory
-    )
+    shutil.copy(root / "config" / "workflows" / "hello-request-1.yaml", workflow_directory)
     evaluation_set = load_set(SET_PATH)
     case = evaluation_set.cases[0]
     definition = load_workflow_definitions(

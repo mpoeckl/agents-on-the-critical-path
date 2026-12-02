@@ -14,9 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def test_tool_declarations_and_manifests_match_gateway_registry() -> None:
     config = ROOT / "config" / "tools"
-    roles = load_model_roles(
-        ROOT / "config" / "models", zone="local", environment="inner-loop"
-    )
+    roles = load_model_roles(ROOT / "config" / "models", zone="local", environment="inner-loop")
     registry = {
         **SAMPLE_TOOLS,
         "search_guidance": make_search_guidance(
@@ -29,7 +27,7 @@ def test_tool_declarations_and_manifests_match_gateway_registry() -> None:
     manifests = load_tool_manifests(config / "manifests.yaml")
 
     assert set(declarations) == set(registry) - {"list_hello_options"}
-    assert {
-        name: declaration["parameters"] for name, declaration in declarations.items()
-    } == {name: registry[name].argument_schema for name in declarations}
+    assert {name: declaration["parameters"] for name, declaration in declarations.items()} == {
+        name: registry[name].argument_schema for name in declarations
+    }
     assert manifests.tools == {name: tool.category for name, tool in registry.items()}
