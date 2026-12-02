@@ -1,0 +1,34 @@
+# Contract identity, referenced as <name>@1 by the catalogue.
+releaseContract: <name>
+# Contract version belonging to this major message version.
+version: 1
+# Exact outbound type, including major version.
+messageType: org.example.exchange.<name>.v1
+# Release contracts govern local-to-cloud only.
+direction: local-to-cloud
+# Payload schema identifier, not a file path.
+schema: urn:schema:<name>:1
+# Classification after applying all release rules.
+resultingDataClass: DC2
+# Recipient is read from the producing record, never inferred from model output.
+recipient: request.partner
+# Maintain this approved list in config/release-contracts/code-lists.yaml.
+recipients: {codeList: released-partners}
+# Every payload member has an explicit source in the producing record.
+fields:
+  # Opaque reference mapped to a local object and released to this recipient only.
+  requestRef: {kind: opaque-reference, source: request.requestRef, releasedTo: recipient}
+  # The payload recipient must match the release recipient.
+  partner: {kind: code, codeList: released-partners, source: request.partner, mustEqualRecipient: true}
+  # Bound the value independently of schema validation.
+  value: {kind: integer, minimum: 1, maximum: 100, source: request.quantity}
+# These content categories are always prohibited.
+forbidden: [free-text, internal-identifiers, document-references, attachments]
+# List prohibited pairs of payload member names; test each listed combination.
+combinations: {forbidden: []}
+# Bound daily dispatches to each recipient.
+volumeLimit: {perRecipientPerDay: 200}
+# Replace with the recorded data owner and any additional required approvals.
+approvedBy: [<data-owner-approval>]
+# Replace with the next approved ISO date; expired reviews prevent release.
+reviewBy: <YYYY-MM-DD>

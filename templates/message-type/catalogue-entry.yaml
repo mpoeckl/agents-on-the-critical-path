@@ -1,0 +1,23 @@
+# Append this entry to messageTypes after replacing <name>.
+# Stable fully qualified type with its major version.
+- type: org.example.exchange.<name>.v1
+  # Queue suffix and schema lookup name.
+  name: <name>
+  # local-to-cloud requires a release contract; alternatively cloud-to-local.
+  direction: local-to-cloud
+  # Payload file relative to contracts/exchange/.
+  schema: <name>.schema.json
+  # Classification resulting from release, not the producing record's class.
+  dataClass: DC2
+  # Access restrictions carried in the envelope.
+  restrictions: []
+  # Requests require an immutable expiresat.
+  request: true
+  # partner preserves recipient order; use none when order is unnecessary.
+  sessions: partner
+  # Outbound contract name and version; omit for cloud-to-local.
+  releaseContract: <name>@1
+  # Non-requests only: choose a value longer than the tolerated outage.
+  # timeToLiveSeconds: 1209600
+  # Maximum encoded envelope size in bytes.
+  maxBytes: 65536
