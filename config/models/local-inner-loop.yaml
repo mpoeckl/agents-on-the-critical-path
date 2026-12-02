@@ -11,7 +11,7 @@ roles:
     prices: {inputPerMillion: 0, outputPerMillion: 0}
   embedding:
     endpoint: http://127.0.0.1:11434/v1
-    model: all-minilm
+    model: all-minilm:22m
     authentication: none
     profile: embeddings-v1
     dimensions: 384

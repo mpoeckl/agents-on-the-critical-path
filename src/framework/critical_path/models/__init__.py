@@ -9,6 +9,12 @@ from critical_path.models.client import (
     create_embedding_model,
 )
 from critical_path.models.profiles import ClientProfile, check_schema, load_profiles
+from critical_path.models.register import (
+    ModelRegister,
+    RegisteredModel,
+    ServingProfile,
+    load_model_register,
+)
 from critical_path.models.roles import ModelRole, cost, load_model_roles
 
 __all__ = [
@@ -16,12 +22,16 @@ __all__ = [
     "ClientProfile",
     "EmbeddingModel",
     "ModelCallError",
+    "ModelRegister",
     "ModelResponse",
     "ModelRole",
+    "RegisteredModel",
+    "ServingProfile",
     "check_schema",
     "cost",
     "create_chat_model",
     "create_embedding_model",
     "load_model_roles",
+    "load_model_register",
     "load_profiles",
 ]
