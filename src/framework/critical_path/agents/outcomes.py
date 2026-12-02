@@ -66,12 +66,15 @@ def record_outcome(
     outcome: str,
     input_snapshot_hash: str | None,
     trace: list[TraceStep],
+    fallback_cause: str | None = None,
 ) -> None:
     """Persist outcome, trace and checkpoint cleanup in one transaction, sections 4.4 and 6.6."""
     if not isinstance(unit, str) or unit not in _WRITERS:
         raise ContentFreeError("refused:invalid-arguments")
     if (
         not is_outcome_code(outcome)
+        or fallback_cause is not None
+        and (unit != "workflow-host" or not is_outcome_code(fallback_cause))
         or input_snapshot_hash is not None
         and not is_digest(input_snapshot_hash)
     ):
@@ -118,6 +121,24 @@ def record_outcome(
         if outcome not in _PROPOSAL_OUTCOMES:
             cancel_for_run(cursor, cast(AuditWriter, writer), run_id=run_id, reason=outcome)
 
+    if fallback_cause is not None:
+        writer.append(
+            cursor,
+            AuditRecord(
+                chain_id=chain_id_for(None, decision_id, case_id, unit),
+                event_type="run.fallback",
+                zone="local",
+                correlation_id=str(case[0]),
+                actor={"type": "system", "ref": unit},
+                versions={"decisionType": decision_type, "workflow": workflow},
+                evidence=(),
+                outcome=fallback_cause,
+                occurred_at=timestamp,
+                case_id=case_id,
+                run_id=run_id,
+                decision_id=decision_id,
+            ),
+        )
     writer.append(
         cursor,
         AuditRecord(

@@ -1,0 +1,184 @@
+"""Execution ports preserve agent evidence and outcomes under sections 4.4 and 6.5."""
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from critical_path.agents import execution
+from critical_path.agents.workflow import RunResult
+from critical_path.core.clock import ManualClock
+from critical_path.models import ModelCallError, ModelResponse
+
+from tests.unit.agents.test_agent_step import ROLES, SPECIFICATION
+from tests.unit.agents.test_execution import (
+    _Connection,
+    _Cursor,
+    _decision_types,
+    _definition,
+)
+
+NOW = datetime(2026, 1, 2, tzinfo=UTC)
+HASH = "sha256:" + "a" * 64
+
+
+class Cursor(_Cursor):
+    def execute(self, query: str, *parameters: object) -> "Cursor":
+        super().execute(query, *parameters)
+        if "SELECT started_at FROM ops.run" in query:
+            self.row = (NOW,)
+        elif "FROM ops.case_trigger" in query:
+            self.row = (
+                json.dumps({"data": {"sender": "partner", "note": "untrusted"}}),
+                "DC2",
+                '["trigger"]',
+            )
+        return self
+
+
+class Connection(_Connection):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cursor_value = Cursor()
+
+
+class Registration:
+    def open_run(self, **kwargs: Any) -> tuple[str, str]:
+        return "run-1", "token-1"
+
+    def renew_token(self, run_id: str) -> str:
+        return "token-2"
+
+
+class Gateway:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+
+    def invoke(
+        self, tool: str, arguments: dict[str, Any], *, run_token: str, origin: str | None = None
+    ) -> dict[str, Any]:
+        self.calls.append((run_token, origin))
+        if run_token == "token-1":  # noqa: S105
+            raise execution.ContentFreeError("authentication-failed")
+        return {}
+
+
+class Model:
+    def __init__(self, fail: bool, model_name: str = "changed-model") -> None:
+        self.fail = fail
+        self.model_name = model_name
+
+    def complete(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        if self.fail:
+            raise ModelCallError("model-timeout", 23)
+        return ModelResponse("result", (), "stop", self.model_name, 3, 5)
+
+
+@pytest.mark.parametrize(
+    ("fail", "model_name", "expected_error"),
+    [
+        (False, "changed-model", None),
+        (True, "changed-model", "model-timeout"),
+        (False, "untrusted model\nprivate", "model-unavailable"),
+        (False, "x" * 129, "model-unavailable"),
+    ],
+)
+def test_model_evidence_and_events_use_resumed_labels(
+    monkeypatch: pytest.MonkeyPatch, fail: bool, model_name: str, expected_error: str | None
+) -> None:
+    items: list[dict[str, Any]] = []
+    events: list[Any] = []
+    gateway = Gateway()
+    monkeypatch.setattr(execution.evidence, "put", lambda cursor, **kw: items.append(kw) or HASH)
+    monkeypatch.setattr(
+        execution.AuditWriter, "append", lambda self, cursor, draft: events.append(draft)
+    )
+    monkeypatch.setattr(execution, "record_outcome", lambda *args, **kwargs: None)
+
+    async def run(definition: Any, run_input: Any, ports: Any, **kwargs: Any) -> RunResult:
+        assert run_input.trigger == {"sender": "partner", "note": "untrusted"}
+        assert run_input.run_started_at == "2026-01-02T00:00:00.000Z"
+        assert ports.on_agent_failure == "fallback"
+        ports.agent.model.bind_state(
+            {"retrieved": [{"dataClass": "DC3", "restrictions": ["retrieved"]}]}
+        )
+        ports.agent.tools.invoke_proposed("read", {})
+        try:
+            response = ports.agent.model.complete(
+                [{"role": "user", "content": "private"}],
+                tools=None,
+                response_schema=None,
+                schema_name="nomination",
+                timeout_seconds=5,
+                max_output_tokens=10,
+            )
+            assert response["interactionHash"] == HASH
+            assert ports.agent.model.model_for(HASH) == "reasoning:changed-model"
+        except ModelCallError as error:
+            assert error.code == expected_error
+            assert error.charged_tokens == (23 if fail else 8)
+            assert ports.agent.model.model_for(HASH) is None
+        ports.excerpts.store(
+            {"excerpt": "sensitive"}, {"dataClass": "DC2", "restrictions": ["source"]}
+        )
+        return RunResult("proposal", None, None, [])
+
+    monkeypatch.setattr(execution.runtime, "run", run)
+    decision_types = _decision_types()
+    decision_types[("hello-decision", 1)]["rulesOnlyFallback"] = True
+    role = replace(ROLES["reasoning"], data_classes=frozenset({"DC2", "DC3"}))
+    execution.execute_run(
+        unit="workflow-host",
+        connection_factory=Connection,
+        registration=Registration(),
+        gateway=gateway,
+        definition=replace(_definition(), agent="hello-explorer@1"),
+        decision_types=decision_types,
+        case_id="case-1",
+        subjects=[],
+        clock=ManualClock(NOW),
+        agents={("hello-explorer", 1): SPECIFICATION},
+        model_clients={"reasoning": (Model(fail, model_name), role)},
+        tool_declarations={},
+    )
+    assert gateway.calls == [("token-1", "agent"), ("token-2", "agent")]
+    assert items[0]["kind"] == "model-interaction"
+    assert items[0]["data_class"] == "DC3"
+    assert items[0]["access_attributes"] == {
+        "unit": "unit-7",
+        "restrictions": ["retrieved", "trigger"],
+    }
+    assert events[0].event_type == "model.called"
+    assert events[0].outcome == (expected_error or "called")
+    assert events[0].evidence == (HASH,)
+    assert [event.event_type for event in events] == (
+        ["model.called"] if expected_error else ["model.called", "model.changed"]
+    )
+    assert items[1]["kind"] == "cited-excerpt"
+    assert items[1]["access_attributes"] == {"unit": "unit-7", "restrictions": ["source"]}
+
+
+def test_fallback_event_precedes_completed_event() -> None:
+    from tests.unit.agents.test_outcomes import Cursor as OutcomeCursor
+    from tests.unit.agents.test_outcomes import Writer
+
+    writer = Writer()
+    execution.record_outcome(
+        OutcomeCursor(),
+        writer,
+        ManualClock(NOW),
+        run_id="run-1",
+        case_id="case-1",
+        decision_id=None,
+        decision_type="hello@1",
+        workflow="workflow@1",
+        outcome="proposal",
+        input_snapshot_hash=None,
+        trace=[],
+        fallback_cause="model-refused",
+    )
+    assert [(record.event_type, record.outcome) for record in writer.records] == [
+        ("run.fallback", "model-refused"),
+        ("run.completed", "proposal"),
+    ]
