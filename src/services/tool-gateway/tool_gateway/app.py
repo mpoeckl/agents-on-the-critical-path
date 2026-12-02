@@ -11,6 +11,7 @@ from critical_path.agents.definitions import load_workflow_definitions
 from critical_path.agents.specifications import load_agent_specifications, load_tool_manifests
 from critical_path.connectors import ConnectorClient
 from critical_path.decisions.config import load_decision_types
+from critical_path.models import EmbeddingModel, create_embedding_model, load_profiles
 from critical_path.models.roles import load_model_roles
 from critical_path.rules.releases import load_rule_sets
 from critical_path.security.in_cluster import create_service_token_validator
@@ -20,6 +21,7 @@ from critical_path.service import create_app
 from fastapi import FastAPI
 
 from tool_gateway.invocations import router as tools_router
+from tool_gateway.retrieval import make_search_guidance
 from tool_gateway.rules import router
 from tool_gateway.sample_rules import REGISTRY
 from tool_gateway.sample_tools import REGISTRY as TOOL_REGISTRY
@@ -70,7 +72,10 @@ def _validator() -> ServiceTokenValidator | None:
 
 
 def create(
-    *, service_validator: ServiceTokenValidator | None = None, run_keys: RunTokenKeys | None = None
+    *,
+    service_validator: ServiceTokenValidator | None = None,
+    run_keys: RunTokenKeys | None = None,
+    embedding_model: EmbeddingModel | None = None,
 ) -> FastAPI:
     """Create the gateway and fail readiness when trusted configuration is missing."""
     root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
@@ -82,16 +87,11 @@ def create(
     agents = {}
     model_roles = {}
     manifests = None
+    tools = dict(TOOL_REGISTRY)
     try:
         if not all(
             (root / name).is_dir()
             for name in ("agents", "decision-types", "models", "rule-sets", "workflows")
-        ):
-            raise ValueError
-        manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
-        if any(
-            manifests.tools.get(name) != implementation.category
-            for name, implementation in TOOL_REGISTRY.items()
         ):
             raise ValueError
         model_roles = load_model_roles(
@@ -99,6 +99,23 @@ def create(
             zone="local",
             environment=os.environ.get("MODEL_ENVIRONMENT", "inner-loop"),
         )
+        role = model_roles["embedding"]
+        if role.dimensions != 384:
+            raise ValueError
+        if embedding_model is None:
+            profiles = load_profiles(root / "models" / "profiles")
+            embedding_model = create_embedding_model(
+                role, profiles[role.profile], token_path=os.environ.get("MODEL_TOKEN_FILE")
+            )
+        tools["search_guidance"] = make_search_guidance(
+            lambda: app.state.connection_factory(), embedding_model
+        )
+        manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
+        if any(
+            manifests.tools.get(name) != implementation.category
+            for name, implementation in tools.items()
+        ):
+            raise ValueError
         agents = load_agent_specifications(
             root / "agents",
             contracts_directory=Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts")) / "agents",
@@ -113,7 +130,7 @@ def create(
             root / "workflows",
             decision_types=decision_types,
             rule_sets=releases,
-            tools=TOOL_REGISTRY,
+            tools=tools,
             agents=agents,
         )
         implementations = {
@@ -150,9 +167,10 @@ def create(
     app.state.workflows = definitions
     app.state.decision_types = decision_types
     app.state.implementations = implementations
-    app.state.tools = TOOL_REGISTRY
+    app.state.tools = tools
     app.state.agents = agents
     app.state.model_roles = model_roles
+    app.state.embedding_model = embedding_model
     app.state.configuration_valid = valid
     app.state.run_keys = run_keys
     app.state.connection_factory = (

@@ -345,6 +345,30 @@ def invoke(
         if not Draft202012Validator(selected.argument_schema).is_valid(arguments):
             connection.rollback()
             _refuse(connection, run, "refused:invalid-arguments", "validation")
+        if tool == "search_guidance":
+            embedding = getattr(request.app.state, "embedding_model", None)
+            if embedding is None:
+                connection.rollback()
+                _refuse(connection, run, "refused:configuration", "not-ready")
+            try:
+                rows = (
+                    connection.cursor()
+                    .execute(
+                        "SELECT data_class FROM ops.run_input_label WHERE run_id = ?", claims.run_id
+                    )
+                    .fetchall()
+                )
+                allowed = embedding._role.data_classes
+                classes = {
+                    DataClass(value).name for value in range(1, claims.access_scope.clearance + 1)
+                }
+                classes.update(str(row[0]) for row in rows)
+            except Exception:
+                connection.rollback()
+                raise ContentFreeError("refused:database-error") from None
+            if not classes <= allowed:
+                connection.rollback()
+                _refuse(connection, run, _DATA_CLASS_REFUSAL, _DATA_CLASS_REFUSAL)
         started = time.monotonic()
         try:
             result = _execute(selected, arguments, claims, request.app.state.connector_client)
