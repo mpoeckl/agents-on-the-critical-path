@@ -1,0 +1,115 @@
+import { artefactReference, siteContract } from './contract.bicep'
+
+targetScope = 'resourceGroup'
+
+@description('Site contract produced by the site adapter.')
+param site siteContract
+@description('OCI repository containing the signed platform source.')
+param platformRepository string
+@description('OCI repository containing the signed workload release.')
+param releaseRepository string
+@description('Signed platform artefact reference.')
+param platformArtefact artefactReference
+@description('Signed workload release artefact reference.')
+param releaseArtefact artefactReference
+@description('Cosign public key for the platform source.')
+param platformPublicKey string
+@description('Cosign public key for workload releases.')
+param releasePublicKey string
+@description('Application namespaces that receive workload releases.')
+param applicationNamespaces array
+@description('Namespaces whose ContainerLogV2 records are collected.')
+param containerLogNamespaces array
+@description('Resource ID of the Log Analytics workspace.')
+param logAnalyticsWorkspaceId string
+@description('Pinned Flux extension version.')
+param fluxExtensionVersion string
+@description('Pinned Azure Policy extension version.')
+param policyExtensionVersion string
+@description('Pinned Azure Monitor extension version.')
+param monitorExtensionVersion string
+@description('Tags applied to the cluster configuration resources.')
+param tags object
+@description('Namespaces excluded from the approved-registry policy.')
+param policyExcludedNamespaces array = [
+  'kube-system'
+  'gatekeeper-system'
+  'azure-arc'
+  'azure-extensions-usage-system'
+  'flux-system'
+]
+
+var requiredApplicationNamespaces = [
+  'decision-service'
+  'workflow-host'
+  'tool-gateway'
+  'connector-host'
+  'action-executor'
+  'boundary-gateway'
+  'evaluation-runner'
+]
+var missingApplicationNamespaces = filter(
+  requiredApplicationNamespaces,
+  namespace => !contains(applicationNamespaces, namespace)
+)
+var checkedApplicationNamespaces = empty(missingApplicationNamespaces)
+  ? applicationNamespaces
+  : fail('applicationNamespaces must include all seven deployment-unit namespaces')
+func isValidDigest(digest string) bool => length(digest) == 71 ? startsWith(digest, 'sha256:') && empty(filter(range(7, 64), index => !contains('0123456789abcdefABCDEF', substring(digest, index, 1)))) : false
+var platformDigest = platformArtefact.?digest ?? ''
+var platformDigestInvalid = !empty(platformDigest) ? !isValidDigest(platformDigest) : false
+var checkedPlatformArtefact = platformDigestInvalid
+  ? fail('platformArtefact.digest must be sha256 followed by 64 hexadecimal characters')
+  : platformArtefact
+var releaseDigest = releaseArtefact.?digest ?? ''
+var releaseDigestInvalid = !empty(releaseDigest) ? !isValidDigest(releaseDigest) : false
+var checkedReleaseArtefact = releaseDigestInvalid
+  ? fail('releaseArtefact.digest must be sha256 followed by 64 hexadecimal characters')
+  : releaseArtefact
+
+module extensions './modules/extensions.bicep' = {
+  name: 'localZoneExtensions'
+  params: {
+    clusterResourceId: site.clusterResourceId
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    fluxExtensionVersion: fluxExtensionVersion
+    policyExtensionVersion: policyExtensionVersion
+    monitorExtensionVersion: monitorExtensionVersion
+  }
+}
+
+module fluxConfigurations './modules/flux-configurations.bicep' = {
+  name: 'localZoneFluxConfigurations'
+  params: {
+    site: site
+    platformRepository: platformRepository
+    releaseRepository: releaseRepository
+    platformArtefact: checkedPlatformArtefact
+    releaseArtefact: checkedReleaseArtefact
+    platformPublicKey: platformPublicKey
+    releasePublicKey: releasePublicKey
+    applicationNamespaces: checkedApplicationNamespaces
+  }
+}
+
+module approvedRegistries './modules/approved-registries.bicep' = {
+  name: 'localZoneApprovedRegistries'
+  params: {
+    clusterResourceId: site.clusterResourceId
+    registry: site.registry
+    excludedNamespaces: policyExcludedNamespaces
+  }
+}
+
+module monitoring './modules/monitoring.bicep' = {
+  name: 'localZoneMonitoring'
+  params: {
+    clusterResourceId: site.clusterResourceId
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    containerLogNamespaces: containerLogNamespaces
+    tags: tags
+  }
+}
+
+output extensionNames array = extensions.outputs.names
+output fluxConfigurationNames array = fluxConfigurations.outputs.names

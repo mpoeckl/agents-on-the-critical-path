@@ -74,14 +74,14 @@ def test_partner_operations_require_bearer_and_exclude_partner_fields() -> None:
     assert set(message_schema["properties"]) == {"type", "references", "text"}
 
 
-def test_implemented_message_routes_match_the_contract() -> None:
+def test_implemented_routes_match_the_contract() -> None:
     from partner_exchange.app import create
 
     api = yaml.safe_load(API.read_text(encoding="utf-8"))
     implemented_operations = {
         (path, method)
         for path, path_item in api["paths"].items()
-        if path.startswith("/partner/v1/messages")
+        if path.startswith("/partner/v1/")
         for method in path_item
         if method in METHODS
     }
@@ -101,7 +101,7 @@ def test_implemented_message_routes_match_the_contract() -> None:
                 continue
             for method in candidate.methods:
                 operation = (f"{route_prefix}{candidate.path}", method.lower())
-                if operation[0].startswith("/partner/v1/messages"):
+                if operation[0].startswith("/partner/v1/"):
                     actual_operations.add(operation)
     assert actual_operations == implemented_operations
 

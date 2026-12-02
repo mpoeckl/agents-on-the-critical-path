@@ -1,0 +1,415 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess  # noqa: S404
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from tests.infra.tools import require_tool
+
+ROOT = Path(__file__).resolve().parents[2]
+LOCAL_ZONE = ROOT / "infra/local-zone"
+EXPECTED_PARAMETERS = {
+    "site",
+    "platformRepository",
+    "releaseRepository",
+    "platformArtefact",
+    "releaseArtefact",
+    "platformPublicKey",
+    "releasePublicKey",
+    "applicationNamespaces",
+    "containerLogNamespaces",
+    "logAnalyticsWorkspaceId",
+    "fluxExtensionVersion",
+    "policyExtensionVersion",
+    "monitorExtensionVersion",
+    "tags",
+    "policyExcludedNamespaces",
+}
+EXPECTED_NAMESPACES = {
+    "decision-service",
+    "workflow-host",
+    "tool-gateway",
+    "connector-host",
+    "action-executor",
+    "boundary-gateway",
+    "evaluation-runner",
+    "model-serving",
+    "local-data",
+    "tier-a-tests",
+    "release-check",
+}
+EXPECTED_VARIABLES = {
+    "SITE_NODE_POOL_LABELS_SYSTEM_KEY",
+    "SITE_NODE_POOL_LABELS_SYSTEM_VALUE",
+    "SITE_NODE_POOL_LABELS_APP_KEY",
+    "SITE_NODE_POOL_LABELS_APP_VALUE",
+    "SITE_NODE_POOL_LABELS_GPU_KEY",
+    "SITE_NODE_POOL_LABELS_GPU_VALUE",
+    "SITE_STORAGE_CLASS",
+    "SITE_GATEWAY_CLASS",
+    "SITE_LOAD_BALANCER_CLASS",
+    "SITE_SQL_ENDPOINT",
+    "SITE_SQL_AUTHENTICATION",
+    "SITE_MODEL_ENDPOINTS_REASONING",
+    "SITE_MODEL_ENDPOINTS_EMBEDDING",
+    "SITE_REGISTRY",
+    "SITE_EGRESS_MODE",
+    "SITE_EGRESS_PROXY",
+    "SITE_EGRESS_NO_PROXY",
+    "SITE_DNS_SERVERS",
+    "SITE_PRIVATE_ENDPOINT_PREFIX",
+    "SITE_API_SERVER_PREFIX",
+    "SITE_OPERATOR_NETWORK_PREFIX",
+    "SITE_EXCHANGE_NAMESPACE",
+    "SITE_IDENTITY_MODE",
+    "SITE_GATEWAY_TENANT_ID",
+    "SITE_GATEWAY_CLIENT_ID",
+}
+EXPECTED_POLICY_EXCLUSIONS = [
+    "kube-system",
+    "gatekeeper-system",
+    "azure-arc",
+    "azure-extensions-usage-system",
+    "flux-system",
+]
+
+
+def _build_json(bicep: str, path: Path, *, params: bool = False) -> dict[str, Any]:
+    command = (
+        [bicep, "build-params", str(path), "--stdout"]
+        if params
+        else [
+            bicep,
+            "build",
+            "--stdout",
+            str(path),
+        ]
+    )
+    result = subprocess.run(  # noqa: S603
+        command,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "BCP081" not in result.stderr
+    return cast(dict[str, Any], json.loads(result.stdout))
+
+
+def _load_example_parameters(bicep: str) -> dict[str, Any]:
+    result = _build_json(bicep, LOCAL_ZONE / "example.bicepparam", params=True)
+    parameter_file = json.loads(result["parametersJson"])
+    return {name: value["value"] for name, value in parameter_file["parameters"].items()}
+
+
+def _resources(template: dict[str, Any]) -> list[dict[str, Any]]:
+    resources = template.get("resources", {})
+    entries = resources.values() if isinstance(resources, dict) else resources
+    result: list[dict[str, Any]] = []
+    for resource in entries:
+        result.append(resource)
+        nested = resource.get("properties", {}).get("template")
+        if isinstance(nested, dict):
+            result.extend(_resources(nested))
+    return result
+
+
+def _one_resource(resources: list[dict[str, Any]], resource_type: str, name: str) -> dict[str, Any]:
+    matches = [
+        resource
+        for resource in resources
+        if resource["type"].lower() == resource_type.lower() and resource["name"] == name
+    ]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def _resolve_site_expression(expression: str, site: dict[str, Any]) -> Any:
+    direct = re.fullmatch(r"\[parameters\('site'\)((?:\.[A-Za-z0-9_]+)+)\]", expression)
+    if direct:
+        value: Any = site
+        for part in direct.group(1).lstrip(".").split("."):
+            value = value[part]
+        return value
+
+    joined = re.fullmatch(
+        r"\[join\(parameters\('site'\)((?:\.[A-Za-z0-9_]+)+), ','\)\]",
+        expression,
+    )
+    if joined:
+        value = site
+        for part in joined.group(1).lstrip(".").split("."):
+            value = value[part]
+        return ",".join(value)
+
+    raise AssertionError(f"Unexpected compiled site variable expression: {expression}")
+
+
+@pytest.fixture(scope="module")
+def bicep() -> str:
+    return require_tool("bicep")
+
+
+@pytest.fixture(scope="module")
+def template(bicep: str) -> dict[str, Any]:
+    return _build_json(bicep, LOCAL_ZONE / "main.bicep")
+
+
+@pytest.fixture(scope="module")
+def resources(template: dict[str, Any]) -> list[dict[str, Any]]:
+    return _resources(template)
+
+
+@pytest.fixture(scope="module")
+def example_parameters(bicep: str) -> dict[str, Any]:
+    return _load_example_parameters(bicep)
+
+
+def test_module_parameters_are_required_except_policy_exclusions(
+    bicep: str, template: dict[str, Any]
+) -> None:
+    parameters = template["parameters"]
+    assert set(parameters) == EXPECTED_PARAMETERS
+    assert {name for name, definition in parameters.items() if "defaultValue" in definition} == {
+        "policyExcludedNamespaces"
+    }
+    assert parameters["policyExcludedNamespaces"]["defaultValue"] == EXPECTED_POLICY_EXCLUSIONS
+
+    missing = template["variables"]["checkedApplicationNamespaces"]
+    assert "decision-service" in str(template["variables"]["requiredApplicationNamespaces"])
+    assert "fail(" in missing
+
+
+def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
+    resources: list[dict[str, Any]],
+) -> None:
+    extensions = [
+        resource
+        for resource in resources
+        if resource["type"] == "Microsoft.KubernetesConfiguration/extensions"
+    ]
+    assert {resource["properties"]["extensionType"] for resource in extensions} == {
+        "microsoft.flux",
+        "microsoft.policyinsights",
+        "microsoft.azuremonitor.containers",
+    }
+    expected_versions = {
+        "microsoft.flux": "[parameters('fluxExtensionVersion')]",
+        "microsoft.policyinsights": "[parameters('policyExtensionVersion')]",
+        "microsoft.azuremonitor.containers": "[parameters('monitorExtensionVersion')]",
+    }
+    for resource in extensions:
+        properties = resource["properties"]
+        assert properties["autoUpgradeMinorVersion"] is False
+        assert properties["version"] == expected_versions[properties["extensionType"]]
+
+    flux = next(
+        resource
+        for resource in extensions
+        if resource["properties"]["extensionType"] == "microsoft.flux"
+    )
+    assert flux["properties"]["configurationSettings"]["multiTenancy.enforce"] == "true"
+    monitor = next(
+        resource
+        for resource in extensions
+        if resource["properties"]["extensionType"] == "microsoft.azuremonitor.containers"
+    )
+    assert monitor["properties"]["configurationSettings"]["amalogs.useAADAuth"] == "true"
+    assert monitor["properties"]["configurationSettings"]["logAnalyticsWorkspaceResourceID"] == (
+        "[parameters('logAnalyticsWorkspaceId')]"
+    )
+
+
+def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
+    resources: list[dict[str, Any]], example_parameters: dict[str, Any]
+) -> None:
+    platform = _one_resource(
+        resources, "Microsoft.KubernetesConfiguration/fluxConfigurations", "platform"
+    )
+    platform_properties = platform["properties"]
+    assert platform_properties["scope"] == "cluster"
+    assert platform_properties["namespace"] == "flux-system"
+    assert platform_properties["sourceKind"] == "OCIRepository"
+    assert platform_properties["ociRepository"]["localAuthRef"] == "registry-pull"
+    assert platform_properties["ociRepository"]["verify"] == {
+        "provider": "cosign",
+        "verificationConfig": {"cosign.pub": "[parameters('platformPublicKey')]"},
+    }
+    assert platform_properties["ociRepository"]["repositoryRef"] == (
+        "[if(empty(variables('platformDigest')), createObject('tag', "
+        "parameters('platformArtefact').tag), createObject('digest', variables('platformDigest')))]"
+    )
+
+    kustomizations = platform_properties["kustomizations"]
+    assert set(kustomizations) == {"infrastructure", "policies"}
+    assert kustomizations["infrastructure"]["path"] == "./infrastructure"
+    assert kustomizations["policies"]["path"] == "./policies"
+    assert kustomizations["policies"]["dependsOn"] == ["infrastructure"]
+
+    release = _one_resource(
+        resources,
+        "Microsoft.KubernetesConfiguration/fluxConfigurations",
+        "[format('release-{0}', parameters('applicationNamespaces')[copyIndex()])]",
+    )
+    assert release["copy"]["count"] == "[length(parameters('applicationNamespaces'))]"
+    assert release["properties"]["scope"] == "namespace"
+    assert release["properties"]["namespace"] == (
+        "[parameters('applicationNamespaces')[copyIndex()]]"
+    )
+    assert release["properties"]["ociRepository"]["localAuthRef"] == "registry-pull"
+    assert release["properties"]["ociRepository"]["verify"] == {
+        "provider": "cosign",
+        "verificationConfig": {"cosign.pub": "[parameters('releasePublicKey')]"},
+    }
+    assert release["properties"]["ociRepository"]["repositoryRef"] == (
+        "[if(empty(variables('releaseDigest')), createObject('tag', "
+        "parameters('releaseArtefact').tag), createObject('digest', variables('releaseDigest')))]"
+    )
+    assert release["dependsOn"] == ["platform"]
+
+    for configuration in (platform, release):
+        substitutions = [item for item in configuration["properties"]["kustomizations"].values()]
+        assert substitutions
+        for kustomization in substitutions:
+            assert kustomization["prune"] is True
+            assert kustomization["wait"] is True
+            assert kustomization["postBuild"]["substitute"] == (
+                "[variables('postBuildSubstitution')]"
+            )
+    for kustomization in kustomizations.values():
+        assert kustomization["prune"] is True
+        assert kustomization["wait"] is True
+        assert kustomization["postBuild"]["substitute"] == ("[variables('postBuildSubstitution')]")
+
+    assert set(example_parameters["applicationNamespaces"]) == EXPECTED_NAMESPACES
+    assert example_parameters["platformArtefact"]["digest"].startswith("sha256:")
+    assert example_parameters["releaseArtefact"]["digest"] is None
+
+
+def test_policy_assignment_and_container_insights_collection(
+    resources: list[dict[str, Any]],
+) -> None:
+    assignment = _one_resource(
+        resources, "Microsoft.Authorization/policyAssignments", "approved-registries"
+    )
+    assignment_properties = assignment["properties"]
+    assert assignment_properties["policyDefinitionId"] == (
+        "/providers/Microsoft.Authorization/policyDefinitions/febd0533-8e55-448f-b837-bd0e06f16469"
+    )
+    policy_parameters = assignment_properties["parameters"]
+    assert policy_parameters["effect"]["value"].lower() == "deny"
+    registry_pattern = policy_parameters["allowedContainerImagesRegex"]["value"]
+    assert "replace(parameters('registry'), '.', '\\.')" in registry_pattern
+    registry = "example.azurecr.io"
+    escaped_pattern = "^" + re.sub(r"\.", r"\\.", registry) + r"/.+$"
+    assert re.fullmatch(escaped_pattern, f"{registry}/sample:v1")
+    assert not re.fullmatch(escaped_pattern, "exampleXazurecrXio/sample:v1")
+    assert policy_parameters["excludedNamespaces"]["value"] == (
+        "[parameters('excludedNamespaces')]"
+    )
+
+    rule = _one_resource(resources, "Microsoft.Insights/dataCollectionRules", "container-insights")
+    extension_settings = rule["properties"]["dataSources"]["extensions"][0]
+    assert extension_settings["extensionName"] == "ContainerInsights"
+    settings = extension_settings["extensionSettings"]["dataCollectionSettings"]
+    assert settings["namespaceFilteringMode"] == "Off"
+    assert settings["enableContainerLogV2"] == (
+        "[not(empty(parameters('containerLogNamespaces')))]"
+    )
+
+    data_flows = str(rule["properties"]["dataFlows"])
+    streams = str(rule["properties"]["dataSources"]["extensions"][0]["streams"])
+    assert "if(empty(parameters('containerLogNamespaces')), createArray(), createArray(" in (
+        data_flows
+    )
+    assert "variables('containerLogStreams')" in data_flows
+    assert "variables('inventoryStreams')" in data_flows
+    assert "variables('containerLogStreams')" in streams
+    assert "variables('inventoryStreams')" in streams
+
+    _one_resource(
+        resources,
+        "Microsoft.Insights/dataCollectionRuleAssociations",
+        "ContainerInsightsExtension",
+    )
+
+
+def test_outputs_contain_names_only_and_site_variables_match_example(
+    bicep: str, template: dict[str, Any], example_parameters: dict[str, Any]
+) -> None:
+    assert set(template["outputs"]) == {"extensionNames", "fluxConfigurationNames"}
+    assert all(
+        "secret" not in output and "secure" not in str(output).lower()
+        for output in template["outputs"].values()
+    )
+
+    contract = _build_json(bicep, LOCAL_ZONE / "contract.bicep")
+    function = next(
+        item["members"]["siteVariables"]
+        for item in contract["functions"]
+        if "siteVariables" in item["members"]
+    )
+    expressions = function["output"]["value"]
+    assert set(expressions) == EXPECTED_VARIABLES
+    site = example_parameters["site"]
+    actual = {
+        name: _resolve_site_expression(expression, site) for name, expression in expressions.items()
+    }
+    expected = {
+        "SITE_NODE_POOL_LABELS_SYSTEM_KEY": "critical-path/pool",
+        "SITE_NODE_POOL_LABELS_SYSTEM_VALUE": "system",
+        "SITE_NODE_POOL_LABELS_APP_KEY": "critical-path/pool",
+        "SITE_NODE_POOL_LABELS_APP_VALUE": "app",
+        "SITE_NODE_POOL_LABELS_GPU_KEY": "critical-path/pool",
+        "SITE_NODE_POOL_LABELS_GPU_VALUE": "gpu",
+        "SITE_STORAGE_CLASS": "local-path",
+        "SITE_GATEWAY_CLASS": "istio",
+        "SITE_LOAD_BALANCER_CLASS": "",
+        "SITE_SQL_ENDPOINT": "sql.example.invalid,1433",
+        "SITE_SQL_AUTHENTICATION": "sql-login",
+        "SITE_MODEL_ENDPOINTS_REASONING": "https://reasoning.example.invalid/v1",
+        "SITE_MODEL_ENDPOINTS_EMBEDDING": "https://embedding.example.invalid/v1",
+        "SITE_REGISTRY": "example.azurecr.io",
+        "SITE_EGRESS_MODE": "direct",
+        "SITE_EGRESS_PROXY": "",
+        "SITE_EGRESS_NO_PROXY": ",".join(site["egress"]["noProxy"]),
+        "SITE_DNS_SERVERS": "10.0.0.4",
+        "SITE_PRIVATE_ENDPOINT_PREFIX": "10.30.0.0/16",
+        "SITE_API_SERVER_PREFIX": "10.20.0.0/24",
+        "SITE_OPERATOR_NETWORK_PREFIX": "10.40.0.0/16",
+        "SITE_EXCHANGE_NAMESPACE": "servicebus.example.invalid",
+        "SITE_IDENTITY_MODE": "workload-identity",
+        "SITE_GATEWAY_TENANT_ID": "00000000-0000-0000-0000-000000000001",
+        "SITE_GATEWAY_CLIENT_ID": "00000000-0000-0000-0000-000000000002",
+    }
+    assert actual == expected
+
+    monitoring_template = _build_json(bicep, LOCAL_ZONE / "modules/monitoring.bicep")
+    monitoring = _one_resource(
+        _resources(monitoring_template),
+        "Microsoft.Insights/dataCollectionRules",
+        "container-insights",
+    )
+    filter_expression = _build_json(bicep, LOCAL_ZONE / "main.bicep")["resources"]["monitoring"][
+        "properties"
+    ]["template"]["variables"]["containerLogFilter"]
+    assert "PodNamespace" in filter_expression
+    assert "string(parameters('containerLogNamespaces'))" in filter_expression
+    container_log_streams = monitoring_template["variables"]["containerLogStreams"]
+    assert (
+        "if(empty(parameters('containerLogNamespaces')), createArray(), "
+        "createArray('Microsoft-ContainerLogV2'))"
+    ) in container_log_streams
+    assert set(monitoring_template["variables"]["inventoryStreams"]) == {
+        "Microsoft-KubeEvents",
+        "Microsoft-KubePodInventory",
+        "Microsoft-KubeNodeInventory",
+        "Microsoft-KubePVInventory",
+        "Microsoft-InsightsMetrics",
+    }
+    assert "if(empty(parameters('containerLogNamespaces')), createArray(), createArray(" in str(
+        monitoring["properties"]["dataFlows"]
+    )
