@@ -105,6 +105,7 @@ def test_cloud_store_permissions(
         ("notification-service", "SELECT * FROM xs.partner_request_transition"),
         ("workflow-host", "INSERT INTO xs.partner_request DEFAULT VALUES"),
         ("partner-exchange", "SELECT * FROM xs.notification_request"),
+        ("partner-exchange", "SELECT * FROM ops.outbox_entry"),
         ("partner-exchange", "UPDATE ops.outbox_entry SET status = N'closed' WHERE 1 = 0"),
     ):
         connection = cloud_sql_connections[unit]()
@@ -269,6 +270,7 @@ def test_cloud_inbox_completion_and_dead_letter(
 
 def test_cloud_enqueue(
     cloud_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    cloud_unit_logins: dict[str, tuple[str, str]],
 ) -> None:
     source = new_source("cloud")
     partner = new_partner()
@@ -300,6 +302,7 @@ def test_cloud_enqueue(
         )
         connection.commit()
         assert entry.recipient == "local" and entry.status == "pending"
+        assert entry.produced_by == cloud_unit_logins[unit][0]
         assert entry.envelope["data"] == data
         assert entry.message_hash == content_hash(entry.envelope)
         outbox.close(relay, entry.message_id, outcome="closed", now=NOW)  # type: ignore[arg-type]

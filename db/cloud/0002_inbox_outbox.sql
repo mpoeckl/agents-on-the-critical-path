@@ -177,5 +177,5 @@ GRANT SELECT, INSERT ON OBJECT::ops.outbox_entry TO [exchange-relay];
 GRANT UPDATE (status, outcome, attempts, next_attempt_at, sent_at, updated_at)
     ON OBJECT::ops.outbox_entry TO [exchange-relay];
 GRANT SELECT, INSERT ON OBJECT::ops.outbox_entry TO [workflow-host];
-GRANT SELECT, INSERT ON OBJECT::ops.outbox_entry TO [partner-exchange];
+GRANT INSERT ON OBJECT::ops.outbox_entry TO [partner-exchange];
 GO

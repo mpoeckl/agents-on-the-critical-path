@@ -192,6 +192,9 @@ def enqueue(
         raise ContentFreeError("refused:envelope")
     timestamp = _timestamp(now)
     digest = message_hash(envelope)
+    row = cursor.execute("SELECT ORIGINAL_LOGIN()").fetchone()
+    if row is None or not isinstance(row[0], str):
+        raise ContentFreeError("refused:database-error")
     cursor.execute(
         "INSERT INTO ops.outbox_entry "
         "(message_id, source, message_type, recipient, session_id, envelope, message_hash, "
@@ -209,11 +212,6 @@ def enqueue(
         timestamp,
         timestamp,
     )
-    row = cursor.execute(
-        "SELECT produced_by FROM ops.outbox_entry WHERE message_id = ?", envelope["id"]
-    ).fetchone()
-    if row is None or not isinstance(row[0], str):
-        raise ContentFreeError("refused:database-error")
     instant = now.astimezone(UTC)
     return OutboxEntry(
         envelope["id"],
