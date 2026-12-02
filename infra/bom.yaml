@@ -40,7 +40,7 @@ tools:
     validatedIn:
       - tier-0
   - name: connectedk8s Azure CLI extension
-    version: 1.11.5
+    version: 1.11.6
     source: https://github.com/Azure/azure-cli-extensions/tree/main/src/connectedk8s
     supportEnd: unknown
     owner: Microsoft

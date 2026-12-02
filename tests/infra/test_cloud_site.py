@@ -456,7 +456,7 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     assert "SITE_GATEWAY_CLIENT_ID=" in rendered
     assert "SITE_GATEWAY_TENANT_ID=" in rendered
     assert any(
-        line.startswith("extension add --name connectedk8s --version 1.11.5 --yes")
+        line.startswith("extension add --name connectedk8s --version 1.11.6 --yes")
         for line in lines
     )
     assert any(
@@ -605,5 +605,5 @@ def test_site_modules_are_versioned_and_listed_in_bom() -> None:
     image = next(entry for entry in bom["site"] if entry["name"] == "Ubuntu Server 24.04 LTS")
     assert image["version"] == "24.04.202411150"
     tools = {entry["name"]: entry["version"] for entry in bom["tools"]}
-    assert tools["connectedk8s Azure CLI extension"] == "1.11.5"
+    assert tools["connectedk8s Azure CLI extension"] == "1.11.6"
     assert tools["k8s-configuration Azure CLI extension"] == "2.15.0"
