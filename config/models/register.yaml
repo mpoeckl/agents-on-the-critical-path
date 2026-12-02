@@ -7,6 +7,7 @@ models:
   - model: qwen2.5:1.5b-instruct
     source: https://ollama.com/library/qwen2.5
     packagedFrom: Qwen/Qwen2.5-1.5B-Instruct
+    chatTemplate: bundled
     licence: Apache-2.0
     version: 1.5b-instruct
     pinnedBy: digest
@@ -23,6 +24,7 @@ models:
   - model: all-minilm:22m
     source: https://ollama.com/library/all-minilm
     packagedFrom: sentence-transformers/all-MiniLM-L6-v2
+    chatTemplate: none
     licence: Apache-2.0
     version: 22m
     pinnedBy: digest

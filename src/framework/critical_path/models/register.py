@@ -32,6 +32,7 @@ class RegisteredModel:
     model: str
     source: str
     packaged_from: str
+    chat_template: str
     licence: str
     version: str
     pinned_by: str
@@ -85,6 +86,7 @@ def load_model_register(
         "model",
         "source",
         "packagedFrom",
+        "chatTemplate",
         "licence",
         "version",
         "pinnedBy",
@@ -108,6 +110,9 @@ def load_model_register(
             raise ValueError("Duplicate model")
         if not _DIGEST.fullmatch(digest) or value["pinnedBy"] != "digest":
             raise ValueError("Invalid model digest pin")
+        chat_template = value["chatTemplate"]
+        if chat_template not in {"bundled", "none"}:
+            raise ValueError("Invalid model chat template")
         serving_profiles = _unique_strings(value["servingProfiles"])
         if any(profile not in profiles for profile in serving_profiles):
             raise ValueError("Unknown serving profile")
@@ -131,6 +136,7 @@ def load_model_register(
             model=model,
             source=_string(value["source"]),
             packaged_from=_string(value["packagedFrom"]),
+            chat_template=chat_template,
             licence=_string(value["licence"]),
             version=_string(value["version"]),
             pinned_by="digest",

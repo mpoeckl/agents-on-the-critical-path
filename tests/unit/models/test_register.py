@@ -27,6 +27,8 @@ def test_loads_repository_register_with_local_roles() -> None:
     register = load_model_register(_REGISTER, roles=roles)
     assert set(register.models) == {"qwen2.5:1.5b-instruct", "all-minilm:22m"}
     assert register.models["qwen2.5:1.5b-instruct"].packaged_from == "Qwen/Qwen2.5-1.5B-Instruct"
+    assert register.models["qwen2.5:1.5b-instruct"].chat_template == "bundled"
+    assert register.models["all-minilm:22m"].chat_template == "none"
     assert register.models["all-minilm:22m"].digest.startswith("sha256:")
     assert register.serving_profiles["ollama-inner-loop"].runtime == "ollama"
 
@@ -48,6 +50,8 @@ def test_register_records_service_image() -> None:
         lambda value: value.update(unexpected=True),
         lambda value: value.pop("models"),
         lambda value: value["models"][0].pop("licence"),
+        lambda value: value["models"][0].pop("chatTemplate"),
+        lambda value: value["models"][0].update(chatTemplate="external-file"),
         lambda value: value["models"][0].update(unexpected=True),
         lambda value: value["models"][0].update(digest="sha256:" + "A" * 64),
         lambda value: value["servingProfiles"]["ollama-inner-loop"].update(
