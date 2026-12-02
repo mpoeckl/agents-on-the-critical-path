@@ -160,6 +160,7 @@ def test_networking_and_sql(template: dict[str, Any]) -> None:
     assert machine["kind"] == "HCI"
     assert machine["identity"]["type"] == "SystemAssigned"
     vm = template["resources"]["sqlVm"]["properties"]
+    assert vm["securityProfile"]["uefiSettings"]["secureBootEnabled"] is True
     linux = vm["osProfile"]["linuxConfiguration"]
     assert linux["disablePasswordAuthentication"] is True
     assert linux["provisionVMAgent"] is True

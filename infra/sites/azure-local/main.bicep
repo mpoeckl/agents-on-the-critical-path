@@ -325,6 +325,11 @@ resource sqlVm 'Microsoft.AzureStackHCI/virtualMachineInstances@2024-01-01' = {
         }
       }
     }
+    securityProfile: {
+      uefiSettings: {
+        secureBootEnabled: true
+      }
+    }
     storageProfile: {
       imageReference: {
         id: sqlImageId
