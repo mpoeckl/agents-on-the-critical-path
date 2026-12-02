@@ -4,8 +4,9 @@ import importlib.util
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import mssql_python
@@ -19,6 +20,8 @@ from critical_path.models import (
     load_model_roles,
     load_profiles,
 )
+from fastapi.testclient import TestClient
+from tool_gateway import app as gateway_app
 from tool_gateway.indexing import index_pass
 from tool_gateway.retrieval import index_documents, remove_documents
 
@@ -333,3 +336,35 @@ def test_reference_change_is_skipped(
     )
     assert _versions(tool_gateway_sql_connections, object_id) == ["1"]
     assert reports.calls == []
+
+
+def test_background_worker_continues_after_failure(
+    embeddings: EmbeddingModel, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text("test-token", encoding="utf-8")
+    monkeypatch.setenv("CONFIG_DIRECTORY", str(ROOT / "config"))
+    monkeypatch.setenv("DECISION_SERVICE_URL", "https://decision-service")
+    monkeypatch.setenv("DECISION_SERVICE_TOKEN_FILE", str(token_file))
+    monkeypatch.setenv("INDEX_INTERVAL_SECONDS", "0.01")
+    completed = Event()
+    attempts: list[int] = []
+
+    def background_pass(*args: Any, **kwargs: Any) -> int:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("untrusted content")
+        completed.set()
+        return 0
+
+    monkeypatch.setattr(gateway_app, "index_pass", background_pass)
+    app = gateway_app.create(embedding_model=embeddings)
+    app.state.connection_factory = Mock()
+    app.state.connector_client = Mock()
+    assert app.state.registration_client is not None
+    assert app.state.embedding_model is embeddings
+    with TestClient(app):
+        assert completed.wait(5)
+    assert len(attempts) >= 2
+    assert "internal-error" in caplog.text
+    assert "untrusted content" not in caplog.text
