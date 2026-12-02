@@ -4,7 +4,11 @@ from time import monotonic
 from uuid import uuid4
 
 from azure.servicebus import NEXT_AVAILABLE_SESSION, ServiceBusClient, ServiceBusSubQueue
-from azure.servicebus.exceptions import SessionCannotBeLockedError
+from azure.servicebus.exceptions import (
+    OperationTimeoutError,
+    ServiceBusError,
+    SessionCannotBeLockedError,
+)
 from critical_path.exchange.servicebus import ServiceBusTransport
 
 _DRAINED_QUEUES: set[str] = set()
@@ -36,7 +40,7 @@ def drain_queue(connection_string: str, queue: str) -> None:
                     ):
                         for message in messages:
                             receiver.complete_message(message)
-            except SessionCannotBeLockedError:
+            except (ServiceBusError, SessionCannotBeLockedError):
                 _drain_sessions(client, queue, sub_queue)
     _DRAINED_QUEUES.add(queue)
 
@@ -89,7 +93,7 @@ def _drain_sessions(
                 messages = receiver.receive_messages(max_message_count=100, max_wait_time=1)
                 for message in messages:
                     receiver.complete_message(message)
-        except SessionCannotBeLockedError:
+        except (OperationTimeoutError, SessionCannotBeLockedError):
             return
         if not messages:
             return

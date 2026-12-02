@@ -78,6 +78,37 @@ def test_send_receive_and_complete(
             local.complete(message)
 
 
+def test_next_available_session_advances_after_session_is_empty(
+    exchange_transport: Callable[[str], ServiceBusTransport],
+    inner_loop_settings: dict[str, str],
+) -> None:
+    """Release an empty automatic session so other partners can be received."""
+    drain_queue(inner_loop_settings["servicebus"], REPORT_QUEUE)
+    cloud = exchange_transport("cloud")
+    local = exchange_transport("local")
+    session_ids = (new_partner(), new_partner())
+    message_ids = [uuid4().hex for _ in session_ids]
+
+    for session_id, message_id in zip(session_ids, message_ids, strict=True):
+        cloud.send(
+            REPORT_QUEUE,
+            message_id=message_id,
+            body=b'{"value":"report"}',
+            session_id=session_id,
+        )
+
+    received_ids: set[str] = set()
+    for _ in range(4):
+        messages = local.receive(REPORT_QUEUE, max_wait_seconds=2)
+        for message in messages:
+            try:
+                assert message.message_id in message_ids
+            finally:
+                local.complete(message)
+            received_ids.add(message.message_id or "")
+    assert received_ids == set(message_ids)
+
+
 def test_duplicate_message_id_is_delivered_once(
     exchange_transport: Callable[[str], ServiceBusTransport],
 ) -> None:

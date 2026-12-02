@@ -7,6 +7,7 @@ import pytest
 from azure.servicebus import ServiceBusSessionFilter
 from azure.servicebus.exceptions import (
     MessageLockLostError,
+    OperationTimeoutError,
     SessionCannotBeLockedError,
     SessionLockLostError,
 )
@@ -241,6 +242,30 @@ def test_receive_returns_empty_when_no_session_is_available() -> None:
     transport = ServiceBusTransport(client, zone="cloud")  # type: ignore[arg-type]
 
     assert transport.receive("l2c-request", max_wait_seconds=1) == []
+
+
+def test_next_available_session_receiver_is_closed_when_empty() -> None:
+    client = FakeClient()
+    client.receiver = FakeReceiver()
+    transport = ServiceBusTransport(client, zone="cloud")  # type: ignore[arg-type]
+
+    assert transport.receive("l2c-request", max_wait_seconds=1) == []
+    assert client.receiver.calls == ["close"]
+    assert not transport._receivers
+    assert not transport._next_session_receivers
+
+
+def test_next_available_session_timeout_evicts_its_receiver() -> None:
+    client = FakeClient()
+    transport = ServiceBusTransport(client, zone="cloud")  # type: ignore[arg-type]
+    messages = transport.receive("l2c-request", max_wait_seconds=1)
+    receiver = messages[0]._receiver
+    receiver.error = OperationTimeoutError()
+
+    assert transport.receive("l2c-request", max_wait_seconds=1) == []
+    assert receiver.calls[-1] == "close"
+    assert not transport._receivers
+    assert not transport._next_session_receivers
 
 
 def test_settlement_session_lock_loss_evicts_the_cached_receiver() -> None:

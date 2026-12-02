@@ -19,6 +19,8 @@ from azure.servicebus import (
 )
 from azure.servicebus.exceptions import (
     MessageLockLostError,
+    OperationTimeoutError,
+    ServiceBusError,
     SessionCannotBeLockedError,
     SessionLockLostError,
 )
@@ -54,6 +56,7 @@ class ServiceBusTransport:
         self._send_prefix = "l2c-" if zone == "local" else "c2l-"
         self._receive_prefix = "c2l-" if zone == "local" else "l2c-"
         self._receivers: dict[tuple[str, str | None], ServiceBusReceiver] = {}
+        self._next_session_receivers: set[tuple[str, str | None]] = set()
 
     def send(
         self,
@@ -88,7 +91,10 @@ class ServiceBusTransport:
         max_messages: int = 10,
         max_wait_seconds: float = 5.0,
     ) -> list[ReceivedMessage]:
-        """Receive under peek-lock, selecting a session when the queue requires one."""
+        """Receive under peek-lock, selecting a session when required.
+
+        Settle every message returned from a queue before receiving from that queue again.
+        """
         self._check_direction(queue, self._receive_prefix)
         if max_messages < 1 or max_wait_seconds <= 0:
             raise ValueError("Invalid receive settings")
@@ -100,6 +106,9 @@ class ServiceBusTransport:
                     receiver = self._new_receiver(queue, session_id, max_wait_seconds)
                 except SessionCannotBeLockedError:
                     if session_id is not None:
+                        raise
+                except ServiceBusError as error:
+                    if session_id is not None or not _session_required(error):
                         raise
             if receiver is None:
                 return self._receive_next_session(
@@ -118,12 +127,27 @@ class ServiceBusTransport:
                     raise
                 receiver.close()
                 self._receivers.pop(key, None)
+                if key in self._next_session_receivers:
+                    self._next_session_receivers.discard(key)
+                    return []
                 return self._receive_next_session(
                     queue,
                     key,
                     max_messages=max_messages,
                     max_wait_seconds=max_wait_seconds,
                 )
+            except OperationTimeoutError:
+                if key not in self._next_session_receivers:
+                    raise
+                self._receivers.pop(key, None)
+                self._next_session_receivers.discard(key)
+                receiver.close()
+                return []
+            if key in self._next_session_receivers and not messages:
+                self._receivers.pop(key, None)
+                self._next_session_receivers.discard(key)
+                receiver.close()
+                return []
             self._receivers[key] = receiver
             return [_received_message(queue, receiver, message) for message in messages]
         except SessionLockLostError as error:
@@ -158,6 +182,7 @@ class ServiceBusTransport:
             except Exception as error:
                 first_error = first_error or error
         self._receivers.clear()
+        self._next_session_receivers.clear()
         try:
             self._client.close()
         except Exception as error:
@@ -199,7 +224,7 @@ class ServiceBusTransport:
                 max_message_count=max_messages,
                 max_wait_time=max_wait_seconds,
             )
-        except SessionCannotBeLockedError:
+        except (OperationTimeoutError, SessionCannotBeLockedError):
             if receiver is not None:
                 receiver.close()
             return []
@@ -207,7 +232,11 @@ class ServiceBusTransport:
             if receiver is not None:
                 self._invalidate_receiver(receiver)
             raise
+        if not messages:
+            receiver.close()
+            return []
         self._receivers[key] = receiver
+        self._next_session_receivers.add(key)
         return [_received_message(queue, receiver, message) for message in messages]
 
     def _settle(self, message: ReceivedMessage, operation: str, **kwargs: Any) -> None:
@@ -226,6 +255,7 @@ class ServiceBusTransport:
         for key, cached in tuple(self._receivers.items()):
             if cached is receiver:
                 del self._receivers[key]
+                self._next_session_receivers.discard(key)
         with suppress(Exception):
             receiver.close()
 
@@ -339,3 +369,11 @@ def _received_message(
 def _unavailable(error: Exception) -> ContentFreeError:
     del error
     return ContentFreeError("exchange-unavailable")
+
+
+def _session_required(error: ServiceBusError) -> bool:
+    inner_exception = error.inner_exception
+    return getattr(inner_exception, "condition", None) in {
+        "amqp:not-allowed",
+        b"amqp:not-allowed",
+    }
