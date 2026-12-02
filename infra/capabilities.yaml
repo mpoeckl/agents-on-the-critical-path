@@ -1,0 +1,130 @@
+capabilities:
+  flux:
+    feature:
+      description: Flux OCIRepository, Kustomization and HelmRelease resources.
+      rules:
+        - apiGroup: source.toolkit.fluxcd.io
+        - apiGroup: kustomize.toolkit.fluxcd.io
+        - apiGroup: helm.toolkit.fluxcd.io
+    sites:
+      cloud:
+        status: ga
+        reference: docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone
+      azure-local:
+        status: ga
+        reference: docs/08-azure-architecture.md#84-local-zone-on-azure-local
+  azure-policy:
+    feature:
+      description: Gatekeeper constraint templates and constraints governed by Azure Policy.
+      rules:
+        - apiGroup: templates.gatekeeper.sh
+        - apiGroup: constraints.gatekeeper.sh
+    sites:
+      cloud:
+        status: ga
+        reference: docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone
+      azure-local:
+        status: ga
+        reference: docs/08-azure-architecture.md#84-local-zone-on-azure-local
+  azure-monitor:
+    feature:
+      description: Container Insights extension and ContainerLogV2, inventory and metrics streams.
+      rules: []
+    sites:
+      cloud:
+        status: ga
+        reference: docs/12-test-environment.md#125-tier-a-design
+      azure-local:
+        status: ga
+        reference: docs/08-azure-architecture.md#84-local-zone-on-azure-local
+  workload-identity:
+    feature:
+      description: The azure.workload.identity/use Kubernetes label.
+      rules:
+        - containsKey: azure.workload.identity/use
+    sites:
+      cloud:
+        status: ga
+        reference: docs/12-test-environment.md#125-tier-a-design
+      azure-local:
+        status: preview
+        reference: docs/adr/ADR-0013-local-workload-identity.md
+  gateway-api:
+    feature:
+      description: Kubernetes API resources in the gateway.networking.k8s.io group.
+      rules:
+        - apiGroup: gateway.networking.k8s.io
+    sites:
+      cloud:
+        status: ga
+        reference: docs/12-test-environment.md#125-tier-a-design
+      azure-local:
+        status: ga
+        reference: docs/08-azure-architecture.md#84-local-zone-on-azure-local
+  load-balancer:
+    feature:
+      description: A Service whose spec.type is LoadBalancer.
+      rules:
+        - kind: Service
+          path: spec.type
+          equals: LoadBalancer
+    sites:
+      cloud:
+        status: ga
+        reference: docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone
+      azure-local:
+        status: ga
+        reference: docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone
+  gpu:
+    feature:
+      description: A container resource request or limit for nvidia.com/gpu.
+      rules:
+        - containsKey: nvidia.com/gpu
+    sites:
+      cloud:
+        status: ga
+        reference: docs/12-test-environment.md#profiles-of-the-cloud-site
+      azure-local:
+        status: ga
+        reference: docs/08-azure-architecture.md#84-local-zone-on-azure-local
+  storage-rwx:
+    feature:
+      description: A persistent volume claim with ReadWriteMany access.
+      rules:
+        - containsValue: ReadWriteMany
+    sites:
+      cloud:
+        status: not-available
+        reference: docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone
+      azure-local:
+        status: not-available
+        reference: docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone
+  secret-store:
+    feature:
+      description: SecretStore or ClusterSecretStore resources from external-secrets.io.
+      rules:
+        - apiGroup: external-secrets.io
+          kinds:
+            - SecretStore
+            - ClusterSecretStore
+    sites:
+      cloud:
+        status: ga
+        reference: docs/12-test-environment.md#125-tier-a-design
+      azure-local:
+        status: not-available
+        reference: docs/adr/ADR-0013-local-workload-identity.md
+  key-vault-csi:
+    feature:
+      description: SecretProviderClass resources from secrets-store.csi.x-k8s.io.
+      rules:
+        - apiGroup: secrets-store.csi.x-k8s.io
+          kinds:
+            - SecretProviderClass
+    sites:
+      cloud:
+        status: ga
+        reference: https://learn.microsoft.com/azure/aks/csi-secrets-store-driver
+      azure-local:
+        status: not-available
+        reference: docs/adr/ADR-0013-local-workload-identity.md

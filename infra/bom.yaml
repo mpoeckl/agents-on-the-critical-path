@@ -98,7 +98,35 @@ cloudZone:
     validatedIn:
       - tier-a
 site: []
-cluster: []
+cluster:
+  - name: Azure Arc Flux extension (microsoft.flux)
+    version: 1.26.6
+    source: https://learn.microsoft.com/azure/azure-arc/kubernetes/flux-gitops-release-notes
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
+  - name: Azure Policy extension (microsoft.policyinsights)
+    version: 1.17.1
+    source: https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions-release
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
+  - name: Azure Monitor Containers extension (microsoft.azuremonitor.containers)
+    version: 3.1.36
+    source: https://github.com/microsoft/Docker-Provider/releases/tag/3.1.36
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
+  - name: Kubernetes cluster containers should only use allowed images
+    version: febd0533-8e55-448f-b837-bd0e06f16469
+    source: https://learn.microsoft.com/azure/governance/policy/samples/built-in-policies#kubernetes
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
 thirdParty:
   - name: Ollama
     version: 0.40.19
