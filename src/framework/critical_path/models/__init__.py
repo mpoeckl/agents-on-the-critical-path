@@ -1,0 +1,27 @@
+"""Model role configuration, profiles and OpenAI-compatible clients."""
+
+from critical_path.models.client import (
+    ChatModel,
+    EmbeddingModel,
+    ModelCallError,
+    ModelResponse,
+    create_chat_model,
+    create_embedding_model,
+)
+from critical_path.models.profiles import ClientProfile, check_schema, load_profiles
+from critical_path.models.roles import ModelRole, cost, load_model_roles
+
+__all__ = [
+    "ChatModel",
+    "ClientProfile",
+    "EmbeddingModel",
+    "ModelCallError",
+    "ModelResponse",
+    "ModelRole",
+    "check_schema",
+    "cost",
+    "create_chat_model",
+    "create_embedding_model",
+    "load_model_roles",
+    "load_profiles",
+]
