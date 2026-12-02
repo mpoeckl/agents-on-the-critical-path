@@ -351,7 +351,9 @@ def test_stack_up_passes_deny_mode_and_excluded_actions(
     assert "deleteAll" in args
     assert "--deny-settings-mode" in args
     assert "DenyDelete" in args
-    assert "--deny-settings-excluded-actions" in args
-    assert "Microsoft.Network/virtualNetworks/write" in args
-    assert "Microsoft.Network/networkSecurityGroups/write" in args
+    excluded = args[args.index("--deny-settings-excluded-actions") + 1].split(" ")
+    assert excluded == [
+        "Microsoft.Network/virtualNetworks/write",
+        "Microsoft.Network/networkSecurityGroups/write",
+    ]
     assert "layer=platform" in args

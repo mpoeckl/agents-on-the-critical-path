@@ -307,7 +307,7 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
     assert "Azure Deployment Stack Owner" not in arguments
     assert "denyWriteAndDelete" in arguments
     assert "deleteAll" in arguments
-    assert "--deny-settings-excluded-actions" in arguments
+    excluded = arguments[arguments.index("--deny-settings-excluded-actions") + 1].split(" ")
     for action in (
         "Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write",
         "Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete",
@@ -323,7 +323,7 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
         "Microsoft.ContainerRegistry/registries/generateCredentials/action",
         "Microsoft.KeyVault/vaults/secrets/write",
     ):
-        assert action in arguments
+        assert action in excluded
 
 
 def test_platform_up_generates_a_generation_and_grants_both_roles_when_missing(
