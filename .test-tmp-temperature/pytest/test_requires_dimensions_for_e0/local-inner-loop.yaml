@@ -1,0 +1,24 @@
+environment: inner-loop
+roles:
+  embedding:
+    authentication: none
+    dataClasses: &id001
+    - DC1
+    endpoint: http://127.0.0.1:1234/v1
+    limits: &id002
+      maxOutputTokens: 10
+      timeoutSeconds: 10
+    model: model
+    prices: &id003
+      inputPerMillion: 2
+      outputPerMillion: 4
+    profile: embedding
+  reasoning:
+    authentication: none
+    dataClasses: *id001
+    endpoint: http://127.0.0.1:1234/v1
+    limits: *id002
+    model: model
+    prices: *id003
+    profile: chat
+zone: local

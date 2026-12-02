@@ -1,0 +1,16 @@
+environment: inner-loop
+roles:
+  reasoning:
+    authentication: none
+    dataClasses:
+    - DC1
+    endpoint: http://127.0.0.1:1234#fragment
+    limits:
+      maxOutputTokens: 10
+      timeoutSeconds: 10
+    model: model
+    prices:
+      inputPerMillion: 2
+      outputPerMillion: 4
+    profile: chat
+zone: local

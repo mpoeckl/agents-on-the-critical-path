@@ -9,6 +9,7 @@ from typing import Any, Protocol, cast
 from jsonschema import Draft202012Validator, ValidationError  # type: ignore[import-untyped]
 
 from critical_path.agents.definitions import WorkflowDefinition
+from critical_path.agents.narrowing import narrow_schema
 from critical_path.agents.prompts import assemble, declarations, tool_result
 from critical_path.agents.specifications import AgentSpecification
 from critical_path.agents.workflow import Ports, candidates
@@ -374,6 +375,9 @@ def _nomination_call(
     if data is not None:
         messages.append({"role": "user", "content": assemble("", data)[1]["content"]})
     for attempt in range(2):
+        valid_sources = state.setdefault("agentSourceIds", [])
+        if not isinstance(valid_sources, list):
+            raise AgentStepFailed("output-invalid")
         if (
             load_candidates
             and state.get("agentCandidatePoolLoaded") is not True
@@ -387,13 +391,18 @@ def _nomination_call(
             ports,
             messages,
             tools=None,
-            response_schema=specification.output_schemas["nomination"],
+            response_schema=narrow_schema(
+                specification.output_schemas["nomination"],
+                source_ids=valid_sources,
+                option_ids=(
+                    sorted(_candidate_option_ids(state) - (excluded_options or set()))
+                    if not load_candidates
+                    else None
+                ),
+            ),
             schema_name="nomination",
         )
         interaction_hashes.append(response["interactionHash"])
-        valid_sources = state.setdefault("agentSourceIds", [])
-        if not isinstance(valid_sources, list):
-            raise AgentStepFailed("output-invalid")
         option_ids = _parse_nomination(
             response.get("content"),
             specification,

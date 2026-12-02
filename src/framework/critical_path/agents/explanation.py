@@ -15,6 +15,7 @@ from critical_path.agents.agent_step import (
     _mark_budget_stop,
 )
 from critical_path.agents.definitions import WorkflowDefinition
+from critical_path.agents.narrowing import narrow_schema
 from critical_path.agents.prompts import assemble
 from critical_path.agents.specifications import AgentSpecification
 from critical_path.agents.workflow import Ports, _validate_options, explain
@@ -262,7 +263,15 @@ def explain_with_agent(
                 ports,
                 messages,
                 tools=None,
-                response_schema=specification.output_schemas["explanation"],
+                response_schema=narrow_schema(
+                    specification.output_schemas["explanation"],
+                    source_ids=[
+                        source_id
+                        for source_id, source in retrieved_sources(state).items()
+                        if len(source["versions"]) == 1
+                    ],
+                    option_ids=[option["optionId"] for option in state["options"]],
+                ),
                 schema_name="explanation",
                 opens_round=False,
             )

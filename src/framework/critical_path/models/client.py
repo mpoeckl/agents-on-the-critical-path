@@ -176,6 +176,8 @@ class ChatModel:
                 max_output_tokens, self._role.max_output_tokens
             ),
         }
+        if self._role.temperature is not None:
+            request["temperature"] = self._role.temperature
         if tools is not None:
             request["tools"] = tools
             request["parallel_tool_calls"] = self._profile.parallel_tool_calls
