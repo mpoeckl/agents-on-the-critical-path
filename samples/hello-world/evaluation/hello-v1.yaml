@@ -157,7 +157,7 @@ cases:
           restrictions: []
     expected: *supported-expected
 repeats: 2
-configurations: [rules-only, hello-explorer@1]
+configurations: [rules-only, hello-explorer@2]
 decisionMethod: {method: minimum-share-per-case, share: 1.0}
 measures:
   - {name: outcome-correctness, better: higher, gate: gated, target: 0.75, tolerance: 0}

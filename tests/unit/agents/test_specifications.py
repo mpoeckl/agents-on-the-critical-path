@@ -78,7 +78,7 @@ def test_repository_agent_specification_loads_with_model_configuration() -> None
     specifications = _load(CONFIG_AGENTS, zone="local")
     specification = specifications[("hello-explorer", 1)]
 
-    assert set(specifications) == {("hello-explorer", 1)}
+    assert set(specifications) == {("hello-explorer", 1), ("hello-explorer", 2)}
     assert reference(specification) == "hello-explorer@1"
     assert specification.tools == (
         "get_reference_record",

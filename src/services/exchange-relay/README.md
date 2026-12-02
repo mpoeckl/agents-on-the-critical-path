@@ -31,6 +31,9 @@ starts no workers. A configured relay requires:
   resolved relative to the working directory.
 - Optionally `RECEIVE_INTERVAL_SECONDS`, `APPLY_INTERVAL_SECONDS` and
   `DISPATCH_INTERVAL_SECONDS`, each a finite positive number, defaulting to `2`.
+- Optionally `EXPIRY_INTERVAL_SECONDS` (default `60`) and
+  `PERIODIC_REPORT_INTERVAL_SECONDS` (default `3600`), both finite positive numbers.
+- Optionally `RECONCILIATION_HORIZON_DAYS` (default `14`), a non-negative integer.
 
 Partial or invalid settings make readiness fail and do not start workers. Readiness
 also checks the configured database. Liveness remains independent of dependencies.
@@ -39,8 +42,10 @@ Keep credentials out of configuration and logs.
 The receive loop runs a pass for each distinct local-to-cloud queue in the validated
 catalogue. The apply loop drains available inbox entries, including expiry handling,
 before waiting. The dispatch loop sends cloud outbox entries using the database lease
-and a unique instance holder. Each loop retries after its interval on a pass failure;
-logs contain only the operation and exception class. Separate cloud transports avoid
+and a unique instance holder. The expiry loop records and reports each overdue partner request in one transaction.
+The periodic-report loop sends each open request and each request closed within the
+reconciliation horizon with all of its transitions. Each loop retries after its interval
+on a pass failure; logs contain only the operation and exception class. Separate cloud transports avoid
 concurrent use of one Service Bus client. Shutdown waits for in-flight work, releases
 the instance's dispatcher lease and closes both transports.
 If a receive pass fails, the relay closes its receive transport before creating
@@ -55,13 +60,13 @@ credentials, routes or network connection; only the local zone opens connections
 the boundary. The local boundary gateway performs outbound release checks. The relay
 does not apply local release contracts to cloud outbox messages.
 
-## Verification and deferred work
+## Verification
 
 The Tier 0 exchange acceptance tests in section 15.7 cover refusal, deduplication,
 recovery, dead-lettering and expiry with the emulator and SQL Server. Tier A site tests
 cover the private network, disconnection and end-to-end delivery. The periodic report
-of open and recently closed requests remains deferred, so recovery of a lost final
-report through that periodic report is not yet provided by this worker.
+of open and recently closed requests recovers final reports that did not reach the local
+zone; the boundary gateway applies only transitions it has not already recorded.
 
 ---
 

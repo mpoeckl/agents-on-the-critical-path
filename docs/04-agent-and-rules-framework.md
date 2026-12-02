@@ -95,7 +95,7 @@ sequenceDiagram
 | Evaluate | Rules service | Every candidate is evaluated by the authoritative rule sets, regardless of any pre-check during the rounds. |
 | Rank | Rules service, requested by the workflow | The rules service ranks feasible options by the objective of the use-case owner. |
 | Act within limits | Workflow and action executor | The workflow requests the non-binding action that its workflow definition names for the first-ranked option, only if R3 is switched on for the decision type and the limits rule set of the decision type passes for that option; the action executor enforces the limits at dispatch ([protocol](05-decision-and-action-protocol.md#55-non-binding-actions)). |
-| Explain | Agent | Rationale and texts cite option IDs and source IDs; values are referenced, not restated as free numbers. |
+| Explain | Agent | Rationale and texts cite option IDs and source IDs; values are referenced, not restated as free numbers. The model receives the ranked options with the names of their values and their rule results, and the retrieved sources with their field names and their texts that hold no number, so that no number passes through its explanation. |
 | Validate | Workflow | Output schema, citations, numbers from tools, origin labels. One bounded repair attempt for an invalid output. |
 | Submit | Workflow | A proposal version goes to the decision service, which numbers it, sets its label and content hash, and accepts one version per run, only from the most recent run of the decision and only from a run with a recorded input label ([access scope](#413-access-scope)). |
 

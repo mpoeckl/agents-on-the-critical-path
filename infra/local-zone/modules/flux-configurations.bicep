@@ -1,0 +1,119 @@
+import { artefactReference, siteContract, siteVariables } from '../contract.bicep'
+
+targetScope = 'resourceGroup'
+
+@description('Site contract produced by the site adapter.')
+param site siteContract
+@description('OCI repository containing the signed platform source.')
+param platformRepository string
+@description('OCI repository containing the signed workload release.')
+param releaseRepository string
+@description('Platform artefact reference.')
+param platformArtefact artefactReference
+@description('Workload release artefact reference.')
+param releaseArtefact artefactReference
+@description('Cosign public key for the platform source.')
+param platformPublicKey string
+@description('Cosign public key for workload releases.')
+param releasePublicKey string
+@description('Application namespaces that receive workload releases.')
+param applicationNamespaces array
+resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' existing = {
+  name: last(split(site.clusterResourceId, '/'))
+}
+
+var postBuildSubstitution = siteVariables(site)
+var platformDigest = platformArtefact.?digest ?? ''
+var releaseDigest = releaseArtefact.?digest ?? ''
+
+resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-01' = {
+  scope: connectedCluster
+  name: 'platform'
+  properties: {
+    scope: 'cluster'
+    namespace: 'flux-system'
+    sourceKind: 'OCIRepository'
+    ociRepository: {
+      url: platformRepository
+      repositoryRef: empty(platformDigest)
+        ? {
+            tag: platformArtefact.tag
+          }
+        : {
+            digest: platformDigest
+          }
+      localAuthRef: 'registry-pull'
+      verify: {
+        provider: 'cosign'
+        verificationConfig: {
+          'cosign.pub': platformPublicKey
+        }
+      }
+    }
+    kustomizations: {
+      infrastructure: {
+        path: './infrastructure'
+        prune: true
+        wait: true
+        postBuild: {
+          substitute: postBuildSubstitution
+        }
+      }
+      policies: {
+        path: './policies'
+        dependsOn: [
+          'infrastructure'
+        ]
+        prune: true
+        wait: true
+        postBuild: {
+          substitute: postBuildSubstitution
+        }
+      }
+    }
+  }
+}
+
+resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-01' = [
+  for namespace in applicationNamespaces: {
+    scope: connectedCluster
+    name: 'release-${namespace}'
+    dependsOn: [
+      platform
+    ]
+    properties: {
+      scope: 'namespace'
+      namespace: namespace
+      sourceKind: 'OCIRepository'
+      ociRepository: {
+        url: releaseRepository
+        repositoryRef: empty(releaseDigest)
+          ? {
+              tag: releaseArtefact.tag
+            }
+          : {
+              digest: releaseDigest
+            }
+        localAuthRef: 'registry-pull'
+        verify: {
+          provider: 'cosign'
+          verificationConfig: {
+            'cosign.pub': releasePublicKey
+          }
+        }
+      }
+      kustomizations: {
+        workload: {
+          path: './${namespace}'
+          prune: true
+          wait: true
+          postBuild: {
+            substitute: postBuildSubstitution
+          }
+        }
+      }
+    }
+  }
+]
+
+output names array = concat([platform.name], map(releases, release => release.name))

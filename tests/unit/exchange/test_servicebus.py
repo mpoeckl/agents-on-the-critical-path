@@ -173,8 +173,36 @@ def test_create_transport_uses_bounded_retry_for_both_connection_modes() -> None
             {"certificate_path": "/certificate.pem"},
         ),
         (
+            "local",
+            {
+                "EXCHANGE_CREDENTIAL": "certificate",
+                "EXCHANGE_TENANT_ID": "tenant",
+                "EXCHANGE_CLIENT_ID": "client",
+                "EXCHANGE_CERTIFICATE_PATH": "/certificate.pem",
+            },
+            "CertificateCredential",
+            ("tenant", "client"),
+            {"certificate_path": "/certificate.pem"},
+        ),
+        (
+            "local",
+            {
+                "EXCHANGE_CREDENTIAL": "workload-identity",
+                "EXCHANGE_TENANT_ID": "tenant",
+                "EXCHANGE_CLIENT_ID": "client",
+                "AZURE_FEDERATED_TOKEN_FILE": "/projected-token",
+            },
+            "WorkloadIdentityCredential",
+            (),
+            {
+                "tenant_id": "tenant",
+                "client_id": "client",
+                "token_file_path": "/projected-token",
+            },
+        ),
+        (
             "cloud",
-            {"EXCHANGE_CLIENT_ID": "client"},
+            {"EXCHANGE_CLIENT_ID": "client", "EXCHANGE_CREDENTIAL": "ignored"},
             "ManagedIdentityCredential",
             (),
             {"client_id": "client"},
@@ -192,9 +220,104 @@ def test_zone_credentials(
         patch.dict("os.environ", environment, clear=True),
         patch(f"critical_path.exchange.servicebus.{constructor}") as credential_factory,
     ):
-        credential_from_environment(zone)
+        credential = credential_from_environment(zone)
 
     credential_factory.assert_called_once_with(*arguments, **keyword_arguments)
+    assert credential is credential_factory.return_value
+
+
+@pytest.mark.parametrize("mode", [None, "certificate", "workload-identity"])
+@pytest.mark.parametrize("field", ["tenant", "client", "path"])
+@pytest.mark.parametrize("value", [None, "", " \t\n"])
+def test_local_credentials_reject_missing_or_blank_chosen_fields(
+    mode: str | None, field: str, value: str | None
+) -> None:
+    environment = {
+        "EXCHANGE_TENANT_ID": "tenant",
+        "EXCHANGE_CLIENT_ID": "client",
+        "EXCHANGE_CERTIFICATE_PATH": "/certificate.pem",
+        "AZURE_FEDERATED_TOKEN_FILE": "/projected-token",
+    }
+    if mode is not None:
+        environment["EXCHANGE_CREDENTIAL"] = mode
+    variable = {
+        "tenant": "EXCHANGE_TENANT_ID",
+        "client": "EXCHANGE_CLIENT_ID",
+        "path": (
+            "AZURE_FEDERATED_TOKEN_FILE"
+            if mode == "workload-identity"
+            else "EXCHANGE_CERTIFICATE_PATH"
+        ),
+    }[field]
+    if value is None:
+        del environment[variable]
+    else:
+        environment[variable] = value
+    with (
+        patch.dict("os.environ", environment, clear=True),
+        patch("critical_path.exchange.servicebus.CertificateCredential") as certificate,
+        patch("critical_path.exchange.servicebus.WorkloadIdentityCredential") as workload,
+        pytest.raises(ValueError) as error,
+    ):
+        credential_from_environment("local")
+
+    assert str(error.value) == "Incomplete exchange identity configuration"
+    certificate.assert_not_called()
+    workload.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["", " \t\n", "sensitive-invalid-mode"])
+def test_local_credentials_reject_unknown_selector_without_content(mode: str) -> None:
+    with (
+        patch.dict("os.environ", {"EXCHANGE_CREDENTIAL": mode}, clear=True),
+        pytest.raises(ValueError) as error,
+    ):
+        credential_from_environment("local")
+
+    assert str(error.value) == "Invalid exchange identity configuration"
+
+
+def test_cloud_credentials_require_client_id() -> None:
+    with (
+        patch.dict("os.environ", {}, clear=True),
+        pytest.raises(ValueError) as error,
+    ):
+        credential_from_environment("cloud")
+
+    assert str(error.value) == "Incomplete exchange identity configuration"
+
+
+@pytest.mark.parametrize(
+    ("zone", "mode", "constructor"),
+    [
+        ("local", "certificate", "CertificateCredential"),
+        ("local", "workload-identity", "WorkloadIdentityCredential"),
+        ("cloud", "ignored", "ManagedIdentityCredential"),
+    ],
+)
+def test_credential_constructor_errors_are_content_free(
+    zone: str, mode: str, constructor: str
+) -> None:
+    environment = {
+        "EXCHANGE_CREDENTIAL": mode,
+        "EXCHANGE_TENANT_ID": "tenant",
+        "EXCHANGE_CLIENT_ID": "client",
+        "EXCHANGE_CERTIFICATE_PATH": "/certificate.pem",
+        "AZURE_FEDERATED_TOKEN_FILE": "/projected-token",
+    }
+    with (
+        patch.dict("os.environ", environment, clear=True),
+        patch(
+            f"critical_path.exchange.servicebus.{constructor}",
+            side_effect=RuntimeError("sensitive exception text"),
+        ),
+        pytest.raises(ContentFreeError) as error,
+    ):
+        credential_from_environment(zone)
+
+    assert error.value.code == "exchange-unavailable"
+    assert str(error.value) == "exchange-unavailable {}"
+    assert error.value.__suppress_context__
 
 
 def test_transport_from_environment_rejects_incomplete_configuration() -> None:
