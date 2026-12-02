@@ -22,15 +22,21 @@ SERVICE_FACTORIES: list[tuple[str, Callable[[], FastAPI]]] = [
 def test_exchange_service_skeleton_health_and_routes(
     service: str, create: Callable[[], FastAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Expose health routes only and remain ready without a database."""
+    """Keep health routes available and require partner exchange configuration."""
     monkeypatch.delenv("DATABASE_CONNECTION_STRING", raising=False)
     app = create()
 
     client = TestClient(app)
     try:
         assert client.get("/healthz").status_code == 200
-        assert client.get("/readyz").status_code == 200
+        assert client.get("/readyz").status_code == (503 if service == "partner-exchange" else 200)
+        if service == "partner-exchange":
+            response = client.get("/partner/v1/messages/msg-00000000000000000000000000")
+            assert response.status_code == 401
     finally:
         client.close()
-    assert all(not route.path.startswith(("/api/v1", "/internal/v1")) for route in app.routes)
+    assert all(
+        not getattr(route, "path", "").startswith(("/api/v1", "/internal/v1"))
+        for route in app.routes
+    )
     assert app.title == service

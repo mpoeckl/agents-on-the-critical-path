@@ -1,0 +1,8 @@
+partners:
+  - partition: partner-017
+    clientApplications:
+      - 00000000-0000-4000-8000-000000000017
+    groups:
+      - partner-017-staff
+    senderDomains:
+      - partner-017.example.test
