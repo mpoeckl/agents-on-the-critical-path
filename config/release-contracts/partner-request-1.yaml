@@ -1,0 +1,19 @@
+releaseContract: partner-request
+version: 1
+messageType: org.example.exchange.partner-request.v1
+direction: local-to-cloud
+schema: urn:schema:partner-request:1
+resultingDataClass: DC2
+recipient: request.partner
+recipients: {codeList: released-partners}
+fields:
+  requestRef: {kind: opaque-reference, source: request.requestRef, releasedTo: recipient}
+  partner: {kind: code, codeList: released-partners, source: request.partner, mustEqualRecipient: true}
+  code: {kind: code, codeList: released-codes, source: request.code}
+  value: {kind: integer, minimum: 1, maximum: 100, source: request.quantity}
+  dueDate: {kind: date, windowDays: 30, source: request.dueDate}
+forbidden: [free-text, internal-identifiers, document-references, attachments]
+combinations: {forbidden: []}
+volumeLimit: {perRecipientPerDay: 200}
+approvedBy: [data owner, export control]
+reviewBy: 2027-06-30
