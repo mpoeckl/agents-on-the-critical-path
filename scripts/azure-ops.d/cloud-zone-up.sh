@@ -78,7 +78,8 @@ main() {
 
   parameters_file="$(mktemp)"
   trap 'rm -f "$parameters_file"' EXIT
-  bicep build-params infra/cloud-zone/test.bicepparam --stdout >"$parameters_file" || {
+  bicep build-params infra/cloud-zone/test.bicepparam --stdout |
+    jq -er '.parametersJson | select(type == "string" and length > 0)' >"$parameters_file" || {
     echo "Unable to compile the cloud-zone parameter file."
     return 1
   }

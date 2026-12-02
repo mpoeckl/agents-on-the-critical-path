@@ -134,7 +134,9 @@ def test_all_external_modules_are_versioned_and_listed_in_bom() -> None:
 
 def test_test_parameters_build_with_empty_and_placeholder_environment(bicep: str) -> None:
     path = str(CLOUD / "test.bicepparam")
-    default_parameters = json.loads(build(bicep, "build-params", path, "--stdout"))
+    default_parameters = json.loads(
+        json.loads(build(bicep, "build-params", path, "--stdout"))["parametersJson"]
+    )
     placeholder_environment = os.environ | {
         "AZURE_LOCATION": "swedencentral",
         "CP_GENERATION": "g123abc",
@@ -152,7 +154,9 @@ def test_test_parameters_build_with_empty_and_placeholder_environment(bicep: str
         ),
     }
     configured = json.loads(
-        build(bicep, "build-params", path, "--stdout", env=placeholder_environment)
+        json.loads(build(bicep, "build-params", path, "--stdout", env=placeholder_environment))[
+            "parametersJson"
+        ]
     )
     assert "parameters" in default_parameters
     assert configured["parameters"]["zoneRedundant"]["value"] is False
@@ -262,7 +266,8 @@ values = {
     "privateDnsZoneIds": json.loads(os.environ["CP_PRIVATE_DNS_ZONE_IDS"]),
     "logAnalyticsWorkspaceId": os.environ["CP_LOG_ANALYTICS_WORKSPACE_ID"],
 }
-print(json.dumps({"parameters": {key: {"value": value} for key, value in values.items()}}))
+parameters = {"parameters": {key: {"value": value} for key, value in values.items()}}
+print(json.dumps({"parametersJson": json.dumps(parameters), "templateSpecId": None}))
 """,
         encoding="utf-8",
     )
