@@ -4,6 +4,8 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "agent-framework-core>=1.26,<2",
+    "azure-identity>=1.19.0",
+    "azure-servicebus>=7.15.0",
     "cryptography>=50.0.2",
     "fastapi>=0.165.0",
     "httpx>=0.28.1",

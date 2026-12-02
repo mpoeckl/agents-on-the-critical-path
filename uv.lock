@@ -9,11 +9,15 @@ resolution-markers = [
 [manifest]
 members = [
     "action-executor",
+    "boundary-gateway",
     "connector-host",
     "critical-path-framework",
     "critical-path-workspace",
     "decision-service",
     "evaluation-runner",
+    "exchange-relay",
+    "notification-service",
+    "partner-exchange",
     "tool-gateway",
     "workflow-host",
 ]
@@ -207,6 +211,23 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/e1/34/a377ae04966328abdd4a5366aba51d499bbe3c4e0d2aa17ad29bf8276574/azure_servicebus-7.15.0.tar.gz", hash = "sha256:62c73f3d9efbaf0089a375adc5ef992ffe6d7d0b1218b8462265aa30ad352c3e", size = 637868, upload-time = "2026-10-08T20:15:26.613Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b5/55/204b3848057a4f4178501fed240964cf2ee4ee2ac532d6da77725029f46d/azure_servicebus-7.15.0-py3-none-any.whl", hash = "sha256:7d60ad0956d7d9a7b75a0dad0b9eea0d182564e48911c11af9cd47f65a1d6584", size = 449397, upload-time = "2026-10-08T20:15:28.691Z" },
+]
+
+[[package]]
+name = "boundary-gateway"
+version = "0.1.0"
+source = { editable = "src/services/boundary-gateway" }
+dependencies = [
+    { name = "critical-path-framework" },
+    { name = "mssql-python" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "critical-path-framework", editable = "src/framework" },
+    { name = "mssql-python", specifier = ">=1.19.0" },
+    { name = "uvicorn", specifier = ">=0.55.0" },
 ]
 
 [[package]]
@@ -475,6 +496,8 @@ version = "0.1.0"
 source = { editable = "src/framework" }
 dependencies = [
     { name = "agent-framework-core" },
+    { name = "azure-identity" },
+    { name = "azure-servicebus" },
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -492,6 +515,8 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "agent-framework-core", specifier = ">=1.26,<2" },
+    { name = "azure-identity", specifier = ">=1.19.0" },
+    { name = "azure-servicebus", specifier = ">=7.15.0" },
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "fastapi", specifier = ">=0.165.0" },
     { name = "httpx", specifier = ">=0.28.1" },
@@ -517,14 +542,17 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "action-executor" },
-    { name = "azure-servicebus" },
+    { name = "boundary-gateway" },
     { name = "connector-host" },
     { name = "decision-service" },
     { name = "evaluation-runner" },
+    { name = "exchange-relay" },
     { name = "jsonschema" },
     { name = "mssql-python" },
     { name = "mypy" },
+    { name = "notification-service" },
     { name = "openapi-spec-validator" },
+    { name = "partner-exchange" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "tool-gateway" },
@@ -537,14 +565,17 @@ requires-dist = [{ name = "critical-path-framework", editable = "src/framework" 
 [package.metadata.requires-dev]
 dev = [
     { name = "action-executor", editable = "src/services/action-executor" },
-    { name = "azure-servicebus", specifier = ">=7.15.0" },
+    { name = "boundary-gateway", editable = "src/services/boundary-gateway" },
     { name = "connector-host", editable = "src/services/connector-host" },
     { name = "decision-service", editable = "src/services/decision-service" },
     { name = "evaluation-runner", editable = "src/services/evaluation-runner" },
+    { name = "exchange-relay", editable = "src/services/exchange-relay" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "mssql-python", specifier = ">=1.19.0" },
     { name = "mypy", specifier = ">=2.4.1" },
+    { name = "notification-service", editable = "src/services/notification-service" },
     { name = "openapi-spec-validator", specifier = ">=0.9.0" },
+    { name = "partner-exchange", editable = "src/services/partner-exchange" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.6" },
     { name = "tool-gateway", editable = "src/services/tool-gateway" },
@@ -653,6 +684,23 @@ dependencies = [
 requires-dist = [
     { name = "critical-path-framework", editable = "src/framework" },
     { name = "mssql-python", specifier = ">=1.19.0" },
+]
+
+[[package]]
+name = "exchange-relay"
+version = "0.1.0"
+source = { editable = "src/services/exchange-relay" }
+dependencies = [
+    { name = "critical-path-framework" },
+    { name = "mssql-python" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "critical-path-framework", editable = "src/framework" },
+    { name = "mssql-python", specifier = ">=1.19.0" },
+    { name = "uvicorn", specifier = ">=0.55.0" },
 ]
 
 [[package]]
@@ -1284,6 +1332,23 @@ wheels = [
 ]
 
 [[package]]
+name = "notification-service"
+version = "0.1.0"
+source = { editable = "src/services/notification-service" }
+dependencies = [
+    { name = "critical-path-framework" },
+    { name = "mssql-python" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "critical-path-framework", editable = "src/framework" },
+    { name = "mssql-python", specifier = ">=1.19.0" },
+    { name = "uvicorn", specifier = ">=0.55.0" },
+]
+
+[[package]]
 name = "openai"
 version = "2.54.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1511,6 +1576,23 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c3/75/ffb1dc0ed12352139fb4ca0e3fde4325a23e3d0f3f40efe89717bc4f557b/packaging-26.4.tar.gz", hash = "sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a", size = 355877, upload-time = "2026-11-23T21:44:11.152Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl", hash = "sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2", size = 140049, upload-time = "2026-11-23T21:44:09.531Z" },
+]
+
+[[package]]
+name = "partner-exchange"
+version = "0.1.0"
+source = { editable = "src/services/partner-exchange" }
+dependencies = [
+    { name = "critical-path-framework" },
+    { name = "mssql-python" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "critical-path-framework", editable = "src/framework" },
+    { name = "mssql-python", specifier = ">=1.19.0" },
+    { name = "uvicorn", specifier = ">=0.55.0" },
 ]
 
 [[package]]
