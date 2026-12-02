@@ -79,7 +79,8 @@ def _arguments(
     now: object,
 ) -> None:
     if (
-        zone not in {"local", "cloud"}
+        not isinstance(zone, str)
+        or zone not in {"local", "cloud"}
         or not isinstance(unit, str)
         or _UNIT_PATTERN.fullmatch(unit) is None
         or not isinstance(holder, str)
@@ -436,11 +437,14 @@ def dispatch_pass(
                 expired += 1
             continue
 
-        time_to_live = (
-            expiry.astimezone(UTC) - now.astimezone(UTC)
-            if item.request and expiry is not None
-            else timedelta(seconds=item.time_to_live_seconds or 0)
-        )
+        if item.request:
+            if expiry is None:
+                raise ContentFreeError("refused:database-error")
+            time_to_live = expiry.astimezone(UTC) - now.astimezone(UTC)
+        else:
+            if item.time_to_live_seconds is None:
+                raise ContentFreeError("refused:database-error")
+            time_to_live = timedelta(seconds=item.time_to_live_seconds)
         try:
             transport.send(
                 catalogue.queue(entry.message_type),

@@ -288,6 +288,27 @@ def test_dispatch_backs_off_failed_session_and_reports_pending_age(
     assert not transport.sent
 
 
+def test_dispatch_failure_blocks_only_its_own_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed = _entry("message-1", session_id="partner-a")
+    independent = _entry(
+        "message-2",
+        session_id="partner-b",
+        created_at=NOW + timedelta(seconds=1),
+    )
+    store = FakeStore([failed, independent])
+    transport = FakeTransport(fail_sessions={"partner-a"})
+    monkeypatch.setattr(dispatcher, "retry_delay_seconds", lambda attempt: 5.0)
+
+    result = _dispatch(store, transport, FakeWriter(), ManualClock(NOW))
+
+    assert result.failed == 1
+    assert result.sent == 1
+    assert failed["status"] == "pending"
+    assert independent["status"] == "sent"
+
+
 def test_another_holder_cannot_dispatch_and_release_is_fenced() -> None:
     entry = _entry("message-1")
     store = FakeStore([entry])
