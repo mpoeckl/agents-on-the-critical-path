@@ -66,6 +66,32 @@ def nested_resources(template: dict[str, Any]) -> list[dict[str, Any]]:
     return resources
 
 
+def deployment_parameters(resources: list[dict[str, Any]], name_prefix: str) -> dict[str, Any]:
+    deployment = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.Resources/deployments"
+        and name_prefix in str(resource.get("name", ""))
+    )
+    return deployment["properties"]["parameters"]
+
+
+def test_parameters() -> dict[str, Any]:
+    result = subprocess.run(
+        [
+            require_tool("bicep"),
+            "build-params",
+            str(PLATFORM / "test.bicepparam"),
+            "--stdout",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(json.loads(result.stdout)["parametersJson"])["parameters"]
+
+
 def test_queue_manifest_matches_the_message_catalogue() -> None:
     catalogue = load_yaml(ROOT / "config/exchange/message-types.yaml")["messageTypes"]
     expected = []
@@ -88,78 +114,68 @@ def test_queue_manifest_matches_the_message_catalogue() -> None:
 def test_platform_service_resources_and_outputs_are_configured() -> None:
     template = build_template()
     resources = nested_resources(template)
-    by_type = {
-        resource_type: [resource for resource in resources if resource.get("type") == resource_type]
-        for resource_type in {
-            "Microsoft.ServiceBus/namespaces",
-            "Microsoft.ServiceBus/namespaces/queues",
-            "Microsoft.ServiceBus/namespaces/networkRuleSets",
-            "Microsoft.ContainerRegistry/registries",
-            "Microsoft.ContainerRegistry/registries/scopeMaps",
-            "Microsoft.ContainerRegistry/registries/tokens",
-            "Microsoft.KeyVault/vaults/keys",
-            "Microsoft.Authorization/roleAssignments",
-            "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
-        }
-    }
-
-    namespace = by_type["Microsoft.ServiceBus/namespaces"][0]
-    assert namespace["sku"]["name"] == "Premium"
-    assert namespace["properties"]["disableLocalAuth"] is True
-    assert namespace["properties"]["publicNetworkAccess"] == "Disabled"
-    assert namespace["properties"]["minimumTlsVersion"] == "1.2"
+    servicebus = deployment_parameters(resources, "platform-servicebus-namespace-")
+    assert servicebus["disableLocalAuth"]["value"] is True
+    assert servicebus["publicNetworkAccess"]["value"] == "Disabled"
+    assert servicebus["minimumTlsVersion"]["value"] == "1.2"
+    assert servicebus["skuObject"]["value"]["name"] == "Premium"
+    assert "serviceBusCapacity" in servicebus["skuObject"]["value"]["capacity"]
+    servicebus_endpoints = servicebus["privateEndpoints"]["value"]
+    assert len(servicebus_endpoints) == 1
+    assert servicebus_endpoints[0]["service"] == "namespace"
+    assert servicebus_endpoints[0]["privateDnsZoneGroup"]["privateDnsZoneGroupConfigs"][0][
+        "privateDnsZoneResourceId"
+    ]
     assert template["parameters"]["serviceBusCapacity"]["defaultValue"] == 1
     assert template["parameters"]["serviceBusCapacity"]["allowedValues"] == [1, 2, 4, 8, 16]
     network_rules = next(
         resource
-        for resource in by_type["Microsoft.ServiceBus/namespaces/networkRuleSets"]
+        for resource in resources
+        if resource.get("type") == "Microsoft.ServiceBus/namespaces/networkRuleSets"
         if resource["properties"].get("defaultAction") == "Deny"
     )
     assert network_rules["properties"]["defaultAction"] == "Deny"
     assert network_rules["properties"]["trustedServiceAccessEnabled"] is False
     assert network_rules["properties"]["publicNetworkAccess"] == "Disabled"
 
-    queues = by_type["Microsoft.ServiceBus/namespaces/queues"]
+    queues = servicebus["queues"]["value"]
     expected_queues = {
         queue["name"]: queue
         for queue in json.loads((PLATFORM / "queues.json").read_text(encoding="utf-8"))
     }
-    assert {resource["name"].rsplit("/", 1)[-1] for resource in queues} == {
+    assert {queue["name"] for queue in queues} == {
         "l2c-partner-request",
         "l2c-notification-request",
         "c2l-candidate-event",
         "c2l-partner-report",
     }
     for queue in queues:
-        properties = queue["properties"]
-        expected = expected_queues[queue["name"].rsplit("/", 1)[-1]]
-        assert properties["defaultMessageTimeToLive"] == expected["defaultMessageTimeToLive"]
-        assert properties["requiresSession"] is expected["requiresSession"]
-        assert properties["requiresDuplicateDetection"] is True
-        assert properties["duplicateDetectionHistoryTimeWindow"] == "PT10M"
-        assert properties["maxDeliveryCount"] == 5
-        assert properties["lockDuration"] == "PT1M"
-        assert properties["deadLetteringOnMessageExpiration"] is True
-        assert properties["enablePartitioning"] is False
-        assert not properties.get("forwardTo")
-        assert not properties.get("forwardDeadLetteredMessagesTo")
+        expected = expected_queues[queue["name"]]
+        assert queue["defaultMessageTimeToLive"] == expected["defaultMessageTimeToLive"]
+        assert queue["requiresSession"] is expected["requiresSession"]
+        assert queue["requiresDuplicateDetection"] is True
+        assert queue["duplicateDetectionHistoryTimeWindow"] == "PT10M"
+        assert queue["maxDeliveryCount"] == 5
+        assert queue["lockDuration"] == "PT1M"
+        assert queue["deadLetteringOnMessageExpiration"] is True
+        assert queue["enablePartitioning"] is False
+        assert not queue.get("forwardTo")
+        assert not queue.get("forwardDeadLetteredMessagesTo")
 
-    registry = by_type["Microsoft.ContainerRegistry/registries"][0]
-    registry_properties = registry["properties"]
-    assert registry["sku"]["name"] == "Premium"
-    assert registry_properties["adminUserEnabled"] is False
-    assert registry_properties["anonymousPullEnabled"] is False
-    assert registry_properties["publicNetworkAccess"] == "Disabled"
-    assert registry_properties["networkRuleBypassOptions"] == "AzureServices"
-    assert registry_properties["dataEndpointEnabled"] is True
-    zone_groups = by_type["Microsoft.Network/privateEndpoints/privateDnsZoneGroups"]
-    assert len(zone_groups) >= 3
+    registry = deployment_parameters(resources, "platform-registry-resource-")
+    assert registry["acrSku"]["value"] == "Premium"
+    assert registry["acrAdminUserEnabled"]["value"] is False
+    assert registry["anonymousPullEnabled"]["value"] is False
+    assert registry["publicNetworkAccess"]["value"] == "Disabled"
+    assert registry["networkRuleBypassOptions"]["value"] == "AzureServices"
+    assert registry["dataEndpointEnabled"]["value"] is True
+    registry_endpoints = registry["privateEndpoints"]["value"]
+    assert len(registry_endpoints) == 1
+    assert registry_endpoints[0]["service"] == "registry"
+    assert registry_endpoints[0]["privateDnsZoneGroup"]["privateDnsZoneGroupConfigs"][0][
+        "privateDnsZoneResourceId"
+    ]
 
-    scope_map = next(
-        resource
-        for resource in by_type["Microsoft.ContainerRegistry/registries/scopeMaps"]
-        if resource["name"].endswith("/site-pull")
-    )
     repositories = [
         "thirdparty/*",
         "releases/*",
@@ -172,7 +188,11 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
         "evaluation-runner",
         "tier-a-tests",
     ]
-    assert set(scope_map["properties"]["actions"]) == {
+    scope_maps = registry["scopeMaps"]["value"]
+    assert len(scope_maps) == 1
+    scope_map = scope_maps[0]
+    assert scope_map["name"] == "site-pull"
+    expected_actions = {
         action
         for repository in repositories
         for action in (
@@ -180,43 +200,46 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
             f"repositories/{repository}/metadata/read",
         )
     }
-    token = next(
-        resource
-        for resource in by_type["Microsoft.ContainerRegistry/registries/tokens"]
-        if resource["name"].endswith("/site-pull")
-    )
-    assert token["properties"]["status"] == "enabled"
-    assert "passwords" not in token["properties"]
-    assert "site-pull" in token["properties"]["scopeMapId"]
+    actions = scope_map["actions"]
+    if isinstance(actions, list):
+        assert set(actions) == expected_actions
+    else:
+        assert "pullTokenRepositories" in actions
+        assert "content/read" in actions
+        assert "metadata/read" in actions
+        assert "content/write" not in actions
+        assert "metadata/write" not in actions
+    assert test_parameters()["pullTokenRepositories"]["value"] == repositories
+    tokens = registry["tokens"]["value"]
+    assert len(tokens) == 1
+    assert tokens[0]["name"] == "site-pull"
+    assert tokens[0]["status"] == "enabled"
+    assert "site-pull" in tokens[0]["scopeMapResourceId"]
+    assert "passwords" not in tokens[0]
+    registry_roles = registry["roleAssignments"]["value"]
+    assert len(registry_roles) == 1
+    assert registry_roles[0]["roleDefinitionIdOrName"] == "AcrPush"
+    assert "buildIdentityPrincipalId" in registry_roles[0]["principalId"]
 
-    key_names = {
-        resource["name"].rsplit("/", 1)[-1]
-        for resource in by_type["Microsoft.KeyVault/vaults/keys"]
-    }
-    assert key_names == {"release-signing", "platform-signing"}
-    for key in by_type["Microsoft.KeyVault/vaults/keys"]:
-        assert key["properties"]["kty"] == "EC"
-        assert key["properties"]["curveName"] == "P-256"
-        assert set(key["properties"]["keyOps"]) == {"sign", "verify"}
-        assert key["properties"]["attributes"].get("exportable", False) is False
-
-    push_assignments = [
-        resource
-        for resource in by_type["Microsoft.Authorization/roleAssignments"]
-        if "8311e382-0749-4cb8-b61a-304f252e45ec" in resource["properties"]["roleDefinitionId"]
+    key_vault = deployment_parameters(resources, "platform-key-vault-")
+    assert key_vault["publicNetworkAccess"]["value"] == "Disabled"
+    key_vault_endpoints = key_vault["privateEndpoints"]["value"]
+    assert len(key_vault_endpoints) == 1
+    assert key_vault_endpoints[0]["service"] == "vault"
+    assert key_vault_endpoints[0]["privateDnsZoneGroup"]["privateDnsZoneGroupConfigs"][0][
+        "privateDnsZoneResourceId"
     ]
-    assert len(push_assignments) == 1
-    assert "buildIdentityPrincipalId" in push_assignments[0]["properties"]["principalId"]
-    key_assignments = [
-        resource
-        for resource in by_type["Microsoft.Authorization/roleAssignments"]
-        if "12338af0-0e69-4776-bea7-57ae8d297424" in resource["properties"]["roleDefinitionId"]
-    ]
-    assert len(key_assignments) == 2
-    assert all(
-        "buildIdentityPrincipalId" in assignment["properties"]["principalId"]
-        for assignment in key_assignments
-    )
+    keys = key_vault["keys"]["value"]
+    assert {key["name"] for key in keys} == {"release-signing", "platform-signing"}
+    for key in keys:
+        assert key["kty"] == "EC"
+        assert key["curveName"] == "P-256"
+        assert set(key["keyOps"]) == {"sign", "verify"}
+        assert key.get("attributes", {}).get("exportable", False) is False
+        key_roles = key["roleAssignments"]
+        assert len(key_roles) == 1
+        assert key_roles[0]["roleDefinitionIdOrName"] == "Key Vault Crypto User"
+        assert "buildIdentityPrincipalId" in key_roles[0]["principalId"]
 
     outputs = template["outputs"]
     assert {
