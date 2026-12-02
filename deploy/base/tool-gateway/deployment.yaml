@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: tool-gateway
-  labels: &id001
+  labels:
     app.kubernetes.io/name: tool-gateway
     app.kubernetes.io/part-of: critical-path
     critical-path/unit: tool-gateway
@@ -13,7 +13,10 @@ spec:
       app.kubernetes.io/name: tool-gateway
   template:
     metadata:
-      labels: *id001
+      labels:
+        app.kubernetes.io/name: tool-gateway
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: tool-gateway
     spec:
       serviceAccountName: tool-gateway
       automountServiceAccountToken: false
@@ -36,14 +39,14 @@ spec:
         - /bin/sh
         - -c
         - cat /etc/ssl/certs/ca-certificates.crt /var/run/tls/ca.crt > /var/run/trust/ca-bundle.pem
-        resources: &id002
+        resources:
           requests:
             cpu: 100m
             memory: 128Mi
           limits:
             cpu: 500m
             memory: 512Mi
-        securityContext: &id003
+        securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities:
@@ -106,8 +109,19 @@ spec:
           value: /var/run/secrets/run-token/public.pem
         - name: RUN_TOKEN_KEY_ID
           value: site-1
-        resources: *id002
-        securityContext: *id003
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
         volumeMounts:
         - name: tls
           mountPath: /var/run/tls

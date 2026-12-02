@@ -138,6 +138,7 @@ spec:
   renewBefore: 720h
   privateKey:
     algorithm: RSA
+    encoding: PKCS8
     size: 2048
   dnsNames:
   - sql.local-data.svc

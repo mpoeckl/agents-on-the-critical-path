@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: connector-host
-  labels: &id001
+  labels:
     app.kubernetes.io/name: connector-host
     app.kubernetes.io/part-of: critical-path
     critical-path/unit: connector-host
@@ -13,7 +13,10 @@ spec:
       app.kubernetes.io/name: connector-host
   template:
     metadata:
-      labels: *id001
+      labels:
+        app.kubernetes.io/name: connector-host
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: connector-host
     spec:
       serviceAccountName: connector-host
       automountServiceAccountToken: false
@@ -36,14 +39,14 @@ spec:
         - /bin/sh
         - -c
         - cat /etc/ssl/certs/ca-certificates.crt /var/run/tls/ca.crt > /var/run/trust/ca-bundle.pem
-        resources: &id002
+        resources:
           requests:
             cpu: 100m
             memory: 128Mi
           limits:
             cpu: 500m
             memory: 512Mi
-        securityContext: &id003
+        securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities:
@@ -84,8 +87,19 @@ spec:
           value: connector-host
         - name: CONNECTOR_SERVICE_ACCOUNTS
           value: '{"system:serviceaccount:workflow-host:workflow-host":"workflow-host","system:serviceaccount:tool-gateway:tool-gateway":"tool-gateway","system:serviceaccount:decision-service:decision-service":"decision-service","system:serviceaccount:tier-a-tests:tier-a-tests":"tier-a-tests"}'
-        resources: *id002
-        securityContext: *id003
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
         volumeMounts:
         - name: tls
           mountPath: /var/run/tls

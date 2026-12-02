@@ -110,7 +110,7 @@ spec:
           type: RuntimeDefault
       initContainers:
       - name: trust-bundle
-        image: ${SITE_REGISTRY}/decision-service
+        image: decision-service
         command:
         - /bin/sh
         - -c
@@ -136,7 +136,7 @@ spec:
           mountPath: /var/run/trust
       containers:
       - name: provision-local
-        image: ${SITE_REGISTRY}/decision-service
+        image: decision-service
         command:
         - python
         - -m

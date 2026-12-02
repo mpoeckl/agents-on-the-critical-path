@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: decision-service
-  labels: &id001
+  labels:
     app.kubernetes.io/name: decision-service
     app.kubernetes.io/part-of: critical-path
     critical-path/unit: decision-service
@@ -13,7 +13,10 @@ spec:
       app.kubernetes.io/name: decision-service
   template:
     metadata:
-      labels: *id001
+      labels:
+        app.kubernetes.io/name: decision-service
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: decision-service
     spec:
       serviceAccountName: decision-service
       automountServiceAccountToken: false
@@ -36,14 +39,14 @@ spec:
         - /bin/sh
         - -c
         - cat /etc/ssl/certs/ca-certificates.crt /var/run/tls/ca.crt > /var/run/trust/ca-bundle.pem
-        resources: &id002
+        resources:
           requests:
             cpu: 100m
             memory: 128Mi
           limits:
             cpu: 500m
             memory: 512Mi
-        securityContext: &id003
+        securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities:
@@ -104,8 +107,19 @@ spec:
           value: /var/run/secrets/run-token/private.pem
         - name: RUN_TOKEN_KEY_ID
           value: site-1
-        resources: *id002
-        securityContext: *id003
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
         volumeMounts:
         - name: tls
           mountPath: /var/run/tls

@@ -4,3 +4,6 @@ namespace: local-data
 resources:
 - sql.yaml
 - provisioning.yaml
+images:
+- name: decision-service
+  newName: ${SITE_REGISTRY}/decision-service

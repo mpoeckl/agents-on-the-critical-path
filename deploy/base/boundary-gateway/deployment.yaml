@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: boundary-gateway
-  labels: &id001
+  labels:
     app.kubernetes.io/name: boundary-gateway
     app.kubernetes.io/part-of: critical-path
     critical-path/unit: boundary-gateway
@@ -13,7 +13,10 @@ spec:
       app.kubernetes.io/name: boundary-gateway
   template:
     metadata:
-      labels: *id001
+      labels:
+        app.kubernetes.io/name: boundary-gateway
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: boundary-gateway
     spec:
       serviceAccountName: boundary-gateway
       automountServiceAccountToken: false
@@ -36,14 +39,14 @@ spec:
         - /bin/sh
         - -c
         - cat /etc/ssl/certs/ca-certificates.crt /var/run/tls/ca.crt > /var/run/trust/ca-bundle.pem
-        resources: &id002
+        resources:
           requests:
             cpu: 100m
             memory: 128Mi
           limits:
             cpu: 500m
             memory: 512Mi
-        securityContext: &id003
+        securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities:
@@ -98,8 +101,19 @@ spec:
           value: ${SITE_EGRESS_PROXY}
         - name: NO_PROXY
           value: ${SITE_EGRESS_NO_PROXY}
-        resources: *id002
-        securityContext: *id003
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
         volumeMounts:
         - name: tls
           mountPath: /var/run/tls
