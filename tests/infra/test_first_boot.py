@@ -1,0 +1,594 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml  # type: ignore[import-untyped]
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = ROOT / "infra/sites/cloud/first-boot"
+SETTINGS = {
+    "SITE_RUN": "r123abc",
+    "SITE_CLUSTER_NAME": "arc-example-r123abc",
+    "SITE_RESOURCE_GROUP": "test-group",
+    "SITE_LOCATION": "westeurope",
+    "SITE_SUBSCRIPTION_ID": "11111111-1111-1111-1111-111111111111",
+    "SITE_TENANT_ID": "22222222-2222-2222-2222-222222222222",
+    "SITE_REGISTRY": "registry.azurecr.io",
+    "SITE_REGISTRY_TOKEN": "site-pull",
+    "SITE_KEY_VAULT_NAME": "example-vault",
+    "SITE_REGISTRY_SECRET": "registry-pull-password",
+    "SITE_IDENTITY_MODE": "workload-identity",
+    "SITE_EXCHANGE_CERTIFICATE_SECRET": "",
+    "SITE_NODE_LABELS": "critical-path/system=true,critical-path/app=true",
+    "SITE_SQL_ENDPOINT": "sql.local-data.svc.cluster.local,1433",
+    "SITE_EXCHANGE_NAMESPACE": "exchange.servicebus.windows.net",
+    "SITE_PRIVATE_ENDPOINT_PREFIX": "10.40.0.0/24",
+    "SITE_GATEWAY_CLIENT_ID": "",
+    "SITE_GATEWAY_TENANT_ID": "",
+}
+
+
+@pytest.fixture
+def renderer(tmp_path: Path) -> Path:
+    for name in ("render.sh", "cloud-init.yaml"):
+        shutil.copy(SOURCE / name, tmp_path / name)
+    for name in ("first-boot.sh", "site-secrets.sh"):
+        (tmp_path / name).write_text(f"#!/bin/bash\n# {name}\n", encoding="utf-8")
+    return tmp_path / "render.sh"
+
+
+def render(renderer: Path, settings: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("SITE_")}
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(renderer)], env=environment | settings, text=True, capture_output=True
+    )
+
+
+@pytest.mark.parametrize("name", SETTINGS)
+def test_missing_setting_is_refused_without_document(renderer: Path, name: str) -> None:
+    settings = SETTINGS.copy()
+    del settings[name]
+    result = render(renderer, settings)
+    assert result.returncode != 0
+    assert not result.stdout
+    assert result.stderr == f"first-boot: invalid {name}\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SITE_RUN", "invalid"),
+        ("SITE_CLUSTER_NAME", "bad/name"),
+        ("SITE_CLUSTER_NAME", "bad-"),
+        ("SITE_RESOURCE_GROUP", "bad/group"),
+        ("SITE_LOCATION", "west europe"),
+        ("SITE_SUBSCRIPTION_ID", "invalid"),
+        ("SITE_TENANT_ID", "invalid"),
+        ("SITE_REGISTRY", "https://registry.azurecr.io"),
+        ("SITE_REGISTRY_TOKEN", "bad token"),
+        ("SITE_KEY_VAULT_NAME", "bad/name"),
+        ("SITE_KEY_VAULT_NAME", "bad--vault"),
+        ("SITE_REGISTRY_SECRET", "bad/name"),
+        ("SITE_IDENTITY_MODE", "unknown"),
+        ("SITE_EXCHANGE_CERTIFICATE_SECRET", "bad/name"),
+        ("SITE_NODE_LABELS", "bad label"),
+        ("SITE_NODE_LABELS", "bad..domain/name=true"),
+        ("SITE_SQL_ENDPOINT", "host,99999"),
+        ("SITE_EXCHANGE_NAMESPACE", "bad/name"),
+        ("SITE_PRIVATE_ENDPOINT_PREFIX", "10.40.0.1/24"),
+        ("SITE_PRIVATE_ENDPOINT_PREFIX", "10.40.0.0/255.255.255.0"),
+        ("SITE_GATEWAY_CLIENT_ID", "invalid"),
+        ("SITE_GATEWAY_TENANT_ID", "invalid"),
+    ],
+)
+def test_malformed_setting_is_refused_without_document(
+    renderer: Path, name: str, value: str
+) -> None:
+    result = render(renderer, SETTINGS | {name: value})
+    assert result.returncode != 0
+    assert not result.stdout
+    assert result.stderr == f"first-boot: invalid {name}\n"
+
+
+def test_renderer_produces_cloud_init_with_protected_settings(renderer: Path) -> None:
+    result = render(renderer, SETTINGS)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("#cloud-config\n")
+    document = yaml.safe_load(result.stdout)
+    files = {entry["path"]: entry for entry in document["write_files"]}
+    assert files["/opt/critical-path/first-boot.sh"]["content"].endswith("# first-boot.sh\n")
+    assert files["/opt/critical-path/site-secrets.sh"]["content"].endswith("# site-secrets.sh\n")
+    assert files["/opt/critical-path/settings"]["permissions"] == "0600"
+    assert files["/opt/critical-path/settings"]["owner"] == "root:root"
+    config = yaml.safe_load(files["/etc/rancher/k3s/config.yaml"]["content"])
+    assert config["node-label"] == ["critical-path/system=true", "critical-path/app=true"]
+    assert config["disable"] == ["traefik"]
+    assert config["flannel-backend"] == "none"
+    assert document["runcmd"] == [["bash", "/opt/critical-path/first-boot.sh"]]
+
+
+def test_identical_settings_produce_identical_cloud_init(renderer: Path) -> None:
+    first = render(renderer, SETTINGS)
+    second = render(renderer, SETTINGS)
+    assert first.returncode == second.returncode == 0
+    assert first.stdout == second.stdout
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["SITE_EXCHANGE_CERTIFICATE_SECRET", "SITE_GATEWAY_CLIENT_ID", "SITE_GATEWAY_TENANT_ID"],
+)
+def test_certificate_mode_requires_certificate_settings(renderer: Path, name: str) -> None:
+    settings = SETTINGS | {
+        "SITE_IDENTITY_MODE": "certificate",
+        "SITE_EXCHANGE_CERTIFICATE_SECRET": "exchange-certificate",
+        "SITE_GATEWAY_CLIENT_ID": "33333333-3333-3333-3333-333333333333",
+        "SITE_GATEWAY_TENANT_ID": "44444444-4444-4444-4444-444444444444",
+    }
+    settings[name] = ""
+    result = render(renderer, settings)
+    assert result.returncode != 0
+    assert not result.stdout
+    assert result.stderr == f"first-boot: invalid {name}\n"
+
+
+def test_certificate_mode_renders_valid_settings(renderer: Path) -> None:
+    settings = SETTINGS | {
+        "SITE_IDENTITY_MODE": "certificate",
+        "SITE_EXCHANGE_CERTIFICATE_SECRET": "exchange-certificate",
+        "SITE_GATEWAY_CLIENT_ID": "33333333-3333-3333-3333-333333333333",
+        "SITE_GATEWAY_TENANT_ID": "44444444-4444-4444-4444-444444444444",
+    }
+    result = render(renderer, settings)
+    assert result.returncode == 0, result.stderr
+    files = yaml.safe_load(result.stdout)["write_files"]
+    content = next(entry["content"] for entry in files if entry["path"].endswith("/settings"))
+    assert "SITE_IDENTITY_MODE=certificate\n" in content
+    assert "SITE_EXCHANGE_CERTIFICATE_SECRET=exchange-certificate\n" in content
+
+
+def test_renderer_refuses_missing_script_without_partial_output(renderer: Path) -> None:
+    renderer.with_name("site-secrets.sh").unlink()
+    result = render(renderer, SETTINGS)
+    assert result.returncode != 0
+    assert not result.stdout
+    assert result.stderr == "first-boot: renderer unavailable\n"
+
+
+def test_metadata_failure_stops_boot_without_command_output(renderer: Path, tmp_path: Path) -> None:
+    document = yaml.safe_load(render(renderer, SETTINGS).stdout)
+    settings = next(
+        entry["content"]
+        for entry in document["write_files"]
+        if entry["path"] == "/opt/critical-path/settings"
+    )
+    root = tmp_path / "node"
+    boot = root / "opt/critical-path"
+    boot.mkdir(parents=True)
+    (boot / "settings").write_text(settings, encoding="utf-8")
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    systemctl = fakebin / "systemctl"
+    systemctl.write_text("#!/bin/sh\necho suppressed-output\nexit 1\n", encoding="utf-8")
+    systemctl.chmod(0o755)
+    env = os.environ | {"FIRST_BOOT_ROOT": str(root), "PATH": f"{fakebin}:{os.environ['PATH']}"}
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(SOURCE / "first-boot.sh")], env=env, text=True, capture_output=True
+    )
+    assert result.returncode != 0
+    assert result.stdout == (
+        "first-boot: metadata-block started\nfirst-boot: metadata-block failed\n"
+    )
+    assert not result.stderr
+    assert not list((root / "run").glob("critical-path.*"))
+
+
+@pytest.fixture
+def secret_node(renderer: Path, tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    root = tmp_path / "node"
+    boot = root / "opt/critical-path"
+    boot.mkdir(parents=True)
+    document = yaml.safe_load(render(renderer, SETTINGS).stdout)
+    settings = next(
+        entry["content"]
+        for entry in document["write_files"]
+        if entry["path"] == "/opt/critical-path/settings"
+    )
+    (boot / "settings").write_text(settings, encoding="utf-8")
+    work = root / "run/work"
+    work.mkdir(parents=True, mode=0o700)
+    (work / "registry-password").write_text(os.urandom(24).hex(), encoding="utf-8")
+    (work / "registry-password").chmod(0o600)
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    k3s = fakebin / "k3s"
+    k3s.write_text(
+        """#!/usr/bin/env python3
+import base64, json, os, pathlib, sys
+args = sys.argv[1:]
+state_dir = pathlib.Path(os.environ["FAKE_STATE"])
+state_dir.mkdir(exist_ok=True)
+with (state_dir / "commands").open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+assert args.pop(0) == "kubectl"
+if args[:2] == ["get", "namespace"]:
+    path = state_dir / ("namespace-" + args[2])
+    if path.exists(): print("namespace/" + args[2])
+elif args[:2] == ["create", "namespace"]:
+    (state_dir / ("namespace-" + args[2])).touch()
+else:
+    assert args.pop(0) == "-n"
+    namespace = args.pop(0)
+    command = args.pop(0)
+    if command == "get":
+        assert args.pop(0) == "secret"
+        name = args.pop(0)
+        path = state_dir / (namespace + "_" + name)
+        if path.exists():
+            if args[-1] == "json": print(path.read_text())
+            else: print("secret/" + name)
+    elif command == "create":
+        assert args.pop(0) == "secret"
+        assert args.pop(0) == "generic"
+        name = args.pop(0)
+        path = state_dir / (namespace + "_" + name)
+        assert not path.exists()
+        if os.environ.get("FAIL_SECRET") == name and not (state_dir / "failed").exists():
+            (state_dir / "failed").touch()
+            sys.exit(1)
+        data = {}
+        for arg in args:
+            if not arg.startswith("--from-file="): continue
+            spec = arg[len("--from-file="):]
+            key, sep, filename = spec.partition("=")
+            if not sep: filename = key; key = pathlib.Path(filename).name
+            file = pathlib.Path(filename)
+            assert file.stat().st_mode & 0o777 == 0o600
+            data[key] = base64.b64encode(file.read_bytes()).decode()
+        path.write_text(json.dumps({"data": data}))
+    else: raise ValueError(command)
+""",
+        encoding="utf-8",
+    )
+    k3s.chmod(0o755)
+    env = os.environ | {
+        "FIRST_BOOT_ROOT": str(root),
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "FAKE_STATE": str(tmp_path / "state"),
+    }
+    return root, work, env
+
+
+def run_secrets(work: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(SOURCE / "site-secrets.sh"), str(work)],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+
+
+def test_site_secrets_create_and_resume_without_regenerating(
+    secret_node: tuple[Path, Path, dict[str, str]],
+) -> None:
+    import base64
+
+    _, work, env = secret_node
+    result = run_secrets(work, env | {"FAIL_SECRET": "database"})
+    assert result.returncode != 0
+    assert result.stdout == result.stderr == ""
+    state = Path(env["FAKE_STATE"])
+    original = (state / "local-data_unit-logins").read_bytes()
+    result = run_secrets(work, env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == result.stderr == ""
+    assert (state / "local-data_unit-logins").read_bytes() == original
+    logins = json.loads(original)["data"]
+    assert set(logins) == {
+        "decision-service",
+        "workflow-host",
+        "tool-gateway",
+        "connector-host",
+        "action-executor",
+        "boundary-gateway",
+        "evaluation-runner",
+    }
+    for unit, encoded in logins.items():
+        password = base64.b64decode(encoded).decode()
+        assert len(password) == 32 and password.isalnum()
+        if unit != "evaluation-runner":
+            secret = json.loads((state / f"{unit}_database").read_text())["data"]
+            connection = base64.b64decode(secret["connection-string"]).decode()
+            assert connection == (
+                f"Server={SETTINGS['SITE_SQL_ENDPOINT']};Database=critical_path;UID={unit};"
+                + "P"
+                + "WD="
+                + password
+                + ";Encrypt=yes;TrustServerCertificate=no"
+            )
+        assert password not in (state / "commands").read_text()
+    assert run_secrets(work, env).returncode == 0
+    assert (state / "local-data_unit-logins").read_bytes() == original
+    expected_namespaces = {
+        "flux-system",
+        "kyverno",
+        *logins,
+        "model-serving",
+        "local-data",
+        "tier-a-tests",
+        "release-check",
+    }
+    for namespace in expected_namespaces:
+        pull = json.loads((state / f"{namespace}_registry-pull").read_text())["data"]
+        assert set(pull) == {".dockerconfigjson"}
+    admin = json.loads((state / "local-data_sql-admin").read_text())["data"]
+    assert set(admin) == {
+        "password",
+        "connection-string",
+    }
+    admin_password = base64.b64decode(admin["password"]).decode()
+    admin_connection = base64.b64decode(admin["connection-string"]).decode()
+    assert admin_connection == (
+        f"Server={SETTINGS['SITE_SQL_ENDPOINT']};UID=sa;"
+        + "P"
+        + "WD="
+        + admin_password
+        + ";Encrypt=yes;TrustServerCertificate=no"
+    )
+    assert admin_password not in (state / "commands").read_text()
+    assert set(json.loads((state / "decision-service_run-token-signing").read_text())["data"]) == {
+        "private.pem"
+    }
+    assert set(json.loads((state / "tool-gateway_run-token-verification").read_text())["data"]) == {
+        "public.pem"
+    }
+
+
+def test_certificate_secret_is_created_only_in_certificate_mode(
+    secret_node: tuple[Path, Path, dict[str, str]],
+) -> None:
+    root, work, env = secret_node
+    settings = root / "opt/critical-path/settings"
+    settings.write_text(
+        settings.read_text().replace(
+            "SITE_IDENTITY_MODE=workload-identity", "SITE_IDENTITY_MODE=certificate"
+        ),
+        encoding="utf-8",
+    )
+    (work / "certificate.pem").write_bytes(os.urandom(32))
+    (work / "certificate.pem").chmod(0o600)
+    assert run_secrets(work, env).returncode == 0
+    state = Path(env["FAKE_STATE"])
+    certificate = json.loads((state / "boundary-gateway_exchange-certificate").read_text())
+    assert set(certificate["data"]) == {"certificate.pem"}
+    before = (state / "boundary-gateway_exchange-certificate").read_bytes()
+    assert run_secrets(work, env).returncode == 0
+    assert (state / "boundary-gateway_exchange-certificate").read_bytes() == before
+
+
+def test_renderer_embeds_actual_scripts_deterministically() -> None:
+    renderer = SOURCE / "render.sh"
+    first = render(renderer, SETTINGS)
+    second = render(renderer, SETTINGS)
+    assert first.returncode == second.returncode == 0
+    assert first.stdout == second.stdout
+    files = yaml.safe_load(first.stdout)["write_files"]
+    for name in ("first-boot.sh", "site-secrets.sh"):
+        entry = next(entry for entry in files if entry["path"].endswith(name))
+        assert entry["content"] == (SOURCE / name).read_text()
+
+
+@pytest.fixture
+def boot_node(renderer: Path, tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    root = tmp_path / "node"
+    boot = root / "opt/critical-path"
+    config = root / "etc/rancher/k3s"
+    boot.mkdir(parents=True)
+    config.mkdir(parents=True)
+    files = yaml.safe_load(render(renderer, SETTINGS).stdout)["write_files"]
+    for entry in files:
+        if entry["path"].endswith(("/settings", "/config.yaml")):
+            path = root / entry["path"].lstrip("/")
+            path.write_text(entry["content"], encoding="utf-8")
+    (boot / "site-secrets.sh").write_text(
+        '#!/bin/bash\nset -eu\ntest -s "$1/registry-password"\necho suppressed-output\n',
+        encoding="utf-8",
+    )
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    command = fakebin / "fake"
+    command.write_text(
+        """#!/usr/bin/env python3
+import json, os, pathlib, sys
+name = pathlib.Path(sys.argv[0]).name
+args = sys.argv[1:]
+state = pathlib.Path(os.environ["FAKE_BOOT_STATE"])
+state.mkdir(exist_ok=True)
+with (state / "commands").open("a") as log:
+    log.write(json.dumps([name] + args) + "\\n")
+if name == "curl":
+    output = pathlib.Path(args[args.index("-o") + 1])
+    if "identity.json" in str(output):
+        output.write_text(json.dumps({"access_token": os.environ["FAKE_TOKEN"]}))
+    elif "vault.json" in str(output):
+        output.write_text(json.dumps({"value": os.environ["FAKE_VALUE"]}))
+    elif output.name == "tigera-operator.yaml":
+        mode = os.environ.get("OPERATOR_MANIFEST")
+        tag = "v1.44.2" if mode == "mismatch" else "v1.44.1"
+        manifest = "image: quay.io/tigera/operator:" + tag + "\\n"
+        if mode == "mixed": manifest += "image: quay.io/tigera/operator:v1.44.2\\n"
+        output.write_text(manifest)
+    else: output.write_text("download")
+elif name == "gpg":
+    if "--show-keys" in args: print("fpr:::::::::BC528686B50D79E339D3721CEB3E94ADBE1229CF:")
+    else: print("key")
+elif name == "sha256sum":
+    sys.stdin.read()
+    counter = state / "checksum-count"
+    count = int(counter.read_text()) + 1 if counter.exists() else 1
+    counter.write_text(str(count))
+    if os.environ.get("FAIL_CHECKSUM") == str(count): sys.exit(1)
+elif name == "tar":
+    target = pathlib.Path(args[args.index("-C") + 1]) / "linux-amd64"
+    target.mkdir(exist_ok=True)
+    (target / "helm").write_text("binary")
+elif name == "az":
+    if args[:2] == ["connectedk8s", "connect"]: (state / "connected").touch()
+    if args[:2] == ["connectedk8s", "show"]:
+        if not (state / "connected").exists(): sys.exit(1)
+        if "--query" in args:
+            query = args[args.index("--query") + 1]
+            print("Connected" if query == "connectivityStatus" else "https://issuer.example/cluster/")
+elif name == "getent": print("10.40.0.4 STREAM host")
+else: print("suppressed-output")
+""",
+        encoding="utf-8",
+    )
+    command.chmod(0o755)
+    for name in (
+        "apt-get",
+        "az",
+        "curl",
+        "gpg",
+        "iptables",
+        "k3s",
+        "systemctl",
+        "sha256sum",
+        "tar",
+        "getent",
+    ):
+        (fakebin / name).symlink_to(command)
+    env = os.environ | {
+        "FIRST_BOOT_ROOT": str(root),
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "FAKE_BOOT_STATE": str(tmp_path / "state"),
+        "FAKE_TOKEN": os.urandom(24).hex(),
+        "FAKE_VALUE": os.urandom(24).hex(),
+    }
+    return root, env
+
+
+def run_boot(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(SOURCE / "first-boot.sh")],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.parametrize("mode", ["workload-identity", "certificate"])
+def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mode: str) -> None:
+    root, env = boot_node
+    settings = root / "opt/critical-path/settings"
+    if mode == "certificate":
+        settings.write_text(
+            settings.read_text()
+            .replace("SITE_IDENTITY_MODE=workload-identity", "SITE_IDENTITY_MODE=certificate")
+            .replace(
+                "SITE_EXCHANGE_CERTIFICATE_SECRET=''", "SITE_EXCHANGE_CERTIFICATE_SECRET=cert"
+            ),
+            encoding="utf-8",
+        )
+    result = run_boot(env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    steps = ["metadata-block", "tools", "registry-credential", "k3s", "calico", "arc"]
+    if mode == "workload-identity":
+        steps.append("issuer")
+    steps += ["secrets", "resolve"]
+    expected = []
+    for step in steps:
+        expected.append(f"first-boot: {step} started")
+        if step == "resolve":
+            expected += [
+                "first-boot: resolve-servicebus private",
+                "first-boot: resolve-registry private",
+            ]
+        expected.append(f"first-boot: {step} ok")
+    assert result.stdout.splitlines() == [*expected, "first-boot: done"]
+    assert result.stderr == ""
+    commands = Path(env["FAKE_BOOT_STATE"]).joinpath("commands").read_text()
+    assert env["FAKE_TOKEN"] not in commands
+    assert env["FAKE_VALUE"] not in commands
+    assert ("--enable-oidc-issuer" in commands) == (mode == "workload-identity")
+    recorded = [json.loads(line) for line in commands.splitlines()]
+    connect = next(
+        command for command in recorded if command[:3] == ["az", "connectedk8s", "connect"]
+    )
+    tags = connect[connect.index("--tags") + 1 : connect.index("--tags") + 4]
+    assert tags == ["project=agents-on-the-critical-path", "layer=site", "run=r123abc"]
+    assert not list((root / "run").glob("critical-path.*"))
+
+
+def test_metadata_block_inserts_both_firewall_rules(
+    boot_node: tuple[Path, dict[str, str]],
+) -> None:
+    root, env = boot_node
+    assert run_boot(env).returncode == 0
+    fakebin = Path(env["PATH"].split(":")[0])
+    iptables = fakebin / "iptables"
+    iptables.unlink()
+    iptables.write_text(
+        '#!/bin/bash\nprintf "%s\\n" "$*" >>"$FAKE_BOOT_STATE/iptables"\n'
+        '[[ " $* " != *" -C "* ]]\n',
+        encoding="utf-8",
+    )
+    iptables.chmod(0o755)
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(root / "usr/local/sbin/critical-path-metadata-block")],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = Path(env["FAKE_BOOT_STATE"]).joinpath("iptables").read_text().splitlines()
+    expected = []
+    for address in ("169.254.169.254", "168.63.129.16"):
+        for table, chain in (("filter", "FORWARD"), ("raw", "PREROUTING")):
+            rule = f"-s 10.42.0.0/16 -d {address} -j DROP"
+            expected += [
+                f"-w -t {table} -C {chain} {rule}",
+                f"-w -t {table} -I {chain} 1 {rule}",
+            ]
+    assert calls == expected
+
+
+@pytest.mark.parametrize("download", range(1, 7))
+def test_wrong_download_checksum_stops_boot(
+    boot_node: tuple[Path, dict[str, str]], download: int
+) -> None:
+    root, env = boot_node
+    result = run_boot(env | {"FAIL_CHECKSUM": str(download)})
+    assert result.returncode != 0
+    assert result.stdout.splitlines() == [
+        "first-boot: metadata-block started",
+        "first-boot: metadata-block ok",
+        "first-boot: tools started",
+        "first-boot: tools failed",
+    ]
+    assert result.stderr == ""
+    assert not list((root / "run").glob("critical-path.*"))
+
+
+@pytest.mark.parametrize("manifest", ["mismatch", "mixed"])
+def test_unexpected_operator_tag_stops_boot(
+    boot_node: tuple[Path, dict[str, str]], manifest: str
+) -> None:
+    root, env = boot_node
+    result = run_boot(env | {"OPERATOR_MANIFEST": manifest})
+    assert result.returncode != 0
+    assert result.stdout.splitlines() == [
+        "first-boot: metadata-block started",
+        "first-boot: metadata-block ok",
+        "first-boot: tools started",
+        "first-boot: tools failed",
+    ]
+    assert result.stderr == ""
+    commands = Path(env["FAKE_BOOT_STATE"]).joinpath("commands").read_text()
+    assert '"kubectl"' not in commands
+    assert not list((root / "run").glob("critical-path.*"))
