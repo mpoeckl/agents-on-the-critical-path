@@ -496,6 +496,7 @@ def test_abandoned_intake_run_is_resumed_or_stopped(
         if changed_version:
             config = tmp_path / "config"
             shutil.copytree(Path("config"), config)
+            (config / "workflows" / "hello-request-3.yaml").unlink()
             workflow_file = config / "workflows" / "hello-request-1.yaml"
             document = yaml.safe_load(workflow_file.read_text())
             document["version"] = 2

@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Any, Literal, Protocol, cast
 
 from agent_framework import CheckpointStorage
+from opentelemetry import metrics
 
 from critical_path.actions import request_action
 from critical_path.agents import runtime
@@ -29,13 +30,25 @@ from critical_path.decision_log._database import Cursor
 from critical_path.decision_log.records import AuditRecord, chain_id_for
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import switches
-from critical_path.models import ChatModel, ModelCallError, ModelRole
+from critical_path.models import ChatModel, ModelCallError, ModelRole, cost
 from critical_path.security.labels import DataClass, Label, combine
 
 _PASS_INTERVAL = timedelta(seconds=30)
 _UNITS = frozenset({"workflow-host", "evaluation-runner"})
 _LOGGER = logging.getLogger(__name__)
 _VERSION_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}\Z")
+
+
+def _record_model_run_metrics(
+    role: ModelRole, decision_type: str, input_tokens: int, output_tokens: int
+) -> None:
+    """Record aggregate run use without case identifiers, section 6.7."""
+    attributes = {"cp.model_role": role.name, "cp.decision_type": decision_type}
+    meter = metrics.get_meter("critical_path.agents")
+    meter.create_counter("cp.tokens", unit="{token}").add(input_tokens + output_tokens, attributes)
+    meter.create_histogram("cp.cost", unit="USD").record(
+        cost(role, input_tokens, output_tokens), attributes
+    )
 
 
 class _Connection(Protocol):
@@ -477,6 +490,8 @@ def execute_run(
                         raise ModelCallError(
                             "model-unavailable", response.input_tokens + response.output_tokens
                         )
+                    model_usage["input"] += response.input_tokens
+                    model_usage["output"] += response.output_tokens
                     result: dict[str, Any] = {
                         "content": response.content,
                         "toolCalls": [
@@ -492,6 +507,12 @@ def execute_run(
                 except ModelCallError as error:
                     failure = error
                     outcome = error.code
+                    model_usage["input"] += (
+                        error.input_tokens
+                        if error.input_tokens + error.output_tokens
+                        else error.charged_tokens
+                    )
+                    model_usage["output"] += error.output_tokens
                     result = {"outcome": error.code, "chargedTokens": error.charged_tokens}
                 connection = connection_factory()
                 try:
@@ -594,8 +615,11 @@ def execute_run(
             run_started_at=run_started_at,
         )
         agent_ports = None
+        model_role: ModelRole | None = None
+        model_usage = {"input": 0, "output": 0}
         if specification is not None:
             client, role = model_clients[specification.model_role]
+            model_role = role
             agent_ports = AgentStepPorts(
                 model=_Model(client, role),
                 tools=_Tools(),
@@ -641,6 +665,13 @@ def execute_run(
                 )
         except ContentFreeError as error:
             result = _empty_result(error.code)
+        if model_role is not None:
+            _record_model_run_metrics(
+                model_role,
+                str(decision_type["id"]),
+                model_usage["input"],
+                model_usage["output"],
+            )
         decision_id = (
             result.proposal.get("decisionId")
             if isinstance(result.proposal, dict)

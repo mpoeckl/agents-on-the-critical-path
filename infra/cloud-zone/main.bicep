@@ -1,0 +1,113 @@
+targetScope = 'resourceGroup'
+
+@description('Azure region for the cloud-zone resources.')
+param location string
+
+@description('Lower-case resource-name prefix.')
+@minLength(1)
+param namePrefix string
+
+@minLength(7)
+@maxLength(7)
+@description('Generation identifier in the form g followed by six lower-case hexadecimal characters.')
+param generation string
+
+param addressSpace string
+param appGatewaySubnetPrefix string
+param apiManagementSubnetPrefix string
+param containerAppsSubnetPrefix string
+param privateEndpointSubnetPrefix string
+param platformVnetId string
+param resolverInboundIp string
+param privateDnsZoneIds object
+param logAnalyticsWorkspaceId string
+param sqlSkuName string
+param sqlAutoPauseDelayMinutes int
+param zoneRedundant bool
+param archiveRetentionDays int
+param openAiDeploymentName string
+param openAiModelName string
+param openAiModelVersion string
+param openAiDeploymentSku string
+param openAiCapacity int
+param tags object
+
+var suffix = take(uniqueString(resourceGroup().id, 'cloud', generation), 8)
+
+module network 'modules/network.bicep' = {
+  name: 'cloud-network'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    addressSpace: addressSpace
+    appGatewaySubnetPrefix: appGatewaySubnetPrefix
+    apiManagementSubnetPrefix: apiManagementSubnetPrefix
+    containerAppsSubnetPrefix: containerAppsSubnetPrefix
+    privateEndpointSubnetPrefix: privateEndpointSubnetPrefix
+    platformVnetId: platformVnetId
+    resolverInboundIp: resolverInboundIp
+    tags: tags
+  }
+}
+
+module data 'modules/data.bicep' = {
+  name: 'cloud-data'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
+    privateDnsZoneIds: privateDnsZoneIds
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    sqlSkuName: sqlSkuName
+    sqlAutoPauseDelayMinutes: sqlAutoPauseDelayMinutes
+    zoneRedundant: zoneRedundant
+    archiveRetentionDays: archiveRetentionDays
+    tags: tags
+  }
+}
+
+module ai 'modules/ai.bicep' = {
+  name: 'cloud-ai'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
+    privateDnsZoneIds: privateDnsZoneIds
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    openAiDeploymentName: openAiDeploymentName
+    openAiModelName: openAiModelName
+    openAiModelVersion: openAiModelVersion
+    openAiDeploymentSku: openAiDeploymentSku
+    openAiCapacity: openAiCapacity
+    tags: tags
+  }
+}
+
+output cloudVnetId string = network.outputs.cloudVnetId
+output cloudVnetName string = network.outputs.cloudVnetName
+output cloudAddressSpace string = addressSpace
+output appGatewaySubnetId string = network.outputs.appGatewaySubnetId
+output apiManagementSubnetId string = network.outputs.apiManagementSubnetId
+output containerAppsSubnetId string = network.outputs.containerAppsSubnetId
+output privateEndpointSubnetId string = network.outputs.privateEndpointSubnetId
+output suffix string = suffix
+output sqlServerId string = data.outputs.sqlServerId
+output sqlServerName string = data.outputs.sqlServerName
+output sqlServerFqdn string = data.outputs.sqlServerFqdn
+output sqlDatabaseName string = data.outputs.sqlDatabaseName
+output sqlAdminIdentityId string = data.outputs.sqlAdminIdentityId
+output sqlAdminIdentityName string = data.outputs.sqlAdminIdentityName
+output storageAccountId string = data.outputs.storageAccountId
+output storageAccountName string = data.outputs.storageAccountName
+output blobEndpoint string = data.outputs.blobEndpoint
+output archiveContainerName string = data.outputs.archiveContainerName
+output openAiAccountId string = ai.outputs.openAiAccountId
+output openAiAccountName string = ai.outputs.openAiAccountName
+output openAiEndpoint string = ai.outputs.openAiEndpoint
+output openAiDeploymentName string = openAiDeploymentName
+output contentSafetyAccountId string = ai.outputs.contentSafetyAccountId
+output contentSafetyAccountName string = ai.outputs.contentSafetyAccountName
+output contentSafetyEndpoint string = ai.outputs.contentSafetyEndpoint

@@ -262,7 +262,7 @@ def supersede_dependants(
     parameters: list[object] = []
     for object_id, current_version in changed_objects.items():
         predicates.append(
-            "(dep.kind = 'object' AND dep.reference = ? AND "
+            "(dep.kind IN ('object', 'source') AND dep.reference = ? AND "
             "(TRY_CONVERT(bigint, dep.source_version) < TRY_CONVERT(bigint, ?) "
             "OR (TRY_CONVERT(bigint, dep.source_version) IS NULL "
             "AND dep.source_version <> ?)))"

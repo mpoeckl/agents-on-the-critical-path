@@ -13,11 +13,12 @@ import pytest
 from critical_path.core.clock import SystemClock
 from critical_path.models import create_embedding_model, load_model_roles, load_profiles
 from evaluation_runner.gate import gate
-from evaluation_runner.model import Case, load_set
+from evaluation_runner.model import Case, load_set, select_cases, with_repeats
 from evaluation_runner.runner import SeedResult, read_report, run_set, write_report
 from tool_gateway.retrieval import index_documents, remove_documents
 
 from tests.integration.decision_test_support import seed_guidance_document, seed_hello_record
+from tests.integration.model_trace import reset_run_label, set_run_label
 from tests.integration.workflow_test_support import WorkflowServices
 
 pytestmark = pytest.mark.model
@@ -54,15 +55,31 @@ def test_agent_configuration_with_inner_loop_model(
     tmp_path: Path,
 ) -> None:
     evaluation_set = load_set(SET_PATH)
-    services = workflow_services("evaluation-runner", ROOT / "config", model="inner-loop")
+    diagnostic = False
+    if "EVALUATION_CASES" in os.environ:
+        evaluation_set = select_cases(evaluation_set, os.environ["EVALUATION_CASES"].split(","))
+        diagnostic = True
+    if "EVALUATION_REPEATS" in os.environ:
+        evaluation_set = with_repeats(evaluation_set, int(os.environ["EVALUATION_REPEATS"]))
+        diagnostic = True
+    report_directory = Path(os.environ.get("EVALUATION_REPORT_DIRECTORY", str(tmp_path)))
+    trace_file = os.environ.get("EVALUATION_TRACE_FILE")
+    services = workflow_services(
+        "evaluation-runner",
+        ROOT / "config",
+        model="inner-loop",
+        trace_path=Path(trace_file) if trace_file else None,
+    )
     connector = connector_client_for("tool-gateway")
     model_roles = load_model_roles(ROOT / "config/models", zone="local", environment="inner-loop")
     embedding_role = model_roles["embedding"]
     profile = load_profiles(ROOT / "config/models/profiles")[embedding_role.profile]
     embeddings = create_embedding_model(embedding_role, profile)
     run_guidance: dict[tuple[str, int], list[str]] = {}
+    labels = {}
 
     def seed(case: Case, repeat: int) -> SeedResult:
+        labels[(case.id, repeat)] = set_run_label(f"{case.id}#{repeat}")
         unit = f"evaluation-unit-{uuid4().hex}"
         object_ids: dict[str, str] = {}
         for record in case.input["records"]:
@@ -112,12 +129,15 @@ def test_agent_configuration_with_inner_loop_model(
         return SeedResult(object_ids, unit)
 
     def cleanup(case: Case, repeat: int) -> None:
-        remove_documents(tool_gateway_sql_connections, run_guidance.pop((case.id, repeat), []))
+        try:
+            remove_documents(tool_gateway_sql_connections, run_guidance.pop((case.id, repeat), []))
+        finally:
+            reset_run_label(labels.pop((case.id, repeat)))
 
     try:
         report = run_set(
             evaluation_set,
-            configuration="hello-explorer@1",
+            configuration="hello-explorer@2",
             environment=services,
             seed=seed,
             cleanup=cleanup,
@@ -125,10 +145,16 @@ def test_agent_configuration_with_inner_loop_model(
         )
     finally:
         embeddings.close()
-    report_directory = Path(os.environ.get("EVALUATION_REPORT_DIRECTORY", str(tmp_path)))
     report_directory.mkdir(parents=True, exist_ok=True)
-    report_path = report_directory / "hello-v1.hello-explorer.report.json"
+    report_path = report_directory / (
+        "hello-v1.hello-explorer.diagnostic.json"
+        if diagnostic
+        else "hello-v1.hello-explorer.report.json"
+    )
     write_report(report, report_path)
 
+    if diagnostic:
+        assert len(report.records) == len(report.planned_runs)
+        return
     baseline = read_report(BASELINE_PATH)
     assert gate(report, baseline=baseline).passed

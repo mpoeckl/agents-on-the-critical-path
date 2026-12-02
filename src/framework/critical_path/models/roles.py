@@ -29,6 +29,7 @@ class ModelRole:
     input_price_per_million: float
     output_price_per_million: float
     dimensions: int | None
+    temperature: float | None = None
 
 
 def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> dict[str, ModelRole]:
@@ -98,7 +99,8 @@ def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> d
             or not data_classes
             or any(not isinstance(item, str) or item not in _DATA_CLASSES for item in data_classes)
             or not isinstance(limits, dict)
-            or set(limits) != {"timeoutSeconds", "maxOutputTokens"}
+            or not {"timeoutSeconds", "maxOutputTokens"} <= set(limits)
+            or set(limits) - {"timeoutSeconds", "maxOutputTokens", "temperature"}
             or not isinstance(prices, dict)
             or set(prices) != {"inputPerMillion", "outputPerMillion"}
         ):
@@ -108,6 +110,7 @@ def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> d
         input_price = prices["inputPerMillion"]
         output_price = prices["outputPerMillion"]
         dimensions = value.get("dimensions")
+        temperature = limits.get("temperature")
         if (
             not isinstance(timeout, int)
             or isinstance(timeout, bool)
@@ -132,6 +135,16 @@ def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> d
                 )
             )
             or (name != "embedding" and "dimensions" in value)
+            or (
+                "temperature" in limits
+                and (
+                    name == "embedding"
+                    or not isinstance(temperature, (int, float))
+                    or isinstance(temperature, bool)
+                    or not math.isfinite(temperature)
+                    or not 0 <= temperature <= 2
+                )
+            )
         ):
             raise ValueError("Invalid model role bounds")
         roles[name] = ModelRole(
@@ -148,6 +161,7 @@ def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> d
             input_price_per_million=float(input_price),
             output_price_per_million=float(output_price),
             dimensions=dimensions,
+            temperature=float(temperature) if temperature is not None else None,
         )
     return roles
 

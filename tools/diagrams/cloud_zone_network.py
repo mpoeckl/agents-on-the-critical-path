@@ -1,7 +1,7 @@
 from dlib import Diagram, P
 
 d = Diagram(1500, 830, title="Cloud zone network",
-            desc="Hub and spoke network in the Azure region. The hub holds Azure Firewall, the ExpressRoute gateway, the DNS Private Resolver and the private DNS zones. The spoke holds subnets for Application Gateway, API Management, the internal Container Apps environment, self-hosted build runners and private endpoints. The local zone reaches only the private endpoints of Service Bus and Container Registry over ExpressRoute.")
+            desc="Hub and spoke network in the Azure region. The hub holds Azure Firewall, the ExpressRoute gateway, the DNS Private Resolver and the private DNS zones. The spoke holds subnets for Application Gateway, API Management, the internal Container Apps environment, build machines and private endpoints. The local zone reaches only the private endpoints of Service Bus and Container Registry over ExpressRoute.")
 d.text(24, 38, "Cloud zone network", size=19, bold=True)
 d.text(24, 60, "Hub and spoke; one public listener; private endpoints for the managed services; the local zone reaches only the Service Bus and Container Registry endpoints", size=12, color=P["muted"])
 
@@ -36,7 +36,7 @@ subnets = [
     ("API Management subnet", "outbound integration of API Management to the apps; inbound through its private endpoint"),
     ("Container Apps subnet", "internal environment, no public endpoint; ingress per app; default route to the firewall"),
     ("Private endpoint subnet", "Service Bus, SQL Database, Blob Storage, Key Vault, Container Registry, Azure OpenAI, Content Safety, API Management inbound, Azure Monitor private link scope"),
-    ("Build runner subnet", "self-hosted runners of the pipeline; push to the registry through its private endpoint; default route to the firewall"),
+    ("Build machine subnet", "build machines of the pipeline; push to the registry through its private endpoint; default route to the firewall"),
 ]
 y = 150
 for t, b in subnets:

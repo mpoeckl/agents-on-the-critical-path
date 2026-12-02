@@ -78,7 +78,7 @@ def test_repository_agent_specification_loads_with_model_configuration() -> None
     specifications = _load(CONFIG_AGENTS, zone="local")
     specification = specifications[("hello-explorer", 1)]
 
-    assert set(specifications) == {("hello-explorer", 1)}
+    assert set(specifications) == {("hello-explorer", 1), ("hello-explorer", 2)}
     assert reference(specification) == "hello-explorer@1"
     assert specification.tools == (
         "get_reference_record",
@@ -274,7 +274,7 @@ def test_right_cannot_exceed_tool_categories(tmp_path: Path) -> None:
         _load(agent_directory, contracts_directory=tmp_path / "contracts")
 
 
-@pytest.mark.parametrize("prompt_text", ["", " " * 20001])
+@pytest.mark.parametrize("prompt_text", ["", "x" * 20001])
 def test_empty_or_overlong_prompt_is_refused(tmp_path: Path, prompt_text: str) -> None:
     agent_directory = _copy_agent_files(tmp_path)
     prompt = agent_directory / "prompts" / "hello-explorer-v1.txt"

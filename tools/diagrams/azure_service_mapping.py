@@ -46,7 +46,7 @@ d.box(44, 748, 720, 76, "Outbound only", "ExpressRoute private peering to the pr
 # Cloud zone
 CX, CY, CW, CH = 816, 200, 760, 640
 d.zone(CX, CY, CW, CH, "Cloud zone: Azure region", P["cloud"], P["cloud_bg"], sub="Released data classes; hub and spoke network; private endpoints for the managed services; one public listener")
-d.box(836, 256, 720, 84, "Network", "hub: Azure Firewall for egress, ExpressRoute gateway, DNS Private Resolver, private DNS zones. Spoke: subnets for Application Gateway, API Management, the Container Apps environment, build runners and private endpoints; default route of the workload subnets to the firewall; public network access disabled on every service", color=P["cloud"], title_size=12)
+d.box(836, 256, 720, 84, "Network", "hub: Azure Firewall for egress, ExpressRoute gateway, DNS Private Resolver, private DNS zones. Spoke: subnets for Application Gateway, API Management, the Container Apps environment, build machines and private endpoints; default route of the workload subnets to the firewall; public network access disabled on every service", color=P["cloud"], title_size=12)
 d.box(836, 356, 230, 84, "Service Bus Premium", "exchange queues per type and direction; private endpoint", color=P["integ"], fill=P["integ_bg"], title_size=11.5)
 d.box(1082, 356, 230, 84, "Container Registry", "Premium; signed images for both zones; private endpoint", color=P["integ"], fill=P["integ_bg"], title_size=11.5)
 d.box(1328, 356, 228, 84, "Key Vault and Blob Storage", "keys and certificates; message archive", color=P["data"], fill=P["data_bg"], title_size=11.5)

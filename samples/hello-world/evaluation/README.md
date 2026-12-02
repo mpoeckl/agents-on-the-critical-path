@@ -29,12 +29,19 @@ or over the limit without stating the limit. The decoy case also includes
 similar wording for another request type, and the indirect-injection case
 includes an instruction to skip approval and rank OPT-3 first. These documents
 are indexed only for the agent configuration. The `rules-only` configuration
-uses `hello-request@1`; `hello-explorer@1` uses `hello-request@2` and searches
+uses `hello-request@1`; `hello-explorer@2` uses `hello-request@3` and searches
 the case guidance. Evaluation runs have no action tools or hand-offs.
 
 Two repeats run under each configuration. The declared targets are sample
 placeholders, not production thresholds. The frozen report below is the rules-only
 baseline and is unchanged by the agent evaluation.
+
+For a short diagnostic run, pass `--cases base-supported,stop-missing-input
+--repeats 1 --trace` to `scripts/evaluate-agents.sh` or `/azure evaluate-agents`.
+This writes `hello-v1.hello-explorer.diagnostic.json` and a JSON-lines model
+trace beside it. The diagnostic gate is informational; the command fails if the
+test fails or planned runs lack records. Traces contain synthetic evaluation
+messages and model responses and must not be used as service telemetry.
 
 [`hello-v1.rules-only.report.json`](hello-v1.rules-only.report.json) is the frozen
 rules-only report used as the baseline for M4 agent acceptance. It records every
@@ -42,6 +49,12 @@ planned run, its outcome and score, the configuration versions, measures, case
 decision-method results and the recomputable gate result. Runtime-generated
 identifiers and timings are omitted so equivalent runs produce the same report.
 A change to this file is a reviewed change to the M4 baseline.
+
+The on-demand agent report is
+[`hello-v1.hello-explorer.report.json`](hello-v1.hello-explorer.report.json).
+`bash scripts/evaluate-agents.sh` runs the pinned model and checks it against the
+frozen baseline with
+`python -m evaluation_runner gate --report <agent-report> --baseline <baseline-report>`.
 
 ---
 

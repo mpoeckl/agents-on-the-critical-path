@@ -15,7 +15,53 @@ Cloud side of the zone exchange.
 - Dispatch the cloud outbox to cloud-to-local queues
 - Periodic reports of partner-side items, open or recently closed, with their transitions
 
-Planned for the implementation phase; the hello-world behaviour is described in the [implementation plan](../../../docs/15-implementation-plan.md#155-services-and-their-hello-world-behaviour).
+## Configuration and operation
+
+With no relay settings, the service exposes only `/healthz` and `/readyz` and
+starts no workers. A configured relay requires:
+
+- `DATABASE_CONNECTION_STRING` for the cloud exchange store, using Microsoft Entra
+  authentication, and optionally `DATABASE_LOGIN_TIMEOUT_SECONDS` as a positive integer
+  (default `5`).
+- `SERVICEBUS_NAMESPACE` and `EXCHANGE_CLIENT_ID` for the cloud managed identity.
+  Tier 0 may instead use `SERVICEBUS_CONNECTION_STRING` for the Service Bus emulator;
+  the transport rejects non-emulator connection strings.
+- Optionally `CONFIG_DIRECTORY` (default `config`, containing
+  `exchange/message-types.yaml`) and `CONTRACTS_DIRECTORY` (default `contracts`),
+  resolved relative to the working directory.
+- Optionally `RECEIVE_INTERVAL_SECONDS`, `APPLY_INTERVAL_SECONDS` and
+  `DISPATCH_INTERVAL_SECONDS`, each a finite positive number, defaulting to `2`.
+
+Partial or invalid settings make readiness fail and do not start workers. Readiness
+also checks the configured database. Liveness remains independent of dependencies.
+Keep credentials out of configuration and logs.
+
+The receive loop runs a pass for each distinct local-to-cloud queue in the validated
+catalogue. The apply loop drains available inbox entries, including expiry handling,
+before waiting. The dispatch loop sends cloud outbox entries using the database lease
+and a unique instance holder. Each loop retries after its interval on a pass failure;
+logs contain only the operation and exception class. Separate cloud transports avoid
+concurrent use of one Service Bus client. Shutdown waits for in-flight work, releases
+the instance's dispatcher lease and closes both transports.
+If a receive pass fails, the relay closes its receive transport before creating
+another, so unsettled messages are not bypassed by a cached receiver. If closing
+fails, receipt stops and readiness fails rather than risking out-of-order work.
+Receive refusals and inbox dead letters emit content-free security and alert events.
+The telemetry allowlist may drop refusal outcomes it does not explicitly permit;
+the event type remains available. A failed cloud dispatch is logged by error class.
+
+The relay receives from `l2c` queues and sends to `c2l` queues. It has no local-zone
+credentials, routes or network connection; only the local zone opens connections across
+the boundary. The local boundary gateway performs outbound release checks. The relay
+does not apply local release contracts to cloud outbox messages.
+
+## Verification and deferred work
+
+The Tier 0 exchange acceptance tests in section 15.7 cover refusal, deduplication,
+recovery, dead-lettering and expiry with the emulator and SQL Server. Tier A site tests
+cover the private network, disconnection and end-to-end delivery. The periodic report
+of open and recently closed requests remains deferred, so recovery of a lost final
+report through that periodic report is not yet provided by this worker.
 
 ---
 

@@ -151,6 +151,15 @@ def test_valid_explanation_stores_cited_records_and_combined_label() -> None:
     request = model.requests[-1]
     assert "tools" not in request
     assert request["response_format"]["json_schema"]["name"] == "explanation"
+    schema = request["response_format"]["json_schema"]["schema"]
+    rationales = schema["properties"]["rationales"]
+    assert rationales["minItems"] == rationales["maxItems"] == 2
+    assert rationales["items"]["properties"]["optionId"]["enum"] == ["option-a", "option-b"]
+    assert set(rationales["items"]["properties"]["citations"]["items"]["enum"]) == {
+        "source-case",
+        "candidate-source-a",
+        "candidate-source-b",
+    }
     explanation_data = json.loads(request["messages"][1]["content"][6:-7])
     assert explanation_data["rankingObjective"] == "lowest:effortHours"
     assert explanation_data["options"] == [
@@ -194,8 +203,9 @@ def test_free_number_is_repaired_once_and_second_invalid_is_recorded() -> None:
         explain_with_agent(state, DEFINITION, SPECIFICATION, ports, excerpts=Excerpts())
 
     assert len(model.requests) == 4
-    repair = json.loads(model.requests[-1]["messages"][-1]["content"][6:-7])
+    repair = json.loads(model.requests[-1]["messages"][-1]["content"].split("<data>", 1)[1][:-7])
     assert repair == {
+        "failedChecks": [{"code": "number-in-text", "optionId": "option-a"}],
         "outcome": "output-invalid",
         "output": _answer(("option-a", "Cost is 6.", [])),
     }

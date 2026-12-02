@@ -15,7 +15,8 @@ from critical_path.agents.agent_step import (
     _mark_budget_stop,
 )
 from critical_path.agents.definitions import WorkflowDefinition
-from critical_path.agents.prompts import assemble
+from critical_path.agents.narrowing import narrow_schema
+from critical_path.agents.prompts import assemble, failed_checks_outcome, repair_message
 from critical_path.agents.specifications import AgentSpecification
 from critical_path.agents.workflow import Ports, _validate_options, explain
 from critical_path.core.canonical import is_digest
@@ -59,40 +60,52 @@ def check_rationales(
     specification: AgentSpecification,
 ) -> list[dict[str, Any]] | str:
     """Validate explanation structure, values and citations under sections 4.11 and 4.14."""
+    checks = rationale_checks(content, state, specification)
+    if checks:
+        return failed_checks_outcome(checks)
+    return cast(list[dict[str, Any]], json.loads(cast(str, content))["rationales"])
+
+
+def rationale_checks(
+    content: object,
+    state: dict[str, Any],
+    specification: AgentSpecification,
+) -> list[dict[str, str]]:
+    """Report the failed explanation checks under sections 4.4, 4.11 and 4.14."""
     if not isinstance(content, str):
-        return "output-invalid"
+        return [{"code": "schema"}]
     try:
         answer = json.loads(content)
         Draft202012Validator(specification.output_schemas["explanation"]).validate(answer)
     except (json.JSONDecodeError, TypeError, ValidationError):
-        return "output-invalid"
+        return [{"code": "schema"}]
     options = state.get("options")
     if not isinstance(options, list):
-        return "output-invalid"
+        return [{"code": "schema"}]
     option_ids: list[str] = []
     option_values: dict[str, set[str]] = {}
     for option in options:
         if not isinstance(option, dict) or not isinstance(option.get("optionId"), str):
-            return "output-invalid"
+            return [{"code": "schema"}]
         option_id = option["optionId"]
         values = option.get("values")
         if not isinstance(values, list):
-            return "output-invalid"
+            return [{"code": "schema"}]
         names = {
             value["name"]
             for value in values
             if isinstance(value, dict) and isinstance(value.get("name"), str)
         }
         if len(names) != len(values):
-            return "output-invalid"
+            return [{"code": "schema"}]
         option_ids.append(option_id)
         option_values[option_id] = names
     if len(set(option_ids)) != len(option_ids):
-        return "output-invalid"
+        return [{"code": "schema"}]
     rationales = answer["rationales"]
     rationale_ids = [item["optionId"] for item in rationales]
     if len(rationale_ids) != len(option_ids) or set(rationale_ids) != set(option_ids):
-        return "output-invalid"
+        return [{"code": "rationale-set"}]
     sources = retrieved_sources(state)
     identifiers = {*option_ids, *sources}
     for option in options:
@@ -106,23 +119,28 @@ def check_rationales(
     identifiers_by_length = sorted(
         identifiers, key=lambda identifier: (-len(identifier), identifier)
     )
+    checks = []
     for rationale in rationales:
         option_id = rationale["optionId"]
         text = rationale["text"]
-        for value_name in _VALUE_REFERENCE.findall(text):
-            if value_name not in option_values[option_id]:
-                return "output-invalid"
+        if any(
+            value_name not in option_values[option_id]
+            for value_name in _VALUE_REFERENCE.findall(text)
+        ):
+            checks.append({"code": "unknown-value", "optionId": option_id})
         text_without_references = _VALUE_REFERENCE.sub("", text)
         for identifier in identifiers_by_length:
             text_without_references = text_without_references.replace(identifier, "")
         if re.search(r"\d", text_without_references):
-            return "output-invalid"
+            checks.append({"code": "number-in-text", "optionId": option_id})
     for rationale in rationales:
         for source_id in rationale["citations"]:
             source = sources.get(source_id)
             if source is None or len(source["versions"]) != 1:
-                return "citations-failed"
-    return cast(list[dict[str, Any]], rationales)
+                check = {"code": "citation-not-retrieved", "optionId": rationale["optionId"]}
+                if check not in checks:
+                    checks.append(check)
+    return checks
 
 
 def _needs_template(
@@ -262,7 +280,15 @@ def explain_with_agent(
                 ports,
                 messages,
                 tools=None,
-                response_schema=specification.output_schemas["explanation"],
+                response_schema=narrow_schema(
+                    specification.output_schemas["explanation"],
+                    source_ids=[
+                        source_id
+                        for source_id, source in retrieved_sources(state).items()
+                        if len(source["versions"]) == 1
+                    ],
+                    option_ids=[option["optionId"] for option in state["options"]],
+                ),
                 schema_name="explanation",
                 opens_round=False,
             )
@@ -272,8 +298,11 @@ def explain_with_agent(
                 return interaction_hashes
             raise
         interaction_hashes.append(response["interactionHash"])
-        rationales_or_failure = check_rationales(response.get("content"), state, specification)
-        if not isinstance(rationales_or_failure, str):
+        checks = rationale_checks(response.get("content"), state, specification)
+        if not checks:
+            rationales_or_failure = cast(
+                list[dict[str, Any]], json.loads(response["content"])["rationales"]
+            )
             citations = _store_cited_excerpts(rationales_or_failure, state, excerpts)
             state["citations"] = citations
             rationale_by_id = {
@@ -287,26 +316,12 @@ def explain_with_agent(
                     "citations": rationale["citations"],
                 }
             return interaction_hashes
+        failure = failed_checks_outcome(checks)
         if attempt == 1:
-            event = (
-                "citations.failed"
-                if rationales_or_failure == "citations-failed"
-                else "output.invalid"
-            )
-            ports.records.record(event, rationales_or_failure)
-            raise AgentStepFailed(rationales_or_failure)
-        messages.append(
-            {
-                "role": "user",
-                "content": assemble(
-                    "",
-                    {
-                        "output": response.get("content"),
-                        "outcome": rationales_or_failure,
-                    },
-                )[1]["content"],
-            }
-        )
+            event = "citations.failed" if failure == "citations-failed" else "output.invalid"
+            ports.records.record(event, failure)
+            raise AgentStepFailed(failure)
+        messages.append(repair_message(response.get("content"), checks))
         if _needs_template(state, specification, ports):
             _apply_template(state, definition, ports)
             return interaction_hashes

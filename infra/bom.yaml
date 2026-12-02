@@ -96,7 +96,63 @@ platform:
     owner: Azure
     validatedIn:
       - tier-a
-cloudZone: []
+cloudZone:
+  - name: avm/res/network/virtual-network
+    version: 0.10.2
+    source: br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.10.2
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/network-security-group
+    version: 0.5.4
+    source: br:mcr.microsoft.com/bicep/avm/res/network/network-security-group:0.5.4
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/nat-gateway
+    version: 2.1.1
+    source: br:mcr.microsoft.com/bicep/avm/res/network/nat-gateway:2.1.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/public-ip-address
+    version: 0.12.0
+    source: br:mcr.microsoft.com/bicep/avm/res/network/public-ip-address:0.12.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/managed-identity/user-assigned-identity
+    version: 0.6.0
+    source: br:mcr.microsoft.com/bicep/avm/res/managed-identity/user-assigned-identity:0.6.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/sql/server
+    version: 0.23.2
+    source: br:mcr.microsoft.com/bicep/avm/res/sql/server:0.23.2
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/storage/storage-account
+    version: 0.33.3
+    source: br:mcr.microsoft.com/bicep/avm/res/storage/storage-account:0.33.3
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/cognitive-services/account
+    version: 0.19.3
+    source: br:mcr.microsoft.com/bicep/avm/res/cognitive-services/account:0.19.3
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
 site: []
 cluster: []
 thirdParty:
@@ -108,5 +164,53 @@ thirdParty:
     owner: Ollama
     validatedIn:
       - tier-0
+  - name: cert-manager
+    version: 1.21.3
+    source: oci://quay.io/jetstack/charts/cert-manager
+    digest: sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240
+    supportEnd: unknown
+    owner: cert-manager maintainers
+    validatedIn:
+      - tier-a
+  - name: cert-manager-controller
+    version: 1.21.3
+    source: quay.io/jetstack/cert-manager-controller:v1.21.3
+    digest: sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc
+    supportEnd: unknown
+    owner: cert-manager maintainers
+    validatedIn:
+      - tier-a
+  - name: cert-manager-cainjector
+    version: 1.21.3
+    source: quay.io/jetstack/cert-manager-cainjector:v1.21.3
+    digest: sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f
+    supportEnd: unknown
+    owner: cert-manager maintainers
+    validatedIn:
+      - tier-a
+  - name: cert-manager-webhook
+    version: 1.21.3
+    source: quay.io/jetstack/cert-manager-webhook:v1.21.3
+    digest: sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458
+    supportEnd: unknown
+    owner: cert-manager maintainers
+    validatedIn:
+      - tier-a
+  - name: cert-manager-startupapicheck
+    version: 1.21.3
+    source: quay.io/jetstack/cert-manager-startupapicheck:v1.21.3
+    digest: sha256:1c519d4afca1413d1e4ccd78bdc756184418ab55a34569a3b3de39d32f9974e1
+    supportEnd: unknown
+    owner: cert-manager maintainers
+    validatedIn:
+      - tier-a
+  - name: cert-manager-acmesolver
+    version: 1.21.3
+    source: quay.io/jetstack/cert-manager-acmesolver:v1.21.3
+    digest: sha256:c8c1225bb2fe8ab37a330b77f0d8c2ee6a41210fcb54fc07ca606ab9a022b8b7
+    supportEnd: unknown
+    owner: cert-manager maintainers
+    validatedIn:
+      - tier-a
 models: []
 azureLocal: []

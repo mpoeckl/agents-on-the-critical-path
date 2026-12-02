@@ -4,7 +4,7 @@ Scripts for deployment, verification and teardown of the reference implementatio
 
 | Script | Purpose |
 | --- | --- |
-| `bootstrap-test-subscription.sh` | One-time setup of a test subscription by its owner: resource providers, one resource group for all test resources, and a managed identity that only workflows on the main branch can use, with rights limited to that resource group (plus Reader on the subscription for quota checks); sets the repository variables of the test environment and moves workflows staged in `scripts/setup/workflows`, if present, into `.github/workflows` |
+| `bootstrap-test-subscription.sh` | One-time setup of a test subscription by its owner: resource providers, one resource group for all test resources, and a managed identity that only workflows on the main branch can use, with rights limited to that resource group (plus Reader on the subscription for quota checks); sets the repository variables of the test environment and moves workflows staged in `scripts/setup/workflows`, if present, into `.github/workflows`. The identity lives in the test resource group: cleanup commands select resources by stack and tag and never by resource group. The deployment commands assign the identity the Azure Deployment Stack Owner and Resource Policy Contributor roles on the group through its right to assign roles |
 | `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
@@ -35,6 +35,15 @@ report file in a nested collapsed block in the operations issue. It makes no
 Azure changes. The report is evidence, not a baseline; the supervisor commits it to
 `samples/hello-world/evaluation/hello-v1.hello-explorer.report.json` and records
 the result in `evaluationResults` of the model in `config/models/register.yaml`.
+Both commands accept `--cases base-supported,stop-missing-input --repeats 1 --trace`
+for a diagnostic run. Case identifiers are comma-separated (at most eight), and
+repeats must be between one and five. Reducing cases or overriding repeats writes
+`hello-v1.hello-explorer.diagnostic.json`, prints the gate for information and
+exits according to the test result rather than the gate. `--trace` writes
+`hello-v1.hello-explorer.trace.jsonl` next to the report and includes a bounded
+model trace in the command output. The trace contains synthetic test messages
+and model responses; it is a local test artefact, not telemetry. Evaluation
+disables OpenTelemetry export.
 
 Deployment, verification and teardown scripts follow with the implementation milestones.
 

@@ -10,7 +10,7 @@ d.zone(24, 90, 640, 640, "Site virtual network (ephemeral, per run)", P["local"]
 d.rect(44, 150, 600, 360, fill="#FFFFFF", stroke=P["local"], sw=1.4, rx=10)
 d.text(58, 172, "K3s on Azure virtual machines, connected to Azure Arc", size=12.5, bold=True, color=P["local"])
 d.text(58, 189, "cloud site adapter: same manifests and cluster configuration as Azure Local; only the site adapter differs", size=10.5, color=P["muted"])
-items = [("Arc agents and extensions", "Flux, Azure Policy, Azure Monitor; gateway certificate credential as in production"),
+items = [("Arc agents and extensions", "Flux, Azure Policy, Azure Monitor; gateway certificate, or workload identity where no application can be registered"),
          ("Deployment units", "decision-service, workflow-host, tool-gateway, connector-host, action-executor, boundary-gateway, evaluation-runner"),
          ("SQL Server 2025 container", "Developer edition with the full-text package: ledger, vector, full-text"),
          ("Model endpoint on CPU", "small open-weight model with vLLM; same path, token audience and client"),
@@ -30,8 +30,8 @@ d.label(667, 362, "opens", size=9.5, color=P["local"], bold=True, bg=P["white"])
 
 # Platform (persistent)
 d.zone(866, 90, 610, 300, "Platform resource group (persistent)", P["mgmt"], P["mgmt_bg"], sub="Platform network with the private endpoints; peered with the site network")
-plat = [("Service Bus Premium", "private endpoint; one namespace, queues per run"), ("Key Vault", "private endpoint; test credentials only"),
-        ("Private DNS and resolver", "private link zones; inbound endpoint is the site's DNS server"), ("Container Registry and runner", "Premium; private endpoint; self-hosted build runner"),
+plat = [("Service Bus Premium", "private endpoint; one namespace; exchange queues"), ("Key Vault", "private endpoint; test credentials only"),
+        ("Private DNS and resolver", "private link zones; inbound endpoint is the site's DNS server"), ("Container Registry and build machine", "Premium; private endpoint; one build at a time"),
         ("Azure Firewall (optional)", "explicit proxy for network-fidelity runs"), ("Log Analytics", "telemetry of the test runs")]
 for i, (t, b) in enumerate(plat):
     col = i % 2
@@ -42,7 +42,7 @@ d.line([(840, 370), (866, 370)], color=P["local"], sw=2.2)
 # Cloud zone test
 d.zone(866, 410, 610, 320, "Cloud zone resource group (test)", P["cloud"], P["cloud_bg"], sub="Cloud test network, peered with the platform and site networks;")
 d.text(880, 463, "partner path through Application Gateway and API Management", size=11, color=P["muted"])
-cz = [("Container Apps environment", "partner-exchange, workflow-host, tool-gateway, exchange-relay, notification-service"),
+cz = [("Container Apps environment", "partner-exchange, workflow-host, exchange-relay, notification-service"),
       ("Azure SQL Database", "exchange store; private endpoint"),
       ("Azure OpenAI deployments", "cloud model roles; optional open-weight stand-in for quality runs with synthetic data"),
       ("Content Safety", "Prompt Shields for sample partner messages")]

@@ -243,6 +243,35 @@ def test_required_second_round_without_budget_keeps_infeasible_options(setup: An
     assert len(model.requests) == 2
 
 
+def test_exhausted_pool_finishes_with_no_supported_option(setup: Any) -> None:
+    model = ScriptedModel()
+    model.queue(
+        Content("done"),
+        Content(
+            '{"kind":"nomination","candidates":['
+            '{"optionId":"OPT-1","sources":[]},'
+            '{"optionId":"OPT-2","sources":[]},'
+            '{"optionId":"OPT-3","sources":[]}]}'
+        ),
+        Content(
+            _answer(
+                ("OPT-1", "Not supported.", []),
+                ("OPT-2", "Not supported.", []),
+                ("OPT-3", "Not supported.", []),
+            )
+        ),
+    )
+    run_input, ports = _configured(setup, model, "stop")
+    setup[2].no_feasible = True
+
+    result = run_steps(run_input, ports)
+
+    assert result.outcome == "no-supported-option"
+    assert len(result.proposal["options"]) == 3
+    assert ports.agent.records.events == []
+    assert len(model.requests) == 3
+
+
 def test_explanation_budget_trace(setup: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     model = ScriptedModel()
     model.queue(Content("done"), Content(_nomination("OPT-1")))

@@ -7,7 +7,11 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from azure.core.credentials import TokenCredential
-from azure.identity import CertificateCredential, ManagedIdentityCredential
+from azure.identity import (
+    CertificateCredential,
+    ManagedIdentityCredential,
+    WorkloadIdentityCredential,
+)
 from azure.servicebus import (
     NEXT_AVAILABLE_SESSION,
     ServiceBusClient,
@@ -298,19 +302,33 @@ def create_transport(
 
 
 def credential_from_environment(zone: str) -> TokenCredential:
-    """Build the zone identity specified by section 7.12 and ADR-0013."""
+    """Build the zone identity under section 7.12, section 12.5 and ADR-0013."""
     if zone == "local":
+        mode = os.environ.get("EXCHANGE_CREDENTIAL", "certificate")
+        if mode not in {"certificate", "workload-identity"}:
+            raise ValueError("Invalid exchange identity configuration")
+        path_variable = (
+            "EXCHANGE_CERTIFICATE_PATH" if mode == "certificate" else "AZURE_FEDERATED_TOKEN_FILE"
+        )
         try:
             tenant_id = os.environ["EXCHANGE_TENANT_ID"]
             client_id = os.environ["EXCHANGE_CLIENT_ID"]
-            certificate_path = os.environ["EXCHANGE_CERTIFICATE_PATH"]
+            credential_path = os.environ[path_variable]
         except KeyError:
             raise ValueError("Incomplete exchange identity configuration") from None
+        if not all(value.strip() for value in (tenant_id, client_id, credential_path)):
+            raise ValueError("Incomplete exchange identity configuration")
         try:
+            if mode == "workload-identity":
+                return WorkloadIdentityCredential(
+                    tenant_id=tenant_id,
+                    client_id=client_id,
+                    token_file_path=credential_path,
+                )
             return CertificateCredential(
                 tenant_id,
                 client_id,
-                certificate_path=certificate_path,
+                certificate_path=credential_path,
             )
         except Exception:
             raise ContentFreeError("exchange-unavailable") from None

@@ -16,6 +16,7 @@ Runs deterministic workflows with checkpoints and hosts the bounded agents.
 - Opens each run through `decision-service`, binds tool and rule calls to its run token, stores the labelled input snapshot as evidence, submits the proposal and records the outcome and trace.
 - For an agent-enabled workflow, gathers context, runs bounded tool exploration and nomination, evaluates candidates with rules, optionally runs a second round on a configured trigger, ranks options and validates the agent's explanation and citations. Candidate values come from the provider, not the model.
 - Checks the agent-step switch before each model call. Budget exhaustion ends the search: validated feasible options are presented as incomplete, or the run has no supported option. An agent failure or disabled step uses the rules-only fallback when enabled for the decision type; otherwise the proposal has no options and is escalated. A fallback after an explanation failure uses the fixed template for the ranked options.
+- At the end of each agent run, records token use and estimated cost by model role and decision type, without a case identifier.
 - Stores model requests and responses as labelled evidence and records content-free `model.called` events referencing that evidence; records `model.changed` when the endpoint returns a different model. Agent outcomes and budget stops are recorded in the run trace and decision log.
 - For a configured non-binding action, requests it for the first-ranked option only when the limits rules pass and R3 is allowed and switched on. The workflow definition specifies the action type, its parameters mapped from option values, and its validity in seconds. The act trace records `requested`, `r3-off`, `actions-disabled`, `no-ranked-option` or `limits-not-passed` without the action identifier. The action executor performs the request; stopped runs cancel their actions in the outcome transaction.
 - Polls open run requests for registered, non-closed cases so supersession, correction and person-request runs use current configuration releases.
@@ -45,6 +46,30 @@ The database, both clients and configuration may be omitted for local health che
 Run the service from the repository root with `uv run --package workflow-host python -m workflow_host`.
 
 The hello-world behaviour is described in the [implementation plan](../../../docs/15-implementation-plan.md#155-services-and-their-hello-world-behaviour).
+
+## Cloud instance
+
+Set `ZONE=cloud` to run the cloud instance. It screens each stored partner message
+before calling `hello-intake@1`, then writes an extracted candidate event to the
+cloud outbox. The cloud instance uses only the cloud exchange store, cloud
+configuration and cloud model role. It does not connect to local decision,
+gateway or connector services.
+
+The cloud instance requires `DATABASE_CONNECTION_STRING` for the cloud exchange
+store. `CONFIG_DIRECTORY` and `CONTRACTS_DIRECTORY` select the configuration and
+contracts and default to `config` and `contracts`. `MODEL_ENVIRONMENT` selects
+`models/cloud-<environment>.yaml` and defaults to `inner-loop`.
+`MODEL_TOKEN_FILE` supplies the projected model token when the selected role
+requires it. `EXCHANGE_SOURCE` identifies the outbox source and defaults to
+`urn:zone:cloud:exchange-relay`. `INTAKE_INTERVAL_SECONDS` sets the polling
+interval and defaults to `2`. `DATABASE_LOGIN_TIMEOUT_SECONDS` is an optional
+positive integer and defaults to `5`.
+
+Screening uses `SCREENING=stub` by default in Tier 0. Azure Prompt Shields is
+selected with `SCREENING=prompt-shields`, `CONTENT_SAFETY_ENDPOINT` and
+`SCREENING_CLIENT_ID`; the Azure integration is planned for M6 or M7. Readiness
+checks the configured database and cloud configuration. No worker starts when
+either is invalid.
 
 ---
 

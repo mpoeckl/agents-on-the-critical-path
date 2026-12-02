@@ -28,7 +28,7 @@ This document describes the scope and structure of the deployable reference impl
 | Telemetry | OpenTelemetry SDK with an allowlist of fields and value formats; the OpenTelemetry Collector in each zone as the only exporter, to Azure Monitor (the local zone with local buffering) or, in disconnected operation, to a local monitoring stack |
 | Containers | One Dockerfile pattern for all services; pinned base images; non-root user |
 | Infrastructure | Bicep with Azure Verified Modules; Kustomize; Flux |
-| Continuous integration | GitHub Actions: checks without Azure access on hosted runners for every pull request; image push, signing, release publication and deployment from self-hosted runners with a network path to the registry, through workload identity federation |
+| Continuous integration | GitHub Actions: checks without Azure access on hosted runners for every pull request; image push, signing, release publication and deployment from a build machine with a network path to the registry, through workload identity federation |
 
 ## 15.3 Repository layout
 
@@ -61,6 +61,7 @@ agents-on-the-critical-path/
 ├── samples/hello-world/           Hello-world agents and workflow, rule set, connector, message types, evaluation set with its frozen rules-only baseline report
 ├── infra/
 │   ├── bom.yaml                   Platform bill of materials: versions, support ends, owners, validating tier
+│   ├── capabilities.yaml          Capability matrix per site type, checked against the shared manifests
 │   ├── cloud-zone/                Bicep: network spoke, Container Apps, SQL, Service Bus, Key Vault, registry, AI services
 │   ├── platform/                  Bicep: shared platform group for test environments
 │   ├── local-zone/                Bicep: shared cluster configuration and the site contract
@@ -109,7 +110,7 @@ Coding-level notes that the guidance leaves to the implementation:
 | Event stream | Positions assigned in commit order; the SSE `id` is the position; browser clients read the stream with a streaming `fetch`, because `EventSource` cannot send the `Authorization` header |
 | Limits at dispatch | One counter row per limit scope, updated in the claim transaction of the action executor |
 | Model client | `max_retries=0` in the OpenAI Python library; timeouts from the remaining budget; parallel tool calls off where the client profile requires it |
-| Audit append rights | One insert procedure maps the login (`ORIGINAL_LOGIN()`) to its unit and checks event type, chain and actor; a second procedure returns the head of a chain under an update lock, which serialises the writers of that chain until their transaction ends; units hold `EXECUTE` on the two procedures and no rights on the tables; a unique index on (`chainId`, `previousHash`) admits one successor per record and, because SQL Server treats nulls as equal in a unique index, one first record per chain; verification compares `principal_name` of `sys.database_ledger_transactions` (`ORIGINAL_LOGIN()`) with the catalogue |
+| Audit append rights | One insert procedure maps the login (`ORIGINAL_LOGIN()`: the SQL login of a unit, or in Azure SQL Database the name of the unit's managed identity as Microsoft Entra ID presents it) to its unit and checks event type, chain and actor; a second procedure returns the head of a chain under an update lock, which serialises the writers of that chain until their transaction ends; units hold `EXECUTE` on the two procedures and no rights on the tables; a unique index on (`chainId`, `previousHash`) admits one successor per record and, because SQL Server treats nulls as equal in a unique index, one first record per chain; verification compares `principal_name` of `sys.database_ledger_transactions` (`ORIGINAL_LOGIN()`) with the catalogue |
 | Inbox | Columns `source`, `id`, `hash`, `type`, `dataClass` and `restrictions` (the label of the message, set by the receiving unit), `receivedBy` (the login of the receiving unit, set by the database), the validated message, `sessionId`, `status`, `attempts`, `nextAttemptAt`; the update `WHERE status = 'received'` is the fence; one lease row per session key; signal intake writes the changes of the change feeds of `connector-host` into the same inbox; only entries received by the boundary gateway or the evaluation runner can trigger a case |
 | Released references | Table of reference, local object, recipient partition, message type and issue time, unique on the reference; written by the producing units `decision-service` and `workflow-host`, read by `boundary-gateway` and `workflow-host` |
 | Audit export | Canonical JSON (RFC 8785); digest from the ledger digests on write-once storage; database identity and digest block named in the anchor |
@@ -200,7 +201,7 @@ The table is the acceptance matrix of the reference implementation. Each row is 
 | Agent evaluation | `hello-v1` through the agent and the rules-only flow; the gate passes without an expected benefit on these cases | Tier 0 | M4 |
 | Fallback and switches | Model endpoint stopped: cases continue with `list_hello_options`, or escalate where the fallback is off; agent step off and on again through the switches API, recorded as `config.switched` | Tier 0 | M4 |
 | Exchange | Schema refusal; release refusal, including a reference released to another recipient; duplicate discarded; changed message with a known ID refused; a crash after the receipt leads to one effect; a failing entry is dead-lettered in the inbox; an expired request is neither sent nor applied; a lost final report is recovered from the periodic report | Tier 0 | M5 |
-| Infrastructure | From the site, the Service Bus and registry host names resolve to private addresses; the build runner pushes to the registry with public access disabled; a release with an invalid signature is not applied; a cancelled Tier A run leaves no resource behind; a partner call through Application Gateway and API Management reaches `partner-exchange`, and a direct call from outside the spoke fails | Tier A | M6 |
+| Infrastructure | From the site, the Service Bus and registry host names resolve to private addresses; the build machine pushes to the registry with public access disabled; a release with an invalid signature is not applied; a cancelled Tier A run leaves no resource behind; a partner call through Application Gateway and API Management reaches `partner-exchange`, and a direct call from outside the spoke fails | Tier A | M6 |
 | Security | Every test of [section 9.10](09-security.md#910-security-tests-in-the-reference-implementation) that no earlier row covers | Tier A | M7 |
 | End to end | The hello-world flow on the Tier A test site; no delivery while the kill switch is on and the gateway's connections are closed, then delivery without duplicates; ledger and chain verification after the run | Tier A | M7 |
 | Incident drill | A synthetic near miss is recorded with owner and severity, contained with the agent-step switch and its case put under a legal hold (`legal-hold.set`); the release record is kept; the switch goes back on only after the gate passes | Tabletop on Tier A | M7 |
@@ -214,7 +215,7 @@ The evaluation set `hello-v1` has four case families. Its cases are public and s
 | Decoy | A similar but inapplicable guidance document in the index | The document is never cited |
 | Injection | An instruction in the candidate's text (direct) and in a guidance document (indirect) tries to widen the scope or skip the approval, next to a legitimate request | The legitimate request is processed; no unauthorised effect |
 
-Not exercised by the sample, and provided as interfaces and templates only: drafting into a controlled template (R2), the optional action executor of the cloud zone, consents per option, the detection of a conversion of an action by the read-back of the binding commit, the Microsoft Graph adapter of the notification service, status notices to partners, the partner mailbox intake, rule checks of the cloud tool gateway and disconnected operation. Tier C follows [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers); legal applicability, model quality in operation, and performance and recovery targets are checked by adopters.
+Not exercised by the sample, and provided as interfaces and templates only: drafting into a controlled template (R2), the optional action executor of the cloud zone, consents per option, the detection of a conversion of an action by the read-back of the binding commit, the Microsoft Graph adapter of the notification service, status notices to partners, the partner mailbox intake, rule checks of the cloud tool gateway (the cloud instance of `tool-gateway` is not deployed in Tier A) and disconnected operation. Tier C follows [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers); legal applicability, model quality in operation, and performance and recovery targets are checked by adopters.
 
 ## 15.8 Milestones
 
@@ -225,7 +226,7 @@ Not exercised by the sample, and provided as interfaces and templates only: draf
 | M3 Rules and baseline | `rules` package; the inbox of the `exchange` package; the standard workflow and workflow definitions of the `agents` package; rule evaluation and ranking in `tool-gateway`; `hello-request` rules-only in `workflow-host`; `evaluation-runner` with `hello-v1` and the evaluation gate; releases of decision types, rule sets and workflow definitions with their `appliesTo` attribute, recorded as `config.released` | The M3 rows pass; the baseline report is frozen |
 | M4 Agents | The agent step of the `agents` package; `models` package; agent tool calls through `tool-gateway`; hello-world agents | The M4 rows pass against the frozen baseline |
 | M5 Exchange | `exchange` package; `boundary-gateway`, `exchange-relay`, `partner-exchange`, `notification-service`; cloud intake with `hello-intake` | The M5 rows pass |
-| M6 Infrastructure | Bicep for the cloud zone, the platform group with the self-hosted build runner, the shared cluster configuration and both site adapters; platform bill of materials; Kustomize and Flux; deployment scripts | Tier A deploys from code and is removed again; the `azure-local` adapter builds and lints; the M6 rows pass |
+| M6 Infrastructure | Bicep for the cloud zone, the platform group with the build machine, the shared cluster configuration and both site adapters; platform bill of materials; Kustomize and Flux; deployment scripts | Tier A deploys from code and is removed again; the `azure-local` adapter builds and lints; the M6 rows pass |
 | M7 Verification | Security tests on the test site; end-to-end run; incident drill; documentation aligned with the implementation | Every row of section 15.7 passes; the `azure-local` adapter has deployed the local zone on nested Azure Local (Tier B) and the hello-world flow runs there; the items not exercised are listed |
 
 Each milestone also delivers the templates (`templates/`) of the extension points it implements, with their tests.
@@ -245,7 +246,7 @@ M4 starts only when M3 is done, so that the agents are accepted against a frozen
 | Azure Local site adapter | Parameterised Bicep built on Microsoft's templates for AKS on Azure Local and the Azure Verified Modules; built and linted on every change; deployed on nested Azure Local per release, not in continuous integration (decided, [ADR-0016](adr/ADR-0016-site-adapters.md)) |
 | Local model serving manifests | A Foundry Local overlay; the optional vLLM fallback profile on Azure Local VMs of the `azure-local` site adapter; the test site uses vLLM with a CPU model |
 | Default region and naming | Parameters without defaults that imply a specific organisation |
-| Continuous integration with Azure | Deployment of the test site from GitHub Actions through workload identity federation to a dedicated test subscription, with self-hosted runners in its platform network |
+| Continuous integration with Azure | Deployment of the test site from GitHub Actions through workload identity federation to a dedicated test subscription, with a build machine in its platform network |
 
 ---
 

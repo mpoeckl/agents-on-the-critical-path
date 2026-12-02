@@ -46,6 +46,21 @@ M3 adds the following operational-store permissions:
   Migration `0020` adds the read of recorded run outcomes required for retries.
   Migration `0019` adds the tool gateway's read of recorded run labels.
 
+M4 migrations `0021` to `0025` add the agent-specific rights:
+
+- `0021` gives `tool-gateway` read, insert and update rights on `ops.run_budget_use`
+  so tool calls and exhausted budgets remain bound to the run across token renewal.
+- `0022` creates `retrieval.segment`, including source versions, segment order,
+  access labels, text, embeddings and embedding-model name; `tool-gateway` owns
+  segment reads, writes and removals.
+- `0023` creates `retrieval.feed_position`; `tool-gateway` reads and advances the
+  position only after indexing the complete change batch.
+- `0024` lets `workflow-host` and `evaluation-runner` read their case triggers and
+  run start times for execution.
+- `0025` registers `evaluation-runner` as a writer for its `model.called`,
+  `model.changed`, `budget.exhausted`, `output.invalid` and `citations.failed`
+  audit events.
+
 Commands lock the case row first and the decision row second with `UPDLOCK,
 HOLDLOCK`, retaining both locks until the state change, audit records and events
 commit together. The event sequencer uses an exclusive application lock to assign

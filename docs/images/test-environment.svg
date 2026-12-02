@@ -17,8 +17,8 @@
 <text x="58.0" y="189.0" font-size="10.5" fill="#52606D" text-anchor="start">cloud site adapter: same manifests and cluster configuration as Azure Local; only the site adapter differs</text>
 <rect x="58.0" y="202.0" width="280.0" height="88.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="198.0" y="234.9" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Arc agents and extensions</text>
-<text x="198.0" y="251.9" font-size="10" fill="#52606D" text-anchor="middle">Flux, Azure Policy, Azure Monitor; gateway certificate</text>
-<text x="198.0" y="264.9" font-size="10" fill="#52606D" text-anchor="middle">credential as in production</text>
+<text x="198.0" y="251.9" font-size="10" fill="#52606D" text-anchor="middle">Flux, Azure Policy, Azure Monitor; gateway certificate, or</text>
+<text x="198.0" y="264.9" font-size="10" fill="#52606D" text-anchor="middle">workload identity where no application can be registered</text>
 <rect x="350.0" y="202.0" width="280.0" height="88.0" rx="7" fill="#fff" stroke="#0B6E4F" stroke-width="1.2"/>
 <text x="490.0" y="228.4" font-size="11.5" fill="#0B6E4F" text-anchor="middle" font-weight="bold">Deployment units</text>
 <text x="490.0" y="245.4" font-size="10" fill="#52606D" text-anchor="middle">decision-service, workflow-host, tool-gateway,</text>
@@ -61,7 +61,7 @@
 <text x="880.0" y="129.0" font-size="11" fill="#52606D" text-anchor="start">Platform network with the private endpoints; peered with the site network</text>
 <rect x="886.0" y="140.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
 <text x="1026.0" y="168.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Service Bus Premium</text>
-<text x="1026.0" y="185.4" font-size="10" fill="#52606D" text-anchor="middle">private endpoint; one namespace, queues per run</text>
+<text x="1026.0" y="185.4" font-size="10" fill="#52606D" text-anchor="middle">private endpoint; one namespace; exchange queues</text>
 <rect x="1176.0" y="140.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
 <text x="1316.0" y="168.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Key Vault</text>
 <text x="1316.0" y="185.4" font-size="10" fill="#52606D" text-anchor="middle">private endpoint; test credentials only</text>
@@ -70,8 +70,8 @@
 <text x="1026.0" y="256.9" font-size="10" fill="#52606D" text-anchor="middle">private link zones; inbound endpoint is the site's DNS</text>
 <text x="1026.0" y="269.9" font-size="10" fill="#52606D" text-anchor="middle">server</text>
 <rect x="1176.0" y="218.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
-<text x="1316.0" y="246.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Container Registry and runner</text>
-<text x="1316.0" y="263.4" font-size="10" fill="#52606D" text-anchor="middle">Premium; private endpoint; self-hosted build runner</text>
+<text x="1316.0" y="246.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Container Registry and build machine</text>
+<text x="1316.0" y="263.4" font-size="10" fill="#52606D" text-anchor="middle">Premium; private endpoint; one build at a time</text>
 <rect x="886.0" y="296.0" width="280.0" height="66.0" rx="7" fill="#fff" stroke="#5B3E96" stroke-width="1.2"/>
 <text x="1026.0" y="324.4" font-size="11.5" fill="#5B3E96" text-anchor="middle" font-weight="bold">Azure Firewall (optional)</text>
 <text x="1026.0" y="341.4" font-size="10" fill="#52606D" text-anchor="middle">explicit proxy for network-fidelity runs</text>
@@ -85,8 +85,8 @@
 <text x="880.0" y="463.0" font-size="11" fill="#52606D" text-anchor="start">partner path through Application Gateway and API Management</text>
 <rect x="886.0" y="474.0" width="280.0" height="104.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
 <text x="1026.0" y="514.9" font-size="11.5" fill="#0F62AE" text-anchor="middle" font-weight="bold">Container Apps environment</text>
-<text x="1026.0" y="531.9" font-size="10" fill="#52606D" text-anchor="middle">partner-exchange, workflow-host, tool-gateway,</text>
-<text x="1026.0" y="544.9" font-size="10" fill="#52606D" text-anchor="middle">exchange-relay, notification-service</text>
+<text x="1026.0" y="531.9" font-size="10" fill="#52606D" text-anchor="middle">partner-exchange, workflow-host, exchange-relay,</text>
+<text x="1026.0" y="544.9" font-size="10" fill="#52606D" text-anchor="middle">notification-service</text>
 <rect x="1176.0" y="474.0" width="280.0" height="104.0" rx="7" fill="#fff" stroke="#0F62AE" stroke-width="1.2"/>
 <text x="1316.0" y="521.4" font-size="11.5" fill="#0F62AE" text-anchor="middle" font-weight="bold">Azure SQL Database</text>
 <text x="1316.0" y="538.4" font-size="10" fill="#52606D" text-anchor="middle">exchange store; private endpoint</text>

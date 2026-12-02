@@ -34,6 +34,7 @@ def agent_configuration(tmp_path: Path) -> Path:
     """Create the issue's bounded agent and workflow without changing repository config."""
     configuration = tmp_path / "config"
     shutil.copytree(ROOT / "config", configuration)
+    (configuration / "workflows" / "hello-request-3.yaml").unlink()
     (configuration / "agents" / "test-explorer-1.yaml").write_text(
         """agent: test-explorer
 version: 1

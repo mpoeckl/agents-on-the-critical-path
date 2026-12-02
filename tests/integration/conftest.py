@@ -1,18 +1,21 @@
 """Provide isolated Tier 0 resources for integration tests (section 12.4)."""
 
 import importlib.util
+import json
 import os
 import secrets
 import shutil
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import patch
 from uuid import uuid4
 
+import jwt
 import mssql_python
 import pytest
 from azure.servicebus import ServiceBusClient
@@ -34,8 +37,13 @@ from critical_path.models import (
 )
 from critical_path.rules.releases import load_rule_sets
 from critical_path.security.run_tokens import LocalRunTokenKeys
+from cryptography.hazmat.primitives.asymmetric.rsa import (
+    RSAPrivateKey,
+    generate_private_key,
+)
 from decision_service.app import create as create_decision_service_app
 from fastapi.testclient import TestClient
+from jwt import PyJWK
 from tool_gateway.app import create as create_tool_gateway_app
 
 from tests.integration.decision_test_support import ConnectorServiceValidator, UnitServiceValidator
@@ -64,6 +72,58 @@ EMULATOR_CONNECTION = (
     "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;"
     "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
 )
+
+
+class _PartnerTokenKeySource:
+    def __init__(self, key: PyJWK) -> None:
+        self._key = key
+
+    def get_key(self, key_id: str) -> PyJWK | None:
+        return self._key if key_id == "partner-test-key" else None
+
+
+@dataclass(frozen=True)
+class PartnerTokens:
+    """Provide app-only partner tokens for section 9.10 integration tests."""
+
+    private_key: RSAPrivateKey
+    issuer: str
+    audience: str
+    key_source: _PartnerTokenKeySource
+
+    def token(self, client_application: str, roles: list[str], **claims: Any) -> str:
+        """Sign a token with replaceable claims for the partner API tests."""
+        now = int(datetime.now(UTC).timestamp())
+        payload: dict[str, Any] = {
+            "iss": self.issuer,
+            "aud": self.audience,
+            "exp": now + 300,
+            "nbf": now - 1,
+            "idtyp": "app",
+            "azp": client_application,
+            "roles": roles,
+        }
+        payload.update(claims)
+        return jwt.encode(
+            payload,
+            self.private_key,
+            algorithm="RS256",
+            headers={"kid": "partner-test-key"},
+        )
+
+
+@pytest.fixture(scope="session")
+def partner_tokens() -> PartnerTokens:
+    """Create the session signing key and issuer for partner API tests."""
+    private_key = generate_private_key(public_exponent=65537, key_size=2048)
+    public_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key()))
+    public_jwk.update({"kid": "partner-test-key", "use": "sig", "alg": "RS256"})
+    return PartnerTokens(
+        private_key=private_key,
+        issuer="https://partner-test.example.test/issuer",
+        audience="https://partner-test.example.test/api",
+        key_source=_PartnerTokenKeySource(PyJWK.from_dict(public_jwk)),
+    )
 
 
 @pytest.fixture(scope="session")
@@ -110,6 +170,7 @@ def rules_only_configuration(tmp_path_factory: pytest.TempPathFactory) -> Path:
     config = tmp_path_factory.mktemp("rules-only-config") / "config"
     shutil.copytree(root / "config", config)
     (config / "workflows" / "hello-request-2.yaml").unlink()
+    (config / "workflows" / "hello-request-3.yaml").unlink()
     return config
 
 
@@ -130,6 +191,8 @@ def workflow_services(
             unit: str,
             configuration_directory: Path | None = None,
             model: ScriptedModel | Literal["inner-loop"] | None = None,
+            *,
+            trace_path: Path | None = None,
         ) -> WorkflowServices:
             config_root = configuration_directory or rules_only_configuration
             environment = {
@@ -154,7 +217,19 @@ def workflow_services(
                         stack.callback(embedding_client.close)
                         kwargs["embedding_model"] = embedding_client
                         role = roles["reasoning"]
-                        chat_client = create_chat_model(role, profiles[role.profile])
+                        if trace_path is not None:
+                            from tests.integration.model_trace import (
+                                current_run_label,
+                                traced_http_client,
+                            )
+
+                            traced_client = traced_http_client(trace_path, current_run_label)
+                            stack.callback(traced_client.close)
+                            chat_client = create_chat_model(
+                                role, profiles[role.profile], http_client=traced_client
+                            )
+                        else:
+                            chat_client = create_chat_model(role, profiles[role.profile])
                         stack.callback(chat_client.close)
                         model_clients["reasoning"] = (
                             chat_client,
@@ -162,6 +237,15 @@ def workflow_services(
                         )
                     else:
                         http_client = model.client()
+                        if trace_path is not None:
+                            from tests.integration.model_trace import (
+                                current_run_label,
+                                trace_response,
+                            )
+
+                            http_client.event_hooks["response"].append(
+                                trace_response(trace_path, current_run_label)
+                            )
                         stack.callback(http_client.close)
                         kwargs["embedding_model"] = create_embedding_model(
                             role, profiles[role.profile], http_client=http_client

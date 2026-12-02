@@ -47,6 +47,39 @@ def _load(tmp_path: Path, config: dict[str, Any]) -> dict[str, ModelRole]:
     return load_model_roles(tmp_path, zone="local", environment="inner-loop")
 
 
+def test_temperature_defaults_to_unset(tmp_path: Path) -> None:
+    config = _configuration(tmp_path)
+    assert _load(tmp_path, config)["reasoning"].temperature is None
+
+
+@pytest.mark.parametrize("temperature", [0, 0.7, 2])
+def test_loads_chat_temperature(tmp_path: Path, temperature: float) -> None:
+    config = _configuration(tmp_path)
+    config["roles"]["reasoning"]["limits"]["temperature"] = temperature
+    assert _load(tmp_path, config)["reasoning"].temperature == temperature
+
+
+@pytest.mark.parametrize("temperature", [-0.1, 2.1, True, "0.7", None, float("nan"), float("inf")])
+def test_refuses_invalid_temperature(tmp_path: Path, temperature: Any) -> None:
+    config = _configuration(tmp_path)
+    config["roles"]["reasoning"]["limits"]["temperature"] = temperature
+    with pytest.raises(ValueError, match="^Invalid model role bounds$"):
+        _load(tmp_path, config)
+
+
+@pytest.mark.parametrize("temperature", [0, 0.7, 2, None])
+def test_refuses_embedding_temperature(tmp_path: Path, temperature: float | None) -> None:
+    config = _configuration(tmp_path)
+    config["roles"]["embedding"] = {
+        **config["roles"].pop("reasoning"),
+        "profile": "embedding",
+        "dimensions": 3,
+    }
+    config["roles"]["embedding"]["limits"]["temperature"] = temperature
+    with pytest.raises(ValueError, match="^Invalid model role bounds$"):
+        _load(tmp_path, config)
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
