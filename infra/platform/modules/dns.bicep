@@ -23,7 +23,8 @@ var zones = [
 
 module privateDnsZone 'br/public:avm/res/network/private-dns-zone:0.8.1' = [
   for zone in zones: {
-    name: 'platform-private-dns-${replace(zone, '.', '-')}-${suffix}'
+    // Nested deployment names are limited to 64 characters; the zone name comes last.
+    name: take('pdns-${suffix}-${replace(zone, '.', '-')}', 64)
     params: {
       enableTelemetry: false
       location: 'global'
