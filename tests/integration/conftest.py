@@ -42,6 +42,7 @@ from tests.model_double import ScriptedModel
 
 ENV_FILE = Path(__file__).resolve().parents[2] / "deploy" / "inner-loop" / ".env"
 MIGRATION_DIRECTORY = Path(__file__).resolve().parents[2] / "db" / "local"
+CLOUD_MIGRATION_DIRECTORY = Path(__file__).resolve().parents[2] / "db" / "cloud"
 WRITING_UNITS = (
     "workflow-host",
     "tool-gateway",
@@ -50,6 +51,12 @@ WRITING_UNITS = (
     "boundary-gateway",
     "retention-job",
     "evaluation-runner",
+)
+CLOUD_WRITING_UNITS = (
+    "exchange-relay",
+    "partner-exchange",
+    "workflow-host",
+    "notification-service",
 )
 EMULATOR_CONNECTION = (
     "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;"
@@ -336,6 +343,90 @@ def decision_log_writers(
     }
     server = connect_sql(inner_loop_settings, "master", autocommit=True)
     database = connect_sql(inner_loop_settings, inner_loop_database, autocommit=True)
+    created_logins: list[str] = []
+    created_users: list[str] = []
+    try:
+        for unit, (login, password) in credentials.items():
+            escaped_password = password.replace("'", "''")
+            server.cursor().execute(
+                f"CREATE LOGIN [{login}] WITH PASSWORD = '{escaped_password}', CHECK_POLICY = OFF"
+            )
+            created_logins.append(login)
+            database.cursor().execute(f"CREATE USER [{login}] FOR LOGIN [{login}]")
+            created_users.append(login)
+            database.cursor().execute(f"ALTER ROLE [{unit}] ADD MEMBER [{login}]")
+            database.cursor().execute(
+                "INSERT INTO log.unit_principal (login_name, unit) VALUES (?, ?)",
+                login,
+                unit,
+            )
+        yield credentials
+    finally:
+        for login in created_users:
+            database.cursor().execute(f"DROP USER [{login}]")
+        for login in created_logins:
+            for attempt in range(20):
+                sessions = (
+                    server.cursor()
+                    .execute(
+                        "SELECT session_id FROM sys.dm_exec_sessions "
+                        "WHERE login_name = ? AND session_id <> @@SPID",
+                        login,
+                    )
+                    .fetchall()
+                )
+                for (session_id,) in sessions:
+                    server.cursor().execute(f"KILL {int(session_id)}")
+                try:
+                    server.cursor().execute(f"DROP LOGIN [{login}]")
+                    break
+                except mssql_python.Error as error:
+                    if "currently logged in" not in str(error) or attempt == 19:
+                        raise
+                    time.sleep(0.1)
+        database.close()
+        server.close()
+
+
+@pytest.fixture(scope="session")
+def cloud_database(inner_loop_settings: dict[str, str]) -> Iterator[str]:
+    """Create an isolated cloud database for sections 3.2 and 6.2."""
+    name = f"inner_loop_cloud_{uuid4().hex}"
+    connection = connect_sql(inner_loop_settings, "master", autocommit=True)
+    try:
+        connection.cursor().execute(f"CREATE DATABASE [{name}]")
+        connection.cursor().execute(f"ALTER DATABASE [{name}] SET ALLOW_SNAPSHOT_ISOLATION ON")
+    except Exception:
+        connection.close()
+        raise
+    try:
+        migration_connection = connect_sql(inner_loop_settings, name)
+        try:
+            apply_migrations(migration_connection, CLOUD_MIGRATION_DIRECTORY)  # type: ignore[arg-type]
+        finally:
+            migration_connection.close()
+        yield name
+    finally:
+        try:
+            connection.cursor().execute(
+                f"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
+            )
+            connection.cursor().execute(f"DROP DATABASE [{name}]")
+        finally:
+            connection.close()
+
+
+@pytest.fixture(scope="session")
+def cloud_unit_logins(
+    inner_loop_settings: dict[str, str], cloud_database: str
+) -> Iterator[dict[str, tuple[str, str]]]:
+    """Create one isolated SQL login for each cloud audit-writing unit."""
+    credentials = {
+        unit: (f"cp_{uuid4().hex[:12]}_cloud_{unit}", secrets.token_urlsafe(32))
+        for unit in CLOUD_WRITING_UNITS
+    }
+    server = connect_sql(inner_loop_settings, "master", autocommit=True)
+    database = connect_sql(inner_loop_settings, cloud_database, autocommit=True)
     created_logins: list[str] = []
     created_users: list[str] = []
     try:
@@ -718,6 +809,23 @@ def sql_connections(
 
 
 @pytest.fixture
+def cloud_admin_sql_connections(
+    inner_loop_settings: dict[str, str], cloud_database: str
+) -> Iterator[Callable[[], mssql_python.Connection]]:
+    """Provide administrative connections for cloud ledger assertions."""
+    connections: list[mssql_python.Connection] = []
+
+    def create() -> mssql_python.Connection:
+        connection = connect_sql(inner_loop_settings, cloud_database)
+        connections.append(connection)
+        return connection
+
+    yield create
+    for connection in connections:
+        connection.close()
+
+
+@pytest.fixture
 def verifier_sql_connection(
     inner_loop_settings: dict[str, str],
     inner_loop_database: str,
@@ -794,6 +902,37 @@ def unit_sql_connections(
 
     factories = {
         unit: factory(login, password) for unit, (login, password) in decision_log_writers.items()
+    }
+    yield factories
+    for connection in connections:
+        connection.close()
+
+
+@pytest.fixture
+def cloud_sql_connections(
+    inner_loop_settings: dict[str, str],
+    cloud_database: str,
+    cloud_unit_logins: dict[str, tuple[str, str]],
+) -> Iterator[dict[str, Callable[[], mssql_python.Connection]]]:
+    """Provide transaction-scoped connection factories for each cloud unit."""
+    connections: list[mssql_python.Connection] = []
+
+    def factory(login: str, password: str) -> Callable[[], mssql_python.Connection]:
+        def create() -> mssql_python.Connection:
+            connection = connect_sql(
+                inner_loop_settings,
+                cloud_database,
+                False,
+                login,
+                password,
+            )
+            connections.append(connection)
+            return connection
+
+        return create
+
+    factories = {
+        unit: factory(login, password) for unit, (login, password) in cloud_unit_logins.items()
     }
     yield factories
     for connection in connections:
