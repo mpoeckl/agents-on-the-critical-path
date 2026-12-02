@@ -244,7 +244,7 @@ def test_only_documented_roles_and_bindings_are_rendered(cloud: list[dict[str, A
             "apiGroups": [""],
             "resources": ["services/proxy"],
             "resourceNames": ["model-reasoning", "model-embedding"],
-            "verbs": ["get"],
+            "verbs": ["get", "create"],
         }
     ]
     role_bindings = by_kind(cloud, "RoleBinding")

@@ -37,9 +37,11 @@ namespaces. Only `decision-service`, `tool-gateway` and `connector-host`
 receive the `system:auth-delegator` ClusterRoleBinding in the shared source;
 the cloud model proxy receives its own binding.
 
-The cloud `model-serving` Role `model-caller` allows `get` on
-`services/proxy` only for `model-reasoning` and `model-embedding`. It is bound
-to `workflow-host`, `tool-gateway`, `evaluation-runner` and `tier-a-tests`.
+The cloud `model-serving` Role `model-caller` allows `get` and `create` on
+`services/proxy` only for `model-reasoning` and `model-embedding`: the
+authenticating proxy of the model services derives the verb from the HTTP
+method (`GET` is `get`, `POST` is `create`), and model calls use `POST`. It is
+bound to `workflow-host`, `tool-gateway`, `evaluation-runner` and `tier-a-tests`.
 Service pods do not mount the Kubernetes API token by default. Workload
 manifests project only the audience-bound tokens of services they call, as
 required by [section 9.2](../../docs/09-security.md#92-identities).
