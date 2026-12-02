@@ -1,14 +1,6 @@
 zone: cloud
 environment: inner-loop
 roles:
-  reasoning:
-    endpoint: http://127.0.0.1:11434/v1
-    model: qwen2.5:7b-instruct
-    authentication: none
-    profile: chat-tools-structured-v1
-    dataClasses: [DC1, DC2]
-    limits: {timeoutSeconds: 60, maxOutputTokens: 512, temperature: 0}
-    prices: {inputPerMillion: 0, outputPerMillion: 0}
   extraction:
     endpoint: http://127.0.0.1:11434/v1
     model: qwen2.5:7b-instruct
