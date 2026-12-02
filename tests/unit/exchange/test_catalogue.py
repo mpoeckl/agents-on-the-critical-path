@@ -46,6 +46,18 @@ def test_repository_catalogue_loads_types_queues_and_sessions() -> None:
         catalogue.type("org.example.exchange.unknown.v1")
 
 
+def test_message_types_preserve_catalogue_order(tmp_path: Path) -> None:
+    config = _load_config()
+    config["messageTypes"].reverse()
+    path = tmp_path / "message-types.yaml"
+    _write_catalogue(path, config)
+    catalogue = load_message_types(path, CONTRACTS)
+
+    types = catalogue.message_types()
+    assert isinstance(types, tuple)
+    assert types == tuple(catalogue.type(entry["type"]) for entry in config["messageTypes"])
+
+
 @pytest.mark.parametrize(
     "mutate",
     [

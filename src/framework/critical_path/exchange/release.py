@@ -264,7 +264,7 @@ def load_release_contracts(
                 raise ValueError
             contracts[contract.reference] = contract
         outbound = [
-            item for item in catalogue._types.values() if item.direction == "local-to-cloud"
+            item for item in catalogue.message_types() if item.direction == "local-to-cloud"
         ]
         if set(contracts) != {item.release_contract for item in outbound} or any(
             item.release_contract is None
