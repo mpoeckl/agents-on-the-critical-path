@@ -31,9 +31,11 @@ The gateway runs three independent workers:
 - Report processing drains available cloud reports, then calls `mark_unmatched`
   once per pass. Requests still unmatched beyond the configured horizon become
   `action.unknown`. The framework appends reported transitions once, with their
-  original actor and time. The workflow host, not this worker, validates candidate
-  entries through its tool gateway and opens cases. Candidate intake can pause
-  while the gateway continues receiving into the inbox.
+  original actor and time. The sample `partner-report` type carries these action
+  transitions and periodic state, not candidate content. The workflow host, not
+  this worker, validates candidate entries through its tool gateway and opens
+  cases. Candidate intake can pause while the gateway continues receiving into
+  the inbox.
 
 Inbox effects, audit records and final status commit together, fenced on
 `received`. Failed processing retries with back-off; the configured attempt limit
