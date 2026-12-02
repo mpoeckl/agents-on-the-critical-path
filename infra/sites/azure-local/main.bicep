@@ -212,28 +212,33 @@ module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-i
   }
 }
 
-module arcNetworking 'br/public:avm/res/kubernetes-configuration/extension:0.4.0' = {
-  name: 'azureLocalArcNetworking'
-  params: {
-    name: 'arcnetworking'
-    clusterName: 'aks-${namePrefix}'
-    clusterType: 'connectedCluster'
-    location: location
+resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
+  name: 'aks-${namePrefix}'
+}
+
+// The extension AVM does not expose an explicit autoUpgradeMinorVersion setting.
+resource arcNetworking 'Microsoft.KubernetesConfiguration/extensions@2024-11-01' = {
+  scope: connectedCluster
+  name: 'arcnetworking'
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
     extensionType: 'microsoft.arcnetworking'
+    autoUpgradeMinorVersion: false
     version: arcNetworkingExtensionVersion
-    releaseNamespace: 'kube-system'
+    scope: {
+      cluster: {
+        releaseNamespace: 'kube-system'
+      }
+    }
     configurationSettings: {
       k8sRuntimeFpaObjectId: k8sRuntimeFpaObjectId
     }
-    enableTelemetry: false
   }
   dependsOn: [
     cluster
   ]
-}
-
-resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
-  name: 'aks-${namePrefix}'
 }
 
 // No Azure Verified Module exists for Kubernetes Runtime load balancers.
@@ -399,5 +404,5 @@ module clusterConfiguration '../../local-zone/main.bicep' = {
 }
 
 output clusterResourceId string = connectedCluster.id
-output extensionNames array = concat([arcNetworking.outputs.name, sqlExtension.outputs.name], clusterConfiguration.outputs.extensionNames)
+output extensionNames array = concat([arcNetworking.name, sqlExtension.outputs.name], clusterConfiguration.outputs.extensionNames)
 output fluxConfigurationNames array = clusterConfiguration.outputs.fluxConfigurationNames

@@ -121,8 +121,9 @@ def test_network_and_cluster(template: dict[str, Any]) -> None:
 
 
 def test_networking_and_sql(template: dict[str, Any]) -> None:
-    network = _module_params(template, "arcNetworking")
+    network = template["resources"]["arcNetworking"]["properties"]
     assert network["extensionType"] == "microsoft.arcnetworking"
+    assert network["autoUpgradeMinorVersion"] is False
     assert network["version"] == "[parameters('arcNetworkingExtensionVersion')]"
     assert template["parameters"]["arcNetworkingExtensionVersion"]["minLength"] == 1
     assert network["configurationSettings"]["k8sRuntimeFpaObjectId"] == (

@@ -98,7 +98,6 @@ the linked module changelogs identify each version:
 | Logical network | [0.3.1](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/logical-network/0.3.1/avm/res/azure-stack-hci/logical-network/CHANGELOG.md) |
 | Provisioned cluster instance | [0.2.1](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-container-service/provisioned-cluster-instance/0.2.1/avm/res/hybrid-container-service/provisioned-cluster-instance/CHANGELOG.md); includes connected cluster 0.1.1 |
 | Network interface | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/network-interface/0.2.0/avm/res/azure-stack-hci/network-interface/CHANGELOG.md) |
-| Kubernetes extension | [0.4.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/kubernetes-configuration/extension/0.4.0/avm/res/kubernetes-configuration/extension/CHANGELOG.md) |
 | Arc machine extension | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-compute/machine/extension/0.2.0/avm/res/hybrid-compute/machine/extension/CHANGELOG.md) |
 
 The SQL Server extension publisher `Microsoft.AzureData`, type
@@ -109,6 +108,9 @@ The VM instance and Arc machine use raw resources because the
 emits an `adminPassword` property even when unset. The template supplies no
 password credential and explicitly sets `disablePasswordAuthentication` to
 enforce SSH key authentication.
+The MetalLB extension also uses a raw resource to set
+`autoUpgradeMinorVersion` explicitly; the extension module derives that
+setting from its version parameter rather than exposing it.
 
 ## Deployment and validation
 
