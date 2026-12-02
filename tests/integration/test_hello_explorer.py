@@ -103,6 +103,7 @@ def _index_guidance(
     guidance_restrictions: tuple[str, ...] = (),
     record_class: int = 1,
     record_restrictions: tuple[str, ...] = (),
+    options: tuple[tuple[str, int], ...] = (("OPT-1", 6), ("OPT-2", 9), ("OPT-3", 12)),
 ) -> None:
     seed_hello_record(
         sql_connections,
@@ -110,6 +111,7 @@ def _index_guidance(
         unit=unit,
         data_class=record_class,
         restrictions=record_restrictions,
+        options=options,
     )
     seed_guidance_document(
         sql_connections,
@@ -399,6 +401,82 @@ def test_hello_explorer_submits_ranked_cited_proposal(
                 assert excerpt.content["version"] == citation["version"]
         finally:
             connection.close()
+    finally:
+        _cleanup(
+            subject,
+            guidance_id,
+            sql_connections=sql_connections,
+            tool_gateway_connections=tool_gateway_sql_connections,
+        )
+
+
+@pytest.mark.parametrize(
+    ("second_effort", "outcome"), [(6, "proposal"), (12, "no-supported-option")]
+)
+def test_second_round_reranks_all_nominations(
+    second_effort: int,
+    outcome: str,
+    workflow_services: Callable[..., WorkflowServices],
+    unit_sql_connections: Connections,
+    sql_connections: Callable[[], mssql_python.Connection],
+    tool_gateway_sql_connections: Callable[[], mssql_python.Connection],
+    connector_client_for: Callable[[str], ConnectorClient],
+) -> None:
+    model = ScriptedModel()
+    services = workflow_services("workflow-host", REPOSITORY_CONFIGURATION, model)
+    subject, guidance_id = f"explorer:{uuid4().hex}", f"guidance:{uuid4().hex}"
+    unit, source = f"unit-{uuid4().hex}", f"urn:test:rerank:{uuid4().hex}"
+    _index_guidance(
+        model=model,
+        subject=subject,
+        guidance_id=guidance_id,
+        unit=unit,
+        sql_connections=sql_connections,
+        tool_gateway_connections=tool_gateway_sql_connections,
+        connector=connector_client_for("tool-gateway"),
+        options=(("OPT-1", 12), ("OPT-2", second_effort)),
+    )
+    nomination = lambda option: Content(  # noqa: E731
+        json.dumps(
+            {"kind": "nomination", "candidates": [{"optionId": option, "sources": [subject]}]}
+        )
+    )
+    model.queue(
+        Content("ready"),
+        nomination("OPT-1"),
+        nomination("OPT-2"),
+        Content(
+            json.dumps(
+                {
+                    "kind": "explanation",
+                    "rationales": [
+                        {
+                            "optionId": option,
+                            "text": "Uses {{value:effortHours}}.",
+                            "citations": [subject],
+                        }
+                        for option in ("OPT-1", "OPT-2")
+                    ],
+                }
+            )
+        ),
+    )
+    try:
+        case_id, run_id, _ = _process(
+            services,
+            units=unit_sql_connections,
+            source=source,
+            subject=subject,
+            now=datetime.now(UTC),
+        )
+        events = _events(sql_connections, case_id)
+        assert ("run.completed", outcome) in events
+        assert sum(event == "rules.evaluated" for event, _ in events) == 2
+        options = {item["optionId"]: item for item in _proposal(sql_connections, run_id)["options"]}
+        assert set(options) == {"OPT-1", "OPT-2"}
+        assert options["OPT-1"]["feasible"] is False
+        assert options["OPT-2"]["feasible"] is (outcome == "proposal")
+        assert options["OPT-2"]["rank"] == (1 if outcome == "proposal" else None)
     finally:
         _cleanup(
             subject,
