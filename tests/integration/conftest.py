@@ -20,6 +20,7 @@ from connector_host.sample import SqlReadConnector
 from critical_path.agents.definitions import load_workflow_definitions
 from critical_path.agents.gateway import ToolGatewayClient
 from critical_path.agents.registration import RunRegistrationClient
+from critical_path.agents.specifications import load_agent_specifications, load_tool_manifests
 from critical_path.connectors import ConnectorClient
 from critical_path.core.migrations import apply_migrations
 from critical_path.decisions.config import load_decision_types
@@ -106,13 +107,28 @@ def workflow_services(
                 "CONTRACTS_DIRECTORY": str(contracts),
             }
             with patch.dict(os.environ, environment):
+                decision_types = load_decision_types(config_root / "decision-types", contracts)
+                manifests = load_tool_manifests(config_root / "tools" / "manifests.yaml")
+                agents = load_agent_specifications(
+                    config_root / "agents",
+                    contracts_directory=contracts / "agents",
+                    manifests=manifests,
+                )
+                rule_sets = load_rule_sets(config_root / "rule-sets")
+                definitions = load_workflow_definitions(
+                    config_root / "workflows",
+                    decision_types=decision_types,
+                    rule_sets=rule_sets,
+                    tools=manifests.tools,
+                    agents=agents,
+                )
                 decision_app = create_decision_service_app()
                 decision_app.state.connection_factory = unit_sql_connections["decision-service"]
                 decision_app.state.service_validator = UnitServiceValidator()
                 decision_app.state.run_token_keys = run_token_keys
-                decision_app.state.decision_types = load_decision_types(
-                    config_root / "decision-types", contracts
-                )
+                decision_app.state.decision_types = decision_types
+                decision_app.state.workflows = definitions
+                decision_app.state.agents = agents
                 decision_app.state.contracts_dir = contracts
                 decision_test_client = TestClient(decision_app, base_url="https://decision-service")
                 stack.callback(decision_test_client.close)
@@ -140,14 +156,9 @@ def workflow_services(
             return WorkflowServices(
                 registration=registration,
                 gateway=gateway,
-                decision_types=load_decision_types(config_root / "decision-types", contracts),
-                rule_sets=load_rule_sets(config_root / "rule-sets"),
-                definitions=load_workflow_definitions(
-                    config_root / "workflows",
-                    decision_types=load_decision_types(config_root / "decision-types", contracts),
-                    rule_sets=load_rule_sets(config_root / "rule-sets"),
-                    tools=gateway_app.state.tools,
-                ),
+                decision_types=decision_types,
+                rule_sets=rule_sets,
+                definitions=definitions,
                 connection_factory=unit_sql_connections[unit],
             )
 

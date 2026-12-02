@@ -109,6 +109,29 @@ def _json(value: object) -> str:
     return canonical_json(value).decode("utf-8")
 
 
+def _validate_agent_versions(
+    agent: object,
+    versions: Mapping[str, Any],
+    agents: Mapping[tuple[str, int], object] | None,
+) -> None:
+    if agent is None:
+        if "prompt" in versions or "model" in versions:
+            raise ContentFreeError("validation")
+        return
+    if agents is None:
+        raise ContentFreeError("validation")
+    agent_name, separator, agent_version = str(agent).rpartition("@")
+    if not separator or not agent_version.isdecimal():
+        raise ContentFreeError("validation")
+    specification = agents.get((agent_name, int(agent_version)))
+    if (
+        specification is None
+        or str(agent) != f"{agent_name}@{int(agent_version)}"
+        or getattr(specification, "prompt", None) != versions.get("prompt")
+    ):
+        raise ContentFreeError("validation")
+
+
 def submit(
     connection: Connection,
     *,
@@ -119,6 +142,7 @@ def submit(
     writer: AuditWriter,
     clock: Clock,
     cancellations: ActionCancellations,
+    agents: Mapping[tuple[str, int], object] | None = None,
 ) -> dict[str, Any]:
     """Submit one version per latest run atomically under sections 4.4 and 5.2."""
     try:
@@ -131,6 +155,7 @@ def submit(
             writer,
             clock,
             cancellations,
+            agents,
         )
         connection.commit()
         return result
@@ -148,6 +173,7 @@ def _submit(
     writer: AuditWriter,
     clock: Clock,
     cancellations: ActionCancellations,
+    agents: Mapping[tuple[str, int], object] | None = None,
 ) -> dict[str, Any]:
     run = cursor.execute(
         "SELECT case_id, decision_type, decision_id, workflow, agent "
@@ -211,6 +237,7 @@ def _submit(
     if switches.get(cursor, current_config, lock=True).suspended:
         raise ContentFreeError("refused:suspended")
     if existing is not None:
+        _validate_agent_versions(agent, versions, agents)
         stored = evidence.get(cursor, str(existing[1]))
         if stored is None or not isinstance(stored.content, dict):
             raise ContentFreeError("not-found")
@@ -225,6 +252,7 @@ def _submit(
     label = _label(cursor, run_id)
     if label is None:
         raise ContentFreeError("refused:unlabelled-run")
+    _validate_agent_versions(agent, versions, agents)
 
     now = clock.now()
     if decision_id is None:

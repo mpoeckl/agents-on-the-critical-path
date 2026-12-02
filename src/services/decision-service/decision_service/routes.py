@@ -14,6 +14,8 @@ from urllib.parse import urlencode
 
 import yaml  # type: ignore[import-untyped]
 from critical_path.actions import DecisionActionCancellations
+from critical_path.agents.definitions import WorkflowDefinition
+from critical_path.agents.specifications import AgentSpecification
 from critical_path.connectors import Query as ConnectorQuery
 from critical_path.core.clock import SystemClock
 from critical_path.core.errors import ContentFreeError, RecordedRefusal
@@ -425,6 +427,20 @@ _STREAM_EVENTS_AUTH = Depends(require_operation("streamEvents"))
 
 def _types(request: Request) -> dict[tuple[str, int], dict[str, Any]]:
     return cast(dict[tuple[str, int], dict[str, Any]], request.app.state.decision_types)
+
+
+def _workflows(request: Request) -> dict[tuple[str, int], WorkflowDefinition]:
+    return cast(
+        dict[tuple[str, int], WorkflowDefinition],
+        request.app.state.workflows,
+    )
+
+
+def _agents(request: Request) -> dict[tuple[str, int], AgentSpecification]:
+    return cast(
+        dict[tuple[str, int], AgentSpecification],
+        request.app.state.agents,
+    )
 
 
 def _type_ref(config: dict[str, Any]) -> str:
@@ -2763,7 +2779,30 @@ def list_agents(
     identity: UserIdentity = _LIST_AGENTS_AUTH,
 ) -> dict[str, Any]:
     """List released agent specification names and versions, section 10.3."""
-    return _list_files(request, "agents", limit=limit, cursor=cursor)
+    size = page_size(limit)
+    agents = sorted(
+        (
+            {
+                "name": specification.agent,
+                "version": str(specification.version),
+                "decisionRight": specification.decision_right,
+                "modelRole": specification.model_role,
+            }
+            for specification in _agents(request).values()
+        ),
+        key=lambda item: (item["name"], item["version"]),
+    )
+    digest = filter_digest({}, "name,version")
+    last = decode_cursor(cursor, digest) if cursor else None
+    if last:
+        agents = [item for item in agents if f"{item['name']}@{item['version']}" > last]
+    more = len(agents) > size
+    selected = agents[:size]
+    result: dict[str, Any] = {"items": selected}
+    if more:
+        key = f"{selected[-1]['name']}@{selected[-1]['version']}"
+        result["next"] = _page_link(request, encode_cursor(key, digest), size)
+    return result
 
 
 @api_router.get("/rule-sets", name="listRuleSets")
@@ -2891,7 +2930,7 @@ def register_run(
             return JSONResponse(existing.body, status_code=existing.status, headers=headers)
         if set(body) - {"caseId", "decisionType", "workflow", "requestId", "agent"}:
             raise ContentFreeError("refused:invalid-arguments")
-        if body.get("agent") is not None:
+        if "agent" in body:
             raise ContentFreeError("validation")
         try:
             case_id = body["caseId"]
@@ -2914,6 +2953,28 @@ def register_run(
             config = _types(request)[(type_id, int(version_text))]
         except (KeyError, TypeError, ValueError):
             raise ContentFreeError("validation") from None
+        definition = None
+        workflow_name, separator, workflow_version = workflow.rpartition("@")
+        if separator and workflow_version.isdecimal():
+            definition = _workflows(request).get((workflow_name, int(workflow_version)))
+            if definition is not None and workflow != f"{definition.workflow}@{definition.version}":
+                definition = None
+        agent = None
+        budgets: dict[str, int] = {}
+        if definition is not None and definition.agent is not None:
+            agent_name, separator, agent_version = definition.agent.rpartition("@")
+            if not separator or not agent_version.isdecimal():
+                raise ContentFreeError("validation")
+            specification = _agents(request).get((agent_name, int(agent_version)))
+            if specification is None:
+                raise ContentFreeError("validation")
+            agent = definition.agent
+            budgets = {
+                "toolCalls": specification.budgets.tool_calls,
+                "rounds": specification.budgets.rounds,
+                "wallClockSeconds": specification.budgets.wall_clock_seconds,
+                "tokens": specification.budgets.tokens,
+            }
         run_id, token = runs.open_run(
             cursor,
             AuditWriter(SystemClock()),
@@ -2922,8 +2983,8 @@ def register_run(
             case_id,
             config,
             workflow,
-            None,
-            {},
+            agent,
+            budgets,
             {"type": "system", "ref": "decision-service"},
             decision_types=_types(request),
             request_id=request_id,
@@ -2974,6 +3035,7 @@ def submit_proposal(
             run_id=run_id,
             submission=body,
             decision_types=_types(request),
+            agents=_agents(request),
             contracts_dir=Path(request.app.state.contracts_dir),
             writer=writer,
             clock=SystemClock(),
