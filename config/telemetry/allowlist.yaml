@@ -167,29 +167,29 @@ attributes:
       - duplicate
       - exchange-unavailable
       - expired
-      - held
       - forbidden
+      - held
       - invalid-arguments
       - lock-lost
-      - model-rejected
+      - model-changed
       - model-refused
+      - model-rejected
       - model-timeout
       - model-unavailable
-      - model-changed
       - no-supported-option
       - not-found
       - not-ready
       - output-invalid
       - output-truncated
+      - passed
       - proposal
       - proposal-incomplete
-      - passed
-      - received
       - r3-off
+      - received
       - refused:checkpoint-not-json
       - refused:configuration
-      - refused:database-error
       - refused:data-class
+      - refused:database-error
       - refused:envelope
       - refused:expired
       - refused:future-time
@@ -209,10 +209,10 @@ attributes:
       - refused:request-closed
       - refused:run-ended
       - refused:run-submitted
-      - refused:unlabelled-run
       - refused:schema
       - refused:unknown-request
       - refused:unknown-type
+      - refused:unlabelled-run
       - registration-unavailable
       - requested
       - rules-failed
@@ -223,8 +223,8 @@ attributes:
       - source-unavailable
       - state-conflict
       - tools-unavailable
-      - unmatched
       - units-differ
+      - unmatched
       - validation
       - validation-unavailable
       - workflow-version-changed
