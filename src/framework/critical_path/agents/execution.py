@@ -451,7 +451,7 @@ def execute_run(
                 except (KeyError, TypeError, ValueError):
                     raise ModelCallError("output-invalid") from None
                 if label.data_class.name not in self.role.data_classes:
-                    raise ModelCallError("model-rejected")
+                    raise ModelCallError("refused:data-class")
                 request = {
                     "prompt": specification.prompt if specification else "",
                     "messages": messages,

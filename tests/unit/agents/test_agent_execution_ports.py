@@ -3,12 +3,13 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from critical_path.agents import execution
+from critical_path.agents import agent_step, execution
 from critical_path.agents.workflow import RunResult
-from critical_path.core.clock import ManualClock
+from critical_path.core.clock import ManualClock, utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.models import ModelCallError, ModelResponse
 
@@ -103,6 +104,53 @@ def test_missing_agent_configuration_refuses_before_opening_run(missing: str) ->
         )
     assert error.value.code == "refused:configuration"
     assert registration.opens == []
+
+
+def test_model_rejects_forbidden_data_class_without_call_or_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[Any] = []
+    items: list[Any] = []
+    calls: list[Any] = []
+    model = Model(False)
+    monkeypatch.setattr(model, "complete", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(execution.evidence, "put", lambda *args, **kwargs: items.append(kwargs))
+    monkeypatch.setattr(
+        execution.AuditWriter, "append", lambda self, cursor, draft: events.append(draft)
+    )
+    monkeypatch.setattr(execution, "record_outcome", lambda *args, **kwargs: None)
+    monkeypatch.setattr(execution.switches, "get", lambda *args: SimpleNamespace(agent_step=True))
+
+    async def run(definition: Any, run_input: Any, ports: Any, **kwargs: Any) -> RunResult:
+        state = {"runStartedAt": utc_timestamp(datetime.now(UTC)), "retrieved": []}
+        ports.agent.model.bind_state(state)
+        with pytest.raises(agent_step.AgentStepFailed) as error:
+            agent_step._call_model(state, definition, SPECIFICATION, ports.agent, [], tools=None)
+        assert error.value.code == "refused:data-class"
+        return RunResult("refused:data-class", None, None, [])
+
+    monkeypatch.setattr(execution.runtime, "run", run)
+    role = replace(ROLES["reasoning"], data_classes=frozenset({"DC1"}))
+    result = execution.execute_run(
+        unit="workflow-host",
+        connection_factory=Connection,
+        registration=Registration(),
+        gateway=Gateway(),
+        definition=replace(_definition(), agent="hello-explorer@1"),
+        decision_types=_decision_types(),
+        case_id="case-1",
+        subjects=[],
+        clock=ManualClock(NOW),
+        agent_runtime=execution.AgentRuntimeConfiguration(
+            agents={("hello-explorer", 1): SPECIFICATION},
+            model_clients={"reasoning": (model, role)},
+            tool_declarations={},
+        ),
+    )
+    assert result.outcome == "refused:data-class"
+    assert calls == []
+    assert items == []
+    assert events == []
 
 
 @pytest.mark.parametrize(
