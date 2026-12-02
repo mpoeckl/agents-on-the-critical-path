@@ -489,6 +489,7 @@ def explore(
     data: object,
 ) -> list[str]:
     """Explore with manifest tools and nominate options under sections 4.4 and 4.6."""
+    _add_sources(state, state.get("records"))
     if isinstance(data, dict):
         first_data = {
             **data,

@@ -270,6 +270,18 @@ def test_tool_budget_reserves_candidate_provider_call() -> None:
     assert [tool for tool, _ in ports.tools.workflow] == ["list_hello_options"]
 
 
+def test_context_record_sources_are_valid_without_proposed_tool_calls() -> None:
+    model = ScriptedModel()
+    model.queue(Content("done"), Content(_nomination("option-a", "source-case")))
+    ports = _ports(model)
+    state = _state()
+
+    explore(state, DEFINITION, SPECIFICATION, ports, data={})
+
+    assert ports.tools.proposed == []
+    assert state["agentNominations"] == [{"optionId": "option-a", "sources": ["source-case"]}]
+
+
 def test_tool_call_batch_is_fully_answered_at_candidate_budget_boundary() -> None:
     model = ScriptedModel()
     model.queue(
