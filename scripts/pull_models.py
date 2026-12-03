@@ -47,19 +47,22 @@ def _deployment_models(path: Path) -> list[tuple[str, str]]:
     selected: list[tuple[str, str]] = []
     for entry in entries:
         model = entry.get("model")
-        digest = entry.get("digest")
         deployments = entry.get("deployments")
+        if not isinstance(model, str) or not isinstance(deployments, tuple):
+            raise ValueError
+        # Only models of the inner loop are pulled here. Models of other deployments may be
+        # pinned by revision or version, or be managed by a service without a digest.
+        if "local-inner-loop" not in deployments:
+            continue
+        digest = entry.get("digest")
         if (
-            not isinstance(model, str)
-            or not _SCALAR.fullmatch(model)
+            not _SCALAR.fullmatch(model)
             or not isinstance(digest, str)
             or not digest.startswith("sha256:")
             or not _DIGEST.fullmatch(digest.removeprefix("sha256:"))
-            or not isinstance(deployments, tuple)
         ):
             raise ValueError
-        if "local-inner-loop" in deployments:
-            selected.append((model, digest.removeprefix("sha256:")))
+        selected.append((model, digest.removeprefix("sha256:")))
     if not selected:
         raise ValueError
     return selected
