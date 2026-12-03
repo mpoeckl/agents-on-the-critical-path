@@ -281,7 +281,13 @@ case "$1 $2 $3" in
     ;;
   "stack group delete") exit 0 ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
-  resource\\ list\\ *) printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}" ;;
+  resource\\ list\\ *)
+    if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
+      echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
+      exit 1
+    fi
+    printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}"
+    ;;
   "network vnet subnet")
     if [ "$query" = "addressPrefix" ]; then printf '%s\\n' '10.41.1.64/26'; else printf '{}\\n'; fi
     ;;
@@ -424,10 +430,16 @@ def test_cloud_zone_down_deletes_and_detects_remaining_resources(
     result = run_command(DOWN, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "deleteAll" in log.read_text(encoding="utf-8")
-    env["AZ_REMAINING_RESOURCES"] = '[{"name":"leftover","type":"Example/resource"}]'
+    env["AZ_REMAINING_RESOURCES"] = json.dumps(
+        [
+            {"name": "leftover", "type": "Example/resource", "tags": {"layer": "cloud-zone"}},
+            {"name": "unrelated", "type": "Example/resource", "tags": None},
+        ]
+    )
     failed = run_command(DOWN, env)
     assert failed.returncode == 1
-    assert "leftover" in failed.stdout
+    assert "Remaining cloud-zone resource: Example/resource leftover" in failed.stdout
+    assert "unrelated" not in failed.stdout
 
 
 def test_cloud_smoke_starts_waits_and_prints_deployment_table(
@@ -484,3 +496,30 @@ def test_cloud_smoke_timeout_has_failed_exit_without_waiting(
     assert result.returncode == 1
     assert "Model smoke job" in result.stdout
     assert "Running" in result.stdout
+
+
+def test_cloud_zone_up_lists_resources_of_its_generation(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_CLOUD_GENERATION"] = "g123abc"
+    env["AZ_REMAINING_RESOURCES"] = json.dumps(
+        [
+            {
+                "name": "current",
+                "type": "Example/resource",
+                "provisioningState": "Succeeded",
+                "tags": {"layer": "cloud-zone", "generation": "g123abc"},
+            },
+            {
+                "name": "previous",
+                "type": "Example/resource",
+                "provisioningState": "Succeeded",
+                "tags": {"layer": "cloud-zone", "generation": "g000000"},
+            },
+        ]
+    )
+    result = run_command(UP, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| Example/resource | current | Succeeded |" in result.stdout
+    assert "previous" not in result.stdout
