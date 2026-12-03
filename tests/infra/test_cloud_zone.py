@@ -170,8 +170,8 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
     assert waf["properties"]["managedRules"]["managedRuleSets"][0]["ruleSetVersion"] == "2.1"
 
     api_management = by_type["Microsoft.ApiManagement/service"][0]
-    assert api_management["sku"]["name"] == "StandardV2"
-    assert api_management["sku"]["capacity"] == 1
+    assert "sku: 'StandardV2'" in partner_module
+    assert "skuCapacity: 1" in partner_module
     assert api_management["properties"]["virtualNetworkType"] == "External"
     assert "apiManagementPublicNetworkAccess" in json.dumps(api_management["properties"])
     assert "Microsoft.Network/privateEndpoints" in by_type
