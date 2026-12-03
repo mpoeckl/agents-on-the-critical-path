@@ -3,23 +3,33 @@
 This resource-group-scoped adapter creates a logical network, an AKS cluster
 enabled by Azure Arc, system and application node pools and, when its count is
 greater than zero, a GPU pool. It configures the MetalLB Arc extension and a
-load-balancer address pool, creates an Azure Local Linux VM for SQL Server and
-its Arc SQL Server extension, and passes the site contract to the shared
+load-balancer address pool, creates an Azure Local Windows Server 2025 VM for
+SQL Server and its Arc SQL Server extension, and passes the site contract to the shared
 [cluster configuration](../../local-zone/README.md).
 
 ## Prerequisites
 
 The operator provides an existing Azure Local instance, its custom location,
-VM switch and a gallery image with SQL Server 2025 on a supported Linux guest.
+VM switch and a gallery image with SQL Server 2025 on Windows Server 2025.
 The image must support Azure Local guest management. The operator also provides
 the registry mirror, operator PKI, secret store, DNS, a proxy for Azure Arc and
 management traffic, and a private connection to the Service Bus private
 endpoint. Register the SQL host name in DNS for the static SQL IP address; the
-SQL Server certificate must name that host. Supply an administrative
-SSH public key and an Azure RBAC administrator group. The operator must
-configure SQL Server encryption, including TDE with an HSM-backed key through
-EKM, and provision the databases and least-privilege SQL logins before any
-workload uses them.
+SQL Server certificate must name that host. Supply an SSH public key for the
+AKS Linux nodes and an Azure RBAC administrator group. Store the SQL VM
+administrator password in the operator's secret store and pass it as a Key
+Vault reference, as in the example parameter file.
+
+SQL Server runs on Windows because
+[SQL Server on Linux](https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-editions-and-components-2025?view=sql-server-ver17#unsupported-features-and-services)
+supports extensible key management (EKM) only with Azure Key Vault. The operator
+configures the HSM vendor's EKM provider and SQL Server encryption, including
+TDE with an HSM-backed key, and provisions the databases and least-privilege
+SQL logins before any workload uses them. Where a second site exists, the
+operator configures the Windows Server failover cluster for the availability
+group, with its quorum witness in a third location outside both data centres
+([resilience and recovery](../../../docs/13-deployment-and-operations.md#135-resilience-and-recovery)).
+Platform operations apply updates replica by replica.
 
 The `egress` contract configures workloads, not the Arc agents. Its
 `proxyAddressPrefix` is the operator's proxy CIDR in proxy mode and is empty
@@ -113,15 +123,12 @@ the linked module changelogs identify each version:
 | Arc machine extension | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-compute/machine/extension/0.2.0/avm/res/hybrid-compute/machine/extension/CHANGELOG.md) |
 
 The SQL Server extension publisher `Microsoft.AzureData`, type
-`LinuxAgent.SqlServer` and settings `SqlManagement.IsEnabled` and
+`WindowsAgent.SqlServer` and settings `SqlManagement.IsEnabled` and
 `LicenseType` follow the
-[SQL Server enabled by Azure Arc instructions](https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/connect-already-enabled?view=sql-server-ver17),
-which describe the extension for Linux as a preview.
-The VM instance and Arc machine use raw resources because the
-[VM instance module 0.3.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/virtual-machine-instance/0.3.0/avm/res/azure-stack-hci/virtual-machine-instance/main.bicep)
-emits an `adminPassword` property even when unset. The template supplies no
-password credential and explicitly sets `disablePasswordAuthentication` to
-enforce SSH key authentication.
+[SQL Server enabled by Azure Arc instructions](https://learn.microsoft.com/en-us/sql/sql-server/azure-arc/connect-already-enabled?view=sql-server-ver17).
+The VM instance and Arc machine use raw resources for explicit control of the
+parent machine and the VM instance, including its secure password parameter
+and trusted-launch settings.
 The MetalLB extension also uses a raw resource to set
 `autoUpgradeMinorVersion` explicitly; the extension module derives that
 setting from its version parameter rather than exposing it.

@@ -863,7 +863,7 @@ azureLocal:
     owner: Microsoft
     validatedIn:
       - tier-b
-  - name: SQL Server
+  - name: SQL Server 2025 on Windows Server 2025 (WindowsAgent.SqlServer)
     version: 2025
     source: https://learn.microsoft.com/sql/sql-server/azure-arc/connect-already-enabled
     supportEnd: unknown
