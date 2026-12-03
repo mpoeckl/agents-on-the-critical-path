@@ -4,6 +4,36 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
+site_write_join_secret() (
+  umask 077
+  local directory expiry
+  directory="$(mktemp -d)" || return 1
+  trap 'rm -rf -- "$directory"' EXIT
+  expiry="$(date -u -d '+1 day' +%s)" || return 1
+  python3 - "$directory/token" <<'PY' || return 1
+import string
+import sys
+
+alphabet = string.ascii_letters + string.digits
+token = []
+with open("/dev/urandom", "rb") as random:
+    while len(token) < 48:
+        token.extend(alphabet[byte % len(alphabet)] for byte in random.read(64) if byte < 248)
+with open(sys.argv[1], "w", encoding="ascii") as output:
+    output.write("".join(token[:48]))
+PY
+  jq -n --rawfile value "$directory/token" --argjson expiry "$expiry" \
+    '{properties:{value:$value,contentType:"text/plain",attributes:{enabled:true,exp:$expiry}}}' \
+    >"$directory/body" || return 1
+  if ! az rest --method put \
+    --url "https://management.azure.com${CP_KEY_VAULT_ID}/secrets/site-${CP_RUN_ID}-join?api-version=2023-07-01" \
+    --headers Content-Type=application/json --body "@$directory/body" \
+    --output none --only-show-errors >/dev/null 2>&1; then
+    echo "Could not write the site join secret."
+    return 1
+  fi
+)
+
 main() {
   [ "$#" -ge 1 ] && [ "$#" -le 2 ] || {
     echo "Usage: /azure site-up <run> [<release version>]"
@@ -64,6 +94,9 @@ main() {
     echo "Another cloud site stack is deploying; retry when it has finished."
     return 1
   fi
+
+  SITE_PHASE="write join secret"
+  site_write_join_secret || return 1
 
   rows=""
   SITE_PHASE="deploy site resources (phase one)"
