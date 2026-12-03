@@ -1,6 +1,6 @@
 # Platform layer
 
-The persistent platform stack provides the shared network, private name resolution, build machine, Service Bus Premium, Container Registry Premium, Key Vault and Log Analytics workspace described in [test environment sections 12.5 and 12.6](../../docs/12-test-environment.md#125-tier-a-design). Firewall and VPN gateways are separate work packages.
+The persistent platform stack provides the shared network, private name resolution, build machine, Service Bus Premium, Container Registry Premium, Key Vault and Log Analytics workspace described in [test environment sections 12.5 and 12.6](../../docs/12-test-environment.md#125-tier-a-design). Its optional `fidelity` edge adds an Azure Firewall with an explicit proxy and the platform side of a VNet-to-VNet VPN.
 
 ## Modules and parameters
 
@@ -15,6 +15,11 @@ The persistent platform stack provides the shared network, private name resoluti
 | `privateEndpointSubnetPrefix` | Private endpoint subnet prefix |
 | `buildSubnetPrefix` | Build subnet prefix |
 | `resolverInboundSubnetPrefix` | DNS resolver inbound subnet prefix |
+| `fidelityEdge` | Whether to deploy the optional firewall and VPN gateway; required |
+| `firewallSubnetPrefix` | `AzureFirewallSubnet` address prefix when the edge is enabled |
+| `gatewaySubnetPrefix` | `GatewaySubnet` address prefix when the edge is enabled |
+| `fidelitySiteAddressSpace` | Address space allowed to use the firewall's application rules |
+| `firewallAvailabilityZones` | Azure Firewall availability zones; defaults to an empty array |
 | `tags` | Resource tags |
 | `serviceBusCapacity` | Premium Service Bus messaging units, default 1 |
 | `pullTokenRepositories` | Required repository names and prefixes available to the site pull token |
@@ -24,6 +29,28 @@ The persistent platform stack provides the shared network, private name resoluti
 `keyVaultSoftDeleteDays` defaults to 7. `keyVaultPurgeProtection` is required: the test parameter file sets it to `false` for final cleanup, and production parameter files must set it to `true`. `serviceBusCapacity` defaults to one messaging unit and accepts 1, 2, 4, 8 or 16. `pullTokenRepositories` is required and lists repository names or prefixes ending in `/*`. Parameters contain no credentials.
 
 `modules/network.bicep` deploys the platform virtual network, three network security groups, the build subnet NAT gateway and public IP, and the DNS Private Resolver. All subnets disable default outbound access. Only the build subnet has a NAT gateway. The private endpoint subnet permits HTTPS and AMQP from virtual network peers. The resolver subnet permits TCP and UDP DNS from those peers. The build subnet and resolver subnet deny inbound internet traffic and all other inbound traffic.
+
+## Fidelity edge
+
+`test.bicepparam` sets `fidelityEdge = false`; `fidelity.bicepparam` has the same values except that it sets the edge on. Both use `10.40.2.0/26` for `AzureFirewallSubnet` and `10.40.2.64/27` for `GatewaySubnet`. Those subnets are added only when the edge is on. The template refuses non-canonical IPv4 prefixes, prefixes outside `addressSpace`, prefixes smaller than the Azure Firewall or VPN gateway minimum subnet sizes, and any overlap with another platform subnet.
+
+The firewall policy and firewall use the pinned Azure Verified Modules `avm/res/network/firewall-policy:0.4.0` and `avm/res/network/azure-firewall:0.11.1`. The VPN gateway uses `avm/res/network/virtual-network-gateway:0.12.0`. The module inputs follow the [firewall policy module reference](https://github.com/Azure/bicep-registry-modules/tree/main/avm/res/network/firewall-policy), [firewall module reference](https://github.com/Azure/bicep-registry-modules/tree/main/avm/res/network/azure-firewall), [VPN gateway module reference](https://github.com/Azure/bicep-registry-modules/tree/main/avm/res/network/virtual-network-gateway), and the [Azure Firewall resource reference](https://learn.microsoft.com/en-us/azure/templates/microsoft.network/2025-05-01/azurefirewalls).
+
+The Standard firewall has a Standard static public IP, the configured availability zones, an attached Standard firewall policy, DNS proxy, and threat intelligence set to deny. Its explicit proxy is enabled on HTTP port 8080 and HTTPS port 8443, without PAC hosting. One application rule collection allows HTTP and HTTPS only from `fidelitySiteAddressSpace` to these FQDNs; no network rule collection is deployed:
+
+| Purpose | Allowed FQDNs | Source |
+| --- | --- | --- |
+| Azure Arc for Kubernetes, including Entra ID and Azure Resource Manager | `management.azure.com`, `login.microsoftonline.com`, `login.windows.net`, `*.login.microsoft.com`, `*.dp.kubernetesconfiguration.azure.com`, `*.kubernetesconfiguration.azure.com`, `*.guestconfiguration.azure.com`, `*.his.arc.azure.com`, `*.guestnotificationservice.azure.com`, `*.servicebus.windows.net`, `mcr.microsoft.com`, `*.data.mcr.microsoft.com`, `*.blob.core.windows.net` | [Arc-enabled Kubernetes network requirements](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/network-requirements) |
+| Pinned K3s, Calico and Helm downloads | `github.com`, `release-assets.githubusercontent.com`, `raw.githubusercontent.com`, `get.helm.sh` | [K3s release](https://github.com/k3s-io/k3s/releases), [Calico manifests](https://github.com/projectcalico/calico/tree/master/manifests), [Helm downloads](https://get.helm.sh/) |
+| Azure CLI package, extension index and connectedk8s extension artefact | `packages.microsoft.com`, `aka.ms`, `azcliprod.blob.core.windows.net` | [First-boot installer](../sites/cloud/first-boot/first-boot.sh) |
+| Ubuntu package archive | `archive.ubuntu.com`, `security.ubuntu.com` | [Ubuntu archive mirrors](https://launchpad.net/ubuntu/+archivemirrors) |
+| Azure Monitor agent and data ingestion for the configured region | `global.handler.control.monitor.azure.com`, `<location>.handler.control.monitor.azure.com`, `<location>.ingest.monitor.azure.com`, `*.ods.opinsights.azure.com`, `*.oms.opinsights.azure.com`, `*.monitoring.azure.com` | [Azure Monitor agent network configuration](https://learn.microsoft.com/en-us/azure/azure-monitor/agents/azure-monitor-agent-network-configuration) |
+
+`location` supplies the regional Azure Monitor FQDNs. The site address space defaults to `10.45.0.0/16` in both parameter files. The firewall output `firewallPrivateIp` is its private address and `explicitProxyUrl` is `http://<private IP>:8080`; `vpnGatewayId` identifies the platform VPN gateway. All three are empty when the edge is off.
+
+The route-based VPN gateway is active-standby, uses `VpnGw1AZ` generation 2 and a Standard static public IP, and has BGP disabled. No VPN connection is created by this package. M6-14d creates the connection on the site's gateway and needs `Microsoft.Network/virtualNetworkGateways/read` on the platform gateway; the platform stack requires no additional excluded action.
+
+This environment runs what-if only for the edge. For indicative US list pricing, Azure Firewall Standard is about US$1.25 per deployed firewall hour plus data processing, and VpnGw1AZ is about US$0.21 per gateway hour (US$153.30 per month divided by 730 hours). Rates vary by region and agreement; verify the selected region in the [Azure Firewall pricing](https://azure.microsoft.com/en-us/pricing/details/azure-firewall/) and [VPN Gateway pricing](https://azure.microsoft.com/en-us/pricing/details/vpn-gateway/) pages before deployment. Both resources are billed while provisioned.
 
 `modules/dns.bicep` creates and links the eight shared service private DNS zones without auto-registration. Private endpoints in this and later layers register through private DNS zone groups. The resolver inbound endpoint has a static IP in `snet-dns-inbound`; that address is the DNS server for cloud and site networks.
 
@@ -43,13 +70,13 @@ All Azure Verified Module versions are pinned in [`bom.yaml`](../bom.yaml).
 
 ## Outputs
 
-`main.bicep` exposes the virtual network ID and name, private endpoint subnet ID and prefix, build subnet ID, resolver inbound IP, private DNS zone IDs keyed by zone name, Key Vault ID and name, Service Bus namespace ID and host, queue IDs keyed by queue name, registry ID, login server and regional data endpoint, pull token name, build identity ID, principal ID and client ID, build machine name, signing key names, Log Analytics workspace ID and customer ID, and the generation-specific suffix. These outputs contain identifiers only. No secret values, token passwords or public key material are outputs.
+`main.bicep` exposes the virtual network ID and name, private endpoint subnet ID and prefix, build subnet ID, resolver inbound IP, private DNS zone IDs keyed by zone name, Key Vault ID and name, Service Bus namespace ID and host, queue IDs keyed by queue name, registry ID, login server and regional data endpoint, pull token name, build identity ID, principal ID and client ID, build machine name, signing key names, Log Analytics workspace ID and customer ID, and the generation-specific suffix. It also exposes `firewallPrivateIp`, `explicitProxyUrl` and `vpnGatewayId`, which are empty when the fidelity edge is disabled. These outputs contain identifiers only. No secret values, token passwords or public key material are outputs.
 
 ## Names and generation
 
 The suffix is `take(uniqueString(resourceGroup().id, 'platform', generation), 8)`. Resource names, including the globally scoped Key Vault and Log Analytics workspace names, include this suffix so a later generation does not collide with soft-deleted names. The network is named `vnet-<namePrefix>-platform-<suffix>`, the Key Vault `kv-<namePrefix>-<suffix>`, the workspace `log-<namePrefix>-<suffix>`, and the resolver `dnspr-<namePrefix>-<suffix>`.
 
-The test address plan uses `10.40.0.0/22`, with `10.40.0.0/24` for private endpoints, `10.40.1.0/27` for the build subnet and `10.40.1.32/28` for the resolver. `10.40.2.0/24` remains free for `fidelity` additions.
+The test address plan uses `10.40.0.0/22`, with `10.40.0.0/24` for private endpoints, `10.40.1.0/27` for the build subnet and `10.40.1.32/28` for the resolver. `10.40.2.0/24` is reserved for the optional fidelity subnets.
 
 ## Stack protection
 
@@ -74,6 +101,7 @@ The excluded actions permit run-level operations without changing the stack's pr
 ## Commands
 
 - `/azure platform-whatif` previews the platform template with the current stack generation, or a new generation if the stack does not yet exist.
+- `/azure platform-whatif fidelity` previews the platform template with the firewall and platform VPN gateway enabled.
 - `/azure platform-up` reuses or creates a generation, updates the protected stack, deallocates the build machine and prints its power state, duration and output names without resource identifiers.
 - `/azure platform-down` refuses while `cp-cloud` or a `cp-site-*` stack exists. Remove those dependent stacks first. It then deletes `cp-platform` and lists any remaining resources tagged `layer=platform`. Soft-deleted resources remain until the final cleanup.
 - `/azure mirror-images` checks the pinned third-party images and charts through the build machine's private registry connection and imports missing entries by digest. The [Azure CLI `az acr import` documentation](https://learn.microsoft.com/en-us/cli/azure/acr#az-acr-import) describes `--source` and `--repository`; the import runs in Azure through the trusted-service bypass without opening the registry to the runner. Signing follows in the release build.
@@ -81,7 +109,7 @@ The excluded actions permit run-level operations without changing the stack's pr
 
 ## Indicative cost
 
-The network, resolver, private DNS zones, Key Vault private endpoint and low-volume Log Analytics usage are expected to cost roughly US$10 to US$15 per day, depending on region and ingestion. Service Bus Premium with one messaging unit and Container Registry Premium are billed hourly while the platform exists and add substantial persistent cost. The build runner and optional firewall or VPN resources are additional. Confirm a dated estimate in the Azure pricing calculator for the selected region.
+The network, resolver, private DNS zones, Key Vault private endpoint and low-volume Log Analytics usage are expected to cost roughly US$10 to US$15 per day, depending on region and ingestion. Service Bus Premium with one messaging unit and Container Registry Premium are billed hourly while the platform exists and add substantial persistent cost. The optional firewall and VPN gateway add roughly US$1.25 and US$0.21 per hour respectively at US list rates, before firewall data processing, and are billed only while deployed. Confirm a dated estimate in the Azure pricing calculator for the selected region.
 
 ---
 

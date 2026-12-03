@@ -23,6 +23,21 @@ param buildSubnetPrefix string
 @description('Required. Address prefix of the DNS resolver inbound subnet.')
 param resolverInboundSubnetPrefix string
 
+@description('Required. Whether to deploy the optional fidelity network edge.')
+param fidelityEdge bool
+
+@description('Required. Address prefix of AzureFirewallSubnet when the fidelity edge is enabled.')
+param firewallSubnetPrefix string
+
+@description('Required. Address prefix of GatewaySubnet when the fidelity edge is enabled.')
+param gatewaySubnetPrefix string
+
+@description('Required. Address space of the fidelity site networks.')
+param fidelitySiteAddressSpace string
+
+@description('Availability zones for Azure Firewall. An empty array disables zone redundancy.')
+param firewallAvailabilityZones int[] = []
+
 @description('Required. Resource tags applied to platform resources.')
 param tags object
 
@@ -58,16 +73,74 @@ param buildMachineImage {
   version: string
 }
 
+func ipv4Number(address string) int => reduce(split(address, '.'), 0, (total, octet) => total * 256 + int(octet))
+
+func prefixIsCanonicalIpv4(prefix string, minimumPrefixLength int) bool =>
+  length(split(prefix, '/')) == 2 &&
+  parseCidr(prefix).cidr <= minimumPrefixLength &&
+  length(split(parseCidr(prefix).network, '.')) == 4 &&
+  split(prefix, '/')[0] == parseCidr(prefix).network
+
+func prefixStart(prefix string) int => ipv4Number(parseCidr(prefix).network)
+
+func prefixEnd(prefix string) int => ipv4Number(parseCidr(prefix).broadcast)
+
+func prefixesOverlap(left string, right string) bool =>
+  prefixStart(left) <= prefixEnd(right) && prefixStart(right) <= prefixEnd(left)
+
+func prefixIsContained(outer string, inner string) bool =>
+  prefixStart(inner) >= prefixStart(outer) && prefixEnd(inner) <= prefixEnd(outer)
+
+var existingSubnetPrefixes = [
+  privateEndpointSubnetPrefix
+  buildSubnetPrefix
+  resolverInboundSubnetPrefix
+]
+var fidelityPrefixIsValid = prefixIsCanonicalIpv4(firewallSubnetPrefix, 26) &&
+  prefixIsCanonicalIpv4(gatewaySubnetPrefix, 27) &&
+  prefixIsContained(addressSpace, firewallSubnetPrefix) &&
+  prefixIsContained(addressSpace, gatewaySubnetPrefix) &&
+  !prefixesOverlap(firewallSubnetPrefix, gatewaySubnetPrefix) &&
+  !contains(existingSubnetPrefixes, firewallSubnetPrefix) &&
+  !contains(existingSubnetPrefixes, gatewaySubnetPrefix) &&
+  !prefixesOverlap(firewallSubnetPrefix, privateEndpointSubnetPrefix) &&
+  !prefixesOverlap(firewallSubnetPrefix, buildSubnetPrefix) &&
+  !prefixesOverlap(firewallSubnetPrefix, resolverInboundSubnetPrefix) &&
+  !prefixesOverlap(gatewaySubnetPrefix, privateEndpointSubnetPrefix) &&
+  !prefixesOverlap(gatewaySubnetPrefix, buildSubnetPrefix) &&
+  !prefixesOverlap(gatewaySubnetPrefix, resolverInboundSubnetPrefix)
+var fidelityEdgeEnabled = fidelityEdge
+  ? (fidelityPrefixIsValid
+      ? true
+      : fail('Fidelity edge subnet prefixes must be canonical IPv4 ranges inside addressSpace and must not overlap any platform subnet. Azure Firewall requires /26 or larger and VPN Gateway requires /27 or larger.'))
+  : false
+
 var suffix = take(uniqueString(resourceGroup().id, 'platform', generation), 8)
 module network 'modules/network.bicep' = {
   name: 'platform-network-${suffix}'
   params: {
     addressSpace: addressSpace
     buildSubnetPrefix: buildSubnetPrefix
+    fidelityEdge: fidelityEdgeEnabled
+    firewallSubnetPrefix: firewallSubnetPrefix
+    gatewaySubnetPrefix: gatewaySubnetPrefix
     location: location
     namePrefix: namePrefix
     privateEndpointSubnetPrefix: privateEndpointSubnetPrefix
     resolverInboundSubnetPrefix: resolverInboundSubnetPrefix
+    suffix: suffix
+    tags: tags
+  }
+}
+
+module edge 'modules/edge.bicep' = if (fidelityEdgeEnabled) {
+  name: 'platform-fidelity-edge-${suffix}'
+  params: {
+    firewallAvailabilityZones: firewallAvailabilityZones
+    fidelitySiteAddressSpace: fidelitySiteAddressSpace
+    location: location
+    namePrefix: namePrefix
+    platformVnetId: network.outputs.platformVnetId
     suffix: suffix
     tags: tags
   }
@@ -232,3 +305,12 @@ output logAnalyticsCustomerId string = monitoring.outputs.logAnalyticsCustomerId
 
 @description('Generation-specific platform resource suffix.')
 output suffix string = suffix
+
+@description('Private IP address of the fidelity Azure Firewall, or empty when the edge is off.')
+output firewallPrivateIp string = fidelityEdgeEnabled ? edge.outputs.firewallPrivateIp : ''
+
+@description('Explicit proxy URL for fidelity sites, or empty when the edge is off.')
+output explicitProxyUrl string = fidelityEdgeEnabled ? edge.outputs.explicitProxyUrl : ''
+
+@description('Resource ID of the platform VPN gateway, or empty when the edge is off.')
+output vpnGatewayId string = fidelityEdgeEnabled ? edge.outputs.vpnGatewayId : ''

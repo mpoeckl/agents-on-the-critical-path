@@ -43,6 +43,9 @@ EXPECTED_OUTPUTS = {
     "logAnalyticsWorkspaceId",
     "logAnalyticsCustomerId",
     "suffix",
+    "firewallPrivateIp",
+    "explicitProxyUrl",
+    "vpnGatewayId",
 }
 REQUIRED_PARAMETERS = {
     "location",
@@ -57,6 +60,10 @@ REQUIRED_PARAMETERS = {
     "pullTokenRepositories",
     "buildMachineSize",
     "buildMachineImage",
+    "fidelityEdge",
+    "firewallSubnetPrefix",
+    "gatewaySubnetPrefix",
+    "fidelitySiteAddressSpace",
 }
 
 
@@ -74,6 +81,35 @@ def build_template() -> dict[str, Any]:
     return json.loads(result.stdout)
 
 
+def nested_resources(template: dict[str, Any]) -> list[dict[str, Any]]:
+    resources = template.get("resources", [])
+    found = list(resources)
+    for resource in resources:
+        nested_template = resource.get("properties", {}).get("template")
+        if nested_template:
+            found.extend(nested_resources(nested_template))
+    return found
+
+
+def build_parameters(path: Path) -> dict[str, Any]:
+    bicep = require_tool("bicep")
+    result = subprocess.run(
+        [bicep, "build-params", str(path), "--stdout"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ
+        | {
+            "AZURE_LOCATION": "swedencentral",
+            "CP_GENERATION": "g123abc",
+        },
+    )
+    if result.returncode and avm_registry_unavailable(result.stderr):
+        pytest.skip("Bicep AVM restore is unavailable from this network.")
+    assert result.returncode == 0, result.stderr
+    return json.loads(json.loads(result.stdout)["parametersJson"])["parameters"]
+
+
 def test_platform_template_parameters_and_outputs() -> None:
     template = build_template()
     parameters = template["parameters"]
@@ -89,6 +125,120 @@ def test_platform_template_parameters_and_outputs() -> None:
         for name in outputs
         if name != "pullTokenName"
     )
+
+
+def test_fidelity_parameter_files_only_differ_by_edge_switch() -> None:
+    test_parameters = build_parameters(PLATFORM / "test.bicepparam")
+    fidelity_parameters = build_parameters(PLATFORM / "fidelity.bicepparam")
+    assert set(test_parameters) == set(fidelity_parameters)
+    assert {
+        name: value
+        for name, value in test_parameters.items()
+        if name != "fidelityEdge"
+    } == {
+        name: value
+        for name, value in fidelity_parameters.items()
+        if name != "fidelityEdge"
+    }
+    assert test_parameters["fidelityEdge"]["value"] is False
+    assert fidelity_parameters["fidelityEdge"]["value"] is True
+    assert test_parameters["firewallSubnetPrefix"]["value"] == "10.40.2.0/26"
+    assert test_parameters["gatewaySubnetPrefix"]["value"] == "10.40.2.64/27"
+    assert test_parameters["fidelitySiteAddressSpace"]["value"] == "10.45.0.0/16"
+
+
+def test_fidelity_edge_template_is_conditional_and_configured() -> None:
+    template = build_template()
+    resources = nested_resources(template)
+    resource_types = {resource["type"].lower() for resource in resources}
+    assert "microsoft.network/azurefirewalls" in resource_types
+    assert "microsoft.network/firewallpolicies" in resource_types
+    assert "microsoft.network/firewallpolicies/rulecollectiongroups" in resource_types
+    assert "microsoft.network/virtualnetworkgateways" in resource_types
+
+    firewall = next(
+        resource
+        for resource in resources
+        if resource["type"].lower() == "microsoft.network/azurefirewalls"
+    )
+    assert firewall["properties"]["sku"] == {"name": "AZFW_VNet", "tier": "Standard"}
+    assert firewall["properties"]["networkRuleCollections"] == []
+    assert firewall["properties"]["firewallPolicy"]["id"]
+
+    policy = next(
+        resource
+        for resource in resources
+        if resource["type"].lower() == "microsoft.network/firewallpolicies"
+    )
+    policy_properties = policy["properties"]
+    assert policy_properties["sku"]["tier"] == "Standard"
+    assert policy_properties["threatIntelMode"] == "Deny"
+    assert policy_properties["dnsSettings"]["enableProxy"] is True
+    assert policy_properties["explicitProxy"] == {
+        "enableExplicitProxy": True,
+        "enablePacFile": False,
+        "httpPort": 8080,
+        "httpsPort": 8443,
+    }
+
+    rule_group = next(
+        resource
+        for resource in resources
+        if resource["type"].lower()
+        == "microsoft.network/firewallpolicies/rulecollectiongroups"
+    )
+    rule = rule_group["properties"]["ruleCollections"][0]["rules"][0]
+    assert rule["ruleType"] == "ApplicationRule"
+    assert rule["sourceAddresses"] == ["10.45.0.0/16"]
+    assert {
+        "management.azure.com",
+        "login.microsoftonline.com",
+        "login.windows.net",
+        "*.dp.kubernetesconfiguration.azure.com",
+        "mcr.microsoft.com",
+        "*.data.mcr.microsoft.com",
+        "github.com",
+        "raw.githubusercontent.com",
+        "get.helm.sh",
+        "archive.ubuntu.com",
+        "*.monitoring.azure.com",
+    } <= set(rule["targetFqdns"])
+    assert all(
+        protocol["port"] in (80, 443) for protocol in rule["protocols"]
+    )
+
+    gateway = next(
+        resource
+        for resource in resources
+        if resource["type"].lower() == "microsoft.network/virtualnetworkgateways"
+    )
+    assert gateway["properties"]["gatewayType"] == "Vpn"
+    assert gateway["properties"]["vpnType"] == "RouteBased"
+    assert gateway["properties"]["enableBgp"] is False
+    assert gateway["properties"]["activeActive"] is False
+    assert gateway["properties"]["vpnGatewayGeneration"] == "Generation2"
+    assert gateway["sku"]["name"] == "VpnGw1AZ"
+    assert gateway["properties"]["ipConfigurations"][0]["properties"]["publicIPAddress"]["id"]
+
+    edge_deployment = next(
+        resource
+        for resource in template["resources"]
+        if resource["type"].lower() == "microsoft.resources/deployments"
+        and "fidelity-edge" in resource["name"]
+    )
+    assert "fidelityEdgeEnabled" in edge_deployment["condition"]
+    assert all(
+        "if(" in template["outputs"][name]["value"]
+        for name in ("firewallPrivateIp", "explicitProxyUrl", "vpnGatewayId")
+    )
+
+
+def test_edge_prefix_validation_uses_fail_and_checks_containment_and_overlap() -> None:
+    template = build_template()
+    serialized = json.dumps(template)
+    assert "fail(" in serialized
+    assert "prefixIsContained" in serialized
+    assert "prefixesOverlap" in serialized
 
 
 def test_platform_module_references_are_pinned_in_bom() -> None:
@@ -176,14 +326,27 @@ def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
         """#!/usr/bin/env python3
 import json
 import os
+import sys
 
 output = os.environ.get("CP_BICEP_OUTPUT")
 if output is None:
+    parameter_file = next(
+        (argument for argument in sys.argv if argument.endswith(".bicepparam")),
+        "",
+    )
+    input_log = os.environ.get("BICEP_INPUT_LOG")
+    if input_log:
+        with open(input_log, "w", encoding="utf-8") as file:
+            file.write(parameter_file)
     parameters = {
         "parameters": {
             "location": {"value": os.environ["AZURE_LOCATION"]},
             "generation": {"value": os.environ["CP_GENERATION"]},
             "buildMachineSize": {"value": "Standard_D4s_v6"},
+            "fidelityEdge": {"value": parameter_file.endswith("fidelity.bicepparam")},
+            "firewallSubnetPrefix": {"value": "10.40.2.0/26"},
+            "gatewaySubnetPrefix": {"value": "10.40.2.64/27"},
+            "fidelitySiteAddressSpace": {"value": "10.45.0.0/16"},
             "buildMachineImage": {"value": {
                 "publisher": "Canonical",
                 "offer": "ubuntu-24_04-lts",
@@ -272,6 +435,7 @@ esac
     env = os.environ | {
         "AZ_LOG": str(log_path),
         "AZ_PARAMETERS_LOG": str(parameters_path),
+        "BICEP_INPUT_LOG": str(tmp_path / "bicep-input.txt"),
         "AZ_GROUP_ID": f"/subscriptions/{GUID}/resourceGroups/rg-test",
         "AZ_STACK_OUTPUTS": json.dumps(
             {
@@ -310,9 +474,11 @@ esac
     return env, log_path
 
 
-def run_azure(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_azure(
+    command: str, env: dict[str, str], *arguments: str
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(ROOT / f"scripts/azure-ops.d/{command}.sh")],
+        ["bash", str(ROOT / f"scripts/azure-ops.d/{command}.sh"), *arguments],
         capture_output=True,
         check=False,
         text=True,
@@ -467,6 +633,43 @@ def test_platform_whatif_prints_resource_names_and_change_types(
     assert parameters["location"]["value"] == "swedencentral"
     assert parameters["generation"]["value"] == "g123abc"
     assert "--no-pretty-print" in Path(env["AZ_LOG"]).read_text(encoding="utf-8").split()
+
+
+def test_platform_whatif_fidelity_uses_fidelity_parameters(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_STACK_GENERATION"] = "g123abc"
+    result = run_azure("platform-whatif", env, "fidelity")
+    skip_if_avm_registry_blocked(result)
+    assert result.returncode == 0, result.stderr
+    parameters = json.loads(Path(env["AZ_PARAMETERS_LOG"]).read_text(encoding="utf-8"))[
+        "parameters"
+    ]
+    assert parameters["fidelityEdge"]["value"] is True
+    assert Path(env["BICEP_INPUT_LOG"]).read_text(encoding="utf-8").endswith(
+        "infra/platform/fidelity.bicepparam"
+    )
+
+
+def test_platform_whatif_rejects_unknown_profile(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    result = run_azure("platform-whatif", env, "unknown")
+    assert result.returncode == 1
+    assert "Usage: /azure platform-whatif [fidelity]" in result.stdout
+    assert not log_path.exists()
+
+
+def test_platform_up_refuses_profile_argument(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    result = run_azure("platform-up", env, "fidelity")
+    assert result.returncode == 1
+    assert "Usage: /azure platform-up" in result.stdout
+    assert not log_path.exists()
 
 
 @pytest.mark.parametrize("command", ["platform-up", "platform-whatif"])
