@@ -16,9 +16,17 @@ main() {
   index="$(az extension list-available --show-details -o json --only-show-errors)"
   for name in "$@"; do
     found="$(jq -r --arg name "$name" '
+      def version_part_key:
+        capture("^(?<number>[0-9]+)(?<suffix>.*)$")
+        | [
+            (.number | tonumber),
+            (if .suffix == "" then 1 else 0 end),
+            (try (.suffix | capture("(?<number>[0-9]+)$").number | tonumber) catch 0),
+            .suffix
+          ];
       (.[$name] // [])
       | map(select((.metadata.version // "") != ""))
-      | sort_by(.metadata.version | split(".") | map(tonumber? // 0))
+      | sort_by(.metadata.version | split(".") | map(version_part_key))
       | reverse | .[0:5][]
       | [$name, .metadata.version, ("sha256:" + (.sha256Digest // "unknown"))] | @tsv' <<<"$index")"
     if [ -n "$found" ]; then

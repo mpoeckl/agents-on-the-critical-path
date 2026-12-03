@@ -16,13 +16,13 @@ The root stack outputs are:
 
 | Output | Consumer |
 | --- | --- |
-| VNet ID, name and address space; four subnet IDs; suffix | Container Apps and M6-12 partner path; site stacks use the VNet ID to create their own peering |
+| VNet ID, name and address space; four subnet IDs; suffix | Container Apps and partner path; site stacks use the VNet ID to create their own peering |
 | SQL server ID, name and FQDN; database name; SQL administrator identity ID and name | Cloud unit connections and the provisioning administrator connection |
 | Storage account ID and name, Blob endpoint and archive container | Message archive |
-| OpenAI account ID and name, endpoint and deployment name | M6-16 model role configuration |
+| OpenAI account ID and name, endpoint and deployment name | Model role configuration |
 | Content Safety account ID, name and endpoint | `workflow-host` screening |
-| Container Apps environment name, default domain and static IP | M6-12 partner path |
-| Unit identity names, client IDs, principal IDs and resource IDs | Provisioning and M6-12 |
+| Container Apps environment name, default domain and static IP | Partner path |
+| Unit identity names, client IDs, principal IDs and resource IDs | Provisioning and partner path |
 
 No output contains credentials. Commands do not print identity IDs.
 
@@ -45,7 +45,7 @@ Each cloud unit has a separate user-assigned managed identity. Role assignments 
 
 With release images, the stack deploys `workflow-host`, `exchange-relay` and `notification-service` as workers without ingress. Each uses its own identity for the registry and database, the Consumption profile, 0.5 CPU, 1 GiB memory, one replica and health probes on port 8000. This test profile uses one replica; section 8.3 calls for at least two in the architecture. Image references must use the configured registry and a SHA-256 digest.
 
-The worker images contain contracts and migrations. Repository configuration is loaded at deployment into Container Apps secrets and mounted read-only as files below `/app/config`: `workflow-host` receives the message catalogue, the cloud model role files, the chat profiles, the cloud intake agent and its prompt; `exchange-relay` receives the catalogue; `notification-service` reads no configuration files. Nested folders have separate volumes. The workflow host receives `MODEL_ENVIRONMENT=tier-a`, `MODEL_ENDPOINT_EXTRACTION=<OpenAI endpoint>/openai/v1` and its identity's `MODEL_CLIENT_ID`. M6-12 deploys `partner-exchange` with its partner token settings and its partner directory file; it is not deployed here.
+The worker images contain contracts and migrations. Repository configuration is loaded at deployment into Container Apps secrets and mounted read-only as files below `/app/config`: `workflow-host` receives the message catalogue, the cloud model role files, the chat profiles, the cloud intake agent and its prompt; `exchange-relay` receives the catalogue; `notification-service` reads no configuration files. Nested folders have separate volumes. The workflow host receives `MODEL_ENVIRONMENT=tier-a`, `MODEL_ENDPOINT_EXTRACTION=<OpenAI endpoint>/openai/v1` and its identity's `MODEL_CLIENT_ID`. `partner-exchange` is deployed with its partner token settings and partner directory file.
 
 Every worker receives `CONFIG_DIRECTORY=/app/config`, `OTEL_SDK_DISABLED=true` and a `DATABASE_CONNECTION_STRING` with `Server=tcp:<SQL FQDN>,1433`, `Database`, `Encrypt=yes`, `Authentication=ActiveDirectoryMSI` and `UID=<managed identity client ID>`. There is no password. These keywords and the use of `UID` to select a user-assigned identity follow the [mssql-python Entra authentication documentation](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/entra-authentication).
 
@@ -95,7 +95,7 @@ Resource names use the `cp` prefix and the generation-derived eight-character su
 
 `/azure cloud-zone-up` refuses to run until `cp-platform` has succeeded and supplies the VNet, resolver, private DNS zones, workspace, Service Bus host and queue IDs, registry ID and login server. Without a version it deploys the environment, DNS, identities and roles without apps or a job.
 
-`/azure cloud-zone-up <version>` requires a signed release manifest from the release build helper, which M6-9 adds. It first deploys the job with the released image references and no apps, starts the job and waits for success. If provisioning fails, it reports the execution state and available content-free diagnostics without deploying apps. On success it updates the stack with the three workers and model-smoke job, waits up to ten minutes for healthy latest revisions and prints their states. Until the release helper exists, use the unversioned command. It also reports the generation, elapsed time, tagged resources and whether each private endpoint DNS record falls in the private endpoint subnet.
+`/azure cloud-zone-up <version>` requires the signed release manifest produced by `/azure build-release`. It first deploys the job with the released image references and no apps, starts the job and waits for success. If provisioning fails, it reports the execution state and available content-free diagnostics without deploying apps. On success it updates the stack with the three workers and model-smoke job, waits up to ten minutes for healthy latest revisions and prints their states. It also reports the generation, elapsed time, tagged resources and whether each private endpoint DNS record falls in the private endpoint subnet.
 
 `/azure cloud-smoke` runs the model smoke job after the cloud apps have been
 deployed. Its single extraction-role check verifies the reported
@@ -105,7 +105,7 @@ in its console log stream and are not collected in Log Analytics.
 
 `/azure cloud-zone-down` refuses while a `cp-site-*` stack exists, removes `cp-cloud`, confirms no tagged resources remain and lists soft-deleted AI account names and deletion dates. Use `/azure sweep --all` before removing active site stacks.
 
-The NAT gateway and public IP, four private endpoints, storage and active serverless SQL database incur ongoing costs; SQL compute pauses after the configured delay. Container Apps Consumption is billed per use, with one replica per worker in the test profile; the provisioning job is billed while it runs. Azure OpenAI and Content Safety are charged per call. Application Gateway and API Management added by M6-12 bring the indicative total to about USD 1.50 to 2.00 per hour while deployed, before usage-dependent worker costs. These are list-price estimates and must be checked with the Azure pricing calculator.
+The NAT gateway and public IP, four private endpoints, storage and active serverless SQL database incur ongoing costs; SQL compute pauses after the configured delay. Container Apps Consumption is billed per use, with one replica per worker in the test profile; the provisioning job is billed while it runs. Azure OpenAI and Content Safety are charged per call. Application Gateway and API Management bring the indicative total to about USD 1.50 to 2.00 per hour while deployed, before usage-dependent worker costs. These are list-price estimates and must be checked with the Azure pricing calculator.
 
 Production uses zone-redundant SQL and storage, a firewall route instead of the test NAT gateway, and private DNS zones and DNS from the organisation's landing zone. Add customer-managed keys and archive immutability where records policy requires them. Service Bus, Key Vault and Container Registry remain in the platform layer; see [platform resources](../platform/README.md).
 

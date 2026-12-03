@@ -19,6 +19,22 @@ INDEX = {
         {"metadata": {"version": "2.10.1"}, "sha256Digest": "b" * 64},
         {"metadata": {"version": "1.7.0"}, "sha256Digest": "c" * 64},
     ],
+    "containerapp": [
+        {"metadata": {"version": version}, "sha256Digest": f"{number:064x}"}
+        for number, version in enumerate(
+            (
+                "1.3.0b4",
+                "1.2.0",
+                "1.3.0",
+                "1.10.0",
+                "1.3.0b5",
+                "1.3.0b3",
+                "1.3.0b6",
+                "1.3.0b2",
+                "1.3.0b1",
+            )
+        )
+    ],
 }
 
 
@@ -62,6 +78,17 @@ def test_lists_newest_versions_with_digests(tmp_path: Path) -> None:
     assert "| unknown-extension | not found | none |" in result.stdout
     arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
     assert arguments == ["extension list-available --show-details -o json --only-show-errors"]
+
+
+def test_sorts_prereleases_by_numeric_suffix_before_final_release(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    result = _run("/azure extension-versions containerapp", env)
+    assert result.returncode == 0, result.stdout
+    expected_order = ("1.10.0", "1.3.0", "1.3.0b6", "1.3.0b5", "1.3.0b4")
+    positions = [result.stdout.index(f"| containerapp | {version} |") for version in expected_order]
+    assert positions == sorted(positions)
+    assert "1.3.0b3" not in result.stdout
+    assert "1.2.0" not in result.stdout
 
 
 @pytest.mark.parametrize("name", ["Bad_Name", "$(id)", "-x"])

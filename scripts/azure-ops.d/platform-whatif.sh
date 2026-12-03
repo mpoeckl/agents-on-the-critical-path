@@ -104,19 +104,41 @@ main() {
              then ($resource.id | split("/") | map(select(length > 0)) | last)
              else $resource.symbolicName
              end) as $name
+            | (if ($resource.type | type) == "string" and ($resource.type | length) > 0
+               then $resource.type
+               elif ($resource.id | type) == "string" and ($resource.id | length) > 0
+               then ($resource.id | split("/") as $parts
+                 | [range(0; ($parts | length)) as $i
+                    | select($parts[$i] | ascii_downcase == "providers") | $i] as $providers
+                 | if ($providers | length) == 0 then "unresolved"
+                   else
+                     ($providers[-1] + 1) as $provider
+                     | [$parts[$provider],
+                        range($provider + 1; ($parts | length); 2) as $i | $parts[$i]]
+                     | join("/")
+                   end)
+               else "unresolved"
+               end) as $type
             | if ($name | type) != "string" or ($name | length) == 0 then error("unknown result")
-              else "\($name)\t\($resource.changeType[0:1] | ascii_upcase)\($resource.changeType[1:])"
+              else
+                (if ($name | test("[\\[\\]$]")) then "unresolved" else $name end) as $displayName
+                | "\($displayName)\t\($type)\t\($resource.changeType[0:1] | ascii_upcase)\($resource.changeType[1:])"
               end
           end
         )) as $resourceRows
         | if $changes.denySettingsChange == null
           or ($changes.denySettingsChange.delta | length) == 0 then $resourceRows
-          else $resourceRows + ["cp-platform deny settings\tModify"]
+          else $resourceRows + ["cp-platform deny settings\tMicrosoft.Resources/deploymentStacks\tModify"]
           end
         | .[]
       end
   ' "$result_file" 2>/dev/null)" || cp_fail "The platform stack what-if result has an unknown shape."
-  printf '%s\n' "$rows" | cp_table "Resource" "Change"
+  printf '%s\n' "$rows" | cp_table "Resource" "Resource type" "Change"
+  if jq -e '
+    any(.properties.changes.resourceChanges[]?; .changeType == "unsupported")
+  ' "$result_file" >/dev/null 2>&1; then
+    echo "Rows marked Unsupported are role assignments whose names depend on values known only at deployment time."
+  fi
 }
 
 main "$@" 2>&1 | cp_sanitise

@@ -44,11 +44,11 @@ test fails or planned runs lack records. Traces contain synthetic evaluation
 messages and model responses and must not be used as service telemetry.
 
 [`hello-v1.rules-only.report.json`](hello-v1.rules-only.report.json) is the frozen
-rules-only report used as the baseline for M4 agent acceptance. It records every
+rules-only report used as the baseline for agent acceptance. It records every
 planned run, its outcome and score, the configuration versions, measures, case
 decision-method results and the recomputable gate result. Runtime-generated
 identifiers and timings are omitted so equivalent runs produce the same report.
-A change to this file is a reviewed change to the M4 baseline.
+A change to this file is a reviewed change to that baseline.
 
 The on-demand agent report is
 [`hello-v1.hello-explorer.report.json`](hello-v1.hello-explorer.report.json).

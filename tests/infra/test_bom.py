@@ -80,10 +80,22 @@ def test_image_digests_are_recorded_in_bill_of_materials(bom: dict[str, Any]) ->
         *ROOT.joinpath("deploy").rglob("*.yaml"),
         *ROOT.joinpath("infra").rglob("*.bicep"),
         *ROOT.joinpath("infra").rglob("*.bicepparam"),
+        ROOT / "src/services/Dockerfile",
+        ROOT / "tests/tier_a/Dockerfile",
     ]
     for path in files:
         for digest in re.findall(r"@sha256:([0-9a-fA-F]{64})", path.read_text(encoding="utf-8")):
             assert f"sha256:{digest.lower()}" in recorded, path
+
+
+def test_dated_support_ends_have_source_comments() -> None:
+    lines = (ROOT / "infra/bom.yaml").read_text(encoding="utf-8").splitlines()
+    entries = [index for index, line in enumerate(lines) if line.lstrip().startswith("- name:")]
+    for position, start in enumerate(entries):
+        end = entries[position + 1] if position + 1 < len(entries) else len(lines)
+        if any(re.match(r"\s+supportEnd: \d{4}-\d{2}-\d{2}$", line) for line in lines[start:end]):
+            assert start > 0
+            assert re.match(r"\s*# Support end: https://\S+", lines[start - 1]), lines[start]
 
 
 def test_gpu_driver_and_toolkit_versions_are_recorded(bom: dict[str, Any]) -> None:

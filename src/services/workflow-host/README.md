@@ -67,9 +67,8 @@ positive integer and defaults to `5`.
 
 Screening uses `SCREENING=stub` by default in Tier 0. Azure Prompt Shields is
 selected with `SCREENING=prompt-shields`, `CONTENT_SAFETY_ENDPOINT` and
-`SCREENING_CLIENT_ID`; the Azure integration is planned for M6 or M7. Readiness
-checks the configured database and cloud configuration. No worker starts when
-either is invalid.
+`SCREENING_CLIENT_ID`. Readiness checks the configured database and cloud
+configuration. No worker starts when either is invalid.
 
 ---
 

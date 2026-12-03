@@ -1,6 +1,57 @@
 # Scripts
 
-Scripts for deployment, verification and teardown of the reference implementation and the cloud site. Every Azure change is represented in tracked templates; scripts orchestrate them and never hold secrets. Each script names its parameters, prerequisites and outputs, gives the same result when it runs again, offers a what-if mode where the change goes through Azure Resource Manager, ends with a non-zero exit code on failure and touches only the resources of its run. Teardown runs after every run, also after a failure.
+Scripts deploy, verify and tear down the reference implementation and the cloud
+site. Azure changes are represented in tracked templates; scripts orchestrate
+them and do not hold secrets. The commands below are invoked as `/azure
+<command>` in an operations issue.
+
+## Azure operations command table
+
+| Command | Purpose | Changes Azure | Deadline (minutes) |
+| --- | --- | --- | --- |
+| `/azure help` | Lists available operations commands. | No | |
+| `/azure whoami` | Shows the subscription state and signed-in identity type. | No | |
+| `/azure quota <region> [<region> ...]` | Lists relevant VM-family and small Azure OpenAI quotas. | No | |
+| `/azure skus <region> <size> [<size> ...]` | Lists VM size availability, trusted launch support, generations and restrictions. | No | |
+| `/azure models <region>` | Lists small Azure OpenAI models and embedding models available in a region. | No | |
+| `/azure rg` | Lists resources in the test resource group. | No | |
+| `/azure deployments` | Lists test resource group deployments and failed deployment errors. | No | |
+| `/azure model-digests <ollama-image-tag> <model> [<model> ...]` | Pulls Ollama images and models on the runner and prints their digests. | No | |
+| `/azure model-profile-tests` | Runs the pinned Tier 0 model client profile tests on the runner and removes the model container and volume. | No | |
+| `/azure evaluate-agents` | Runs the hello-v1 agent evaluation on the runner and reports its gate, measures, run time and report file. | No | |
+| `/azure model-trial <ollama-image-tag> <model> [<model> ...]` | Compares candidate models on the runner using the client profile probes and an agent tool call. | No | |
+| `/azure build-release` | Builds and publishes a signed release on the private build machine. | Yes | 85 |
+| `/azure cancel-check <version>` | Interrupts a deploying site, sweeps the run and verifies cleanup. | Yes | 75 |
+| `/azure cloud-events <app or job> [<hours>]` | Lists the platform events of a cloud worker app or job from the platform workspace, by default of the last six hours. | No | 10 |
+| `/azure cloud-provision-logs [<execution>]` | Reports a cloud provisioning job execution, by default the latest: its state, its allowlisted provisioning lines and its platform events. | No | 15 |
+| `/azure cloud-smoke` | Runs the cloud-zone model endpoint smoke job. | Yes | 10 |
+| `/azure cloud-zone-down` | Removes the cloud zone stack after dependent site runs are removed. | Yes | 60 |
+| `/azure cloud-zone-up [<release version>]` | Creates or updates the cloud zone stack. | Yes | 75 |
+| `/azure extension-versions <extension> [<extension> ...]` | Lists published Azure CLI extension versions and package digests for the bill of materials. | No | |
+| `/azure file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
+| `/azure image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
+| `/azure mirror-images` | Imports pinned site images and charts into the private platform registry. | Yes | 90 |
+| `/azure platform-down` | Removes the platform layer after dependent stacks have been removed. | Yes | |
+| `/azure platform-up` | Creates or updates the platform layer stack. | Yes | 75 |
+| `/azure platform-whatif [fidelity]` | Previews platform changes and removes its temporary what-if stack. | Yes | |
+| `/azure providers` | Lists registration state for resource providers used by test deployments. | No | |
+| `/azure registry-check` | Checks that only the build machine can reach the private registry. | Yes | 20 |
+| `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
+| `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
+| `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 55 |
+| `/azure site-whatif <lean\|fidelity\|gpu>` | Summarises cloud-site changes without deploying them. | No | 55 |
+| `/azure soft-deleted [purge]` | Lists matching soft-deleted resources, or purges them when requested and permitted. | Yes | 30 |
+| `/azure status` | Lists test environment stacks, runs, machines, gateways, unmanaged and soft-deleted resources. | No | |
+| `/azure sweep [--all]` | Removes stale or abandoned cloud-site runs. | Yes | |
+| `/azure tier-a-run <version>` | Deploys, tests and removes a Tier A run in one job. | Yes | 110 |
+| `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results. | Yes | 30 |
+| `/azure vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
+
+`soft-deleted purge` requires subscription-scope purge rights. If the pipeline
+identity does not have them, the subscription owner can run it. The resource
+prefixes and required rights are described in the [infrastructure guide](../infra/README.md).
+
+## Local scripts
 
 | Script | Purpose |
 | --- | --- |
@@ -9,14 +60,12 @@ Scripts for deployment, verification and teardown of the reference implementatio
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
 | `evaluate-agents.sh` | Runs the on-demand `hello-v1` agent evaluation with the pinned model, reports the gate and measures, then removes the inner loop |
-| `/azure tier-a-test <run>` | Starts the signed, on-demand Tier A test Job for a deployed cloud site, waits for its checks and collects the content-free results from the platform workspace; removes the test configuration on success or failure |
-| `/azure release-signature-check <run>` | Applies the release's invalidly signed copy to `release-check`, verifies that Flux rejects it without changing the applied revision or marker, then restores the release configuration |
-| `/azure cancel-check <version>` | Interrupts a deploying site with a process-group kill, sweeps only that run and verifies that no stack, connected cluster or tagged resource remains; 75-minute deadline |
-| `/azure tier-a-run <version>` | Deploys, tests and removes a new run in one job, with teardown after failure or a signal and a 110-minute deadline |
-| `/azure cloud-provision-logs [<execution>]` | Reports a cloud provisioning job execution, by default the latest: its state, the allowlisted provisioning lines while its replica's log stream is still readable, and its platform events (image pull, container start and exit) from the platform workspace |
-| `/azure cloud-events <app or job> [<hours>]` | Lists the platform events of a cloud worker app or job from the platform workspace, by default of the last six hours: revisions, replicas, image pulls, probes, container starts and exits; console output is not collected |
 | `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
 | `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, candidate comparisons, model profile tests and agent evaluation |
+
+The test identity is limited to the test resource group, with Reader on the
+subscription for quota checks. Cleanup commands select resources by stack and
+tag, not by resource group.
 
 `dev-setup.sh` installs missing Ubuntu libraries needed by `mssql-python` and
 pulls the inner-loop images when Docker is available. When Docker is available,
@@ -55,8 +104,6 @@ exits according to the test result rather than the gate. `--trace` writes
 model trace in the command output. The trace contains synthetic test messages
 and model responses; it is a local test artefact, not telemetry. Evaluation
 disables OpenTelemetry export.
-
-Deployment, verification and teardown scripts follow with the implementation milestones.
 
 ---
 

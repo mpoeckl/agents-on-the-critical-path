@@ -105,6 +105,7 @@ platform:
     owner: Azure
     validatedIn:
       - tier-a
+  # Support end: https://ubuntu.com/about/release-cycle
   - name: Ubuntu Server 24.04 LTS
     version: 24.04.202611301
     source: Canonical:ubuntu-24_04-lts:server:24.04.202611301
@@ -331,6 +332,7 @@ site:
     owner: Azure
     validatedIn:
       - tier-a
+  # Support end: https://ubuntu.com/about/release-cycle
   - name: Ubuntu Server 24.04 LTS
     version: 24.04.202611301
     source: Canonical:ubuntu-24_04-lts:server:24.04.202611301
@@ -338,12 +340,21 @@ site:
     owner: Canonical
     validatedIn:
       - tier-a
+  # Support end: https://learn.microsoft.com/en-us/lifecycle/products/windows-server-2025
   - name: SQL Server 2025 on Windows Server 2025, Enterprise Developer
     version: 17.0.251204
     source: MicrosoftSQLServer:sql2025-ws2025:entdev-gen2:17.0.251204
-    supportEnd: unknown
+    supportEnd: 2034-11-15
     owner: Microsoft
     validatedIn: []
+  # Support end: https://kubernetes.io/releases/1.37/
+  - name: Kubernetes minor version in K3s
+    version: 1.37
+    source: https://kubernetes.io/releases/1.37/
+    supportEnd: 2027-10-28
+    owner: Kubernetes project
+    validatedIn:
+      - tier-a
   - name: GPU site agent VM size
     version: Standard_NC24ads_A100_v4
     source: https://learn.microsoft.com/azure/virtual-machines/sizes/gpu-accelerated/ncadsa100v4-series
@@ -423,11 +434,12 @@ site:
     owner: Microsoft
     validatedIn:
       - tier-a
+  # Support end: https://helm.sh/blog/helm-v3-end-of-life/
   - name: Helm
     version: 3.22.1
     source: https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz
     digest: sha256:896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
-    supportEnd: unknown
+    supportEnd: 2027-02-10
     owner: Helm maintainers
     validatedIn:
       - tier-a
@@ -525,6 +537,7 @@ cluster:
     validatedIn:
       - tier-a
 thirdParty:
+  # Support end: https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2025
   - name: SQL Server
     version: 2025-CU1-ubuntu-22.04
     source: mcr.microsoft.com/mssql/server:2025-CU1-ubuntu-22.04
@@ -532,6 +545,15 @@ thirdParty:
     digest: sha256:a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228
     supportEnd: 2036-01-07
     owner: Microsoft
+    validatedIn:
+      - tier-a
+  # Support end: https://www.debian.org/releases/bookworm/
+  - name: Python 3.12 slim base image on Debian 12
+    version: 3.12-slim-bookworm
+    source: docker.io/library/python:3.12-slim-bookworm
+    digest: sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+    supportEnd: 2028-06-30
+    owner: Python Software Foundation and Debian Project
     validatedIn:
       - tier-a
   - name: Ollama

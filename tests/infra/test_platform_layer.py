@@ -755,7 +755,7 @@ def test_platform_down_lists_remaining_platform_resources(
     assert "unrelated" not in result.stdout
 
 
-def test_platform_whatif_prints_resource_names_and_change_types(
+def test_platform_whatif_prints_resource_names_types_and_change_types(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log_path = fake_az
@@ -764,12 +764,17 @@ def test_platform_whatif_prints_resource_names_and_change_types(
     skip_if_avm_registry_blocked(result)
     assert result.returncode == 0, result.stderr
     assert "vnet-cp-platform" in result.stdout
-    assert "| vnet-cp-platform | Create |" in result.stdout
-    assert "| kv-cp-platform | Modify |" in result.stdout
-    assert "| snet-unchanged | NoChange |" in result.stdout
-    assert "| nsg-deleted | Delete |" in result.stdout
-    assert "| nsg-detached | Detach |" in result.stdout
-    assert "| cp-platform deny settings | Modify |" in result.stdout
+    assert "| vnet-cp-platform | Microsoft.Network/virtualNetworks | Create |" in result.stdout
+    assert "| kv-cp-platform | Microsoft.KeyVault/vaults | Modify |" in result.stdout
+    assert (
+        "| snet-unchanged | Microsoft.Network/virtualNetworks/subnets | NoChange |" in result.stdout
+    )
+    assert "| nsg-deleted | Microsoft.Network/networkSecurityGroups | Delete |" in result.stdout
+    assert "| nsg-detached | Microsoft.Network/networkSecurityGroups | Detach |" in result.stdout
+    assert (
+        "| cp-platform deny settings | Microsoft.Resources/deploymentStacks | Modify |"
+        in result.stdout
+    )
     assert GUID not in result.stdout.lower()
     parameters = json.loads(Path(env["AZ_PARAMETERS_LOG"]).read_text(encoding="utf-8"))[
         "parameters"
@@ -896,7 +901,43 @@ def test_platform_whatif_uses_symbolic_name_without_resource_id(
 
     result = run_azure("platform-whatif", env)
     assert result.returncode == 0, result.stderr
-    assert "| extensionResource | Create |" in result.stdout
+    assert "| extensionResource | unresolved | Create |" in result.stdout
+
+
+def test_platform_whatif_hides_computed_names_and_explains_unsupported_changes(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    result_payload = json.loads(env["AZ_WHATIF"])
+    result_payload["properties"]["changes"]["resourceChanges"].extend(
+        [
+            {
+                "id": (
+                    f"/subscriptions/{GUID}/resourceGroups/rg-test/"
+                    "providers/Microsoft.Authorization/roleAssignments/[guid(...)]"
+                ),
+                "type": "Microsoft.Authorization/roleAssignments",
+                "changeType": "unsupported",
+            },
+            {
+                "id": (
+                    f"/subscriptions/{GUID}/resourceGroups/rg-test/"
+                    "providers/Microsoft.Network/privateEndpoints/[format(...)]"
+                ),
+                "type": "Microsoft.Network/privateEndpoints",
+                "changeType": "create",
+            },
+        ]
+    )
+    env["AZ_WHATIF"] = json.dumps(result_payload)
+
+    result = run_azure("platform-whatif", env)
+    assert result.returncode == 0, result.stderr
+    assert "| unresolved | Microsoft.Authorization/roleAssignments | Unsupported |" in result.stdout
+    assert "| unresolved | Microsoft.Network/privateEndpoints | Create |" in result.stdout
+    assert "Rows marked Unsupported are role assignments" in result.stdout
+    assert "[guid(...)]" not in result.stdout
+    assert "[format(...)]" not in result.stdout
 
 
 def test_platform_whatif_reports_error_in_result_properties(
