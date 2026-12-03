@@ -427,6 +427,7 @@ def test_fidelity_parameters_select_three_nodes_and_edge_values(bicep: str) -> N
     assert parameters["platformVpnGatewayId"]["value"] == env["CP_PLATFORM_VPN_GATEWAY_ID"]
     assert parameters["egressProxyUrl"]["value"] == env["CP_EGRESS_PROXY_URL"]
     assert parameters["registryDataHost"]["value"] == env["CP_REGISTRY_DATA_HOST"]
+    assert parameters["releaseArtefactOverrides"]["value"] == {}
     assert parameters["agentPools"]["value"] == [
         {
             "name": "app",

@@ -48,6 +48,7 @@ param gatewayTenantId = readEnvironmentVariable('CP_GATEWAY_TENANT_ID', '')
 param oidcIssuerUrl = readEnvironmentVariable('CP_OIDC_ISSUER_URL', '')
 param configureCluster = bool(readEnvironmentVariable('CP_CONFIGURE_CLUSTER', 'false'))
 param release = json(readEnvironmentVariable('CP_RELEASE_JSON', '{}'))
+param releaseArtefactOverrides = json(readEnvironmentVariable('CP_RELEASE_ARTEFACT_OVERRIDES', '{}'))
 param fluxExtensionVersion = '1.26.6'
 param policyExtensionVersion = '1.17.1'
 param monitorExtensionVersion = '3.1.36'
