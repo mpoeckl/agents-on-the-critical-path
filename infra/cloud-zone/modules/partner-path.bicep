@@ -33,7 +33,9 @@ var partnerRoleClaimValues = [
 var partnerServiceName = 'apim-${namePrefix}-${suffix}'
 var partnerGatewayHost = '${partnerServiceName}.azure-api.net'
 var partnerPublicHost = '${partnerGatewayDnsLabel}.${location}.cloudapp.azure.com'
-var partnerExchangeUrl = 'https://partner-exchange.${environmentDefaultDomain}'
+// A Container App is reached under its resource name in the default domain of its
+// environment; apps.bicep names the app '<namePrefix>-partner-exchange'.
+var partnerExchangeUrl = 'https://${namePrefix}-partner-exchange.${environmentDefaultDomain}'
 var containerAppsCidr = parseCidr(containerAppsSubnetPrefix)
 var appGatewayName = 'agw-${namePrefix}-cloud-${suffix}'
 var appGatewayIdentityName = 'id-${namePrefix}-cloud-appgw-${suffix}'

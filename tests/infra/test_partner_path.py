@@ -170,6 +170,23 @@ def test_partner_path_policies_and_modules_follow_the_required_order() -> None:
     assert "partner-issuer-jwks" in ET.tostring(test_issuer, encoding="unicode")
 
 
+def test_api_management_forwards_to_the_partner_exchange_app() -> None:
+    # A Container App is reached under its resource name in the default domain of its
+    # environment, so the backend of the partner API uses the name that apps.bicep gives it.
+    partner_path = PARTNER_PATH.read_text(encoding="utf-8")
+    apps = (ROOT / "infra/cloud-zone/modules/apps.bicep").read_text(encoding="utf-8")
+    assert "name: '${namePrefix}-${worker.name}'" in apps
+    assert "name: 'partner-exchange'" in apps
+    assert (
+        "var partnerExchangeUrl = "
+        "'https://${namePrefix}-partner-exchange.${environmentDefaultDomain}'"
+    ) in partner_path
+    assert "serviceUrl: partnerExchangeUrl" in partner_path
+    checks = (ROOT / "scripts/azure-ops.d/_partner.sh").read_text(encoding="utf-8")
+    assert '"https://cp-partner-exchange.$environment_domain/healthz"' in checks
+    assert "https://partner-exchange." not in checks
+
+
 def test_partner_call_and_all_direct_access_checks_pass(
     tmp_path: Path, fake_az: tuple[dict[str, str], Path]
 ) -> None:

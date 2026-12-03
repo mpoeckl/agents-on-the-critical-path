@@ -283,7 +283,9 @@ cp_partner_checks() {
   { [ "$status" = 000 ] || [ "$status" = 403 ]; } && passed=true
   cp_partner_result 'direct API Management' "$passed" "$status, $(cp_partner_responder "$response")"
 
-  status="$(cp_partner_request "$response" "https://partner-exchange.$environment_domain/healthz")"
+  # The app is reached under its resource name in the default domain of the environment.
+  status="$(cp_partner_request "$response" \
+    "https://cp-partner-exchange.$environment_domain/healthz")"
   passed=false
   [ "$status" = 000 ] && passed=true
   cp_partner_result 'direct partner-exchange' "$passed" "$status"
