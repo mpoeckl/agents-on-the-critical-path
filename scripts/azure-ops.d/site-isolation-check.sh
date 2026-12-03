@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# shellcheck source=scripts/azure-ops.d/lib.sh
+# Usage: /azure site-isolation-check <run>
+# Checks that the cloud site's network security group drops cloud-zone connections.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+execution_status() {
+  az containerapp job execution show --name "$1" --resource-group "$RG_CLOUD" \
+    --job-execution-name "$2" --query properties.status -o tsv --only-show-errors
+}
+
+execution_finished() {
+  local status
+  status="$(execution_status "$1" "$2")" || return 1
+  [[ "$status" == Succeeded || "$status" == Failed || "$status" == Stopped ]]
+}
+
+site_private_addresses() {
+  local run="$1" resources machines machine_id interfaces interface_id addresses address
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors 2>/dev/null)" || {
+    echo "Unable to list resources for the site run."
+    return 1
+  }
+  machines="$(jq -er --arg run "$run" '[.[] | select((.tags // {}).run == $run
+      and (.type | ascii_downcase) == "microsoft.compute/virtualmachines") | .id]
+    | select(length > 0) | .[]' <<<"$resources")" || {
+    echo "No site machines were found for the run."
+    return 1
+  }
+  while IFS= read -r machine_id; do
+    interfaces="$(az vm show --ids "$machine_id" --query 'networkProfile.networkInterfaces[].id' \
+      -o json --only-show-errors 2>/dev/null)" || {
+      echo "Unable to read a site machine network interface."
+      return 1
+    }
+    while IFS= read -r interface_id; do
+      [ -n "$interface_id" ] || continue
+      addresses="$(az network nic show --ids "$interface_id" \
+        --query 'ipConfigurations[].privateIPAddress' -o json --only-show-errors 2>/dev/null)" || {
+        echo "Unable to read a site machine private address."
+        return 1
+      }
+      while IFS= read -r address; do
+        [ -n "$address" ] || continue
+        if ! python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' \
+          "$address" 2>/dev/null; then
+          echo "A site machine has an invalid private address."
+          return 1
+        fi
+        printf '%s\n' "$address"
+      done < <(jq -er '.[] | strings | select(length > 0)' <<<"$addresses")
+    done < <(jq -er '.[] | strings | select(length > 0)' <<<"$interfaces")
+  done <<<"$machines"
+}
+
+main() {
+  if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
+    echo "Usage: /azure site-isolation-check <run>"
+    return 1
+  fi
+  cp_init || return 1
+  cp_deadline 15 || return 1
+
+  local run="$1" state site_state resources cloud_vnet_id site_vnet peering sql_host probe_image
+  local addresses targets="" address port target_count=0 execution status
+  state="$(cp_stack_state cp-cloud "$RG_CLOUD")" || return 1
+  [ "$state" = succeeded ] || {
+    echo "The cp-cloud stack must have succeeded."
+    return 1
+  }
+  site_state="$(cp_stack_state "cp-site-$run" "$RG_SITE")" || return 1
+  [ "$site_state" = succeeded ] || {
+    echo "The site run stack must have succeeded."
+    return 1
+  }
+
+  cloud_vnet_id="$(cp_stack_output cp-cloud "$RG_CLOUD" cloudVnetId | jq -er 'strings')" || {
+    echo "The cloud network output is unavailable."
+    return 1
+  }
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors 2>/dev/null)" || {
+    echo "Unable to list resources for the site run."
+    return 1
+  }
+  site_vnet="$(jq -er --arg name "${CP_NAME_PREFIX:-cp}-site-$run" --arg run "$run" '
+    [.[] | select((.tags // {}).run == $run
+      and (.type | ascii_downcase) == "microsoft.network/virtualnetworks"
+      and .name == ("vnet-" + $name)) | .name] | select(length == 1) | .[0]
+  ' <<<"$resources")" || {
+    echo "The site network was not found for the run."
+    return 1
+  }
+  peering="$(az network vnet peering list --resource-group "$RG_SITE" --vnet-name "$site_vnet" \
+    -o json --only-show-errors 2>/dev/null | jq -er --arg cloud "${cloud_vnet_id,,}" '
+      [.[] | select((.remoteVirtualNetwork.id // "" | ascii_downcase) == $cloud)
+        | .peeringState] | select(length == 1) | .[0]
+    ')" || {
+    echo "The cloud-to-site peering is unavailable."
+    return 1
+  }
+  [ "$peering" = Connected ] || {
+    echo "The cloud-to-site peering is not connected."
+    return 1
+  }
+
+  addresses="$(site_private_addresses "$run")" || return 1
+  [ -n "$addresses" ] || {
+    echo "No private site machine addresses were found."
+    return 1
+  }
+  while IFS= read -r address; do
+    [ -n "$address" ] || continue
+    for port in 22 443 6443 10250; do
+      [ -z "$targets" ] && targets="${address}:${port}" || targets+=",${address}:${port}"
+      target_count=$((target_count + 1))
+    done
+  done <<<"$addresses"
+  sql_host="$(cp_stack_output cp-cloud "$RG_CLOUD" sqlServerFqdn |
+    jq -er 'select(type == "string" and test("^[A-Za-z0-9.-]+$"))')" || {
+    echo "The cloud SQL endpoint is unavailable."
+    return 1
+  }
+
+  probe_image="$(az containerapp job show --name "${CP_NAME_PREFIX:-cp}-site-probe" \
+    --resource-group "$RG_CLOUD" \
+    --query "properties.template.containers[?name=='site-probe'].image | [0]" -o tsv \
+    --only-show-errors 2>/dev/null)" || {
+    echo "The site isolation probe image is unavailable."
+    return 1
+  }
+  [ -n "$probe_image" ] || {
+    echo "The site isolation probe image is unavailable."
+    return 1
+  }
+  execution="$(az containerapp job start --name "${CP_NAME_PREFIX:-cp}-site-probe" \
+    --resource-group "$RG_CLOUD" --env-vars "PROBE_TARGETS=$targets" \
+    "PROBE_CONTROL=$sql_host:1433" --container-name site-probe --image "$probe_image" \
+    --query name -o tsv --only-show-errors 2>/dev/null)" || {
+    echo "The site isolation probe did not start."
+    return 1
+  }
+  [[ "$execution" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || {
+    echo "The site isolation probe did not return an execution."
+    return 1
+  }
+  cp_wait "site isolation probe" 900 execution_finished \
+    "${CP_NAME_PREFIX:-cp}-site-probe" "$execution" || true
+  status="$(execution_status "${CP_NAME_PREFIX:-cp}-site-probe" "$execution" 2>/dev/null ||
+    echo unknown)"
+  [[ "$status" =~ ^(Succeeded|Failed|Stopped|Running|Processing|unknown)$ ]] || status=unknown
+  printf 'Peering\t%s\nTargets\t%s\nExecution\t%s\n' "$peering" "$target_count" "$status" |
+    cp_table "Check" "Result"
+  [ "$status" = Succeeded ]
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

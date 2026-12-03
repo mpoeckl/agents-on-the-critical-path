@@ -149,10 +149,12 @@ cp_partner_token() {
 
 cp_partner_auth_header() {
   local token_file="$1" header_file="$2"
-  printf 'Authorization: ' >"$header_file"
-  printf '%s%s ' 'Bea' 'rer' >>"$header_file"
-  cat "$token_file" >>"$header_file"
-  printf '\n' >>"$header_file"
+  {
+    printf 'Authorization: '
+    printf '%s%s ' 'Bea' 'rer'
+    cat "$token_file"
+    printf '\n'
+  } >"$header_file"
   chmod 600 "$header_file"
 }
 
@@ -209,9 +211,35 @@ cp_partner_result() {
   fi
 }
 
+cp_partner_partition_check() {
+  local name="$1" response="$2" ca_file="$3" gateway="$4" cert="$5" key="$6" header="$7"
+  local body="$8" message_header="${9:-}" status message_id submit_status passed=false detail
+  local arguments=(--cacert "$ca_file" --cert "$cert" --key "$key" --header "@$header"
+    --header 'Content-Type: application/json')
+  [ -z "$message_header" ] || arguments+=(--header "$message_header")
+  submit_status="$(cp_partner_request "$response" "${arguments[@]}" \
+    --data-binary "@$body" "https://$gateway/partner/v1/messages")"
+  status="$submit_status"
+  if [ "$submit_status" = 202 ]; then
+    message_id="$(jq -er '.messageId | select(type == "string" and test("^[A-Za-z0-9._:-]{1,128}$"))' \
+      "$response" 2>/dev/null || true)"
+    if [ -n "$message_id" ]; then
+      status="$(cp_partner_request "$response" --cacert "$ca_file" --cert "$cert" --key "$key" \
+        --header "@$header" "https://$gateway/partner/v1/messages/$message_id")"
+      [ "$status" = 200 ] && passed=true
+    fi
+  elif [[ "$submit_status" =~ ^(400|403|422)$ ]]; then
+    passed=true
+  fi
+  detail="submit $submit_status"
+  [ "$submit_status" != 202 ] || detail="$detail; status $status"
+  cp_partner_result "$name" "$passed" "$detail"
+}
+
 cp_partner_checks() {
   local work="$1" gateway="$2" apim="$3" environment_domain="$4"
   local token cert key body response status message_id partition application partner_role header
+  local other_partition foreign_body
   local wrong_ca wrong_cert wrong_key detail passed
   CP_PARTNER_CHECK_FAILED=false
   partition="${CP_PARTNER_PARTITIONS[0]}"
@@ -277,6 +305,17 @@ cp_partner_checks() {
   passed=false
   { [ "$status" = 401 ] || [ "$status" = 403 ]; } && passed=true
   cp_partner_result 'token of another partner' "$passed" "$status, $(cp_partner_responder "$response")"
+
+  cp_partner_auth_header "$token" "$header"
+  other_partition="${partition}-other"
+  foreign_body="$work/partner-in-body.json"
+  jq -cn --arg partner "$other_partition" \
+    '{type:"sample-report",references:["test-reference"],text:"Partner test message",partner:$partner}' \
+    >"$foreign_body"
+  cp_partner_partition_check 'partner in body' "$response" "$work/gateway.crt" "$gateway" \
+    "$cert" "$key" "$header" "$foreign_body"
+  cp_partner_partition_check 'partner in header' "$response" "$work/gateway.crt" "$gateway" \
+    "$cert" "$key" "$header" "$body" "X-Partner-Id: $other_partition"
 
   status="$(cp_partner_request "$response" "https://$apim/partner/v1/messages")"
   passed=false

@@ -311,6 +311,11 @@ The renderer is deterministic for the same settings. The cluster-configuration
 removal update reruns it and relies on identical custom data so that Azure does
 not attempt to change the existing VM's immutable `customData`.
 
+Run `/azure site-isolation-check <run>` after the site stack succeeds. It checks
+that peering with the cloud test network is connected before the probe job checks
+every machine address on ports 22, 443, 6443 and 10250. The SQL private endpoint
+is the reachable control. No site address is printed.
+
 The test address space is `10.44.0.0/22`, with `10.44.0.0/24` for the node.
 It does not overlap the platform (`10.40.0.0/22`), cloud zone
 (`10.41.0.0/22`), K3s pod (`10.42.0.0/16`) or service (`10.43.0.0/16`)

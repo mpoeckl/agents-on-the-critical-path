@@ -332,3 +332,42 @@ resource modelSmoke 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
     }
   }
 }
+
+resource siteProbe 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
+  name: '${namePrefix}-site-probe'
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${workflowHostIdentityId}': {}
+    }
+  }
+  properties: {
+    environmentId: resourceId('Microsoft.App/managedEnvironments', environmentName)
+    workloadProfileName: 'Consumption'
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 300
+      replicaRetryLimit: 0
+      manualTriggerConfig: { replicaCompletionCount: 1, parallelism: 1 }
+      registries: [{ server: registryLoginServer, identity: workflowHostIdentityId }]
+      secrets: []
+    }
+    template: {
+      volumes: []
+      containers: [
+        {
+          name: 'site-probe'
+          image: validatedImages['workflow-host']
+          command: ['python', '-m', 'critical_path.security.reachability']
+          resources: { cpu: json('0.25'), memory: '0.5Gi' }
+          env: [
+            { name: 'PROBE_TARGETS', value: 'placeholder.invalid:22' }
+            { name: 'PROBE_CONTROL', value: 'placeholder.invalid:1433' }
+          ]
+        }
+      ]
+    }
+  }
+}
