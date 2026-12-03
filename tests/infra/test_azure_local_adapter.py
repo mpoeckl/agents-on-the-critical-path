@@ -50,6 +50,7 @@ def example(bicep: str) -> dict[str, Any]:
     return {
         name: item["value"]
         for name, item in json.loads(result["parametersJson"])["parameters"].items()
+        if "value" in item
     }
 
 
@@ -117,6 +118,9 @@ def test_network_and_cluster(template: dict[str, Any]) -> None:
     assert cluster["aadProfile"]["enableAzureRBAC"] is True
     assert cluster["oidcIssuerProfile"]["enabled"] is False
     assert cluster["securityProfile"]["workloadIdentity"]["enabled"] is False
+    assert cluster["linuxProfile"]["ssh"]["publicKeys"][0]["keyData"] == (
+        "[parameters('sshPublicKey')]"
+    )
     assert cluster["networkProfile"]["networkPolicy"] == "calico"
     assert cluster["storageProfile"]["nfsCsiDriver"]["enabled"] is False
     assert cluster["storageProfile"]["smbCsiDriver"]["enabled"] is False
@@ -161,21 +165,26 @@ def test_networking_and_sql(template: dict[str, Any]) -> None:
     assert machine["identity"]["type"] == "SystemAssigned"
     vm = template["resources"]["sqlVm"]["properties"]
     assert vm["securityProfile"]["uefiSettings"]["secureBootEnabled"] is True
-    linux = vm["osProfile"]["linuxConfiguration"]
-    assert linux["disablePasswordAuthentication"] is True
-    assert linux["provisionVMAgent"] is True
-    assert linux["provisionVMConfigAgent"] is True
-    assert "adminPassword" not in vm["osProfile"]
-    assert linux["ssh"]["publicKeys"][0]["keyData"] == "[parameters('sshPublicKey')]"
+    assert vm["securityProfile"]["securityType"] == "TrustedLaunch"
+    assert vm["securityProfile"]["enableTPM"] is True
+    assert vm["storageProfile"]["osDisk"]["osType"] == "Windows"
+    assert "linuxConfiguration" not in vm["osProfile"]
+    assert vm["osProfile"]["windowsConfiguration"] == {
+        "provisionVMAgent": True,
+        "provisionVMConfigAgent": True,
+        "enableAutomaticUpdates": False,
+    }
     extension = _module_params(template, "sqlExtension")
     assert extension["publisher"] == "Microsoft.AzureData"
-    assert extension["type"] == "LinuxAgent.SqlServer"
+    assert extension["name"] == extension["type"] == "WindowsAgent.SqlServer"
+    assert extension["typeHandlerVersion"] == "[parameters('sqlExtensionVersion')]"
     assert extension["settings"]["LicenseType"] == "[parameters('sqlLicenseType')]"
     assert extension["settings"]["SqlManagement"] == {"IsEnabled": True}
     assert extension["autoUpgradeMinorVersion"] is False
+    assert extension["enableAutomaticUpgrade"] is False
 
 
-def test_template_contains_no_password_credentials(template: dict[str, Any]) -> None:
+def test_sql_admin_password_is_secure_and_used_only_for_vm(template: dict[str, Any]) -> None:
     def keys(value: Any) -> list[str]:
         if isinstance(value, dict):
             return list(value) + [key for child in value.values() for key in keys(child)]
@@ -183,8 +192,31 @@ def test_template_contains_no_password_credentials(template: dict[str, Any]) -> 
             return [key for child in value for key in keys(child)]
         return []
 
+    parameter = template["parameters"]["sqlAdminPassword"]
+    assert parameter["type"].lower() == "securestring"
+    assert "defaultValue" not in parameter
+    assert template["resources"]["sqlVm"]["properties"]["osProfile"]["adminPassword"] == (
+        "[parameters('sqlAdminPassword')]"
+    )
+    assert json.dumps(template).count("parameters('sqlAdminPassword')") == 1
+    assert "sqlAdminPassword" not in json.dumps(template["outputs"])
     assert {key for key in keys(template) if "password" in key.lower()} == {
-        "disablePasswordAuthentication"
+        "sqlAdminPassword",
+        "adminPassword",
+    }
+
+
+def test_example_password_is_a_key_vault_reference(bicep: str) -> None:
+    result = _build(bicep, SITE / "example.bicepparam", params=True)
+    password = json.loads(result["parametersJson"])["parameters"]["sqlAdminPassword"]
+    assert password == {
+        "reference": {
+            "keyVault": {
+                "id": "/subscriptions/00000000-0000-0000-0000-000000000000"
+                "/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/example-vault"
+            },
+            "secretName": "sql-admin-password",
+        }
     }
 
 
