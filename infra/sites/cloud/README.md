@@ -143,7 +143,9 @@ allows the ARM deployment action needed to resolve those parameters.
 This environment builds, lints and previews fidelity with what-if only; it
 does not deploy the profile. A deployment also requires a SQL Server TLS
 certificate trusted by the units, provided as the `sql-tls` secret in
-`local-data`, as for Azure Local.
+`local-data`, as for Azure Local. Because `snet-sql` has no default outbound
+access, the SQL Server VM also needs outbound access through the platform
+firewall for Windows activation, updates and the SQL IaaS Agent extension.
 
 ## Identities and permissions
 
