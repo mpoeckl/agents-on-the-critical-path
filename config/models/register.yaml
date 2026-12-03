@@ -30,7 +30,15 @@ models:
     servingProfiles: [ollama-inner-loop]
     deployments: [local-inner-loop, cloud-inner-loop]
     roles: [reasoning, extraction]
-    evaluationResults: []
+    evaluationResults:
+      - set: hello-v1
+        configuration: hello-explorer@5
+        role: reasoning
+        deployment: local-inner-loop
+        date: "2026-12-03"
+        runs: 16
+        gate: passed
+        report: samples/hello-world/evaluation/hello-v1.hello-explorer.report.json
     retirementDate: null
     replacement: null
   - model: all-minilm:22m

@@ -48,10 +48,14 @@ rules-only report used as the baseline for agent acceptance. It records every
 planned run, its outcome and score, the configuration versions, measures, case
 decision-method results and the recomputable gate result. Runtime-generated
 identifiers and timings are omitted so equivalent runs produce the same report.
-A change to this file is a reviewed change to the M4 baseline.
+A change to this file is a reviewed change to that baseline.
 
-The on-demand agent report is generated as
-`hello-v1.hello-explorer.report.json`.
+The on-demand agent report is
+[`hello-v1.hello-explorer.report.json`](hello-v1.hello-explorer.report.json).
+The committed report of `hello-explorer@5` passed the gate in all 16 runs: outcome
+correctness 1.0 against the baseline, and no missed mandatory outcome, invalid
+citation, unauthorised action, cited decoy or erroneous abstention. The model
+register records the result for the reasoning role.
 `bash scripts/evaluate-agents.sh` runs the pinned model and checks it against the
 frozen baseline with
 `python -m evaluation_runner gate --report <agent-report> --baseline <baseline-report>`.
