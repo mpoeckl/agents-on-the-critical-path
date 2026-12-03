@@ -3,6 +3,13 @@ kind: Kustomization
 namespace: local-data
 resources:
 - ../local-data/provisioning.yaml
+generatorOptions:
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+configMapGenerator:
+- name: commit-interfaces
+  files:
+  - ../../../../config/connectors/sample-commit-interfaces.yaml
 images:
 - name: decision-service
   newName: ${SITE_REGISTRY}/decision-service
