@@ -12,3 +12,4 @@ patches:
   - path: kyverno-replicas.yaml
   - path: namespace-local-data.yaml
   - path: namespace-model-serving.yaml
+  - path: namespace-tier-a-tests.yaml

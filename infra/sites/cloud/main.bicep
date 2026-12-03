@@ -70,6 +70,7 @@ param gatewayTenantId string
 param oidcIssuerUrl string
 param configureCluster bool
 param release object
+param extraNamespaceVariables object = {}
 param fluxExtensionVersion string
 param policyExtensionVersion string
 param monitorExtensionVersion string
@@ -386,9 +387,9 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
       'evaluation-runner'
       'model-serving'
       'local-data'
-      'tier-a-tests'
       'release-check'
     ]
+    extraNamespaceVariables: extraNamespaceVariables
     modelServingReleasePath: profile == 'gpu' ? './model-serving-gpu' : './model-serving'
     containerLogNamespaces: [
       'tier-a-tests'

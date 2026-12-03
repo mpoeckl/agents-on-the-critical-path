@@ -8,3 +8,4 @@ notification-service src/services/Dockerfile notification-service
 partner-exchange src/services/Dockerfile partner-exchange
 tool-gateway src/services/Dockerfile tool-gateway
 workflow-host src/services/Dockerfile workflow-host
+tier-a-tests tests/tier_a/Dockerfile tier-a-tests

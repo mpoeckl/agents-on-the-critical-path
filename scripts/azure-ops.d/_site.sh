@@ -59,10 +59,10 @@ site_load_platform_values() {
   CP_KEY_VAULT_NAME="$(site_required_output cp-platform "$RG_PLATFORM" keyVaultName)" || return 1
   CP_LOG_ANALYTICS_WORKSPACE_ID="$(site_required_output cp-platform "$RG_PLATFORM" logAnalyticsWorkspaceId)" || return 1
   CP_SERVICE_BUS_HOST="$(site_required_output cp-platform "$RG_PLATFORM" serviceBusHost)" || return 1
+  CP_REGISTRY_DATA_HOST="$(site_required_output cp-platform "$RG_PLATFORM" registryDataHost)" || return 1
   CP_QUEUE_IDS="$(site_required_output cp-platform "$RG_PLATFORM" queueIds)" || return 1
   CP_REGISTRY_ID="$(site_required_output cp-platform "$RG_PLATFORM" registryId)" || return 1
   CP_REGISTRY_LOGIN_SERVER="$(site_required_output cp-platform "$RG_PLATFORM" registryLoginServer)" || return 1
-  CP_REGISTRY_DATA_HOST="$(site_required_output cp-platform "$RG_PLATFORM" registryDataHost)" || return 1
   CP_PULL_TOKEN_NAME="$(site_required_output cp-platform "$RG_PLATFORM" pullTokenName)" || return 1
   CP_CLOUD_VNET_ID="$(site_required_output cp-cloud "$RG_CLOUD" cloudVnetId)" || return 1
   jq -e 'type == "object" and length > 0' <<<"$CP_QUEUE_IDS" >/dev/null || {
