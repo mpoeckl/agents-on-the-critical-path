@@ -13,9 +13,11 @@ resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' ex
   name: last(split(clusterResourceId, '/'))
 }
 
+// The transformation uses the literal list form of `in` that the Container insights
+// transformation examples use; namespace names are DNS labels and need no escaping.
 var containerLogFilter = empty(containerLogNamespaces)
   ? 'source | where false'
-  : 'source | where PodNamespace in (dynamic(${string(containerLogNamespaces)}))'
+  : 'source | where PodNamespace in (${join(map(containerLogNamespaces, name => '\'${name}\''), ', ')})'
 var containerLogStreams = empty(containerLogNamespaces) ? [] : [
   'Microsoft-ContainerLogV2'
 ]
@@ -42,7 +44,6 @@ resource containerInsights 'Microsoft.Insights/dataCollectionRules@2024-03-11' =
             dataCollectionSettings: {
               interval: '1m'
               namespaceFilteringMode: 'Off'
-              namespaces: []
               enableContainerLogV2: !empty(containerLogNamespaces)
             }
           }

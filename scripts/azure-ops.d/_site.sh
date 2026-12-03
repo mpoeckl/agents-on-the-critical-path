@@ -392,6 +392,30 @@ site_report_failure() {
   serial="$(az vm boot-diagnostics get-boot-log --resource-group "$RG_SITE" --name "$vm_name" \
     --only-show-errors 2>/dev/null || true)"
   grep '^first-boot:' <<<"$serial" | tail -n 20 || true
+  [ "$cluster_state" != Connected ] || site_node_diagnostics "$vm_name"
+}
+
+# Prints the output of a fixed diagnostic script that Run Command runs on a site node. The
+# scripts print container states, Warning event reasons and masked error lines only.
+site_node_script() {
+  local vm_name="$1" script="$2" response
+  response="$(timeout 300 az vm run-command invoke --resource-group "$RG_SITE" --name "$vm_name" \
+    --command-id RunShellScript --scripts "@$script" \
+    --output json --only-show-errors 2>/dev/null)" || return 1
+  jq -er '.value | select(type == "array" and length > 0) | .[0].message | strings
+    | capture("\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' <<<"$response"
+}
+
+site_node_diagnostics() {
+  local vm_name="$1" directory part output
+  directory="$(dirname "${BASH_SOURCE[0]}")"
+  for part in states logs; do
+    if output="$(site_node_script "$vm_name" "$directory/_site-node-$part.sh")"; then
+      printf 'Node %s:\n%s\n' "$part" "$output"
+    else
+      printf 'Node %s: unavailable\n' "$part"
+    fi
+  done
 }
 
 site_remove_cluster() {

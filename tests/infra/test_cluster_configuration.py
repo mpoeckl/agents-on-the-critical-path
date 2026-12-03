@@ -222,6 +222,9 @@ def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
         properties = resource["properties"]
         assert properties["autoUpgradeMinorVersion"] is False
         assert properties["version"] == expected_versions[properties["extensionType"]]
+        if properties["extensionType"] == "microsoft.azuremonitor.containers":
+            # Azure refuses the default release train "Stable" for a pinned version.
+            assert properties["releaseTrain"] == "stable"
 
     flux = next(
         resource
@@ -341,6 +344,7 @@ def test_policy_assignment_and_container_insights_collection(
     assert extension_settings["extensionName"] == "ContainerInsights"
     settings = extension_settings["extensionSettings"]["dataCollectionSettings"]
     assert settings["namespaceFilteringMode"] == "Off"
+    assert "namespaces" not in settings
     assert settings["enableContainerLogV2"] == (
         "[not(empty(parameters('containerLogNamespaces')))]"
     )
@@ -441,8 +445,9 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
     filter_expression = _build_json(bicep, LOCAL_ZONE / "main.bicep")["resources"]["monitoring"][
         "properties"
     ]["template"]["variables"]["containerLogFilter"]
-    assert "PodNamespace" in filter_expression
-    assert "string(parameters('containerLogNamespaces'))" in filter_expression
+    assert "PodNamespace in (" in filter_expression
+    assert "join(map(parameters('containerLogNamespaces')" in filter_expression
+    assert "dynamic(" not in filter_expression
     container_log_streams = monitoring_template["variables"]["containerLogStreams"]
     assert (
         "if(empty(parameters('containerLogNamespaces')), createArray(), "
