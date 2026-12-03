@@ -1,0 +1,225 @@
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+COMMAND = ROOT / "scripts/azure-ops.d/soft-deleted.sh"
+GUID = "12345678-9ABC-4def-8123-456789abcdef"
+
+
+@pytest.fixture
+def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    log_path = tmp_path / "az-arguments.txt"
+    az_path = tmp_path / "az"
+    az_path.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$AZ_LOG"
+name=""
+previous=""
+for argument in "$@"; do
+  if [ "$previous" = "--name" ] || [ "$previous" = "--service-name" ]; then name="$argument"; fi
+  previous="$argument"
+done
+case "$1 $2 $3" in
+  "keyvault list-deleted"*) printf '%s\\n' "${AZ_KEYVAULTS:-[]}" ;;
+  "cognitiveservices account list-deleted") printf '%s\\n' "${AZ_AI_ACCOUNTS:-[]}" ;;
+  "apim deletedservice list") printf '%s\\n' "${AZ_APIM_SERVICES:-[]}" ;;
+  "keyvault purge"*)
+    if [[ ",${AZ_DENIED_NAMES:-}," == *",$name,"* ]]; then
+      echo "AuthorizationFailed $AZ_TEST_GUID" >&2
+      exit 1
+    fi
+    if [[ ",${AZ_FAILED_NAMES:-}," == *",$name,"* ]]; then
+      echo "UnexpectedError $AZ_TEST_GUID" >&2
+      exit 1
+    fi
+    ;;
+  "cognitiveservices account purge")
+    if [[ ",${AZ_DENIED_NAMES:-}," == *",$name,"* ]]; then
+      echo "Forbidden $AZ_TEST_GUID" >&2
+      exit 1
+    fi
+    if [[ ",${AZ_FAILED_NAMES:-}," == *",$name,"* ]]; then
+      echo "UnexpectedError $AZ_TEST_GUID" >&2
+      exit 1
+    fi
+    ;;
+  "apim deletedservice purge")
+    if [[ ",${AZ_DENIED_NAMES:-}," == *",$name,"* ]]; then
+      echo "403 $AZ_TEST_GUID" >&2
+      exit 1
+    fi
+    if [[ ",${AZ_FAILED_NAMES:-}," == *",$name,"* ]]; then
+      echo "UnexpectedError $AZ_TEST_GUID" >&2
+      exit 1
+    fi
+    ;;
+  *) echo "Unexpected Azure command" >&2; exit 2 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    az_path.chmod(0o755)
+    env = os.environ | {
+        "AZ_LOG": str(log_path),
+        "AZ_TEST_GUID": GUID,
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
+    return env, log_path
+
+
+def run_command(env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(COMMAND), *arguments],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+
+def set_resources(env: dict[str, str]) -> None:
+    env.update(
+        {
+            "AZ_KEYVAULTS": json.dumps(
+                [
+                    {
+                        "name": "kv-cp-test",
+                        "location": "swedencentral",
+                        "deletionDate": "2026-12-01",
+                        "scheduledPurgeDate": "2026-12-31",
+                    },
+                    {
+                        "name": "kv-not-ours",
+                        "location": "swedencentral",
+                        "deletionDate": "2026-12-01",
+                    },
+                    {
+                        "name": "kv-cp-other-location",
+                        "location": "eastus",
+                        "deletionDate": "2026-12-01",
+                    },
+                ]
+            ),
+            "AZ_AI_ACCOUNTS": json.dumps(
+                [
+                    {
+                        "name": "oai-cp-test",
+                        "location": "swedencentral",
+                        "resourceGroup": "rg-test",
+                        "deletionDate": "2026-12-02",
+                        "scheduledPurgeDate": "2027-01-01",
+                    },
+                    {
+                        "name": "cs-cp-test",
+                        "location": "swedencentral",
+                        "resourceGroup": "rg-test",
+                        "id": (
+                            f"/subscriptions/{GUID}/resourceGroups/rg-test/"
+                            "providers/Microsoft.CognitiveServices/locations/"
+                            "swedencentral/resourceGroups/rg-test/deletedAccounts/cs-cp-test"
+                        ),
+                        "deletionDate": "2026-12-03",
+                        "scheduledPurgeDate": "2027-01-02",
+                    },
+                    {
+                        "name": "other-ai-account",
+                        "location": "swedencentral",
+                        "resourceGroup": "rg-test",
+                    },
+                    {
+                        "name": "cs-cp-other-location",
+                        "location": "eastus",
+                        "resourceGroup": "rg-test",
+                    },
+                ]
+            ),
+            "AZ_APIM_SERVICES": json.dumps(
+                [
+                    {
+                        "serviceName": "apim-cp-test",
+                        "location": "swedencentral",
+                        "deletionDate": "2026-12-04",
+                        "scheduledPurgeDate": "2027-01-03",
+                    },
+                    {
+                        "serviceName": "apim-not-ours",
+                        "location": "swedencentral",
+                    },
+                ]
+            ),
+        }
+    )
+
+
+def test_listing_filters_by_resource_prefix_and_location(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    set_resources(env)
+
+    result = run_command(env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    for name in ("kv-cp-test", "oai-cp-test", "cs-cp-test", "apim-cp-test"):
+        assert name in result.stdout
+    for name in ("kv-not-ours", "other-ai-account", "apim-not-ours", "other-location"):
+        assert name not in result.stdout
+    assert "| kv-cp-test | Key Vault | 2026-12-01 | 2026-12-31 |" in result.stdout
+    assert "| apim-cp-test | API Management | 2026-12-04 | 2027-01-03 |" in result.stdout
+    assert GUID.lower() not in result.stdout.lower()
+    calls = log_path.read_text(encoding="utf-8")
+    assert "keyvault list-deleted -o json" in calls
+    assert "apim deletedservice list --location swedencentral" in calls
+
+
+def test_purge_continues_and_reports_each_result(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    set_resources(env)
+    env["AZ_DENIED_NAMES"] = "oai-cp-test"
+    env["AZ_FAILED_NAMES"] = "cs-cp-test"
+
+    result = run_command(env, "purge")
+
+    assert result.returncode == 1
+    assert "| kv-cp-test | Key Vault | 2026-12-01 | 2026-12-31 | purged |" in result.stdout
+    assert (
+        "| oai-cp-test | Azure AI services | 2026-12-02 | 2027-01-01 | no permission |"
+        in result.stdout
+    )
+    assert "| cs-cp-test | Azure AI services | 2026-12-03 | 2027-01-02 | failed |" in result.stdout
+    assert "| apim-cp-test | API Management | 2026-12-04 | 2027-01-03 | purged |" in result.stdout
+    assert GUID.lower() not in (result.stdout + result.stderr).lower()
+    calls = log_path.read_text(encoding="utf-8")
+    for name in ("kv-cp-test", "oai-cp-test", "cs-cp-test", "apim-cp-test"):
+        assert name in calls
+
+
+def test_purge_succeeds_when_every_resource_is_purged(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    set_resources(env)
+
+    result = run_command(env, "purge")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("| purged |") == 4
+
+
+def test_command_has_thirty_minute_deadline_and_sanitises_output() -> None:
+    source = COMMAND.read_text(encoding="utf-8")
+    assert re.search(r"cp_deadline 30\b", source)
+    assert 'main "$@" 2>&1 | cp_sanitise' in source

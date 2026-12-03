@@ -1,0 +1,70 @@
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+README = ROOT / "scripts/README.md"
+DISPATCHER = ROOT / "scripts/azure-ops.sh"
+COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
+
+
+def command_rows() -> list[tuple[str, str]]:
+    lines = README.read_text(encoding="utf-8").splitlines()
+    start = lines.index("## Azure operations command table")
+    table = lines[start:]
+    header = table.index("| Command | Purpose | Changes Azure | Deadline (minutes) |")
+    rows: list[tuple[str, str]] = []
+    for line in table[header + 2 :]:
+        if not line.startswith("| `/azure "):
+            break
+        columns = [column.strip() for column in re.split(r"(?<!\\)\|", line.strip("|"))]
+        assert len(columns) == 4
+        usage = columns[0].strip("`").replace(r"\|", "|")
+        command = re.match(r"/azure ([a-z-]+)", usage)
+        assert command is not None, usage
+        rows.append((usage, command.group(1)))
+    return rows
+
+
+def test_command_table_lists_every_command_file_usage() -> None:
+    readme = README.read_text(encoding="utf-8")
+    command_files = sorted(COMMAND_DIRECTORY.glob("*.sh"))
+    for path in command_files:
+        if path.name.startswith("_") or path.name == "lib.sh":
+            continue
+        usage = next(
+            line.removeprefix("# Usage: ")
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("# Usage: ")
+        )
+        escaped_usage = usage.replace("|", r"\|")
+        assert f"`{escaped_usage}`" in readme
+
+
+def test_command_table_rows_name_existing_commands() -> None:
+    dispatcher = DISPATCHER.read_text(encoding="utf-8")
+    case_body = dispatcher.split('case "$op" in', 1)[1].split("\nesac", 1)[0]
+    builtins = set(re.findall(r"^  ([a-z][a-z-]*)\)", case_body, re.MULTILINE))
+    command_files = {
+        path.stem
+        for path in COMMAND_DIRECTORY.glob("*.sh")
+        if not path.name.startswith("_") and path.name != "lib.sh"
+    }
+    assert {command for _, command in command_rows()} <= builtins | command_files
+
+
+def test_command_table_lists_builtin_help_commands() -> None:
+    result = subprocess.run(
+        ["bash", str(DISPATCHER), "/azure help"],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    builtin_help = result.stdout.split("Deployment, test and removal", 1)[0]
+    documented = {usage for usage, _ in command_rows()}
+    for usage in re.findall(r"`(/azure [^`]+)`", builtin_help):
+        assert usage in documented

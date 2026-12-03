@@ -32,8 +32,12 @@ main() {
   cp_section "Soft-deleted Azure AI services accounts"
   deleted="$(az cognitiveservices account list-deleted -o json --only-show-errors)" || return 1
   rows="$(jq -r '.[] | select(.name | startswith("oai-cp-") or startswith("cs-cp-")) |
-    [.name, (.deletionDate // .systemData.deletedAt // "unknown")] | @tsv' <<<"$deleted")"
-  printf '%s' "$rows" | cp_table "Name" "Deletion date"
+    [.name, (.deletionDate // .deletedDate // .properties.deletionDate
+      // .properties.deletedDate // .systemData.deletedAt // "unknown"),
+      (.scheduledPurgeDate // .properties.scheduledPurgeDate // "unknown")] | @tsv' \
+    <<<"$deleted")"
+  printf '%s' "$rows" | cp_table "Name" "Deletion date" "Scheduled purge date"
+  echo "For soft-deleted resources in the test location, run /azure soft-deleted."
   echo "The next cloud-zone deployment creates a new generation."
 }
 

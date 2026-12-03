@@ -39,8 +39,8 @@ on exit. The registry configuration remains root-readable on the node.
 The firewall installs drops in both `filter FORWARD` and `raw PREROUTING`.
 Calico Felix can insert accepting chains ahead of the `FORWARD` rules, so the
 effective protection is the `PREROUTING` drop, which runs before those
-acceptances. The planned Tier A test job (M6-17) will check that a pod cannot
-reach the instance metadata endpoint.
+acceptances. The Tier A test job checks that a pod cannot reach the instance
+metadata endpoint.
 
 | Secret | Namespace | Source and keys |
 | --- | --- | --- |

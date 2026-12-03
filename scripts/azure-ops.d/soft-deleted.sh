@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Usage: /azure soft-deleted [purge]
+# Lists matching soft-deleted resources in the test location and optionally purges them.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+cp_az() {
+  local remaining
+  remaining="$(cp_remaining)"
+  [ "$remaining" -gt 0 ] || return 124
+  timeout "$remaining" az "$@"
+}
+
+main() {
+  if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "purge" ]; }; then
+    cp_fail "Usage: /azure soft-deleted [purge]"
+  fi
+  cp_init
+  cp_deadline 30 || return 1
+
+  local key_vaults ai_accounts apim_services resources rows
+  key_vaults="$(cp_az keyvault list-deleted -o json \
+    --only-show-errors 2>/dev/null)" || cp_fail "Could not list soft-deleted Key Vaults."
+  ai_accounts="$(cp_az cognitiveservices account list-deleted -o json \
+    --only-show-errors 2>/dev/null)" || cp_fail "Could not list soft-deleted Azure AI services accounts."
+  apim_services="$(cp_az apim deletedservice list --location "$CP_LOCATION" -o json \
+    --only-show-errors 2>/dev/null)" || cp_fail "Could not list soft-deleted API Management services."
+
+  resources="$(jq -cn \
+    --arg location "$CP_LOCATION" \
+    --argjson keyVaults "$key_vaults" \
+    --argjson aiAccounts "$ai_accounts" \
+    --argjson apimServices "$apim_services" '
+      def in_location:
+        ((.location // "") | ascii_downcase | gsub("[^a-z0-9]"; ""))
+          == ($location | ascii_downcase | gsub("[^a-z0-9]"; ""));
+      def dates:
+        {
+          deletionDate: (.deletionDate // .deletedDate // .properties.deletionDate
+            // .properties.deletedDate // .systemData.deletedAt // "unknown"),
+          scheduledPurgeDate: (.scheduledPurgeDate // .properties.scheduledPurgeDate // "unknown")
+        };
+      def resource_group:
+        if (.resourceGroup | type) == "string" then .resourceGroup
+        else
+          (.id // "" | split("/") as $parts
+            | [range(0; ($parts | length)) as $i
+              | select($parts[$i] | ascii_downcase == "resourcegroups") | $i] as $groups
+            | if ($groups | length) == 0 then "" else $parts[$groups[0] + 1] end)
+        end;
+      [
+        ($keyVaults | map(select(in_location and ((.name // "") | startswith("kv-cp-")))
+          | . as $resource
+          | ($resource | dates) + {name: .name, type: "Key Vault", resourceGroup: "-"})),
+        ($aiAccounts | map(select(in_location and
+          ((.name // "") | (startswith("oai-cp-") or startswith("cs-cp-"))))
+          | . as $resource
+          | ($resource | dates) + {
+              name: .name, type: "Azure AI services",
+              resourceGroup: (($resource | resource_group) // "-")
+            })),
+        ($apimServices | map(select(in_location and
+          (((.name // .serviceName // "") | startswith("apim-cp-"))))
+          | . as $resource
+          | ($resource | dates) + {
+              name: ($resource.name // $resource.serviceName),
+              type: "API Management", resourceGroup: "-"
+            }))
+      ] | add | sort_by(.type, .name)
+    ')" || cp_fail "Could not read soft-deleted resource results."
+
+  rows="$(jq -r '.[] | [.name, .type, .deletionDate, .scheduledPurgeDate] | @tsv' \
+    <<<"$resources")" || cp_fail "Could not format soft-deleted resource results."
+  if [ "$#" -eq 0 ]; then
+    printf '%s\n' "$rows" | cp_table "Name" "Type" "Deletion date" "Scheduled purge date"
+    return 0
+  fi
+
+  local name type resource_group deletion_date purge_date error_text result failed=0
+  local -a purge_command=()
+  local result_rows=""
+  while IFS=$'\t' read -r name type resource_group deletion_date purge_date; do
+    [ -n "$name" ] || continue
+    [[ "$name" =~ ^(kv-cp-|oai-cp-|cs-cp-|apim-cp-)[A-Za-z0-9-]+$ ]] || {
+      name="unresolved"
+      result="failed"
+      failed=1
+      result_rows+="$name"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"$result"$'\n'
+      continue
+    }
+
+    case "$type" in
+      "Key Vault")
+        purge_command=(keyvault purge --name "$name" --location "$CP_LOCATION" --only-show-errors)
+        ;;
+      "Azure AI services")
+        if [ "$resource_group" = "-" ] ||
+          [[ ! "$resource_group" =~ ^[A-Za-z0-9_.()-]{1,90}$ ]]; then
+          result="failed"
+          failed=1
+          result_rows+="$name"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"$result"$'\n'
+          continue
+        fi
+        purge_command=(cognitiveservices account purge --location "$CP_LOCATION"
+          --name "$name" --resource-group "$resource_group" --only-show-errors)
+        ;;
+      "API Management")
+        purge_command=(apim deletedservice purge --location "$CP_LOCATION"
+          --service-name "$name" --only-show-errors)
+        ;;
+      *)
+        result="failed"
+        failed=1
+        result_rows+="$name"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"$result"$'\n'
+        continue
+        ;;
+    esac
+
+    if error_text="$(cp_az "${purge_command[@]}" 2>&1)"; then
+      result="purged"
+    elif grep -Eiq 'AuthorizationFailed|Forbidden|permission|not authorized|(^|[^0-9])403([^0-9]|$)' \
+      <<<"$error_text"; then
+      result="no permission"
+      failed=1
+    else
+      result="failed"
+      failed=1
+    fi
+    result_rows+="$name"$'\t'"$type"$'\t'"$deletion_date"$'\t'"$purge_date"$'\t'"$result"$'\n'
+  done < <(jq -r '.[] | [.name, .type, .resourceGroup, .deletionDate, .scheduledPurgeDate] | @tsv' \
+    <<<"$resources")
+  printf '%s' "$result_rows" | cp_table "Name" "Type" "Deletion date" "Scheduled purge date" "Purge result"
+  [ "$failed" -eq 0 ]
+}
+
+if main "$@" 2>&1 | cp_sanitise; then
+  :
+else
+  exit 1
+fi

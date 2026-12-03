@@ -1,18 +1,67 @@
 # Infrastructure
 
-Infrastructure as code for both zones. The local zone has one deployment model with a site adapter per site type ([ADR-0016](../docs/adr/ADR-0016-site-adapters.md)). Bicep with Azure Verified Modules where available. Planned for the implementation phase.
+The infrastructure deploys the platform, cloud zone and local-zone sites from
+code. The test environment places every deployed layer in the one resource group
+named by the repository variable `AZURE_RESOURCE_GROUP`. The platform, cloud
+zone and each site run have their own deployment stack, with deny settings
+protecting the resources each stack manages.
 
-| Folder | Content | Guidance |
+| Layer | Responsibility | Guidance |
 | --- | --- | --- |
-| [`cloud-zone/`](cloud-zone/README.md) | Spoke network, Container Apps, SQL Database, Blob Storage, Service Bus, Key Vault, Container Registry, Azure OpenAI, Content Safety, API Management, Application Gateway, monitoring | [Azure architecture](../docs/08-azure-architecture.md#83-cloud-zone) |
-| [`platform/`](platform/README.md) | Shared platform resources for cloud sites: Service Bus, Container Registry and build runner, Key Vault for test credentials, private DNS and resolver, optional firewall and VPN | [Test environment](../docs/12-test-environment.md#125-tier-a-design) |
-| [`local-zone/`](local-zone/README.md) | Shared cluster configuration for every local-zone site and the site contract | [Site adapters](../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone) |
-| [`sites/azure-local/`](sites/azure-local/README.md) | Site adapter for AKS on an existing Azure Local instance | [Azure architecture](../docs/08-azure-architecture.md#84-local-zone-on-azure-local) |
-| [`sites/cloud/`](sites/cloud/README.md) | Site adapter for the cloud site: K3s on Azure VMs connected to Azure Arc, for Tier A and for development | [Test environment](../docs/12-test-environment.md#125-tier-a-design) |
+| [`platform/`](platform/README.md) | Shared Service Bus, private registry, build machine, Key Vault, private DNS and resolver, and optional firewall and VPN | [Test environment, section 12.5](../docs/12-test-environment.md#125-tier-a-design) |
+| [`cloud-zone/`](cloud-zone/README.md) | Container Apps, Azure SQL, model services and the network connections for the cloud zone | [Cloud zone](../docs/08-azure-architecture.md#83-cloud-zone) |
+| [`local-zone/`](local-zone/README.md) | Shared cluster configuration and the contract produced by every site adapter | [Site adapters](../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone) |
+| [`sites/cloud/`](sites/cloud/README.md) | Tier A site adapter: K3s on Azure virtual machines connected to Azure Arc | [Test environment, section 12.5](../docs/12-test-environment.md#125-tier-a-design) |
+| [`sites/azure-local/`](sites/azure-local/README.md) | Site adapter for AKS on Azure Local, logical networks and virtual machines | [Azure Local](../docs/08-azure-architecture.md#84-local-zone-on-azure-local) |
 
-`bom.yaml` is the platform bill of materials ([site adapters](../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone)): the Azure Local release with the vendor's solution extension, the Kubernetes versions of AKS on Azure Local and K3s, Arc agents and extensions, third-party components (network policy engine, Gateway API implementation, cert-manager, admission controller, vLLM), GPU drivers, SQL Server with cumulative update, compatibility level and collation, Agent Framework and SDK packages, and the API and module versions of the templates. Each entry names its support end, owner and validating tier.
+The site adapter profiles are `lean`, `gpu` and `fidelity`. This test environment
+deploys `lean` for Tier A. The `gpu` and `fidelity` profiles are built, linted and
+previewed with what-if only, in accordance with decision D3.
 
-Parameters carry no secrets and no defaults that imply a specific organisation, region or tenant.
+## Test session
+
+Use the commands in this order:
+
+1. `/azure platform-up`
+2. `/azure mirror-images`, then `/azure registry-check`
+3. `/azure build-release`
+4. `/azure cloud-zone-up <release version>`, then `/azure cloud-smoke`
+5. Run `/azure tier-a-run <version>` for the complete Tier A flow, or use
+   `/azure site-up <run> [<release version>] [<profile>]`, followed by
+   `/azure tier-a-test <run>`, `/azure release-signature-check <run>` and
+   `/azure site-down <run>`.
+6. `/azure cancel-check <version>`
+7. `/azure status`, then `/azure sweep`
+8. `/azure cloud-zone-down`
+9. `/azure platform-down`
+10. `/azure soft-deleted`, or `/azure soft-deleted purge` when the caller has the
+    required subscription-level rights.
+
+See the [test environment](../docs/12-test-environment.md) and
+[deployment and operations](../docs/13-deployment-and-operations.md) guidance
+for the design and operating procedures. The [command table](../scripts/README.md)
+describes each command and its Azure effects.
+
+The `/azure soft-deleted` command lists matching deleted Key Vaults, Azure AI
+services accounts and API Management services in the test environment's
+location. Purging requires subscription-scope rights:
+`Microsoft.KeyVault/locations/deletedVaults/purge/action`,
+`Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete`
+and `Microsoft.ApiManagement/locations/deletedservices/delete`. If the pipeline
+identity lacks these rights, the subscription owner can run
+`/azure soft-deleted purge`.
+
+## Bill of materials and capabilities
+
+[`bom.yaml`](bom.yaml) records the platform components, versions, sources,
+support ends, owners and validation tiers. Do not update `validatedIn` until
+acceptance evidence is available. The [bill of materials tests](../tests/infra/test_bom.py)
+check its entries and pinned image digests.
+
+[`capabilities.yaml`](capabilities.yaml) records site capabilities. Its test
+checks that shared manifests use only capabilities available on both supported
+site types. Run `bash scripts/check-infra.sh` to build and lint the
+infrastructure and run the infrastructure tests.
 
 ---
 

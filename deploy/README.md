@@ -100,9 +100,9 @@ identity mode, tenant and client IDs and proxy settings.
 Release configuration is generated from the existing `base/config/` components
 as content-hashed ConfigMaps, with Flux substitution disabled. Units mount
 their required files read-only, including nested prompt and model profile
-directories. The image retains telemetry configuration. Local telemetry
-export is disabled until the M7 collector exists. User token configuration and
-ledger verification and audit export settings also follow in M7.
+directories. the image retains telemetry configuration. Local telemetry export is disabled
+in the current overlays. User token configuration, ledger verification and
+audit export settings are not configured in these overlays.
 
 | Unit | Configuration folders |
 | --- | --- |

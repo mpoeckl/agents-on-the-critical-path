@@ -97,6 +97,7 @@ platform:
     owner: Azure
     validatedIn:
       - tier-a
+  # Support end: https://ubuntu.com/about/release-cycle
   - name: Ubuntu Server 24.04 LTS
     version: 24.04.202611301
     source: Canonical:ubuntu-24_04-lts:server:24.04.202611301
@@ -323,6 +324,7 @@ site:
     owner: Azure
     validatedIn:
       - tier-a
+  # Support end: https://ubuntu.com/about/release-cycle
   - name: Ubuntu Server 24.04 LTS
     version: 24.04.202611301
     source: Canonical:ubuntu-24_04-lts:server:24.04.202611301
@@ -517,6 +519,7 @@ cluster:
     validatedIn:
       - tier-a
 thirdParty:
+  # Support end: https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2025
   - name: SQL Server
     version: 2025-CU1-ubuntu-22.04
     source: mcr.microsoft.com/mssql/server:2025-CU1-ubuntu-22.04

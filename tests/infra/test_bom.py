@@ -86,6 +86,16 @@ def test_image_digests_are_recorded_in_bill_of_materials(bom: dict[str, Any]) ->
             assert f"sha256:{digest.lower()}" in recorded, path
 
 
+def test_dated_support_ends_have_source_comments() -> None:
+    lines = (ROOT / "infra/bom.yaml").read_text(encoding="utf-8").splitlines()
+    entries = [index for index, line in enumerate(lines) if line.lstrip().startswith("- name:")]
+    for position, start in enumerate(entries):
+        end = entries[position + 1] if position + 1 < len(entries) else len(lines)
+        if any(re.match(r"\s+supportEnd: \d{4}-\d{2}-\d{2}$", line) for line in lines[start:end]):
+            assert start > 0
+            assert re.match(r"\s*# Support end: https://\S+", lines[start - 1]), lines[start]
+
+
 def test_gpu_driver_and_toolkit_versions_are_recorded(bom: dict[str, Any]) -> None:
     site = {entry["name"]: entry["version"] for entry in bom["site"]}
     assert site["GPU site agent VM size"] == "Standard_NC24ads_A100_v4"
