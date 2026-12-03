@@ -193,6 +193,7 @@ prepare_release() {
   mkdir -p "$work/deploy/overlays"
   cp -R "$source_overlays" "$work/deploy/overlays/cloud"
   cp -R "$repository/deploy/base" "$work/deploy/base"
+  cp -R "$repository/config" "$work/config"
   source_overlays="$work/deploy/overlays/cloud"
   while IFS=$'\t' read -r image_name digest_ref; do
     image_digest="${digest_ref##*@}"
@@ -316,7 +317,7 @@ platform_artifact() {
   cp -R "$platform_source/." "$platform_dir" || return 1
   rm -rf "$platform_dir/infrastructure" || return 1
   rm -rf "$platform_dir/policies" || return 1
-  mkdir -p "$platform_dir/policies/admission" || return 1
+  mkdir -p "$platform_dir/infrastructure" "$platform_dir/policies/admission" || return 1
   cp "$work/release-public-key.pem" "$platform_dir/policies/admission/release-public-key.pem" ||
     return 1
   rm -rf "$platform_dir/sites" || return 1

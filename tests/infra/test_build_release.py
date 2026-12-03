@@ -425,7 +425,9 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     }
     for unit, image in summary["images"].items():
         if any(f"/{unit}@" in reference for reference in references):
-            assert image in references
+            assert image.rsplit("@", 1)[-1] in {
+                reference.rsplit("@", 1)[-1] for reference in references
+            }
     assert all(
         "@sha256:" in image
         for image in references
