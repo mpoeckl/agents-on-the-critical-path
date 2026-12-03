@@ -34,6 +34,10 @@ spec:
             - entries:
                 - keys:
                     publicKeys: k8s://kyverno/release-trust-root
+                    rekor:
+                      ignoreTlog: true
+                    ctlog:
+                      ignoreSCT: true
 ---
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
