@@ -325,6 +325,7 @@ def run_agent_step_off(
     (config / "workflows" / "hello-request-3.yaml").unlink()
     (config / "workflows" / "hello-request-4.yaml").unlink()
     (config / "workflows" / "hello-request-5.yaml").unlink()
+    (config / "workflows" / "hello-request-6.yaml").unlink()
     agent = yaml.safe_load((config / "agents/hello-explorer-1.yaml").read_text(encoding="utf-8"))
     agent["agent"] = "workflow-template-agent"
     agent["tools"] = ["get_reference_record"]

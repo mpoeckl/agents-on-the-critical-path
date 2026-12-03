@@ -199,6 +199,15 @@ def _nomination(option_id: str = "option-a", source: str | None = None) -> str:
     )
 
 
+def _nominations(*option_ids: str) -> str:
+    return json.dumps(
+        {
+            "kind": "nomination",
+            "candidates": [{"optionId": option_id, "sources": []} for option_id in option_ids],
+        }
+    )
+
+
 def test_tool_loop_returns_gateway_records_as_data_and_nominates_provider_values() -> None:
     model = ScriptedModel()
     model.queue(
@@ -546,6 +555,77 @@ def test_second_invalid_nomination_records_one_output_invalid_event() -> None:
     assert ports.records.events == [("output.invalid", "output-invalid")]
 
 
+def test_complete_nomination_accepts_all_provider_candidates_without_repair() -> None:
+    model = ScriptedModel()
+    model.queue(Content("done"), Content(_nominations("option-a", "option-b")))
+    ports = _ports(model)
+    specification = replace(SPECIFICATION, nomination_coverage="complete")
+    state = _state()
+
+    explore(state, DEFINITION, specification, ports, data={})
+
+    assert len(model.requests) == 2
+    assert [option["optionId"] for option in state["options"]] == ["option-a", "option-b"]
+    assert ports.records.events == []
+
+
+def test_complete_nomination_repairs_missing_candidates_with_narrow_schema() -> None:
+    model = ScriptedModel()
+    model.queue(
+        Content("done"),
+        Content(_nomination("option-a")),
+        Content(_nominations("option-a", "option-b")),
+    )
+    ports = _ports(model)
+    specification = replace(SPECIFICATION, nomination_coverage="complete")
+    state = _state()
+
+    explore(state, DEFINITION, specification, ports, data={})
+
+    assert [option["optionId"] for option in state["options"]] == ["option-a", "option-b"]
+    repair = model.requests[-1]["messages"][-1]["content"]
+    repair_data = json.loads(repair.split("<data>", 1)[1][:-7])
+    assert repair_data["failedChecks"] == [
+        {"code": "candidate-not-nominated", "optionId": "option-b"}
+    ]
+    schema = model.requests[-1]["response_format"]["json_schema"]["schema"]
+    assert schema["properties"]["candidates"]["items"]["properties"]["optionId"]["enum"] == [
+        "option-a",
+        "option-b",
+    ]
+
+
+def test_complete_nomination_still_incomplete_after_repair_fails_once() -> None:
+    model = ScriptedModel()
+    model.queue(Content("done"), Content(_nomination("option-a")), Content(_nomination("option-a")))
+    ports = _ports(model)
+    specification = replace(SPECIFICATION, nomination_coverage="complete")
+
+    with pytest.raises(AgentStepFailed, match="output-invalid"):
+        explore(_state(), DEFINITION, specification, ports, data={})
+
+    repair_content = model.requests[-1]["messages"][-1]["content"]
+    repair_data = json.loads(repair_content.split("<data>", 1)[1][:-7])
+    assert repair_data["failedChecks"] == [
+        {"code": "candidate-not-nominated", "optionId": "option-b"}
+    ]
+    assert ports.records.events == [("output.invalid", "output-invalid")]
+
+
+def test_selective_nomination_accepts_incomplete_candidate_pool() -> None:
+    model = ScriptedModel()
+    model.queue(Content("done"), Content(_nomination("option-a")))
+    ports = _ports(model)
+    specification = replace(SPECIFICATION, nomination_coverage="selective")
+    state = _state()
+
+    explore(state, DEFINITION, specification, ports, data={})
+
+    assert len(model.requests) == 2
+    assert [option["optionId"] for option in state["options"]] == ["option-a"]
+    assert ports.records.events == []
+
+
 @pytest.mark.parametrize(
     ("answer", "code"),
     [
@@ -696,6 +776,30 @@ def test_second_round_requires_trigger_and_appends_new_provider_values() -> None
         "objectIds": ["case-1"],
         "records": [_record("source-case")],
     }
+
+
+def test_complete_coverage_in_second_round_excludes_evaluated_options() -> None:
+    model = ScriptedModel()
+    model.queue(Content("done"), Content(_nomination()), Content(_nomination("option-b")))
+    ports = _ports(model)
+    selective = replace(SPECIFICATION, budgets=Budgets(8, 4, 240, 30000))
+    state = _state()
+
+    explore(state, DEFINITION, selective, ports, data={})
+    state["options"][0]["feasible"] = False
+
+    second_round(
+        state,
+        DEFINITION,
+        replace(selective, nomination_coverage="complete"),
+        ports,
+    )
+
+    assert [option["optionId"] for option in state["options"]] == ["option-a", "option-b"]
+    schema = model.requests[-1]["response_format"]["json_schema"]["schema"]
+    assert schema["properties"]["candidates"]["items"]["properties"]["optionId"]["enum"] == [
+        "option-b"
+    ]
 
 
 def test_second_round_calls_model_when_only_tool_budget_was_used() -> None:

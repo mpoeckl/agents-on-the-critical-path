@@ -173,6 +173,7 @@ def rules_only_configuration(tmp_path_factory: pytest.TempPathFactory) -> Path:
     (config / "workflows" / "hello-request-3.yaml").unlink()
     (config / "workflows" / "hello-request-4.yaml").unlink()
     (config / "workflows" / "hello-request-5.yaml").unlink()
+    (config / "workflows" / "hello-request-6.yaml").unlink()
     return config
 
 

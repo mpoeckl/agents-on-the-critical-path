@@ -20,6 +20,8 @@ param releasePublicKey string
 param applicationNamespaces array
 @description('Additional post-build variables keyed by on-demand namespace releases.')
 param extraNamespaceVariables object = {}
+@description('Release artefact tags overridden for selected application namespaces.')
+param releaseArtefactOverrides object = {}
 @description('Release path for the model-serving namespace.')
 param modelServingReleasePath string = './model-serving'
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' existing = {
@@ -92,13 +94,17 @@ resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
       sourceKind: 'OCIRepository'
       ociRepository: {
         url: releaseRepository
-        repositoryRef: empty(releaseDigest)
+        repositoryRef: contains(releaseArtefactOverrides, namespace)
           ? {
-              tag: releaseArtefact.tag
+              tag: releaseArtefactOverrides[namespace].tag
             }
-          : {
-              digest: releaseDigest
-            }
+          : empty(releaseDigest)
+              ? {
+                  tag: releaseArtefact.tag
+                }
+              : {
+                  digest: releaseDigest
+                }
         localAuthRef: 'registry-pull'
         verify: {
           provider: 'cosign'

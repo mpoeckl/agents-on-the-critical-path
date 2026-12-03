@@ -213,6 +213,21 @@ reach `${SITE_MODEL_SERVING_NAMESPACE}` on TCP 443. These site policies add no
 general internet rule. The optional vLLM fallback is out of scope; an adopter
 must add a narrowly scoped egress rule for its address range.
 
+## Release check
+
+The cloud release includes a `release-check` namespace with one ConfigMap,
+`release-marker`. Its `data.version` is set to the release version during the
+build. The build also publishes a copy of the complete release under
+`<version>-invalid`, changes only the marker to that value, and signs the copy
+with a temporary key that is discarded on the build machine.
+
+`/azure release-signature-check <run>` temporarily points the namespace's Flux
+source at that copy. The check confirms the OCI source reports a signature
+verification failure, the workload's applied revision does not change and the
+marker retains the deployed release version. It then restores the original
+release configuration. This demonstrates that Flux does not apply a release
+whose signature is invalid.
+
 ## Tier A test job
 
 The `tier-a-tests` namespace contains an on-demand Job, not a deployment-time

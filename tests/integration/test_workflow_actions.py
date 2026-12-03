@@ -44,6 +44,7 @@ def action_config(tmp_path: Path) -> Path:
     (config / "workflows" / "hello-request-3.yaml").unlink()
     (config / "workflows" / "hello-request-4.yaml").unlink()
     (config / "workflows" / "hello-request-5.yaml").unlink()
+    (config / "workflows" / "hello-request-6.yaml").unlink()
     workflow = yaml.safe_load((config / "workflows" / "hello-request-1.yaml").read_text())
     workflow["version"] = 2
     workflow["action"] = {

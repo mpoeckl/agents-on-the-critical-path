@@ -37,6 +37,7 @@ def agent_configuration(tmp_path: Path) -> Path:
     (configuration / "workflows" / "hello-request-3.yaml").unlink()
     (configuration / "workflows" / "hello-request-4.yaml").unlink()
     (configuration / "workflows" / "hello-request-5.yaml").unlink()
+    (configuration / "workflows" / "hello-request-6.yaml").unlink()
     (configuration / "agents" / "test-explorer-1.yaml").write_text(
         """agent: test-explorer
 version: 1
