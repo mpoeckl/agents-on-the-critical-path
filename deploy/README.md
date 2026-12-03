@@ -175,8 +175,8 @@ The fetch job requests 100m CPU and 256 MiB, with a 1 GiB memory limit.
 
 Fetching about 3.2 GB of model files precedes loading both models. Startup can
 take up to 15 minutes after the fetch job completes. These endpoints use
-`local-ca`; the model client's trust of that issuer and the model role
-configuration for the test site follow in M6-16.
+`local-ca`, which the model clients trust; `config/models/local-tier-a.yaml`
+configures the model roles of the test site.
 
 ## Azure Local environments
 
@@ -199,10 +199,11 @@ targets the VM. The units' `database` connection strings must trust the same
 certificate chain, because the units trust system authorities and the
 `local-ca` issuer. The operator also supplies the run-token, gateway
 certificate and CA Secrets required by the units and platform. SQL Server VM
-credentials are not stored in these manifests. Model role files
+credentials are not stored in these manifests. The model role files
 `config/models/local-pre-production.yaml` and
-`config/models/local-production.yaml` arrive with the pull request for #226;
-the units start once those files are available.
+`config/models/local-production.yaml` configure the model roles of these
+environments; `config/README.md` describes how their served model names are
+confirmed.
 
 Every model client projects the same token audience, `foundry-local`, token
 path and request format. Azure Local's policies allow the seven database
