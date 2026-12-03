@@ -38,6 +38,7 @@ leaves behind.
 | `/azure file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
 | `/azure image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
 | `/azure mirror-images` | Imports pinned site images and charts into the private platform registry. | Yes | 90 |
+| `/azure partner-path-logs [<hours>]` | Lists the partner path records of Application Gateway, its firewall and API Management from the platform workspace, without content, by default of the last two hours. | No | 10 |
 | `/azure platform-down` | Removes the platform layer after dependent stacks have been removed. | Yes | |
 | `/azure platform-up` | Creates or updates the platform layer stack. | Yes | 75 |
 | `/azure platform-whatif [fidelity]` | Previews platform changes and removes its temporary what-if stack. | Yes | |
