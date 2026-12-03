@@ -98,20 +98,6 @@ platform:
     owner: Azure
     validatedIn:
       - tier-a
-  - name: avm/res/network/application-gateway
-    version: 0.10.0
-    source: br:mcr.microsoft.com/bicep/avm/res/network/application-gateway:0.10.0
-    supportEnd: unknown
-    owner: Azure
-    validatedIn:
-      - tier-a
-  - name: avm/res/api-management/service
-    version: 0.16.0
-    source: br:mcr.microsoft.com/bicep/avm/res/api-management/service:0.16.0
-    supportEnd: unknown
-    owner: Azure
-    validatedIn:
-      - tier-a
   - name: avm/res/network/private-dns-zone
     version: 0.8.1
     source: br/public:avm/res/network/private-dns-zone:0.8.1
@@ -165,6 +151,20 @@ cloudZone:
   - name: avm/res/app/managed-environment
     version: 0.16.0
     source: br:mcr.microsoft.com/bicep/avm/res/app/managed-environment:0.16.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/application-gateway
+    version: 0.10.0
+    source: br:mcr.microsoft.com/bicep/avm/res/network/application-gateway:0.10.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/api-management/service
+    version: 0.16.0
+    source: br:mcr.microsoft.com/bicep/avm/res/api-management/service:0.16.0
     supportEnd: unknown
     owner: Azure
     validatedIn:

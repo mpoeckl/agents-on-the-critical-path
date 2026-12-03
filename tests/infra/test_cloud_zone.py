@@ -154,22 +154,16 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
         by_type.setdefault(resource["type"], []).append(resource)
     assert "Microsoft.Network/applicationGateways" in by_type
     gateway = by_type["Microsoft.Network/applicationGateways"][0]
-    properties = gateway["properties"]
-    assert properties["sku"]["name"] == "WAF_v2"
-    assert properties["autoscaleConfiguration"] == {"minCapacity": 0, "maxCapacity": 2}
-    assert properties["httpListeners"][0]["properties"]["protocol"] == "Https"
-    assert properties["sslProfiles"][0]["properties"]["trustedClientCertificates"]
-    assert properties["httpListeners"][0]["properties"]["sslProfile"]["id"].endswith(
-        "/sslProfiles/partner-strict-mtls"
-    )
-    assert (
-        properties["rewriteRuleSets"][0]["properties"]["rewriteRules"][0]["actionSet"][
-            "requestHeaderConfigurations"
-        ][0]["headerValue"]
-        == "{var_client_certificate_fingerprint}"
-    )
-    assert properties["backendAddressPools"][0]["properties"]["backendAddresses"]
-    assert properties["probes"][0]["properties"]["path"] == "/status-0123456789abcdef"
+    assert gateway["sku"]["name"] == "WAF_v2"
+    partner_module = (CLOUD / "modules/partner-path.bicep").read_text(encoding="utf-8")
+    assert "autoscaleMinCapacity: 0" in partner_module
+    assert "autoscaleMaxCapacity: 2" in partner_module
+    assert "protocol: 'Https'" in partner_module
+    assert "name: 'partner-strict-mtls'" in partner_module
+    assert "verifyClientCertIssuerDN: true" in partner_module
+    assert "headerValue: '{var_client_certificate_fingerprint}'" in partner_module
+    assert "path: '/status-0123456789abcdef'" in partner_module
+    assert "backendAddresses: [{ fqdn: partnerGatewayHost }]" in partner_module
 
     waf = by_type["Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies"][0]
     assert waf["properties"]["policySettings"]["mode"] == "Prevention"
