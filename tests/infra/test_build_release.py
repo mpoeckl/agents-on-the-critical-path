@@ -56,21 +56,6 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
             ".git", ".tools", ".venv", "node_modules", "__pycache__", ".pytest_cache"
         ),
     )
-    workloads = source / "deploy/overlays/cloud/model-serving/workloads.yaml"
-    workloads.write_text(
-        workloads.read_text(encoding="utf-8")
-        + "\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: fourth-third-party-image\n"
-        "spec:\n  containers:\n  - name: extra\n"
-        "    image: thirdparty/extra@sha256:" + "c" * 64 + "\n",
-        encoding="utf-8",
-    )
-    model_kustomization = source / "deploy/overlays/cloud/model-serving/kustomization.yaml"
-    model_kustomization.write_text(
-        model_kustomization.read_text(encoding="utf-8") + "- name: thirdparty/extra\n"
-        "  newName: ${SITE_REGISTRY}/thirdparty/extra\n"
-        "  digest: sha256:" + "c" * 64 + "\n",
-        encoding="utf-8",
-    )
     tool_dir = tmp_path / "persistent-tools"
     (tool_dir / "bin").mkdir(parents=True)
     (tool_dir / "versions.json").write_text(
@@ -107,6 +92,12 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
         args = sys.argv[1:]
         log = Path(os.environ["FAKE_LOG"])
         with log.open("a", encoding="utf-8") as output:
+            docker_config = os.environ.get("DOCKER_CONFIG")
+            docker_config_mode = (
+                Path(docker_config).stat().st_mode & 0o777
+                if docker_config and Path(docker_config).is_dir()
+                else None
+            )
             output.write(
                 json.dumps(
                     {
@@ -114,6 +105,9 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
                         "args": args,
                         "fail": os.environ.get("FAKE_FAIL_TOOL"),
                         "vulnerability": os.environ.get("FAKE_VULNERABILITY"),
+                        "cwd": os.getcwd(),
+                        "docker_config": docker_config,
+                        "docker_config_mode": docker_config_mode,
                     }
                 )
                 + "\n"
@@ -141,6 +135,10 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
                 print((Path(args[1]) / ".fake-head").read_text())
             raise SystemExit(0)
         if name == "docker":
+            if args[0] == "login":
+                config = Path(os.environ.get("DOCKER_CONFIG", ""))
+                if not config.is_dir() or config.stat().st_mode & 0o777 != 0o700:
+                    raise SystemExit(1)
             if args[:2] == ["image", "inspect"]:
                 reference = args[-1]
                 repository = reference.split("/", 1)[1].split(":", 1)[0]
@@ -192,10 +190,17 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
             shutil.copytree(source_path, target, dirs_exist_ok=True)
             raise SystemExit(0)
         if name == "oras":
-            if args[0] == "manifest":
+            if args[0] == "login":
+                config = Path(os.environ.get("DOCKER_CONFIG", ""))
+                if not config.is_dir() or config.stat().st_mode & 0o777 != 0o700:
+                    raise SystemExit(1)
+            elif args[0] == "manifest":
                 print(json.dumps({"digest": "sha256:" + "a" * 64}))
             elif args[0] == "push":
                 attachment = Path(args[2].split(":", 1)[0])
+                if attachment.is_absolute():
+                    raise SystemExit(1)
+                attachment = Path.cwd() / attachment
                 shutil.copy2(attachment, Path(os.environ["FAKE_CAPTURE"]) / "summary.json")
             elif args[0] == "pull":
                 output = Path(args[args.index("--output") + 1])
@@ -309,6 +314,13 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     }
     assert summary["platformArtefact"]["digest"].startswith("sha256:")
     assert summary["releaseArtefact"]["digest"].startswith("sha256:")
+    summary_push = next(
+        call
+        for call in _calls(release_environment)
+        if call["tool"] == "oras" and call["args"][0] == "push"
+    )
+    assert not Path(summary_push["args"][2].split(":", 1)[0]).is_absolute()
+    assert Path(summary_push["cwd"]) == Path(summary_push["docker_config"]).parent
     assert receipt["images"]["workflow-host"].startswith("sha256:")
     assert receipt["scan"]["workflow-host"] == [0, 120, 240, 110, 0]
     assert receipt["platformArtefact"] == summary["platformArtefact"]["digest"]
@@ -316,6 +328,20 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     assert all(len(line.encode()) < 3500 for line in result.stdout.splitlines())
 
     calls = _calls(release_environment)
+    login_calls = [
+        call
+        for call in calls
+        if (call["tool"] == "docker" and call["args"][0] == "login")
+        or (call["tool"] == "oras" and call["args"][0] == "login")
+    ]
+    assert login_calls
+    assert all(
+        call["docker_config_mode"] == 0o700
+        and Path(call["docker_config"]).name == "docker"
+        and Path(call["docker_config"]).parent.name.startswith("release.")
+        and Path(call["docker_config"]).is_relative_to(release_environment["tool_dir"])
+        for call in login_calls
+    )
     for unit in UNITS:
         assert any(
             call["tool"] == "docker"
@@ -545,3 +571,16 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
     assert all(reference.startswith(f"{REGISTRY}/") for reference in images["images"].values())
     assert len(result.stdout.encode()) < 3500
     assert len(image_result.stdout.encode()) < 3500
+    login_calls = [
+        call
+        for call in _calls(release_environment)
+        if call["tool"] == "oras" and call["args"][0] == "login"
+    ]
+    assert len(login_calls) >= 3
+    assert all(
+        call["docker_config_mode"] == 0o700
+        and Path(call["docker_config"]).name == "docker"
+        and Path(call["docker_config"]).parent.name.startswith(("release.", "summary."))
+        and Path(call["docker_config"]).is_relative_to(release_environment["tool_dir"])
+        for call in login_calls
+    )

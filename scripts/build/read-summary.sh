@@ -11,6 +11,7 @@ client_id="$3"
 kind="$4"
 tool_dir="${CP_BUILD_TOOLS_DIR:-/var/lib/critical-path-build}"
 export PATH="$tool_dir/bin:$PATH"
+export HOME="${HOME:-/root}"
 [[ "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ ]] || exit 1
 [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || exit 1
 [[ "$client_id" =~ ^[0-9a-fA-F-]{36}$ ]] || exit 1
@@ -18,6 +19,9 @@ export PATH="$tool_dir/bin:$PATH"
 
 directory="$(mktemp -d "$tool_dir/summary.XXXXXX")"
 trap 'rm -rf -- "$directory"' EXIT
+mkdir -m 700 "$directory/docker"
+chmod 700 "$directory/docker"
+export DOCKER_CONFIG="$directory/docker"
 az login --identity --client-id "$client_id" --allow-no-subscriptions --output none \
   >/dev/null 2>&1
 token="$(az acr login --name "${registry%%.*}" --expose-token --query accessToken \

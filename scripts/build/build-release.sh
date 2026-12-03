@@ -17,6 +17,7 @@ client_id="$8"
 tool_dir="${CP_BUILD_TOOLS_DIR:-/var/lib/critical-path-build}"
 export PATH="$tool_dir/bin:$PATH"
 export AZURE_CLIENT_ID="$client_id"
+export HOME="${HOME:-/root}"
 
 if [[ ! "$repository_url" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$ ]] ||
   [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]] ||
@@ -33,6 +34,9 @@ fi
 
 work="$(mktemp -d "$tool_dir/release.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
+mkdir -m 700 "$work/docker"
+chmod 700 "$work/docker"
+export DOCKER_CONFIG="$work/docker"
 repository="$work/source"
 release_dir="$work/release"
 platform_dir="$work/platform"
@@ -391,8 +395,8 @@ publish_summary() {
       releaseArtefact:{tag:$releaseTag,digest:$releaseDigest},
       platformPublicKey:$platformPublicKey,releasePublicKey:$releasePublicKey}' >"$summary_file" ||
     return 1
-  oras push "$registry/releases/summary:$version" "$summary_file:application/json" \
-    >/dev/null 2>&1 || return 1
+  (cd "$work" && oras push "$registry/releases/summary:$version" \
+    summary.json:application/json) >/dev/null 2>&1 || return 1
   receipt="$(jq -n -c \
     --arg version "$version" --arg commit "$commit" \
     --arg platformArtefact "$platform_digest" --arg releaseArtefact "$release_digest" \
