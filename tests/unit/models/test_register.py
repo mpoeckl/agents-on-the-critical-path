@@ -177,14 +177,20 @@ def test_foundry_local_profile_refuses_image(tmp_path: Path) -> None:
         _load(tmp_path, raw)
 
 
-def test_managed_model_version_requires_azure_openai(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "serving_profiles",
+    [["foundry-local"], ["azure-openai-data-zone", "foundry-local"]],
+)
+def test_managed_model_version_requires_azure_openai(
+    tmp_path: Path, serving_profiles: list[str]
+) -> None:
     raw = _raw_register()
     raw["servingProfiles"]["foundry-local"] = {
         "runtime": "foundry-local",
         "image": None,
         "deployments": ["local-pre-production", "local-production"],
     }
-    raw["models"][-1]["servingProfiles"] = ["foundry-local"]
+    raw["models"][-1]["servingProfiles"] = serving_profiles
     with pytest.raises(ValueError, match="Azure OpenAI"):
         _load(tmp_path, raw)
 

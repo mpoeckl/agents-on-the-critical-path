@@ -137,8 +137,9 @@ def load_model_register(
         serving_profiles = _unique_strings(value["servingProfiles"])
         if any(profile not in profiles for profile in serving_profiles):
             raise ValueError("Unknown serving profile")
-        if pinned_by == "version" and not any(
-            profiles[profile].runtime == "azure-openai" for profile in serving_profiles
+        if pinned_by == "version" and (
+            not serving_profiles
+            or any(profiles[profile].runtime != "azure-openai" for profile in serving_profiles)
         ):
             raise ValueError("Managed model version requires Azure OpenAI")
         deployments = _unique_strings(value["deployments"])
