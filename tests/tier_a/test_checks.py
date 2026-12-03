@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import http.server
+import importlib
+import inspect
+import io
 import socket
 import ssl
+import threading
 import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from tests.tier_a import checks
 
@@ -83,6 +91,183 @@ def test_model_status_contract_handles_http_errors_without_exposing_content() ->
     ) == (True, None)
 
 
+def test_service_token_checks_send_post_and_require_exact_statuses() -> None:
+    class Response:
+        def __init__(self, status: int) -> None:
+            self.status = status
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    scenarios = (
+        ("no-token", None, 401),
+        ("wrong-audience", "other-audience-token", 401),
+        ("outside-matrix", "decision-service-token", 403),
+    )
+    context = ssl.create_default_context()
+
+    for scenario, token, status in scenarios:
+
+        def open_request(
+            request: Any,
+            *,
+            timeout: float,
+            context: ssl.SSLContext,
+            expected_token: str | None = token,
+            expected_status: int = status,
+        ) -> Response:
+            assert request.full_url == (
+                "https://decision-service.decision-service.svc:8443/internal/v1/runs"
+            )
+            assert request.method == "POST"
+            assert request.data == b"{}"
+            assert request.get_header("Content-type") == "application/json"
+            authorization = request.get_header("Authorization")
+            assert authorization == ("Bearer " + expected_token if expected_token else None)
+            assert timeout == 10
+            assert context is not None
+            return Response(expected_status)
+
+        assert checks.check_service_token(
+            "decision-service",
+            scenario,
+            token,
+            context,
+            opener=open_request,
+        ) == (True, None)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "token", "status", "expected"),
+    [
+        ("outside-matrix", "service-token", 200, (False, "status-200")),
+        ("outside-matrix", "service-token", 401, (False, "status-401")),
+        ("wrong-audience", "other-token", 403, (False, "status-403")),
+    ],
+)
+def test_service_token_checks_reject_unexpected_statuses(
+    scenario: str,
+    token: str,
+    status: int,
+    expected: tuple[bool, str],
+) -> None:
+    def open_request(*_args: object, **_kwargs: object) -> Any:
+        raise urllib.error.HTTPError("url", status, "response body", {}, None)
+
+    assert (
+        checks.check_service_token(
+            "decision-service",
+            scenario,
+            token,
+            ssl.create_default_context(),
+            opener=open_request,
+        )
+        == expected
+    )
+
+
+def test_service_token_checks_handle_connection_and_missing_token() -> None:
+    def connection_error(*_args: object, **_kwargs: object) -> Any:
+        raise urllib.error.URLError("response body")
+
+    context = ssl.create_default_context()
+    assert checks.check_service_token(
+        "decision-service",
+        "outside-matrix",
+        "service-token",
+        context,
+        opener=connection_error,
+    ) == (False, "no-response")
+    assert checks.check_service_token(
+        "decision-service",
+        "outside-matrix",
+        None,
+        context,
+        opener=connection_error,
+    ) == (False, "token-unavailable")
+
+
+def test_tier_a_output_does_not_include_tokens_or_response_bodies(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: Any,
+) -> None:
+    token = "service-token-not-for-output"  # noqa: S105
+    response_body = "response-body-not-for-output"
+
+    def rejected(*_args: object, **_kwargs: object) -> None:
+        raise urllib.error.HTTPError(
+            "url",
+            403,
+            "rejected",
+            {},
+            io.BytesIO(response_body.encode()),
+        )
+
+    passed, code = checks.check_service_token(
+        "decision-service",
+        "wrong-audience",
+        token,
+        ssl.create_default_context(),
+        opener=rejected,
+    )
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
+    tier_a_main = importlib.import_module("tier_a.__main__")
+    monkeypatch.setattr(
+        tier_a_main,
+        "run_checks",
+        lambda _environment: (
+            [
+                {
+                    "check": "token-decision-service-wrong-audience",
+                    "outcome": "passed" if passed else "failed",
+                    "code": code,
+                }
+            ],
+            int(not passed),
+        ),
+    )
+    monkeypatch.setenv("SITE_TEST_RUN", "t123abc")
+
+    assert tier_a_main.main() == 1
+    output = capsys.readouterr().out
+    assert token not in output
+    assert response_body not in output
+    assert '"code":"status-403"' in output
+
+
+def test_checks_report_a_redirect_instead_of_following_it() -> None:
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(307)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+
+        def log_message(self, *_args: object) -> None:
+            return None
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/readyz"
+        with pytest.raises(urllib.error.HTTPError) as raised:
+            checks._open_without_redirects(
+                urllib.request.Request(url),  # noqa: S310
+                timeout=5,
+                context=ssl.create_default_context(),
+            )
+        assert raised.value.code == 307
+        raised.value.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+    defaults = inspect.signature(checks.run_checks).parameters
+    assert defaults["opener"].default is checks._open_without_redirects
+
+
 def test_run_checks_print_shape_and_order_with_fakes(
     tmp_path: Path,
     monkeypatch: Any,
@@ -93,6 +278,11 @@ def test_run_checks_print_shape_and_order_with_fakes(
     token.write_text("model-token", encoding="utf-8")
     other = tmp_path / "other-token"
     other.write_text("other-token", encoding="utf-8")
+    service_token_dir = tmp_path / "service-tokens"
+    for service in checks.SERVICE_TOKEN_ROUTES:
+        token_file = service_token_dir / service / "token"
+        token_file.parent.mkdir(parents=True, exist_ok=True)
+        token_file.write_text(f"{service}-token", encoding="utf-8")
 
     class Response:
         status = 200
@@ -107,6 +297,22 @@ def test_run_checks_print_shape_and_order_with_fakes(
         if request.full_url.endswith("/readyz"):
             return Response()
         authorization = request.get_header("Authorization")
+        service = next(
+            (
+                service
+                for service, route in checks.SERVICE_TOKEN_ROUTES.items()
+                if route in request.full_url
+            ),
+            None,
+        )
+        if service is not None:
+            assert request.method == "POST"
+            assert request.data == b"{}"
+            assert request.get_header("Content-type") == "application/json"
+            if not authorization or authorization.split()[-1] == "other-token":
+                raise urllib.error.HTTPError("url", 401, "no", {}, None)
+            assert authorization == "Bearer " + service + "-token"
+            raise urllib.error.HTTPError("url", 403, "no", {}, None)
         if authorization is None:
             raise urllib.error.HTTPError("url", 401, "no", {}, None)
         if authorization.endswith("other-token"):
@@ -145,6 +351,7 @@ def test_run_checks_print_shape_and_order_with_fakes(
         "TIER_A_CA_FILE": str(ca_file),
         "TIER_A_MODEL_TOKEN_FILE": str(token),
         "TIER_A_OTHER_TOKEN_FILE": str(other),
+        "TIER_A_SERVICE_TOKEN_DIR": str(service_token_dir),
     }
 
     results, failed = checks.run_checks(
@@ -158,6 +365,11 @@ def test_run_checks_print_shape_and_order_with_fakes(
     assert results[0]["check"] == "resolve-service-bus"
     assert results[3]["check"] == "metadata-blocked"
     assert results[4]["check"] == "ready-decision-service"
+    assert [result["check"] for result in results[10:19]] == [
+        f"token-{service}-{scenario}"
+        for service in checks.SERVICE_TOKEN_ROUTES
+        for scenario in ("no-token", "wrong-audience", "outside-matrix")
+    ]
     assert results[-2]["check"] == "service-bus-private-tls"
     assert results[-1] == {"check": "model-roles", "outcome": "passed", "code": None}
     assert all(set(result) == {"check", "outcome", "code"} for result in results)

@@ -13,12 +13,31 @@ from pathlib import Path
 from typing import Never, Protocol, cast
 from uuid import UUID
 
+from critical_path.core.configuration import load_yaml
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.migrations import apply_migrations
 
 _NAME = re.compile(r"[A-Za-z0-9_.@-]{1,128}\Z")
 _DATABASE = re.compile(r"[A-Za-z0-9_]{1,64}\Z")
 _ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}\Z")
+_IDENTIFIER = r"[a-zA-Z_][a-zA-Z0-9_]*"
+_LITERAL = r"(?:NULL|-?[0-9]+|'[a-zA-Z0-9_ :{}\[\].-]*')"
+_TABLE = rf"(?P<schema>{_IDENTIFIER})\.{_IDENTIFIER}"
+_GUARD = r"\s+WHERE\s+1\s*=\s*0\s*"
+_PROBES = (
+    re.compile(
+        rf"UPDATE\s+{_TABLE}\s+SET\s+{_IDENTIFIER}\s*=\s*{_LITERAL}"
+        rf"(?:\s*,\s*{_IDENTIFIER}\s*=\s*{_LITERAL})*{_GUARD}",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"INSERT\s+INTO\s+{_TABLE}\s*\(\s*{_IDENTIFIER}"
+        rf"(?:\s*,\s*{_IDENTIFIER})*\s*\)\s+SELECT\s+{_LITERAL}"
+        rf"(?:\s*,\s*{_LITERAL})*{_GUARD}",
+        re.IGNORECASE,
+    ),
+    re.compile(rf"DELETE\s+FROM\s+{_TABLE}{_GUARD}", re.IGNORECASE),
+)
 _ROLES = {
     "local": frozenset(
         {
@@ -122,6 +141,7 @@ class ProvisioningSpec:
     database: str
     create_database: bool
     units: tuple[Unit, ...]
+    commit_interfaces: Path | None = None
 
 
 def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -165,13 +185,28 @@ def _guid(value: object) -> str:
     return str(parsed)
 
 
-def load_provisioning_spec(path: Path) -> ProvisioningSpec:
+def load_provisioning_spec(
+    path: Path, config_directory: Path = Path("/app/config")
+) -> ProvisioningSpec:
     """Load a strict zone specification for the access rules in sections 9.2 and 9.3."""
     try:
-        data = _fields(
-            _resolve(json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_object)),
-            {"zone", "database", "createDatabase", "units"},
-        )
+        raw = _resolve(json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_object))
+        if not isinstance(raw, dict):
+            raise ValueError
+        keys = {"zone", "database", "createDatabase", "units"}
+        if "commitInterfaces" in raw:
+            keys.add("commitInterfaces")
+        data = _fields(raw, keys)
+        catalogue = None
+        if "commitInterfaces" in data:
+            relative = data["commitInterfaces"]
+            if not isinstance(relative, str) or not re.fullmatch(
+                r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_.-]+)+", relative
+            ):
+                raise ValueError
+            catalogue = (config_directory / relative).resolve()
+            if not catalogue.is_relative_to(config_directory.resolve()):
+                raise ValueError
         zone = data["zone"]
         if not isinstance(zone, str) or zone not in _ROLES:
             raise ValueError
@@ -222,9 +257,47 @@ def load_provisioning_spec(path: Path) -> ProvisioningSpec:
             seen_names.add(principal.name.casefold())
             seen_logins.add(principal.login_name.casefold())
             units.append(Unit(unit, entry["writesAudit"], principal))
-        return ProvisioningSpec(zone, database, data["createDatabase"], tuple(units))
+        return ProvisioningSpec(zone, database, data["createDatabase"], tuple(units), catalogue)
     except (OSError, UnicodeError, ValueError, KeyError, TypeError):
         raise ValueError("refused:provisioning-spec") from None
+
+
+def _load_commit_interfaces(path: Path) -> tuple[str, ...]:
+    try:
+        data = _fields(load_yaml(path), {"version", "schemas", "interfaces"})
+        schemas = data["schemas"]
+        entries = data["interfaces"]
+        if (
+            type(data["version"]) is not int
+            or data["version"] != 1
+            or not isinstance(schemas, list)
+            or not schemas
+            or not all(isinstance(s, str) and re.fullmatch(r"[a-z][a-z0-9_]*", s) for s in schemas)
+            or len(set(schemas)) != len(schemas)
+            or not isinstance(entries, list)
+            or not entries
+        ):
+            raise ValueError
+        names: set[str] = set()
+        statements = []
+        for item in entries:
+            entry = _fields(item, {"name", "statement"})
+            name, statement = entry["name"], entry["statement"]
+            if (
+                not isinstance(name, str)
+                or not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", name)
+                or name in names
+                or not isinstance(statement, str)
+            ):
+                raise ValueError
+            match = next((p.fullmatch(statement) for p in _PROBES if p.fullmatch(statement)), None)
+            if match is None or match.group("schema").lower() not in schemas:
+                raise ValueError
+            names.add(name)
+            statements.append(statement)
+        return tuple(statements)
+    except Exception:
+        raise ValueError("refused:commit-catalogue") from None
 
 
 class _Cursor(Protocol):
@@ -430,6 +503,65 @@ def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> Un
     )
 
 
+def _permission_refused(error: Exception) -> bool:
+    native = getattr(error, "native_error", None)
+    if native is not None:
+        return type(native) is int and native in (229, 230)
+    state = getattr(error, "sqlstate", None)
+    return state in ("42000", "42501") and bool(
+        re.search(r"\b(?:permission|permissions)\b.*\bdenied\b", str(error), re.IGNORECASE)
+    )
+
+
+def _verify_commit_boundary(
+    connection: _Connection, units: tuple[Unit, ...], statements: tuple[str, ...]
+) -> None:
+    failed = False
+    for unit in units:
+        counts = {"refused": 0, "allowed": 0, "error": 0}
+        unsafe = False
+        for statement in statements:
+            outcome = "error"
+            impersonated = False
+            try:
+                cursor = connection.cursor()
+                name = _name(unit.principal.name, _NAME)
+                cursor.execute(f"EXECUTE AS USER = N'{name}'")
+                impersonated = True
+                cursor.execute("BEGIN TRANSACTION")
+                try:
+                    cursor.execute(statement)
+                    outcome = "allowed"
+                except Exception as error:
+                    outcome = "refused" if _permission_refused(error) else "error"
+            except Exception:
+                outcome = "error"
+            finally:
+                try:
+                    connection.rollback()
+                except Exception:
+                    outcome = "error"
+                    unsafe = True
+                if impersonated:
+                    try:
+                        cursor.execute("REVERT")
+                    except Exception:
+                        outcome = "error"
+                        unsafe = True
+            counts[outcome] += 1
+            if unsafe:
+                break
+        print(
+            f"unit {unit.unit}: commit-boundary refused={counts['refused']} "
+            f"allowed={counts['allowed']} error={counts['error']}"
+        )
+        failed = failed or counts["allowed"] > 0 or counts["error"] > 0
+        if unsafe:
+            break
+    if failed:
+        raise ProvisioningFailure("commit-boundary", ValueError(), "commit-boundary")
+
+
 def provision(
     admin_connection_factory: Callable[[str, bool], _Connection],
     spec: ProvisioningSpec,
@@ -439,6 +571,10 @@ def provision(
     server: _Connection | None = None
     database: _Connection | None = None
     try:
+        statements: tuple[str, ...] = ()
+        if spec.commit_interfaces is not None:
+            with _step("commit-boundary", refusal="commit-boundary"):
+                statements = _load_commit_interfaces(spec.commit_interfaces)
         with _step("migrations"):
             if not migrations_directory.is_dir() or not list(migrations_directory.glob("*.sql")):
                 raise ValueError
@@ -476,6 +612,8 @@ def provision(
             results.append(_unit(database, server, unit))
             with _step(_unit_step(unit, "commit")):
                 database.commit()
+        if statements:
+            _verify_commit_boundary(database, spec.units, statements)
         with _step("migrations"):
             return ProvisioningResult(
                 database_state,
@@ -518,9 +656,10 @@ def main(argv: list[str] | None = None) -> int:
             parser = _Parser()
             parser.add_argument("--spec", required=True, type=Path)
             parser.add_argument("--migrations", type=Path)
+            parser.add_argument("--config", type=Path, default=Path("/app/config"))
             args = parser.parse_args(argv)
         with _step("spec", refusal="refused:provisioning-spec"):
-            spec = load_provisioning_spec(args.spec)
+            spec = load_provisioning_spec(args.spec, args.config)
         with _step("connection"):
             directory = args.migrations or Path("/app/db") / spec.zone
             connection_string = os.environ["PROVISIONING_ADMIN_CONNECTION_STRING"]

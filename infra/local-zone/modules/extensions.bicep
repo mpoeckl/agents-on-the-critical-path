@@ -42,6 +42,8 @@ resource monitor 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
   name: 'azuremonitor-containers'
   properties: {
     extensionType: 'microsoft.azuremonitor.containers'
+    // A pinned version of this extension type resolves only on the release train named in lower case.
+    releaseTrain: 'stable'
     autoUpgradeMinorVersion: false
     version: monitorExtensionVersion
     configurationSettings: {

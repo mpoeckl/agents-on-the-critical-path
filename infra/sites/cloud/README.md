@@ -54,7 +54,13 @@ The command deploys in two phases:
 The command has a 55-minute deadline and prints each phase and duration. If a
 phase fails after stack creation, it reports the phase, stack and connection
 states, and the last content-free `first-boot:` lines from the node serial log.
-It then attempts the same cleanup as `site-down`.
+When the cluster is connected, it also runs two fixed scripts on the node through
+Run Command (`_site-node-states.sh` and `_site-node-logs.sh`): the containers of
+the system and extension namespaces that are not ready or have restarted, the
+reasons of their Warning events, and the last error lines of failing extension
+containers with identifiers, addresses and tokens masked. It then attempts the
+same cleanup as `site-down`. The extension operations of the shared cluster
+configuration can take more than the deadline before Azure reports a failure.
 
 At deployment, the site configures the platform and application namespaces
 listed by the cloud stack. The `tier-a-tests` namespace remains in the
@@ -70,6 +76,10 @@ test release in the site's lifecycle while allowing the normal release
 configuration to omit those test-only values. The command waits for the Job
 and its summary logs in the platform workspace, then updates the stack to
 remove the test configuration; the Job is pruned before the next test run.
+The job also checks that `decision-service`, `tool-gateway` and
+`connector-host` refuse calls without a token, with a token for another
+audience, and with the test job's own service account for an operation outside
+the permission matrix, as required by section 9.10.
 
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
