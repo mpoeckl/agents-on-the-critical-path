@@ -28,6 +28,7 @@ finish() {
   local status=$?
   trap - EXIT INT TERM
   if [ -n "$child" ]; then
+    kill -KILL -- "-$child" "$child" 2>/dev/null || true
     kill -KILL -- "-$child" 2>/dev/null || true
     wait "$child" 2>/dev/null || true
     results["$active_step"]=failed

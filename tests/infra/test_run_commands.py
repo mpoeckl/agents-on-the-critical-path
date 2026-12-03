@@ -243,3 +243,40 @@ def test_run_commands_reject_bad_version_without_starting_children(
     assert not (state / "calls").exists()
     assert not (state / "run").exists()
     assert_private(result)
+
+
+@pytest.mark.parametrize(
+    ("name", "launcher"), [("cancel-check", "setsid"), ("tier-a-run", "timeout")]
+)
+def test_signal_before_child_process_group_exists_does_not_block_cleanup(
+    commands: tuple[dict[str, str], Path], name: str, launcher: str
+) -> None:
+    env, state = commands
+    ready = state / "ready-pipe"
+    os.mkfifo(ready)
+    os.mkfifo(state / "block-pipe")
+    wrapper = Path(env["PATH"].split(":")[0]) / launcher
+    wrapper.write_text(
+        '#!/bin/bash\nif [ ! -f "$STATE/pending" ]; then\n'
+        'echo $$ > "$STATE/pending"\necho ready > "$STATE/ready-pipe"\n'
+        'read -r _ < "$STATE/block-pipe"\nfi\n'
+        f'exec /usr/bin/{launcher} "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    (Path(env["CP_COMMAND_DIR"]) / "site-down.sh").write_text('touch "$STATE/down"\n')
+    with subprocess.Popen(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        with ready.open() as pipe:
+            assert pipe.readline().strip() == "ready"
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 1, stdout + stderr
+    child = Path("/proc") / (state / "pending").read_text().strip() / "stat"
+    assert not child.exists() or child.read_text().split()[2] == "Z"
+    assert (state / ("sweeping" if name == "cancel-check" else "down")).exists()
+    assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))

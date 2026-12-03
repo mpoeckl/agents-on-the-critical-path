@@ -17,6 +17,7 @@ az() {
 
 kill_child() {
   [ -n "$child" ] || return 0
+  kill -KILL -- "-$child" "$child" 2>/dev/null || true
   kill -KILL -- "-$child" 2>/dev/null || true
   wait "$child" 2>/dev/null || true
   child=""
@@ -53,6 +54,7 @@ finish() {
   trap - EXIT INT TERM
   kill_child
   if [ -n "$worker" ]; then
+    kill -KILL -- "-$worker" "$worker" 2>/dev/null || true
     kill -KILL -- "-$worker" 2>/dev/null || true
     wait "$worker" 2>/dev/null || true
   fi
