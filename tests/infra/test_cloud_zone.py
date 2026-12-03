@@ -169,17 +169,24 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
     assert waf["properties"]["policySettings"]["requestBodyCheck"] is True
     assert waf["properties"]["managedRules"]["managedRuleSets"][0]["ruleSetVersion"] == "2.1"
 
-    api_management = by_type["Microsoft.ApiManagement/service"][0]
     assert "sku: 'StandardV2'" in partner_module
     assert "skuCapacity: 1" in partner_module
     assert "virtualNetworkType: 'External'" in partner_module
-    assert "apiManagementPublicNetworkAccess" in json.dumps(api_management["properties"])
+    assert "publicNetworkAccess: apiManagementPublicNetworkAccess" in partner_module
     assert "Microsoft.Network/privateEndpoints" in by_type
-    private_endpoint = by_type["Microsoft.Network/privateEndpoints"][0]
+    private_endpoint = next(
+        resource
+        for resource in by_type["Microsoft.Network/privateEndpoints"]
+        if "apim" in json.dumps(resource["name"]).lower()
+    )
     assert private_endpoint["properties"]["privateLinkServiceConnections"][0]["properties"][
         "groupIds"
     ] == ["Gateway"]
-    dns_zone_groups = by_type["Microsoft.Network/privateEndpoints/privateDnsZoneGroups"]
+    dns_zone_groups = [
+        resource
+        for resource in by_type["Microsoft.Network/privateEndpoints/privateDnsZoneGroups"]
+        if "apim" in json.dumps(resource["name"]).lower()
+    ]
     zone_names = [
         config["name"]
         for resource in dns_zone_groups
@@ -210,18 +217,22 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
         for application in partner["clientApplications"]
     )
 
-    private_endpoint = next(
+    assert "partner-api-management" in json.dumps(private_endpoint.get("dependsOn", []))
+    named_values = [
         resource
-        for resource in resources
-        if resource.get("type") == "Microsoft.Network/privateEndpoints"
-    )
-    assert "apiManagement" in json.dumps(private_endpoint.get("dependsOn", []))
-    named_values = by_type["Microsoft.ApiManagement/service/namedValues"]
+        for resource in by_type["Microsoft.ApiManagement/service/namedValues"]
+        if "partnerServiceName" in json.dumps(resource["name"])
+    ]
     assert named_values
     assert all(
-        "apiManagement" in json.dumps(resource.get("dependsOn", [])) for resource in named_values
+        "partner-api-management" in json.dumps(resource.get("dependsOn", []))
+        for resource in named_values
     )
-    apim_policies = by_type["Microsoft.ApiManagement/service/apis/policies"]
+    apim_policies = [
+        resource
+        for resource in by_type["Microsoft.ApiManagement/service/apis/policies"]
+        if "partnerServiceName" in json.dumps(resource["name"])
+    ]
     assert len(apim_policies) == 2
     assert all(
         "apiManagementNamedValues" in json.dumps(resource.get("dependsOn", []))
