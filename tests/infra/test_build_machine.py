@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -59,9 +60,11 @@ def test_build_machine_module_parameters() -> None:
     assert params["computerName"] == "build"
     assert params["adminUsername"] == "builder"
     assert params["disablePasswordAuthentication"] is True
-    assert params["publicKeys"][0]["keyData"] == (PLATFORM / "build-machine-lock.pub").read_text(
-        encoding="utf-8"
-    )
+    key_data = params["publicKeys"][0]["keyData"]
+    variable = re.fullmatch(r"\[variables\('([^']+)'\)\]", key_data)
+    if variable:
+        key_data = template["variables"][variable.group(1)]
+    assert key_data == (PLATFORM / "build-machine-lock.pub").read_text(encoding="utf-8")
     assert params["publicKeys"][0]["path"] == "/home/builder/.ssh/authorized_keys"
     assert params["managedIdentities"] == {
         "userAssignedResourceIds": ["[parameters('buildIdentityId')]"]
