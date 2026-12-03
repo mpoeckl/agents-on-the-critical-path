@@ -115,7 +115,7 @@ def supersede_with_cursor(
             ).fetchone()
             if observed is not None or reconciled is not None:
                 raise ContentFreeError("state-conflict")
-    actor = {"type": "system", "ref": "decision-service"}
+    actor = {"type": "workload", "ref": "decision-service"}
 
     def guard(_cursor: Cursor, locked: LockedDecision) -> None:
         if locked.state not in {

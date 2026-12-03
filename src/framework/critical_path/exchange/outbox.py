@@ -415,7 +415,7 @@ def record_release_refusal(
                 event_type="release.refused",
                 zone="local",
                 correlation_id=correlation_id,
-                actor={"type": "system", "ref": unit},
+                actor={"type": "workload", "ref": unit},
                 versions={},
                 evidence=(),
                 outcome=outcome,

@@ -413,7 +413,7 @@ def fail(
                     event_type="exchange.dead-lettered",
                     zone=zone,
                     correlation_id=correlation_id,
-                    actor={"type": "workload" if zone == "cloud" else "system", "ref": unit},
+                    actor={"type": "workload", "ref": unit},
                     versions={},
                     evidence=(),
                     outcome="dead-lettered",

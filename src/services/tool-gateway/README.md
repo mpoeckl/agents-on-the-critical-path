@@ -45,6 +45,8 @@ The response contains the tool name, records and stored evidence hash as `result
 Calls and refusals are recorded in the decision log; result evidence and each result label
 are stored with the call in one transaction. Labels include all results, whether cited or
 not, and sources consumed by the candidate provider even when they have no options.
+The tool-gateway actor in its records is `workload`, consistent with the distinction
+between deployment units and external `system` actors ([section 6.3](../../../docs/06-decision-log-and-observability.md#63-audit-records)).
 
 The time limit of a tool covers its connector response. A slow sender can hold the
 connector call until the client's HTTP timeouts end. A connector response larger than the

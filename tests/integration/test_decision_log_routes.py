@@ -33,7 +33,7 @@ from tests.integration.decision_test_support import agent_specifications, seed_p
 from tests.integration.test_operational_decisions import _approve_and_hand_off, _protocol_submission
 
 ROOT = Path(__file__).resolve().parents[2]
-_DECISION_ACTOR = {"type": "system", "ref": "decision-service"}
+_DECISION_ACTOR = {"type": "workload", "ref": "decision-service"}
 
 
 @pytest.mark.integration

@@ -42,6 +42,7 @@ def _agent_configuration(tmp_path: Path) -> Path:
     shutil.copytree(ROOT / "config", config)
     (config / "workflows" / "hello-request-3.yaml").unlink()
     (config / "workflows" / "hello-request-4.yaml").unlink()
+    (config / "workflows" / "hello-request-5.yaml").unlink()
     specification = (config / "agents" / "hello-explorer-1.yaml").read_text(encoding="utf-8")
     specification = (
         specification.replace("agent: hello-explorer", "agent: test-explorer")
@@ -96,7 +97,7 @@ def _triggered_case(
             "unit-7",
             new_id(IdPrefix.CORRELATION),
             (),
-            {"type": "system", "ref": "workflow-host"},
+            {"type": "workload", "ref": "workflow-host"},
         )
         cases.record_trigger(cursor, case_id, source=source, message_id=message_id)
         inbox.complete(cursor, entry, status="applied", now=datetime.now(UTC))
@@ -217,6 +218,12 @@ def test_agent_run_records_released_agent_budget_and_renewed_claims(
             {
                 "name": "hello-explorer",
                 "version": "3",
+                "decisionRight": "R1",
+                "modelRole": "reasoning",
+            },
+            {
+                "name": "hello-explorer",
+                "version": "4",
                 "decisionRight": "R1",
                 "modelRole": "reasoning",
             },

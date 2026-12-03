@@ -50,7 +50,7 @@ def new_record(
         correlation_id=new_id("cor"),
         decision_id=actual_decision_id,
         subject_ref=subject_ref,
-        actor=actor or {"type": "system", "ref": "decision-service"},
+        actor=actor or {"type": "workload", "ref": "decision-service"},
         versions={},
         evidence=(),
         outcome=outcome,
@@ -252,7 +252,7 @@ def test_append_rights_chain_rules_and_direct_table_access_are_refused(
             workflow_connection.cursor(),
             new_record(
                 event_type="case.opened",
-                actor={"type": "system", "ref": "decision-service"},
+                actor={"type": "workload", "ref": "decision-service"},
             ),
         )
     workflow_connection.rollback()
@@ -389,7 +389,7 @@ def test_subject_reference_events_and_cloud_report_validate(
         new_record(
             event_type="actor-reference.erased",
             subject_ref=new_id("per"),
-            actor={"type": "system", "ref": "decision-service"},
+            actor={"type": "workload", "ref": "decision-service"},
             outcome="erased:person-reference-period",
         ),
     )

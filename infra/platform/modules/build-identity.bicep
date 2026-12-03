@@ -11,7 +11,7 @@ param suffix string
 param tags object
 
 module identity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
-  name: 'platform-build-identity-${suffix}'
+  name: 'platform-build-identity-resource-${suffix}'
   params: {
     enableTelemetry: false
     location: location

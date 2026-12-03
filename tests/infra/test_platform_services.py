@@ -256,6 +256,8 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
 
     key_vault = deployment_parameters(resources, "platform-key-vault-")
     assert key_vault["publicNetworkAccess"]["value"] == "Disabled"
+    assert key_vault["networkAcls"]["value"] == {"bypass": "AzureServices", "defaultAction": "Deny"}
+    assert key_vault["enableVaultForTemplateDeployment"]["value"] is False
     key_vault_endpoints = key_vault["privateEndpoints"]["value"]
     assert len(key_vault_endpoints) == 1
     assert key_vault_endpoints[0]["service"] == "vault"
@@ -269,6 +271,12 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
         assert key["curveName"] == "P-256"
         assert set(key["keyOps"]) == {"sign", "verify"}
         assert key.get("attributes", {}).get("exportable", False) is False
+        policy = key["rotationPolicy"]
+        assert policy["lifetimeActions"]
+        assert all(
+            action["action"]["type"] == "Notify" and action["trigger"]
+            for action in policy["lifetimeActions"]
+        )
         key_roles = key["roleAssignments"]
         assert len(key_roles) == 1
         assert key_roles[0]["roleDefinitionIdOrName"] == "Key Vault Crypto User"

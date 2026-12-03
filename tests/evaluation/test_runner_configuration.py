@@ -31,6 +31,9 @@ def _environment(**overrides: Any) -> SimpleNamespace:
         ("hello-request", 4): SimpleNamespace(
             workflow="hello-request", version=4, agent="hello-explorer@3"
         ),
+        ("hello-request", 5): SimpleNamespace(
+            workflow="hello-request", version=5, agent="hello-explorer@4"
+        ),
     }
     return SimpleNamespace(
         definitions=overrides.get("definitions", definitions),
@@ -62,6 +65,7 @@ def test_selects_rules_only_and_agent_workflow_versions() -> None:
     assert _definition(environment, "rules-only").version == 1
     assert _definition(environment, "hello-explorer@1").version == 2
     assert _definition(environment, "hello-explorer@3").version == 4
+    assert _definition(environment, "hello-explorer@4").version == 5
     with pytest.raises(ValueError, match="refused:configuration"):
         _definition(environment, "unknown")
 
@@ -69,10 +73,10 @@ def test_selects_rules_only_and_agent_workflow_versions() -> None:
 def test_planned_runs_are_limited_to_selected_configuration() -> None:
     evaluation_set = load_set(SET_PATH)
 
-    plans = planned_runs(evaluation_set, "hello-explorer@3")
+    plans = planned_runs(evaluation_set, "hello-explorer@4")
 
     assert len(plans) == 16
-    assert {plan.configuration for plan in plans} == {"hello-explorer@3"}
+    assert {plan.configuration for plan in plans} == {"hello-explorer@4"}
     with pytest.raises(ValueError, match="refused:unknown-configuration"):
         planned_runs(evaluation_set, "unknown")
 

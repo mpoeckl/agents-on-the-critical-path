@@ -95,7 +95,7 @@ def _run(services: WorkflowServices, subject: str, version: int = 2) -> tuple[st
             "unit-7",
             new_id(IdPrefix.CORRELATION),
             (),
-            {"type": "system", "ref": "workflow-host"},
+            {"type": "workload", "ref": "workflow-host"},
         )
         register_case(
             connection.cursor(),

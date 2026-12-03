@@ -126,7 +126,7 @@ def test_record_outcome_writes_rows_and_content_free_audit(
     assert audit.event_type == event_type
     assert audit.chain_id == "decision-id"
     assert audit.correlation_id == "correlation-id"
-    assert audit.actor == {"type": "system", "ref": "workflow-host"}
+    assert audit.actor == {"type": "workload", "ref": "workflow-host"}
     assert audit.versions == {"decisionType": "hello@1", "workflow": "hello@2"}
     assert audit.evidence == (_HASH,)
     assert audit.outcome == outcome

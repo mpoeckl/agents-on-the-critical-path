@@ -70,7 +70,7 @@ def _open_case(cursor: Any) -> str:
         "unit-7",
         new_id(IdPrefix.CORRELATION),
         (),
-        {"type": "system", "ref": "workflow-host"},
+        {"type": "workload", "ref": "workflow-host"},
     )
 
 

@@ -80,7 +80,7 @@ def make_run(
                 "unit-7",
                 new_id(IdPrefix.CORRELATION),
                 (),
-                {"type": "system", "ref": "workflow-host"},
+                {"type": "workload", "ref": "workflow-host"},
             )
             host.commit()
         finally:
@@ -97,7 +97,7 @@ def make_run(
                 "hello-request@1",
                 None,
                 {},
-                {"type": "system", "ref": "decision-service"},
+                {"type": "workload", "ref": "decision-service"},
                 decision_types=decision_types,
             )
             service.commit()

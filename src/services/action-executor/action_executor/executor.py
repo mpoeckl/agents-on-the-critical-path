@@ -547,7 +547,7 @@ class ActionExecutor:
                 event_type=event_type,
                 zone="local",
                 correlation_id=new_id(IdPrefix.CORRELATION),
-                actor={"type": "system", "ref": "action-executor"},
+                actor={"type": "workload", "ref": "action-executor"},
                 versions={},
                 evidence=(),
                 outcome=outcome,

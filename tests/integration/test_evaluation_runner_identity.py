@@ -83,7 +83,7 @@ def test_evaluation_case_and_outcomes(
             "unit-7",
             new_id(IdPrefix.CORRELATION),
             (),
-            {"type": "system", "ref": "evaluation-runner"},
+            {"type": "workload", "ref": "evaluation-runner"},
         )
         cases.record_trigger(cursor, case_id, source=source, message_id=message_id)
         inbox.complete(cursor, entry, status="applied", now=now)
@@ -106,7 +106,7 @@ def test_evaluation_case_and_outcomes(
             "hello-request@1",
             None,
             {},
-            {"type": "system", "ref": "decision-service"},
+            {"type": "workload", "ref": "decision-service"},
             decision_types=decision_types,
         )
         decision.commit()
@@ -181,7 +181,9 @@ def test_evaluation_case_and_outcomes(
     ).fetchall()
     assert {row[0] for row in rows} == {"case.opened", "run.completed", "run.stopped"}
     assert len(rows) == 3
-    assert all(json.loads(row[1]) == {"type": "system", "ref": "evaluation-runner"} for row in rows)
+    assert all(
+        json.loads(row[1]) == {"type": "workload", "ref": "evaluation-runner"} for row in rows
+    )
     assert all(row[2] == decision_log_writers["evaluation-runner"][0] for row in rows)
     store = FileDigestStore(tmp_path / "digests")
     store.put(generate_digest(cursor))
@@ -206,7 +208,7 @@ def test_evaluation_runner_cannot_append_other_events(
                 zone="local",
                 correlation_id=new_id(IdPrefix.CORRELATION),
                 case_id=case_id,
-                actor={"type": "system", "ref": "evaluation-runner"},
+                actor={"type": "workload", "ref": "evaluation-runner"},
                 versions={},
                 evidence=(),
                 outcome="started",
@@ -253,7 +255,7 @@ def test_evaluation_event_cannot_impersonate_workflow_host(
             zone="local",
             correlation_id=new_id(IdPrefix.CORRELATION),
             case_id=case_id,
-            actor={"type": "system", "ref": "evaluation-runner"},
+            actor={"type": "workload", "ref": "evaluation-runner"},
             to_state="Open",
             versions={},
             evidence=(),

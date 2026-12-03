@@ -99,6 +99,7 @@ def submit_message(
                 zone="cloud",
                 correlation_id=correlation_id,
                 message_id=message_id,
+                # The authenticated partner partition identifies the external system.
                 actor={"type": "system", "ref": identity.partition},
                 versions={},
                 evidence=(),
@@ -279,6 +280,7 @@ def respond_to_request(
                 event_type=event_type,
                 zone="cloud",
                 correlation_id=str(row[1]),
+                # The authenticated partner partition identifies the external system.
                 actor={"type": "system", "ref": identity.partition},
                 versions={},
                 evidence=(),
