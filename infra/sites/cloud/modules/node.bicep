@@ -19,6 +19,8 @@ param nodeSubnetPrefix string
 param nodeCount int
 param nodeLabels string
 param nodeTaints string
+param egressProxy string
+param egressNoProxy string
 param joinSecretName string
 param adminUsername string = 'azureuser'
 @secure()
@@ -35,6 +37,8 @@ var markers = [
   '__K3S_NODE_LABELS__'
   '__K3S_NODE_TAINTS__'
   '__K3S_TOKEN_SECRET__'
+  '__SITE_EGRESS_PROXY__'
+  '__SITE_EGRESS_NO_PROXY__'
 ]
 var validMarkers = empty(filter(markers, marker => length(split(customData, marker)) != 2))
 var settings = [
@@ -45,6 +49,8 @@ var settings = [
   { marker: '__K3S_NODE_LABELS__', key: 'SITE_NODE_POOL_LABELS', value: nodeLabels }
   { marker: '__K3S_NODE_TAINTS__', key: 'SITE_NODE_POOL_TAINTS', value: nodeTaints }
   { marker: '__K3S_TOKEN_SECRET__', key: 'SITE_JOIN_SECRET', value: joinSecretName }
+  { marker: '__SITE_EGRESS_PROXY__', key: 'SITE_EGRESS_PROXY', value: egressProxy }
+  { marker: '__SITE_EGRESS_NO_PROXY__', key: 'SITE_EGRESS_NO_PROXY', value: egressNoProxy }
 ]
 var lines = split(customData, '\n')
 var validSettings = empty(filter(settings, setting => length(filter(lines, line => contains(line, setting.marker) && contains(line, '${setting.key}='))) != 1))

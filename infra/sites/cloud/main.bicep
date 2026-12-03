@@ -13,11 +13,18 @@ param run string
 @allowed([
   'lean'
   'gpu'
+  'fidelity'
 ])
 param profile string
 param addressSpace string
 param nodeSubnetPrefix string
+param gatewaySubnetPrefix string = ''
 param platformVnetId string
+param platformVpnGatewayId string = ''
+param egressProxyUrl string = ''
+param registryDataHost string = ''
+@secure()
+param vpnSharedKey string = newGuid()
 param cloudVnetId string
 param resolverInboundIp string
 param privateEndpointPrefix string
@@ -73,8 +80,23 @@ param tags object
 var validRun = length(run) == 7 && startsWith(run, 'r') && empty(filter(range(1, 6), index => !contains('0123456789abcdef', substring(run, index, 1))))
 var checkedRun = validRun ? run : fail('run must match ^r[0-9a-f]{6}$')
 var clusterName = 'arc-${namePrefix}-${checkedRun}'
+var gatewayIdParts = split(platformVpnGatewayId, '/')
+var validPlatformGatewayId = length(gatewayIdParts) == 9
+  ? empty(gatewayIdParts[0]) && toLower(gatewayIdParts[1]) == 'subscriptions' && !empty(gatewayIdParts[2]) && toLower(gatewayIdParts[3]) == 'resourcegroups' && !empty(gatewayIdParts[4]) && toLower(gatewayIdParts[5]) == 'providers' && toLower(gatewayIdParts[6]) == 'microsoft.network' && toLower(gatewayIdParts[7]) == 'virtualnetworkgateways' && !empty(gatewayIdParts[8])
+  : false
+var proxyParts = split(egressProxyUrl, ':')
+var proxyHost = length(proxyParts) == 3 && startsWith(proxyParts[1], '//') ? substring(proxyParts[1], 2) : ''
+var proxyPort = length(proxyParts) == 3 ? proxyParts[2] : ''
+var validProxyPort = !empty(proxyPort) && length(proxyPort) <= 5 && empty(filter(range(0, length(proxyPort)), index => !contains('0123456789', substring(proxyPort, index, 1))))
+  ? int(proxyPort) >= 1 && int(proxyPort) <= 65535
+  : false
+var validProxyHost = !empty(proxyHost) && length(proxyHost) <= 253 && empty(filter(split(proxyHost, '.'), label => empty(label) || length(label) > 63 || startsWith(label, '-') || endsWith(label, '-') || !empty(filter(range(0, length(label)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-', substring(label, index, 1))))))
+var validProxy = length(proxyParts) == 3 && proxyParts[0] == 'http' && validProxyHost && validProxyPort
+var checkedProfile = (profile == 'fidelity' ? validPlatformGatewayId && validProxy && !empty(registryDataHost) : empty(platformVpnGatewayId) && empty(egressProxyUrl))
+  ? profile
+  : fail('fidelity requires a platform VPN gateway resource ID, an http proxy URL with host and port, and registryDataHost; VPN gateway and proxy must be empty otherwise')
 var siteTags = union(tags, {
-  profile: profile
+  profile: checkedProfile
 })
 var checkedRegistry = !empty(registryId) && !empty(pullTokenName) && !empty(registryLoginServer)
   ? registryLoginServer
@@ -95,6 +117,20 @@ var directEgressNoProxy = [
   privateEndpointPrefix
   'sql.local-data.svc.cluster.local'
 ]
+var fidelityNoProxy = concat(directEgressNoProxy, [
+  registryLoginServer
+  registryDataHost
+  serviceBusHost
+  '${keyVaultName}${environment().suffixes.keyvaultDns}'
+  '169.254.169.254'
+])
+var validNoProxy = empty(filter(fidelityNoProxy, value => empty(value) || !empty(filter(range(0, length(value)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-/:', substring(value, index, 1))))))
+var checkedNoProxy = validNoProxy ? fidelityNoProxy : fail('fidelity bypass entries must contain only host, port or CIDR characters')
+var siteEgress = {
+  mode: checkedProfile == 'fidelity' ? 'proxy' : 'direct'
+  proxy: checkedProfile == 'fidelity' ? egressProxyUrl : ''
+  noProxy: checkedProfile == 'fidelity' ? checkedNoProxy : directEgressNoProxy
+}
 var poolNames = map(agentPools, pool => pool.name)
 var invalidPoolNames = filter(agentPools, pool => length(pool.name) < 1 || length(pool.name) > 8 || !contains('abcdefghijklmnopqrstuvwxyz', take(pool.name, 1)) || !empty(filter(range(0, length(pool.name)), index => !contains('abcdefghijklmnopqrstuvwxyz0123456789', substring(pool.name, index, 1)))))
 var invalidPoolSizes = filter(agentPools, pool => pool.count < 0 || pool.count > 5 || empty(pool.size))
@@ -104,9 +140,11 @@ var checkedPools = validPools ? agentPools : fail('agentPools require unique nam
 var profilePoolsValid = profile == 'lean'
   ? empty(checkedPools)
   : length(checkedPools) == 1
-      ? checkedPools[0].name == 'gpu' && checkedPools[0].count == 1 && contains(checkedPools[0].labels, 'critical-path/gpu=true') && empty(filter(checkedPools[0].labels, label => startsWith(label, 'critical-path/gpu=') && label != 'critical-path/gpu=true')) && contains(checkedPools[0].taints, 'nvidia.com/gpu=present:NoSchedule') && empty(filter(checkedPools[0].taints, taint => startsWith(taint, 'nvidia.com/gpu=') && taint != 'nvidia.com/gpu=present:NoSchedule'))
+      ? profile == 'gpu'
+          ? checkedPools[0].name == 'gpu' && checkedPools[0].count == 1 && contains(checkedPools[0].labels, 'critical-path/gpu=true') && empty(filter(checkedPools[0].labels, label => startsWith(label, 'critical-path/gpu=') && label != 'critical-path/gpu=true')) && contains(checkedPools[0].taints, 'nvidia.com/gpu=present:NoSchedule') && empty(filter(checkedPools[0].taints, taint => startsWith(taint, 'nvidia.com/gpu=') && taint != 'nvidia.com/gpu=present:NoSchedule'))
+          : checkedPools[0].name == 'app' && checkedPools[0].count >= 2 && checkedPools[0].count <= 5 && contains(checkedPools[0].labels, 'critical-path/app=true') && empty(filter(checkedPools[0].labels, label => startsWith(label, 'critical-path/app=') && label != 'critical-path/app=true')) && empty(checkedPools[0].taints)
       : false
-var profilePools = profilePoolsValid ? checkedPools : fail('lean requires no agent pools; gpu requires one gpu agent with the GPU label and taint')
+var profilePools = profilePoolsValid ? checkedPools : fail('lean requires no agent pools; gpu requires one gpu agent with the GPU label and taint; fidelity requires one app pool with 2 to 5 app-labelled nodes and no taints')
 var agentNodeSpecs = flatten(map(profilePools, pool => map(range(0, pool.count), index => {
   pool: pool.name
   index: index
@@ -128,8 +166,23 @@ module network 'modules/network.bicep' = {
     run: checkedRun
     addressSpace: addressSpace
     nodeSubnetPrefix: checkedNodeSubnetPrefix
+    gatewaySubnetPrefix: gatewaySubnetPrefix
+    profile: profile
     resolverInboundIp: resolverInboundIp
     privateEndpointPrefix: privateEndpointPrefix
+    tags: siteTags
+  }
+}
+
+module vpn 'modules/vpn.bicep' = if (checkedProfile == 'fidelity') {
+  name: 'site-vpn-${checkedRun}'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    run: checkedRun
+    siteVnetId: network.outputs.vnetId
+    platformVpnGatewayId: platformVpnGatewayId
+    vpnSharedKey: vpnSharedKey
     tags: siteTags
   }
 }
@@ -168,10 +221,15 @@ module node 'modules/node.bicep' = {
     nodeCount: nodeCount
     nodeLabels: 'critical-path/system=true,critical-path/app=true'
     nodeTaints: ''
+    egressProxy: siteEgress.proxy
+    egressNoProxy: checkedProfile == 'fidelity' ? join(siteEgress.noProxy, ',') : ''
     joinSecretName: joinSecretName
     customData: customData
     tags: siteTags
   }
+  dependsOn: [
+    vpn
+  ]
 }
 
 module agentNodes 'modules/node.bicep' = [for spec in agentNodeSpecs: {
@@ -192,6 +250,8 @@ module agentNodes 'modules/node.bicep' = [for spec in agentNodeSpecs: {
     nodeCount: nodeCount
     nodeLabels: join(spec.labels, ',')
     nodeTaints: join(spec.taints, ',')
+    egressProxy: siteEgress.proxy
+    egressNoProxy: checkedProfile == 'fidelity' ? join(siteEgress.noProxy, ',') : ''
     joinSecretName: joinSecretName
     customData: customData
     tags: siteTags
@@ -205,7 +265,7 @@ resource siteVnet 'Microsoft.Network/virtualNetworks@2025-01-01' existing = {
   name: 'vnet-${namePrefix}-site-${checkedRun}'
 }
 
-resource platformPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = {
+resource platformPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = if (checkedProfile != 'fidelity') {
   parent: siteVnet
   name: 'peer-${namePrefix}-site-${checkedRun}-to-platform'
   properties: {
@@ -239,7 +299,7 @@ resource cloudPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@
   ]
 }
 
-module platformRemotePeering 'modules/remote-peering.bicep' = {
+module platformRemotePeering 'modules/remote-peering.bicep' = if (checkedProfile != 'fidelity') {
   name: 'platform-site-peering-${checkedRun}'
   scope: resourceGroup(split(platformVnetId, '/')[2], split(platformVnetId, '/')[4])
   params: {
@@ -296,11 +356,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
         embedding: 'https://model-embedding.model-serving.svc.cluster.local:8443/v1'
       }
       registry: checkedRegistry
-      egress: {
-        mode: 'direct'
-        proxy: ''
-        noProxy: directEgressNoProxy
-      }
+      egress: siteEgress
       dnsServers: [
         resolverInboundIp
       ]
@@ -352,6 +408,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
     cloudPeering
     platformRemotePeering
     cloudRemotePeering
+    vpn
   ]
 }
 
@@ -393,11 +450,7 @@ output siteContract siteContract = {
     embedding: 'https://model-embedding.model-serving.svc.cluster.local:8443/v1'
   }
   registry: checkedRegistry
-  egress: {
-    mode: 'direct'
-    proxy: ''
-    noProxy: directEgressNoProxy
-  }
+  egress: siteEgress
   dnsServers: [
     resolverInboundIp
   ]

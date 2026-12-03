@@ -651,6 +651,7 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
         "Microsoft.Network/virtualNetworks/peer/action",
         "Microsoft.Network/virtualNetworks/join/action",
         "Microsoft.Network/privateDnsZones/join/action",
+        "Microsoft.Network/virtualNetworkGateways/join/action",
         "Microsoft.Authorization/roleAssignments/write",
         "Microsoft.Authorization/roleAssignments/delete",
         "Microsoft.Compute/virtualMachines/start/action",

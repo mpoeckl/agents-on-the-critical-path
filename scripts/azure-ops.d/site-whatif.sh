@@ -10,7 +10,7 @@ main() {
   case "$1" in
     lean) parameter_file="infra/sites/cloud/test.bicepparam" ;;
     gpu) parameter_file="infra/sites/cloud/gpu.bicepparam" ;;
-    fidelity) echo "Profile not yet available."; return 1 ;;
+    fidelity) parameter_file="infra/sites/cloud/fidelity.bicepparam" ;;
     *) echo "Unknown site profile."; return 1 ;;
   esac
   cp_init || return 1
@@ -18,6 +18,7 @@ main() {
   SITE_PARAMETERS="$(mktemp)"
   chmod 600 "$SITE_PARAMETERS"
   trap site_remove_temp_files EXIT
+  export SITE_WHATIF_PROFILE="$1"
   site_prepare r000000 || return 1
   site_build_parameters false "" '{}' "$SITE_PARAMETERS" "$parameter_file" || return 1
   local result rows remaining
