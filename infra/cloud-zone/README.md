@@ -44,21 +44,30 @@ Each cloud unit has a separate user-assigned managed identity. Role assignments 
 
 With release images, the stack deploys `workflow-host`, `exchange-relay` and `notification-service` as workers without ingress. Each uses its own identity for the registry and database, the Consumption profile, 0.5 CPU, 1 GiB memory, one replica and health probes on port 8000. This test profile uses one replica; section 8.3 calls for at least two in the architecture. Image references must use the configured registry and a SHA-256 digest.
 
-The worker images contain contracts and migrations. Repository configuration is loaded at deployment into Container Apps secrets and mounted read-only as files below `/app/config`: `workflow-host` receives the message catalogue, the cloud model role file, both model profiles, the cloud intake agent and its prompt; `exchange-relay` receives the catalogue; `notification-service` reads no configuration files. Nested folders have separate volumes. M6-12 deploys `partner-exchange` with its partner token settings and its partner directory file; it is not deployed here.
+The worker images contain contracts and migrations. Repository configuration is loaded at deployment into Container Apps secrets and mounted read-only as files below `/app/config`: `workflow-host` receives the message catalogue, the cloud model role files, the chat profiles, the cloud intake agent and its prompt; `exchange-relay` receives the catalogue; `notification-service` reads no configuration files. Nested folders have separate volumes. The workflow host receives `MODEL_ENVIRONMENT=tier-a`, `MODEL_ENDPOINT_EXTRACTION=<OpenAI endpoint>/openai/v1` and its identity's `MODEL_CLIENT_ID`. M6-12 deploys `partner-exchange` with its partner token settings and its partner directory file; it is not deployed here.
 
 Every worker receives `CONFIG_DIRECTORY=/app/config`, `OTEL_SDK_DISABLED=true` and a `DATABASE_CONNECTION_STRING` with `Server=tcp:<SQL FQDN>,1433`, `Database`, `Encrypt=yes`, `Authentication=ActiveDirectoryMSI` and `UID=<managed identity client ID>`. There is no password. These keywords and the use of `UID` to select a user-assigned identity follow the [mssql-python Entra authentication documentation](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/entra-authentication).
 
 | Worker | Additional settings |
 | --- | --- |
-| `workflow-host` | `ZONE=cloud`, `MODEL_ENVIRONMENT`, `SCREENING=prompt-shields`, `CONTENT_SAFETY_ENDPOINT`, `SCREENING_CLIENT_ID` |
+| `workflow-host` | `ZONE=cloud`, `MODEL_ENVIRONMENT=tier-a`, `MODEL_ENDPOINT_EXTRACTION`, `MODEL_CLIENT_ID`, `SCREENING=prompt-shields`, `CONTENT_SAFETY_ENDPOINT`, `SCREENING_CLIENT_ID` |
 | `exchange-relay` | `SERVICEBUS_NAMESPACE`, `EXCHANGE_CLIENT_ID` |
 | `notification-service` | `NOTIFICATION_LINK_BASE`, `NOTIFICATION_CHANNEL=log` |
 
-Telemetry export is disabled until the cloud collector and its allowlist verification are in place. Console output is not collected. The test notification link uses the reserved domain `https://decisions.example.org` and is not followed. The test model environment is `inner-loop`, whose configuration points at localhost; no model endpoint is available in the cloud app, so partner messages wait until M6-16 supplies the cloud model roles and identity authentication.
+Telemetry export is disabled until the cloud collector and its allowlist verification are in place. Console output is not collected. The test notification link uses the reserved domain `https://decisions.example.org` and is not followed. Azure OpenAI uses the workflow-host managed identity and its Cognitive Services OpenAI User role.
 
 ## Database provisioning
 
 When images are supplied, a manual Container Apps job uses the `exchange-relay` image and the SQL administrator identity. Its mounted `cloud.json` is generated from the database name and four unit identities, sets `createDatabase` to false, and grants audit writing to all units except `notification-service`, matching the cloud ledger. It runs `python -m critical_path.core.provisioning` against the migrations in the image. Its password-free administrator connection uses the same SQL driver keywords as the workers. The job has a 30-minute replica timeout and no retry; the command waits at most 15 minutes for an execution.
+
+The deployment also defines a manual `model-smoke` job using the
+`workflow-host` image and identity. `/azure cloud-smoke` starts it and waits
+up to ten minutes, then prints the execution status and the deployed Azure
+OpenAI model, version and provisioning state. A successful execution confirms
+that every configured role answered and reported the model pinned in its role
+file. The smoke module's JSON result lines remain on standard output and can
+be seen in the Container Apps job's console log stream; console output is not
+collected in Log Analytics.
 
 ## Protection and naming
 
@@ -79,7 +88,13 @@ Resource names use the `cp` prefix and the generation-derived eight-character su
 
 `/azure cloud-zone-up` refuses to run until `cp-platform` has succeeded and supplies the VNet, resolver, private DNS zones, workspace, Service Bus host and queue IDs, registry ID and login server. Without a version it deploys the environment, DNS, identities and roles without apps or a job.
 
-`/azure cloud-zone-up <version>` requires a signed release manifest from the release build helper, which M6-9 adds. It first deploys the job with the released image references and no apps, starts the job and waits for success. If provisioning fails, it reports the execution state and available content-free diagnostics without deploying apps. On success it updates the stack with the three workers, waits up to ten minutes for healthy latest revisions and prints their states. Until the release helper exists, use the unversioned command. It also reports the generation, elapsed time, tagged resources and whether each private endpoint DNS record falls in the private endpoint subnet.
+`/azure cloud-zone-up <version>` requires a signed release manifest from the release build helper, which M6-9 adds. It first deploys the job with the released image references and no apps, starts the job and waits for success. If provisioning fails, it reports the execution state and available content-free diagnostics without deploying apps. On success it updates the stack with the three workers and model-smoke job, waits up to ten minutes for healthy latest revisions and prints their states. Until the release helper exists, use the unversioned command. It also reports the generation, elapsed time, tagged resources and whether each private endpoint DNS record falls in the private endpoint subnet.
+
+`/azure cloud-smoke` runs the model smoke job after the cloud apps have been
+deployed. Its single extraction-role check verifies the reported
+`gpt-5.4-mini-2026-03-17` model recorded in the Tier A role file. The command
+reports the execution and deployment state; the job's result lines are visible
+in its console log stream and are not collected in Log Analytics.
 
 `/azure cloud-zone-down` refuses while a `cp-site-*` stack exists, removes `cp-cloud`, confirms no tagged resources remain and lists soft-deleted AI account names and deletion dates. Use `/azure sweep --all` before removing active site stacks.
 

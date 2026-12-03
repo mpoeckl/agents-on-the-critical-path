@@ -105,11 +105,18 @@ ledger verification and audit export settings also follow in M7.
 | `boundary-gateway` | `exchange`, `release-contracts` |
 | `evaluation-runner` | `agents` and `agents/prompts`, `decision-types`, `exchange`, `models` and `models/profiles`, `rule-sets`, `tools`, `workflows` |
 
-The model-serving overlay follows in M6-7, site model roles in M6-16 and the
-Tier A tests and release check in M6-17 and M6-18. Until the site roles exist,
-workflow-host and tool-gateway use the inner-loop model configuration, and
-agent steps fall back as configured. Kustomize builds of these bases require
-`--load-restrictor LoadRestrictionsNone` for the shared configuration files.
+The model-serving overlay supplies the local Tier A vLLM endpoints. The
+`workflow-host` and `tool-gateway` base deployments obtain
+`MODEL_ENDPOINT_REASONING` and `MODEL_ENDPOINT_EMBEDDING` from the site's
+`modelEndpoints` contract and trust model TLS with
+`/var/run/trust/ca-bundle.pem`. In the cloud overlay, both units select
+`MODEL_ENVIRONMENT=tier-a`; the cloud workflow host obtains its Azure OpenAI
+endpoint and managed identity client ID from the cloud-zone deployment. The
+local endpoints authenticate with the projected model-serving token. Use
+`python -m critical_path.models.smoke --zone local` or `--zone cloud` to check
+all configured roles without logging prompts, responses or tokens. Kustomize
+builds of these bases require `--load-restrictor LoadRestrictionsNone` for the
+shared configuration files.
 
 ## Model serving on the cloud site
 
