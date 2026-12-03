@@ -419,21 +419,27 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
         "vTpmEnabled": True,
     }
     assert vm["properties"]["osProfile"]["adminUsername"] == "[variables('adminLogin')]"
+    assert vm["properties"]["osProfile"]["computerName"] == "[format('sql-{0}', parameters('run'))]"
     assert sql_vm["variables"]["adminLogin"] == "cpadmin"
+    for run in ("r000000", "r123abc", "rffffff"):
+        assert len(f"sql-{run}") <= 15
+    assert vm["properties"]["diagnosticsProfile"]["bootDiagnostics"]["enabled"] is True
     assert (
         vm["properties"]["storageProfile"]["osDisk"]["managedDisk"]["storageAccountType"]
         == "Premium_LRS"
     )
+    assert vm["properties"]["storageProfile"]["osDisk"]["deleteOption"] == "Delete"
     assert [disk["lun"] for disk in vm["properties"]["storageProfile"]["dataDisks"]] == [0, 1]
+    assert all(
+        disk["deleteOption"] == "Delete" for disk in vm["properties"]["storageProfile"]["dataDisks"]
+    )
     assert sql["properties"]["sqlServerLicenseType"] == "PAYG"
     connectivity = sql["properties"]["serverConfigurationsManagementSettings"][
         "sqlConnectivityUpdateSettings"
     ]
     assert connectivity["connectivityType"] == "PRIVATE"
     assert connectivity["port"] == 1433
-    assert (
-        connectivity["sqlAuthUpdateUserName"] == "[variables('adminLogin')]"
-    )
+    assert connectivity["sqlAuthUpdateUserName"] == "[variables('adminLogin')]"
     assert connectivity["sqlAuthUpdatePassword"] == "[parameters('adminPassword')]"
     assert sql["properties"]["storageConfigurationSettings"]["sqlDataSettings"]["luns"] == [0]
     assert sql["properties"]["storageConfigurationSettings"]["sqlLogSettings"]["luns"] == [1]

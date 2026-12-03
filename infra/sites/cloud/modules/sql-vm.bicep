@@ -48,7 +48,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
       vmSize: vmSize
     }
     osProfile: {
-      computerName: vmName
+      computerName: 'sql-${run}'
       adminUsername: adminLogin
       adminPassword: adminPassword
       windowsConfiguration: {
@@ -66,6 +66,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
       osDisk: {
         name: 'osdisk-${namePrefix}-site-${run}-sql'
         createOption: 'FromImage'
+        deleteOption: 'Delete'
         diskSizeGB: 128
         managedDisk: {
           storageAccountType: 'Premium_LRS'
@@ -76,6 +77,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
           name: 'datadisk-${namePrefix}-site-${run}-sql-data'
           lun: 0
           createOption: 'Empty'
+          deleteOption: 'Delete'
           diskSizeGB: 128
           managedDisk: {
             storageAccountType: 'Premium_LRS'
@@ -85,6 +87,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
           name: 'datadisk-${namePrefix}-site-${run}-sql-log'
           lun: 1
           createOption: 'Empty'
+          deleteOption: 'Delete'
           diskSizeGB: 64
           managedDisk: {
             storageAccountType: 'Premium_LRS'
@@ -107,6 +110,11 @@ resource vm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
       uefiSettings: {
         secureBootEnabled: true
         vTpmEnabled: true
+      }
+    }
+    diagnosticsProfile: {
+      bootDiagnostics: {
+        enabled: true
       }
     }
   }
