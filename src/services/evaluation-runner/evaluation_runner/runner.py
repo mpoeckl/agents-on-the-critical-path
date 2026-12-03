@@ -230,7 +230,7 @@ def _open_case(
             organisational_unit,
             correlation_id,
             (),
-            {"type": "system", "ref": "evaluation-runner"},
+            {"type": "workload", "ref": "evaluation-runner"},
         )
         cases.record_trigger(cursor, case_id, source=source, message_id=message_id)
         inbox.complete(cursor, entry, status="applied", now=now)

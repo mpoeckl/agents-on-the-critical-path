@@ -78,7 +78,7 @@ def draft(event_type: str) -> AuditRecord:
         event_type=event_type,
         zone="local",
         correlation_id=CORRELATION,
-        actor={"type": "system", "ref": "decision-service"},
+        actor={"type": "workload", "ref": "decision-service"},
         versions={},
         evidence=(),
         outcome="queued",
@@ -246,7 +246,7 @@ def test_command_locks_case_before_decision_and_cancels_atomically() -> None:
         event_type="decision.escalated",
         outcome="escalated",
         expected_sequence=3,
-        actor={"type": "system", "ref": "decision-service"},
+        actor={"type": "workload", "ref": "decision-service"},
         guard=lambda _cursor, locked: checked.append(locked.state),
     )
     assert sequence == 4 and checked == [S.PROPOSED]
@@ -272,7 +272,7 @@ def test_command_refuses_stale_sequence_before_mutation() -> None:
             event_type="decision.escalated",
             outcome="escalated",
             expected_sequence=2,
-            actor={"type": "system", "ref": "decision-service"},
+            actor={"type": "workload", "ref": "decision-service"},
             guard=lambda *_: None,
         )
     assert all(not query.startswith("UPDATE") for query, _ in cursor.calls)
@@ -298,7 +298,7 @@ def test_command_rejects_deadline_and_guard_before_mutation() -> None:
                 target=S.ESCALATED,
                 event_type="decision.escalated",
                 outcome="escalated",
-                actor={"type": "system", "ref": "decision-service"},
+                actor={"type": "workload", "ref": "decision-service"},
                 guard=guard,
             )
         assert all(not query.startswith("UPDATE") for query, _ in cursor.calls)
@@ -338,7 +338,7 @@ def command(
         target=target,
         event_type="decision.closed",
         outcome=outcome,
-        actor={"type": "system", "ref": "decision-service"},
+        actor={"type": "workload", "ref": "decision-service"},
         selected_option="option-1",
         guard=lambda _cursor, locked: checked.append(locked.state),
     )
@@ -429,7 +429,7 @@ def test_awaiting_decision_can_close_without_handled_outside(
         target=S.CLOSED,
         event_type="decision.closed",
         outcome="closed",
-        actor={"type": "system", "ref": "decision-service"},
+        actor={"type": "workload", "ref": "decision-service"},
         guard=lambda _cursor, locked: checked.append(locked.state),
     )
     assert result == 4 and checked == [S.AWAITING_DECISION]

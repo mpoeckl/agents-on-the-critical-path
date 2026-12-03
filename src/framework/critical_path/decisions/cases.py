@@ -47,7 +47,7 @@ def open_case(
         not decision_type
         or not organisational_unit
         or set(actor) != {"type", "ref"}
-        or actor["type"] not in {"workload", "system"}
+        or actor["type"] != "workload"
         or actor["ref"] not in {"workflow-host", "evaluation-runner"}
         or any(not person or kind not in {"opener", "trigger"} for person, kind in entries)
         or len(set(entries)) != len(entries)

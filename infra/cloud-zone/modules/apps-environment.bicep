@@ -10,7 +10,7 @@ param zoneRedundant bool
 param tags object
 
 module environment 'br:mcr.microsoft.com/bicep/avm/res/app/managed-environment:0.16.0' = {
-  name: 'cloud-apps-environment'
+  name: 'cloud-apps-managed-environment'
   params: {
     name: 'cae-${namePrefix}-${suffix}'
     location: location

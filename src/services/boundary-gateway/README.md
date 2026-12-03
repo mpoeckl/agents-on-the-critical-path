@@ -15,6 +15,9 @@ The only path between the zones; opens every connection to the exchange queues.
 - Receive with envelope and schema validation and an inbox with processing status
 - Reports of cloud transitions appended to the decision log once, as reports of the cloud zone
 
+Audit records identify this unit's actions as `workload`, while reported partner
+transitions retain the partner's `system` actor ([section 6.3](../../../docs/06-decision-log-and-observability.md#63-audit-records)).
+
 ## Passes and ordering
 
 The gateway runs three independent workers:

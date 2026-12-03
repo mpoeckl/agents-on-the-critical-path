@@ -137,7 +137,7 @@ def test_agent_configuration_with_inner_loop_model(
     try:
         report = run_set(
             evaluation_set,
-            configuration="hello-explorer@3",
+            configuration="hello-explorer@4",
             environment=services,
             seed=seed,
             cleanup=cleanup,

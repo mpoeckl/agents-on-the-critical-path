@@ -402,7 +402,7 @@ def execute_run(
                     event_type=event_type,
                     zone="local",
                     correlation_id=correlation_id,
-                    actor={"type": "system", "ref": unit},
+                    actor={"type": "workload", "ref": unit},
                     versions={"decisionType": type_reference, "workflow": reference(definition)}
                     | (versions or {}),
                     evidence=evidence_hashes,

@@ -102,7 +102,7 @@ def _registered_case(units: Connections, object_id: str) -> str:
             "unit-7",
             new_id(IdPrefix.CORRELATION),
             (),
-            {"type": "system", "ref": "workflow-host"},
+            {"type": "workload", "ref": "workflow-host"},
         )
         cases.record_trigger(cursor, case_id, source=source, message_id=message_id)
         register_case(
@@ -324,6 +324,7 @@ def run_agent_step_off(
     shutil.copytree(ROOT / "config", config)
     (config / "workflows" / "hello-request-3.yaml").unlink()
     (config / "workflows" / "hello-request-4.yaml").unlink()
+    (config / "workflows" / "hello-request-5.yaml").unlink()
     agent = yaml.safe_load((config / "agents/hello-explorer-1.yaml").read_text(encoding="utf-8"))
     agent["agent"] = "workflow-template-agent"
     agent["tools"] = ["get_reference_record"]

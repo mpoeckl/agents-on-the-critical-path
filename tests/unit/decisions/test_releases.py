@@ -142,7 +142,7 @@ def test_records_release_event(kind: str, applies_to: str, monkeypatch: pytest.M
     assert event.chain_id == "unit:decision-service"
     assert event.event_type == "config.released"
     assert event.zone == "local"
-    assert event.actor == {"type": "system", "ref": "decision-service"}
+    assert event.actor == {"type": "workload", "ref": "decision-service"}
     assert event.outcome == f"released:{applies_to}"
     assert record.call_args.args[:2] == (cursor, writer)
     connection.commit.assert_called_once()

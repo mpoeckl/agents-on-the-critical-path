@@ -206,7 +206,7 @@ def _record_recheck(
             case_id=case_id,
             decision_id=decision_id,
             version=version,
-            actor={"type": "system", "ref": "decision-service"},
+            actor={"type": "workload", "ref": "decision-service"},
             from_state=DecisionState.APPROVED.value,
             to_state=DecisionState.APPROVED.value,
             versions=versions,
@@ -453,7 +453,7 @@ def recheck_and_hand_off(
             versions=proposal["versions"],
             outcome="failed" if recheck_failure else "passed",
         )
-        actor = {"type": "system", "ref": "decision-service"}
+        actor = {"type": "workload", "ref": "decision-service"}
         if recheck_failure is not None:
             transition_command(
                 cursor,

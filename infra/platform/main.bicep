@@ -34,6 +34,19 @@ param keyVaultSoftDeleteDays int = 7
 @description('Whether Key Vault purge protection is enabled.')
 param keyVaultPurgeProtection bool
 
+@description('Number of Premium Service Bus messaging units.')
+@allowed([
+  1
+  2
+  4
+  8
+  16
+])
+param serviceBusCapacity int = 1
+
+@description('Repository scopes that the site pull token can read.')
+param pullTokenRepositories string[]
+
 var suffix = take(uniqueString(resourceGroup().id, 'platform', generation), 8)
 module network 'modules/network.bicep' = {
   name: 'platform-network-${suffix}'
@@ -62,12 +75,50 @@ module dns 'modules/dns.bicep' = {
 module keyVault 'modules/keyvault.bicep' = {
   name: 'platform-keyvault-${suffix}'
   params: {
+    buildIdentityPrincipalId: buildIdentity.outputs.principalId
     keyVaultPurgeProtection: keyVaultPurgeProtection
     keyVaultSoftDeleteDays: keyVaultSoftDeleteDays
     location: location
     namePrefix: namePrefix
     privateDnsZoneId: dns.outputs.privateDnsZoneIds['privatelink.vaultcore.azure.net']
     privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
+    suffix: suffix
+    tags: tags
+  }
+}
+
+module buildIdentity 'modules/build-identity.bicep' = {
+  name: 'platform-build-identity-${suffix}'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    tags: tags
+  }
+}
+
+module serviceBus 'modules/servicebus.bicep' = {
+  name: 'platform-servicebus-${suffix}'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    privateDnsZoneId: dns.outputs.privateDnsZoneIds['privatelink.servicebus.windows.net']
+    privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
+    serviceBusCapacity: serviceBusCapacity
+    suffix: suffix
+    tags: tags
+  }
+}
+
+module registry 'modules/registry.bicep' = {
+  name: 'platform-registry-${suffix}'
+  params: {
+    buildIdentityPrincipalId: buildIdentity.outputs.principalId
+    location: location
+    namePrefix: namePrefix
+    privateDnsZoneId: dns.outputs.privateDnsZoneIds['privatelink.azurecr.io']
+    privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
+    pullTokenRepositories: pullTokenRepositories
     suffix: suffix
     tags: tags
   }
@@ -109,6 +160,42 @@ output keyVaultId string = keyVault.outputs.keyVaultId
 
 @description('Name of the platform Key Vault.')
 output keyVaultName string = keyVault.outputs.keyVaultName
+
+@description('Resource ID of the platform Service Bus namespace.')
+output serviceBusNamespaceId string = serviceBus.outputs.namespaceId
+
+@description('Service Bus namespace host name.')
+output serviceBusHost string = serviceBus.outputs.host
+
+@description('Resource IDs of the Service Bus queues keyed by queue name.')
+output queueIds object = serviceBus.outputs.queueIds
+
+@description('Resource ID of the platform Container Registry.')
+output registryId string = registry.outputs.registryId
+
+@description('Container Registry login server.')
+output registryLoginServer string = registry.outputs.registryLoginServer
+
+@description('Container Registry regional data endpoint host.')
+output registryDataHost string = registry.outputs.registryDataHost
+
+@description('Name of the site pull token.')
+output pullTokenName string = registry.outputs.pullTokenName
+
+@description('Resource ID of the build machine managed identity.')
+output buildIdentityId string = buildIdentity.outputs.identityId
+
+@description('Principal ID of the build machine managed identity.')
+output buildIdentityPrincipalId string = buildIdentity.outputs.principalId
+
+@description('Client ID of the build machine managed identity.')
+output buildIdentityClientId string = buildIdentity.outputs.clientId
+
+@description('Name of the release signing key.')
+output releaseSigningKeyName string = 'release-signing'
+
+@description('Name of the platform signing key.')
+output platformSigningKeyName string = 'platform-signing'
 
 @description('Resource ID of the platform Log Analytics workspace.')
 output logAnalyticsWorkspaceId string = monitoring.outputs.logAnalyticsWorkspaceId

@@ -259,7 +259,7 @@ def _queue_success(
     )
     model.queue(
         ToolCalls([("search_guidance", {"text": "effort guidance", "limit": 3})]),
-        Content("ready"),
+        Content("done"),
         Content(
             json.dumps(
                 {
@@ -309,6 +309,7 @@ def _test_configuration(
     config = tmp_path / "config"
     shutil.copytree(REPOSITORY_CONFIGURATION, config)
     (config / "workflows" / "hello-request-4.yaml").unlink()
+    (config / "workflows" / "hello-request-5.yaml").unlink()
     agent_path = config / "agents" / "hello-explorer-1.yaml"
     agent = yaml.safe_load(agent_path.read_text(encoding="utf-8"))
     agent.update(agent="test-explorer")
@@ -375,22 +376,27 @@ def test_hello_explorer_submits_ranked_cited_proposal(
             "proposal.versioned",
             "run.completed",
         }
+        assert "run.fallback" not in {event for event, _ in events}
         assert _tool_names(sql_connections, case_id) == {
             "get_reference_record",
             "search_guidance",
             "list_hello_options",
         }
         assert _model_calls(model) == sum(event == "model.called" for event, _ in events)
-        assert proposal["versions"]["workflow"] == "hello-request@4"
-        assert proposal["versions"]["agent"] == "hello-explorer@3"
-        assert proposal["versions"]["prompt"] == "hello-explorer-v3"
+        assert proposal["versions"]["workflow"] == "hello-request@5"
+        assert proposal["versions"]["agent"] == "hello-explorer@4"
+        assert proposal["versions"]["prompt"] == "hello-explorer-v4"
         assert proposal["versions"]["model"] == "reasoning:test-model"
         options = {item["optionId"]: item for item in proposal["options"]}
+        assert set(options) == {"OPT-1", "OPT-2", "OPT-3"}
         assert options["OPT-1"]["rank"] == 1
         assert options["OPT-2"]["rank"] == 2
         assert options["OPT-3"]["feasible"] is False
         assert any(item.get("reason") == "near-limit" for item in options["OPT-2"]["ruleResults"])
-        assert any(item.get("reason") == "over-limit" for item in options["OPT-3"]["ruleResults"])
+        assert any(
+            item.get("reason") == "over-limit" and item["result"] == "fail"
+            for item in options["OPT-3"]["ruleResults"]
+        )
         assert all(item["rationale"]["origin"] == "ai" for item in options.values())
         assert guidance_id in {item["source"] for item in proposal["citations"]}
         connection = sql_connections()

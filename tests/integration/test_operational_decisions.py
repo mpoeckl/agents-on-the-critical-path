@@ -52,7 +52,7 @@ pytestmark = pytest.mark.integration
 NOW = datetime(2026, 11, 30, tzinfo=UTC)
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / "contracts"
-ACTOR = {"type": "system", "ref": "decision-service"}
+ACTOR = {"type": "workload", "ref": "decision-service"}
 
 
 class Cancellations:
@@ -92,7 +92,7 @@ def _new_case(
         "unit-7",
         new_id("cor"),
         requesters if requesters is not None else [("opener-1", "opener")],
-        {"type": "system", "ref": "workflow-host"},
+        {"type": "workload", "ref": "workflow-host"},
     )
     connection.commit()
     return case_id
@@ -192,7 +192,7 @@ def _case_event(cursor: object, case_id: str, *, at: datetime = NOW) -> AuditRec
         zone="local",
         correlation_id=new_id("cor"),
         case_id=case_id,
-        actor={"type": "system", "ref": "workflow-host"},
+        actor={"type": "workload", "ref": "workflow-host"},
         to_state="Open",
         versions={},
         evidence=(),
@@ -317,7 +317,7 @@ def test_writers_cannot_forge_positioned_event(
             correlation_id=new_id("cor"),
             case_id=case_id,
             decision_id=decision_id,
-            actor={"type": "system", "ref": unit},
+            actor={"type": "workload", "ref": unit},
             to_state="AwaitingDecision" if decision_id else "Open",
             versions={},
             evidence=(),
@@ -366,7 +366,7 @@ def test_workflow_host_cannot_forge_event_metadata(
                 zone="local",
                 correlation_id=new_id("cor"),
                 case_id=case_id,
-                actor={"type": "system", "ref": "workflow-host"},
+                actor={"type": "workload", "ref": "workflow-host"},
                 to_state="Open",
                 versions={},
                 evidence=(),
@@ -497,7 +497,7 @@ def test_case_and_both_records_roll_back_together(
         "unit-7",
         new_id("cor"),
         [("opener-1", "opener")],
-        {"type": "system", "ref": "workflow-host"},
+        {"type": "workload", "ref": "workflow-host"},
     )
     connection.rollback()
     cursor = sql_connections().cursor()

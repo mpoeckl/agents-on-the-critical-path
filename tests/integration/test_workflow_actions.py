@@ -43,6 +43,7 @@ def action_config(tmp_path: Path) -> Path:
     shutil.copytree(ROOT / "config", config)
     (config / "workflows" / "hello-request-3.yaml").unlink()
     (config / "workflows" / "hello-request-4.yaml").unlink()
+    (config / "workflows" / "hello-request-5.yaml").unlink()
     workflow = yaml.safe_load((config / "workflows" / "hello-request-1.yaml").read_text())
     workflow["version"] = 2
     workflow["action"] = {
@@ -381,7 +382,7 @@ def test_failed_submission_cancels_the_run_action(
             .fetchone()
         )
         assert event is not None
-        assert json.loads(event[0]) == {"type": "system", "ref": "workflow-host"}
+        assert json.loads(event[0]) == {"type": "workload", "ref": "workflow-host"}
     finally:
         connection.close()
     clock = SystemClock()

@@ -135,7 +135,7 @@ def expire_due(
                     if not _due(locked_cursor, current_decision_id, now):
                         raise ContentFreeError("state-conflict")
 
-                actor = {"type": "system", "ref": "decision-service"}
+                actor = {"type": "workload", "ref": "decision-service"}
                 transition_command(
                     cursor,
                     writer,

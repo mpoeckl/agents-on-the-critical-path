@@ -43,7 +43,7 @@ def _append(
             case_id=case_id,
             action_id=action_id,
             decision_id=decision_id,
-            actor={"type": "system", "ref": unit},
+            actor={"type": "workload", "ref": unit},
             versions={},
             evidence=(),
             outcome="accepted",
@@ -196,14 +196,14 @@ def test_verification_covers_legal_holds_and_evidence_retention(
         writer,
         "case",
         case_id,
-        {"type": "system", "ref": "decision-service"},
+        {"type": "workload", "ref": "decision-service"},
         new_id("cor"),
     )
     release_record = holds.release_hold(
         cursor,
         writer,
         hold_id,
-        {"type": "system", "ref": "decision-service"},
+        {"type": "workload", "ref": "decision-service"},
         new_id("cor"),
     )
     evidence_hash = evidence.put(

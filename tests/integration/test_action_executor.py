@@ -34,7 +34,7 @@ from tests.integration.decision_test_support import agent_specifications, record
 pytestmark = pytest.mark.integration
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / "contracts"
-ACTOR = {"type": "system", "ref": "decision-service"}
+ACTOR = {"type": "workload", "ref": "decision-service"}
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +98,7 @@ def _new_request(
             "unit-7",
             new_id("cor"),
             [("opener-1", "opener")],
-            {"type": "system", "ref": "workflow-host"},
+            {"type": "workload", "ref": "workflow-host"},
         )
         connection.commit()
     run_connection = decision_connections()

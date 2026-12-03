@@ -52,6 +52,7 @@ def guidance_configuration(tmp_path: Path) -> Path:
     shutil.copytree(ROOT / "config", configuration)
     (configuration / "workflows" / "hello-request-3.yaml").unlink()
     (configuration / "workflows" / "hello-request-4.yaml").unlink()
+    (configuration / "workflows" / "hello-request-5.yaml").unlink()
     (configuration / "agents" / "test-explorer-1.yaml").write_text(
         """agent: test-explorer
 version: 1
@@ -193,7 +194,7 @@ def _open_run(
             unit,
             new_id(IdPrefix.CORRELATION),
             (),
-            {"type": "system", "ref": "workflow-host"},
+            {"type": "workload", "ref": "workflow-host"},
         )
         connection.commit()
     finally:
@@ -210,7 +211,7 @@ def _open_run(
             "hello-request@2",
             "test-explorer@1",
             {"toolCalls": 3, "rounds": 1, "wallClockSeconds": 60, "tokens": 1000},
-            {"type": "system", "ref": "decision-service"},
+            {"type": "workload", "ref": "decision-service"},
             decision_types=decision_types,
         )
         connection.commit()

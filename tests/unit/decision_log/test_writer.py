@@ -37,7 +37,7 @@ def draft() -> AuditRecord:
         zone="local",
         correlation_id=new_id("cor"),
         decision_id=decision_id,
-        actor={"type": "system", "ref": "decision-service"},
+        actor={"type": "workload", "ref": "decision-service"},
         versions={},
         evidence=(),
         outcome="approved",

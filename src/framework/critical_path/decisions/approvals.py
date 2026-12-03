@@ -436,7 +436,7 @@ def record_approval(
             state=state,
             sequence=sequence,
             version=version,
-            actor={"type": "system", "ref": "decision-service"},
+            actor={"type": "workload", "ref": "decision-service"},
             correlation_id=correlation_id,
         )
         raise RecordedRefusal("expired")
@@ -765,7 +765,7 @@ def record_rejection(
             state=state,
             sequence=sequence,
             version=version,
-            actor={"type": "system", "ref": "decision-service"},
+            actor={"type": "workload", "ref": "decision-service"},
             correlation_id=correlation_id,
         )
         raise RecordedRefusal("expired")
@@ -873,7 +873,7 @@ def record_rejection(
         case_id,
         target.value,
         outcome,
-        {"type": "system", "ref": "decision-service"},
+        {"type": "workload", "ref": "decision-service"},
     )
 
 

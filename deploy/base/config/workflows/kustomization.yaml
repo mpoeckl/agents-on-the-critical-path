@@ -10,3 +10,4 @@ configMapGenerator:
       - ../../../../config/workflows/hello-request-2.yaml
       - ../../../../config/workflows/hello-request-3.yaml
       - ../../../../config/workflows/hello-request-4.yaml
+      - ../../../../config/workflows/hello-request-5.yaml

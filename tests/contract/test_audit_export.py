@@ -59,7 +59,7 @@ def make_row(block_id: int | None) -> tuple[object, ...]:
         event_type="case.opened",
         zone="local",
         correlation_id="cor-00000000000000000000000000",
-        actor={"type": "system", "ref": "workflow-host"},
+        actor={"type": "workload", "ref": "workflow-host"},
         versions={"workflow": "hello@1"},
         evidence=("sha256:" + "1" * 64,),
         outcome="accepted",

@@ -170,7 +170,7 @@ def test_deletion_rolls_back_if_audit_fails_and_preserves_now_precision() -> Non
 def test_erasure_and_holds_use_caller_transaction_and_expected_records() -> None:
     cursor = Cursor()
     writer = Writer()
-    actor = {"type": "system", "ref": "decision-service"}
+    actor = {"type": "workload", "ref": "decision-service"}
     cursor.results["erase_actor_reference"] = ("per-reference",)
     record = actors.erase(cursor, writer, "per-reference", "period", actor, "cor-id")
     assert record.subject_ref == "per-reference"
@@ -199,7 +199,7 @@ def test_invalid_hold_scope_is_refused_before_mutation(scope_type: str, scope_va
             Writer(),
             scope_type,
             scope_value,
-            {"type": "system", "ref": "decision-service"},
+            {"type": "workload", "ref": "decision-service"},
             "cor-id",
         )
     assert not cursor.calls
@@ -207,7 +207,7 @@ def test_invalid_hold_scope_is_refused_before_mutation(scope_type: str, scope_va
 
 def test_decision_type_hold_record_names_scope_and_hold() -> None:
     cursor = Cursor()
-    actor = {"type": "system", "ref": "decision-service"}
+    actor = {"type": "workload", "ref": "decision-service"}
     hold_id, record = holds.set_hold(cursor, Writer(), "decision-type", "example", actor, "cor-id")
     assert record.subject_ref == hold_id
     assert record.versions == {"decisionType": "example"}
@@ -262,7 +262,7 @@ def test_other_database_helpers_propagate_unknown_error(operation: str) -> None:
 
     cursor = FailingCursor()
     connection = Connection(cursor)
-    actor = {"type": "system", "ref": "decision-service"}
+    actor = {"type": "workload", "ref": "decision-service"}
     now = datetime(2026, 11, 30, tzinfo=UTC)
     with pytest.raises(RuntimeError) as raised:
         if operation == "actor":

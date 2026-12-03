@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SET_PATH = ROOT / "samples" / "hello-world" / "evaluation" / "hello-v1.yaml"
 BASELINE_PATH = ROOT / "samples" / "hello-world" / "evaluation" / "hello-v1.rules-only.report.json"
 SOURCE = "urn:evaluation-runner:hello-v1@1"
-AGENT_SOURCE = "urn:evaluation-runner:hello-v1@1:hello-explorer@3"
+AGENT_SOURCE = "urn:evaluation-runner:hello-v1@1:hello-explorer@4"
 
 
 def test_rules_only_report_matches_frozen_baseline(
@@ -301,7 +301,7 @@ def test_agent_configuration_with_scripted_model(
 
     report = run_set(
         evaluation_set,
-        configuration="hello-explorer@3",
+        configuration="hello-explorer@4",
         environment=services,
         seed=seed,
         cleanup=cleanup,
@@ -312,8 +312,8 @@ def test_agent_configuration_with_scripted_model(
     assert report.measure_values["decoys-cited"].value == 0
     assert report.gate_result.passed
     assert gate(report, baseline=read_report(BASELINE_PATH)).passed
-    assert report.configuration_versions.agent == "hello-explorer@3"
-    assert report.configuration_versions.prompt == "hello-explorer-v3"
+    assert report.configuration_versions.agent == "hello-explorer@4"
+    assert report.configuration_versions.prompt == "hello-explorer-v4"
     assert report.configuration_versions.model == "reasoning:test-model"
 
     connection = sql_connections()
@@ -336,7 +336,7 @@ def test_agent_configuration_with_scripted_model(
         assert sum(row[0] == "model.called" for row in events) >= 16
         assert sum(row[0] == "model.changed" for row in events) >= 16
         assert all(
-            json.loads(row[1]) == {"type": "system", "ref": "evaluation-runner"}
+            json.loads(row[1]) == {"type": "workload", "ref": "evaluation-runner"}
             and row[2] == decision_log_writers["evaluation-runner"][0]
             for row in events
         )
@@ -468,7 +468,7 @@ def test_scripted_model_trace_for_one_run(
 
     report = run_set(
         evaluation_set,
-        configuration="hello-explorer@3",
+        configuration="hello-explorer@4",
         environment=services,
         seed=seed,
         cleanup=cleanup,
