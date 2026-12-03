@@ -463,7 +463,7 @@ if kustomization.count(needle) != 1:
     raise SystemExit(1)
 with open(kustomization_path, "w", encoding="utf-8") as output:
     output.write(kustomization.replace(
-        needle, "resources:\n- resources.yaml\n- admission-probe.yaml\n"
+        needle, "resources:\n- admission-probe.yaml\n- resources.yaml\nsortOptions:\n  order: fifo\n"
     ))
 PY
   cat >"$admission_dir/release-check/admission-probe.yaml" <<YAML
@@ -541,7 +541,7 @@ if kustomization.count(needle) != 1:
     raise SystemExit(1)
 with open(kustomization_path, "w", encoding="utf-8") as output:
     output.write(kustomization.replace(
-        needle, "resources:\n- resources.yaml\n- admission-policy.yaml\n"
+        needle, "resources:\n- admission-policy.yaml\n- resources.yaml\nsortOptions:\n  order: fifo\n"
     ))
 PY
 }

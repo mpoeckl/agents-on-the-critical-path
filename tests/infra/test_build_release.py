@@ -411,7 +411,8 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     image_kustomization = yaml.safe_load(
         (admission_image / "release-check/kustomization.yaml").read_text()
     )
-    assert image_kustomization["resources"] == ["resources.yaml", "admission-probe.yaml"]
+    assert image_kustomization["resources"] == ["admission-probe.yaml", "resources.yaml"]
+    assert image_kustomization["sortOptions"] == {"order": "fifo"}
     probe = yaml.safe_load((admission_image / "release-check/admission-probe.yaml").read_text())
     container = probe["spec"]["containers"][0]
     assert probe["metadata"]["namespace"] == "release-check"
@@ -437,7 +438,8 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     policy_kustomization = yaml.safe_load(
         (admission_policy / "release-check/kustomization.yaml").read_text()
     )
-    assert policy_kustomization["resources"] == ["resources.yaml", "admission-policy.yaml"]
+    assert policy_kustomization["resources"] == ["admission-policy.yaml", "resources.yaml"]
+    assert policy_kustomization["sortOptions"] == {"order": "fifo"}
     policy = yaml.safe_load((admission_policy / "release-check/admission-policy.yaml").read_text())
     assert policy["kind"] == "ClusterPolicy"
     assert policy["metadata"]["name"] == "restrict-unit-images"
