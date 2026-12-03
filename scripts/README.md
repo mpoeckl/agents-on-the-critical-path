@@ -5,6 +5,13 @@ site. Azure changes are represented in tracked templates; scripts orchestrate
 them and do not hold secrets. The commands below are invoked as `/azure
 <command>` in an operations issue.
 
+Deployment commands give the same result when they run again. Every command ends
+with a non-zero exit code on failure and changes only resources of the test
+environment. `/azure platform-whatif` and `/azure site-whatif` preview changes
+through Azure Resource Manager before they are applied. Teardown follows every
+Tier A run, also after a failure, and `/azure sweep` removes what a cancelled job
+leaves behind.
+
 ## Azure operations command table
 
 | Command | Purpose | Changes Azure | Deadline (minutes) |

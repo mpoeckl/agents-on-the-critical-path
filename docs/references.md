@@ -73,6 +73,7 @@ Microsoft documentation and other sources used by this guidance, checked in Nove
 | [Features of SQL Managed Instance enabled by Azure Arc](https://learn.microsoft.com/en-us/azure/azure-arc/data/managed-instance-features) | Alternative not selected |
 | [Availability group failover modes](https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/failover-and-failover-modes-always-on-availability-groups?view=sql-server-ver17) | Conditions for failover without data loss |
 | [Extensible key management](https://learn.microsoft.com/en-us/sql/relational-databases/security/encryption/extensible-key-management-ekm?view=sql-server-ver17) | Keys in the operator's HSM |
+| [Editions and supported features of SQL Server 2025 on Linux](https://learn.microsoft.com/en-us/sql/linux/sql-server-linux-editions-and-components-2025?view=sql-server-ver17) | Extensible key management on Linux only with Azure Key Vault; the operating system of the local data platform |
 | [SQL Server 2025 release notes](https://learn.microsoft.com/en-us/sql/sql-server/sql-server-2025-release-notes?view=sql-server-ver17) | Feature status |
 
 ## Agents and models

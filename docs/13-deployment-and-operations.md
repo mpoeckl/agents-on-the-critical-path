@@ -50,7 +50,7 @@ Workloads and cluster configuration are deployed by the same code on every site;
 | Arc-connected cluster | AKS on Azure Local on a custom location and logical network | K3s on Azure VMs, connected to Azure Arc |
 | Node pool labels `system`, `app`, `gpu` | AKS node pools; GPU pool on GPU machines | Virtual machine groups; a GPU node in the `gpu` profile |
 | Storage, ingress and load-balancer classes | Storage class of AKS on Azure Local; MetalLB; the selected Gateway API implementation | K3s local storage; the K3s service load balancer; the same Gateway API implementation |
-| SQL Server endpoint and authentication mode | SQL Server 2025 on an Azure Local VM, enabled by Azure Arc | SQL Server 2025 container (`lean`) or Azure VM (`fidelity`) |
+| SQL Server endpoint and authentication mode | SQL Server 2025 on a Windows Server 2025 VM on Azure Local, enabled by Azure Arc | SQL Server 2025 container (`lean`) or Azure VM (`fidelity`) |
 | Model endpoints per model role | Foundry Local; the vLLM fallback where adopted | vLLM on CPU; vLLM on a GPU node in the `gpu` profile |
 | Registry for the release and images (`registry`) | Registry mirror of the data centre | Container Registry in the platform group, through its private endpoint |
 | Egress, proxy and DNS | Operator proxy, firewall and DNS | NAT gateway, or Azure Firewall with explicit proxy (`fidelity`); DNS Private Resolver |
