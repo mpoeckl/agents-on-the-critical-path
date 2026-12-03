@@ -428,7 +428,7 @@ def test_cloud_smoke_exit_matches_execution_status(
     assert result.returncode == expected_code, result.stdout + result.stderr
 
 
-def test_cloud_smoke_wait_reports_timeout_with_failed_exit(
+def test_cloud_smoke_timeout_has_failed_exit_without_waiting(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, _ = fake_az
@@ -437,7 +437,7 @@ def test_cloud_smoke_wait_reports_timeout_with_failed_exit(
         [
             "bash",
             "-c",
-            'source "$1"; cp_init; wait_for_execution cp-model-smoke execution-1 0',
+            'source "$1"; wait_for_execution() { return 1; }; main',
             "cloud-smoke",
             str(SMOKE),
         ],
@@ -448,4 +448,5 @@ def test_cloud_smoke_wait_reports_timeout_with_failed_exit(
         cwd=ROOT,
     )
     assert result.returncode == 1
-    assert "Timed out waiting for cloud model smoke after" in result.stdout
+    assert "Model smoke job" in result.stdout
+    assert "Running" in result.stdout
