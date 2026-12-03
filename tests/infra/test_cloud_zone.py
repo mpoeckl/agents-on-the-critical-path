@@ -172,7 +172,7 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
     api_management = by_type["Microsoft.ApiManagement/service"][0]
     assert "sku: 'StandardV2'" in partner_module
     assert "skuCapacity: 1" in partner_module
-    assert api_management["properties"]["virtualNetworkType"] == "External"
+    assert "virtualNetworkType: 'External'" in partner_module
     assert "apiManagementPublicNetworkAccess" in json.dumps(api_management["properties"])
     assert "Microsoft.Network/privateEndpoints" in by_type
     private_endpoint = by_type["Microsoft.Network/privateEndpoints"][0]
