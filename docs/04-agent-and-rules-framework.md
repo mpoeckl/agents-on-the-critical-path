@@ -91,7 +91,7 @@ sequenceDiagram
 | Open the run | Workflow and decision service | A validated event opens or updates a case. The workflow asks the decision service to open a run; the decision service creates the run record (workflow and agent with their versions, access scope, budgets), records the label of the input that triggered the case and issues a signed run token. |
 | Gather context | Workflow | Deterministic reads through the tool gateway; no model involved. The values read form the input snapshot of the run, with their source versions. |
 | Agent rounds | Agent, within budgets | The model proposes tool calls; the workflow executes them through the tool gateway and returns results as data. A second round runs only on triggers defined in the agent specification. |
-| Nominate | Agent | Structured output: candidate options and the sources they rely on. The values of a nominated option come from tool results, never from model output: the standard workflow takes them from the candidate provider of the workflow definition, and a nominated option that the provider does not list is an invalid output. The agent may nominate a candidate it expects to fail, so that the comparison shows why it was rejected. |
+| Nominate | Agent | Structured output: candidate options and the sources they rely on. The values of a nominated option come from tool results, never from model output: the standard workflow takes them from the candidate provider of the workflow definition, and a nominated option that the provider does not list is an invalid output. The agent may nominate a candidate it expects to fail, so that the comparison shows why it was rejected. An agent specification can require a complete nomination: every candidate of the candidate provider is then nominated, also those the agent expects to fail, and a nomination that leaves one out is an invalid output, which gets the one repair with the missing candidates named. |
 | Evaluate | Rules service | Every candidate is evaluated by the authoritative rule sets, regardless of any pre-check during the rounds. |
 | Rank | Rules service, requested by the workflow | The rules service ranks feasible options by the objective of the use-case owner. |
 | Act within limits | Workflow and action executor | The workflow requests the non-binding action that its workflow definition names for the first-ranked option, only if R3 is switched on for the decision type and the limits rule set of the decision type passes for that option; the action executor enforces the limits at dispatch ([protocol](05-decision-and-action-protocol.md#55-non-binding-actions)). |
@@ -118,7 +118,7 @@ Every agent is declared in configuration. The specification is versioned and rel
 
 | Field | Meaning |
 | --- | --- |
-| Identifier and version | Stable name; a new version for every change of prompt, tools, budgets or output schema |
+| Identifier and version | Stable name; a new version for every change of the specification, such as its prompt, tools, budgets or output schema |
 | Purpose | One sentence: what the agent finds, nominates or drafts |
 | Decision right | R0, R1, R2 or R3 (R3 applies to the workflow, never to the agent's tools) |
 | Zone and model role | Where it runs and which model role it uses |
@@ -127,6 +127,7 @@ Every agent is declared in configuration. The specification is versioned and rel
 | Output schema | JSON schema of the structured outputs: the nomination and the explanation |
 | Budgets | Tool calls, rounds, wall-clock time and tokens per run; model calls, tokens and time per message for cloud intake; optional cost limit |
 | Second-round triggers | The conditions that permit another round |
+| Nomination coverage | `selective` (default: the agent chooses which candidates to nominate) or `complete` (every candidate of the candidate provider, also those the agent expects to fail; a nomination that leaves one out gets the one repair) |
 | Access scope rule | How the scope of a run is determined ([section 4.13](#413-access-scope)) |
 | Evaluation set | The cases that qualify the agent ([evaluation](14-evaluation-and-governance.md)) |
 
@@ -135,13 +136,14 @@ An intake agent of the cloud zone has decision right R0, no tools and the access
 ```yaml
 # Illustrative specification of the hello-world agent of the reference implementation
 agent: hello-explorer
-version: 1
+version: 5
 purpose: Find candidate options for a hello request and explain their trade-offs.
 decisionRight: R1
 zone: local
 modelRole: reasoning
-prompt: hello-explorer-v1
+prompt: hello-explorer-v4
 outputSchema: hello-options-v1
+nominationCoverage: complete
 tools:
   - get_reference_record     # read
   - search_guidance          # retrieval
@@ -149,7 +151,7 @@ tools:
 budgets:
   toolCalls: 8
   rounds: 2
-  wallClockSeconds: 480      # a 7B model on CPU in the inner loop
+  wallClockSeconds: 1200     # a 7B model on the CPU of a hosted runner
   tokens: 30000
 secondRoundTriggers: [no_feasible_option]
 accessScope: decision
@@ -399,7 +401,7 @@ The reference implementation will contain no use-case logic. Two hello-world age
 | Agent | Zone | Right | Purpose |
 | --- | --- | --- | --- |
 | `hello-intake` | Cloud | R0 | Extracts a candidate event from a sample partner message; has no tools |
-| `hello-explorer` | Local | R1 | Reads a sample reference record, searches a sample guidance index, nominates the candidate options it examined, including those it expects to fail, and explains the ranking |
+| `hello-explorer` | Local | R1 | Reads a sample reference record, searches a sample guidance index, nominates every candidate option, including those it expects to fail (complete nomination), and explains the ranking |
 
 They use a sample rule set (`hello-limits`), a sample connector backed by a table, and a sample message type. Their scope and tests are described in the [implementation plan](15-implementation-plan.md).
 
