@@ -29,6 +29,10 @@ case "$2" in
   infra/sites/cloud/test.bicepparam) params='{"profile":"lean","agentPools":[]}' ;;
   infra/sites/cloud/gpu.bicepparam)
     params='{"profile":"gpu","agentPools":[{"name":"gpu","count":1}]}' ;;
+  infra/sites/cloud/fidelity.bicepparam)
+    params="$(jq -cn --arg gateway "$CP_PLATFORM_VPN_GATEWAY_ID" \\
+      --arg proxy "$CP_EGRESS_PROXY_URL" --arg data "$CP_REGISTRY_DATA_HOST" \\
+      '{profile:"fidelity",gateway:$gateway,proxy:$proxy,data:$data}')" ;;
   *) exit 1 ;;
 esac
 jq -n --arg params "$params" '{parametersJson: $params}'
@@ -82,6 +86,30 @@ jq -n --arg params "$params" '{parametersJson: $params}'
         "infra/sites/cloud/test.bicepparam",
         "infra/sites/cloud/gpu.bicepparam",
     ]
+    result = run_command(WHATIF, env, "fidelity")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "uses stand-in values" in result.stdout
+    parameters = json.loads(Path(env["WHATIF_PARAMS"]).read_text())
+    assert parameters == {
+        "profile": "fidelity",
+        "gateway": (
+            "/subscriptions/sub/resourceGroups/rg-platform/providers/"
+            "Microsoft.Network/virtualNetworkGateways/vpngw-cp-fidelity-abcd1234"
+        ),
+        "proxy": "http://10.40.2.4:8080",
+        "data": "registry.region.data.azurecr.io",
+    }
+    assert "rg-platform" not in result.stdout and "abcd1234" not in result.stdout
+    env["AZ_VPN_GATEWAY_ID"] = parameters["gateway"].replace("abcd1234", "real1234")
+    env["AZ_PROXY_URL"] = "http://10.40.2.5:8080"
+    result = run_command(WHATIF, env, "fidelity")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "stand-in" not in result.stdout
+    parameters = json.loads(Path(env["WHATIF_PARAMS"]).read_text())
+    assert parameters["gateway"] == env["AZ_VPN_GATEWAY_ID"]
+    assert parameters["proxy"] == env["AZ_PROXY_URL"]
+    assert "real1234" not in result.stdout and "10.40.2.5" not in result.stdout
+    env["AZ_PROXY_URL"] = ""
     assert run_command(WHATIF, env, "fidelity").returncode == 1
     assert run_command(WHATIF, env, "unknown").returncode == 1
     env["AZ_WHATIF_FAIL"] = "1"

@@ -62,6 +62,7 @@ site_load_platform_values() {
   CP_QUEUE_IDS="$(site_required_output cp-platform "$RG_PLATFORM" queueIds)" || return 1
   CP_REGISTRY_ID="$(site_required_output cp-platform "$RG_PLATFORM" registryId)" || return 1
   CP_REGISTRY_LOGIN_SERVER="$(site_required_output cp-platform "$RG_PLATFORM" registryLoginServer)" || return 1
+  CP_REGISTRY_DATA_HOST="$(site_required_output cp-platform "$RG_PLATFORM" registryDataHost)" || return 1
   CP_PULL_TOKEN_NAME="$(site_required_output cp-platform "$RG_PLATFORM" pullTokenName)" || return 1
   CP_CLOUD_VNET_ID="$(site_required_output cp-cloud "$RG_CLOUD" cloudVnetId)" || return 1
   jq -e 'type == "object" and length > 0' <<<"$CP_QUEUE_IDS" >/dev/null || {
@@ -71,7 +72,25 @@ site_load_platform_values() {
   export CP_PLATFORM_VNET_ID CP_RESOLVER_INBOUND_IP CP_PRIVATE_ENDPOINT_PREFIX
   export CP_KEY_VAULT_ID CP_KEY_VAULT_NAME CP_LOG_ANALYTICS_WORKSPACE_ID
   export CP_SERVICE_BUS_HOST CP_QUEUE_IDS CP_REGISTRY_ID CP_REGISTRY_LOGIN_SERVER
-  export CP_PULL_TOKEN_NAME CP_CLOUD_VNET_ID
+  export CP_REGISTRY_DATA_HOST CP_PULL_TOKEN_NAME CP_CLOUD_VNET_ID
+  if [ "${SITE_WHATIF_PROFILE:-}" = fidelity ]; then
+    local gateway proxy suffix platform_group_id
+    gateway="$(cp_stack_output cp-platform "$RG_PLATFORM" vpnGatewayId | jq -er 'select(type == "string")')" || return 1
+    proxy="$(cp_stack_output cp-platform "$RG_PLATFORM" explicitProxyUrl | jq -er 'select(type == "string")')" || return 1
+    if [ -z "$gateway" ] && [ -z "$proxy" ]; then
+      suffix="$(site_required_output cp-platform "$RG_PLATFORM" suffix)" || return 1
+      [[ "$suffix" =~ ^[a-z0-9]{8}$ ]] || return 1
+      platform_group_id="${CP_PLATFORM_VNET_ID%%/providers/*}"
+      [ "$platform_group_id" != "$CP_PLATFORM_VNET_ID" ] || return 1
+      gateway="${platform_group_id}/providers/Microsoft.Network/virtualNetworkGateways/vpngw-${CP_NAME_PREFIX}-fidelity-${suffix}"
+      proxy="http://10.40.2.4:8080"
+      echo "Fidelity what-if uses stand-in values for the platform edge."
+    elif [ -z "$gateway" ] || [ -z "$proxy" ]; then
+      echo "Platform fidelity edge outputs are incomplete."
+      return 1
+    fi
+    export CP_PLATFORM_VPN_GATEWAY_ID="$gateway" CP_EGRESS_PROXY_URL="$proxy"
+  fi
 }
 
 site_render_custom_data() {

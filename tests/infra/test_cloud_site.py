@@ -524,6 +524,10 @@ case "$1 $2 $3" in
       outputs.queueIds.value) printf '%s\\n' "$AZ_QUEUE_IDS" ;;
       outputs.registryId.value) printf '"%s"\\n' "$AZ_REGISTRY_ID" ;;
       outputs.registryLoginServer.value) echo '"registry.azurecr.io"' ;;
+      outputs.registryDataHost.value) echo '"registry.region.data.azurecr.io"' ;;
+      outputs.vpnGatewayId.value) printf '"%s"\\n' "${AZ_VPN_GATEWAY_ID:-}" ;;
+      outputs.explicitProxyUrl.value) printf '"%s"\\n' "${AZ_PROXY_URL:-}" ;;
+      outputs.suffix.value) echo '"abcd1234"' ;;
       outputs.pullTokenName.value) echo '"registry-pull"' ;;
       outputs.cloudVnetId.value) printf '"%s"\\n' "$AZ_CLOUD_VNET_ID" ;;
       outputs.clusterConfigurationApplied.value) echo "${AZ_SITE_CONFIGURED:-false}" ;;
