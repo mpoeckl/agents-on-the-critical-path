@@ -29,6 +29,7 @@ def test_loads_repository_register_with_local_roles() -> None:
         "qwen2.5:7b-instruct",
         "all-minilm:22m",
         "qwen2.5-1.5b-instruct",
+        "qwen2.5-7b-instruct",
         "all-minilm-l6-v2",
         "gpt-5.4-mini",
     } == set(register.models)
@@ -40,6 +41,9 @@ def test_loads_repository_register_with_local_roles() -> None:
     assert register.models["qwen2.5-1.5b-instruct"].pinned_by == "revision"
     assert register.models["qwen2.5-1.5b-instruct"].version == (
         "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+    )
+    assert register.models["qwen2.5-7b-instruct"].version == (
+        "a09a35458c702b33eeacc393d103063234e8bc28"
     )
     azure_model = register.models["gpt-5.4-mini"]
     assert azure_model.pinned_by == "version"
@@ -70,6 +74,24 @@ def test_loads_repository_register_with_local_roles() -> None:
         environ={"MODEL_ENDPOINT_EXTRACTION": "https://openai.example/openai/v1"},
     )
     load_model_register(_REGISTER, roles=tier_a_cloud)
+
+
+def test_register_loads_azure_local_roles_and_profile_deployments() -> None:
+    deployments = ("local-pre-production", "local-production")
+    for environment, deployment in zip(("pre-production", "production"), deployments, strict=True):
+        roles = load_model_roles(
+            _CONFIG,
+            zone="local",
+            environment=environment,
+            environ={
+                "MODEL_ENDPOINT_REASONING": "https://reasoning.example/v1",
+                "MODEL_ENDPOINT_EMBEDDING": "https://embedding.example/v1",
+            },
+        )
+        register = load_model_register(_REGISTER, roles=roles)
+        assert register.serving_profiles["foundry-local"].deployments == deployments
+        assert deployment in register.models[roles["reasoning"].model].deployments
+        assert deployment in register.models[roles["embedding"].model].deployments
 
 
 def test_register_records_service_image() -> None:
