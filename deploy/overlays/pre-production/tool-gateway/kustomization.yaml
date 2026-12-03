@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tool-gateway
+resources:
+- ../../../base/tool-gateway
+images:
+- name: tool-gateway
+  newName: ${SITE_REGISTRY}/tool-gateway
+patches:
+- patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: tool-gateway
+    spec:
+      template:
+        spec:
+          containers:
+          - name: tool-gateway
+            env:
+            - name: DEPLOYMENT_ENVIRONMENT
+              value: pre-production
+            - name: MODEL_ENVIRONMENT
+              value: pre-production
+            - name: RUN_TOKEN_ENVIRONMENT
+              value: pre-production

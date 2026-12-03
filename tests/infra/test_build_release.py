@@ -115,6 +115,7 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
             )
 
         if os.environ.get("FAKE_FAIL_TOOL") == name:
+            print(os.environ.get("FAKE_FAIL_MESSAGE", ""), file=sys.stderr)
             raise SystemExit(1)
         if name == "git":
             if args[0] == "init":
@@ -520,6 +521,25 @@ def test_failed_build_step_has_no_summary_and_twelve_images_fit(
     assert len(receipt["images"]) == 13
     assert len(full_summary["thirdPartySigned"]) == 4
     assert all(len(line.encode()) < 3500 for line in result.stdout.splitlines())
+
+
+def test_failed_step_prints_its_last_lines_without_tokens(
+    release_environment: dict[str, Any],
+) -> None:
+    token = ".".join(["eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJidWlsZCJ9", "c2lnbmF0dXJl"])
+    release_environment["env"]["FAKE_FAIL_MESSAGE"] = (
+        f"ERROR: failed to solve: exit code: 1 {token} {'A1b2' * 12}"
+    )
+    failed = _run_build(release_environment, fail_tool="trivy")
+    assert failed.returncode != 0
+    lines = failed.stdout.splitlines()
+    assert lines[-1] == "build-release: scan and bill of materials failed"
+    diagnostics = [line for line in lines if line.startswith("build-release: | ")]
+    assert diagnostics
+    assert any("ERROR: failed to solve: exit code: 1" in line for line in diagnostics)
+    assert token not in failed.stdout
+    assert "A1b2" * 12 not in failed.stdout
+    assert all(len(line) <= 240 + len("build-release: | ") for line in diagnostics)
 
 
 def test_read_summary_prints_only_site_or_cloud_image_fields(

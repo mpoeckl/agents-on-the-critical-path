@@ -18,6 +18,7 @@ param apiManagementSubnetPrefix string
 param containerAppsSubnetPrefix string
 param privateEndpointSubnetPrefix string
 param platformVnetId string
+param keyVaultId string
 param resolverInboundIp string
 param privateDnsZoneIds object
 param logAnalyticsWorkspaceId string
@@ -27,6 +28,21 @@ param registryLoginServer string
 param serviceBusHost string
 param images object
 param deployApps bool
+param deployPartnerPath bool
+param partnerGatewayDnsLabel string
+param partnerGatewayCertificate string
+param partnerClientCa string
+param partnerClientThumbprints object
+param partnerIssuerKey object
+param partnerTokenIssuer string
+param partnerTokenAudience string
+param apiManagementPublisherEmail string
+param apiManagementPublisherName string
+@allowed([
+  'Enabled'
+  'Disabled'
+])
+param apiManagementPublicNetworkAccess string
 param cloudModelEnvironment string
 param notificationLinkBase string
 param sqlSkuName string
@@ -41,6 +57,19 @@ param openAiCapacity int
 param tags object
 
 var suffix = take(uniqueString(resourceGroup().id, 'cloud', generation), 8)
+var partnerDirectory = loadYamlContent('../../config/exchange/partners.yaml')
+var requiredPartnerApplications = [
+  for partner in partnerDirectory.partners: partner.clientApplications[0]
+]
+var missingPartnerApplications = filter(
+  requiredPartnerApplications,
+  application => !contains(partnerClientThumbprints, application)
+)
+var partnerCredentialsPresent = !empty(keyVaultId) && !empty(partnerGatewayDnsLabel) && !empty(partnerGatewayCertificate) && !empty(partnerClientCa)
+var partnerIssuerPresent = !empty(partnerIssuerKey.kid) && !empty(partnerIssuerKey.n) && !empty(partnerIssuerKey.e)
+var partnerApiSettingsPresent = !empty(partnerTokenIssuer) && !empty(partnerTokenAudience) && !empty(apiManagementPublisherEmail) && !empty(apiManagementPublisherName) && !empty(apiManagementPublicNetworkAccess)
+var partnerCredentialsValid = !deployPartnerPath || (partnerCredentialsPresent && partnerIssuerPresent && partnerApiSettingsPresent && empty(missingPartnerApplications))
+var partnerPathGuard = partnerCredentialsValid ? true : fail('Partner-path credentials are incomplete or do not cover the partner directory.')
 
 module network 'modules/network.bicep' = {
   name: 'cloud-network'
@@ -105,6 +134,35 @@ module appsEnvironment 'modules/apps-environment.bicep' = {
     logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
     zoneRedundant: zoneRedundant
     tags: tags
+  }
+}
+
+module partnerPath 'modules/partner-path.bicep' = if (deployPartnerPath) {
+  name: 'cloud-partner-path'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    suffix: suffix
+    zoneRedundant: zoneRedundant
+    tags: tags
+    deployPartnerPath: deployPartnerPath && partnerPathGuard
+    keyVaultId: keyVaultId
+    appGatewaySubnetId: network.outputs.appGatewaySubnetId
+    apiManagementSubnetId: network.outputs.apiManagementSubnetId
+    privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
+    containerAppsSubnetPrefix: containerAppsSubnetPrefix
+    privateDnsZoneIds: privateDnsZoneIds
+    environmentDefaultDomain: appsEnvironment.outputs.appsEnvironmentDefaultDomain
+    partnerGatewayDnsLabel: partnerGatewayDnsLabel
+    partnerGatewayCertificate: partnerGatewayCertificate
+    partnerClientCa: partnerClientCa
+    partnerClientThumbprints: partnerClientThumbprints
+    partnerIssuerKey: partnerIssuerKey
+    partnerTokenIssuer: partnerTokenIssuer
+    partnerTokenAudience: partnerTokenAudience
+    apiManagementPublisherEmail: apiManagementPublisherEmail
+    apiManagementPublisherName: apiManagementPublisherName
+    apiManagementPublicNetworkAccess: apiManagementPublicNetworkAccess
   }
 }
 
@@ -184,6 +242,11 @@ module apps 'modules/apps.bicep' = {
     openAiEndpoint: ai.outputs.openAiEndpoint
     contentSafetyEndpoint: ai.outputs.contentSafetyEndpoint
     notificationLinkBase: notificationLinkBase
+    deployPartnerPath: deployPartnerPath
+    apiManagementSubnetPrefix: apiManagementSubnetPrefix
+    partnerTokenIssuer: partnerTokenIssuer
+    partnerTokenAudience: partnerTokenAudience
+    apiManagementGatewayHost: deployPartnerPath ? partnerPath.outputs.apiManagementGatewayHost : ''
     tags: tags
   }
   dependsOn: [cloudRoles, platformRoles]
@@ -218,3 +281,6 @@ output appsEnvironmentName string = appsEnvironment.outputs.appsEnvironmentName
 output appsEnvironmentDefaultDomain string = appsEnvironment.outputs.appsEnvironmentDefaultDomain
 output appsEnvironmentStaticIp string = appsEnvironment.outputs.appsEnvironmentStaticIp
 output unitIdentities object = identities.outputs.unitIdentities
+output partnerGatewayHost string = deployPartnerPath ? partnerPath.outputs.partnerGatewayHost : ''
+output apiManagementName string = deployPartnerPath ? partnerPath.outputs.apiManagementName : ''
+output apiManagementGatewayHost string = deployPartnerPath ? partnerPath.outputs.apiManagementGatewayHost : ''

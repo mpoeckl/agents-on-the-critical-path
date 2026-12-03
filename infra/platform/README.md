@@ -94,6 +94,7 @@ The test address plan uses `10.40.0.0/22`, with `10.40.0.0/24` for private endpo
 | `Microsoft.Authorization/roleAssignments/write` and `Microsoft.Authorization/roleAssignments/delete` | Create and remove run-owned role assignments |
 | `Microsoft.Compute/virtualMachines/start/action`, `Microsoft.Compute/virtualMachines/deallocate/action` and `Microsoft.Compute/virtualMachines/runCommand/action` | Start, stop and bootstrap run virtual machines |
 | `Microsoft.ContainerRegistry/registries/importImage/action` | Import run images |
+| `Microsoft.ContainerRegistry/registries/push/write` | Let the build identity push release images, signatures, attestations and the release summary: Container Registry authorises a push as this management action, which the deny assignment otherwise refuses even with `AcrPush`. Only the build identity holds `AcrPush`, and the environments admit only images signed with the release key |
 | `Microsoft.ContainerRegistry/registries/generateCredentials/action` | Generate the site pull token password |
 | `Microsoft.KeyVault/vaults/secrets/write` | Store the site pull token password and test credentials in the platform vault; secret values are never output |
 | `Microsoft.KeyVault/vaults/keys/write` | Let stack updates write the signing keys again: Key Vault performs the key write of a deployment under its own management-plane identity, which the deny assignment of each existing key otherwise refuses. Deleting keys stays denied |

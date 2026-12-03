@@ -287,7 +287,9 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
       gatewayClass: 'istio'
       loadBalancerClass: ''
       sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'
+      sqlServerPrefix: nodeSubnetPrefix
       sqlAuthentication: 'sql-login'
+      modelServingNamespace: 'model-serving'
       modelEndpoints: {
         reasoning: 'https://model-reasoning.model-serving.svc.cluster.local:8443/v1'
         embedding: 'https://model-embedding.model-serving.svc.cluster.local:8443/v1'
@@ -381,7 +383,9 @@ output siteContract siteContract = {
   gatewayClass: 'istio'
   loadBalancerClass: ''
   sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'
+  sqlServerPrefix: nodeSubnetPrefix
   sqlAuthentication: 'sql-login'
+  modelServingNamespace: 'model-serving'
   modelEndpoints: {
     reasoning: 'https://model-reasoning.model-serving.svc.cluster.local:8443/v1'
     embedding: 'https://model-embedding.model-serving.svc.cluster.local:8443/v1'

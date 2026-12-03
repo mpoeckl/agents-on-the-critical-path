@@ -46,6 +46,18 @@ The Azure OpenAI role uses `chat-tools-structured-completion-v1`, whose
 `max_completion_tokens` parameter and schema subset follow Microsoft's
 [Azure OpenAI structured outputs documentation](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs).
 
+The local `pre-production` and `production` roles use Foundry Local on the GPU
+node pool. Platform operations set the served model names from the role files
+in each model deployment and confirm them with `GET /v1/models`; the reasoning
+deployment must enable tool calling and structured output for
+`chat-tools-structured-v1`. Run
+`MODEL_ENVIRONMENT=production python -m critical_path.models.smoke --zone local`
+to check every role without logging prompts, responses or tokens. The register
+has no evaluation results for these deployments. Before a production release
+uses either model, the evaluation gate in section 14.7 must record results for
+the Foundry Local profile. An adopter replaces the reference models after its
+own evaluation.
+
 The Tier A Azure OpenAI prices are USD list prices per million tokens for a
 Data Zone Standard deployment at the time of this package. Prices follow the
 [Azure OpenAI price list](https://azure.microsoft.com/pricing/details/cognitive-services/openai-service/)

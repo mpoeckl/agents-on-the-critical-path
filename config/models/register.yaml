@@ -11,6 +11,10 @@ servingProfiles:
     runtime: azure-openai
     image: null
     deployments: [cloud-tier-a]
+  foundry-local:
+    runtime: foundry-local
+    image: null
+    deployments: [local-pre-production, local-production]
 models:
   - model: qwen2.5:7b-instruct
     source: https://ollama.com/library/qwen2.5
@@ -63,6 +67,23 @@ models:
     evaluationResults: []
     retirementDate: null
     replacement: null
+  - model: qwen2.5-7b-instruct
+    source: https://huggingface.co/Qwen/Qwen2.5-7B-Instruct
+    packagedFrom: Qwen/Qwen2.5-7B-Instruct
+    chatTemplate: bundled
+    licence: Apache-2.0
+    version: a09a35458c702b33eeacc393d103063234e8bc28
+    pinnedBy: revision
+    digest: sha256:624bf7c47cd12468fdc16e38a47cf4f19e0415b859a223ba3c027eed2f0e1028
+    format: safetensors
+    quantisation: BF16
+    parameters: 7.6B
+    servingProfiles: [foundry-local]
+    deployments: [local-pre-production, local-production]
+    roles: [reasoning]
+    evaluationResults: []
+    retirementDate: null
+    replacement: null
   - model: all-minilm-l6-v2
     source: https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2
     packagedFrom: sentence-transformers/all-MiniLM-L6-v2
@@ -74,8 +95,8 @@ models:
     format: safetensors
     quantisation: F32
     parameters: 23M
-    servingProfiles: [vllm-cpu-tier-a]
-    deployments: [local-tier-a]
+    servingProfiles: [vllm-cpu-tier-a, foundry-local]
+    deployments: [local-tier-a, local-pre-production, local-production]
     roles: [embedding]
     evaluationResults: []
     retirementDate: null

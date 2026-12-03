@@ -31,7 +31,9 @@ SITE_VARIABLES = {
     "SITE_GATEWAY_CLASS",
     "SITE_LOAD_BALANCER_CLASS",
     "SITE_SQL_ENDPOINT",
+    "SITE_SQL_SERVER_PREFIX",
     "SITE_SQL_AUTHENTICATION",
+    "SITE_MODEL_SERVING_NAMESPACE",
     "SITE_MODEL_ENDPOINTS_REASONING",
     "SITE_MODEL_ENDPOINTS_EMBEDDING",
     "SITE_REGISTRY",
@@ -219,6 +221,8 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     assert "storageClass: 'local-path'" in main
     assert "gatewayClass: 'istio'" in main
     assert "sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'" in main
+    assert "sqlServerPrefix: nodeSubnetPrefix" in main
+    assert "modelServingNamespace: 'model-serving'" in main
     assert "https://model-reasoning.model-serving.svc.cluster.local:8443/v1" in main
     assert "https://model-embedding.model-serving.svc.cluster.local:8443/v1" in main
 

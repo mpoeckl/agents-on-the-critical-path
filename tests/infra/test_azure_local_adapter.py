@@ -209,6 +209,7 @@ def test_contract_and_example_variables(
                 "nodePoolLabels",
                 "storageClass",
                 "loadBalancerClass",
+                "modelServingNamespace",
                 "modelEndpoints",
                 "registry",
                 "egress",
@@ -223,6 +224,7 @@ def test_contract_and_example_variables(
         "gatewayClass": "istio",
         "identityMode": "certificate",
         "sqlEndpoint": f"{example['sqlHostName']},1433",
+        "sqlServerPrefix": f"{example['sqlIpAddress']}/32",
         "sqlAuthentication": "sql-login",
         "apiServerPrefix": f"{example['controlPlaneIp']}/32",
     }
@@ -231,9 +233,11 @@ def test_contract_and_example_variables(
         "identityMode",
         "sqlEndpoint",
         "sqlAuthentication",
+        "sqlServerPrefix",
         "apiServerPrefix",
     }:
         assert site[key] == f"[parameters('{key}')]"
+    assert "sqlIpAddress" in site["sqlServerPrefix"] and "/32" in site["sqlServerPrefix"]
     contract = _build(bicep, ROOT / "infra/local-zone/contract.bicep")
     expressions = next(
         function["members"]["siteVariables"]["output"]["value"]
@@ -245,9 +249,11 @@ def test_contract_and_example_variables(
         name: _resolve_site_expression(expression, evaluated_site)
         for name, expression in expressions.items()
     }
-    assert len(variables) == 25
+    assert len(variables) == 27
     assert variables["SITE_IDENTITY_MODE"] == "certificate"
     assert variables["SITE_GATEWAY_CLASS"] == "istio"
     assert variables["SITE_SQL_ENDPOINT"] == "sql.example.invalid,1433"
+    assert variables["SITE_SQL_SERVER_PREFIX"] == "192.0.2.11/32"
+    assert variables["SITE_MODEL_SERVING_NAMESPACE"] == "foundry-local"
     assert variables["SITE_API_SERVER_PREFIX"] == "192.0.2.10/32"
     assert example["gpuNodeCount"] == 0

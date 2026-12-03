@@ -3,6 +3,7 @@
 # Creates or updates the cloud zone stack cp-cloud for a test session
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/_partner.sh"
 
 if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [[ ! "$1" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]]; }; then
   echo "Invalid release version. Use /azure cloud-zone-up [<release version>]."
@@ -18,6 +19,7 @@ required_zones=(
   privatelink.blob.core.windows.net
   privatelink.openai.azure.com
   privatelink.cognitiveservices.azure.com
+  privatelink.azure-api.net
 )
 
 platform_output() {
@@ -65,7 +67,7 @@ revision() {
 
 apps_healthy() {
   local unit state
-  for unit in workflow-host exchange-relay notification-service; do
+  for unit in workflow-host exchange-relay notification-service partner-exchange; do
     state="$(revision "cp-$unit")" || return 1
     jq -e '.properties.healthState == "Healthy"' <<<"$state" >/dev/null || return 1
   done
@@ -73,7 +75,7 @@ apps_healthy() {
 
 report_app_states() {
   local unit state
-  for unit in workflow-host exchange-relay notification-service; do
+  for unit in workflow-host exchange-relay notification-service partner-exchange; do
     state="$(revision "cp-$unit" 2>/dev/null || printf '{}')"
     jq -r --arg name "cp-$unit" \
       '[$name, (.properties.provisioningState // "unknown"), (.properties.runningState // "unknown"), (.properties.healthState // "unknown")] | @tsv' \
@@ -93,7 +95,6 @@ report_failed_resources() {
 }
 
 main() {
-  cp_init || return 1
   cp_deadline 75 || return 1
 
   local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
@@ -155,6 +156,11 @@ main() {
     return 1
   }
   export CP_GENERATION="$generation"
+  CP_KEY_VAULT_ID="$(platform_output keyVaultId)" || {
+    echo "Platform output keyVaultId is empty."
+    return 1
+  }
+  export CP_KEY_VAULT_ID
   CP_CLOUD_IMAGES='{}'
   CP_DEPLOY_APPS=false
   if [ -n "$version" ]; then
@@ -170,9 +176,36 @@ main() {
   export CP_CLOUD_IMAGES CP_DEPLOY_APPS
 
   parameters_file="$(mktemp)"
-  trap 'rm -f "$parameters_file"' EXIT
+  CP_PARTNER_TEMP_DIR="$(mktemp -d)"
+  chmod 700 "$CP_PARTNER_TEMP_DIR"
+  trap 'rm -f "$parameters_file"; rm -rf "$CP_PARTNER_TEMP_DIR"' EXIT
+  CP_LOCATION="$AZURE_LOCATION"
+  CP_PARTNER_TOKEN_ISSUER='https://test-issuer.example.org/partners'
+  CP_PARTNER_TOKEN_AUDIENCE='api://agents-on-the-critical-path/partner'
+  export CP_LOCATION CP_PARTNER_TOKEN_ISSUER CP_PARTNER_TOKEN_AUDIENCE
+  cp_partner_generate "$CP_PARTNER_TEMP_DIR" || return 1
+  export CP_PARTNER_GATEWAY_DNS_LABEL CP_PARTNER_GATEWAY_CERTIFICATE CP_PARTNER_CLIENT_CA
+  export CP_PARTNER_CLIENT_THUMBPRINTS CP_PARTNER_ISSUER_KEY
   started="$SECONDS"
+  existing_apim="$(cp_stack_output cp-cloud "$RG_CLOUD" apiManagementName 2>/dev/null || true)"
+  if [ -z "$existing_apim" ] || [ "$existing_apim" = null ] || [ "$existing_apim" = '""' ]; then
+    CP_APIM_PUBLIC_NETWORK_ACCESS=Enabled
+    export CP_APIM_PUBLIC_NETWORK_ACCESS
+    deploy_stack "$parameters_file" || return 1
+  fi
+  CP_APIM_PUBLIC_NETWORK_ACCESS=Disabled
+  export CP_APIM_PUBLIC_NETWORK_ACCESS
   deploy_stack "$parameters_file" || return 1
+  api_management_name="$(cp_stack_output cp-cloud "$RG_CLOUD" apiManagementName | jq -er 'strings')" || return 1
+  public_network_access="$(az apim show --name "$api_management_name" --resource-group "$RG_CLOUD" \
+    --query publicNetworkAccess -o tsv --only-show-errors)" || return 1
+  printf 'API Management public network access\t%s\n' "$public_network_access" | cp_table "Check" "Result"
+  [ "$public_network_access" = Disabled ] || {
+    echo "API Management public network access is not disabled."
+    return 1
+  }
+  partner_gateway_host="$(cp_stack_output cp-cloud "$RG_CLOUD" partnerGatewayHost | jq -er 'strings')" || return 1
+  api_management_gateway_host="$(cp_stack_output cp-cloud "$RG_CLOUD" apiManagementGatewayHost | jq -er 'strings')" || return 1
 
   if [ -n "$version" ]; then
     job='cp-provision-cloud'
@@ -202,6 +235,12 @@ main() {
     cp_section "Cloud worker apps"
     report_app_states
     [ "$healthy" = true ] || return 1
+    cp_section "Partner path checks"
+    cp_partner_directory || return 1
+    if ! cp_partner_checks "$CP_PARTNER_TEMP_DIR" "$partner_gateway_host" \
+      "$api_management_gateway_host" "$(cp_stack_output cp-cloud "$RG_CLOUD" appsEnvironmentDefaultDomain | jq -er 'strings')"; then
+      return 1
+    fi
   fi
 
   duration=$((SECONDS - started))
