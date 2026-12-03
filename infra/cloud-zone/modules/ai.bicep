@@ -67,10 +67,13 @@ resource openAiDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025
   dependsOn: [openAiModule]
 }
 
+// The existing references carry no dependency on the account modules, so each private endpoint
+// names its module: otherwise it is created before its account exists.
 resource openAiEndpoint 'Microsoft.Network/privateEndpoints@2026-03-01' = {
   name: 'pe-${namePrefix}-openai-${suffix}'
   location: location
   tags: tags
+  dependsOn: [openAiModule]
   properties: {
     subnet: {
       id: privateEndpointSubnetId
@@ -138,6 +141,7 @@ resource contentSafetyEndpoint 'Microsoft.Network/privateEndpoints@2026-03-01' =
   name: 'pe-${namePrefix}-contentsafety-${suffix}'
   location: location
   tags: tags
+  dependsOn: [contentSafetyModule]
   properties: {
     subnet: {
       id: privateEndpointSubnetId

@@ -22,6 +22,7 @@ excluded_actions=(
   Microsoft.ContainerRegistry/registries/importImage/action
   Microsoft.ContainerRegistry/registries/generateCredentials/action
   Microsoft.KeyVault/vaults/secrets/write
+  Microsoft.OperationalInsights/workspaces/sharedKeys/action
 )
 
 build_parameters() {

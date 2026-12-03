@@ -114,6 +114,24 @@ def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
     )
 
 
+def test_ai_private_endpoints_wait_for_their_accounts(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/ai.bicep")))
+    resources = template["resources"]
+    values = resources.values() if isinstance(resources, dict) else resources
+    endpoints = {
+        json.dumps(resource["name"]): json.dumps(resource.get("dependsOn", []))
+        for resource in values
+        if resource.get("type") == "Microsoft.Network/privateEndpoints"
+    }
+    assert len(endpoints) == 2
+    for name, depends_on in endpoints.items():
+        # Symbolic names or resource IDs, depending on the language version of the template.
+        if "-openai-" in name:
+            assert "openAiModule" in depends_on or "openai-account" in depends_on
+        else:
+            assert "contentSafetyModule" in depends_on or "content-safety-account" in depends_on
+
+
 def test_all_external_modules_are_versioned_and_listed_in_bom() -> None:
     bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
     versions = {entry["source"] for entry in bom["cloudZone"]}
