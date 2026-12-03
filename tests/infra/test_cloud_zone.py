@@ -209,12 +209,14 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
         in partner_module
     )
     assert "for partition in partnerPartitions" in partner_module
-    assert by_type["Microsoft.ApiManagement/service/products"]
-    # APIM refuses approvalRequired on products that require no subscription.
-    assert all(
-        "approvalRequired" not in resource["properties"]
+    partner_products = [
+        resource
         for resource in by_type["Microsoft.ApiManagement/service/products"]
-    )
+        if "partnerPartitions" in json.dumps(resource["name"])
+    ]
+    assert len(partner_products) == 1
+    # APIM refuses approvalRequired on products that require no subscription.
+    assert all("approvalRequired" not in resource["properties"] for resource in partner_products)
     assert "Partner-path credentials are incomplete" in json.dumps(template["variables"])
     assert all(
         application in json.dumps(template["variables"])
