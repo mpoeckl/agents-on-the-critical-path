@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import http.server
 import importlib
+import inspect
 import io
 import socket
 import ssl
+import threading
 import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -232,6 +236,36 @@ def test_tier_a_output_does_not_include_tokens_or_response_bodies(
     assert token not in output
     assert response_body not in output
     assert '"code":"status-403"' in output
+
+
+def test_checks_report_a_redirect_instead_of_following_it() -> None:
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(307)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+
+        def log_message(self, *_args: object) -> None:
+            return None
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/readyz"
+        with pytest.raises(urllib.error.HTTPError) as raised:
+            checks._open_without_redirects(
+                urllib.request.Request(url),  # noqa: S310
+                timeout=5,
+                context=ssl.create_default_context(),
+            )
+        assert raised.value.code == 307
+        raised.value.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+    defaults = inspect.signature(checks.run_checks).parameters
+    assert defaults["opener"].default is checks._open_without_redirects
 
 
 def test_run_checks_print_shape_and_order_with_fakes(

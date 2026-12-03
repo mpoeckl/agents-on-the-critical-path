@@ -251,7 +251,7 @@ def run_checks(
     *,
     resolver: Resolver = socket.getaddrinfo,
     connector: Connector = socket.create_connection,
-    opener: UrlOpen = urllib.request.urlopen,
+    opener: UrlOpen = _open_without_redirects,
     model_smoke: Callable[[Mapping[str, str]], bool] = _run_model_smoke,
 ) -> tuple[list[dict[str, str | None]], int]:
     """Run the site, identity, network and model checks in the documented order."""
