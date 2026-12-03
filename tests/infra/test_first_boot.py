@@ -714,6 +714,26 @@ def use_rendered_agent(root: Path, env: dict[str, str]) -> None:
     env["FIRST_BOOT_SCRIPT"] = str(script)
 
 
+def test_proxy_agent_configures_k3s_environment(boot_node: tuple[Path, dict[str, str]]) -> None:
+    root, env = boot_node
+    use_rendered_agent(root, env)
+    set_node_values(
+        root,
+        {
+            "__K3S_ROLE__": "agent",
+            "__SITE_EGRESS_PROXY__": "http://10.40.2.4:8080",
+            "__SITE_EGRESS_NO_PROXY__": "10.45.0.0/22,.svc",
+        },
+    )
+    result = run_boot(env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    service = (root / "etc/systemd/system/k3s-agent.service").read_text()
+    assert "EnvironmentFile=/etc/systemd/system/k3s-agent.service.env" in service
+    environment = (root / "etc/systemd/system/k3s-agent.service.env").read_text()
+    assert "HTTPS_PROXY=http://10.40.2.4:8080\n" in environment
+    assert "NO_PROXY=10.45.0.0/22,.svc\n" in environment
+
+
 def test_agent_joins_without_server_only_steps(boot_node: tuple[Path, dict[str, str]]) -> None:
     root, env = boot_node
     use_rendered_agent(root, env)
