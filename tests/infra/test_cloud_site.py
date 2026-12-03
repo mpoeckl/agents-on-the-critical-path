@@ -278,6 +278,11 @@ def test_agent_pool_validation_and_secret_scope_are_required() -> None:
     assert "contains(checkedPools[0].taints, 'nvidia.com/gpu=present:NoSchedule')" in main
     assert "startsWith(label, 'critical-path/gpu=')" in main
     assert "startsWith(taint, 'nvidia.com/gpu=')" in main
+    assert "checkedPools[0].name == 'app'" in main
+    assert "checkedPools[0].count >= 2 && checkedPools[0].count <= 5" in main
+    assert "contains(checkedPools[0].labels, 'critical-path/app=true')" in main
+    assert "startsWith(label, 'critical-path/app=')" in main
+    assert "empty(checkedPools[0].taints)" in main
     assert "modelServingReleasePath: profile == 'gpu' ? './model-serving-gpu'" in main
     assert "var joinSecretName = 'site-${checkedRun}-join'" in main
     assert "module agentNodes" in main
@@ -285,6 +290,93 @@ def test_agent_pool_validation_and_secret_scope_are_required() -> None:
     assert "module joinSecretRole './secret-role.bicep' = {" in identities
     assert "secretName: 'site-${run}-join'" in identities
     assert "scope: resourceGroup(split(keyVaultId" in identities
+
+
+def test_fidelity_profile_is_available_in_template(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    assert template["parameters"]["profile"]["allowedValues"] == ["lean", "gpu", "fidelity"]
+    assert "fidelity requires one app pool" in template["variables"]["profilePools"]
+    assert "critical-path/system=true,critical-path/app=true" in str(template["resources"])
+
+
+def test_fidelity_network_isolated_and_gateway_subnet_checked(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/network.bicep")))
+    resources = template["resources"]
+    for name in ("publicIp", "natGateway"):
+        resource = resources[name]
+        assert resource["condition"] == "[not(equals(parameters('profile'), 'fidelity'))]"
+    vnet = resources["vnetModule"]
+    subnets = vnet["properties"]["parameters"]["subnets"]["value"]
+    assert "defaultOutboundAccess" in subnets
+    assert "GatewaySubnet" in subnets
+    assert "natGatewayResourceId" in subnets
+    assert "checkedGatewaySubnet" in subnets
+    validation = template["variables"]["validGatewaySubnet"]
+    assert "prefixIsCanonicalIpv4" in validation
+    assert "addressSpace" in validation and "nodeSubnetPrefix" in validation
+    assert "empty(parameters('gatewaySubnetPrefix'))" in validation
+    assert "fail(" in template["variables"]["checkedGatewaySubnet"]
+    assert "lessOrEquals" in json.dumps(template["functions"])
+
+
+def test_fidelity_vpn_and_peering_conditions(bicep: str) -> None:
+    vpn = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/vpn.bicep")))
+    assert vpn["parameters"]["vpnSharedKey"]["type"] == "securestring"
+    assert "outputs" not in vpn
+    gateway = next(
+        item for item in vpn["resources"] if item["type"] == "Microsoft.Resources/deployments"
+    )
+    parameters = gateway["properties"]["parameters"]
+    assert parameters["clusterSettings"]["value"] == {"clusterMode": "activePassiveNoBgp"}
+    assert parameters["skuName"]["value"] == "VpnGw1AZ"
+    assert parameters["vpnGatewayGeneration"]["value"] == "Generation2"
+    assert parameters["vpnType"]["value"] == "RouteBased"
+    connections = [
+        item for item in vpn["resources"] if item["type"] == "Microsoft.Network/connections"
+    ]
+    assert len(connections) == 2
+    first, second = [item["properties"] for item in connections]
+    for connection in (first, second):
+        assert connection["connectionType"] == "Vnet2Vnet"
+        assert connection["connectionProtocol"] == "IKEv2"
+        assert connection["enableBgp"] is False
+        assert connection["sharedKey"] == "[parameters('vpnSharedKey')]"
+    assert first["virtualNetworkGateway1"] == second["virtualNetworkGateway2"]
+    assert first["virtualNetworkGateway2"] == second["virtualNetworkGateway1"]
+
+    main = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    assert main["parameters"]["vpnSharedKey"]["type"] == "securestring"
+    assert "newGuid()" in main["parameters"]["vpnSharedKey"]["defaultValue"]
+    assert "vpnSharedKey" not in main["outputs"]
+    for name in ("platformPeering", "platformRemotePeering"):
+        assert "checkedProfile" in main["resources"][name]["condition"]
+    assert "checkedProfile" in main["resources"]["vpn"]["condition"]
+    assert "condition" not in main["resources"]["cloudPeering"]
+    assert "condition" not in main["resources"]["cloudRemotePeering"]
+    assert "fail(" in main["variables"]["checkedProfile"]
+
+
+def test_fidelity_egress_contract_is_shared_and_validated(bicep: str) -> None:
+    main = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    egress = json.dumps(main["variables"]["siteEgress"]) + json.dumps(
+        main["variables"]["fidelityNoProxy"]
+    )
+    for value in (
+        "direct",
+        "proxy",
+        "egressProxyUrl",
+        "registryLoginServer",
+        "registryDataHost",
+        "serviceBusHost",
+        "keyvaultDns",
+        "169.254.169.254",
+        "directEgressNoProxy",
+    ):
+        assert value in egress
+    assert "validProxy" in main["variables"]["checkedProfile"]
+    assert "platformVpnGatewayId" in main["variables"]["checkedProfile"]
+    assert "siteEgress" in json.dumps(main["resources"]["clusterConfiguration"])
+    assert "siteEgress" in json.dumps(main["outputs"]["siteContract"])
 
 
 def test_gpu_parameters_match_lean_except_profile_and_pool(bicep: str) -> None:
@@ -311,6 +403,37 @@ def test_gpu_parameters_match_lean_except_profile_and_pool(bicep: str) -> None:
     assert gpu == lean
 
 
+def test_fidelity_parameters_select_three_nodes_and_edge_values(bicep: str) -> None:
+    env = os.environ | {
+        "CP_PLATFORM_VPN_GATEWAY_ID": (
+            "/subscriptions/sub/resourceGroups/rg/providers/"
+            "Microsoft.Network/virtualNetworkGateways/gateway"
+        ),
+        "CP_EGRESS_PROXY_URL": "http://10.40.2.4:8080",
+        "CP_REGISTRY_DATA_HOST": "registry.region.data.azurecr.io",
+    }
+    result = json.loads(
+        build(bicep, "build-params", str(CLOUD / "fidelity.bicepparam"), "--stdout", env=env)
+    )
+    parameters = json.loads(result["parametersJson"])["parameters"]
+    assert parameters["profile"]["value"] == "fidelity"
+    assert parameters["addressSpace"]["value"] == "10.45.0.0/22"
+    assert parameters["nodeSubnetPrefix"]["value"] == "10.45.0.0/24"
+    assert parameters["gatewaySubnetPrefix"]["value"] == "10.45.3.0/27"
+    assert parameters["platformVpnGatewayId"]["value"] == env["CP_PLATFORM_VPN_GATEWAY_ID"]
+    assert parameters["egressProxyUrl"]["value"] == env["CP_EGRESS_PROXY_URL"]
+    assert parameters["registryDataHost"]["value"] == env["CP_REGISTRY_DATA_HOST"]
+    assert parameters["agentPools"]["value"] == [
+        {
+            "name": "app",
+            "count": 2,
+            "size": "Standard_D4s_v6",
+            "labels": ["critical-path/app=true"],
+            "taints": [],
+        }
+    ]
+
+
 def test_agent_markers_match_live_renderer(bicep: str) -> None:
     from tests.infra.test_first_boot import SETTINGS
 
@@ -332,6 +455,8 @@ def test_agent_markers_match_live_renderer(bicep: str) -> None:
         "SITE_NODE_POOL_LABELS": "critical-path/app=true",
         "SITE_NODE_POOL_TAINTS": "critical-path/gpu=true:NoSchedule",
         "SITE_JOIN_SECRET": "site-r123abc-join",
+        "SITE_EGRESS_PROXY": "http://10.40.2.4:8080",
+        "SITE_EGRESS_NO_PROXY": "10.45.0.0/22,.svc",
     }
     for setting in settings:
         marker, key = setting["marker"], setting["key"]
@@ -411,10 +536,13 @@ case "$1 $2 $3" in
       outputs.keyVaultName.value) echo '"kv-test"' ;;
       outputs.logAnalyticsWorkspaceId.value) printf '"%s"\\n' "$AZ_WORKSPACE_ID" ;;
       outputs.serviceBusHost.value) echo '"sb-test.servicebus.windows.net"' ;;
-      outputs.registryDataHost.value) echo '"registry-data.azurecr.io"' ;;
+      outputs.registryDataHost.value) echo '"registry.region.data.azurecr.io"' ;;
       outputs.queueIds.value) printf '%s\\n' "$AZ_QUEUE_IDS" ;;
       outputs.registryId.value) printf '"%s"\\n' "$AZ_REGISTRY_ID" ;;
       outputs.registryLoginServer.value) echo '"registry.azurecr.io"' ;;
+      outputs.vpnGatewayId.value) printf '"%s"\\n' "${AZ_VPN_GATEWAY_ID:-}" ;;
+      outputs.explicitProxyUrl.value) printf '"%s"\\n' "${AZ_PROXY_URL:-}" ;;
+      outputs.suffix.value) echo '"abcd1234"' ;;
       outputs.pullTokenName.value) echo '"registry-pull"' ;;
       outputs.cloudVnetId.value) printf '"%s"\\n' "$AZ_CLOUD_VNET_ID" ;;
       outputs.clusterConfigurationApplied.value) echo "${AZ_SITE_CONFIGURED:-false}" ;;
@@ -624,6 +752,8 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
         "SITE_NODE_POOL_LABELS",
         "SITE_NODE_POOL_TAINTS",
         "SITE_JOIN_SECRET",
+        "SITE_EGRESS_PROXY",
+        "SITE_EGRESS_NO_PROXY",
         "SITE_SQL_ENDPOINT",
         "SITE_EXCHANGE_NAMESPACE",
         "SITE_PRIVATE_ENDPOINT_PREFIX",
