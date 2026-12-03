@@ -56,6 +56,20 @@ tools:
     validatedIn:
       - tier-a
 platform:
+  - name: avm/res/compute/virtual-machine
+    version: 0.23.0
+    source: br/public:avm/res/compute/virtual-machine:0.23.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: Ubuntu Server 24.04 LTS
+    version: 24.04.202611301
+    source: Canonical:ubuntu-24_04-lts:server:24.04.202611301
+    supportEnd: 2029-05-31
+    owner: Canonical
+    validatedIn:
+      - tier-a
   - name: avm/res/network/virtual-network
     version: 0.9.0
     source: br/public:avm/res/network/virtual-network:0.9.0
@@ -361,6 +375,7 @@ thirdParty:
   - name: SQL Server
     version: 2025-CU1-ubuntu-22.04
     source: mcr.microsoft.com/mssql/server:2025-CU1-ubuntu-22.04
+    mirror: thirdparty/mssql-server
     digest: sha256:a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228
     supportEnd: 2036-01-07
     owner: Microsoft
@@ -377,6 +392,7 @@ thirdParty:
   - name: cert-manager
     version: 1.21.3
     source: oci://quay.io/jetstack/charts/cert-manager
+    mirror: thirdparty/charts/cert-manager
     digest: sha256:e482675aec32862d323a9218293ff7de81192337998615e4378c56498473f240
     supportEnd: unknown
     owner: cert-manager maintainers
@@ -385,6 +401,7 @@ thirdParty:
   - name: cert-manager-controller
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-controller:v1.21.3
+    mirror: thirdparty/cert-manager-controller
     digest: sha256:9f4f96a33c7774cef24466fcd85031997531a03a8d117f151126baa8d1290dcc
     supportEnd: unknown
     owner: cert-manager maintainers
@@ -393,6 +410,7 @@ thirdParty:
   - name: cert-manager-cainjector
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-cainjector:v1.21.3
+    mirror: thirdparty/cert-manager-cainjector
     digest: sha256:083d0e906f8eb44e255fe4ff817ae54e49f9ed82e22f1011bb4e9e4f4b8a641f
     supportEnd: unknown
     owner: cert-manager maintainers
@@ -401,6 +419,7 @@ thirdParty:
   - name: cert-manager-webhook
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-webhook:v1.21.3
+    mirror: thirdparty/cert-manager-webhook
     digest: sha256:055ac8e9de6a0ba6763794838fe38944acc650f68ebe1b01dd8be079e580f458
     supportEnd: unknown
     owner: cert-manager maintainers
@@ -409,6 +428,7 @@ thirdParty:
   - name: cert-manager-startupapicheck
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-startupapicheck:v1.21.3
+    mirror: thirdparty/cert-manager-startupapicheck
     digest: sha256:1c519d4afca1413d1e4ccd78bdc756184418ab55a34569a3b3de39d32f9974e1
     supportEnd: unknown
     owner: cert-manager maintainers
@@ -417,6 +437,7 @@ thirdParty:
   - name: cert-manager-acmesolver
     version: 1.21.3
     source: quay.io/jetstack/cert-manager-acmesolver:v1.21.3
+    mirror: thirdparty/cert-manager-acmesolver
     digest: sha256:c8c1225bb2fe8ab37a330b77f0d8c2ee6a41210fcb54fc07ca606ab9a022b8b7
     supportEnd: unknown
     owner: cert-manager maintainers
@@ -425,6 +446,7 @@ thirdParty:
   - name: Kyverno
     version: 3.10.0
     source: oci://ghcr.io/kyverno/charts/kyverno
+    mirror: thirdparty/charts/kyverno
     digest: sha256:290ff54d4b7d015ce2ffe5be84b60e2db5a59d8c5dcea772a8f6e32475c2eba2
     supportEnd: unknown
     owner: Kyverno maintainers
@@ -433,6 +455,7 @@ thirdParty:
   - name: kyverno
     version: 1.20.0
     source: ghcr.io/kyverno/kyverno:v1.20.0
+    mirror: thirdparty/kyverno
     digest: sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d
     supportEnd: unknown
     owner: Kyverno maintainers
@@ -441,6 +464,7 @@ thirdParty:
   - name: kyvernopre
     version: 1.20.0
     source: ghcr.io/kyverno/kyvernopre:v1.20.0
+    mirror: thirdparty/kyvernopre
     digest: sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b
     supportEnd: unknown
     owner: Kyverno maintainers
@@ -449,6 +473,7 @@ thirdParty:
   - name: kyverno-background-controller
     version: 1.20.0
     source: ghcr.io/kyverno/background-controller:v1.20.0
+    mirror: thirdparty/kyverno-background-controller
     digest: sha256:c72df38320a48fc9de10f9d23d087a117853bb08207b7f60f6d1e8457fb3ddb7
     supportEnd: unknown
     owner: Kyverno maintainers
@@ -457,6 +482,7 @@ thirdParty:
   - name: kyverno-cleanup-controller
     version: 1.20.0
     source: ghcr.io/kyverno/cleanup-controller:v1.20.0
+    mirror: thirdparty/kyverno-cleanup-controller
     digest: sha256:0f9ce0c203561c52499e871a987ff987371f57385fcafe7af1a01dfd6db1feee
     supportEnd: unknown
     owner: Kyverno maintainers
@@ -465,6 +491,7 @@ thirdParty:
   - name: kyverno-reports-controller
     version: 1.20.0
     source: ghcr.io/kyverno/reports-controller:v1.20.0
+    mirror: thirdparty/kyverno-reports-controller
     digest: sha256:f54e3cc106fadb1a615d0ec11c42f741f51d3580a5f70dfbe7bd7ec58864ef03
     supportEnd: unknown
     owner: Kyverno maintainers
@@ -473,6 +500,7 @@ thirdParty:
   - name: kyverno-cli
     version: 1.20.0
     source: ghcr.io/kyverno/kyverno-cli:v1.20.0
+    mirror: thirdparty/kyverno-cli
     digest: sha256:bd2b8b7c9d550ecf04e0bacaf351adce2f82ce67fd3f291075edcee7f8ab4ab4
     supportEnd: unknown
     owner: Kyverno maintainers
@@ -481,6 +509,7 @@ thirdParty:
   - name: kyverno-readiness-checker
     version: 1.20.0
     source: ghcr.io/kyverno/readiness-checker:v1.20.0
+    mirror: thirdparty/kyverno-readiness-checker
     digest: sha256:6079a30d75fe7ba868a5a7e5dfa71ee92a3a8bae97adcea1c8cfb1009280ee6c
     supportEnd: unknown
     owner: Kyverno maintainers
@@ -489,6 +518,7 @@ thirdParty:
   - name: Gateway API CRDs chart
     version: 1.3.1
     source: oci://ghcr.io/christianhuth/helm-charts/gateway-api-crds
+    mirror: thirdparty/charts/gateway-api-crds
     digest: sha256:f00526d82299597fe21e1db0b6c6032fa9740d4c4684ccd98ca72308e11fb54f
     supportEnd: unknown
     owner: christianhuth
@@ -505,6 +535,7 @@ thirdParty:
   - name: Istio base chart
     version: 1.32.1
     source: oci://ghcr.io/istio/release/charts/base
+    mirror: thirdparty/charts/istio-base
     digest: sha256:89e2e42ca40fefa95df59053b8fbf3658b08b825bd93be8f035e89be759ea831
     supportEnd: unknown
     owner: Istio maintainers
@@ -513,6 +544,7 @@ thirdParty:
   - name: Istiod chart
     version: 1.32.1
     source: oci://ghcr.io/istio/release/charts/istiod
+    mirror: thirdparty/charts/istiod
     digest: sha256:9ff6144cf22f5d0da77a9c05daba036a0d7e92594eaaac438935d23433c929e4
     supportEnd: unknown
     owner: Istio maintainers
@@ -521,6 +553,7 @@ thirdParty:
   - name: Istio gateway chart
     version: 1.32.1
     source: oci://ghcr.io/istio/release/charts/gateway
+    mirror: thirdparty/charts/istio-gateway
     digest: sha256:32eb0cd99191e539a899eb0a4e5446785822ae2137c9ab8bd20687feeb8e3b7a
     supportEnd: unknown
     owner: Istio maintainers
@@ -529,6 +562,7 @@ thirdParty:
   - name: Istio pilot
     version: 1.32.1
     source: docker.io/istio/pilot:1.32.1
+    mirror: thirdparty/istio-pilot
     digest: sha256:7ab71cdb23ece0dfb2af6a517e370f1d78499c28325248131e72dbd009cc636f
     supportEnd: unknown
     owner: Istio maintainers
@@ -537,6 +571,7 @@ thirdParty:
   - name: Istio proxyv2
     version: 1.32.1
     source: docker.io/istio/proxyv2:1.32.1
+    mirror: thirdparty/istio-proxyv2
     digest: sha256:1fff279f1949f8739496a194dd7ea73745303f6d20d0abff5d7fdb7ce5411384
     supportEnd: unknown
     owner: Istio maintainers
@@ -545,6 +580,7 @@ thirdParty:
   - name: vLLM CPU
     version: v0.34.0
     source: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64
+    mirror: thirdparty/vllm-openai-cpu
     digest: sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
     supportEnd: unknown
     owner: vLLM project
@@ -553,6 +589,7 @@ thirdParty:
   - name: kube-rbac-proxy
     version: v0.23.1
     source: quay.io/brancz/kube-rbac-proxy:v0.23.1
+    mirror: thirdparty/kube-rbac-proxy
     digest: sha256:bb7c6fbfbb00cc2892e97fd102b8f01eb19eef09ce216385a7cf68ea7a9e7fac
     supportEnd: unknown
     owner: kube-rbac-proxy maintainers

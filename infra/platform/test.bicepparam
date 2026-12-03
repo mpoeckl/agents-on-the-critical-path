@@ -16,6 +16,13 @@ param tags = {
   generation: resolvedGeneration
 }
 param keyVaultPurgeProtection = false
+param buildMachineSize = 'Standard_D4s_v6'
+param buildMachineImage = {
+  publisher: 'Canonical'
+  offer: 'ubuntu-24_04-lts'
+  sku: 'server'
+  version: '24.04.202611301'
+}
 param pullTokenRepositories = [
   'thirdparty/*'
   'releases/*'

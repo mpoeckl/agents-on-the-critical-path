@@ -47,6 +47,17 @@ param serviceBusCapacity int = 1
 @description('Repository scopes that the site pull token can read.')
 param pullTokenRepositories string[]
 
+@description('Required. Size of the build machine.')
+param buildMachineSize string
+
+@description('Required. Explicit marketplace image reference for the build machine.')
+param buildMachineImage {
+  publisher: string
+  offer: string
+  sku: string
+  version: string
+}
+
 var suffix = take(uniqueString(resourceGroup().id, 'platform', generation), 8)
 module network 'modules/network.bicep' = {
   name: 'platform-network-${suffix}'
@@ -93,6 +104,19 @@ module buildIdentity 'modules/build-identity.bicep' = {
     location: location
     namePrefix: namePrefix
     suffix: suffix
+    tags: tags
+  }
+}
+
+module buildMachine 'modules/build-machine.bicep' = {
+  name: 'platform-build-machine-${suffix}'
+  params: {
+    buildIdentityId: buildIdentity.outputs.identityId
+    buildMachineImage: buildMachineImage
+    buildMachineSize: buildMachineSize
+    buildSubnetId: network.outputs.buildSubnetId
+    location: location
+    namePrefix: namePrefix
     tags: tags
   }
 }
@@ -190,6 +214,9 @@ output buildIdentityPrincipalId string = buildIdentity.outputs.principalId
 
 @description('Client ID of the build machine managed identity.')
 output buildIdentityClientId string = buildIdentity.outputs.clientId
+
+@description('Name of the build machine.')
+output buildMachineName string = buildMachine.outputs.name
 
 @description('Name of the release signing key.')
 output releaseSigningKeyName string = 'release-signing'

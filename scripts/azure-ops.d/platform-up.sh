@@ -156,6 +156,29 @@ ensure_pull_token_password() {
   pull_token_status_row="$(printf '%s\t%s (%s)' registry-pull-password "$secret_state" "$expiry_date")"
 }
 
+deallocate_build_machine() {
+  local outputs="$1" machine_name power_state remaining
+  machine_name="$(jq -er '.buildMachineName.value | strings | select(length > 0)' <<<"$outputs")" ||
+    cp_fail "The build machine name is missing from platform outputs."
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || cp_fail "The build machine power state check exceeded its deadline."
+  power_state="$(timeout "$remaining" az vm get-instance-view --resource-group "$RG_PLATFORM" \
+    --name "$machine_name" --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+    --output tsv --only-show-errors)" || cp_fail "Could not read the build machine power state."
+  case "$power_state" in
+    PowerState/deallocated) ;;
+    PowerState/running|PowerState/stopped|PowerState/starting|PowerState/stopping|PowerState/deallocating)
+      remaining="$(cp_remaining)"
+      (( remaining > 0 )) || cp_fail "The build machine deallocation exceeded its deadline."
+      timeout "$remaining" az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine_name" \
+        --output none --only-show-errors || cp_fail "Could not deallocate the build machine."
+      power_state="PowerState/deallocated"
+      ;;
+    *) cp_fail "The build machine power state is unavailable." ;;
+  esac
+  build_machine_status_row="$(printf 'build machine power state\t%s' "${power_state#PowerState/}")"
+}
+
 main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: /azure platform-up"
   cp_init
@@ -176,11 +199,13 @@ main() {
   build_parameters "$generation" "$parameters_file"
   update_stack "$parameters_file" "$generation" >/dev/null
 
-  cp_stack_output cp-platform "$RG_PLATFORM" suffix >/dev/null
   outputs="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs -o json --only-show-errors)"
+  deallocate_build_machine "$outputs"
+  cp_stack_output cp-platform "$RG_PLATFORM" suffix >/dev/null
   output_names="$(jq -r 'keys[]' <<<"$outputs")"
   rows="$(sed -E 's/$/\tlisted/' <<<"$output_names")"
+  rows+=$'\n'"$build_machine_status_row"
   ensure_pull_token_password "$outputs"
   rows+=$'\n'"$pull_token_status_row"
   printf 'Generation: %s\nDuration: %s seconds\n' "$generation" "$((SECONDS - started))"
