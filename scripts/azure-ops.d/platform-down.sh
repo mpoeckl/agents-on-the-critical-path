@@ -24,9 +24,10 @@ main() {
   done
 
   cp_stack_down cp-platform "$RG_PLATFORM"
-  resources="$(az resource list --resource-group "$RG_PLATFORM" --tag layer=platform \
-    -o json --only-show-errors)"
-  rows="$(jq -r '.[] | [.name, .type] | @tsv' <<<"$resources")"
+  # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
+  resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)"
+  rows="$(jq -r '.[] | select((.tags // {}).layer == "platform") | [.name, .type] | @tsv' \
+    <<<"$resources")"
   printf '%s' "$rows" | cp_table "Remaining resource" "Type"
 }
 

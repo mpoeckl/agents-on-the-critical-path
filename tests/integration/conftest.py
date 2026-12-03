@@ -702,18 +702,26 @@ def decision_log_verifier(
         yield login, password
     finally:
         database.cursor().execute(f"DROP USER [{login}]")
-        sessions = (
-            server.cursor()
-            .execute(
-                "SELECT session_id FROM sys.dm_exec_sessions "
-                "WHERE login_name = ? AND session_id <> @@SPID",
-                login,
+        # A killed session can remain briefly; retry like the other login fixtures.
+        for attempt in range(20):
+            sessions = (
+                server.cursor()
+                .execute(
+                    "SELECT session_id FROM sys.dm_exec_sessions "
+                    "WHERE login_name = ? AND session_id <> @@SPID",
+                    login,
+                )
+                .fetchall()
             )
-            .fetchall()
-        )
-        for (session_id,) in sessions:
-            server.cursor().execute(f"KILL {int(session_id)}")
-        server.cursor().execute(f"DROP LOGIN [{login}]")
+            for (session_id,) in sessions:
+                server.cursor().execute(f"KILL {int(session_id)}")
+            try:
+                server.cursor().execute(f"DROP LOGIN [{login}]")
+                break
+            except mssql_python.Error as error:
+                if "currently logged in" not in str(error) or attempt == 19:
+                    raise
+                time.sleep(0.1)
         database.close()
         server.close()
 
