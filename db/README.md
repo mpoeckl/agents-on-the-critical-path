@@ -32,6 +32,8 @@ Adopters maintain the known write and commit interfaces for their systems of rec
 and test interfaces outside the local data platform in their own connector tests.
 The provisioning identity needs permission to impersonate the database users; workload
 credentials are not used by this check.
+Database user impersonation does not exercise server-level login privileges. Ensure
+workload logins have no elevated server privileges independently of this check.
 
 Ledger tables, append-only and updatable, are extended only with nullable columns;
 their columns are never dropped or changed.
