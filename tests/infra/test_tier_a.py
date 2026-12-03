@@ -122,6 +122,14 @@ def test_tier_a_namespace_image_annotation_and_deployment_scope(kustomize: str) 
         if item["kind"] == "Namespace" and item["metadata"]["name"] == "tier-a-tests"
     )
     assert namespace["metadata"]["annotations"]["critical-path/images"] == "tier-a-tests"
+    model_binding = next(
+        item
+        for item in resources
+        if item["kind"] == "RoleBinding" and item["metadata"]["name"] == "model-caller"
+    )
+    assert {(subject["namespace"], subject["name"]) for subject in model_binding["subjects"]} >= {
+        ("tier-a-tests", "tier-a-tests")
+    }
 
     cloud_site = (ROOT / "infra/sites/cloud/main.bicep").read_text(encoding="utf-8")
     configured = cloud_site.split("applicationNamespaces: [", 1)[1].split("]", 1)[0]
@@ -140,6 +148,7 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
     fake_bin.mkdir()
     log = tmp_path / "az.log"
     bicep_log = tmp_path / "bicep.log"
+    release_log = tmp_path / "release-configurations.jsonl"
     az = fake_bin / "az"
     az.write_text(
         textwrap.dedent(
@@ -233,6 +242,7 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
     bicep.write_text(
         """#!/usr/bin/env bash
 printf '%s\\n' "${CP_EXTRA_NAMESPACE_VARIABLES:-}" >> "$BICEP_LOG"
+printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$RELEASE_LOG"
 printf '{"parametersJson":"{}","templateSpecId":null}\\n'
 """,
         encoding="utf-8",
@@ -245,6 +255,7 @@ printf '{"parametersJson":"{}","templateSpecId":null}\\n'
         "PATH": f"{fake_bin}:{ROOT / '.tools/bin'}:{os.environ['PATH']}",
         "AZ_LOG": str(log),
         "BICEP_LOG": str(bicep_log),
+        "RELEASE_LOG": str(release_log),
         "AZURE_RESOURCE_GROUP": "rg-site",
         "AZURE_LOCATION": "swedencentral",
         "CP_FIRST_BOOT_RENDERER": str(renderer),
@@ -335,6 +346,21 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
     assert re.fullmatch(r"t[0-9a-f]{6}", test_variables["tier-a-tests"]["SITE_TEST_RUN"])
     assert test_variables["tier-a-tests"]["SITE_REGISTRY_DATA_HOST"] == ("registry-data.azurecr.io")
     assert substitutions[1] == "{}"
+
+    release_configurations = [
+        json.loads(line)
+        for line in Path(environment["RELEASE_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(release_configurations) == 2
+    assert release_configurations[0] == {
+        "platformRepository": "oci://registry.azurecr.io/releases/platform",
+        "releaseRepository": "oci://registry.azurecr.io/releases/local-zone",
+        "platformArtefact": {"tag": "abcdef0-42"},
+        "releaseArtefact": {"tag": "release", "digest": "sha256:" + "a" * 64},
+        "platformPublicKey": "platform-public-key",
+        "releasePublicKey": "release-public-key",
+    }
+    assert release_configurations[1] == release_configurations[0]
 
 
 def test_tier_a_test_command_has_no_direct_azure_resources_or_domain_behavior() -> None:

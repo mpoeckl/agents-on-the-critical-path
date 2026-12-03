@@ -98,7 +98,7 @@ spec:
           defaultMode: 288
           sources:
           - serviceAccountToken:
-              audience: model-serving
+              audience: foundry-local
               expirationSeconds: 3600
               path: token
       - name: other-token
