@@ -135,6 +135,16 @@ def test_platform_template_parameters_and_outputs() -> None:
 
     assert set(parameters) >= REQUIRED_PARAMETERS
     assert all("defaultValue" not in parameters[name] for name in REQUIRED_PARAMETERS)
+    assert parameters["keyVaultTemplateDeployment"]["defaultValue"] is False
+    assert (
+        template["resources"]["keyVault"]["properties"]["parameters"]["keyVaultTemplateDeployment"][
+            "value"
+        ]
+        == "[parameters('keyVaultTemplateDeployment')]"
+    )
+    assert "enableVaultForTemplateDeployment: keyVaultTemplateDeployment" in (
+        PLATFORM / "modules/keyvault.bicep"
+    ).read_text(encoding="utf-8")
     assert parameters["keyVaultSoftDeleteDays"]["defaultValue"] == 7
     assert set(outputs) == EXPECTED_OUTPUTS
     assert all(not output["type"].lower().startswith("secure") for output in outputs.values())
@@ -148,10 +158,15 @@ def test_platform_template_parameters_and_outputs() -> None:
 def test_fidelity_parameter_files_only_differ_by_edge_switch() -> None:
     test_parameters = build_parameters(PLATFORM / "test.bicepparam")
     fidelity_parameters = build_parameters(PLATFORM / "fidelity.bicepparam")
-    assert set(test_parameters) == set(fidelity_parameters)
-    assert {name: value for name, value in test_parameters.items() if name != "fidelityEdge"} == {
-        name: value for name, value in fidelity_parameters.items() if name != "fidelityEdge"
+    switches = {"fidelityEdge", "keyVaultTemplateDeployment"}
+    assert set(fidelity_parameters) - set(test_parameters) == {"keyVaultTemplateDeployment"}
+    assert {name: value for name, value in test_parameters.items() if name not in switches} == {
+        name: value for name, value in fidelity_parameters.items() if name not in switches
     }
+    assert test_parameters["fidelityEdge"]["value"] is False
+    assert fidelity_parameters["fidelityEdge"]["value"] is True
+    assert test_parameters.get("keyVaultTemplateDeployment", {"value": False})["value"] is False
+    assert fidelity_parameters["keyVaultTemplateDeployment"]["value"] is True
     assert test_parameters["fidelityEdge"]["value"] is False
     assert fidelity_parameters["fidelityEdge"]["value"] is True
     assert test_parameters["firewallSubnetPrefix"]["value"] == "10.40.2.0/26"
@@ -661,6 +676,7 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
         "Microsoft.ContainerRegistry/registries/push/write",
         "Microsoft.ContainerRegistry/registries/generateCredentials/action",
         "Microsoft.KeyVault/vaults/secrets/write",
+        "Microsoft.KeyVault/vaults/deploy/action",
         "Microsoft.KeyVault/vaults/keys/write",
         "Microsoft.OperationalInsights/workspaces/sharedKeys/action",
     ):

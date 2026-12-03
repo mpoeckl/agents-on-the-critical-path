@@ -16,7 +16,7 @@ name or scope is tied to the run-specific identity or run ID.
 
 ## Deploy and remove
 
-`/azure site-up <run> [<release version>]` first installs the pinned
+`/azure site-up <run> [<release version>] [<profile>]` first installs the pinned
 `connectedk8s` and `k8s-configuration` Azure CLI extensions, removes stale runs, verifies
 that `cp-platform` and `cp-cloud` succeeded, and refuses to start while another
 site stack is deploying. It requires the first-boot renderer at
@@ -35,7 +35,11 @@ revision unchanged, and restores the configuration afterwards.
 The command deploys in two phases:
 
 1. Write a random join token as `site-<run>-join` in the platform Key Vault
-   through Azure Resource Manager. It expires after one day. Create the network,
+   through Azure Resource Manager. It expires after one day. For `fidelity`,
+   also write `site-<run>-sql` and `site-<run>-vpn` with that expiry. These
+   secrets are created once for the run and retained on retries so SQL
+   authentication and the VPN shared key remain stable across stack updates.
+   The password has upper and lower case letters, a digit and a symbol. Create the network,
    identities and nodes with cluster configuration disabled.
    The node's first boot connects K3s to Azure Arc. The command waits up to 30
    minutes for the connected cluster to report `Connected`. In workload
@@ -82,9 +86,9 @@ orphaned `layer=site` Arc-connected clusters without a stack. `/azure sweep
 sweep before creating a new run.
 
 Neither `site-down` nor `sweep` deletes the join secret; it is left to expire.
-On a retry of an existing run, `site-up` retains its unexpired join secret so
-that it still matches the running server. If the secret is missing or expired,
-remove the run before creating it again.
+On a retry of an existing run, `site-up` retains its unexpired run secrets so
+that they still match the running resources. If a required secret is missing or
+expired, remove the run before creating it again.
 
 `/azure cancel-check <version>` proves the cancellation cleanup required by
 section 15.7. Within a 75-minute deadline it starts a new deployment, waits up
@@ -122,6 +126,35 @@ ID uses `vpngw-<namePrefix>-fidelity-<suffix>` in the platform resource group,
 and the proxy is `http://10.40.2.4:8080`, the first usable address of the
 firewall subnet in the platform fidelity parameters. When the edge is present,
 the preview uses its actual `vpnGatewayId` and `explicitProxyUrl` outputs.
+The fidelity what-if uses random literal credentials and does not write secrets.
+
+## Fidelity SQL Server
+
+The fidelity site runs SQL Server 2025 on a Windows Server 2025 VM, using the
+developer edition matching production: Enterprise Developer by default, or
+Standard Developer by selecting the `stddev-gen2` image SKU. The production
+operating system is not named by the design; Windows Server 2025 is the
+reference image. The VM uses Trusted Launch, secure boot, vTPM, a Premium SSD
+operating system disk, and separate Premium SSD data and log disks. Its
+private address is in `snet-sql`, which accepts TCP 1433 only from the node
+subnet. The SQL IaaS Agent registers the VM as PAYG and configures its data and
+log files on those disks.
+
+The SQL administrator password is a secret of the run and is read by the
+bootstrap identity into the `local-data/sql-admin` secret as login `cpadmin`.
+The same secret is resolved by ARM Key Vault parameter references for every
+deployment of the fidelity stack. The VPN key follows the same lifecycle,
+replacing the generated key that would otherwise change on every deployment.
+The site identity can read only its own SQL secret. The platform vault enables
+template deployment only for the fidelity profile, and its stack protection
+allows the ARM deployment action needed to resolve those parameters.
+
+This environment builds, lints and previews fidelity with what-if only; it
+does not deploy the profile. A deployment also requires a SQL Server TLS
+certificate trusted by the units, provided as the `sql-tls` secret in
+`local-data`, as for Azure Local. Because `snet-sql` has no default outbound
+access, the SQL Server VM also needs outbound access through the platform
+firewall for Windows activation, updates and the SQL IaaS Agent extension.
 
 ## Identities and permissions
 
@@ -130,6 +163,7 @@ the preview uses its actual `vpnGatewayId` and `explicitProxyUrl` outputs.
 | `id-cp-site-<run>` | Kubernetes Cluster - Azure Arc Onboarding | Site resource group |
 | `id-cp-site-<run>` | Key Vault Secrets User | `registry-pull-password` secret in the platform Key Vault |
 | `id-cp-site-<run>` | Key Vault Secrets User | `site-<run>-join` secret in the platform Key Vault |
+| `id-cp-site-<run>` in fidelity | Key Vault Secrets User | `site-<run>-sql` secret in the platform Key Vault |
 | `id-cp-site-<run>` in certificate mode | Key Vault Secrets User | `exchange-certificate` secret in the platform Key Vault |
 | `id-cp-gateway-<run>` in workload identity mode, or the supplied gateway application in certificate mode | Azure Service Bus Data Sender for each `l2c-` queue | Individual Service Bus queue |
 | Same gateway identity | Azure Service Bus Data Receiver for each `c2l-` queue | Individual Service Bus queue |
@@ -159,14 +193,14 @@ audience used by Foundry Local and every model-serving profile.
 | `storageClass` | `local-path` | K3s local storage |
 | `gatewayClass` | `istio` | Cloud overlay Gateway API implementation |
 | `loadBalancerClass` | Empty | K3s service load balancer |
-| `sqlEndpoint` | `sql.local-data.svc.cluster.local,1433` | Cloud overlay SQL service |
-| `sqlServerPrefix` | `nodeSubnetPrefix` | Site subnet; the cloud site's policies use the in-cluster SQL service instead |
+| `sqlEndpoint` | Lean and GPU: `sql.local-data.svc.cluster.local,1433`; fidelity: SQL VM private address and port 1433 | Cloud overlay SQL service or fidelity SQL subnet |
+| `sqlServerPrefix` | Lean and GPU: `nodeSubnetPrefix`; fidelity: `sqlSubnetPrefix` | Site subnet |
 | `sqlAuthentication` | `sql-login` | Shared local-zone contract |
 | `modelServingNamespace` | `model-serving` | Cloud model-serving namespace |
 | `modelEndpoints.reasoning` | `https://model-reasoning.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
 | `modelEndpoints.embedding` | `https://model-embedding.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
 | `registry` | Platform registry login server | `registryLoginServer` output of `cp-platform` |
-| `egress` | Lean and GPU: direct with empty proxy. Fidelity: proxy mode with the platform explicit proxy. Both bypass K3s pod and service CIDRs, site CIDR, `.svc`, `.cluster.local`, private endpoint CIDR and SQL service name. Fidelity also bypasses the registry login server and data host, Service Bus host, Key Vault host and `169.254.169.254` | K3s ranges, site parameters and platform outputs |
+| `egress` | Lean and GPU: direct with empty proxy. Fidelity: proxy mode with the platform explicit proxy. Both bypass K3s pod and service CIDRs, site CIDR, `.svc`, `.cluster.local`, private endpoint CIDR and SQL service name. Fidelity also bypasses the SQL VM address, registry login server and data host, Service Bus host, Key Vault host and `169.254.169.254` | K3s ranges, site parameters and platform outputs |
 | `dnsServers` | Resolver inbound IP | `resolverInboundIp` output of `cp-platform` |
 | `privateEndpointPrefix` | Platform private endpoint CIDR | `privateEndpointPrefix` output of `cp-platform` |
 | `apiServerPrefix` | Node subnet CIDR | `nodeSubnetPrefix` parameter |

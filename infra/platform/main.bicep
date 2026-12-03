@@ -49,6 +49,9 @@ param keyVaultSoftDeleteDays int = 7
 @description('Whether Key Vault purge protection is enabled.')
 param keyVaultPurgeProtection bool
 
+@description('Whether Key Vault template deployments can resolve secure parameters.')
+param keyVaultTemplateDeployment bool = false
+
 @description('Number of Premium Service Bus messaging units.')
 @allowed([
   1
@@ -157,6 +160,7 @@ module keyVault 'modules/keyvault.bicep' = {
   params: {
     buildIdentityPrincipalId: buildIdentity.outputs.principalId
     keyVaultPurgeProtection: keyVaultPurgeProtection
+    keyVaultTemplateDeployment: keyVaultTemplateDeployment
     keyVaultSoftDeleteDays: keyVaultSoftDeleteDays
     location: location
     namePrefix: namePrefix

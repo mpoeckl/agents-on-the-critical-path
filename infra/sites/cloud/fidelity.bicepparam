@@ -7,6 +7,7 @@ param profile = 'fidelity'
 param addressSpace = '10.45.0.0/22'
 param nodeSubnetPrefix = '10.45.0.0/24'
 param gatewaySubnetPrefix = '10.45.3.0/27'
+param sqlSubnetPrefix = '10.45.1.0/27'
 param platformVnetId = readEnvironmentVariable('CP_PLATFORM_VNET_ID', '')
 param platformVpnGatewayId = readEnvironmentVariable('CP_PLATFORM_VPN_GATEWAY_ID', '')
 param egressProxyUrl = readEnvironmentVariable('CP_EGRESS_PROXY_URL', '')
