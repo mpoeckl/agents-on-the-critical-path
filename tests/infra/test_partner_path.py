@@ -65,6 +65,10 @@ def test_generated_test_credentials_are_private_and_public_settings_are_valid(
     ).encode()
     expected_kid = base64.urlsafe_b64encode(hashlib.sha256(canonical).digest()).decode().rstrip("=")
     assert issuer["kid"] == expected_kid
+    # APIM rebuilds the RSA key from n and e when it saves the validate-jwt policy.
+    assert issuer["e"] == "AQAB"
+    modulus = base64.urlsafe_b64decode(issuer["n"] + "=" * (-len(issuer["n"]) % 4))
+    assert int.from_bytes(modulus, "big").bit_length() == 2048
     thumbprints = settings["partnerClientThumbprints"]["value"]
     expected_applications = [partner["clientApplications"][0] for partner in partners]
     assert set(thumbprints) == set(expected_applications)

@@ -52,7 +52,8 @@ cp_partner_generate() {
   gateway_name="${CP_PARTNER_GATEWAY_DNS_LABEL}.${CP_LOCATION}.cloudapp.azure.com"
   CP_PARTNER_KEY_FILE="$directory/issuer.key"
 
-  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$CP_PARTNER_KEY_FILE" 2>/dev/null
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -pkeyopt rsa_keygen_pubexp:65537 \
+    -out "$CP_PARTNER_KEY_FILE" 2>/dev/null
   chmod 600 "$CP_PARTNER_KEY_FILE"
   public_file="$directory/issuer.pub"
   openssl pkey -in "$CP_PARTNER_KEY_FILE" -pubout -out "$public_file" 2>/dev/null
@@ -65,7 +66,8 @@ cp_partner_generate() {
   done
   local n e
   n="$(printf '%b' "$raw_modulus" | cp_partner_b64url)"
-  e="$(printf '\\x01\\x00\\x01' | cp_partner_b64url)"
+  # The public exponent 65537 (0x010001) set above, base64url-encoded.
+  e=AQAB
   canonical="$(jq -cn --arg n "$n" --arg e "$e" '{e:$e,kty:"RSA",n:$n}')"
   kid="$(printf '%s' "$canonical" | openssl dgst -sha256 -binary | cp_partner_b64url)"
   CP_PARTNER_ISSUER_KEY="$(jq -cn --arg kid "$kid" --arg n "$n" --arg e "$e" \
