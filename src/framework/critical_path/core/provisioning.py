@@ -294,6 +294,13 @@ def _quote(name: str) -> str:
     return "[" + name.replace("]", "]]") + "]"
 
 
+def _entra_sid(principal: Principal) -> str:
+    # A service principal may create users FROM EXTERNAL PROVIDER only when the server identity
+    # can read the directory. Azure SQL Database also creates a user from the client ID without
+    # directory validation; its SID is the client ID in the byte order of uniqueidentifier.
+    return "0x" + UUID(_guid(principal.client_id)).bytes_le.hex().upper()
+
+
 def _rows(cursor: _Cursor, query: str, *parameters: object) -> list[tuple[object, ...]]:
     cursor.execute(query, *parameters)
     return cursor.fetchall()
@@ -388,11 +395,10 @@ def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> Un
                 )
             user_state = "present" if present else "created"
         else:
-            object_id = _guid(principal.object_id)
             if not present:
                 cursor.execute(
-                    f"CREATE USER {_quote(principal.name)} FROM EXTERNAL PROVIDER "
-                    f"WITH OBJECT_ID = '{object_id}'"
+                    f"CREATE USER {_quote(principal.name)} "
+                    f"WITH SID = {_entra_sid(principal)}, TYPE = E"
                 )
             principal_state = user_state = "present" if present else "created"
     with _step(_unit_step(unit, "role")):

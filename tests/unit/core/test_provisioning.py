@@ -5,7 +5,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from critical_path.core import provisioning
@@ -179,12 +179,9 @@ def test_cloud_provisioning_and_conflict(tmp_path: Path, monkeypatch: pytest.Mon
     result = provisioning.provision(lambda database, autocommit: connection, spec, tmp_path)
     principal = data["units"][0]["principal"]
     assert result.units[0].principal == "created"
+    sid = "0x" + UUID(principal["clientId"]).bytes_le.hex().upper()
     assert any(
-        statement
-        == (
-            "CREATE USER [workflow.identity] FROM EXTERNAL PROVIDER "
-            f"WITH OBJECT_ID = '{principal['objectId']}'"
-        )
+        statement == f"CREATE USER [workflow.identity] WITH SID = {sid}, TYPE = E"
         for statement, _ in connection.statements
     )
     assert any(
@@ -211,6 +208,25 @@ def test_cloud_provisioning_and_conflict(tmp_path: Path, monkeypatch: pytest.Mon
     assert not any(
         sql.startswith(("CREATE USER", "ALTER ROLE", "INSERT")) for sql, _ in conflict.statements
     )
+
+
+def test_cloud_user_is_created_from_the_client_id_without_directory_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _cloud()
+    data["units"][0]["principal"]["clientId"] = "00112233-4455-6677-8899-aabbccddeeff"
+    spec = load_provisioning_spec(_write(tmp_path / "spec.json", data))
+    (tmp_path / "0001_test.sql").write_text("SELECT 1", encoding="utf-8")
+    monkeypatch.setattr(provisioning, "apply_migrations", lambda connection, directory: [])
+    connection = RecordingConnection()
+    provisioning.provision(lambda database, autocommit: connection, spec, tmp_path)
+    created = [sql for sql, _ in connection.statements if sql.startswith("CREATE USER")]
+    # The SID is the client ID in the byte order of uniqueidentifier: the first three groups
+    # are little endian, as CONVERT(varbinary(16), CONVERT(uniqueidentifier, ...)) returns them.
+    assert created == [
+        "CREATE USER [workflow.identity] WITH SID = 0x33221100554477668899AABBCCDDEEFF, TYPE = E"
+    ]
+    assert not any("EXTERNAL PROVIDER" in sql for sql, _ in connection.statements)
 
 
 def test_mismatched_user_refused_before_password_change(
