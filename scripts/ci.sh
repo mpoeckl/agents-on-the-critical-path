@@ -13,12 +13,15 @@ if [ -f pyproject.toml ]; then
   uv run ruff check .
   uv run ruff format --check .
   uv run mypy src/framework src/services
-  uv run pytest -m "not integration and not model" -q
 
   if find infra -type f ! -name README.md -print -quit | grep -q . ||
     find deploy -type f ! -name README.md ! -path 'deploy/inner-loop/*' -print -quit | grep -q .; then
+    # The infrastructure tests run once, in check-infra.sh, with the tools that they need.
+    uv run pytest -m "not integration and not model" -q --ignore=tests/infra
     bash scripts/install-tools.sh
     bash scripts/check-infra.sh
+  else
+    uv run pytest -m "not integration and not model" -q
   fi
 
   if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then

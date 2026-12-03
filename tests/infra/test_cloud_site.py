@@ -405,6 +405,10 @@ case "$1 $2 $3" in
     ;;
   "vm boot-diagnostics get-boot-log") echo 'first-boot: ready' ;;
   resource\\ list\\ *)
+    if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
+      echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
+      exit 1
+    fi
     printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}"
     ;;
   *) printf '{}\\n' ;;
@@ -658,10 +662,18 @@ def test_site_down_fails_when_a_tagged_resource_remains(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, _ = fake_az
-    env["AZ_REMAINING_RESOURCES"] = '[{"name":"leftover","type":"Example/resource"}]'
+    env["AZ_REMAINING_RESOURCES"] = json.dumps(
+        [
+            {"name": "leftover", "type": "Example/resource", "tags": {"run": RUN}},
+            {"name": "other-run", "type": "Example/resource", "tags": {"run": "r999999"}},
+            {"name": "untagged", "type": "Example/resource", "tags": None},
+        ]
+    )
     result = run_command(DOWN, env, RUN)
     assert result.returncode == 1
-    assert "Remaining resource: leftover Example/resource" in result.stdout
+    assert result.stdout.count("Remaining resource: leftover Example/resource") == 1
+    assert "other-run" not in result.stdout
+    assert "untagged" not in result.stdout
 
 
 def test_sweep_selects_stale_stacks_and_orphan_clusters(
