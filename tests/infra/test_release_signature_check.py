@@ -35,6 +35,8 @@ def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Pa
             assert args[0:2] == ["kubectl", "get"]
             assert args[args.index("-n") + 1] == "release-check"
             name = args[2]
+            if name == "kustomization":
+                assert args[3] == "release-release-check-workload"
             values = {
                 "ocirepository": {
                     "status": {
@@ -66,6 +68,7 @@ def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Pa
         '"ready":"False","reason":"VerificationFailed","verified":"False"}\n'
     )
     assert len(result.stdout.splitlines()) == 1
+    assert "jq" not in PROBE.read_text(encoding="utf-8")
 
 
 def test_release_signature_probe_uses_null_for_missing_status_values(tmp_path: Path) -> None:

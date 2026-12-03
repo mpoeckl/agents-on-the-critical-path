@@ -126,11 +126,11 @@ main() {
     return 1
   }
   site_load_stack_settings || return 1
-  SIGNATURE_RELEASE_JSON="$(tier_read_release)" || {
+  SIGNATURE_RELEASE_JSON="$(site_read_release)" || {
     echo "The release configuration could not be read."
     return 1
   }
-  jq -e '.releaseCheckConfiguration == true' <<<"$SIGNATURE_RELEASE_JSON" >/dev/null || {
+  site_has_flux_configuration "release-release-check" || {
     echo "The site has no release configuration."
     return 1
   }

@@ -232,7 +232,9 @@ def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
 
 
 def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
-    resources: list[dict[str, Any]], example_parameters: dict[str, Any]
+    template: dict[str, Any],
+    resources: list[dict[str, Any]],
+    example_parameters: dict[str, Any],
 ) -> None:
     platform = _one_resource(
         resources, "Microsoft.KubernetesConfiguration/fluxConfigurations", "platform"

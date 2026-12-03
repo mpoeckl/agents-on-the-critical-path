@@ -155,7 +155,7 @@ main() {
     return 1
   }
   site_load_stack_settings || return 1
-  TIER_RELEASE_JSON="$(tier_read_release)" || {
+  TIER_RELEASE_JSON="$(site_read_release)" || {
     echo "The release configuration could not be read."
     return 1
   }

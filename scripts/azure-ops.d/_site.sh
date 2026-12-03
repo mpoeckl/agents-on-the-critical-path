@@ -198,7 +198,7 @@ site_build_parameters() {
   fi
 }
 
-tier_read_release() {
+site_read_release() {
   local configurations
   configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
@@ -223,7 +223,6 @@ tier_read_release() {
       releaseRepository: $release.url,
       platformArtefact: ($platform.repositoryRef | artifact),
       releaseArtefact: ($release.repositoryRef | artifact),
-      releaseCheckConfiguration: any(.[]; .name == "release-release-check"),
       platformPublicKey: $platform.verify.verificationConfig["cosign.pub"],
       releasePublicKey: $release.verify.verificationConfig["cosign.pub"]
     }
@@ -234,6 +233,15 @@ tier_read_release() {
         (.releasePublicKey | type == "string" and length > 0)
       )
   ' <<<"$configurations"
+}
+
+site_has_flux_configuration() {
+  local name="$1" configurations
+  configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+    --only-show-errors 2>/dev/null)" || return 1
+  jq -e --arg name "$name" '[.[] | select(.name == $name)] | length == 1' \
+    <<<"$configurations" >/dev/null
 }
 
 site_stack_up() {

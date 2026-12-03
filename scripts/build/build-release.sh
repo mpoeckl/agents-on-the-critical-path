@@ -411,9 +411,9 @@ PY
     return 1
   key_dir="$(mktemp -d "$work/invalid-key.XXXXXX")" || return 1
   chmod 700 "$key_dir" || return 1
-  if ! cosign generate-key-pair --output-key-prefix "$key_dir/cosign" --password ""; then
+  if ! COSIGN_PASSWORD='' cosign generate-key-pair --output-key-prefix "$key_dir/cosign"; then
     status=1
-  elif ! cosign sign --yes --use-signing-config=false --new-bundle-format=false \
+  elif ! COSIGN_PASSWORD='' cosign sign --yes --use-signing-config=false --new-bundle-format=false \
     --tlog-upload=false --key "$key_dir/cosign.key" \
     "$registry/releases/local-zone@$digest"; then
     status=1

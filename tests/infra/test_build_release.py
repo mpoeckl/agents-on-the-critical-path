@@ -107,6 +107,7 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
                         "args": args,
                         "fail": os.environ.get("FAKE_FAIL_TOOL"),
                         "vulnerability": os.environ.get("FAKE_VULNERABILITY"),
+                        "cosign_password": os.environ.get("COSIGN_PASSWORD"),
                         "cwd": os.getcwd(),
                         "docker_config": docker_config,
                         "docker_config_mode": docker_config_mode,
@@ -179,6 +180,10 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
             if args[0] == "public-key":
                 print(os.environ["FAKE_PUBLIC_KEY"], end="")
             elif args[0] == "generate-key-pair":
+                if args[1] != "--output-key-prefix" or len(args) != 3:
+                    raise SystemExit("unknown cosign generate-key-pair option")
+                if os.environ.get("COSIGN_PASSWORD") != "":
+                    raise SystemExit("COSIGN_PASSWORD must be empty")
                 prefix = Path(args[args.index("--output-key-prefix") + 1])
                 prefix.with_suffix(".key").write_text("private", encoding="utf-8")
                 prefix.with_suffix(".pub").write_text("public", encoding="utf-8")
@@ -195,6 +200,18 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
             elif args[0] == "sign" and "--key" in args and "invalid-key" in args[
                 args.index("--key") + 1
             ]:
+                allowed = {
+                    "--yes",
+                    "--use-signing-config=false",
+                    "--new-bundle-format=false",
+                    "--tlog-upload=false",
+                    "--key",
+                    args[args.index("--key") + 1],
+                }
+                if any(arg.startswith("-") and arg not in allowed for arg in args):
+                    raise SystemExit("unknown cosign sign option")
+                if os.environ.get("COSIGN_PASSWORD") != "":
+                    raise SystemExit("COSIGN_PASSWORD must be empty")
                 key = Path(args[args.index("--key") + 1])
                 Path(os.environ["FAKE_CAPTURE_KEY"]).write_text(
                     json.dumps({"path": str(key.parent), "mode": key.parent.stat().st_mode & 0o777})
@@ -387,12 +404,12 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
         and ("invalid-key" in " ".join(call["args"]) or call["args"][0] == "generate-key-pair")
     ]
     assert any(
-        call["args"][0] == "generate-key-pair"
-        and call["args"][call["args"].index("--password") + 1] == ""
+        call["args"][0] == "generate-key-pair" and call["cosign_password"] == ""
         for call in invalid_calls
     )
     assert any(
         call["args"][0] == "sign"
+        and call["cosign_password"] == ""
         and all(
             flag in call["args"]
             for flag in (
