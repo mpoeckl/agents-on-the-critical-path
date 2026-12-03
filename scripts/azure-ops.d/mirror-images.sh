@@ -33,6 +33,8 @@ try:
     entries = []
     entry = None
     for line in lines[start:]:
+        if line.lstrip().startswith("#"):
+            continue
         if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*:", line):
             break
         if line.startswith("  - name: "):
