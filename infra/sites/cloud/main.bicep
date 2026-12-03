@@ -9,9 +9,10 @@ param location string
 param namePrefix string
 @description('Run identifier in the form r followed by six lower-case hexadecimal characters.')
 param run string
-@description('Cloud-site profile. Other profiles are introduced by M6-14.')
+@description('Cloud-site profile.')
 @allowed([
   'lean'
+  'gpu'
 ])
 param profile string
 param addressSpace string
@@ -98,7 +99,13 @@ var invalidPoolSizes = filter(agentPools, pool => pool.count < 0 || pool.count >
 var invalidPoolSettings = filter(agentPools, pool => !empty(filter(concat(pool.labels, pool.taints), value => empty(value) || !empty(filter(range(0, length(value)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-=:', substring(value, index, 1)))))))
 var validPools = empty(invalidPoolNames) && empty(invalidPoolSizes) && empty(invalidPoolSettings) && length(union(poolNames, poolNames)) == length(poolNames)
 var checkedPools = validPools ? agentPools : fail('agentPools require unique names matching ^[a-z][a-z0-9]{0,7}$, counts from 0 to 5 and non-empty sizes')
-var agentNodeSpecs = flatten(map(checkedPools, pool => map(range(0, pool.count), index => {
+var profilePoolsValid = profile == 'lean'
+  ? empty(checkedPools)
+  : length(checkedPools) == 1
+      ? checkedPools[0].name == 'gpu' && checkedPools[0].count == 1 && contains(checkedPools[0].labels, 'critical-path/gpu=true') && contains(checkedPools[0].taints, 'nvidia.com/gpu=present:NoSchedule')
+      : false
+var profilePools = profilePoolsValid ? checkedPools : fail('lean requires no agent pools; gpu requires one gpu agent with the GPU label and taint')
+var agentNodeSpecs = flatten(map(profilePools, pool => map(range(0, pool.count), index => {
   pool: pool.name
   index: index
   size: pool.size
