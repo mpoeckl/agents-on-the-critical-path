@@ -472,6 +472,14 @@ case "$1 $2 $3" in
     printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
     ;;
   "stack group delete") exit 0 ;;
+  "stack-whatif group create")
+    if [ "${AZ_WHATIF_FAIL:-0}" = 1 ]; then
+      echo "ERROR: (DenyAssignmentCheckFailed) blocked resource $AZ_GROUP_ID" >&2
+      exit 1
+    fi
+    printf '%s\\n' "$AZ_WHATIF"
+    ;;
+  "stack-whatif group delete") exit 0 ;;
   "vm get-instance-view "*) printf '%s\\n' "${AZ_VM_STATE:-PowerState/running}" ;;
   "vm deallocate "*) [ "${AZ_DEALLOCATE_FAIL:-0}" != 1 ] || exit 1 ;;
   "resource show "*) printf '%s\\n' "ResourceNotFound" >&2; exit 1 ;;
@@ -517,15 +525,53 @@ esac
         ),
         "AZ_WHATIF": json.dumps(
             {
-                "changes": [
-                    {
-                        "resourceId": (
-                            f"/subscriptions/{GUID}/resourceGroups/rg-test/"
-                            "providers/Microsoft.Network/virtualNetworks/vnet-cp-platform"
-                        ),
-                        "changeType": "Create",
+                "properties": {
+                    "changes": {
+                        "resourceChanges": [
+                            {
+                                "id": (
+                                    f"/subscriptions/{GUID}/resourceGroups/rg-test/"
+                                    "providers/Microsoft.Network/virtualNetworks/vnet-cp-platform"
+                                ),
+                                "changeType": "create",
+                            },
+                            {
+                                "id": (
+                                    f"/subscriptions/{GUID}/resourceGroups/rg-test/"
+                                    "providers/Microsoft.KeyVault/vaults/kv-cp-platform"
+                                ),
+                                "changeType": "modify",
+                            },
+                            {
+                                "id": (
+                                    f"/subscriptions/{GUID}/resourceGroups/rg-test/"
+                                    "providers/Microsoft.Network/virtualNetworks/vnet-cp-platform/"
+                                    "subnets/snet-unchanged"
+                                ),
+                                "changeType": "noChange",
+                            },
+                            {
+                                "id": (
+                                    f"/subscriptions/{GUID}/resourceGroups/rg-test/"
+                                    "providers/Microsoft.Network/networkSecurityGroups/nsg-deleted"
+                                ),
+                                "changeType": "delete",
+                            },
+                            {
+                                "id": (
+                                    f"/subscriptions/{GUID}/resourceGroups/rg-test/"
+                                    "providers/Microsoft.Network/networkSecurityGroups/nsg-detached"
+                                ),
+                                "changeType": "detach",
+                            },
+                        ],
+                        "denySettingsChange": {
+                            "before": {"mode": "denyWriteAndDelete"},
+                            "after": {"mode": "denyDelete"},
+                            "delta": [{"path": "mode", "changeType": "modify"}],
+                        },
                     }
-                ]
+                }
             }
         ),
         "AZURE_RESOURCE_GROUP": "rg-test",
@@ -683,20 +729,42 @@ def test_platform_down_lists_remaining_platform_resources(
 def test_platform_whatif_prints_resource_names_and_change_types(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
-    env, _ = fake_az
+    env, log_path = fake_az
     env["AZ_STACK_GENERATION"] = "g123abc"
     result = run_azure("platform-whatif", env)
     skip_if_avm_registry_blocked(result)
     assert result.returncode == 0, result.stderr
     assert "vnet-cp-platform" in result.stdout
-    assert "Create" in result.stdout
+    assert "| vnet-cp-platform | Create |" in result.stdout
+    assert "| kv-cp-platform | Modify |" in result.stdout
+    assert "| snet-unchanged | NoChange |" in result.stdout
+    assert "| nsg-deleted | Delete |" in result.stdout
+    assert "| nsg-detached | Detach |" in result.stdout
+    assert "| cp-platform deny settings | Modify |" in result.stdout
     assert GUID not in result.stdout.lower()
     parameters = json.loads(Path(env["AZ_PARAMETERS_LOG"]).read_text(encoding="utf-8"))[
         "parameters"
     ]
     assert parameters["location"]["value"] == "swedencentral"
     assert parameters["generation"]["value"] == "g123abc"
-    assert "--no-pretty-print" in Path(env["AZ_LOG"]).read_text(encoding="utf-8").split()
+    calls = read_az_calls(log_path)
+    whatif_call = next(call for call in calls if call[:3] == ["stack-whatif", "group", "create"])
+    result_name = whatif_call[whatif_call.index("--name") + 1]
+    assert re.fullmatch(r"cp-platform-whatif-[0-9a-f]{12}", result_name)
+    assert whatif_call[whatif_call.index("--stack-id") + 1] == (
+        f"{env['AZ_GROUP_ID']}/providers/Microsoft.Resources/deploymentStacks/cp-platform"
+    )
+    assert whatif_call[whatif_call.index("--template-file") + 1].endswith(
+        "/infra/platform/main.bicep"
+    )
+    assert whatif_call[whatif_call.index("--parameters") + 1].startswith("@")
+    assert whatif_call[whatif_call.index("--retention-interval") + 1] == "P1D"
+    assert "--no-pretty-print" in whatif_call
+    assert "-o" in whatif_call and whatif_call[whatif_call.index("-o") + 1] == "json"
+    deletes = [call for call in calls if call[:3] == ["stack-whatif", "group", "delete"]]
+    assert len(deletes) == 1
+    assert deletes[0][deletes[0].index("--name") + 1] == result_name
+    assert "--yes" in deletes[0]
     assert (
         Path(env["BICEP_INPUT_LOG"])
         .read_text(encoding="utf-8")
@@ -707,7 +775,7 @@ def test_platform_whatif_prints_resource_names_and_change_types(
 def test_platform_whatif_fidelity_uses_fidelity_parameters(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
-    env, _ = fake_az
+    env, log_path = fake_az
     env["AZ_STACK_GENERATION"] = "g123abc"
     result = run_azure("platform-whatif", env, "fidelity")
     skip_if_avm_registry_blocked(result)
@@ -716,11 +784,115 @@ def test_platform_whatif_fidelity_uses_fidelity_parameters(
         "parameters"
     ]
     assert parameters["fidelityEdge"]["value"] is True
+    call = next(
+        call for call in read_az_calls(log_path) if call[:3] == ["stack-whatif", "group", "create"]
+    )
+    assert call[call.index("--parameters") + 1].startswith("@")
     assert (
         Path(env["BICEP_INPUT_LOG"])
         .read_text(encoding="utf-8")
         .endswith("infra/platform/fidelity.bicepparam")
     )
+
+
+def test_platform_whatif_uses_the_platform_stack_settings_from_platform_up(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_STACK_GENERATION"] = "g123abc"
+    up_result = run_azure("platform-up", env)
+    skip_if_avm_registry_blocked(up_result)
+    assert up_result.returncode == 0, up_result.stderr
+    whatif_result = run_azure("platform-whatif", env)
+    skip_if_avm_registry_blocked(whatif_result)
+    assert whatif_result.returncode == 0, whatif_result.stderr
+
+    calls = read_az_calls(log_path)
+    up_call = next(call for call in calls if call[:3] == ["stack", "group", "create"])
+    whatif_call = next(call for call in calls if call[:3] == ["stack-whatif", "group", "create"])
+    assert (
+        up_call[up_call.index("--deny-settings-mode") + 1]
+        == whatif_call[whatif_call.index("--deny-settings-mode") + 1]
+        == "denyWriteAndDelete"
+    )
+    assert (
+        up_call[up_call.index("--deny-settings-excluded-actions") + 1]
+        == whatif_call[whatif_call.index("--deny-settings-excluded-actions") + 1]
+    )
+    assert up_call[-2:] == ["--action-on-unmanage", "deleteAll"]
+    assert (
+        up_call[up_call.index("--action-on-unmanage") + 1]
+        == whatif_call[whatif_call.index("--action-on-unmanage") + 1]
+        == "deleteAll"
+    )
+
+
+def test_platform_whatif_deletes_result_after_failure_without_exposing_identifiers(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_WHATIF_FAIL"] = "1"
+    result = run_azure("platform-whatif", env)
+    assert result.returncode == 1
+    assert result.stdout.strip() == "DenyAssignmentCheckFailed"
+    assert not result.stderr
+    assert GUID not in (result.stdout + result.stderr).lower()
+    calls = read_az_calls(log_path)
+    assert any(call[:3] == ["stack-whatif", "group", "delete"] for call in calls)
+
+
+def test_platform_whatif_omits_unchanged_deny_settings(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    result_payload = json.loads(env["AZ_WHATIF"])
+    result_payload["properties"]["changes"]["denySettingsChange"]["delta"] = []
+    env["AZ_WHATIF"] = json.dumps(result_payload)
+
+    result = run_azure("platform-whatif", env)
+    assert result.returncode == 0, result.stderr
+    assert "cp-platform deny settings" not in result.stdout
+    assert "vnet-cp-platform" in result.stdout
+
+
+def test_platform_whatif_uses_symbolic_name_without_resource_id(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    result_payload = json.loads(env["AZ_WHATIF"])
+    result_payload["properties"]["changes"]["resourceChanges"].append(
+        {"symbolicName": "extensionResource", "changeType": "create"}
+    )
+    env["AZ_WHATIF"] = json.dumps(result_payload)
+
+    result = run_azure("platform-whatif", env)
+    assert result.returncode == 0, result.stderr
+    assert "| extensionResource | Create |" in result.stdout
+
+
+def test_platform_whatif_reports_error_in_result_properties(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    result_payload = json.loads(env["AZ_WHATIF"])
+    result_payload["properties"]["error"] = {"code": "DeploymentStackWhatIfFailed"}
+    env["AZ_WHATIF"] = json.dumps(result_payload)
+
+    result = run_azure("platform-whatif", env)
+    assert result.returncode == 1
+    assert result.stdout.strip() == "DeploymentStackWhatIfFailed"
+    assert "vnet-cp-platform" not in result.stdout
+
+
+def test_platform_whatif_rejects_an_unknown_result_shape_and_deletes_result(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_WHATIF"] = "{}"
+    result = run_azure("platform-whatif", env)
+    assert result.returncode == 1
+    assert "unknown shape" in result.stdout
+    assert any(call[:3] == ["stack-whatif", "group", "delete"] for call in read_az_calls(log_path))
 
 
 def test_platform_whatif_rejects_unknown_profile(

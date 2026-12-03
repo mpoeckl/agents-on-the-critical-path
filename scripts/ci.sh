@@ -11,13 +11,17 @@ services=(decision-service connector-host action-executor tool-gateway workflow-
   boundary-gateway exchange-relay partner-exchange notification-service)
 images_pid=""
 images_log=""
+integration_pid=""
+integration_log=""
+inner_loop_started=false
+container=""
 
 docker_available() {
   command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1
 }
 
 # Builds the image of every service and of the evaluation runner, then pulls the images of the
-# inner loop. Runs in the background while the Python and infrastructure checks run.
+# inner loop. Runs in the background while the other checks run.
 build_images() {
   local service
   for service in "${services[@]}" evaluation-runner; do
@@ -32,19 +36,67 @@ build_images() {
   fi
 }
 
-stop_background() {
-  [ -z "$images_pid" ] || kill "$images_pid" > /dev/null 2>&1 || true
-  [ -z "$images_log" ] || rm -f "$images_log"
+# Starts the inner loop and runs the integration tests. Runs in the background while the
+# static, unit and infrastructure checks run, because it takes the longest.
+run_integration_tests() {
+  bash scripts/inner-loop.sh up
+  INNER_LOOP_REQUIRED=1 uv run pytest -m integration -q -p no:cacheprovider --durations=10
 }
+
+# Installs the Ubuntu libraries that mssql-python needs, when they are missing.
+install_sql_client_libraries() {
+  local package
+  local -a missing=()
+  command -v dpkg-query > /dev/null 2>&1 || return 0
+  for package in libltdl7 libkrb5-3 libgssapi-krb5-2; do
+    if ! dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+      missing+=("$package")
+    fi
+  done
+  [ "${#missing[@]}" -gt 0 ] || return 0
+  if [ "$(id -u)" -eq 0 ]; then
+    apt-get update
+    apt-get install -y "${missing[@]}"
+  else
+    sudo apt-get update
+    sudo apt-get install -y "${missing[@]}"
+  fi
+}
+
+stop_job() {
+  [ -n "$1" ] || return 0
+  pkill -TERM -P "$1" > /dev/null 2>&1 || true
+  kill "$1" > /dev/null 2>&1 || true
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+  stop_job "$images_pid"
+  stop_job "$integration_pid"
+  [ -z "$container" ] || docker rm -f "$container" > /dev/null 2>&1 || true
+  if [ "$inner_loop_started" = true ]; then
+    bash scripts/inner-loop.sh down || status=1
+  fi
+  rm -f "$images_log" "$integration_log"
+  exit "$status"
+}
+trap cleanup EXIT
 
 if [ -f pyproject.toml ]; then
   echo "Python workspace"
   uv sync --locked
   if docker_available; then
     images_log="$(mktemp)"
-    trap stop_background EXIT
     build_images > "$images_log" 2>&1 &
     images_pid=$!
+    if [ -f deploy/inner-loop/compose.yaml ]; then
+      install_sql_client_libraries
+      integration_log="$(mktemp)"
+      inner_loop_started=true
+      run_integration_tests > "$integration_log" 2>&1 &
+      integration_pid=$!
+    fi
   fi
   uv run ruff check .
   uv run ruff format --check .
@@ -70,13 +122,9 @@ if [ -f pyproject.toml ]; then
       exit "$images_status"
     fi
     grep -E '^[a-z-]+ image$|not pulled in advance' "$images_log" || true
-    rm -f "$images_log"
-    images_log=""
-    trap - EXIT
     for service in "${services[@]}"; do
       echo "$service image check"
       container=$(docker run -d --rm "critical-path-$service-ci")
-      trap 'docker rm -f "$container" > /dev/null 2>&1 || true' EXIT
       ready=false
       for _ in {1..20}; do
         if docker exec "$container" python -c \
@@ -90,7 +138,7 @@ if [ -f pyproject.toml ]; then
       "$ready"
       test "$(docker exec "$container" id -u)" -ne 0
       docker rm -f "$container" > /dev/null
-      trap - EXIT
+      container=""
     done
     echo "evaluation-runner image check"
     docker run --rm critical-path-evaluation-runner-ci python -m evaluation_runner --help
@@ -99,28 +147,16 @@ if [ -f pyproject.toml ]; then
     echo "Docker unavailable; service image checks skipped."
   fi
 
-  if [ -f deploy/inner-loop/compose.yaml ] && command -v docker > /dev/null 2>&1 &&
-    docker info > /dev/null 2>&1; then
-    missing=()
-    if command -v dpkg-query > /dev/null 2>&1; then
-      for package in libltdl7 libkrb5-3 libgssapi-krb5-2; do
-        if ! dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
-          missing+=("$package")
-        fi
-      done
+  if [ -n "$integration_pid" ]; then
+    echo "Integration tests"
+    integration_status=0
+    wait "$integration_pid" || integration_status=$?
+    integration_pid=""
+    cat "$integration_log"
+    if [ "$integration_status" -ne 0 ]; then
+      echo "The inner loop could not start or the integration tests failed." >&2
+      exit "$integration_status"
     fi
-    if [ "${#missing[@]}" -gt 0 ]; then
-      if [ "$(id -u)" -eq 0 ]; then
-        apt-get update
-        apt-get install -y "${missing[@]}"
-      else
-        sudo apt-get update
-        sudo apt-get install -y "${missing[@]}"
-      fi
-    fi
-    trap 'bash scripts/inner-loop.sh down' EXIT
-    bash scripts/inner-loop.sh up
-    INNER_LOOP_REQUIRED=1 uv run pytest -m integration -q
   else
     echo "Docker or inner-loop configuration unavailable; integration tests skipped."
   fi
