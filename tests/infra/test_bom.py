@@ -80,6 +80,8 @@ def test_image_digests_are_recorded_in_bill_of_materials(bom: dict[str, Any]) ->
         *ROOT.joinpath("deploy").rglob("*.yaml"),
         *ROOT.joinpath("infra").rglob("*.bicep"),
         *ROOT.joinpath("infra").rglob("*.bicepparam"),
+        ROOT / "src/services/Dockerfile",
+        ROOT / "tests/tier_a/Dockerfile",
     ]
     for path in files:
         for digest in re.findall(r"@sha256:([0-9a-fA-F]{64})", path.read_text(encoding="utf-8")):
