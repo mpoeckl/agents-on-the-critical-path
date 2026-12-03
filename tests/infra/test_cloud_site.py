@@ -250,13 +250,46 @@ def test_agent_pool_validation_and_secret_scope_are_required() -> None:
     assert "length(union(poolNames, poolNames)) == length(poolNames)" in main
     assert "cidrHost(checkedNodeSubnetPrefix, 4)" in main
     assert "checkedNodeSubnetPrefix = validNodeSubnetPrefix ? nodeSubnetPrefix : fail(" in main
-    assert "flatten(map(checkedPools" in main
+    assert "flatten(map(profilePools" in main
+    assert "profilePoolsValid ? checkedPools : fail(" in main
+    assert "empty(checkedPools)" in main
+    assert "checkedPools[0].name == 'gpu'" in main
+    assert "checkedPools[0].count == 1" in main
+    assert "contains(checkedPools[0].labels, 'critical-path/gpu=true')" in main
+    assert "contains(checkedPools[0].taints, 'nvidia.com/gpu=present:NoSchedule')" in main
+    assert "startsWith(label, 'critical-path/gpu=')" in main
+    assert "startsWith(taint, 'nvidia.com/gpu=')" in main
+    assert "modelServingReleasePath: profile == 'gpu' ? './model-serving-gpu'" in main
     assert "var joinSecretName = 'site-${checkedRun}-join'" in main
     assert "module agentNodes" in main
     assert "dependsOn: [\n    node\n  ]" in main
     assert "module joinSecretRole './secret-role.bicep' = {" in identities
     assert "secretName: 'site-${run}-join'" in identities
     assert "scope: resourceGroup(split(keyVaultId" in identities
+
+
+def test_gpu_parameters_match_lean_except_profile_and_pool(bicep: str) -> None:
+    def parameters(name: str) -> dict:
+        result = json.loads(build(bicep, "build-params", str(CLOUD / name), "--stdout"))
+        return json.loads(result["parametersJson"])["parameters"]
+
+    lean = parameters("test.bicepparam")
+    gpu = parameters("gpu.bicepparam")
+    assert gpu.pop("profile") == {"value": "gpu"}
+    assert lean.pop("profile") == {"value": "lean"}
+    assert lean.pop("agentPools") == {"value": []}
+    assert gpu.pop("agentPools") == {
+        "value": [
+            {
+                "name": "gpu",
+                "count": 1,
+                "size": "Standard_NC24ads_A100_v4",
+                "labels": ["critical-path/gpu=true"],
+                "taints": ["nvidia.com/gpu=present:NoSchedule"],
+            }
+        ]
+    }
+    assert gpu == lean
 
 
 def test_agent_markers_match_live_renderer(bicep: str) -> None:

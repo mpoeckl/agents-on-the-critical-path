@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-reasoning
+  namespace: model-serving
+spec:
+  template:
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector:
+        $patch: replace
+        ${SITE_NODE_POOL_LABELS_GPU_KEY}: ${SITE_NODE_POOL_LABELS_GPU_VALUE}
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Equal
+          value: present
+          effect: NoSchedule
+      volumes:
+        - name: model-weights
+          persistentVolumeClaim:
+            claimName: model-weights-gpu
+      containers:
+        - name: vllm
+          image: ${SITE_REGISTRY}/thirdparty/vllm-openai@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          env:
+            - name: VLLM_CPU_KVCACHE_SPACE
+              $patch: delete
+            - name: VLLM_CPU_OMP_THREADS_BIND
+              $patch: delete
+            - name: OMP_NUM_THREADS
+              $patch: delete

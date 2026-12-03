@@ -182,11 +182,12 @@ site_load_stack_settings() {
 
 site_build_parameters() {
   local configure="$1" issuer="$2" release_json="$3" path="$4"
+  local parameter_file="${5:-infra/sites/cloud/test.bicepparam}"
   CP_CONFIGURE_CLUSTER="$configure"
   CP_OIDC_ISSUER_URL="$issuer"
   CP_RELEASE_JSON="$release_json"
   export CP_CONFIGURE_CLUSTER CP_OIDC_ISSUER_URL CP_RELEASE_JSON
-  if ! bicep build-params infra/sites/cloud/test.bicepparam --stdout |
+  if ! bicep build-params "$parameter_file" --stdout |
     jq -er '.parametersJson | select(type == "string" and length > 0)' >"$path"; then
     echo "Unable to compile the cloud-site parameter file."
     return 1

@@ -518,8 +518,17 @@ if name == "curl":
         output.write_text(manifest)
     else: output.write_text("download")
 elif name == "gpg":
-    if "--show-keys" in args: print("fpr:::::::::BC528686B50D79E339D3721CEB3E94ADBE1229CF:")
+    if "--show-keys" in args:
+        if args[-1].endswith("nvidia.asc"):
+            print("pub:::::::::")
+            print("fpr:::::::::" + os.environ.get(
+                "NVIDIA_FINGERPRINT", "C95B321B61E88C1809C4F759DDCAE044F796ECB0"
+            ) + ":")
+        else: print("fpr:::::::::BC528686B50D79E339D3721CEB3E94ADBE1229CF:")
     else: print("key")
+elif name == "modinfo": print(os.environ.get("NVIDIA_MODULE_VERSION", "580.173.02"))
+elif name == "nvidia-smi":
+    print(os.environ.get("NVIDIA_GPUS", "GPU 0: private-device (UUID: private-uuid)"))
 elif name == "sha256sum":
     sys.stdin.read()
     counter = state / "checksum-count"
@@ -567,6 +576,9 @@ else: print("suppressed-output")
         "tar",
         "getent",
         "timeout",
+        "modinfo",
+        "modprobe",
+        "nvidia-smi",
     ):
         (fakebin / name).symlink_to(command)
     env = os.environ | {
@@ -581,7 +593,7 @@ else: print("suppressed-output")
 
 def run_boot(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
-        ["/bin/bash", str(SOURCE / "first-boot.sh")],
+        ["/bin/bash", env.get("FIRST_BOOT_SCRIPT", str(SOURCE / "first-boot.sh"))],
         env=env,
         text=True,
         capture_output=True,
@@ -649,14 +661,25 @@ def set_node_values(root: Path, values: dict[str, str]) -> None:
     settings.write_text(content)
 
 
+def use_rendered_agent(root: Path, env: dict[str, str]) -> None:
+    result = render(SOURCE / "render.sh", SETTINGS | {"SITE_NODE_ROLE": "agent"})
+    assert result.returncode == 0, result.stderr
+    files = yaml.safe_load(result.stdout)["write_files"]
+    content = next(f["content"] for f in files if f["path"].endswith("first-boot.sh"))
+    script = root / "opt/critical-path/first-boot.sh"
+    script.write_text(content, encoding="utf-8")
+    env["FIRST_BOOT_SCRIPT"] = str(script)
+
+
 def test_agent_joins_without_server_only_steps(boot_node: tuple[Path, dict[str, str]]) -> None:
     root, env = boot_node
+    use_rendered_agent(root, env)
     set_node_values(
         root,
         {
             "__K3S_ROLE__": "agent",
             "__K3S_EXPECTED_NODES__": "2",
-            "__K3S_NODE_LABELS__": "critical-path/gpu=true",
+            "__K3S_NODE_LABELS__": "critical-path/app=true",
             "__K3S_NODE_TAINTS__": "gpu=true:NoSchedule",
             "__K3S_TOKEN_SECRET__": "site-r123abc-join",
         },
@@ -665,6 +688,7 @@ def test_agent_joins_without_server_only_steps(boot_node: tuple[Path, dict[str, 
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "first-boot: done" in result.stdout
     assert "first-boot: wait-server started\nfirst-boot: wait-server ok\n" in result.stdout
+    assert "first-boot: gpu-driver" not in result.stdout
     assert all(f"first-boot: {step}" not in result.stdout for step in ("calico", "arc", "secrets"))
     assert env["FAKE_VALUE"] not in result.stdout + result.stderr
     config_path = root / "etc/rancher/k3s/config.yaml"
@@ -672,7 +696,7 @@ def test_agent_joins_without_server_only_steps(boot_node: tuple[Path, dict[str, 
     assert config == {
         "server": "https://10.44.0.4:6443",
         "token": env["FAKE_VALUE"],
-        "node-label": ["critical-path/gpu=true"],
+        "node-label": ["critical-path/app=true"],
         "node-taint": ["gpu=true:NoSchedule"],
     }
     assert config_path.stat().st_mode & 0o777 == 0o600
@@ -690,6 +714,99 @@ def test_agent_joins_without_server_only_steps(boot_node: tuple[Path, dict[str, 
     assert "tigera-operator.yaml" not in commands
     assert "operator-crds.yaml" not in commands
     assert "k3s-airgap-images" in commands
+
+
+def test_gpu_agent_installs_pinned_driver_before_k3s(
+    boot_node: tuple[Path, dict[str, str]],
+) -> None:
+    root, env = boot_node
+    use_rendered_agent(root, env)
+    set_node_values(
+        root,
+        {
+            "__K3S_ROLE__": "agent",
+            "__K3S_EXPECTED_NODES__": "2",
+            "__K3S_NODE_LABELS__": "critical-path/app=true,critical-path/gpu=true",
+            "__K3S_NODE_TAINTS__": "nvidia.com/gpu=present:NoSchedule",
+        },
+    )
+    env["NVIDIA_GPUS"] = "GPU 0: private-device (UUID: private-uuid)\nGPU 1: other-device"
+    result = run_boot(env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (
+        "first-boot: wait-server ok\n"
+        "first-boot: gpu-driver started\n"
+        "first-boot: gpu-driver gpus=2\n"
+        "first-boot: gpu-driver ok\n"
+        "first-boot: k3s started\n"
+    ) in result.stdout
+    assert "private-device" not in result.stdout + result.stderr
+    assert "private-uuid" not in result.stdout + result.stderr
+    commands = [
+        json.loads(line)
+        for line in Path(env["FAKE_BOOT_STATE"]).joinpath("commands").read_text().splitlines()
+    ]
+    install = next(
+        command for command in commands if "nvidia-container-toolkit=1.20.2-1" in command
+    )
+    assert install[:5] == [
+        "apt-get",
+        "install",
+        "-y",
+        "--no-install-recommends",
+        f"linux-modules-nvidia-580-server-{os.uname().release}",
+    ]
+    assert install[5:] == [
+        "nvidia-utils-580-server=580.173.02-0ubuntu0.24.04.1",
+        "nvidia-compute-utils-580-server=580.173.02-0ubuntu0.24.04.1",
+        "libnvidia-compute-580-server=580.173.02-0ubuntu0.24.04.1",
+        "nvidia-container-toolkit=1.20.2-1",
+        "nvidia-container-toolkit-base=1.20.2-1",
+        "libnvidia-container-tools=1.20.2-1",
+        "libnvidia-container1=1.20.2-1",
+    ]
+    assert commands.index(install) < commands.index(["modprobe", "nvidia"])
+    assert commands.index(["modprobe", "nvidia"]) < commands.index(
+        ["modinfo", "-F", "version", "nvidia"]
+    )
+    assert commands.index(["modinfo", "-F", "version", "nvidia"]) < commands.index(
+        ["nvidia-smi", "-L"]
+    )
+    assert commands.index(["nvidia-smi", "-L"]) < commands.index(
+        ["systemctl", "start", "--no-block", "k3s-agent.service"]
+    )
+    key = root / "usr/share/keyrings/nvidia-container-toolkit-keyring.gpg"
+    assert key.stat().st_mode & 0o777 == 0o644
+    source = (root / "etc/apt/sources.list.d/nvidia-container-toolkit.list").read_text()
+    assert source == (
+        "deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] "
+        "https://nvidia.github.io/libnvidia-container/stable/deb/amd64 /\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("NVIDIA_FINGERPRINT", "wrong"),
+        ("NVIDIA_MODULE_VERSION", "wrong"),
+        ("NVIDIA_GPUS", ""),
+    ],
+)
+def test_gpu_agent_fails_closed(
+    boot_node: tuple[Path, dict[str, str]], variable: str, value: str
+) -> None:
+    root, env = boot_node
+    use_rendered_agent(root, env)
+    set_node_values(
+        root, {"__K3S_ROLE__": "agent", "__K3S_NODE_LABELS__": "critical-path/gpu=true"}
+    )
+    env[variable] = value
+    result = run_boot(env)
+    assert result.returncode != 0
+    assert result.stdout.endswith("first-boot: gpu-driver failed\n")
+    assert "first-boot: k3s started" not in result.stdout
+    if variable == "NVIDIA_FINGERPRINT":
+        assert not (root / "usr/share/keyrings/nvidia-container-toolkit-keyring.gpg").exists()
 
 
 def test_agent_without_join_secret_fails_closed(boot_node: tuple[Path, dict[str, str]]) -> None:

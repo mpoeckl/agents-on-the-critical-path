@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: model-weights-gpu
+  namespace: model-serving
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ${SITE_STORAGE_CLASS}
+  resources:
+    requests:
+      storage: 8Gi
