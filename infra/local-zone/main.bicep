@@ -20,6 +20,8 @@ param releasePublicKey string
 param applicationNamespaces array
 @description('Additional post-build variables keyed by on-demand namespace releases.')
 param extraNamespaceVariables object = {}
+@description('Release artefact tags overridden for selected application namespaces.')
+param releaseArtefactOverrides object = {}
 @description('Release path for the model-serving namespace.')
 param modelServingReleasePath string = './model-serving'
 @description('Namespaces whose ContainerLogV2 records are collected.')
@@ -70,6 +72,10 @@ var releaseDigestInvalid = !empty(releaseDigest) ? !isValidDigest(releaseDigest)
 var checkedReleaseArtefact = releaseDigestInvalid
   ? fail('releaseArtefact.digest must be sha256 followed by 64 hexadecimal characters')
   : releaseArtefact
+var invalidReleaseArtefactOverrides = filter(items(releaseArtefactOverrides), entry => !contains(checkedApplicationNamespaces, entry.key) || length(entry.value) != 1 || empty(entry.value.tag ?? ''))
+var checkedReleaseArtefactOverrides = empty(invalidReleaseArtefactOverrides)
+  ? releaseArtefactOverrides
+  : fail('releaseArtefactOverrides must map application namespaces to an object containing only a non-empty tag')
 
 module extensions './modules/extensions.bicep' = {
   name: 'localZoneExtensions'
@@ -94,6 +100,7 @@ module fluxConfigurations './modules/flux-configurations.bicep' = {
     releasePublicKey: releasePublicKey
     applicationNamespaces: checkedApplicationNamespaces
     extraNamespaceVariables: extraNamespaceVariables
+    releaseArtefactOverrides: checkedReleaseArtefactOverrides
     modelServingReleasePath: modelServingReleasePath
   }
 }

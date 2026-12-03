@@ -16,43 +16,6 @@ tier_new_run_id() {
   printf 't%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 }
 
-tier_read_release() {
-  local configurations
-  configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
-    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
-    --only-show-errors 2>/dev/null)" || return 1
-  jq -ce '
-    def config($name):
-      [.[] | select(.name == $name)] |
-      if length == 1 then .[0] else error("release configuration missing") end;
-    def properties: .properties // .;
-    def repository: properties.ociRepository // error("OCI source missing");
-    def artifact:
-      . as $reference |
-      if ($reference.digest | type == "string" and length > 0) then
-        {tag: ($reference.tag // "release"), digest: $reference.digest}
-      elif ($reference.tag | type == "string" and length > 0) then
-        {tag: $reference.tag}
-      else error("OCI reference missing") end;
-    (config("platform") | repository) as $platform |
-    (config("release-workflow-host") | repository) as $release |
-    {
-      platformRepository: $platform.url,
-      releaseRepository: $release.url,
-      platformArtefact: ($platform.repositoryRef | artifact),
-      releaseArtefact: ($release.repositoryRef | artifact),
-      platformPublicKey: $platform.verify.verificationConfig["cosign.pub"],
-      releasePublicKey: $release.verify.verificationConfig["cosign.pub"]
-    }
-    | select(
-        (.platformRepository | type == "string" and startswith("oci://")) and
-        (.releaseRepository | type == "string" and startswith("oci://")) and
-        (.platformPublicKey | type == "string" and length > 0) and
-        (.releasePublicKey | type == "string" and length > 0)
-      )
-  ' <<<"$configurations"
-}
-
 tier_configuration_terminal() {
   local resource
   resource="$(az k8s-configuration flux show --cluster-name "$(site_cluster_name)" \
@@ -192,7 +155,7 @@ main() {
     return 1
   }
   site_load_stack_settings || return 1
-  TIER_RELEASE_JSON="$(tier_read_release)" || {
+  TIER_RELEASE_JSON="$(site_read_release)" || {
     echo "The release configuration could not be read."
     return 1
   }

@@ -22,6 +22,7 @@ EXPECTED_PARAMETERS = {
     "releasePublicKey",
     "applicationNamespaces",
     "extraNamespaceVariables",
+    "releaseArtefactOverrides",
     "modelServingReleasePath",
     "containerLogNamespaces",
     "logAnalyticsWorkspaceId",
@@ -177,10 +178,12 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
     assert {name for name, definition in parameters.items() if "defaultValue" in definition} == {
         "policyExcludedNamespaces",
         "extraNamespaceVariables",
+        "releaseArtefactOverrides",
         "modelServingReleasePath",
     }
     assert parameters["policyExcludedNamespaces"]["defaultValue"] == EXPECTED_POLICY_EXCLUSIONS
     assert parameters["extraNamespaceVariables"]["defaultValue"] == {}
+    assert parameters["releaseArtefactOverrides"]["defaultValue"] == {}
     assert parameters["modelServingReleasePath"]["defaultValue"] == "./model-serving"
 
     missing = template["variables"]["checkedApplicationNamespaces"]
@@ -229,7 +232,9 @@ def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
 
 
 def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
-    resources: list[dict[str, Any]], example_parameters: dict[str, Any]
+    template: dict[str, Any],
+    resources: list[dict[str, Any]],
+    example_parameters: dict[str, Any],
 ) -> None:
     platform = _one_resource(
         resources, "Microsoft.KubernetesConfiguration/fluxConfigurations", "platform"
@@ -268,9 +273,14 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
         "verificationConfig": {"cosign.pub": "[parameters('releasePublicKey')]"},
     }
     assert release["properties"]["ociRepository"]["repositoryRef"] == (
-        "[if(empty(variables('releaseDigest')), createObject('tag', "
-        "parameters('releaseArtefact').tag), createObject('digest', variables('releaseDigest')))]"
+        "[if(contains(parameters('releaseArtefactOverrides'), "
+        "variables('releaseNamespaces')[copyIndex()]), createObject('tag', "
+        "parameters('releaseArtefactOverrides')[variables('releaseNamespaces')[copyIndex()]].tag), "
+        "if(empty(variables('releaseDigest')), createObject('tag', "
+        "parameters('releaseArtefact').tag), createObject('digest', variables('releaseDigest'))))]"
     )
+    assert "parameters('releaseArtefactOverrides')" in str(template["variables"])
+    assert "application namespaces" in str(template["variables"]["checkedReleaseArtefactOverrides"])
     assert release["dependsOn"] == ["platform"]
     path = release["properties"]["kustomizations"]["workload"]["path"]
     assert "model-serving" in path and "modelServingReleasePath" in path

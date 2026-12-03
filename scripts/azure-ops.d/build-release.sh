@@ -170,7 +170,8 @@ main() {
     all(.scan[]; type == "array" and length == 5 and all(.[]; type == "number")) and
     ((.images | keys) == (.scan | keys)) and
     (.platformArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
-    (.releaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$"))
+    (.releaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
+    (.invalidReleaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$"))
   ' <<<"$summary" >/dev/null || {
     printf '%s\n' "$guest" | redacted_tail
     cp_fail "Release build returned an invalid summary."
@@ -195,7 +196,8 @@ main() {
   printf '\n| Artefact | Tag | Digest |\n| --- | --- | --- |\n'
   jq -r '
     "| platform | '"$version"' | \(.platformArtefact) |",
-    "| release | '"$version"' | \(.releaseArtefact) |"
+    "| release | '"$version"' | \(.releaseArtefact) |",
+    "| release (invalid signature) | '"$version"'-invalid | \(.invalidReleaseArtefact) |"
   ' <<<"$summary"
 }
 

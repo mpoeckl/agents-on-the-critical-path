@@ -107,6 +107,7 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
                         "args": args,
                         "fail": os.environ.get("FAKE_FAIL_TOOL"),
                         "vulnerability": os.environ.get("FAKE_VULNERABILITY"),
+                        "cosign_password": os.environ.get("COSIGN_PASSWORD"),
                         "cwd": os.getcwd(),
                         "docker_config": docker_config,
                         "docker_config_mode": docker_config_mode,
@@ -178,6 +179,45 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
         if name == "cosign":
             if args[0] == "public-key":
                 print(os.environ["FAKE_PUBLIC_KEY"], end="")
+            elif args[0] == "generate-key-pair":
+                if args[1] != "--output-key-prefix" or len(args) != 3:
+                    raise SystemExit("unknown cosign generate-key-pair option")
+                if os.environ.get("COSIGN_PASSWORD") != "":
+                    raise SystemExit("COSIGN_PASSWORD must be empty")
+                prefix = Path(args[args.index("--output-key-prefix") + 1])
+                prefix.with_suffix(".key").write_text("private", encoding="utf-8")
+                prefix.with_suffix(".pub").write_text("public", encoding="utf-8")
+                Path(os.environ["FAKE_CAPTURE_KEY"]).write_text(
+                    json.dumps(
+                        {
+                            "path": str(prefix.parent),
+                            "mode": prefix.parent.stat().st_mode & 0o777,
+                        }
+                    )
+                )
+                if os.environ.get("FAKE_FAIL_INVALID_SIGN") == "generate":
+                    raise SystemExit(1)
+            elif args[0] == "sign" and "--key" in args and "invalid-key" in args[
+                args.index("--key") + 1
+            ]:
+                allowed = {
+                    "--yes",
+                    "--use-signing-config=false",
+                    "--new-bundle-format=false",
+                    "--tlog-upload=false",
+                    "--key",
+                    args[args.index("--key") + 1],
+                }
+                if any(arg.startswith("-") and arg not in allowed for arg in args):
+                    raise SystemExit("unknown cosign sign option")
+                if os.environ.get("COSIGN_PASSWORD") != "":
+                    raise SystemExit("COSIGN_PASSWORD must be empty")
+                key = Path(args[args.index("--key") + 1])
+                Path(os.environ["FAKE_CAPTURE_KEY"]).write_text(
+                    json.dumps({"path": str(key.parent), "mode": key.parent.stat().st_mode & 0o777})
+                )
+                if os.environ.get("FAKE_FAIL_INVALID_SIGN") == "sign":
+                    raise SystemExit(1)
             raise SystemExit(0)
         if name == "az":
             if any("expose-token" in arg for arg in args):
@@ -186,7 +226,13 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
         if name == "flux":
             reference = args[2]
             destination = Path(os.environ["FAKE_CAPTURE"])
-            target = destination / ("platform" if "/platform:" in reference else "release")
+            target = destination / (
+                "platform"
+                if "/platform:" in reference
+                else "invalid-release"
+                if reference.endswith("-invalid")
+                else "release"
+            )
             source_path = Path(
                 next(value.split("=", 1)[1] for value in args if value.startswith("--path="))
             )
@@ -233,6 +279,7 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
             "FAKE_COMMIT": COMMIT,
             "FAKE_LOG": str(log),
             "FAKE_CAPTURE": str(capture),
+            "FAKE_CAPTURE_KEY": str(tmp_path / "generated-key-directory"),
             "FAKE_REGISTRY": REGISTRY,
             "FAKE_PUBLIC_KEY": PUBLIC_KEY,
             "REAL_KUSTOMIZE": require_tool("kustomize"),
@@ -317,6 +364,8 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     }
     assert summary["platformArtefact"]["digest"].startswith("sha256:")
     assert summary["releaseArtefact"]["digest"].startswith("sha256:")
+    assert summary["invalidReleaseArtefact"]["tag"] == f"{VERSION}-invalid"
+    assert summary["invalidReleaseArtefact"]["digest"].startswith("sha256:")
     summary_push = next(
         call
         for call in _calls(release_environment)
@@ -328,6 +377,55 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     assert receipt["scan"]["workflow-host"] == [0, 120, 240, 110, 0]
     assert receipt["platformArtefact"] == summary["platformArtefact"]["digest"]
     assert receipt["releaseArtefact"] == summary["releaseArtefact"]["digest"]
+    assert receipt["invalidReleaseArtefact"] == summary["invalidReleaseArtefact"]["digest"]
+    invalid_push = next(
+        call
+        for call in _calls(release_environment)
+        if call["tool"] == "flux"
+        and call["args"][0:2] == ["push", "artifact"]
+        and call["args"][2].endswith(f":{VERSION}-invalid")
+    )
+    assert (
+        "--source=https://github.com/mpoeckl/agents-on-the-critical-path.git"
+        in invalid_push["args"]
+    )
+    assert "--revision=" + COMMIT in invalid_push["args"]
+    invalid_marker = yaml.safe_load(
+        (
+            release_environment["capture"] / "invalid-release/release-check/resources.yaml"
+        ).read_text()
+    )
+    assert invalid_marker["data"]["version"] == f"{VERSION}-invalid"
+    invalid_calls = [
+        call
+        for call in _calls(release_environment)
+        if call["tool"] == "cosign"
+        and call["args"][0] in {"generate-key-pair", "sign"}
+        and ("invalid-key" in " ".join(call["args"]) or call["args"][0] == "generate-key-pair")
+    ]
+    assert any(
+        call["args"][0] == "generate-key-pair" and call["cosign_password"] == ""
+        for call in invalid_calls
+    )
+    assert any(
+        call["args"][0] == "sign"
+        and call["cosign_password"] == ""
+        and all(
+            flag in call["args"]
+            for flag in (
+                "--use-signing-config=false",
+                "--new-bundle-format=false",
+                "--tlog-upload=false",
+            )
+        )
+        for call in invalid_calls
+    )
+    key_directory = Path(release_environment["env"]["FAKE_CAPTURE_KEY"])
+    key_info = json.loads(key_directory.read_text())
+    assert key_info["mode"] == 0o700
+    key_directory = Path(key_info["path"])
+    assert not key_directory.exists()
+    assert not key_directory.parent.exists()
     assert all(len(line.encode()) < 3500 for line in result.stdout.splitlines())
 
     calls = _calls(release_environment)
@@ -425,11 +523,10 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     )
     for namespace in namespaces | overlay_namespaces:
         assert (release / namespace / "kustomization.yaml").is_file()
-    for namespace in {"release-check"}:
-        assert (
-            yaml.safe_load((release / namespace / "kustomization.yaml").read_text())["resources"]
-            == []
-        )
+    marker = yaml.safe_load((release / "release-check/resources.yaml").read_text())
+    assert marker["kind"] == "ConfigMap"
+    assert marker["metadata"]["name"] == "release-marker"
+    assert marker["data"]["version"] == VERSION
     tier_a = list(
         yaml.safe_load_all((release / "tier-a-tests/resources.yaml").read_text(encoding="utf-8"))
     )
@@ -444,7 +541,6 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     provisioning = next(item for item in local_data if item and item.get("kind") == "Job")
     pod_annotations = provisioning["spec"]["template"]["metadata"]["annotations"]
     assert pod_annotations["critical-path/release"] == VERSION
-
     references = {
         container["image"]
         for document in local_data
@@ -469,6 +565,21 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
         for image in references
         if "/thirdparty/" in image or image.rsplit("/", 1)[-1].split("@")[0] in UNITS
     )
+
+
+def test_prepare_release_requires_one_unreleased_marker(
+    release_environment: dict[str, Any],
+) -> None:
+    marker = (
+        release_environment["source"] / "deploy/overlays/cloud/release-check/release-marker.yaml"
+    )
+    marker.write_text(
+        marker.read_text(encoding="utf-8") + "  version: unreleased\n", encoding="utf-8"
+    )
+    result = _run_build(release_environment)
+    assert result.returncode != 0
+    assert result.stdout.splitlines()[-1] == "build-release: prepare release artefact failed"
+    assert not (release_environment["capture"] / "summary.json").exists()
 
 
 def test_fixable_critical_vulnerability_requires_a_current_reasoned_exception(
@@ -524,6 +635,21 @@ def test_failed_build_step_has_no_summary_and_twelve_images_fit(
     assert all(len(line.encode()) < 3500 for line in result.stdout.splitlines())
 
 
+@pytest.mark.parametrize("failure", ["generate", "sign"])
+def test_invalid_release_signing_key_is_removed_after_failure(
+    release_environment: dict[str, Any], failure: str
+) -> None:
+    release_environment["env"]["FAKE_FAIL_INVALID_SIGN"] = failure
+    result = _run_build(release_environment)
+    assert result.returncode != 0
+    assert result.stdout.splitlines()[-1] == "build-release: invalid release artefact failed"
+    key_directory = Path(release_environment["env"]["FAKE_CAPTURE_KEY"])
+    key_info = json.loads(key_directory.read_text())
+    assert key_info["mode"] == 0o700
+    assert not Path(key_info["path"]).exists()
+    assert not Path(key_info["path"]).parent.exists()
+
+
 def test_failed_step_prints_its_last_lines_without_tokens(
     release_environment: dict[str, Any],
 ) -> None:
@@ -576,6 +702,7 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
         "releaseRepository",
         "platformArtefact",
         "releaseArtefact",
+        "invalidReleaseArtefact",
         "platformPublicKey",
         "releasePublicKey",
     }
@@ -665,6 +792,9 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                             "AZ_RECEIPT_PLATFORM_DIGEST", "sha256:" + "b" * 64
                         ),
                         "releaseArtefact": "sha256:" + "c" * 64,
+                        "invalidReleaseArtefact": os.environ.get(
+                            "AZ_RECEIPT_INVALID_RELEASE_DIGEST", "sha256:" + "d" * 64
+                        ),
                     }
                     if os.environ.get("AZ_BUILD_STEP_FAILURE") == "1":
                         stdout = (
@@ -749,6 +879,7 @@ def test_build_release_command_passes_parameters_and_prints_tables_without_ident
         "| Image | Digest reference | Critical | High | Medium | Low | Unknown |" in result.stdout
     )
     assert "| Artefact | Tag | Digest |" in result.stdout
+    assert f"| release (invalid signature) | {VERSION}-invalid | sha256:" in result.stdout
     assert f"Version: {VERSION}" in result.stdout
     assert "11111111-2222-3333-4444-555555555555" not in result.stdout
     assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, re.IGNORECASE)
@@ -782,6 +913,7 @@ def test_build_release_command_passes_parameters_and_prints_tables_without_ident
         ("AZ_RECEIPT_VERSION", "7654321-42"),
         ("AZ_RECEIPT_COMMIT", "fedcba9876543210fedcba9876543210fedcba98"),
         ("AZ_RECEIPT_PLATFORM_DIGEST", "not-a-digest"),
+        ("AZ_RECEIPT_INVALID_RELEASE_DIGEST", "not-a-digest"),
     ],
 )
 def test_build_release_command_refuses_wrong_receipt(
