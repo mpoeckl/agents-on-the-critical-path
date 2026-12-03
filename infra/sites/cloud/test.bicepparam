@@ -19,11 +19,12 @@ param registryId = readEnvironmentVariable('CP_REGISTRY_ID', '')
 param registryLoginServer = readEnvironmentVariable('CP_REGISTRY_LOGIN_SERVER', '')
 param pullTokenName = readEnvironmentVariable('CP_PULL_TOKEN_NAME', '')
 param nodeSize = 'Standard_D8s_v6'
+param agentPools = []
 param nodeImage = {
   publisher: 'Canonical'
   offer: 'ubuntu-24_04-lts'
   sku: 'server'
-  version: '24.04.202411150'
+  version: '24.04.202611301'
 }
 param customData = readEnvironmentVariable('CP_CUSTOM_DATA', '')
 param identityMode = readEnvironmentVariable('CP_IDENTITY_MODE', 'workload-identity')

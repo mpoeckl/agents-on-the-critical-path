@@ -25,7 +25,9 @@ site stack is deploying. It requires the first-boot renderer from M6-13b at
 
 The command deploys in two phases:
 
-1. Create the network, identities and node with cluster configuration disabled.
+1. Write a random join token as `site-<run>-join` in the platform Key Vault
+   through Azure Resource Manager. It expires after one day. Create the network,
+   identities and nodes with cluster configuration disabled.
    The node's first boot connects K3s to Azure Arc. The command waits up to 30
    minutes for the connected cluster to report `Connected`. In workload
    identity mode it then reads the cluster's OIDC issuer URL.
@@ -55,12 +57,24 @@ orphaned `layer=site` Arc-connected clusters without a stack. `/azure sweep
 --all` selects every `cp-site-*` stack. The site-up command performs the stale
 sweep before creating a new run.
 
+Neither `site-down` nor `sweep` deletes the join secret; it is left to expire.
+On a retry of an existing run, `site-up` retains its unexpired join secret so
+that it still matches the running server. If the secret is missing or expired,
+remove the run before creating it again.
+
+`/azure site-whatif lean` compiles the same site parameters for the placeholder
+run `r000000` and reports counts by resource type and change type. It does not
+write a join secret or deploy resources. The persistent platform and cloud-zone
+stacks must already have outputs. The `fidelity` and `gpu` profiles are not yet
+available.
+
 ## Identities and permissions
 
 | Identity | Permission | Scope |
 | --- | --- | --- |
 | `id-cp-site-<run>` | Kubernetes Cluster - Azure Arc Onboarding | Site resource group |
 | `id-cp-site-<run>` | Key Vault Secrets User | `registry-pull-password` secret in the platform Key Vault |
+| `id-cp-site-<run>` | Key Vault Secrets User | `site-<run>-join` secret in the platform Key Vault |
 | `id-cp-site-<run>` in certificate mode | Key Vault Secrets User | `exchange-certificate` secret in the platform Key Vault |
 | `id-cp-gateway-<run>` in workload identity mode, or the supplied gateway application in certificate mode | Azure Service Bus Data Sender for each `l2c-` queue | Individual Service Bus queue |
 | Same gateway identity | Azure Service Bus Data Receiver for each `c2l-` queue | Individual Service Bus queue |
@@ -104,19 +118,29 @@ is declared for contract compatibility, but no GPU node is deployed.
 
 ## Network and first boot
 
+The `agentPools` parameter describes additional nodes by pool name, count,
+size, Kubernetes labels and taints. Pool names are lower-case alphanumeric,
+begin with a letter and have at most eight characters; each pool has zero to
+five nodes. The `lean` parameter file has no agent pools. The later `gpu` and
+`fidelity` profiles will supply their own pools.
+
 The node subnet has no default outbound access. The subnet NSG permits traffic
 within the site CIDR, denies inbound traffic from the internet and other
 peered virtual networks, and sends outbound traffic through the NAT gateway.
 The outbound `kill-switch` rule has priority 100 and allows traffic to
 `privateEndpointPrefix`. The link-failure verification can change this rule's
 access to `Deny` to block new exchange connections.
+The server receives the fifth address of the node subnet as a static private
+IP; agents use it to reach the K3s API and depend on the server deployment.
 
 The first-boot renderer receives only these settings as `SITE_*` environment
 variables: `SITE_RUN`, `SITE_CLUSTER_NAME`, `SITE_RESOURCE_GROUP`,
 `SITE_LOCATION`, `SITE_SUBSCRIPTION_ID`, `SITE_TENANT_ID`, `SITE_REGISTRY`,
 `SITE_REGISTRY_TOKEN`, `SITE_KEY_VAULT_NAME`, `SITE_REGISTRY_SECRET`,
 `SITE_IDENTITY_MODE`, `SITE_EXCHANGE_CERTIFICATE_SECRET`,
-`SITE_NODE_LABELS`, `SITE_SQL_ENDPOINT`, `SITE_EXCHANGE_NAMESPACE`,
+`SITE_NODE_LABELS`, `SITE_NODE_ROLE`, `SITE_SERVER_ADDRESS`, `SITE_NODE_SUBNET_PREFIX`,
+`SITE_NODE_COUNT`, `SITE_NODE_POOL_LABELS`, `SITE_NODE_POOL_TAINTS`,
+`SITE_JOIN_SECRET`, `SITE_SQL_ENDPOINT`, `SITE_EXCHANGE_NAMESPACE`,
 `SITE_PRIVATE_ENDPOINT_PREFIX`, `SITE_GATEWAY_CLIENT_ID` and
 `SITE_GATEWAY_TENANT_ID`. The gateway IDs are empty in workload identity mode.
 The registry token value is its Key Vault secret name, not a credential. The

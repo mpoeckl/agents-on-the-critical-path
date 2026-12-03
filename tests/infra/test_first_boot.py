@@ -30,6 +30,31 @@ SETTINGS = {
     "SITE_PRIVATE_ENDPOINT_PREFIX": "10.40.0.0/24",
     "SITE_GATEWAY_CLIENT_ID": "",
     "SITE_GATEWAY_TENANT_ID": "",
+    "SITE_NODE_ROLE": "server",
+    "SITE_SERVER_ADDRESS": "10.44.0.4",
+    "SITE_NODE_COUNT": "1",
+    "SITE_NODE_SUBNET_PREFIX": "10.44.0.0/24",
+    "SITE_NODE_POOL_LABELS": "",
+    "SITE_NODE_POOL_TAINTS": "",
+    "SITE_JOIN_SECRET": "site-r123abc-join",
+}
+NODE_VALUES = {
+    "__K3S_ROLE__": "server",
+    "__K3S_SERVER_ADDRESS__": "10.44.0.4",
+    "__K3S_EXPECTED_NODES__": "1",
+    "__K3S_NODE_SUBNET_PREFIX__": "10.44.0.0/24",
+    "__K3S_NODE_LABELS__": "",
+    "__K3S_NODE_TAINTS__": "",
+    "__K3S_TOKEN_SECRET__": "site-r123abc-join",
+}
+NODE_NAMES = {
+    "__K3S_ROLE__": "SITE_NODE_ROLE",
+    "__K3S_SERVER_ADDRESS__": "SITE_SERVER_ADDRESS",
+    "__K3S_EXPECTED_NODES__": "SITE_NODE_COUNT",
+    "__K3S_NODE_SUBNET_PREFIX__": "SITE_NODE_SUBNET_PREFIX",
+    "__K3S_NODE_LABELS__": "SITE_NODE_POOL_LABELS",
+    "__K3S_NODE_TAINTS__": "SITE_NODE_POOL_TAINTS",
+    "__K3S_TOKEN_SECRET__": "SITE_JOIN_SECRET",
 }
 
 
@@ -38,7 +63,11 @@ def renderer(tmp_path: Path) -> Path:
     for name in ("render.sh", "cloud-init.yaml"):
         shutil.copy(SOURCE / name, tmp_path / name)
     for name in ("first-boot.sh", "site-secrets.sh"):
-        (tmp_path / name).write_text(f"#!/bin/bash\n# {name}\n", encoding="utf-8")
+        script = "#!/bin/bash\n"
+        if name == "first-boot.sh":
+            script += "# BEGIN SERVER ONLY\nserver-only\n# END SERVER ONLY\n"
+            script += "# BEGIN SERVER TOOLS\nserver-tools\n# END SERVER TOOLS\n"
+        (tmp_path / name).write_text(script + f"# {name}\n", encoding="utf-8")
     return tmp_path / "render.sh"
 
 
@@ -47,6 +76,16 @@ def render(renderer: Path, settings: dict[str, str]) -> subprocess.CompletedProc
     return subprocess.run(  # noqa: S603
         ["/bin/bash", str(renderer)], env=environment | settings, text=True, capture_output=True
     )
+
+
+def node_document(document: str, values: dict[str, str] | None = None) -> str:
+    for marker, value in (NODE_VALUES | (values or {})).items():
+        assert document.count(marker) == 1
+        document = document.replace(
+            f"{NODE_NAMES[marker]}='{NODE_VALUES[marker]}' # {marker}",
+            f"{NODE_NAMES[marker]}='{value}'",
+        )
+    return document
 
 
 @pytest.mark.parametrize("name", SETTINGS)
@@ -84,6 +123,17 @@ def test_missing_setting_is_refused_without_document(renderer: Path, name: str) 
         ("SITE_PRIVATE_ENDPOINT_PREFIX", "10.40.0.0/255.255.255.0"),
         ("SITE_GATEWAY_CLIENT_ID", "invalid"),
         ("SITE_GATEWAY_TENANT_ID", "invalid"),
+        ("SITE_NODE_ROLE", "unknown"),
+        ("SITE_SERVER_ADDRESS", "10.44.0.999"),
+        ("SITE_SERVER_ADDRESS", "10.45.0.4"),
+        ("SITE_SERVER_ADDRESS", "10.44.0.0"),
+        ("SITE_NODE_SUBNET_PREFIX", "10.44.0.1/24"),
+        ("SITE_NODE_COUNT", "0"),
+        ("SITE_NODE_POOL_LABELS", "bad..domain/name=true"),
+        ("SITE_NODE_POOL_TAINTS", "gpu=true:unknown"),
+        ("SITE_JOIN_SECRET", ""),
+        ("SITE_JOIN_SECRET", "site-r123abd-join"),
+        ("SITE_JOIN_SECRET", "bad-secret"),
     ],
 )
 def test_malformed_setting_is_refused_without_document(
@@ -117,6 +167,28 @@ def test_identical_settings_produce_identical_cloud_init(renderer: Path) -> None
     second = render(renderer, SETTINGS)
     assert first.returncode == second.returncode == 0
     assert first.stdout == second.stdout
+
+
+def test_renderer_accepts_agent_settings(renderer: Path) -> None:
+    settings = SETTINGS | {
+        "SITE_NODE_ROLE": "agent",
+        "SITE_NODE_COUNT": "2",
+        "SITE_NODE_POOL_LABELS": "critical-path/gpu=true",
+        "SITE_NODE_POOL_TAINTS": "gpu=true:NoSchedule",
+    }
+    result = render(renderer, settings)
+    assert result.returncode == 0, result.stderr
+    files = yaml.safe_load(result.stdout)["write_files"]
+    config = yaml.safe_load(next(f["content"] for f in files if f["path"].endswith("config.yaml")))
+    assert config == {
+        "server": "https://10.44.0.4:6443",
+        "node-label": ["critical-path/gpu=true"],
+        "node-taint": ["gpu=true:NoSchedule"],
+    }
+    assert all(result.stdout.count(marker) == 1 for marker in NODE_VALUES)
+    assert not any(f["path"].endswith("site-secrets.sh") for f in files)
+    first_boot = next(f["content"] for f in files if f["path"].endswith("first-boot.sh"))
+    assert "server-only" not in first_boot
 
 
 @pytest.mark.parametrize(
@@ -161,7 +233,7 @@ def test_renderer_refuses_missing_script_without_partial_output(renderer: Path) 
 
 
 def test_metadata_failure_stops_boot_without_command_output(renderer: Path, tmp_path: Path) -> None:
-    document = yaml.safe_load(render(renderer, SETTINGS).stdout)
+    document = yaml.safe_load(node_document(render(renderer, SETTINGS).stdout))
     settings = next(
         entry["content"]
         for entry in document["write_files"]
@@ -383,6 +455,20 @@ def test_renderer_embeds_actual_scripts_deterministically() -> None:
         assert entry["content"] == (SOURCE / name).read_text()
 
 
+def test_actual_agent_document_omits_server_only_sections() -> None:
+    result = render(SOURCE / "render.sh", SETTINGS | {"SITE_NODE_ROLE": "agent"})
+    assert result.returncode == 0, result.stderr
+    files = yaml.safe_load(result.stdout)["write_files"]
+    assert not any(entry["path"].endswith("site-secrets.sh") for entry in files)
+    script = next(entry["content"] for entry in files if entry["path"].endswith("first-boot.sh"))
+    assert "start wait-server" in script
+    assert "start calico" not in script
+    assert "start arc" not in script
+    assert "start secrets" not in script
+    assert "helm-v3.22.1" not in script
+    assert "tigera-operator.yaml" not in script
+
+
 @pytest.fixture
 def boot_node(renderer: Path, tmp_path: Path) -> tuple[Path, dict[str, str]]:
     root = tmp_path / "node"
@@ -390,7 +476,7 @@ def boot_node(renderer: Path, tmp_path: Path) -> tuple[Path, dict[str, str]]:
     config = root / "etc/rancher/k3s"
     boot.mkdir(parents=True)
     config.mkdir(parents=True)
-    files = yaml.safe_load(render(renderer, SETTINGS).stdout)["write_files"]
+    files = yaml.safe_load(node_document(render(renderer, SETTINGS).stdout))["write_files"]
     for entry in files:
         if entry["path"].endswith(("/settings", "/config.yaml")):
             path = root / entry["path"].lstrip("/")
@@ -416,6 +502,13 @@ if name == "curl":
     if "identity.json" in str(output):
         output.write_text(json.dumps({"access_token": os.environ["FAKE_TOKEN"]}))
     elif "vault.json" in str(output):
+        if any("/secrets/site-r123abc-join?" in arg for arg in args):
+            counter = state / "join-requests"
+            count = int(counter.read_text()) + 1 if counter.exists() else 1
+            counter.write_text(str(count))
+            if os.environ.get("FAIL_JOIN") == "always" or (
+                os.environ.get("FAIL_JOIN") == "once" and count == 1
+            ): sys.exit(1)
         output.write_text(json.dumps({"value": os.environ["FAKE_VALUE"]}))
     elif output.name == "tigera-operator.yaml":
         mode = os.environ.get("OPERATOR_MANIFEST")
@@ -444,6 +537,18 @@ elif name == "az":
         if "--query" in args:
             query = args[args.index("--query") + 1]
             print("Connected" if query == "connectivityStatus" else "https://issuer.example/cluster/")
+elif name == "k3s" and args[:3] == ["kubectl", "get", "nodes"]:
+    count_file = state / "node-queries"
+    count = int(count_file.read_text()) + 1 if count_file.exists() else 1
+    count_file.write_text(str(count))
+    missing = os.environ.get("MISSING_NODES") == "always" or (
+        os.environ.get("MISSING_NODES") == "once" and count == 1
+    )
+    nodes = [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]
+    if not missing and os.environ.get("TWO_NODES"): nodes *= 2
+    print(json.dumps({"items": nodes}))
+elif name == "timeout":
+    if os.environ.get("FAIL_SERVER"): sys.exit(1)
 elif name == "getent": print("10.40.0.4 STREAM host")
 else: print("suppressed-output")
 """,
@@ -461,6 +566,7 @@ else: print("suppressed-output")
         "sha256sum",
         "tar",
         "getent",
+        "timeout",
     ):
         (fakebin / name).symlink_to(command)
     env = os.environ | {
@@ -497,7 +603,15 @@ def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mo
         )
     result = run_boot(env)
     assert result.returncode == 0, (result.stdout, result.stderr)
-    steps = ["metadata-block", "tools", "registry-credential", "k3s", "calico", "arc"]
+    steps = [
+        "metadata-block",
+        "tools",
+        "node-config",
+        "registry-credential",
+        "k3s",
+        "calico",
+        "arc",
+    ]
     if mode == "workload-identity":
         steps.append("issuer")
     steps += ["secrets", "resolve"]
@@ -523,6 +637,150 @@ def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mo
     tags = connect[connect.index("--tags") + 1 : connect.index("--tags") + 4]
     assert tags == ["project=agents-on-the-critical-path", "layer=site", "run=r123abc"]
     assert not list((root / "run").glob("critical-path.*"))
+
+
+def set_node_values(root: Path, values: dict[str, str]) -> None:
+    settings = root / "opt/critical-path/settings"
+    content = settings.read_text()
+    for marker, value in values.items():
+        content = content.replace(
+            f"{NODE_NAMES[marker]}='{NODE_VALUES[marker]}'", f"{NODE_NAMES[marker]}='{value}'"
+        )
+    settings.write_text(content)
+
+
+def test_agent_joins_without_server_only_steps(boot_node: tuple[Path, dict[str, str]]) -> None:
+    root, env = boot_node
+    set_node_values(
+        root,
+        {
+            "__K3S_ROLE__": "agent",
+            "__K3S_EXPECTED_NODES__": "2",
+            "__K3S_NODE_LABELS__": "critical-path/gpu=true",
+            "__K3S_NODE_TAINTS__": "gpu=true:NoSchedule",
+            "__K3S_TOKEN_SECRET__": "site-r123abc-join",
+        },
+    )
+    result = run_boot(env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "first-boot: done" in result.stdout
+    assert "first-boot: wait-server started\nfirst-boot: wait-server ok\n" in result.stdout
+    assert all(f"first-boot: {step}" not in result.stdout for step in ("calico", "arc", "secrets"))
+    assert env["FAKE_VALUE"] not in result.stdout + result.stderr
+    config_path = root / "etc/rancher/k3s/config.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    assert config == {
+        "server": "https://10.44.0.4:6443",
+        "token": env["FAKE_VALUE"],
+        "node-label": ["critical-path/gpu=true"],
+        "node-taint": ["gpu=true:NoSchedule"],
+    }
+    assert config_path.stat().st_mode & 0o777 == 0o600
+    service = (root / "etc/systemd/system/k3s-agent.service").read_text()
+    assert "Requires=critical-path-metadata-block.service" in service
+    assert "ExecStart=/usr/local/bin/k3s agent" in service
+    firewall = (root / "etc/systemd/system/critical-path-metadata-block.service").read_text()
+    assert "Before=k3s.service k3s-agent.service" in firewall
+    commands = Path(env["FAKE_BOOT_STATE"]).joinpath("commands").read_text()
+    assert env["FAKE_TOKEN"] not in commands and env["FAKE_VALUE"] not in commands
+    assert "/secrets/site-r123abc-join?" in commands
+    assert '"kubectl"' not in commands
+    assert "connectedk8s-1.11.6" not in commands
+    assert "helm-v3.22.1" not in commands
+    assert "tigera-operator.yaml" not in commands
+    assert "operator-crds.yaml" not in commands
+    assert "k3s-airgap-images" in commands
+
+
+def test_agent_without_join_secret_fails_closed(boot_node: tuple[Path, dict[str, str]]) -> None:
+    root, env = boot_node
+    set_node_values(
+        root, {"__K3S_ROLE__": "agent", "__K3S_EXPECTED_NODES__": "2", "__K3S_TOKEN_SECRET__": ""}
+    )
+    result = run_boot(env)
+    assert result.returncode != 0
+    assert result.stdout.endswith("first-boot: node-config failed\n")
+    assert not (root / "etc/systemd/system/k3s-agent.service").exists()
+
+
+def test_agent_server_wait_hits_deadline(
+    boot_node: tuple[Path, dict[str, str]], tmp_path: Path
+) -> None:
+    root, env = boot_node
+    set_node_values(root, {"__K3S_ROLE__": "agent", "__K3S_EXPECTED_NODES__": "2"})
+    sleep = tmp_path / "fast-sleep"
+    sleep.write_text("sleep() { SECONDS=$((SECONDS + 1000)); }\n")
+    result = run_boot(env | {"FAIL_SERVER": "1", "BASH_ENV": str(sleep)})
+    assert result.returncode != 0
+    assert result.stdout.endswith("first-boot: wait-server failed\n")
+    assert not (root / "etc/systemd/system/k3s-agent.service").exists()
+
+
+@pytest.mark.parametrize("failure", ["once", "always"])
+def test_join_secret_retries_are_bounded_and_content_free(
+    boot_node: tuple[Path, dict[str, str]], tmp_path: Path, failure: str
+) -> None:
+    root, env = boot_node
+    sleep = tmp_path / "fast-sleep"
+    sleep.write_text(
+        "sleep() { SECONDS=$((SECONDS + 1000)); }\n" if failure == "always" else "sleep() { :; }\n"
+    )
+    result = run_boot(env | {"FAIL_JOIN": failure, "BASH_ENV": str(sleep)})
+    assert (result.returncode == 0) == (failure == "once")
+    assert env["FAKE_VALUE"] not in result.stdout + result.stderr
+    assert env["FAKE_TOKEN"] not in result.stdout + result.stderr
+    assert int(Path(env["FAKE_BOOT_STATE"]).joinpath("join-requests").read_text()) >= 2
+    if failure == "always":
+        assert result.stdout.endswith("first-boot: node-config failed\n")
+    assert not list((root / "run").glob("critical-path.*"))
+
+
+def test_server_waits_for_expected_nodes_before_arc(
+    boot_node: tuple[Path, dict[str, str]], tmp_path: Path
+) -> None:
+    root, env = boot_node
+    set_node_values(
+        root, {"__K3S_EXPECTED_NODES__": "2", "__K3S_TOKEN_SECRET__": "site-r123abc-join"}
+    )
+    sleep = tmp_path / "fast-sleep"
+    sleep.write_text("sleep() { :; }\n")
+    result = run_boot(env | {"MISSING_NODES": "once", "TWO_NODES": "1", "BASH_ENV": str(sleep)})
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    commands = [
+        json.loads(line)
+        for line in Path(env["FAKE_BOOT_STATE"]).joinpath("commands").read_text().splitlines()
+    ]
+    reads = [
+        index
+        for index, command in enumerate(commands)
+        if command[:4] == ["k3s", "kubectl", "get", "nodes"]
+    ]
+    arc = next(
+        index
+        for index, command in enumerate(commands)
+        if command[:3] == ["az", "connectedk8s", "connect"]
+    )
+    assert len(reads) >= 2 and reads[1] < arc
+    config = yaml.safe_load((root / "etc/rancher/k3s/config.yaml").read_text())
+    assert config["token"] == env["FAKE_VALUE"]
+    assert config["disable"] == ["traefik"]
+    assert env["FAKE_VALUE"] not in str(commands)
+
+
+def test_missing_nodes_hit_deadline_without_arc(
+    boot_node: tuple[Path, dict[str, str]], tmp_path: Path
+) -> None:
+    root, env = boot_node
+    set_node_values(
+        root, {"__K3S_EXPECTED_NODES__": "2", "__K3S_TOKEN_SECRET__": "site-r123abc-join"}
+    )
+    sleep = tmp_path / "fast-sleep"
+    sleep.write_text("sleep() { SECONDS=$((SECONDS + 1000)); }\n")
+    result = run_boot(env | {"MISSING_NODES": "always", "BASH_ENV": str(sleep)})
+    assert result.returncode != 0
+    assert result.stdout.endswith("first-boot: calico failed\n")
+    commands = Path(env["FAKE_BOOT_STATE"]).joinpath("commands").read_text()
+    assert '"connectedk8s", "connect"' not in commands
 
 
 def test_metadata_block_inserts_both_firewall_rules(

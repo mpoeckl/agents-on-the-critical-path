@@ -34,7 +34,11 @@ site_install_extensions() {
 site_required_output() {
   local stack="$1" group="$2" output="$3" value
   value="$(cp_stack_output "$stack" "$group" "$output")" || return 1
-  site_json_value "$value"
+  if [ "$output" = queueIds ]; then
+    jq -ec 'select(type == "object" and length > 0)' <<<"$value"
+  else
+    site_string_output "$value"
+  fi
 }
 
 site_load_platform_values() {
@@ -42,7 +46,7 @@ site_load_platform_values() {
   for stack_group in "cp-platform:$RG_PLATFORM" "cp-cloud:$RG_CLOUD"; do
     IFS=: read -r stack group <<<"$stack_group"
     state="$(cp_stack_state "$stack" "$group")" || return 1
-    if [ "$state" != "Succeeded" ]; then
+    if [ "$state" != "succeeded" ]; then
       printf 'The %s stack must have succeeded. Run its /azure up command first.\n' "$stack"
       return 1
     fi
@@ -104,6 +108,13 @@ site_render_custom_data() {
     "SITE_IDENTITY_MODE=$CP_IDENTITY_MODE" \
     "SITE_EXCHANGE_CERTIFICATE_SECRET=$exchange_secret" \
     "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" \
+    "SITE_NODE_ROLE=server" \
+    "SITE_SERVER_ADDRESS=10.44.0.4" \
+    "SITE_NODE_SUBNET_PREFIX=10.44.0.0/24" \
+    "SITE_NODE_COUNT=1" \
+    "SITE_NODE_POOL_LABELS=critical-path/system=true,critical-path/app=true" \
+    "SITE_NODE_POOL_TAINTS=" \
+    "SITE_JOIN_SECRET=site-${CP_RUN_ID}-join" \
     "SITE_SQL_ENDPOINT=sql.local-data.svc.cluster.local,1433" \
     "SITE_EXCHANGE_NAMESPACE=$CP_SERVICE_BUS_HOST" \
     "SITE_PRIVATE_ENDPOINT_PREFIX=$CP_PRIVATE_ENDPOINT_PREFIX" \

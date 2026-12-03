@@ -5,11 +5,13 @@ write_files:
     permissions: '0700'
     content: |
 {{FIRST_BOOT}}
+  # BEGIN SERVER SECRET FILE
   - path: /opt/critical-path/site-secrets.sh
     owner: root:root
     permissions: '0700'
     content: |
 {{SITE_SECRETS}}
+  # END SERVER SECRET FILE
   - path: /opt/critical-path/settings
     owner: root:root
     permissions: '0600'

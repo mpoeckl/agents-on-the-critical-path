@@ -98,7 +98,7 @@ main() {
   local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
   local job execution job_status healthy
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
-  [ "$state" = "Succeeded" ] || {
+  [ "$state" = "succeeded" ] || {
     echo "The cp-platform stack must have succeeded. Run /azure platform-up first."
     return 1
   }
@@ -238,6 +238,8 @@ main() {
   printf '%s' "$rows" | cp_table "Zone" "Record" "In private subnet"
 }
 
+# main runs in a pipeline, so its settings do not reach this shell; the failure report needs them.
+cp_init || exit 1
 if main "$@" 2>&1 | cp_sanitise; then
   :
 else
