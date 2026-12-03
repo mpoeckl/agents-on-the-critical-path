@@ -156,6 +156,9 @@ main() {
     return 1
   }
   export CP_GENERATION="$generation"
+  # A new stack is tagged with the generation of its template, so that a repeated run after a
+  # failed first deployment reuses the same resource names.
+  export CP_NEW_GENERATION="${generation#g}"
   CP_KEY_VAULT_ID="$(platform_output keyVaultId)" || {
     echo "Platform output keyVaultId is empty."
     return 1
