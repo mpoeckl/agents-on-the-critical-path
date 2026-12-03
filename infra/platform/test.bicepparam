@@ -21,7 +21,7 @@ param buildMachineImage = {
   publisher: 'Canonical'
   offer: 'ubuntu-24_04-lts'
   sku: 'server'
-  version: '24.04.202411150'
+  version: '24.04.202611301'
 }
 param pullTokenRepositories = [
   'thirdparty/*'

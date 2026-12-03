@@ -155,8 +155,15 @@ def test_platform_parameter_file_uses_environment_and_disables_test_purge_protec
         "publisher": "Canonical",
         "offer": "ubuntu-24_04-lts",
         "sku": "server",
-        "version": "24.04.202411150",
+        "version": "24.04.202611301",
     }
+    image = next(
+        entry
+        for entry in load_yaml(ROOT / "infra/bom.yaml")["platform"]
+        if entry["name"] == "Ubuntu Server 24.04 LTS"
+    )
+    assert image["version"] == parameters["buildMachineImage"]["value"]["version"]
+    assert image["source"] == "Canonical:ubuntu-24_04-lts:server:" + image["version"]
 
 
 @pytest.fixture
@@ -181,7 +188,7 @@ if output is None:
                 "publisher": "Canonical",
                 "offer": "ubuntu-24_04-lts",
                 "sku": "server",
-                "version": "24.04.202411150",
+                "version": "24.04.202611301",
             }},
         }
     }
