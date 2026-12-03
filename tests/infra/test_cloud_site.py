@@ -1022,6 +1022,53 @@ def test_sweep_all_selects_fresh_stacks(fake_az: tuple[dict[str, str], Path]) ->
     assert "r333333" in result.stdout
 
 
+def test_sweep_one_run_waits_and_does_not_remove_other_runs(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+source scripts/azure-ops.d/_site.sh
+cp_init
+az() {
+  case "$1 $2 $3" in
+    "stack group list")
+      echo '[{"name":"cp-site-r111111","tags":{"run":"r111111"},
+        "provisioningState":"deploying"},
+        {"name":"cp-site-r222222","tags":{"run":"r222222"},
+        "provisioningState":"failed"}]'
+      ;;
+    "connectedk8s list "*)
+      echo '[{"id":"other","tags":{"run":"r333333","layer":"site"}}]'
+      ;;
+    *) echo unexpected; return 1 ;;
+  esac
+}
+cp_wait() { echo "wait:$1"; "$3"; }
+site_stack_not_deploying() { echo waited > "$AZ_STATE_FILE"; }
+site_load_stack_settings() { test -f "$AZ_STATE_FILE"; }
+cp_stack_output() { echo false; }
+site_remove_run() { echo "removed:$CP_RUN_ID"; }
+site_sweep false r111111
+""",
+        ],
+        env=env,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "wait:site stack deployment" in result.stdout
+    assert "removed:r111111" in result.stdout
+    assert "selected run" in result.stdout
+    assert "r222222" not in result.stdout
+    assert "r333333" not in result.stdout
+
+
 def test_site_modules_are_versioned_and_listed_in_bom() -> None:
     bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
     site_entries = {entry["source"] for entry in bom["site"]}

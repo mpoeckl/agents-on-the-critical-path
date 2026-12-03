@@ -402,19 +402,21 @@ site_remove_run() {
 }
 
 site_sweep() {
-  local all="$1" stacks selected clusters active_runs run reason state
+  local all="$1" only_run="${2:-}" stacks selected clusters active_runs run reason state
   local rows="" result
+  [ -z "$only_run" ] || cp_run_id_ok "$only_run" || return 1
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  selected="$(jq -r --arg all "$all" "$CP_JQ_TIME"'
+  selected="$(jq -r --arg all "$all" --arg only "$only_run" "$CP_JQ_TIME"'
     .[] | select(.name | startswith("cp-site-")) |
     . as $stack |
     ($stack.tags.run // "") as $run |
     ($stack.tags.createdAt // "") as $created |
     (($stack.provisioningState // "unknown") == "deploying") as $deploying |
-    (if $created == "" then 0 else (now - ($created | cp_epoch)) end) as $age |
+    (if $only != "" or $created == "" then 0 else (now - ($created | cp_epoch)) end) as $age |
     select($run | test("^r[0-9a-f]{6}$")) |
-    select($all == "true" or $age >= 86400 or ($deploying and $age >= 7800)) |
-    [$run, (if $all == "true" then "all" elif $age >= 86400 then "older than 24 hours" else "deploying over 130 minutes" end),
+    select(if $only != "" then $run == $only
+      else $all == "true" or $age >= 86400 or ($deploying and $age >= 7800) end) |
+    [$run, (if $only != "" then "selected run" elif $all == "true" then "all" elif $age >= 86400 then "older than 24 hours" else "deploying over 130 minutes" end),
       ($stack.provisioningState // "unknown")] | @tsv' <<<"$stacks")" || return 1
   while IFS=$'\t' read -r run reason state; do
     [ -n "$run" ] || continue
@@ -450,7 +452,9 @@ site_sweep() {
       az resource delete --ids "$cluster" --only-show-errors || return 1
       rows+="$run"$'\t'"orphaned connected cluster"$'\t'"removed"$'\n'
     fi
-  done < <(jq -r '.[] | select(.tags.layer == "site" and .tags.run != null) | [.tags.run, .id] | @tsv' <<<"$clusters")
+  done < <(jq -r --arg only "$only_run" '.[] |
+    select(.tags.layer == "site" and .tags.run != null) |
+    select($only == "" or .tags.run == $only) | [.tags.run, .id] | @tsv' <<<"$clusters")
   printf '%s' "$rows" | cp_table "Run" "Reason" "Result"
 }
 
