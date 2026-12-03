@@ -18,9 +18,10 @@ main() {
   }
 
   cp_stack_down cp-cloud "$RG_CLOUD" || return 1
-  remaining="$(az resource list --resource-group "$RG_CLOUD" --tag layer=cloud-zone \
-    -o json --only-show-errors)" || return 1
-  rows="$(jq -r '.[] | [.type, .name] | @tsv' <<<"$remaining")"
+  # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
+  remaining="$(az resource list --resource-group "$RG_CLOUD" -o json --only-show-errors)" || return 1
+  rows="$(jq -r '.[] | select((.tags // {}).layer == "cloud-zone") | [.type, .name] | @tsv' \
+    <<<"$remaining")"
   if [ -n "$rows" ]; then
     while IFS=$'\t' read -r type name; do
       printf 'Remaining cloud-zone resource: %s %s\n' "$type" "$name"
