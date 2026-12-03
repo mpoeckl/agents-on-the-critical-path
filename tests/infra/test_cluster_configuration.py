@@ -21,6 +21,7 @@ EXPECTED_PARAMETERS = {
     "platformPublicKey",
     "releasePublicKey",
     "applicationNamespaces",
+    "modelServingReleasePath",
     "containerLogNamespaces",
     "logAnalyticsWorkspaceId",
     "fluxExtensionVersion",
@@ -168,15 +169,15 @@ def example_parameters(bicep: str) -> dict[str, Any]:
     return _load_example_parameters(bicep)
 
 
-def test_module_parameters_are_required_except_policy_exclusions(
-    bicep: str, template: dict[str, Any]
-) -> None:
+def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) -> None:
     parameters = template["parameters"]
     assert set(parameters) == EXPECTED_PARAMETERS
     assert {name for name, definition in parameters.items() if "defaultValue" in definition} == {
-        "policyExcludedNamespaces"
+        "policyExcludedNamespaces",
+        "modelServingReleasePath",
     }
     assert parameters["policyExcludedNamespaces"]["defaultValue"] == EXPECTED_POLICY_EXCLUSIONS
+    assert parameters["modelServingReleasePath"]["defaultValue"] == "./model-serving"
 
     missing = template["variables"]["checkedApplicationNamespaces"]
     assert "decision-service" in str(template["variables"]["requiredApplicationNamespaces"])
@@ -269,6 +270,8 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
         "parameters('releaseArtefact').tag), createObject('digest', variables('releaseDigest')))]"
     )
     assert release["dependsOn"] == ["platform"]
+    path = release["properties"]["kustomizations"]["workload"]["path"]
+    assert "model-serving" in path and "modelServingReleasePath" in path
 
     for configuration in (platform, release):
         substitutions = [item for item in configuration["properties"]["kustomizations"].values()]

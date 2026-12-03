@@ -275,6 +275,69 @@ site:
     owner: Canonical
     validatedIn:
       - tier-a
+  - name: GPU site agent VM size
+    version: Standard_NC24ads_A100_v4
+    source: https://learn.microsoft.com/azure/virtual-machines/sizes/gpu-accelerated/ncadsa100v4-series
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: linux-modules-nvidia-580-server for running azure kernel
+    version: 580.173.02
+    source: https://packages.ubuntu.com/noble/linux-modules-nvidia-580-server-azure
+    supportEnd: unknown
+    owner: Canonical
+    validatedIn:
+      - tier-a
+  - name: nvidia-utils-580-server
+    version: 580.173.02-0ubuntu0.24.04.1
+    source: https://packages.ubuntu.com/noble/nvidia-utils-580-server
+    supportEnd: unknown
+    owner: Canonical
+    validatedIn:
+      - tier-a
+  - name: nvidia-compute-utils-580-server
+    version: 580.173.02-0ubuntu0.24.04.1
+    source: https://packages.ubuntu.com/noble/nvidia-compute-utils-580-server
+    supportEnd: unknown
+    owner: Canonical
+    validatedIn:
+      - tier-a
+  - name: libnvidia-compute-580-server
+    version: 580.173.02-0ubuntu0.24.04.1
+    source: https://packages.ubuntu.com/noble/libnvidia-compute-580-server
+    supportEnd: unknown
+    owner: Canonical
+    validatedIn:
+      - tier-a
+  - name: nvidia-container-toolkit
+    version: 1.20.2-1
+    source: https://nvidia.github.io/libnvidia-container/stable/deb/amd64/
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
+  - name: nvidia-container-toolkit-base
+    version: 1.20.2-1
+    source: https://nvidia.github.io/libnvidia-container/stable/deb/amd64/
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
+  - name: libnvidia-container-tools
+    version: 1.20.2-1
+    source: https://nvidia.github.io/libnvidia-container/stable/deb/amd64/
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
+  - name: libnvidia-container1
+    version: 1.20.2-1
+    source: https://nvidia.github.io/libnvidia-container/stable/deb/amd64/
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
   - name: Azure CLI
     version: 2.94.0-1~noble
     source: https://packages.microsoft.com/repos/azure-cli/pool/main/a/azure-cli/azure-cli_2.94.0-1~noble_amd64.deb
@@ -596,6 +659,24 @@ thirdParty:
     digest: sha256:1fff279f1949f8739496a194dd7ea73745303f6d20d0abff5d7fdb7ce5411384
     supportEnd: unknown
     owner: Istio maintainers
+    validatedIn:
+      - tier-a
+  - name: NVIDIA Kubernetes device plugin
+    version: v0.20.2
+    source: nvcr.io/nvidia/k8s-device-plugin:v0.20.2
+    mirror: thirdparty/k8s-device-plugin
+    digest: sha256:7673383d44a84bece724d9ca8feeadf4eee69cd46475fdff614cbbca6732d463
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
+  - name: vLLM CUDA
+    version: v0.34.0
+    source: docker.io/vllm/vllm-openai:v0.34.0
+    mirror: thirdparty/vllm-openai
+    digest: sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+    supportEnd: unknown
+    owner: vLLM project
     validatedIn:
       - tier-a
   - name: vLLM CPU

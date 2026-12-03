@@ -92,6 +92,87 @@ def _by_kind(resources: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]
     return [resource for resource in resources if resource["kind"] == kind]
 
 
+def test_gpu_overlay_keeps_cpu_workloads_and_uses_a_node_local_gpu_claim(
+    rendered: list[dict[str, Any]],
+) -> None:
+    kustomize = require_tool("kustomize")
+    result = subprocess.run(  # noqa: S603
+        [
+            kustomize,
+            "build",
+            "--load-restrictor",
+            "LoadRestrictionsNone",
+            str(OVERLAY.parent / "model-serving-gpu"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    gpu = [item for item in yaml.safe_load_all(result.stdout) if item]
+
+    def keyed(items: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+        return {(item["kind"], item["metadata"]["name"]): item for item in items}
+
+    cpu_resources = keyed(rendered)
+    gpu_resources = keyed(gpu)
+    for key, resource in cpu_resources.items():
+        if key != ("Deployment", "model-reasoning"):
+            assert gpu_resources[key] == resource
+
+    pod = gpu_resources[("Deployment", "model-reasoning")]["spec"]["template"]["spec"]
+    cpu_pod = cpu_resources[("Deployment", "model-reasoning")]["spec"]["template"]["spec"]
+    assert pod["runtimeClassName"] == "nvidia"
+    selector = {"${SITE_NODE_POOL_LABELS_GPU_KEY}": "${SITE_NODE_POOL_LABELS_GPU_VALUE}"}
+    toleration = {
+        "key": "nvidia.com/gpu",
+        "operator": "Equal",
+        "value": "present",
+        "effect": "NoSchedule",
+    }
+    assert pod["nodeSelector"] == selector
+    assert pod["tolerations"] == [toleration]
+    vllm = next(item for item in pod["containers"] if item["name"] == "vllm")
+    cpu_vllm = next(item for item in cpu_pod["containers"] if item["name"] == "vllm")
+    assert vllm["image"] == (
+        "${SITE_REGISTRY}/thirdparty/vllm-openai@"
+        "sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+    )
+    assert vllm["resources"]["limits"]["nvidia.com/gpu"] == 1
+    assert vllm["command"] == cpu_vllm["command"]
+    assert not any(
+        env["name"].startswith("VLLM_CPU_") or env["name"] == "OMP_NUM_THREADS"
+        for env in vllm["env"]
+    )
+    assert pod["initContainers"] == cpu_pod["initContainers"]
+    assert pod["containers"][1] == cpu_pod["containers"][1]
+    claim = next(item for item in pod["volumes"] if item["name"] == "model-weights")
+    assert claim["persistentVolumeClaim"]["claimName"] == "model-weights-gpu"
+    fetch = gpu_resources[("Job", "model-fetch-gpu")]["spec"]["template"]
+    assert fetch["metadata"]["labels"]["app.kubernetes.io/name"] == "model-fetch"
+    assert fetch["spec"]["nodeSelector"] == selector
+    assert fetch["spec"]["tolerations"] == [toleration]
+    assert (
+        next(item for item in fetch["spec"]["volumes"] if item["name"] == "model-weights")[
+            "persistentVolumeClaim"
+        ]["claimName"]
+        == "model-weights-gpu"
+    )
+    assert (
+        fetch["spec"]["containers"]
+        == cpu_resources[("Job", "model-fetch")]["spec"]["template"]["spec"]["containers"]
+    )
+    assert (
+        gpu_resources[("PersistentVolumeClaim", "model-weights-gpu")]["spec"]
+        == cpu_resources[("PersistentVolumeClaim", "model-weights")]["spec"]
+    )
+    namespace = yaml.safe_load(
+        (PLATFORM / "sites/cloud/infrastructure/namespace-model-serving.yaml").read_text()
+    )
+    assert "thirdparty/vllm-openai" in namespace["metadata"]["annotations"][
+        "critical-path/images"
+    ].split(",")
+
+
 def _quantity(value: str | int) -> Decimal:
     quantity = str(value)
     units = {
