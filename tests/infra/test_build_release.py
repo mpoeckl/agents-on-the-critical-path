@@ -1,0 +1,420 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess  # noqa: S404
+import textwrap
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tests.infra.tools import require_tool
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILD = ROOT / "scripts/build/build-release.sh"
+OPS = ROOT / "scripts/azure-ops.d/build-release.sh"
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+VERSION = f"{COMMIT[:7]}-42"
+REGISTRY = "sample.azurecr.io"
+CLIENT_ID = "11111111-2222-3333-4444-555555555555"
+PUBLIC_KEY = "-----BEGIN PUBLIC KEY-----\nAQIDBA==\n-----END PUBLIC KEY-----\n"
+UNITS = {
+    "action-executor",
+    "boundary-gateway",
+    "connector-host",
+    "decision-service",
+    "evaluation-runner",
+    "exchange-relay",
+    "notification-service",
+    "partner-exchange",
+    "tool-gateway",
+    "workflow-host",
+}
+
+
+def _write_executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def release_environment(tmp_path: Path) -> dict[str, Any]:
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    source = tmp_path / "source"
+    shutil.copytree(
+        ROOT,
+        source,
+        ignore=shutil.ignore_patterns(
+            ".git", ".tools", ".venv", "node_modules", "__pycache__", ".pytest_cache"
+        ),
+    )
+    tool_dir = tmp_path / "persistent-tools"
+    (tool_dir / "bin").mkdir(parents=True)
+    (tool_dir / "versions.json").write_text(
+        json.dumps(
+            {
+                "docker.io": "24.0.5",
+                "git": "1:2.43.0",
+                "jq": "1.7.1",
+                "azure-cli": "2.94.0",
+                "cosign": "3.1.6",
+                "flux": "2.10.1",
+                "oras": "1.4.0",
+                "kustomize": "5.8.3",
+                "trivy": "0.77.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    log = tmp_path / "tool-calls.jsonl"
+
+    fake_tool = "#!/usr/bin/env python3\n" + textwrap.dedent(
+        r"""
+        import hashlib
+        import json
+        import os
+        import shutil
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        name = Path(sys.argv[0]).name
+        args = sys.argv[1:]
+        log = Path(os.environ["FAKE_LOG"])
+        with log.open("a", encoding="utf-8") as output:
+            output.write(
+                json.dumps(
+                    {
+                        "tool": name,
+                        "args": args,
+                        "fail": os.environ.get("FAKE_FAIL_TOOL"),
+                        "vulnerability": os.environ.get("FAKE_VULNERABILITY"),
+                    }
+                )
+                + "\n"
+            )
+
+        if os.environ.get("FAKE_FAIL_TOOL") == name:
+            raise SystemExit(1)
+        if name == "git":
+            if args[0] == "init":
+                destination = Path(args[-1])
+                shutil.copytree(
+                    os.environ["FAKE_SOURCE"],
+                    destination,
+                    dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(".git", ".tools", ".venv", "__pycache__"),
+                )
+                (destination / ".fake-head").write_text(os.environ["FAKE_COMMIT"])
+            elif args[:3] == ["-C", args[1], "remote"]:
+                pass
+            elif args[:3] == ["-C", args[1], "fetch"]:
+                pass
+            elif args[:3] == ["-C", args[1], "checkout"]:
+                pass
+            elif args[:3] == ["-C", args[1], "rev-parse"]:
+                print((Path(args[1]) / ".fake-head").read_text())
+            raise SystemExit(0)
+        if name == "docker":
+            if args[:2] == ["image", "inspect"]:
+                reference = args[-1]
+                repository = reference.split("/", 1)[1].split(":", 1)[0]
+                digest = hashlib.sha256(repository.encode()).hexdigest()
+                print(f"{os.environ['FAKE_REGISTRY']}/{repository}@sha256:{digest}")
+            raise SystemExit(0)
+        if name == "trivy":
+            output = Path(args[args.index("--output") + 1])
+            if args[args.index("--format") + 1] == "spdx-json":
+                output.write_text(json.dumps({"spdxVersion": "SPDX-2.3"}))
+            else:
+                vulnerabilities = []
+                if os.environ.get("FAKE_VULNERABILITY") == "critical":
+                    vulnerabilities = [{
+                        "VulnerabilityID": "CVE-2099-1234",
+                        "Severity": "CRITICAL",
+                        "FixedVersion": "1.2.3",
+                    }]
+                output.write_text(json.dumps({"Results": [{"Vulnerabilities": vulnerabilities}]}))
+            raise SystemExit(0)
+        if name == "cosign":
+            if args[0] == "public-key":
+                print(os.environ["FAKE_PUBLIC_KEY"], end="")
+            raise SystemExit(0)
+        if name == "az":
+            if any("expose-token" in arg for arg in args):
+                print("fake-registry-token")
+            raise SystemExit(0)
+        if name == "flux":
+            reference = args[2]
+            destination = Path(os.environ["FAKE_CAPTURE"])
+            target = destination / ("platform" if "/platform:" in reference else "release")
+            source_path = Path(
+                next(value.split("=", 1)[1] for value in args if value.startswith("--path="))
+            )
+            shutil.copytree(source_path, target, dirs_exist_ok=True)
+            raise SystemExit(0)
+        if name == "oras":
+            if args[0] == "manifest":
+                print(json.dumps({"digest": "sha256:" + "a" * 64}))
+            elif args[0] == "push":
+                attachment = Path(args[2].split(":", 1)[0])
+                shutil.copy2(attachment, Path(os.environ["FAKE_CAPTURE"]) / "summary.json")
+            raise SystemExit(0)
+        if name == "kustomize":
+            command = [os.environ["REAL_KUSTOMIZE"], *args]
+            raise SystemExit(subprocess.run(command, check=False).returncode)
+        raise SystemExit(f"unexpected fake command: {name}")
+        """
+    )
+    for tool in ("az", "git", "docker", "trivy", "cosign", "flux", "oras", "kustomize"):
+        _write_executable(fake_bin / tool, fake_tool)
+
+    return {
+        "tmp": tmp_path,
+        "fake_bin": fake_bin,
+        "source": source,
+        "tool_dir": tool_dir,
+        "capture": capture,
+        "log": log,
+        "env": {
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "CP_BUILD_TOOLS_DIR": str(tool_dir),
+            "FAKE_SOURCE": str(source),
+            "FAKE_COMMIT": COMMIT,
+            "FAKE_LOG": str(log),
+            "FAKE_CAPTURE": str(capture),
+            "FAKE_REGISTRY": REGISTRY,
+            "FAKE_PUBLIC_KEY": PUBLIC_KEY,
+            "REAL_KUSTOMIZE": require_tool("kustomize"),
+        },
+    }
+
+
+def _run_build(
+    release_environment: dict[str, Any],
+    *,
+    vulnerability: bool = False,
+    exception: str | None = None,
+    add_two_images: bool = False,
+    fail_tool: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    environment = release_environment["env"].copy()
+    if vulnerability:
+        environment["FAKE_VULNERABILITY"] = "critical"
+    if fail_tool:
+        environment["FAKE_FAIL_TOOL"] = fail_tool
+    exceptions_path = release_environment["source"] / "scripts/build/vulnerability-exceptions.yaml"
+    if exception is not None:
+        exceptions_path.write_text(exception, encoding="utf-8")
+    if add_two_images:
+        image_file = release_environment["source"] / "scripts/build/images.txt"
+        image_file.write_text(
+            image_file.read_text(encoding="utf-8")
+            + "tier-a-test-one src/services/Dockerfile decision-service\n"
+            + "tier-a-test-two src/services/Dockerfile decision-service\n",
+            encoding="utf-8",
+        )
+    bash = shutil.which("bash")
+    assert bash is not None
+    return subprocess.run(  # noqa: S603
+        [
+            bash,
+            str(BUILD),
+            "https://github.com/mpoeckl/agents-on-the-critical-path.git",
+            COMMIT,
+            VERSION,
+            REGISTRY,
+            "sample-vault",
+            "release-signing",
+            "platform-signing",
+            CLIENT_ID,
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+        timeout=120,
+    )
+
+
+def _calls(release_environment: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        json.loads(line)
+        for line in release_environment["log"].read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
+    release_environment: dict[str, Any],
+) -> None:
+    result = _run_build(release_environment)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert result.stdout.splitlines()[-1].startswith('{"version":')
+
+    summary = json.loads(result.stdout.splitlines()[-1])
+    assert summary["version"] == VERSION
+    assert summary["commit"] == COMMIT
+    assert set(summary["images"]) == UNITS
+    assert set(summary["scan"]) == UNITS
+    assert summary["platformPublicKey"] == PUBLIC_KEY
+    assert summary["releasePublicKey"] == PUBLIC_KEY
+    assert summary["thirdPartySigned"]
+    assert summary["platformArtefact"]["digest"].startswith("sha256:")
+    assert summary["releaseArtefact"]["digest"].startswith("sha256:")
+    assert len(result.stdout.splitlines()[-1].encode()) < 3500
+
+    calls = _calls(release_environment)
+    for unit in UNITS:
+        assert any(
+            call["tool"] == "docker"
+            and call["args"][0] == "build"
+            and f"SERVICE={unit}" in call["args"]
+            for call in calls
+        )
+        assert (
+            sum(call["tool"] == "trivy" and unit in " ".join(call["args"]) for call in calls) == 2
+        )
+        image_ref = summary["images"][unit]
+        assert any(
+            call["tool"] == "cosign"
+            and call["args"][0] == "sign"
+            and image_ref in call["args"]
+            and "release-signing" in " ".join(call["args"])
+            for call in calls
+        )
+        assert any(
+            call["tool"] == "cosign"
+            and call["args"][0] == "attest"
+            and "--type" in call["args"]
+            and "spdxjson" in call["args"]
+            and image_ref in call["args"]
+            for call in calls
+        )
+
+    assert any(
+        call["tool"] == "cosign"
+        and call["args"][0] == "sign"
+        and "platform-signing" in " ".join(call["args"])
+        and "/releases/platform@" in " ".join(call["args"])
+        for call in calls
+    )
+    platform = release_environment["capture"] / "platform"
+    assert (platform / "policies/admission/release-public-key.pem").read_text() == PUBLIC_KEY
+    assert any(
+        call["tool"] == "cosign"
+        and call["args"][0] == "sign"
+        and "/releases/local-zone@" in " ".join(call["args"])
+        for call in calls
+    )
+
+
+def test_release_renders_namespaces_digest_pins_and_job_annotation(
+    release_environment: dict[str, Any],
+) -> None:
+    result = _run_build(release_environment)
+    assert result.returncode == 0, result.stderr + result.stdout
+    summary = json.loads(result.stdout.splitlines()[-1])
+    release = release_environment["capture"] / "release"
+    site = (release_environment["source"] / "infra/sites/cloud/main.bicep").read_text()
+    namespace_block = site.split("applicationNamespaces: [", 1)[1].split("]", 1)[0]
+    namespaces = set(__import__("re").findall(r"'([a-z0-9-]+)'", namespace_block))
+    overlay_namespaces = {
+        path.name
+        for path in (release_environment["source"] / "deploy/overlays/cloud").iterdir()
+        if (path / "kustomization.yaml").is_file()
+    }
+    assert set(path.name for path in release.iterdir() if path.is_dir()) == (
+        namespaces | overlay_namespaces
+    )
+    for namespace in namespaces | overlay_namespaces:
+        assert (release / namespace / "kustomization.yaml").is_file()
+    for namespace in {"tier-a-tests", "release-check"}:
+        assert (
+            yaml.safe_load((release / namespace / "kustomization.yaml").read_text())["resources"]
+            == []
+        )
+
+    local_data = list(
+        yaml.safe_load_all((release / "local-data/resources.yaml").read_text(encoding="utf-8"))
+    )
+    provisioning = next(item for item in local_data if item and item.get("kind") == "Job")
+    pod_annotations = provisioning["spec"]["template"]["metadata"]["annotations"]
+    assert pod_annotations["critical-path/release"] == VERSION
+
+    references = {
+        container["image"]
+        for document in local_data
+        if document
+        for pod_spec in (
+            document.get("spec", {}).get("template", {}).get("spec", {}),
+            document.get("spec", {})
+            .get("jobTemplate", {})
+            .get("spec", {})
+            .get("template", {})
+            .get("spec", {}),
+        )
+        for container in pod_spec.get("containers", []) + pod_spec.get("initContainers", [])
+    }
+    for unit, image in summary["images"].items():
+        if any(f"/{unit}@" in reference for reference in references):
+            assert image in references
+    assert all(
+        "@sha256:" in image
+        for image in references
+        if "/thirdparty/" in image or image.rsplit("/", 1)[-1].split("@")[0] in UNITS
+    )
+
+
+def test_fixable_critical_vulnerability_requires_a_current_reasoned_exception(
+    release_environment: dict[str, Any],
+) -> None:
+    rejected = _run_build(release_environment, vulnerability=True)
+    assert rejected.returncode != 0
+    assert rejected.stdout.splitlines()[-1] == ("build-release: scan and bill of materials failed")
+    assert "summary" not in rejected.stdout
+
+    accepted = _run_build(
+        release_environment,
+        vulnerability=True,
+        exception=(
+            "exceptions:\n"
+            "  - vulnerability: CVE-2099-1234\n"
+            "    reason: Reviewed mitigation while upstream publishes a fix.\n"
+            "    expires: 2099-12-31\n"
+        ),
+    )
+    assert accepted.returncode == 0, accepted.stderr + accepted.stdout
+
+    expired = _run_build(
+        release_environment,
+        vulnerability=True,
+        exception=(
+            "exceptions:\n"
+            "  - vulnerability: CVE-2099-1234\n"
+            "    reason: Expired test exception.\n"
+            "    expires: 2000-01-01\n"
+        ),
+    )
+    assert expired.returncode != 0
+
+
+def test_failed_build_step_has_no_summary_and_twelve_images_fit(
+    release_environment: dict[str, Any],
+) -> None:
+    failed = _run_build(release_environment, fail_tool="trivy")
+    assert failed.returncode != 0
+    assert failed.stdout.splitlines()[-1] == ("build-release: scan and bill of materials failed")
+    assert not (release_environment["capture"] / "summary.json").exists()
+
+    result = _run_build(release_environment, add_two_images=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+    summary_line = result.stdout.splitlines()[-1]
+    assert len(json.loads(summary_line)["images"]) == 12
+    assert len(summary_line.encode()) < 3500

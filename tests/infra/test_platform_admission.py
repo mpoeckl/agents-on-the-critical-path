@@ -138,8 +138,9 @@ def test_release_trust_root_is_generated_and_used(cloud: list[dict[str, Any]]) -
         verification["attestors"][0]["entries"][0]["keys"]["publicKeys"]
         == "k8s://kyverno/release-trust-root"
     )
-    assert verification["attestors"][0]["entries"][0]["keys"]["rekor"] == {"ignoreTlog": True}
-    assert verification["attestors"][0]["entries"][0]["keys"]["ctlog"] == {"ignoreSCT": True}
+    entry = verification["attestors"][0]["entries"][0]
+    assert entry["rekor"] == {"ignoreTlog": True}
+    assert entry["ctlog"] == {"ignoreSCT": True}
 
 
 def test_third_party_charts_and_images_are_digest_pinned_in_bom(

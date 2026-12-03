@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$#" -ne 3 ]; then
+  exit 1
+fi
+
+registry="$1"
+version="$2"
+client_id="$3"
+tool_dir="${CP_BUILD_TOOLS_DIR:-/var/lib/critical-path-build}"
+export PATH="$tool_dir/bin:$PATH"
+[[ "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ ]] || exit 1
+[[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || exit 1
+[[ "$client_id" =~ ^[0-9a-fA-F-]{36}$ ]] || exit 1
+
+directory="$(mktemp -d "$tool_dir/summary.XXXXXX")"
+trap 'rm -rf -- "$directory"' EXIT
+az login --identity --client-id "$client_id" --allow-no-subscriptions --output none \
+  >/dev/null 2>&1
+token="$(az acr login --name "${registry%%.*}" --expose-token --query accessToken \
+  --output tsv --only-show-errors)"
+[ -n "$token" ]
+printf '%s' "$token" | oras login "$registry" \
+  --username 00000000-0000-0000-0000-000000000000 --password-stdin >/dev/null 2>&1
+oras pull "$registry/releases/summary:$version" --output "$directory" >/dev/null 2>&1
+jq -ec --arg version "$version" --arg registry "$registry" '
+  select(type == "object" and .version == $version and
+    (.commit | type == "string" and test("^[0-9a-f]{40}$")) and
+    (.images | type == "object") and
+    (.thirdPartySigned | type == "array") and
+    (.scan | type == "object") and (.tools | type == "object") and
+    .platformRepository == ("oci://" + $registry + "/releases/platform") and
+    .releaseRepository == ("oci://" + $registry + "/releases/local-zone") and
+    (.platformArtefact | type == "object" and
+      (.tag | type == "string" and length > 0) and
+      (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
+    (.releaseArtefact | type == "object" and
+      (.tag | type == "string" and length > 0) and
+      (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
+    (.platformPublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")) and
+    (.releasePublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")))
+' "$directory/summary.json" >/dev/null
+jq -c . "$directory/summary.json"

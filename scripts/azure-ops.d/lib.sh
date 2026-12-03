@@ -206,3 +206,122 @@ cp_fail() {
   echo "$1"
   exit 1
 }
+
+cp_release_summary() (
+  set -euo pipefail
+  local version="${1:-}" outputs registry client_id machine state response summary
+  local started_machine=false status
+  [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
+    echo "Invalid release version." >&2
+    return 1
+  }
+  cp_init || return 1
+  if [ "${CP_DEADLINE:-0}" -eq 0 ]; then
+    cp_deadline 20
+  fi
+  cleanup() {
+    status=$?
+    trap - EXIT
+    if [ "$started_machine" = true ]; then
+      local remaining
+      remaining="$(cp_remaining)"
+      if (( remaining > 0 )); then
+        timeout "$remaining" az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine" \
+          --output none --only-show-errors >/dev/null 2>&1 || status=1
+      else
+        status=1
+      fi
+    fi
+    exit "$status"
+  }
+  run_bounded() {
+    local remaining
+    remaining="$(cp_remaining)"
+    (( remaining > 0 )) || return 124
+    timeout "$remaining" "$@"
+  }
+  trap cleanup EXIT
+
+  outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
+    --query outputs --output json --only-show-errors 2>/dev/null)" || {
+    echo "Could not read platform outputs for the release." >&2
+    return 1
+  }
+  registry="$(jq -er '.registryLoginServer.value | strings | select(length > 0)' <<<"$outputs")" &&
+    client_id="$(jq -er '.buildIdentityClientId.value | strings | select(length > 0)' <<<"$outputs")" &&
+    machine="$(jq -er '.buildMachineName.value | strings | select(length > 0)' <<<"$outputs")" || {
+    echo "Required release platform outputs are missing." >&2
+    return 1
+  }
+  [[ "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ &&
+    "$client_id" =~ ^[0-9a-fA-F-]{36}$ ]] || {
+    echo "Required release platform outputs are invalid." >&2
+    return 1
+  }
+  state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
+    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+    --output tsv --only-show-errors 2>/dev/null)" || {
+    echo "Could not read build machine state." >&2
+    return 1
+  }
+  case "$state" in
+    PowerState/deallocated)
+      started_machine=true
+      run_bounded az vm start --resource-group "$RG_PLATFORM" --name "$machine" \
+        --output none --only-show-errors >/dev/null 2>&1 || {
+        echo "Could not start build machine." >&2
+        return 1
+      }
+      ;;
+    PowerState/running) ;;
+    *)
+      echo "Build machine state is unavailable." >&2
+      return 1
+      ;;
+  esac
+
+  local root
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" --name "$machine" \
+    --command-id RunShellScript --scripts "@$root/scripts/build/read-summary.sh" \
+    --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" \
+    --output json --only-show-errors 2>/dev/null)" || {
+    echo "The release summary could not be read on the build machine." >&2
+    return 1
+  }
+  summary="$(jq -er '
+    .value | select(type == "array" and length == 1) | .[0] |
+    select(.code == "ProvisioningState/succeeded") | .message | strings |
+    capture("^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n?\\[stderr\\]\\n$") | .out
+  ' <<<"$response")" || {
+    echo "The build machine returned an invalid release summary." >&2
+    return 1
+  }
+  jq -e --arg version "$version" --arg registry "$registry" '
+    type == "object" and .version == $version and
+    .platformRepository == ("oci://" + $registry + "/releases/platform") and
+    .releaseRepository == ("oci://" + $registry + "/releases/local-zone") and
+    (.platformArtefact | type == "object" and (.tag | type == "string" and length > 0) and
+      (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
+    (.releaseArtefact | type == "object" and (.tag | type == "string" and length > 0) and
+      (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
+    (.platformPublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")) and
+    (.releasePublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----"))
+  ' <<<"$summary" >/dev/null || {
+    echo "The release summary lacks fields required by site-up." >&2
+    return 1
+  }
+  printf '%s\n' "$summary"
+)
+
+cp_release_images() {
+  local summary
+  summary="$(cp_release_summary "${1:-}")" || return 1
+  jq -ce '
+    .images as $images
+    | ["workflow-host", "exchange-relay", "notification-service", "partner-exchange"] as $names
+    | select(all($names[]; ($images[.] | type == "string" and
+        test("^[a-z0-9-]+\\.azurecr\\.io/[a-z0-9-]+@sha256:[0-9a-f]{64}$"))))
+    | reduce $names[] as $name ({}; .[$name] = $images[$name])
+  ' <<<"$summary"
+}
