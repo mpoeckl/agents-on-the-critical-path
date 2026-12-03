@@ -19,7 +19,7 @@ main() {
     echo "The platform workspace is unavailable."
     return 1
   }
-  # Paths without query strings, status codes, error reasons and rule IDs only:
+  # Paths without query strings, status codes, durations, error reasons and rule IDs only:
   # no client addresses, headers, bodies, error messages or matched request data.
   query="let since = ago(${hours}h);
 union isfuzzy=true
@@ -29,14 +29,18 @@ union isfuzzy=true
           tostring(split(tostring(column_ifexists('RequestUri', '')), '?')[0])),
         Status = tostring(column_ifexists('HttpStatus', '')),
         Detail = strcat('backend ', tostring(column_ifexists('ServerStatus', '')),
-          '; client certificate ', tostring(column_ifexists('SslClientVerify', '')))),
+          ' after ', tostring(column_ifexists('ServerResponseLatency', '')),
+          ' s; total ', tostring(column_ifexists('TimeTaken', '')),
+          ' s; client certificate ', tostring(column_ifexists('SslClientVerify', '')))),
   (AzureDiagnostics | where TimeGenerated > since and Category == 'ApplicationGatewayAccessLog'
     | project TimeGenerated, Source = 'gateway',
         Request = strcat(tostring(column_ifexists('httpMethod_s', '')), ' ',
           tostring(split(tostring(column_ifexists('requestUri_s', '')), '?')[0])),
         Status = tostring(column_ifexists('httpStatus_d', '')),
         Detail = strcat('backend ', tostring(column_ifexists('serverStatus_s', '')),
-          '; client certificate ', tostring(column_ifexists('sslClientVerify_s', '')))),
+          ' after ', tostring(column_ifexists('serverResponseLatency_s', '')),
+          ' s; total ', tostring(column_ifexists('timeTaken_d', '')),
+          ' s; client certificate ', tostring(column_ifexists('sslClientVerify_s', '')))),
   (AGWFirewallLogs | where TimeGenerated > since
     | project TimeGenerated, Source = 'firewall',
         Request = tostring(split(tostring(column_ifexists('RequestUri', '')), '?')[0]),
@@ -52,7 +56,9 @@ union isfuzzy=true
         Request = strcat(tostring(column_ifexists('Method', '')), ' ',
           tostring(parse_url(tostring(column_ifexists('Url', ''))).Path)),
         Status = tostring(column_ifexists('ResponseCode', '')),
-        Detail = strcat('backend ', tostring(column_ifexists('BackendResponseCode', '')), '; ',
+        Detail = strcat('backend ', tostring(column_ifexists('BackendResponseCode', '')),
+          ' after ', tostring(column_ifexists('BackendTime', '')), ' ms; total ',
+          tostring(column_ifexists('TotalTime', '')), ' ms; ',
           tostring(column_ifexists('LastErrorSource', '')), ' ',
           tostring(column_ifexists('LastErrorReason', '')), ' ',
           tostring(column_ifexists('LastErrorSection', '')))),
@@ -61,7 +67,9 @@ union isfuzzy=true
         Request = strcat(tostring(column_ifexists('method_s', '')), ' ',
           tostring(parse_url(tostring(column_ifexists('url_s', ''))).Path)),
         Status = tostring(column_ifexists('responseCode_d', '')),
-        Detail = strcat('backend ', tostring(column_ifexists('backendResponseCode_d', '')), '; ',
+        Detail = strcat('backend ', tostring(column_ifexists('backendResponseCode_d', '')),
+          ' after ', tostring(column_ifexists('backendTime_d', '')), ' ms; total ',
+          tostring(column_ifexists('DurationMs', '')), ' ms; ',
           tostring(column_ifexists('lastError_source_s', '')), ' ',
           tostring(column_ifexists('lastError_reason_s', '')), ' ',
           tostring(column_ifexists('lastError_section_s', ''))))

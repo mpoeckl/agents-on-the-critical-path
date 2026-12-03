@@ -108,6 +108,8 @@ def test_lists_gateway_firewall_and_api_management_records(tmp_path: Path) -> No
         assert table in query
     for category in ("ApplicationGatewayAccessLog", "ApplicationGatewayFirewallLog", "GatewayLogs"):
         assert f"Category == '{category}'" in query
+    for column in ("ServerResponseLatency", "TimeTaken", "BackendTime", "TotalTime"):
+        assert column in query
     for column in ("ClientIp", "DetailedData", "LastErrorMessage", "RequestBody", "Headers"):
         assert column not in query
 
