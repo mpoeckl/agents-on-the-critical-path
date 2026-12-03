@@ -53,12 +53,29 @@ run_guest() {
   return 1
 }
 
+# Prints the last lines of a guest script's output, shortened and without anything that looks
+# like a token; the output of the command is sanitised as a whole.
+redacted_tail() {
+  tail -n 5 | cut -c1-240 |
+    sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g; s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g'
+}
+
+# Prints the standard output of a guest script. A response without the expected shape, or
+# with anything on standard error, fails after printing the last lines of that output.
 guest_output() {
-  jq -er '
+  local parts stderr_text
+  parts="$(jq -ec '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
-    capture("^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>.*)\\n\\n?\\[stderr\\]\\n$"; "s") | .out
-  ' <<<"$1"
+    capture("^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>.*?)\\n?\\[stderr\\]\\n(?<err>.*)$"; "s")
+  ' <<<"$1")" || return 1
+  stderr_text="$(jq -r '.err' <<<"$parts")"
+  if [ -n "${stderr_text//[[:space:]]/}" ]; then
+    # Standard output of the command, also when guest_output runs in a command substitution.
+    printf '%s\n' "$stderr_text" | redacted_tail >&3
+    return 1
+  fi
+  jq -r '.out | sub("\\n$"; "")' <<<"$parts"
 }
 
 # Prints the diagnostic lines of a failed guest script ("<prefix>: | <text>"), which the guest
@@ -72,6 +89,7 @@ print_diagnostics() {
 }
 
 main() {
+  exec 3>&1
   trap cleanup EXIT
   trap 'exit 1' INT TERM
   [ "$#" -eq 0 ] || cp_fail "Usage: /azure build-release"
@@ -151,8 +169,10 @@ main() {
     all(.scan[]; type == "array" and length == 5 and all(.[]; type == "number")) and
     (.platformArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
     (.releaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$"))
-  ' <<<"$summary" >/dev/null ||
+  ' <<<"$summary" >/dev/null || {
+    printf '%s\n' "$guest" | redacted_tail
     cp_fail "Release build returned an invalid summary."
+  }
 
   rows="$(jq -r '
     .images | to_entries[] |
@@ -177,4 +197,4 @@ main() {
   ' <<<"$summary"
 }
 
-main "$@"
+main "$@" 2>&1 | cp_sanitise
