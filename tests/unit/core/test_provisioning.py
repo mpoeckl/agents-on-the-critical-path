@@ -8,9 +8,11 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+import yaml
 from critical_path.core import provisioning
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.provisioning import load_provisioning_spec
+from jsonschema import Draft202012Validator
 
 
 def _local() -> dict:
@@ -464,3 +466,144 @@ def test_service_image_includes_migrations() -> None:
     dockerignore = (root / ".dockerignore").read_text(encoding="utf-8")
     assert "COPY db /app/db" in dockerfile
     assert all(line in dockerignore.splitlines() for line in ("!db/", "!db/*/", "!db/*/*.sql"))
+
+
+def test_commit_boundary_checks_each_unit_and_rolls_back(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class RefusedError(Exception):
+        native_error = 229
+
+    class Connection(RecordingConnection):
+        def execute(self, query: str, *parameters: object) -> None:
+            super().execute(query, *parameters)
+            if query.startswith(("UPDATE", "DELETE")):
+                raise RefusedError("private statement and values")
+
+        def rollback(self) -> None:
+            self.statements.append(("ROLLBACK", ()))
+
+    units = (
+        provisioning.Unit("decision-service", True, provisioning.Principal("sql-login", "one")),
+        provisioning.Unit("connector-host", False, provisioning.Principal("sql-login", "two")),
+    )
+    statements = (
+        "UPDATE sample.record SET version = 1 WHERE 1 = 0",
+        "DELETE FROM sample.change WHERE 1 = 0",
+    )
+    connection = Connection()
+    provisioning._verify_commit_boundary(connection, units, statements)
+    queries = [query for query, _ in connection.statements]
+    assert queries == [
+        query
+        for name in ("one", "two")
+        for statement in statements
+        for query in (
+            f"EXECUTE AS USER = N'{name}'",
+            "BEGIN TRANSACTION",
+            statement,
+            "ROLLBACK",
+            "REVERT",
+        )
+    ]
+    output = capsys.readouterr().out
+    assert output.count("refused=2 allowed=0 error=0") == 2
+    assert all(statement not in output for statement in statements)
+
+
+@pytest.mark.parametrize("outcome", ["allowed", "error", "fallback"])
+def test_commit_boundary_failures_and_revert(
+    outcome: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class DriverError(Exception):
+        sqlstate = "42000"
+
+    class Connection(RecordingConnection):
+        def execute(self, query: str, *parameters: object) -> None:
+            super().execute(query, *parameters)
+            if query.startswith("DELETE") and outcome != "allowed":
+                raise DriverError(
+                    "The DELETE permission was denied" if outcome == "fallback" else "secret"
+                )
+
+        def rollback(self) -> None:
+            self.statements.append(("ROLLBACK", ()))
+
+    connection = Connection()
+    unit = provisioning.Unit("decision-service", True, provisioning.Principal("sql-login", "one"))
+    statements = ("DELETE FROM sample.change WHERE 1 = 0",)
+    if outcome == "fallback":
+        provisioning._verify_commit_boundary(connection, (unit,), statements)
+    else:
+        with pytest.raises(ContentFreeError) as failure:
+            provisioning._verify_commit_boundary(connection, (unit,), statements)
+        assert failure.value.code == "commit-boundary"
+    assert [query for query, _ in connection.statements][-2:] == ["ROLLBACK", "REVERT"]
+    output = capsys.readouterr().out
+    assert statements[0] not in output and "secret" not in output
+    assert f"{'refused' if outcome == 'fallback' else outcome}=1" in output
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT * FROM sample.record WHERE 1 = 0",
+        "DELETE FROM sample.record",
+        "DELETE FROM other.record WHERE 1 = 0",
+        "DELETE FROM sample.record WHERE 1 = 0 OR 1 = 1",
+        "DELETE FROM sample.record WHERE 1 = 0; DELETE FROM sample.record",
+    ],
+)
+def test_invalid_commit_catalogue_fails_before_connecting(tmp_path: Path, statement: str) -> None:
+    catalogue = tmp_path / "catalogue.yaml"
+    catalogue.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "schemas": ["sample"],
+                "interfaces": [{"name": "probe", "statement": statement}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    spec = provisioning.ProvisioningSpec("local", "example_db", False, (), catalogue)
+    called = False
+
+    def connect(database: str, autocommit: bool) -> RecordingConnection:
+        nonlocal called
+        called = True
+        return RecordingConnection()
+
+    with pytest.raises(ContentFreeError) as failure:
+        provisioning.provision(connect, spec, tmp_path)
+    assert failure.value.code == "commit-boundary"
+    assert not called
+
+
+def test_load_catalogue_path_rejects_escape(tmp_path: Path) -> None:
+    data = _cloud()
+    data["commitInterfaces"] = "connectors/../../outside.yaml"
+    with pytest.raises(ValueError, match="^refused:provisioning-spec$"):
+        load_provisioning_spec(_write(tmp_path / "spec.json", data), tmp_path)
+
+
+def test_sample_catalogue_matches_provisioning_configmap_and_schema() -> None:
+    root = Path(__file__).resolve().parents[3]
+    catalogue = (root / "config/connectors/sample-commit-interfaces.yaml").read_text()
+    manifest = next(
+        yaml.safe_load_all(
+            (root / "deploy/overlays/cloud/local-data/provisioning.yaml").read_text()
+        )
+    )
+    assert manifest["data"]["sample-commit-interfaces.yaml"] == catalogue
+    schema = json.loads((root / "contracts/commit-interfaces.schema.json").read_text())
+    Draft202012Validator.check_schema(schema)
+    Draft202012Validator(schema).validate(yaml.safe_load(catalogue))
+    assert (
+        len(
+            provisioning._load_commit_interfaces(
+                root / "config/connectors/sample-commit-interfaces.yaml"
+            )
+        )
+        == 27
+    )

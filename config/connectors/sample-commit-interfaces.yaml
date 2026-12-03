@@ -1,0 +1,58 @@
+# Adopters list the known write and commit interfaces of each system of record here.
+version: 1
+schemas: [sample]
+interfaces:
+  - name: update-object-id
+    statement: "UPDATE sample.record SET object_id = '' WHERE 1 = 0"
+  - name: update-source-id
+    statement: "UPDATE sample.record SET source_id = '' WHERE 1 = 0"
+  - name: update-organisational-unit
+    statement: "UPDATE sample.record SET organisational_unit = '' WHERE 1 = 0"
+  - name: update-data-class
+    statement: "UPDATE sample.record SET data_class = 1 WHERE 1 = 0"
+  - name: update-restrictions
+    statement: "UPDATE sample.record SET restrictions = '[]' WHERE 1 = 0"
+  - name: update-version
+    statement: "UPDATE sample.record SET version = 1 WHERE 1 = 0"
+  - name: update-planned-effort
+    statement: "UPDATE sample.record SET planned_effort = 0 WHERE 1 = 0"
+  - name: update-handoff-id
+    statement: "UPDATE sample.record SET handoff_id = NULL WHERE 1 = 0"
+  - name: update-author
+    statement: "UPDATE sample.record SET author = '' WHERE 1 = 0"
+  - name: update-committed-at
+    statement: "UPDATE sample.record SET committed_at = '2026-01-01' WHERE 1 = 0"
+  - name: update-fields
+    statement: "UPDATE sample.record SET fields = '{}' WHERE 1 = 0"
+  - name: update-change-commit-ref
+    statement: "UPDATE sample.change SET commit_ref = '' WHERE 1 = 0"
+  - name: update-change-object-id
+    statement: "UPDATE sample.change SET object_id = '' WHERE 1 = 0"
+  - name: update-change-source-id
+    statement: "UPDATE sample.change SET source_id = '' WHERE 1 = 0"
+  - name: update-change-organisational-unit
+    statement: "UPDATE sample.change SET organisational_unit = '' WHERE 1 = 0"
+  - name: update-change-data-class
+    statement: "UPDATE sample.change SET data_class = 1 WHERE 1 = 0"
+  - name: update-change-restrictions
+    statement: "UPDATE sample.change SET restrictions = '[]' WHERE 1 = 0"
+  - name: update-change-handoff-id
+    statement: "UPDATE sample.change SET handoff_id = NULL WHERE 1 = 0"
+  - name: update-change-committed-at
+    statement: "UPDATE sample.change SET committed_at = '2026-01-01' WHERE 1 = 0"
+  - name: update-change-author
+    statement: "UPDATE sample.change SET author = '' WHERE 1 = 0"
+  - name: update-change-fields
+    statement: "UPDATE sample.change SET changed_fields = '{}' WHERE 1 = 0"
+  - name: update-change-version-before
+    statement: "UPDATE sample.change SET version_before = 0 WHERE 1 = 0"
+  - name: update-change-version-after
+    statement: "UPDATE sample.change SET version_after = 1 WHERE 1 = 0"
+  - name: insert-change
+    statement: "INSERT INTO sample.change (commit_ref, object_id, source_id, organisational_unit, data_class, restrictions, committed_at, author, changed_fields, version_before, version_after) SELECT '', '', '', '', 1, '[]', '2026-01-01', '', '{}', 0, 1 WHERE 1 = 0"
+  - name: insert-record
+    statement: "INSERT INTO sample.record (object_id, source_id, organisational_unit, data_class, restrictions, version, planned_effort, author, committed_at, fields) SELECT '', '', '', 1, '[]', 1, 0, '', '2026-01-01', '{}' WHERE 1 = 0"
+  - name: delete-change
+    statement: "DELETE FROM sample.change WHERE 1 = 0"
+  - name: delete-record
+    statement: "DELETE FROM sample.record WHERE 1 = 0"

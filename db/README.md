@@ -14,6 +14,27 @@ containing only `GO`.
 The repository `.gitattributes` keeps SQL migration and shell-script line endings at
 LF, so migration digests are consistent across platforms.
 
+Local provisioning verifies the commit boundary after creating the workload users.
+The provisioning identity impersonates each user and tries every interface in
+`config/connectors/sample-commit-interfaces.yaml` inside a rolled-back transaction.
+Every attempt must be refused for lack of permission. A permitted attempt, an
+unexpected error or an invalid catalogue fails provisioning with `commit-boundary`.
+The output gives only counts for each unit, not the statements or database messages.
+
+The local provisioning specification names the catalogue relative to the configuration
+directory, and the provisioning job mounts it there. The catalogue declares the
+permitted schemas and lists parameterless, no-row update, insert and delete probes.
+The provisioning ConfigMap contains a copy of the catalogue; keep it identical to
+the configuration file when updating either.
+Each statement must end in `WHERE 1 = 0`; provisioning accepts only a restricted
+syntax with literal values and validates the whole catalogue before connecting.
+Adopters maintain the known write and commit interfaces for their systems of record
+and test interfaces outside the local data platform in their own connector tests.
+The provisioning identity needs permission to impersonate the database users; workload
+credentials are not used by this check.
+Database user impersonation does not exercise server-level login privileges. Ensure
+workload logins have no elevated server privileges independently of this check.
+
 Ledger tables, append-only and updatable, are extended only with nullable columns;
 their columns are never dropped or changed.
 

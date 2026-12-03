@@ -43,6 +43,8 @@ fields:
 ```
 
 A script stands for the system of record's own interface when a person commits the approved change; it never runs under a workload identity.
+The known sample write and commit interfaces are listed in
+`config/connectors/sample-commit-interfaces.yaml` for the provisioning boundary check.
 
 `commit_sample_change.py` is a person-operated stand-in for the system's interface, not a
 workload component. Provision a SQL identity for each person who operates the script
