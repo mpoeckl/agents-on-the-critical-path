@@ -1,4 +1,4 @@
-# Agents on the critical path
+# AI Agents on the critical path
 
 A reference architecture for bounded AI agents in regulated operations, with a protected local zone on Azure Local and a cloud zone in an Azure region.
 

@@ -1,0 +1,99 @@
+"""Tests for the platform events command of the cloud apps and jobs."""
+
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+DISPATCHER = ROOT / "scripts/azure-ops.sh"
+EVENT = (
+    "Error creating container: mkdir /app/config/models/profiles: read-only file system"
+    " | pod 9f0e1d2c-1111-2222-3333-444455556666"
+)
+ROWS = [["2026-12-03T16:01:02.1234567Z", "cp-workflow-host--abc", "replica-1", "Failed", EVENT]]
+
+
+def _environment(tmp_path: Path) -> dict[str, str]:
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$AZ_LOG"
+query=""
+body=""
+for ((index = 1; index <= $#; index++)); do
+  if [ "${!index}" = "--query" ]; then next=$((index + 1)); query="${!next}"; fi
+  if [ "${!index}" = "--body" ]; then next=$((index + 1)); body="${!next}"; fi
+done
+case "$1 $2 $3" in
+  "stack group show")
+    if [ "$query" = "outputs.logAnalyticsCustomerId.value" ]; then
+      printf '%s\\n' '"12345678-1234-1234-1234-123456789abc"'
+    else
+      printf 'null\\n'
+    fi
+    ;;
+  "rest --method post")
+    cp "${body#@}" "$AZ_QUERY"
+    printf '%s\\n' "$AZ_EVENTS"
+    ;;
+  *) printf '{}\\n' ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    return {
+        **os.environ,
+        "AZ_LOG": str(tmp_path / "az.log"),
+        "AZ_QUERY": str(tmp_path / "query.json"),
+        "AZ_EVENTS": json.dumps({"tables": [{"rows": ROWS}]}),
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
+
+
+def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(DISPATCHER), command],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+
+
+def test_lists_the_platform_events_of_an_app(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    result = _run("/azure cloud-events workflow-host 2", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| 12-03 16:01:02 | cp-workflow-host--abc | replica-1 | Failed |" in result.stdout
+    assert "read-only file system" in result.stdout
+    assert not re.search(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", result.stdout)
+    query = json.loads((tmp_path / "query.json").read_text(encoding="utf-8"))["query"]
+    assert "ContainerAppName == 'cp-workflow-host'" in query
+    assert "ago(2h)" in query
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/azure cloud-events",
+        "/azure cloud-events unknown-app",
+        "/azure cloud-events model-smoke 25",
+    ],
+)
+def test_refuses_unknown_names_and_hours(tmp_path: Path, command: str) -> None:
+    result = _run(command, _environment(tmp_path))
+    assert result.returncode == 1
+    assert "Usage: /azure cloud-events <app or job> [<hours>]" in result.stdout
+    assert not (tmp_path / "az.log").exists()

@@ -59,6 +59,15 @@ prefixes and required rights are described in the [infrastructure guide](../infr
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
 | `evaluate-agents.sh` | Runs the on-demand `hello-v1` agent evaluation with the pinned model, reports the gate and measures, then removes the inner loop |
+<<<<<<< HEAD
+=======
+| `/azure tier-a-test <run>` | Starts the signed, on-demand Tier A test Job for a deployed cloud site, waits for its checks and collects the content-free results from the platform workspace; removes the test configuration on success or failure |
+| `/azure release-signature-check <run>` | Applies the release's invalidly signed copy to `release-check`, verifies that Flux rejects it without changing the applied revision or marker, then restores the release configuration |
+| `/azure cancel-check <version>` | Interrupts a deploying site with a process-group kill, sweeps only that run and verifies that no stack, connected cluster or tagged resource remains; 75-minute deadline |
+| `/azure tier-a-run <version>` | Deploys, tests and removes a new run in one job, with teardown after failure or a signal and a 110-minute deadline |
+| `/azure cloud-provision-logs [<execution>]` | Reports a cloud provisioning job execution, by default the latest: its state, the allowlisted provisioning lines while its replica's log stream is still readable, and its platform events (image pull, container start and exit) from the platform workspace |
+| `/azure cloud-events <app or job> [<hours>]` | Lists the platform events of a cloud worker app or job from the platform workspace, by default of the last six hours: revisions, replicas, image pulls, probes, container starts and exits; console output is not collected |
+>>>>>>> origin/main
 | `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
 | `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, candidate comparisons, model profile tests and agent evaluation |
 
