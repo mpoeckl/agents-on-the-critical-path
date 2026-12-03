@@ -640,6 +640,15 @@ thirdParty:
     owner: Istio maintainers
     validatedIn:
       - tier-a
+  - name: NVIDIA Kubernetes device plugin
+    version: v0.20.2
+    source: nvcr.io/nvidia/k8s-device-plugin:v0.20.2
+    mirror: thirdparty/k8s-device-plugin
+    digest: sha256:7673383d44a84bece724d9ca8feeadf4eee69cd46475fdff614cbbca6732d463
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
   - name: vLLM CPU
     version: v0.34.0
     source: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64
