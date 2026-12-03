@@ -62,11 +62,11 @@ On a retry of an existing run, `site-up` retains its unexpired join secret so
 that it still matches the running server. If the secret is missing or expired,
 remove the run before creating it again.
 
-`/azure site-whatif lean` compiles the same site parameters for the placeholder
-run `r000000` and reports counts by resource type and change type. It does not
-write a join secret or deploy resources. The persistent platform and cloud-zone
-stacks must already have outputs. The `fidelity` and `gpu` profiles are not yet
-available.
+`/azure site-whatif lean` and `/azure site-whatif gpu` compile their respective
+site parameters for the placeholder run `r000000` and report counts by resource
+type and change type. They do not write a join secret or deploy resources. The
+persistent platform and cloud-zone stacks must already have outputs. The
+`fidelity` profile is not yet available.
 
 ## Identities and permissions
 
