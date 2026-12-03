@@ -2,7 +2,7 @@
 
 The platform source is the cluster-scoped authority for local-zone namespaces,
 service accounts, roles, network policies, quotas and certificate issuers. The
-cluster configuration applies the two roots in order:
+cluster configuration applies the three roots in order:
 
 1. `infrastructure/` creates the shared namespaces and identities and installs
    cert-manager, Kyverno, Gateway API and Istio with their custom resource
@@ -10,11 +10,13 @@ cluster configuration applies the two roots in order:
 2. `policies/` applies network policies, admission policies, ingress resources
    and the site-provided `local-ca` `ClusterIssuer`. It depends on the custom
    resource definitions from `infrastructure/`.
+3. `egress/` selects `egress/proxy` or `egress/direct` from the site contract
+   after `policies/`. The direct root is empty; the proxy root permits the
+   relevant workloads to reach the site's proxy address range and port.
 
 The `sites/cloud/` and `sites/azure-local/` overlays each provide an
-`infrastructure/` and a `policies/` root. Apply the matching infrastructure
-overlay before its policies overlay. The shared roots are identical at every
-site.
+`infrastructure/`, `policies/`, and direct and proxy `egress/` roots. Apply
+them in that order. The shared roots are identical at every site.
 
 ## Namespaces and identities
 
@@ -65,9 +67,11 @@ ingress rules.
 | `tier-a-tests` | All seven shared unit namespaces and `model-serving` (cloud site) | 8443 | Tier A checks |
 | `tier-a-tests` | `local-data` (cloud site) | 1433 | Tier A checks |
 | `local-data` | `local-data` (cloud site) | 1433 | SQL Server provisioning job |
+| Cloud units, provisioning job and `tier-a-tests` | `${SITE_SQL_SERVER_PREFIX}` | 1433 | External SQL Server |
 | `boundary-gateway` | `${SITE_PRIVATE_ENDPOINT_PREFIX}` | 5671, 443 | `boundary-gateway` |
 | `boundary-gateway` | Public addresses outside private IPv4 ranges | 443 | `boundary-gateway` |
 | Cloud `model-fetch` job | Public addresses outside private, shared, and link-local ranges | 443 | Fetch pinned model files |
+| `boundary-gateway` and cloud `model-fetch` | `${SITE_EGRESS_PROXY_PREFIX}` | `${SITE_EGRESS_PROXY_PORT}` | Explicit proxy in proxy mode |
 | `decision-service`, `tool-gateway`, `connector-host`, and cloud `model-serving` | `${SITE_API_SERVER_PREFIX}` | 6443 | TokenReview, section 9.2 |
 | Each of the seven application units | `${SITE_SQL_SERVER_PREFIX}` (Azure Local site) | 1433 | Respective unit |
 | Azure Local provisioning job in `local-data` | `${SITE_SQL_SERVER_PREFIX}` | 1433 | SQL Server provisioning |
@@ -81,7 +85,8 @@ responsible for restricting destinations, as described in
 [section 9.4](../../docs/09-security.md#94-network-security).
 
 The cloud overlay supplies the `local-data` and Tier A flows, including TCP
-1433 from the provisioning job to SQL Server in the same namespace. Azure
+1433 from the provisioning job to SQL Server in the same namespace or the
+site SQL range. Azure
 Local's site policies instead target its SQL Server VM prefix and the
 operator-installed model-serving namespace. Those additions allow only TCP
 1433 to the SQL prefix and TCP 443 to the model namespace; the optional vLLM
@@ -89,9 +94,10 @@ fallback requires an adopter-specific address-range rule. The permission
 matrix is in
 [section 9.3](../../docs/09-security.md#93-permission-matrix).
 
-The cloud model-serving namespace grants the `model-fetch` job only TCP 443
-egress to public addresses. Its policy excludes private IPv4, shared address,
-link-local and Azure platform addresses. The two vLLM pods retain only DNS and
+The cloud model-serving namespace grants the `model-fetch` job TCP 443
+egress to public addresses and, in proxy mode, TCP to the proxy range and port.
+The public policy excludes private IPv4, shared address, link-local and Azure
+platform addresses. The two vLLM pods retain only DNS and
 Kubernetes API egress for TokenReview and SubjectAccessReview.
 
 The cloud `local-data` quota is 1 CPU request, 4Gi memory requests, 6Gi memory

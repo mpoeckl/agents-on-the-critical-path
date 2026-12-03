@@ -131,7 +131,7 @@ audience used by Foundry Local and every model-serving profile.
 | `modelEndpoints.reasoning` | `https://model-reasoning.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
 | `modelEndpoints.embedding` | `https://model-embedding.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
 | `registry` | Platform registry login server | `registryLoginServer` output of `cp-platform` |
-| `egress` | Lean and GPU: direct with empty proxy. Fidelity: proxy mode with the platform explicit proxy. Both bypass K3s pod and service CIDRs, site CIDR, `.svc`, `.cluster.local`, private endpoint CIDR and SQL service name. Fidelity also bypasses the registry login server and data host, Service Bus host, Key Vault host and `169.254.169.254` | K3s ranges, site parameters and platform outputs |
+| `egress` | Lean and GPU: direct with empty proxy and proxy range. Fidelity: proxy mode with the platform explicit proxy, whose URL host must be IPv4 and supplies the proxy `/32` range. Both bypass K3s pod and service CIDRs, site CIDR, `.svc`, `.cluster.local`, private endpoint CIDR and SQL service name. Fidelity also bypasses the registry login server and data host, Service Bus host, Key Vault host and `169.254.169.254` | K3s ranges, site parameters and platform outputs |
 | `dnsServers` | Resolver inbound IP | `resolverInboundIp` output of `cp-platform` |
 | `privateEndpointPrefix` | Platform private endpoint CIDR | `privateEndpointPrefix` output of `cp-platform` |
 | `apiServerPrefix` | Node subnet CIDR | `nodeSubnetPrefix` parameter |
@@ -196,8 +196,9 @@ The explicit platform firewall proxy provides external egress for nodes and Arc
 agents; cluster configuration receives the same proxy and bypass list for
 workloads. First boot configures apt, the K3s service and Arc to use the proxy;
 the metadata endpoint is always accessed without it. Arc gateway is not used.
-The database VM, cluster database and proxy egress policies, and model download
-through the proxy are not yet part of this profile.
+The proxy egress policies permit the boundary gateway and model download job
+to reach the proxy. Fidelity selects the external local-data provisioning
+overlay; the database VM and run secrets are supplied separately.
 
 The first-boot renderer receives only these settings as `SITE_*` environment
 variables: `SITE_RUN`, `SITE_CLUSTER_NAME`, `SITE_RESOURCE_GROUP`,
