@@ -244,9 +244,8 @@ cp_partner_checks() {
   else
     printf 'direct API Management\tfailed\n'; CP_PARTNER_CHECK_FAILED=true
   fi
-  if ! getent hosts "partner-exchange.$environment_domain" >/dev/null 2>&1 ||
-    ! curl --silent --show-error --connect-timeout 5 --max-time 15 \
-      "https://partner-exchange.$environment_domain/healthz" >/dev/null 2>&1; then
+  if ! curl --silent --show-error --connect-timeout 5 --max-time 15 \
+    "https://partner-exchange.$environment_domain/healthz" >/dev/null 2>&1; then
     printf 'direct partner-exchange\tpassed\n'
   else
     printf 'direct partner-exchange\tfailed\n'; CP_PARTNER_CHECK_FAILED=true

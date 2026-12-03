@@ -25,16 +25,16 @@ param apiManagementPublisherName string
 param apiManagementPublicNetworkAccess string
 
 var partnerPartitions = ['partner-017']
-var partnerApplications = ['00000000-0000-4000-8000-000000000017']
 var partnerServiceName = 'apim-${namePrefix}-${suffix}'
 var partnerGatewayHost = '${partnerServiceName}.azure-api.net'
+var partnerPublicHost = '${partnerGatewayDnsLabel}.${location}.cloudapp.azure.com'
 var partnerExchangeUrl = 'https://partner-exchange.${environmentDefaultDomain}'
 var containerAppsCidr = parseCidr(containerAppsSubnetPrefix)
 var appGatewayName = 'agw-${namePrefix}-cloud-${suffix}'
 var appGatewayIdentityName = 'id-${namePrefix}-cloud-appgw-${suffix}'
 var publicIpName = 'pip-${namePrefix}-cloud-appgw-${suffix}'
 
-resource vault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
+resource vault 'Microsoft.KeyVault/vaults@2025-05-01' existing = {
   name: last(split(keyVaultId, '/'))
   scope: resourceGroup(split(keyVaultId, '/')[2], split(keyVaultId, '/')[4])
 }
@@ -65,8 +65,8 @@ module gatewayPublicIp 'br:mcr.microsoft.com/bicep/avm/res/network/public-ip-add
     location: location
     skuName: 'Standard'
     publicIPAllocationMethod: 'Static'
-    domainNameLabel: partnerGatewayDnsLabel
-    availabilityZones: zoneRedundant ? ['1', '2', '3'] : []
+    dnsSettings: { domainNameLabel: partnerGatewayDnsLabel }
+    availabilityZones: zoneRedundant ? [1, 2, 3] : []
     tags: tags
     enableTelemetry: false
   }
@@ -439,6 +439,6 @@ resource testIssuerPolicy 'Microsoft.ApiManagement/service/apis/policies@2024-05
   }
 }
 
-output partnerGatewayHost string = deployPartnerPath ? gatewayPublicIp.outputs.fqdn : ''
+output partnerGatewayHost string = deployPartnerPath ? partnerPublicHost : ''
 output apiManagementName string = deployPartnerPath ? partnerServiceName : ''
 output apiManagementGatewayHost string = deployPartnerPath ? partnerGatewayHost : ''

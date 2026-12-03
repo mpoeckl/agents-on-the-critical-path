@@ -22,11 +22,11 @@
     </validate-jwt>
     <choose>
       <when condition="@{
-        var token = (Jwt)context.Variables[""partner-token""];
-        var client = token.Claims.GetValueOrDefault(""azp"", new string[] { }).FirstOrDefault();
-        var thumbprints = JObject.Parse(""{{partner-client-thumbprints}}"");
-        var expected = thumbprints.Value<string>(client);
-        var supplied = context.Request.Headers.GetValueOrDefault(""X-Client-Certificate-Thumbprint"", """").ToUpperInvariant().Replace("":"", """");
+        var token = (Jwt)context.Variables[&quot;partner-token&quot;];
+        var client = token.Claims.GetValueOrDefault(&quot;azp&quot;, new string[] { }).FirstOrDefault();
+        var thumbprints = JObject.Parse(&quot;{{partner-client-thumbprints}}&quot;);
+        var expected = thumbprints.Value&lt;string&gt;(client);
+        var supplied = context.Request.Headers.GetValueOrDefault(&quot;X-Client-Certificate-Thumbprint&quot;, &quot;&quot;).ToUpperInvariant().Replace(&quot;:&quot;, &quot;&quot;);
         return string.IsNullOrEmpty(expected) || !string.Equals(supplied, expected, StringComparison.Ordinal);
       }">
         <return-response>
@@ -36,12 +36,12 @@
     </choose>
     <set-header name="X-Client-Certificate-Thumbprint" exists-action="delete" />
     <rate-limit-by-key calls="60" renewal-period="60" counter-key="@{
-      var token = (Jwt)context.Variables[""partner-token""];
-      return token.Claims.GetValueOrDefault(""azp"", new string[] { }).FirstOrDefault() ?? """";
+      var token = (Jwt)context.Variables[&quot;partner-token&quot;];
+      return token.Claims.GetValueOrDefault(&quot;azp&quot;, new string[] { }).FirstOrDefault() ?? &quot;&quot;;
     }" />
     <quota-by-key calls="10000" renewal-period="86400" counter-key="@{
-      var token = (Jwt)context.Variables[""partner-token""];
-      return token.Claims.GetValueOrDefault(""azp"", new string[] { }).FirstOrDefault() ?? """";
+      var token = (Jwt)context.Variables[&quot;partner-token&quot;];
+      return token.Claims.GetValueOrDefault(&quot;azp&quot;, new string[] { }).FirstOrDefault() ?? &quot;&quot;;
     }" />
     <validate-content unspecified-content-type-action="prevent" max-size="65536" size-exceeded-action="prevent" errors-variable-name="validation-errors">
       <content type="application/json" validate-as="json" action="prevent" />

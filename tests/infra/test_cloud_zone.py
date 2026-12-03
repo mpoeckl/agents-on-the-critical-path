@@ -52,6 +52,19 @@ def build(bicep: str, *arguments: str, env: dict[str, str] | None = None) -> str
     return result.stdout
 
 
+def _compiled_resources(value: object) -> list[dict[str, object]]:
+    found: list[dict[str, object]] = []
+    if isinstance(value, dict):
+        if isinstance(value.get("type"), str):
+            found.append(value)
+        for child in value.values():
+            found.extend(_compiled_resources(child))
+    elif isinstance(value, list):
+        for child in value:
+            found.extend(_compiled_resources(child))
+    return found
+
+
 def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
     template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
     expected_parameters = {
@@ -128,6 +141,58 @@ def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
         not output.get("metadata", {}).get("secret", False)
         for output in template["outputs"].values()
     )
+
+
+def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources(
+    bicep: str,
+) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    resources = _compiled_resources(template)
+    by_type = {}
+    for resource in resources:
+        by_type.setdefault(resource["type"], []).append(resource)
+    assert "Microsoft.Network/applicationGateways" in by_type
+    gateway = by_type["Microsoft.Network/applicationGateways"][0]
+    properties = gateway["properties"]
+    assert properties["sku"]["name"] == "WAF_v2"
+    assert properties["autoscaleConfiguration"] == {"minCapacity": 0, "maxCapacity": 2}
+    assert properties["httpListeners"][0]["properties"]["protocol"] == "Https"
+    assert properties["sslProfiles"][0]["properties"]["trustedClientCertificates"]
+    assert (
+        properties["httpListeners"][0]["properties"]["sslProfile"]["id"]
+        .endswith("/sslProfiles/partner-strict-mtls")
+    )
+    assert properties["rewriteRuleSets"][0]["properties"]["rewriteRules"][0]["actionSet"][
+        "requestHeaderConfigurations"
+    ][0]["headerValue"] == "{var_client_certificate_fingerprint}"
+    assert properties["backendAddressPools"][0]["properties"]["backendAddresses"]
+    assert properties["probes"][0]["properties"]["path"] == "/status-0123456789abcdef"
+
+    waf = by_type["Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies"][0]
+    assert waf["properties"]["policySettings"]["mode"] == "Prevention"
+    assert waf["properties"]["policySettings"]["requestBodyCheck"] is True
+    assert waf["properties"]["managedRules"]["managedRuleSets"][0]["ruleSetVersion"] == "2.1"
+
+    api_management = by_type["Microsoft.ApiManagement/service"][0]
+    assert api_management["sku"]["name"] == "StandardV2"
+    assert api_management["sku"]["capacity"] == 1
+    assert api_management["properties"]["virtualNetworkType"] == "External"
+    assert "apiManagementPublicNetworkAccess" in json.dumps(api_management["properties"])
+    assert "Microsoft.Network/privateEndpoints" in by_type
+    private_endpoint = by_type["Microsoft.Network/privateEndpoints"][0]
+    assert private_endpoint["properties"]["privateLinkServiceConnections"][0]["properties"][
+        "groupIds"
+    ] == ["Gateway"]
+    assert "privatelink.azure-api.net" in json.dumps(by_type)
+    assert "Microsoft.ApiManagement/service/namedValues" in by_type
+    assert "partner-issuer-jwks" in json.dumps(by_type)
+    assert "Microsoft.ApiManagement/service/apis" in by_type
+    assert "partner" in json.dumps(by_type["Microsoft.ApiManagement/service/apis"])
+    assert "test-issuer" in json.dumps(by_type["Microsoft.ApiManagement/service/apis"])
+    assert "Microsoft.ApiManagement/service/products" in by_type
+    assert "partner-partner-017" in json.dumps(by_type["Microsoft.ApiManagement/service/products"])
+    assert "Partner-path credentials are incomplete" in json.dumps(template["variables"])
+    assert "00000000-0000-4000-8000-000000000017" in json.dumps(template["variables"])
 
 
 def test_all_external_modules_are_versioned_and_listed_in_bom() -> None:
@@ -424,14 +489,6 @@ print(status)
         encoding="utf-8",
     )
     curl.chmod(0o755)
-    getent = tmp_path / "getent"
-    getent.write_text(
-        """#!/usr/bin/env bash
-[ "${DIRECT_PARTNER_RESOLVES:-false}" = true ]
-""",
-        encoding="utf-8",
-    )
-    getent.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(log),
         "AZ_PARAMETER_CAPTURE": str(tmp_path / "parameters.json"),
