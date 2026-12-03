@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -40,6 +41,11 @@ RELEASE_CONFIGURATIONS = [
         },
     },
 ]
+SERVICE_TOKEN_SERVICES = {
+    "decision-service": ("SERVICE_TOKEN_AUDIENCE", "SERVICE_ACCOUNT_UNITS"),
+    "tool-gateway": ("SERVICE_TOKEN_AUDIENCE", "SERVICE_ACCOUNT_UNITS"),
+    "connector-host": ("CONNECTOR_AUDIENCE", "CONNECTOR_SERVICE_ACCOUNTS"),
+}
 
 
 def _render(kustomize: str, path: Path) -> list[dict[str, Any]]:
@@ -66,6 +72,21 @@ def _model_audience(path: Path) -> str:
         for source in model_volume["projected"]["sources"]
         if "serviceAccountToken" in source
     )
+
+
+def _permission_matrix(path: Path) -> dict[str, Any]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "PermissionMatrix"
+            and node.args
+        ):
+            matrix = ast.literal_eval(node.args[0])
+            assert isinstance(matrix, dict)
+            return matrix
+    raise AssertionError(f"Permission matrix not found in {path}")
 
 
 def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
@@ -97,7 +118,30 @@ def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
         for unit in ("workflow-host", "tool-gateway")
     }
     assert len(base_audiences) == 1
-    assert projected == {*base_audiences, "tier-a-tests-other"}
+    service_audiences = set(SERVICE_TOKEN_SERVICES)
+    assert projected == {*base_audiences, "tier-a-tests-other", *service_audiences}
+
+    mounts = {mount["name"]: mount for mount in pod["containers"][0]["volumeMounts"]}
+    volumes = {volume["name"]: volume for volume in pod["volumes"]}
+    for audience in service_audiences:
+        volume_name = f"{audience}-token"
+        assert volumes[volume_name]["projected"] == {
+            "defaultMode": 288,
+            "sources": [
+                {
+                    "serviceAccountToken": {
+                        "audience": audience,
+                        "expirationSeconds": 3600,
+                        "path": "token",
+                    }
+                }
+            ],
+        }
+        assert mounts[volume_name] == {
+            "name": volume_name,
+            "mountPath": f"/var/run/secrets/tokens/{audience}",
+            "readOnly": True,
+        }
 
     settings = {item["name"]: item.get("value") for item in pod["containers"][0]["env"]}
     assert {
@@ -112,6 +156,24 @@ def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
     assert settings["MODEL_ENVIRONMENT"] == "tier-a"
     assert settings["MODEL_TOKEN_FILE"] == "/var/run/secrets/tokens/model/token"  # noqa: S105
     assert settings["MODEL_CA_FILE"] == "/var/run/trust/ca.crt"
+    assert settings["TIER_A_SERVICE_TOKEN_DIR"] == "/var/run/secrets/tokens"  # noqa: S105
+
+
+def test_tier_a_service_token_identities_have_no_permissions() -> None:
+    test_account = "system:serviceaccount:tier-a-tests:tier-a-tests"
+    for service, (audience_name, accounts_name) in SERVICE_TOKEN_SERVICES.items():
+        deployment_path = ROOT / f"deploy/base/{service}/deployment.yaml"
+        deployment = yaml.safe_load(deployment_path.read_text(encoding="utf-8"))
+        environment = {
+            item["name"]: item.get("value")
+            for item in deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        assert environment[audience_name] == service
+        accounts = json.loads(environment[accounts_name])
+        assert accounts[test_account] == "tier-a-tests"
+        assert "tier-a-tests" not in _permission_matrix(
+            ROOT / "src/services" / service / service.replace("-", "_") / "app.py"
+        )
 
 
 def test_tier_a_namespace_image_annotation_and_deployment_scope(kustomize: str) -> None:

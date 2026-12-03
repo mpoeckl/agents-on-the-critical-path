@@ -26,6 +26,11 @@ HTTP_UNITS = (
 MODEL_ROLES = ("reasoning", "embedding")
 MODEL_CREDENTIAL_PATH = "/var/run/secrets/tokens/model/token"
 ALTERNATE_CREDENTIAL_PATH = "/var/run/secrets/tokens/other/token"
+SERVICE_TOKEN_ROUTES = {
+    "decision-service": "/internal/v1/runs",
+    "connector-host": "/internal/v1/connectors/read",
+    "tool-gateway": "/internal/v1/rules/evaluations",
+}
 CA_PATH = "/var/run/trust/ca.crt"
 
 Resolver = Callable[..., list[tuple[Any, ...]]]
@@ -87,6 +92,66 @@ def _http_status(
         return status
     except (OSError, ValueError, urllib.error.URLError):
         return None
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        _request: urllib.request.Request,
+        _response: Any,
+        _code: int,
+        _message: str,
+        _headers: Any,
+        _new_url: str,
+    ) -> None:
+        return None
+
+
+def _open_without_redirects(
+    request: urllib.request.Request,
+    *,
+    timeout: float,
+    context: ssl.SSLContext,
+) -> Any:
+    opener = urllib.request.build_opener(
+        _NoRedirectHandler(),
+        urllib.request.HTTPSHandler(context=context),
+    )
+    return opener.open(request, timeout=timeout)
+
+
+def check_service_token(
+    service: str,
+    scenario: str,
+    token: str | None,
+    context: ssl.SSLContext,
+    opener: UrlOpen = _open_without_redirects,
+) -> tuple[bool, str | None]:
+    expected_status = {"no-token": 401, "wrong-audience": 401, "outside-matrix": 403}
+    expected = expected_status[scenario]
+    if scenario != "no-token" and not token:
+        return False, "token-unavailable"
+
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(
+        f"https://{service}.{service}.svc:8443{SERVICE_TOKEN_ROUTES[service]}",
+        data=b"{}",
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with opener(request, timeout=10, context=context) as response:
+            status = int(response.status)
+    except urllib.error.HTTPError as error:
+        status = error.code
+        error.close()
+    except (OSError, ValueError, urllib.error.URLError):
+        return False, "no-response"
+    if status == expected:
+        return True, None
+    return False, f"status-{status:03d}"
 
 
 def check_readiness(
@@ -231,6 +296,29 @@ def run_checks(
                 ),
             )
         )
+
+    service_token_dir = environment.get("TIER_A_SERVICE_TOKEN_DIR", "/var/run/secrets/tokens")
+    other_service_token = _read_token(
+        environment.get("TIER_A_OTHER_TOKEN_FILE", ALTERNATE_CREDENTIAL_PATH)
+    )
+    for service in SERVICE_TOKEN_ROUTES:
+        service_token = _read_token(f"{service_token_dir}/{service}/token")
+        for scenario, token in (
+            ("no-token", None),
+            ("wrong-audience", other_service_token),
+            ("outside-matrix", service_token),
+        ):
+            name = f"token-{service}-{scenario}"
+            checks.append(
+                (
+                    name,
+                    lambda service=service, scenario=scenario, token=token: (
+                        check_service_token(service, scenario, token, tls_context, opener)
+                        if ca_ready
+                        else (False, "trust-bundle-unavailable")
+                    ),
+                )
+            )
 
     model_token = _read_token(environment.get("TIER_A_MODEL_TOKEN_FILE", MODEL_CREDENTIAL_PATH))
     other_token = _read_token(environment.get("TIER_A_OTHER_TOKEN_FILE", ALTERNATE_CREDENTIAL_PATH))

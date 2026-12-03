@@ -63,6 +63,8 @@ spec:
           value: /var/run/secrets/tokens/model/token
         - name: TIER_A_OTHER_TOKEN_FILE
           value: /var/run/secrets/tokens/other/token
+        - name: TIER_A_SERVICE_TOKEN_DIR
+          value: /var/run/secrets/tokens
         - name: TIER_A_CA_FILE
           value: /var/run/trust/ca.crt
         - name: PYTHONDONTWRITEBYTECODE
@@ -87,6 +89,15 @@ spec:
         - name: other-token
           mountPath: /var/run/secrets/tokens/other
           readOnly: true
+        - name: decision-service-token
+          mountPath: /var/run/secrets/tokens/decision-service
+          readOnly: true
+        - name: tool-gateway-token
+          mountPath: /var/run/secrets/tokens/tool-gateway
+          readOnly: true
+        - name: connector-host-token
+          mountPath: /var/run/secrets/tokens/connector-host
+          readOnly: true
         - name: trust
           mountPath: /var/run/trust
           readOnly: true
@@ -107,6 +118,30 @@ spec:
           sources:
           - serviceAccountToken:
               audience: tier-a-tests-other
+              expirationSeconds: 3600
+              path: token
+      - name: decision-service-token
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: decision-service
+              expirationSeconds: 3600
+              path: token
+      - name: tool-gateway-token
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: tool-gateway
+              expirationSeconds: 3600
+              path: token
+      - name: connector-host-token
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: connector-host
               expirationSeconds: 3600
               path: token
       - name: trust
