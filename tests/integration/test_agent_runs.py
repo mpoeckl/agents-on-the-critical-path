@@ -229,6 +229,12 @@ def test_agent_run_records_released_agent_budget_and_renewed_claims(
                 "modelRole": "reasoning",
             },
             {
+                "name": "hello-explorer",
+                "version": "5",
+                "decisionRight": "R1",
+                "modelRole": "reasoning",
+            },
+            {
                 "name": "test-explorer",
                 "version": "1",
                 "decisionRight": "R1",
