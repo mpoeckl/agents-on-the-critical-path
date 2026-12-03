@@ -14,6 +14,7 @@ Scripts for deployment, verification and teardown of the reference implementatio
 | `/azure cancel-check <version>` | Interrupts a deploying site with a process-group kill, sweeps only that run and verifies that no stack, connected cluster or tagged resource remains; 75-minute deadline |
 | `/azure tier-a-run <version>` | Deploys, tests and removes a new run in one job, with teardown after failure or a signal and a 110-minute deadline |
 | `/azure cloud-provision-logs [<execution>]` | Reports a cloud provisioning job execution, by default the latest: its state, the allowlisted provisioning lines while its replica's log stream is still readable, and its platform events (image pull, container start and exit) from the platform workspace |
+| `/azure cloud-events <app or job> [<hours>]` | Lists the platform events of a cloud worker app or job from the platform workspace, by default of the last six hours: revisions, replicas, image pulls, probes, container starts and exits; console output is not collected |
 | `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
 | `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, candidate comparisons, model profile tests and agent evaluation |
 
