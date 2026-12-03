@@ -41,9 +41,12 @@ param loadBalancerAddresses string[]
   'BGP'
 ])
 param advertiseMode string
+@description('Gallery image of Windows Server 2025 with SQL Server 2025 that supports guest management.')
 param sqlImageId string
 param sqlIpAddress string
 param sqlAdminUsername string
+@secure()
+param sqlAdminPassword string
 param sqlProcessors int
 param sqlMemoryMb int
 param sqlLicenseType string
@@ -279,7 +282,7 @@ module sqlNetworkInterface 'br/public:avm/res/azure-stack-hci/network-interface:
   }
 }
 
-// The VM instance AVM emits an adminPassword property even when it is unset.
+// The Arc machine and VM instance are declared separately for explicit control.
 resource sqlMachine 'Microsoft.HybridCompute/machines@2024-07-10' = {
   name: 'sql-${namePrefix}'
   location: location
@@ -313,21 +316,16 @@ resource sqlVm 'Microsoft.AzureStackHCI/virtualMachineInstances@2024-01-01' = {
     osProfile: {
       computerName: 'sql-${namePrefix}'
       adminUsername: sqlAdminUsername
-      linuxConfiguration: {
-        disablePasswordAuthentication: true
+      adminPassword: sqlAdminPassword
+      windowsConfiguration: {
         provisionVMAgent: true
         provisionVMConfigAgent: true
-        ssh: {
-          publicKeys: [
-            {
-              path: '/home/${sqlAdminUsername}/.ssh/authorized_keys'
-              keyData: sshPublicKey
-            }
-          ]
-        }
+        enableAutomaticUpdates: false
       }
     }
     securityProfile: {
+      securityType: 'TrustedLaunch'
+      enableTPM: true
       uefiSettings: {
         secureBootEnabled: true
       }
@@ -337,7 +335,7 @@ resource sqlVm 'Microsoft.AzureStackHCI/virtualMachineInstances@2024-01-01' = {
         id: sqlImageId
       }
       osDisk: {
-        osType: 'Linux'
+        osType: 'Windows'
       }
     }
   }
