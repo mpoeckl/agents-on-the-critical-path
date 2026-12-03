@@ -608,7 +608,7 @@ def test_site_modules_are_versioned_and_listed_in_bom() -> None:
     # The section also lists the node image and the first-boot downloads of M6-13b.
     assert references == {source for source in site_entries if source.startswith("br:")}
     image = next(entry for entry in bom["site"] if entry["name"] == "Ubuntu Server 24.04 LTS")
-    assert image["version"] == "24.04.202411150"
+    assert image["version"] == "24.04.202611301"
     tools = {entry["name"]: entry["version"] for entry in bom["tools"]}
     assert tools["connectedk8s Azure CLI extension"] == "1.11.6"
     assert tools["k8s-configuration Azure CLI extension"] == "2.3.0"

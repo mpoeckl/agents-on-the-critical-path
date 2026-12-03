@@ -23,7 +23,7 @@ param nodeImage = {
   publisher: 'Canonical'
   offer: 'ubuntu-24_04-lts'
   sku: 'server'
-  version: '24.04.202411150'
+  version: '24.04.202611301'
 }
 param customData = readEnvironmentVariable('CP_CUSTOM_DATA', '')
 param identityMode = readEnvironmentVariable('CP_IDENTITY_MODE', 'workload-identity')
