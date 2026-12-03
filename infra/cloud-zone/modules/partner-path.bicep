@@ -24,7 +24,8 @@ param apiManagementPublisherEmail string
 param apiManagementPublisherName string
 param apiManagementPublicNetworkAccess string
 
-var partnerPartitions = ['partner-017']
+var partnerDirectory = loadYamlContent('../../../config/exchange/partners.yaml')
+var partnerPartitions = [for partner in partnerDirectory.partners: partner.partition]
 var partnerServiceName = 'apim-${namePrefix}-${suffix}'
 var partnerGatewayHost = '${partnerServiceName}.azure-api.net'
 var partnerPublicHost = '${partnerGatewayDnsLabel}.${location}.cloudapp.azure.com'
@@ -296,10 +297,10 @@ resource apiManagementPrivateEndpoint 'Microsoft.Network/privateEndpoints@2025-0
           groupIds: ['Gateway']
           requestMessage: 'Private gateway access from the cloud zone'
         }
-        dependsOn: [apiManagement]
       }
     ]
   }
+  dependsOn: [apiManagement]
 }
 
 resource apiManagementDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-01-01' = if (deployPartnerPath) {
@@ -349,6 +350,7 @@ resource apiManagementNamedValues 'Microsoft.ApiManagement/service/namedValues@2
       value: item.value
       secret: false
     }
+    dependsOn: [apiManagement]
   }
 ]
 
@@ -372,8 +374,16 @@ resource partnerApiPolicy 'Microsoft.ApiManagement/service/apis/policies@2024-05
   name: 'policy'
   properties: {
     format: 'rawxml'
-    value: loadTextContent('../policies/partner-api.xml')
+    value: replace(
+      loadTextContent('../policies/partner-api.xml'),
+      '__PARTNER_ROLE_CLAIMS__',
+      join(
+        [for partition in partnerPartitions: '<value>Partner.${partition}</value>'],
+        '\n          '
+      )
+    )
   }
+  dependsOn: [apiManagementNamedValues]
 }
 
 resource partnerProducts 'Microsoft.ApiManagement/service/products@2024-05-01' = [
@@ -437,6 +447,7 @@ resource testIssuerPolicy 'Microsoft.ApiManagement/service/apis/policies@2024-05
       containerAppsCidr.broadcast
     )
   }
+  dependsOn: [apiManagementNamedValues]
 }
 
 output partnerGatewayHost string = deployPartnerPath ? partnerPublicHost : ''

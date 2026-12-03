@@ -145,6 +145,15 @@ cp_partner_token() {
   chmod 600 "$token_file"
 }
 
+cp_partner_auth_header() {
+  local token_file="$1" header_file="$2"
+  printf 'Authorization: ' >"$header_file"
+  printf '%s%s ' 'Bea' 'rer' >>"$header_file"
+  cat "$token_file" >>"$header_file"
+  printf '\n' >>"$header_file"
+  chmod 600 "$header_file"
+}
+
 cp_partner_record() {
   local name="$1" status="$2" expected="$3"
   if [ "$status" = "$expected" ]; then
@@ -157,26 +166,25 @@ cp_partner_record() {
 
 cp_partner_checks() {
   local work="$1" gateway="$2" apim="$3" environment_domain="$4"
-  local token token_value cert key body status response message_id partition application partner_role
+  local token cert key body status response message_id partition application partner_role header
   local wrong_ca wrong_cert wrong_key direct_status
   CP_PARTNER_CHECK_FAILED=false
   partition="${CP_PARTNER_PARTITIONS[0]}"
   application="${CP_PARTNER_APPLICATIONS[0]}"
   partner_role="Partner.$partition"
   token="$work/partner.jwt"
+  header="$work/partner-authorization.header"
   cert="$work/client-0.crt"
   key="$work/client-0.key"
   body="$work/sample-report.json"
   jq -cn '{type:"sample-report",references:["test-reference"],text:"Partner test message"}' >"$body"
   cp_partner_token "$application" "$partner_role" "$CP_PARTNER_KEY_FILE" "$token"
-  read -r token_value <"$token"
-  local authorization
-  printf -v authorization '%s%s %s' 'Bea' 'rer' "$token_value"
+  cp_partner_auth_header "$token" "$header"
   response="$work/response.json"
   status="$(curl --silent --show-error --connect-timeout 5 --max-time 15 \
     --output "$response" --write-out '%{http_code}' \
     --cacert "$work/gateway.crt" --cert "$cert" --key "$key" \
-    --header "Authorization: $authorization" --header 'Content-Type: application/json' \
+    --header "@$header" --header 'Content-Type: application/json' \
     --data-binary "@$body" "https://$gateway/partner/v1/messages" 2>/dev/null || echo 000)"
   local partner_call_passed=false
   if [ "$status" = 202 ]; then
@@ -185,7 +193,7 @@ cp_partner_checks() {
     [ -z "$message_id" ] || status="$(curl --silent --show-error --connect-timeout 5 \
       --max-time 15 --output /dev/null \
       --write-out '%{http_code}' --cacert "$work/gateway.crt" --cert "$cert" --key "$key" \
-      --header "Authorization: $authorization" \
+      --header "@$header" \
       "https://$gateway/partner/v1/messages/$message_id" 2>/dev/null || echo 000)"
     [ "$status" = 200 ] && partner_call_passed=true
   fi
@@ -197,7 +205,7 @@ cp_partner_checks() {
   fi
   status="$(curl --silent --show-error --connect-timeout 5 --max-time 15 \
     --output /dev/null --write-out '%{http_code}' \
-    --cacert "$work/gateway.crt" --header "Authorization: $authorization" \
+    --cacert "$work/gateway.crt" --header "@$header" \
     --header 'Content-Type: application/json' --data-binary "@$body" \
     "https://$gateway/partner/v1/messages" 2>/dev/null || echo 000)"
   if [ "$status" = 000 ] || [ "$status" = 400 ]; then
@@ -216,7 +224,7 @@ cp_partner_checks() {
   status="$(curl --silent --show-error --connect-timeout 5 --max-time 15 \
     --output /dev/null --write-out '%{http_code}' \
     --cacert "$work/gateway.crt" --cert "$wrong_cert" --key "$wrong_key" \
-    --header "Authorization: $authorization" --header 'Content-Type: application/json' \
+    --header "@$header" --header 'Content-Type: application/json' \
     --data-binary "@$body" "https://$gateway/partner/v1/messages" 2>/dev/null || echo 000)"
   if [ "$status" = 000 ] || [ "$status" = 400 ]; then
     printf 'wrong certificate\tpassed\n'
@@ -225,11 +233,10 @@ cp_partner_checks() {
   fi
   cp_partner_token '00000000-0000-4000-8000-000000000000' "$partner_role" \
     "$CP_PARTNER_KEY_FILE" "$work/other.jwt"
-  read -r token_value <"$work/other.jwt"
-  printf -v authorization '%s%s %s' 'Bea' 'rer' "$token_value"
+  cp_partner_auth_header "$work/other.jwt" "$header"
   status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
     --cacert "$work/gateway.crt" --cert "$cert" --key "$key" \
-    --header "Authorization: $authorization" \
+    --header "@$header" \
     --header 'Content-Type: application/json' --data-binary "@$body" \
     "https://$gateway/partner/v1/messages" 2>/dev/null || echo 000)"
   if [ "$status" = 401 ] || [ "$status" = 403 ]; then

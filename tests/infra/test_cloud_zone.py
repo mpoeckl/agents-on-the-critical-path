@@ -158,13 +158,15 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
     assert properties["autoscaleConfiguration"] == {"minCapacity": 0, "maxCapacity": 2}
     assert properties["httpListeners"][0]["properties"]["protocol"] == "Https"
     assert properties["sslProfiles"][0]["properties"]["trustedClientCertificates"]
-    assert (
-        properties["httpListeners"][0]["properties"]["sslProfile"]["id"]
-        .endswith("/sslProfiles/partner-strict-mtls")
+    assert properties["httpListeners"][0]["properties"]["sslProfile"]["id"].endswith(
+        "/sslProfiles/partner-strict-mtls"
     )
-    assert properties["rewriteRuleSets"][0]["properties"]["rewriteRules"][0]["actionSet"][
-        "requestHeaderConfigurations"
-    ][0]["headerValue"] == "{var_client_certificate_fingerprint}"
+    assert (
+        properties["rewriteRuleSets"][0]["properties"]["rewriteRules"][0]["actionSet"][
+            "requestHeaderConfigurations"
+        ][0]["headerValue"]
+        == "{var_client_certificate_fingerprint}"
+    )
     assert properties["backendAddressPools"][0]["properties"]["backendAddresses"]
     assert properties["probes"][0]["properties"]["path"] == "/status-0123456789abcdef"
 
@@ -183,16 +185,54 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
     assert private_endpoint["properties"]["privateLinkServiceConnections"][0]["properties"][
         "groupIds"
     ] == ["Gateway"]
-    assert "privatelink.azure-api.net" in json.dumps(by_type)
+    dns_zone_groups = by_type["Microsoft.Network/privateEndpoints/privateDnsZoneGroups"]
+    zone_names = [
+        config["name"]
+        for resource in dns_zone_groups
+        for config in resource["properties"]["privateDnsZoneConfigs"]
+    ]
+    assert zone_names == ["privatelink.azure-api.net"]
     assert "Microsoft.ApiManagement/service/namedValues" in by_type
     assert "partner-issuer-jwks" in json.dumps(by_type)
     assert "Microsoft.ApiManagement/service/apis" in by_type
     assert "partner" in json.dumps(by_type["Microsoft.ApiManagement/service/apis"])
     assert "test-issuer" in json.dumps(by_type["Microsoft.ApiManagement/service/apis"])
     assert "Microsoft.ApiManagement/service/products" in by_type
-    assert "partner-partner-017" in json.dumps(by_type["Microsoft.ApiManagement/service/products"])
+    partner_directory = yaml.safe_load(
+        (ROOT / "config/exchange/partners.yaml").read_text(encoding="utf-8")
+    )
+    partner_module = (CLOUD / "modules/partner-path.bicep").read_text(encoding="utf-8")
+    assert "loadYamlContent('../../../config/exchange/partners.yaml')" in partner_module
+    assert (
+        "var partnerPartitions = [for partner in partnerDirectory.partners: partner.partition]"
+        in partner_module
+    )
+    assert "for partition in partnerPartitions" in partner_module
+    assert by_type["Microsoft.ApiManagement/service/products"]
     assert "Partner-path credentials are incomplete" in json.dumps(template["variables"])
-    assert "00000000-0000-4000-8000-000000000017" in json.dumps(template["variables"])
+    assert all(
+        application in json.dumps(template["variables"])
+        for partner in partner_directory["partners"]
+        for application in partner["clientApplications"]
+    )
+
+    private_endpoint = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.Network/privateEndpoints"
+    )
+    assert "apiManagement" in json.dumps(private_endpoint.get("dependsOn", []))
+    named_values = by_type["Microsoft.ApiManagement/service/namedValues"]
+    assert named_values
+    assert all(
+        "apiManagement" in json.dumps(resource.get("dependsOn", [])) for resource in named_values
+    )
+    apim_policies = by_type["Microsoft.ApiManagement/service/apis/policies"]
+    assert len(apim_policies) == 2
+    assert all(
+        "apiManagementNamedValues" in json.dumps(resource.get("dependsOn", []))
+        for resource in apim_policies
+    )
 
 
 def test_ai_private_endpoints_wait_for_their_accounts(bicep: str) -> None:
@@ -228,9 +268,7 @@ def test_content_safety_sets_no_trusted_services() -> None:
 
 def test_all_external_modules_are_versioned_and_listed_in_bom() -> None:
     bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
-    versions = {
-        entry["source"] for entry in bom["cloudZone"] if entry["source"].startswith("br:")
-    }
+    versions = {entry["source"] for entry in bom["cloudZone"] if entry["source"].startswith("br:")}
     references = set()
     for path in CLOUD.rglob("*.bicep"):
         references.update(
@@ -334,7 +372,9 @@ case "$1 $2 $3" in
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
     elif [ "$query" = "outputs.platformVnetId.value" ]; then printf '%s\\n' '"<platform-vnet>"'
     elif [ "$query" = "outputs.keyVaultId.value" ]; then
-      printf '%s\\n' '"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-test/providers/Microsoft.KeyVault/vaults/kv-test"'
+      key_vault_id='"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-test/'
+      key_vault_id+='providers/Microsoft.KeyVault/vaults/kv-test"'
+      printf '%s\\n' "$key_vault_id"
     elif [ "$query" = "outputs.resolverInboundIp.value" ]; then printf '%s\\n' '"10.40.1.34"'
     elif [ "$query" = "outputs.privateDnsZoneIds.value" ]; then
       printf '%s\\n' '{"privatelink.database.windows.net":"<sql-zone>",'
@@ -473,12 +513,24 @@ import os
 import sys
 
 args = sys.argv[1:]
+with open(os.environ["CURL_ARGUMENT_CAPTURE"], "a", encoding="utf-8") as capture:
+    json.dump(args, capture)
+    capture.write("\\n")
 url = args[-1]
 fail = os.environ.get("CURL_FAIL", "")
 output = args[args.index("--output") + 1] if "--output" in args else None
 has_certificate = "--cert" in args
 certificate = args[args.index("--cert") + 1] if has_certificate else ""
-authorization = next((arg for arg in args if arg.startswith("Authorization: Bearer ")), "")
+header_argument = next(
+    (args[index + 1] for index, arg in enumerate(args[:-1]) if arg == "--header"), ""
+)
+authorization = ""
+if header_argument.startswith("@"):
+    with open(header_argument[1:], encoding="utf-8") as header_file:
+        authorization = header_file.read().strip()
+    mode = os.stat(header_argument[1:]).st_mode & 0o777
+    with open(os.environ["CURL_HEADER_MODE_CAPTURE"], "a", encoding="utf-8") as capture:
+        capture.write(f"{mode:o}\\n")
 unknown_client = False
 if authorization:
     token = authorization.rsplit(" ", 1)[-1]
@@ -528,6 +580,8 @@ print(status)
         "AZ_SECRET_CAPTURE_DIR": str(tmp_path),
         "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
         "AZ_TEMP_DIR_CAPTURE": str(tmp_path / "temporary-directory"),
+        "CURL_ARGUMENT_CAPTURE": str(tmp_path / "curl-arguments"),
+        "CURL_HEADER_MODE_CAPTURE": str(tmp_path / "curl-header-modes"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
@@ -581,8 +635,12 @@ def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     assert compiled_parameters["parameters"]["generation"]["value"] == "g123abc"
     assert compiled_parameters["parameters"]["platformVnetId"]["value"] == "<platform-vnet>"
     assert compiled_parameters["parameters"]["resolverInboundIp"]["value"] == "10.40.1.34"
-    assert compiled_parameters["parameters"]["apiManagementPublicNetworkAccess"]["value"] == "Disabled"
-    assert compiled_parameters["parameters"]["partnerGatewayDnsLabel"]["value"] == "cpg123abcpartner"
+    assert (
+        compiled_parameters["parameters"]["apiManagementPublicNetworkAccess"]["value"] == "Disabled"
+    )
+    assert (
+        compiled_parameters["parameters"]["partnerGatewayDnsLabel"]["value"] == "cpg123abcpartner"
+    )
     assert (
         compiled_parameters["parameters"]["partnerGatewayCertificate"]["value"]
         == "https://kv-test.vault.azure.net/secrets/partner-gateway-tls/version-1"
@@ -591,10 +649,10 @@ def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     initial_parameters = json.loads(
         Path(env["AZ_PARAMETER_CAPTURE"] + ".1").read_text(encoding="utf-8")
     )
-    assert initial_parameters["parameters"]["apiManagementPublicNetworkAccess"]["value"] == "Enabled"
-    temporary_directory = Path(
-        Path(env["AZ_TEMP_DIR_CAPTURE"]).read_text(encoding="utf-8").strip()
+    assert (
+        initial_parameters["parameters"]["apiManagementPublicNetworkAccess"]["value"] == "Enabled"
     )
+    temporary_directory = Path(Path(env["AZ_TEMP_DIR_CAPTURE"]).read_text(encoding="utf-8").strip())
     assert not temporary_directory.exists()
     assert "--parameters @" in log_text
     assert ".bicepparam" not in log_text

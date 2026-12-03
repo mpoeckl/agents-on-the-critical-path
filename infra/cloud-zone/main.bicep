@@ -57,7 +57,10 @@ param openAiCapacity int
 param tags object
 
 var suffix = take(uniqueString(resourceGroup().id, 'cloud', generation), 8)
-var requiredPartnerApplications = ['00000000-0000-4000-8000-000000000017']
+var partnerDirectory = loadYamlContent('../../config/exchange/partners.yaml')
+var requiredPartnerApplications = flatten([
+  for partner in partnerDirectory.partners: partner.clientApplications
+])
 var partnerCredentialsValid = !deployPartnerPath || (
   !empty(keyVaultId)
   && !empty(partnerGatewayDnsLabel)
@@ -72,7 +75,12 @@ var partnerCredentialsValid = !deployPartnerPath || (
   && !empty(apiManagementPublisherName)
   && !empty(apiManagementPublicNetworkAccess)
   && !empty(partnerClientThumbprints)
-  && contains(string(partnerClientThumbprints), requiredPartnerApplications[0])
+  && length([
+    for application in requiredPartnerApplications: if (contains(
+      partnerClientThumbprints,
+      application
+    )) application
+  ]) == length(requiredPartnerApplications)
 )
 var partnerPathGuard = partnerCredentialsValid ? true : fail('Partner-path credentials are incomplete or do not cover the partner directory.')
 

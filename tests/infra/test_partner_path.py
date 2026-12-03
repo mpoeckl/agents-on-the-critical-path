@@ -1,3 +1,5 @@
+# ruff: noqa: S603, S607, S314
+
 from __future__ import annotations
 
 import base64
@@ -9,9 +11,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.infra.test_cloud_apps import _release_stub, _run_up
-from tests.infra.test_cloud_zone import ROOT, fake_az
+from tests.infra.test_cloud_zone import ROOT
+
+pytest_plugins = ("tests.infra.test_cloud_zone",)
 
 PARTNER_PATH = ROOT / "infra/cloud-zone/modules/partner-path.bicep"
 PARTNER_POLICY = ROOT / "infra/cloud-zone/policies/partner-api.xml"
@@ -34,10 +39,15 @@ def test_generated_test_credentials_are_private_and_public_settings_are_valid(
     tmp_path: Path,
 ) -> None:
     env, log = fake_az
+    partner_directory = yaml.safe_load(
+        (ROOT / "config/exchange/partners.yaml").read_text(encoding="utf-8")
+    )
+    partners = partner_directory["partners"]
     result = _run_without_release(env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "partner-gateway-tls\twritten (" in result.stdout
-    assert "partner-test-client-partner-017\twritten (" in result.stdout
+    for partner in partners:
+        assert f"partner-test-client-{partner['partition']}\twritten (" in result.stdout
     assert "partner-test-issuer\twritten (" in result.stdout
     assert "PRIVATE KEY" not in result.stdout
     assert "eyJ" not in result.stdout
@@ -56,9 +66,9 @@ def test_generated_test_credentials_are_private_and_public_settings_are_valid(
     expected_kid = base64.urlsafe_b64encode(hashlib.sha256(canonical).digest()).decode().rstrip("=")
     assert issuer["kid"] == expected_kid
     thumbprints = settings["partnerClientThumbprints"]["value"]
-    assert list(thumbprints) == ["00000000-0000-4000-8000-000000000017"]
-    assert len(thumbprints["00000000-0000-4000-8000-000000000017"]) == 40
-    assert thumbprints["00000000-0000-4000-8000-000000000017"].isupper()
+    expected_applications = [partner["clientApplications"][0] for partner in partners]
+    assert set(thumbprints) == set(expected_applications)
+    assert all(len(value) == 40 and value.isupper() for value in thumbprints.values())
     assert settings["partnerGatewayDnsLabel"]["value"] == (
         f"cp{settings['generation']['value']}partner"
     )
@@ -76,7 +86,10 @@ def test_generated_test_credentials_are_private_and_public_settings_are_valid(
         json.loads(path.read_text(encoding="utf-8"))["properties"]["contentType"]
         for path in secret_bodies
     }
-    assert content_types == {"application/x-pkcs12", "application/x-pem-file"}
+    assert content_types == {
+        "application/x-pkcs12",
+        "application/x-pem-file",
+    }
     p12_bodies = [
         json.loads(path.read_text(encoding="utf-8"))["properties"]["value"]
         for path in secret_bodies
@@ -119,13 +132,27 @@ def test_partner_path_policies_and_modules_follow_the_required_order() -> None:
     assert elements == [
         "base",
         "validate-jwt",
+        "set-variable",
         "choose",
         "set-header",
         "rate-limit-by-key",
         "quota-by-key",
-        "validate-content",
+        "choose",
     ]
-    assert "Partner.partner-017" in ET.tostring(xml, encoding="unicode")
+    claims = xml.find("./inbound/validate-jwt/required-claims/claim[@name='roles']")
+    assert claims is not None
+    assert claims.attrib["match"] == "any"
+    assert claims.text.strip() == "__PARTNER_ROLE_CLAIMS__"
+    assert xml.find("./inbound/set-variable[@name='partner-client-thumbprints']") is not None
+    policy_text = PARTNER_POLICY.read_text(encoding="utf-8")
+    assert "JObject.Parse((string)context.Variables" in policy_text
+    assert "string.IsNullOrEmpty(client)" in policy_text
+    assert "Partner.${partition}" in source
+    assert "var partnerPartitions = ['partner-017']" not in source
+    body_validation = inbound.findall("choose")[1]
+    assert body_validation.find("when").get("condition") == ('@(context.Request.Method == "POST")')
+    content_validation = body_validation.find("when/validate-content")
+    assert content_validation is not None
     test_issuer = ET.parse(TEST_ISSUER_POLICY).getroot()
     ip_filter = test_issuer.find("./inbound/ip-filter")
     assert ip_filter is not None
@@ -143,7 +170,9 @@ def test_partner_call_and_all_direct_access_checks_pass(
     rows = {
         line.split("\t", maxsplit=1)[0]: line.split("\t", maxsplit=1)[1]
         for line in result.stdout.splitlines()
-        if "\t" in line and line.split("\t", maxsplit=1)[0] in {
+        if "\t" in line
+        and line.split("\t", maxsplit=1)[0]
+        in {
             "partner call",
             "no client certificate",
             "wrong certificate",
@@ -162,6 +191,22 @@ def test_partner_call_and_all_direct_access_checks_pass(
     }
     assert "eyJ" not in result.stdout
     assert "PRIVATE KEY" not in result.stdout
+    curl_arguments = [
+        json.loads(line)
+        for line in Path(env["CURL_ARGUMENT_CAPTURE"]).read_text(encoding="utf-8").splitlines()
+    ]
+    auth_header_files = [
+        args[index + 1]
+        for args in curl_arguments
+        for index, arg in enumerate(args[:-1])
+        if arg == "--header" and args[index + 1].startswith("@")
+    ]
+    assert auth_header_files
+    assert all("eyJ" not in arg and "Bearer " not in arg for args in curl_arguments for arg in args)
+    assert set(Path(env["CURL_HEADER_MODE_CAPTURE"]).read_text(encoding="utf-8").splitlines()) == {
+        "600"
+    }
+    assert all(arg.startswith("@") for arg in auth_header_files)
 
 
 @pytest.mark.parametrize(
