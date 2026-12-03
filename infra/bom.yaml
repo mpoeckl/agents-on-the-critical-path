@@ -254,6 +254,13 @@ site:
     owner: Canonical
     validatedIn:
       - tier-a
+  - name: GPU site agent VM size
+    version: Standard_NC24ads_A100_v4
+    source: https://learn.microsoft.com/azure/virtual-machines/sizes/gpu-accelerated/ncadsa100v4-series
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
   - name: linux-modules-nvidia-580-server for running azure kernel
     version: 580.173.02
     source: https://packages.ubuntu.com/noble/linux-modules-nvidia-580-server-azure

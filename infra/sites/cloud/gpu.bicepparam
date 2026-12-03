@@ -23,7 +23,7 @@ param agentPools = [
   {
     name: 'gpu'
     count: 1
-    size: 'Standard_NV36ads_A10_v5'
+    size: 'Standard_NC24ads_A100_v4'
     labels: [
       'critical-path/gpu=true'
     ]

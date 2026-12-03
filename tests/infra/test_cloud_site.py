@@ -282,7 +282,7 @@ def test_gpu_parameters_match_lean_except_profile_and_pool(bicep: str) -> None:
             {
                 "name": "gpu",
                 "count": 1,
-                "size": "Standard_NV36ads_A10_v5",
+                "size": "Standard_NC24ads_A100_v4",
                 "labels": ["critical-path/gpu=true"],
                 "taints": ["nvidia.com/gpu=present:NoSchedule"],
             }

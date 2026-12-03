@@ -122,7 +122,7 @@ The `agentPools` parameter describes additional nodes by pool name, count,
 size, Kubernetes labels and taints. Pool names are lower-case alphanumeric,
 begin with a letter and have at most eight characters; each pool has zero to
 five nodes. The `lean` parameter file has no agent pools. The `gpu` parameter
-file has one agent, sized `Standard_NV36ads_A10_v5` and tainted
+file has one agent, sized `Standard_NC24ads_A100_v4` and tainted
 `nvidia.com/gpu=present:NoSchedule`. The `fidelity` profile is not yet available.
 
 The GPU agent installs the production R580 server driver from Ubuntu:

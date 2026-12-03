@@ -22,7 +22,8 @@ expected number of Ready nodes before connecting Arc.
 
 After `wait-server`, an agent with the pool label `critical-path/gpu=true`
 installs the pinned NVIDIA R580 server driver and container toolkit before
-starting K3s. The repository key is checked by its primary fingerprint before
+starting K3s. The GPU profile uses `Standard_NC24ads_A100_v4`, with an A100.
+The repository key is checked by its primary fingerprint before
 it is installed. The signed modules for the running Azure kernel must report
 the pinned driver version, and `nvidia-smi -L` must find a GPU. The
 `gpu-driver` step reports only the GPU count, not device details. The server

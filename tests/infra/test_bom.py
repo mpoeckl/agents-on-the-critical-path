@@ -86,6 +86,7 @@ def test_image_digests_are_recorded_in_bill_of_materials(bom: dict[str, Any]) ->
 
 def test_gpu_driver_and_toolkit_versions_are_recorded(bom: dict[str, Any]) -> None:
     site = {entry["name"]: entry["version"] for entry in bom["site"]}
+    assert site["GPU site agent VM size"] == "Standard_NC24ads_A100_v4"
     assert site["linux-modules-nvidia-580-server for running azure kernel"] == "580.173.02"
     for package in (
         "nvidia-utils-580-server",
