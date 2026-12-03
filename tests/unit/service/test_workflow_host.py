@@ -2,6 +2,7 @@
 
 import asyncio
 import importlib
+import logging
 
 import pytest
 from fastapi.testclient import TestClient
@@ -39,6 +40,22 @@ def test_configuration_must_load_released_workflows(monkeypatch, tmp_path) -> No
 
     assert response.status_code == 503
     assert response.json()["type"] == "urn:problem:not-ready"
+
+
+def test_cloud_configuration_failure_logs_content_free_step_and_error(
+    monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cloud_host = importlib.import_module("workflow_host.cloud")
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "do-not-log-this")
+    monkeypatch.setenv("DATABASE_LOGIN_TIMEOUT_SECONDS", "sensitive-invalid-value")
+    caplog.clear()
+
+    with caplog.at_level(logging.WARNING, logger="workflow_host.cloud"):
+        assert cloud_host._configuration() == (None, False)
+
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert message == "Cloud configuration failed at settings: ValueError"
 
 
 def test_configured_database_is_required(monkeypatch) -> None:

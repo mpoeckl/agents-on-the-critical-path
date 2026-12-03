@@ -19,7 +19,6 @@ from critical_path.agents.specifications import (
     load_agent_specifications,
 )
 from critical_path.core.clock import SystemClock
-from critical_path.core.errors import ContentFreeError
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.exchange.catalogue import load_message_types
 from critical_path.models import (
@@ -66,6 +65,7 @@ def _database_ready() -> bool:
 
 def _configuration() -> tuple[_Settings | None, bool]:
     model: ChatModel | None = None
+    step = "settings"
     try:
         if not os.environ.get("DATABASE_CONNECTION_STRING", "").strip():
             raise ValueError
@@ -74,10 +74,13 @@ def _configuration() -> tuple[_Settings | None, bool]:
         config_root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
         contracts = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
         environment = os.environ.get("MODEL_ENVIRONMENT", "inner-loop")
+        step = "roles"
         roles: dict[str, ModelRole] = load_model_roles(
             config_root / "models", zone="cloud", environment=environment
         )
+        step = "profiles"
         profiles = load_profiles(config_root / "models" / "profiles")
+        step = "agents"
         specifications = load_agent_specifications(
             config_root / "agents",
             contracts_directory=contracts / "agents",
@@ -92,13 +95,17 @@ def _configuration() -> tuple[_Settings | None, bool]:
         if set(roles) != {"extraction"} or specification.model_role != "extraction":
             raise ValueError
         role = roles["extraction"]
+        step = "model"
         model = create_chat_model(
             role,
             profiles[role.profile],
             **model_settings_from_environment(),
         )
+        step = "catalogue"
         catalogue = load_message_types(config_root / "exchange" / "message-types.yaml", contracts)
+        step = "screening"
         screening = screening_from_environment()
+        step = "settings"
         interval = float(os.environ.get("INTAKE_INTERVAL_SECONDS", "2"))
         source = os.environ.get("EXCHANGE_SOURCE", "urn:zone:cloud:exchange-relay")
         if (
@@ -122,7 +129,8 @@ def _configuration() -> tuple[_Settings | None, bool]:
             ),
             True,
         )
-    except (ContentFreeError, OSError, TypeError, KeyError, ValueError):
+    except Exception as error:
+        _LOGGER.warning("Cloud configuration failed at %s: %s", step, type(error).__name__)
         if model is not None:
             model.close()
         return None, False

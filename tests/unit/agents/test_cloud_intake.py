@@ -252,6 +252,8 @@ def test_screens_before_model_and_passes_message_only_as_delimited_data(
     [
         {"references": ["outside"], "note": "Neutral"},
         {"references": ["record-1"], "note": "Neutral", "sender": PARTNER},
+        {"references": [], "note": "Neutral"},
+        {"references": ["record-1"] * 11, "note": "Neutral"},
         {"references": ["record-1"], "note": "x" * 2001},
     ],
 )

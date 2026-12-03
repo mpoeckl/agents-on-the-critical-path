@@ -184,6 +184,23 @@ def test_manifest_invalid_arguments_and_bad_token_are_audited(gateway):
     assert not connection.labels
 
 
+@pytest.mark.parametrize(
+    "object_ids",
+    [[], ["id"] * 11, ["id", "id"], [""]],
+)
+def test_argument_schema_validation_keywords_are_enforced(gateway, object_ids):
+    client, keys, claims, _, audits, _ = gateway
+
+    response = client.post(
+        "/internal/v1/tools/get_reference_record",
+        json={"arguments": {"objectIds": object_ids}},
+        headers=headers(keys, claims),
+    )
+
+    assert response.status_code == 400
+    assert audits[-1][:2] == ("tool.refused", "refused:invalid-arguments")
+
+
 def test_timeout_is_bounded(gateway):
     client, keys, claims, _, audits, _ = gateway
     release = Event()
