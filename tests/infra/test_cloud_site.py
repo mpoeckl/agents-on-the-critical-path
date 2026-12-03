@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -444,7 +445,7 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
     assert sql["properties"]["storageConfigurationSettings"]["sqlDataSettings"]["luns"] == [0]
     assert sql["properties"]["storageConfigurationSettings"]["sqlLogSettings"]["luns"] == [1]
     source = (CLOUD / "main.bicep").read_text(encoding="utf-8")
-    assert "cidrHost(sqlSubnetPrefix, 4)" in source
+    assert "cidrHost(sqlSubnetPrefix, 3)" in source
     assert "sqlEndpoint: checkedProfile == 'fidelity'" in source
     assert (
         "sqlServerPrefix: checkedProfile == 'fidelity' ? sqlSubnetPrefix : nodeSubnetPrefix"
@@ -461,6 +462,32 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
     fidelity = json.loads(params["parametersJson"])["parameters"]
     assert fidelity["sqlSubnetPrefix"]["value"] == "10.45.1.0/27"
     assert main["parameters"]["sqlImage"]["defaultValue"]["sku"] == "entdev-gen2"
+
+
+def test_fidelity_first_boot_network_matches_profile_parameters(bicep: str) -> None:
+    params = json.loads(
+        build(bicep, "build-params", str(CLOUD / "fidelity.bicepparam"), "--stdout")
+    )
+    parameters = json.loads(params["parametersJson"])["parameters"]
+    node_subnet = parameters["nodeSubnetPrefix"]["value"]
+    sql_subnet = parameters["sqlSubnetPrefix"]["value"]
+
+    site_script = (ROOT / "scripts/azure-ops.d/_site.sh").read_text(encoding="utf-8")
+    fidelity_values = site_script.split('if [ "$CP_SITE_PROFILE" = fidelity ]; then', 1)[1].split(
+        "\n  fi", 1
+    )[0]
+    values = dict(
+        re.findall(
+            r"^\s*(server_address|node_subnet|sql_endpoint)=([^\n]+)$",
+            fidelity_values,
+            re.M,
+        )
+    )
+
+    assert values["server_address"] == str(ipaddress.ip_network(node_subnet)[4])
+    assert values["node_subnet"] == node_subnet
+    assert values["sql_endpoint"] == f"{ipaddress.ip_network(sql_subnet)[4]},1433"
+    assert "cidrHost(sqlSubnetPrefix, 3)" in (CLOUD / "main.bicep").read_text(encoding="utf-8")
 
 
 def test_fidelity_egress_contract_is_shared_and_validated(bicep: str) -> None:
