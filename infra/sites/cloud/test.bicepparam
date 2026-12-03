@@ -19,6 +19,7 @@ param registryId = readEnvironmentVariable('CP_REGISTRY_ID', '')
 param registryLoginServer = readEnvironmentVariable('CP_REGISTRY_LOGIN_SERVER', '')
 param pullTokenName = readEnvironmentVariable('CP_PULL_TOKEN_NAME', '')
 param nodeSize = 'Standard_D8s_v6'
+param agentPools = []
 param nodeImage = {
   publisher: 'Canonical'
   offer: 'ubuntu-24_04-lts'

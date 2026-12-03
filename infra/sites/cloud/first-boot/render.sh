@@ -21,6 +21,8 @@ names = (
     "SITE_IDENTITY_MODE", "SITE_EXCHANGE_CERTIFICATE_SECRET", "SITE_NODE_LABELS",
     "SITE_SQL_ENDPOINT", "SITE_EXCHANGE_NAMESPACE", "SITE_PRIVATE_ENDPOINT_PREFIX",
     "SITE_GATEWAY_CLIENT_ID", "SITE_GATEWAY_TENANT_ID",
+    "SITE_NODE_ROLE", "SITE_SERVER_ADDRESS", "SITE_NODE_COUNT", "SITE_NODE_SUBNET_PREFIX",
+    "SITE_NODE_POOL_LABELS", "SITE_NODE_POOL_TAINTS", "SITE_JOIN_SECRET",
 )
 values = {}
 
@@ -77,8 +79,7 @@ if values["SITE_EXCHANGE_CERTIFICATE_SECRET"] or certificate:
 guid("SITE_GATEWAY_CLIENT_ID", optional=not certificate)
 guid("SITE_GATEWAY_TENANT_ID", optional=not certificate)
 
-labels = values["SITE_NODE_LABELS"].split(",")
-for label in labels:
+def check_label(label, name):
     if not re.fullmatch(
         r"(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?/)?"
         r"[a-zA-Z0-9](?:[a-zA-Z0-9_.-]{0,61}[a-zA-Z0-9])?="
@@ -86,7 +87,7 @@ for label in labels:
         label,
         re.ASCII,
     ):
-        invalid("SITE_NODE_LABELS")
+        invalid(name)
     key = label.split("=", 1)[0]
     if "/" in key:
         prefix = key.split("/", 1)[0]
@@ -94,7 +95,36 @@ for label in labels:
             not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
             for part in prefix.split(".")
         ):
-            invalid("SITE_NODE_LABELS")
+            invalid(name)
+
+labels = values["SITE_NODE_LABELS"].split(",")
+for label in labels:
+    check_label(label, "SITE_NODE_LABELS")
+matches("SITE_NODE_ROLE", r"server|agent")
+matches("SITE_NODE_COUNT", r"[1-9][0-9]*")
+matches("SITE_JOIN_SECRET", r"site-r[0-9a-f]{6}-join")
+if values["SITE_JOIN_SECRET"] != f"site-{values['SITE_RUN']}-join":
+    invalid("SITE_JOIN_SECRET")
+try:
+    subnet = ipaddress.IPv4Network(values["SITE_NODE_SUBNET_PREFIX"], strict=True)
+except ValueError:
+    invalid("SITE_NODE_SUBNET_PREFIX")
+try:
+    address = ipaddress.IPv4Address(values["SITE_SERVER_ADDRESS"])
+    if address not in subnet or address in (subnet.network_address, subnet.broadcast_address):
+        invalid("SITE_SERVER_ADDRESS")
+except ValueError:
+    invalid("SITE_SERVER_ADDRESS")
+pool_labels = values["SITE_NODE_POOL_LABELS"].split(",") if values["SITE_NODE_POOL_LABELS"] else []
+for label in pool_labels:
+    check_label(label, "SITE_NODE_POOL_LABELS")
+taints = values["SITE_NODE_POOL_TAINTS"].split(",") if values["SITE_NODE_POOL_TAINTS"] else []
+for taint in taints:
+    expression, separator, effect = taint.partition(":")
+    key, equal, value = expression.partition("=")
+    if not separator or effect not in ("NoSchedule", "PreferNoSchedule", "NoExecute"):
+        invalid("SITE_NODE_POOL_TAINTS")
+    check_label(key + "=" + (value if equal else ""), "SITE_NODE_POOL_TAINTS")
 
 sql = values["SITE_SQL_ENDPOINT"].rsplit(",", 1)
 if len(sql) != 2 or not sql[1].isascii() or not sql[1].isdigit() or not 1 <= int(sql[1]) <= 65535:
@@ -107,8 +137,21 @@ try:
 except ValueError:
     invalid("SITE_PRIVATE_ENDPOINT_PREFIX")
 
-settings = "\n".join(f"{name}={shlex.quote(values[name])}" for name in names)
-config = "\n".join((
+node_markers = {
+    "SITE_NODE_ROLE": "__K3S_ROLE__",
+    "SITE_SERVER_ADDRESS": "__K3S_SERVER_ADDRESS__",
+    "SITE_NODE_COUNT": "__K3S_EXPECTED_NODES__",
+    "SITE_NODE_POOL_LABELS": "__K3S_NODE_LABELS__",
+    "SITE_NODE_POOL_TAINTS": "__K3S_NODE_TAINTS__",
+    "SITE_JOIN_SECRET": "__K3S_TOKEN_SECRET__",
+    "SITE_NODE_SUBNET_PREFIX": "__K3S_NODE_SUBNET_PREFIX__",
+}
+settings = "\n".join(
+    f"{name}='{values[name]}' # {node_markers[name]}"
+    if name in node_markers else f"{name}={shlex.quote(values[name])}"
+    for name in names
+)
+server_config = (
     "flannel-backend: none",
     "disable-network-policy: true",
     "disable: [traefik]",
@@ -116,21 +159,43 @@ config = "\n".join((
     "service-cidr: 10.43.0.0/16",
     "secrets-encryption: true",
     'write-kubeconfig-mode: "0600"',
-    "node-label:",
-    *(f"  - {json.dumps(label)}" for label in labels),
+)
+config_lines = list(server_config if values["SITE_NODE_ROLE"] == "server" else (
+    "server: " + json.dumps(f"https://{values['SITE_SERVER_ADDRESS']}:6443"),
 ))
+node_labels = pool_labels or (labels if values["SITE_NODE_ROLE"] == "server" else [])
+for key, items in (("node-label", node_labels), ("node-taint", taints)):
+    if items:
+        config_lines.append(key + ":")
+        config_lines.extend(f"  - {json.dumps(item)}" for item in items)
+config = "\n".join(config_lines)
 
 def indent(content):
     return "\n".join("      " + line for line in content.rstrip("\n").split("\n"))
 
 try:
     document = (directory / "cloud-init.yaml").read_text()
+    first_boot = (directory / "first-boot.sh").read_text()
+    if values["SITE_NODE_ROLE"] == "agent":
+        def remove_block(content, start, end):
+            if content.count(start) != 1 or content.count(end) != 1:
+                raise ValueError("invalid server block")
+            before, after = content.split(start, 1)
+            _, after = after.split(end, 1)
+            return before + after
+
+        document = remove_block(
+            document, "  # BEGIN SERVER SECRET FILE\n", "  # END SERVER SECRET FILE\n"
+        )
+        first_boot = remove_block(first_boot, "# BEGIN SERVER ONLY\n", "# END SERVER ONLY\n")
+        first_boot = remove_block(first_boot, "# BEGIN SERVER TOOLS\n", "# END SERVER TOOLS\n")
     replacements = {
-        "{{FIRST_BOOT}}": (directory / "first-boot.sh").read_text(),
-        "{{SITE_SECRETS}}": (directory / "site-secrets.sh").read_text(),
+        "{{FIRST_BOOT}}": first_boot,
         "{{SETTINGS}}": settings,
         "{{K3S_CONFIG}}": config,
     }
+    if values["SITE_NODE_ROLE"] == "server":
+        replacements["{{SITE_SECRETS}}"] = (directory / "site-secrets.sh").read_text()
     for placeholder in replacements:
         if document.count(placeholder) != 1:
             raise ValueError("invalid template")
