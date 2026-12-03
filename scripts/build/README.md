@@ -53,6 +53,8 @@ site fields from the full summary on the build machine;
 `cp_release_images` reads the four cloud-zone image references. Both return
 only the fields their deployment commands need.
 
+Run Command returns standard output and standard error together, and the command accepts only the status lines of its scripts. `tools.sh` therefore writes the installation output to `tools.log` in the tool directory on the machine and prints one status line. When a step of `tools.sh` or of `build-release.sh` fails, the script prints the last five lines of that step's output, each shortened to 240 characters and with anything that looks like a token replaced, before the line of the failed step, and `/azure build-release` shows them with the name of the step.
+
 The operation has an 85-minute deadline. Allow that full budget for the first
 uncached build, which downloads tools and builds all images. Later builds keep
 the tools and Docker layers on the machine's disk and should take less time;

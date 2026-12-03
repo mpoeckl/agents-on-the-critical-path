@@ -51,11 +51,20 @@ image_names=(
   exchange-relay notification-service partner-exchange tool-gateway workflow-host
 )
 
+# Prints the last lines of a failed step's output, shortened and without anything that looks
+# like a token, so that a failure can be diagnosed from the result of the operation.
+step_diagnostics() {
+  tail -n 5 "$work/step.log" | cut -c1-240 |
+    sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g; s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g' |
+    sed 's/^/build-release: | /'
+}
+
 run_step() {
   local name="$1"
   shift
   printf 'build-release: %s\n' "$name"
   if ! "$@" >"$work/step.log" 2>&1; then
+    step_diagnostics
     printf 'build-release: %s failed\n' "$name"
     exit 1
   fi
@@ -418,6 +427,7 @@ run_step "publish platform artefact" publish_platform
 run_step "release artefact" publish_release
 printf 'build-release: summary\n'
 if ! publish_summary >"$work/step.log" 2>&1; then
+  step_diagnostics
   printf 'build-release: summary failed\n'
   exit 1
 fi

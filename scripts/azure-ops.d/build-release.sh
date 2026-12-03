@@ -39,6 +39,16 @@ guest_output() {
   ' <<<"$1"
 }
 
+# Prints the diagnostic lines of a failed guest script ("<prefix>: | <text>"), which the guest
+# shortens and clears of anything that looks like a token; the output is sanitised as a whole.
+print_diagnostics() {
+  local line
+  while IFS= read -r line; do
+    [[ "$line" == "$1: | "* ]] && printf '%s\n' "${line#"$1: | "}"
+  done <<<"$2"
+  return 0
+}
+
 main() {
   trap cleanup EXIT
   trap 'exit 1' INT TERM
@@ -93,8 +103,10 @@ main() {
     cp_fail "Build machine tools could not be installed."
   guest="$(guest_output "$tools_response")" ||
     cp_fail "Build machine tools returned invalid output."
-  [ "$guest" = "build-tools: ready" ] ||
+  if [ "$guest" != "build-tools: ready" ]; then
+    print_diagnostics "build-tools" "$guest"
     cp_fail "Build machine tools could not be installed."
+  fi
 
   build_response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" \
     --name "$machine" --command-id RunShellScript --scripts "@$root/scripts/build/build-release.sh" \
@@ -105,6 +117,10 @@ main() {
   guest="$(guest_output "$build_response")" ||
     cp_fail "Release build returned invalid output."
   summary="${guest##*$'\n'}"
+  if [[ "$summary" =~ ^build-release:\ ([a-z][a-z ]{0,40})\ failed$ ]]; then
+    print_diagnostics "build-release" "$guest"
+    cp_fail "Release build failed in the step ${BASH_REMATCH[1]}."
+  fi
   jq -e --arg version "$version" --arg commit "$commit" '
     type == "object" and .version == $version and .commit == $commit and
     (.images | type == "object") and (.scan | type == "object") and

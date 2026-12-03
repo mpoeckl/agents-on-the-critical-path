@@ -5,6 +5,24 @@ tool_dir="${CP_BUILD_TOOLS_DIR:-/var/lib/critical-path-build}"
 bin_dir="$tool_dir/bin"
 mkdir -p "$bin_dir"
 export DEBIAN_FRONTEND=noninteractive
+export HOME="${HOME:-/root}"
+
+# Run Command hands standard output and standard error to the caller, which accepts only the
+# status lines of this script. Package managers write notices to standard error (for example
+# when the _apt user cannot read a local package file), so the installation output goes to a
+# log on the machine. A failure adds the last lines of that log, shortened and without
+# anything that looks like a token, before its status line.
+exec 3>&1 >"$tool_dir/tools.log" 2>&1
+report_failure() {
+  local status=$?
+  if [ "$status" -ne 0 ]; then
+    tail -n 5 "$tool_dir/tools.log" | cut -c1-240 |
+      sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g; s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g' |
+      sed 's/^/build-tools: | /' >&3
+    printf 'build-tools: failed\n' >&3
+  fi
+}
+trap report_failure EXIT
 
 missing=()
 for package in docker.io git jq; do
@@ -43,6 +61,8 @@ install_archive_tool() {
 
 if ! dpkg-query -W -f='${Version}' azure-cli 2>/dev/null | grep -Fxq '2.94.0-1~noble'; then
   package="$(mktemp "$tool_dir/azure-cli.XXXXXX.deb")"
+  # apt reads a local package file as the _apt user.
+  chmod 0644 "$package"
   curl --fail --location --silent --show-error \
     'https://packages.microsoft.com/repos/azure-cli/pool/main/a/azure-cli/azure-cli_2.94.0-1~noble_amd64.deb' \
     --output "$package"
@@ -85,4 +105,4 @@ jq -n -c \
   --arg oras 1.4.0 --arg kustomize 5.8.3 --arg trivy 0.77.0 \
   '{"docker.io":$docker_version,git:$git,jq:$jq,"azure-cli":$azure_cli,cosign:$cosign,flux:$flux,oras:$oras,kustomize:$kustomize,trivy:$trivy}' \
   >"$tool_dir/versions.json"
-printf 'build-tools: ready\n'
+printf 'build-tools: ready\n' >&3
