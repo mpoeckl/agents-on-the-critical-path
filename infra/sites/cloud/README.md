@@ -91,6 +91,8 @@ and Service Bus assignments never apply to the vault or namespace.
 The stack supplies the imported `siteContract` to the shared cluster module.
 The `lean` node carries both the system and application labels. The `gpu`
 parameter file adds one GPU agent; it is for what-if only in this environment.
+The model clients project tokens with audience `foundry-local`, the same
+audience used by Foundry Local and every model-serving profile.
 
 | Contract item | Cloud site value | Source |
 | --- | --- | --- |

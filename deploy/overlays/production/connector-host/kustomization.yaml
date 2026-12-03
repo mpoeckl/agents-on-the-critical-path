@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: connector-host
+resources:
+- ../../../base/connector-host
+- disruption-budget.yaml
+images:
+- name: connector-host
+  newName: ${SITE_REGISTRY}/connector-host
+patches:
+- patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: connector-host
+    spec:
+      replicas: 2
+      template:
+        spec:
+          topologySpreadConstraints:
+          - maxSkew: 1
+            topologyKey: kubernetes.io/hostname
+            whenUnsatisfiable: ScheduleAnyway
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: connector-host
+          containers:
+          - name: connector-host
+            env:
+            - name: DEPLOYMENT_ENVIRONMENT
+              value: production
