@@ -89,11 +89,12 @@ var proxyPort = length(proxyParts) == 3 ? proxyParts[2] : ''
 var validProxyPort = !empty(proxyPort) && length(proxyPort) <= 5 && empty(filter(range(0, length(proxyPort)), index => !contains('0123456789', substring(proxyPort, index, 1))))
   ? int(proxyPort) >= 1 && int(proxyPort) <= 65535
   : false
-var validProxyHost = !empty(proxyHost) && length(proxyHost) <= 253 && empty(filter(split(proxyHost, '.'), label => empty(label) || length(label) > 63 || startsWith(label, '-') || endsWith(label, '-') || !empty(filter(range(0, length(label)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-', substring(label, index, 1))))))
+var proxyOctets = split(proxyHost, '.')
+var validProxyHost = length(proxyOctets) == 4 && empty(filter(proxyOctets, octet => empty(octet) || length(octet) > 3 || !empty(filter(range(0, length(octet)), index => !contains('0123456789', substring(octet, index, 1)))) || (length(octet) > 1 && startsWith(octet, '0')) || (empty(octet) || length(octet) > 3 || !empty(filter(range(0, length(octet)), index => !contains('0123456789', substring(octet, index, 1)))) ? false : int(octet) > 255)))
 var validProxy = length(proxyParts) == 3 && proxyParts[0] == 'http' && validProxyHost && validProxyPort
 var checkedProfile = (profile == 'fidelity' ? validPlatformGatewayId && validProxy && !empty(registryDataHost) : empty(platformVpnGatewayId) && empty(egressProxyUrl))
   ? profile
-  : fail('fidelity requires a platform VPN gateway resource ID, an http proxy URL with host and port, and registryDataHost; VPN gateway and proxy must be empty otherwise')
+  : fail('fidelity requires a platform VPN gateway resource ID, an http proxy URL with an IPv4 host and port, and registryDataHost; VPN gateway and proxy must be empty otherwise')
 var siteTags = union(tags, {
   profile: checkedProfile
 })
@@ -128,6 +129,7 @@ var checkedNoProxy = validNoProxy ? fidelityNoProxy : fail('fidelity bypass entr
 var siteEgress = {
   mode: checkedProfile == 'fidelity' ? 'proxy' : 'direct'
   proxy: checkedProfile == 'fidelity' ? egressProxyUrl : ''
+  proxyAddressPrefix: checkedProfile == 'fidelity' ? '${proxyHost}/32' : ''
   noProxy: checkedProfile == 'fidelity' ? checkedNoProxy : directEgressNoProxy
 }
 var poolNames = map(agentPools, pool => pool.name)

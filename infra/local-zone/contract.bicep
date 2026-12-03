@@ -16,6 +16,8 @@ type egressSettings = {
   mode: 'direct' | 'proxy'
   @description('The explicit proxy URL, or an empty string when mode is direct.')
   proxy: string
+  @description('CIDR range of proxy addresses, required in proxy mode and empty in direct mode.')
+  proxyAddressPrefix: string
   @description('Addresses and names that bypass the proxy.')
   @minLength(1)
   noProxy: string[]
@@ -123,6 +125,8 @@ func siteVariables(site siteContract) object => {
   SITE_REGISTRY: site.registry
   SITE_EGRESS_MODE: site.egress.mode
   SITE_EGRESS_PROXY: site.egress.proxy
+  SITE_EGRESS_PROXY_PREFIX: site.egress.proxyAddressPrefix
+  SITE_EGRESS_PROXY_PORT: site.egress.mode == 'proxy' ? last(split(site.egress.proxy, ':')) : ''
   SITE_EGRESS_NO_PROXY: join(site.egress.noProxy, ',')
   SITE_DNS_SERVERS: join(site.dnsServers, ',')
   SITE_PRIVATE_ENDPOINT_PREFIX: site.privateEndpointPrefix

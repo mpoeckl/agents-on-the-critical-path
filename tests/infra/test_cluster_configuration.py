@@ -62,6 +62,8 @@ EXPECTED_VARIABLES = {
     "SITE_REGISTRY",
     "SITE_EGRESS_MODE",
     "SITE_EGRESS_PROXY",
+    "SITE_EGRESS_PROXY_PREFIX",
+    "SITE_EGRESS_PROXY_PORT",
     "SITE_EGRESS_NO_PROXY",
     "SITE_DNS_SERVERS",
     "SITE_PRIVATE_ENDPOINT_PREFIX",
@@ -131,6 +133,10 @@ def _one_resource(resources: list[dict[str, Any]], resource_type: str, name: str
 
 
 def _resolve_site_expression(expression: str, site: dict[str, Any]) -> Any:
+    if "last(split(parameters('site').egress.proxy, ':'))" in expression:
+        return (
+            site["egress"]["proxy"].rsplit(":", 1)[-1] if site["egress"]["mode"] == "proxy" else ""
+        )
     direct = re.fullmatch(r"\[parameters\('site'\)((?:\.[A-Za-z0-9_]+)+)\]", expression)
     if direct:
         value: Any = site
@@ -378,6 +384,8 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
         "SITE_REGISTRY": "example.azurecr.io",
         "SITE_EGRESS_MODE": "direct",
         "SITE_EGRESS_PROXY": "",
+        "SITE_EGRESS_PROXY_PREFIX": "",
+        "SITE_EGRESS_PROXY_PORT": "",
         "SITE_EGRESS_NO_PROXY": ",".join(site["egress"]["noProxy"]),
         "SITE_DNS_SERVERS": "10.0.0.4",
         "SITE_PRIVATE_ENDPOINT_PREFIX": "10.30.0.0/16",
@@ -389,6 +397,22 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
         "SITE_GATEWAY_CLIENT_ID": "00000000-0000-0000-0000-000000000002",
     }
     assert actual == expected
+    proxy_site = {
+        **site,
+        "egress": {
+            **site["egress"],
+            "mode": "proxy",
+            "proxy": "http://proxy.example.invalid:3128",
+            "proxyAddressPrefix": "192.0.2.0/24",
+        },
+    }
+    assert (
+        _resolve_site_expression(expressions["SITE_EGRESS_PROXY_PREFIX"], proxy_site)
+        == "192.0.2.0/24"
+    )
+    assert _resolve_site_expression(expressions["SITE_EGRESS_PROXY_PORT"], proxy_site) == "3128"
+    assert "proxyAddressPrefix" in str(template["variables"]["validEgress"])
+    assert "fail(" in template["variables"]["checkedSite"]
 
     monitoring_template = _build_json(bicep, LOCAL_ZONE / "modules/monitoring.bicep")
     monitoring = _one_resource(

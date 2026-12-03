@@ -30,7 +30,7 @@ details.
 | `modelServingNamespace` | Namespace of the in-cluster model service. | `SITE_MODEL_SERVING_NAMESPACE` |
 | `modelEndpoints` | HTTPS OpenAI-compatible endpoints keyed by model role. The current roles are `reasoning` and `embedding`. | `SITE_MODEL_ENDPOINTS_REASONING` and `SITE_MODEL_ENDPOINTS_EMBEDDING`. |
 | `registry` | Registry host, optionally with port, without a scheme. | `SITE_REGISTRY` |
-| `egress.mode`, `.proxy`, `.noProxy` | `mode` is `direct` or `proxy`; `proxy` is empty in direct mode. `noProxy` lists the cluster, service and site ranges, `.svc`, `.cluster.local`, private endpoint names and SQL Server endpoint. | `SITE_EGRESS_MODE`, `SITE_EGRESS_PROXY` and comma-joined `SITE_EGRESS_NO_PROXY`. |
+| `egress.mode`, `.proxy`, `.proxyAddressPrefix`, `.noProxy` | `mode` is `direct` or `proxy`; `proxy` and the proxy address CIDR are required in proxy mode and empty in direct mode. The URL includes an explicit port. `noProxy` lists the cluster, service and site ranges, `.svc`, `.cluster.local`, private endpoint names and SQL Server endpoint. | `SITE_EGRESS_MODE`, `SITE_EGRESS_PROXY`, `SITE_EGRESS_PROXY_PREFIX`, `SITE_EGRESS_PROXY_PORT` and comma-joined `SITE_EGRESS_NO_PROXY`. |
 | `dnsServers` | IPv4 addresses of the site's DNS servers. | Comma-joined `SITE_DNS_SERVERS`. |
 | `privateEndpointPrefix`, `apiServerPrefix`, `operatorNetworkPrefix` | CIDR ranges for private endpoints reached by the site, the Kubernetes API server, and the operator network allowed to reach the Decision API through the ingress gateway. | `SITE_PRIVATE_ENDPOINT_PREFIX`, `SITE_API_SERVER_PREFIX` and `SITE_OPERATOR_NETWORK_PREFIX`. |
 | `exchangeNamespace` | Fully qualified host name of the Service Bus namespace of the zone exchange, which the boundary gateway reaches through its private endpoint. | `SITE_EXCHANGE_NAMESPACE` |
@@ -38,10 +38,10 @@ details.
 | `gatewayTenantId`, `gatewayClientId` | Deployment values for the gateway identity, which is an application in certificate mode or the run's user-assigned managed identity in workload identity mode. | `SITE_GATEWAY_TENANT_ID` and `SITE_GATEWAY_CLIENT_ID`. |
 
 `nodeLabel` is a Kubernetes label key and value. `egressSettings` contains the
-proxy mode, URL and bypass list. `artefactReference` contains a non-empty tag
+proxy mode, URL, address range and bypass list. `artefactReference` contains a non-empty tag
 and an optional `sha256:` digest with 64 hexadecimal characters. When a digest
 is present it takes precedence over the tag. `siteVariables` maps the site
-contract to the 27 current substitution names listed above. The
+contract to the 29 current substitution names listed above. The
 `clusterResourceId` is intentionally omitted.
 
 ## Cluster module

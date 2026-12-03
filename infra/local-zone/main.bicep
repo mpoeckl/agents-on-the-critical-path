@@ -70,6 +70,16 @@ var releaseDigestInvalid = !empty(releaseDigest) ? !isValidDigest(releaseDigest)
 var checkedReleaseArtefact = releaseDigestInvalid
   ? fail('releaseArtefact.digest must be sha256 followed by 64 hexadecimal characters')
   : releaseArtefact
+var proxyParts = split(site.egress.proxy, ':')
+var proxyPort = length(proxyParts) == 3 ? proxyParts[2] : ''
+var validProxyPort = !empty(proxyPort) && length(proxyPort) <= 5 && empty(filter(range(0, length(proxyPort)), index => !contains('0123456789', substring(proxyPort, index, 1))))
+  ? int(proxyPort) >= 1 && int(proxyPort) <= 65535
+  : false
+var validProxy = length(proxyParts) == 3 && contains(['http', 'https'], proxyParts[0]) && startsWith(proxyParts[1], '//') && length(proxyParts[1]) > 2 && validProxyPort
+var validEgress = site.egress.mode == 'direct'
+  ? empty(site.egress.proxy) && empty(site.egress.proxyAddressPrefix)
+  : validProxy && !empty(site.egress.proxyAddressPrefix)
+var checkedSite = validEgress ? site : fail('direct egress requires an empty proxy and prefix; proxy egress requires a proxy URL with port and a proxy address prefix')
 
 module extensions './modules/extensions.bicep' = {
   name: 'localZoneExtensions'
@@ -85,7 +95,7 @@ module extensions './modules/extensions.bicep' = {
 module fluxConfigurations './modules/flux-configurations.bicep' = {
   name: 'localZoneFluxConfigurations'
   params: {
-    site: site
+    site: checkedSite
     platformRepository: platformRepository
     releaseRepository: releaseRepository
     platformArtefact: checkedPlatformArtefact
