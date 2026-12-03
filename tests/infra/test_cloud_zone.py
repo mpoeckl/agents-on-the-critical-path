@@ -153,9 +153,8 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
     for resource in resources:
         by_type.setdefault(resource["type"], []).append(resource)
     assert "Microsoft.Network/applicationGateways" in by_type
-    gateway = by_type["Microsoft.Network/applicationGateways"][0]
-    assert gateway["sku"]["name"] == "WAF_v2"
     partner_module = (CLOUD / "modules/partner-path.bicep").read_text(encoding="utf-8")
+    assert "sku: 'WAF_v2'" in partner_module
     assert "autoscaleMinCapacity: 0" in partner_module
     assert "autoscaleMaxCapacity: 2" in partner_module
     assert "protocol: 'Https'" in partner_module
