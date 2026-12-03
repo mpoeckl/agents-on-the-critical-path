@@ -31,12 +31,52 @@ run_bounded() {
   timeout "$remaining" "$@"
 }
 
+# Runs a guest script through Run Command and writes its response to the file named first.
+# When the invocation itself fails, sets run_guest_reason to a reason that names no resource:
+# the Azure error code in parentheses, "timed out" or "failed".
+run_guest() {
+  local output="$1" errors status=0 code
+  shift
+  errors="$(mktemp)"
+  run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" --name "$machine" \
+    --command-id RunShellScript "$@" --output json --only-show-errors \
+    >"$output" 2>"$errors" || status=$?
+  code="$(grep -oE '\([A-Za-z][A-Za-z0-9]{2,80}\)' "$errors" | head -n 1 | tr -d '()' || true)"
+  rm -f "$errors"
+  if [ "$status" -eq 0 ]; then
+    return 0
+  elif [ "$status" -eq 124 ]; then
+    run_guest_reason="timed out"
+  else
+    run_guest_reason="${code:-failed}"
+  fi
+  return 1
+}
+
+# Prints the last lines of a guest script's output, shortened and without anything that looks
+# like a token; the output of the command is sanitised as a whole.
+redacted_tail() {
+  tail -n 5 | cut -c1-240 |
+    sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g; s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g'
+}
+
+# Prints the standard output of a guest script. A response without the expected shape, or
+# with anything on standard error, fails after printing the last lines of that output. The
+# pattern uses [\s\S] because "." of jq's regular expressions does not match a newline.
 guest_output() {
-  jq -er '
+  local parts stderr_text
+  parts="$(jq -ec '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
-    capture("^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>.*)\\n\\n?\\[stderr\\]\\n$"; "s") | .out
-  ' <<<"$1"
+    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n?\\n\\[stderr\\]\\n(?<err>[\\s\\S]*)\\z")
+  ' <<<"$1")" || return 1
+  stderr_text="$(jq -r '.err' <<<"$parts")"
+  if [ -n "${stderr_text//[[:space:]]/}" ]; then
+    # Standard output of the command, also when guest_output runs in a command substitution.
+    printf '%s\n' "$stderr_text" | redacted_tail >&3
+    return 1
+  fi
+  jq -r '.out' <<<"$parts"
 }
 
 # Prints the diagnostic lines of a failed guest script ("<prefix>: | <text>"), which the guest
@@ -50,6 +90,7 @@ print_diagnostics() {
 }
 
 main() {
+  exec 3>&1
   trap cleanup EXIT
   trap 'exit 1' INT TERM
   [ "$#" -eq 0 ] || cp_fail "Usage: /azure build-release"
@@ -59,7 +100,7 @@ main() {
   local commit="${GITHUB_SHA:-}" run_number="${GITHUB_RUN_NUMBER:-}"
   local server="${GITHUB_SERVER_URL:-}" repository="${GITHUB_REPOSITORY:-}"
   local outputs registry key_vault release_key platform_key client_id state
-  local repository_url version tools_response build_response guest summary rows
+  local repository_url version tools_response build_response guest summary rows response_file
   [[ "$commit" =~ ^[0-9a-f]{40}$ && "$run_number" =~ ^[0-9]+$ && "$run_number" != 0 ]] ||
     cp_fail "GitHub commit or run number is invalid."
   [[ "$server" =~ ^https://[A-Za-z0-9.-]+$ &&
@@ -97,10 +138,11 @@ main() {
     *) cp_fail "Build machine state is unavailable." ;;
   esac
 
-  tools_response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" \
-    --name "$machine" --command-id RunShellScript --scripts "@$root/scripts/build/tools.sh" \
-    --output json --only-show-errors 2>/dev/null)" ||
-    cp_fail "Build machine tools could not be installed."
+  run_guest_reason="failed"
+  response_file="$(mktemp)"
+  run_guest "$response_file" --scripts "@$root/scripts/build/tools.sh" ||
+    cp_fail "Build machine tools could not be installed (Run Command: $run_guest_reason)."
+  tools_response="$(cat "$response_file")"
   guest="$(guest_output "$tools_response")" ||
     cp_fail "Build machine tools returned invalid output."
   if [ "$guest" != "build-tools: ready" ]; then
@@ -108,12 +150,12 @@ main() {
     cp_fail "Build machine tools could not be installed."
   fi
 
-  build_response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" \
-    --name "$machine" --command-id RunShellScript --scripts "@$root/scripts/build/build-release.sh" \
+  run_guest "$response_file" --scripts "@$root/scripts/build/build-release.sh" \
     --parameters "arg1=$repository_url" "arg2=$commit" "arg3=$version" "arg4=$registry" \
-      "arg5=$key_vault" "arg6=$release_key" "arg7=$platform_key" "arg8=$client_id" \
-    --output json --only-show-errors 2>/dev/null)" ||
-    cp_fail "Release build failed on the build machine."
+    "arg5=$key_vault" "arg6=$release_key" "arg7=$platform_key" "arg8=$client_id" ||
+    cp_fail "Release build failed on the build machine (Run Command: $run_guest_reason)."
+  build_response="$(cat "$response_file")"
+  rm -f "$response_file"
   guest="$(guest_output "$build_response")" ||
     cp_fail "Release build returned invalid output."
   summary="${guest##*$'\n'}"
@@ -128,8 +170,10 @@ main() {
     all(.scan[]; type == "array" and length == 5 and all(.[]; type == "number")) and
     (.platformArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
     (.releaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$"))
-  ' <<<"$summary" >/dev/null ||
+  ' <<<"$summary" >/dev/null || {
+    printf '%s\n' "$guest" | redacted_tail
     cp_fail "Release build returned an invalid summary."
+  }
 
   rows="$(jq -r '
     .images | to_entries[] |
@@ -154,4 +198,4 @@ main() {
   ' <<<"$summary"
 }
 
-main "$@"
+main "$@" 2>&1 | cp_sanitise

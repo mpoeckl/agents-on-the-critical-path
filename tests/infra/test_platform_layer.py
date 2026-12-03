@@ -529,21 +529,21 @@ esac
                     "changes": {
                         "resourceChanges": [
                             {
-                                "resourceId": (
+                                "id": (
                                     f"/subscriptions/{GUID}/resourceGroups/rg-test/"
                                     "providers/Microsoft.Network/virtualNetworks/vnet-cp-platform"
                                 ),
                                 "changeType": "create",
                             },
                             {
-                                "resourceId": (
+                                "id": (
                                     f"/subscriptions/{GUID}/resourceGroups/rg-test/"
                                     "providers/Microsoft.KeyVault/vaults/kv-cp-platform"
                                 ),
                                 "changeType": "modify",
                             },
                             {
-                                "resourceId": (
+                                "id": (
                                     f"/subscriptions/{GUID}/resourceGroups/rg-test/"
                                     "providers/Microsoft.Network/virtualNetworks/vnet-cp-platform/"
                                     "subnets/snet-unchanged"
@@ -551,14 +551,14 @@ esac
                                 "changeType": "noChange",
                             },
                             {
-                                "resourceId": (
+                                "id": (
                                     f"/subscriptions/{GUID}/resourceGroups/rg-test/"
                                     "providers/Microsoft.Network/networkSecurityGroups/nsg-deleted"
                                 ),
                                 "changeType": "delete",
                             },
                             {
-                                "resourceId": (
+                                "id": (
                                     f"/subscriptions/{GUID}/resourceGroups/rg-test/"
                                     "providers/Microsoft.Network/networkSecurityGroups/nsg-detached"
                                 ),
@@ -657,6 +657,7 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
         "Microsoft.Compute/virtualMachines/deallocate/action",
         "Microsoft.Compute/virtualMachines/runCommand/action",
         "Microsoft.ContainerRegistry/registries/importImage/action",
+        "Microsoft.ContainerRegistry/registries/push/write",
         "Microsoft.ContainerRegistry/registries/generateCredentials/action",
         "Microsoft.KeyVault/vaults/secrets/write",
         "Microsoft.KeyVault/vaults/keys/write",
@@ -757,7 +758,9 @@ def test_platform_whatif_prints_resource_names_and_change_types(
         "/infra/platform/main.bicep"
     )
     assert whatif_call[whatif_call.index("--parameters") + 1].startswith("@")
-    assert whatif_call[whatif_call.index("--retention-interval") + 1] == "PT1H"
+    assert whatif_call[whatif_call.index("--retention-interval") + 1] == "P1D"
+    assert "--no-pretty-print" in whatif_call
+    assert "-o" in whatif_call and whatif_call[whatif_call.index("-o") + 1] == "json"
     deletes = [call for call in calls if call[:3] == ["stack-whatif", "group", "delete"]]
     assert len(deletes) == 1
     assert deletes[0][deletes[0].index("--name") + 1] == result_name
@@ -850,6 +853,35 @@ def test_platform_whatif_omits_unchanged_deny_settings(
     assert result.returncode == 0, result.stderr
     assert "cp-platform deny settings" not in result.stdout
     assert "vnet-cp-platform" in result.stdout
+
+
+def test_platform_whatif_uses_symbolic_name_without_resource_id(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    result_payload = json.loads(env["AZ_WHATIF"])
+    result_payload["properties"]["changes"]["resourceChanges"].append(
+        {"symbolicName": "extensionResource", "changeType": "create"}
+    )
+    env["AZ_WHATIF"] = json.dumps(result_payload)
+
+    result = run_azure("platform-whatif", env)
+    assert result.returncode == 0, result.stderr
+    assert "| extensionResource | Create |" in result.stdout
+
+
+def test_platform_whatif_reports_error_in_result_properties(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    result_payload = json.loads(env["AZ_WHATIF"])
+    result_payload["properties"]["error"] = {"code": "DeploymentStackWhatIfFailed"}
+    env["AZ_WHATIF"] = json.dumps(result_payload)
+
+    result = run_azure("platform-whatif", env)
+    assert result.returncode == 1
+    assert result.stdout.strip() == "DeploymentStackWhatIfFailed"
+    assert "vnet-cp-platform" not in result.stdout
 
 
 def test_platform_whatif_rejects_an_unknown_result_shape_and_deletes_result(

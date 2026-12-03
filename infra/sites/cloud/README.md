@@ -91,6 +91,8 @@ and Service Bus assignments never apply to the vault or namespace.
 The stack supplies the imported `siteContract` to the shared cluster module.
 The `lean` node carries both the system and application labels. The `gpu`
 parameter file adds one GPU agent; it is for what-if only in this environment.
+The model clients project tokens with audience `foundry-local`, the same
+audience used by Foundry Local and every model-serving profile.
 
 | Contract item | Cloud site value | Source |
 | --- | --- | --- |
@@ -102,7 +104,9 @@ parameter file adds one GPU agent; it is for what-if only in this environment.
 | `gatewayClass` | `istio` | Cloud overlay Gateway API implementation |
 | `loadBalancerClass` | Empty | K3s service load balancer |
 | `sqlEndpoint` | `sql.local-data.svc.cluster.local,1433` | Cloud overlay SQL service |
+| `sqlServerPrefix` | `nodeSubnetPrefix` | Site subnet; the cloud site's policies use the in-cluster SQL service instead |
 | `sqlAuthentication` | `sql-login` | Shared local-zone contract |
+| `modelServingNamespace` | `model-serving` | Cloud model-serving namespace |
 | `modelEndpoints.reasoning` | `https://model-reasoning.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
 | `modelEndpoints.embedding` | `https://model-embedding.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
 | `registry` | Platform registry login server | `registryLoginServer` output of `cp-platform` |

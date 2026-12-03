@@ -77,9 +77,9 @@ def load_model_register(
             raise ValueError("Invalid serving profile")
         runtime = _string(value["runtime"])
         image = value["image"]
-        if runtime == "azure-openai":
+        if runtime in {"azure-openai", "foundry-local"}:
             if image is not None:
-                raise ValueError("Azure OpenAI serving profiles cannot have an image")
+                raise ValueError("Managed serving profiles cannot have an image")
         elif not isinstance(image, str) or not _IMAGE.fullmatch(image):
             raise ValueError("Serving profile image must be pinned by digest")
         deployments = _unique_strings(value["deployments"])
@@ -137,8 +137,9 @@ def load_model_register(
         serving_profiles = _unique_strings(value["servingProfiles"])
         if any(profile not in profiles for profile in serving_profiles):
             raise ValueError("Unknown serving profile")
-        if pinned_by == "version" and not any(
-            profiles[profile].runtime == "azure-openai" for profile in serving_profiles
+        if pinned_by == "version" and (
+            not serving_profiles
+            or any(profiles[profile].runtime != "azure-openai" for profile in serving_profiles)
         ):
             raise ValueError("Managed model version requires Azure OpenAI")
         deployments = _unique_strings(value["deployments"])

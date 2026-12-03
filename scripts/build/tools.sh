@@ -46,7 +46,10 @@ install_archive_tool() {
 
   download="$(mktemp "$tool_dir/$name.XXXXXX")"
   curl --fail --location --silent --show-error "$url" --output "$download"
-  printf '%s  %s\n' "$checksum" "$download" | sha256sum --check --status
+  printf '%s  %s\n' "$checksum" "$download" | sha256sum --check --status || {
+    echo "$name checksum mismatch"
+    return 1
+  }
   if [ -n "$member" ]; then
     tar -xzf "$download" -C "$tool_dir" "$member"
     install -m 0755 "$tool_dir/$member" "$destination"
@@ -55,8 +58,14 @@ install_archive_tool() {
     install -m 0755 "$download" "$destination"
   fi
   rm -f "$download"
-  output="$("$destination" $version_args 2>&1)"
-  [[ "$output" =~ (^|[^[:alnum:].])v?${version_pattern}([^[:alnum:].]|$) ]]
+  output="$("$destination" $version_args 2>&1)" || {
+    echo "$name did not run its version command"
+    return 1
+  }
+  [[ "$output" =~ (^|[^[:alnum:].])v?${version_pattern}([^[:alnum:].]|$) ]] || {
+    echo "$name did not report version $version"
+    return 1
+  }
 }
 
 if ! dpkg-query -W -f='${Version}' azure-cli 2>/dev/null | grep -Fxq '2.94.0-1~noble'; then
@@ -68,7 +77,10 @@ if ! dpkg-query -W -f='${Version}' azure-cli 2>/dev/null | grep -Fxq '2.94.0-1~n
     --output "$package"
   printf '%s  %s\n' \
     '828683c0e853bbfaf27c35b3d24ed04c5d378571a010dd5f0a86e4b7904d2fa9' "$package" |
-    sha256sum --check --status
+    sha256sum --check --status || {
+    echo "azure-cli checksum mismatch"
+    exit 1
+  }
   apt-get install -y --no-install-recommends "$package" >/dev/null
   rm -f "$package"
 fi
@@ -79,7 +91,7 @@ install_archive_tool cosign 3.1.6 \
 install_archive_tool flux 2.10.1 \
   967365ff84aabc97871827ff33713ef0c09f62dd83c18759e3a5e39adcea9285 \
   https://github.com/fluxcd/flux2/releases/download/v2.10.1/flux_2.10.1_linux_amd64.tar.gz \
-  flux version
+  flux --version
 install_archive_tool oras 1.4.0 \
   d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1 \
   https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz \

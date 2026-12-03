@@ -61,7 +61,9 @@ gateway uses its certificate credential ([ADR-0013](../../../docs/adr/ADR-0013-l
 | `gatewayClass` | Fixed to `istio`. |
 | `loadBalancerClass` | Parameter; empty selects the default. |
 | `sqlEndpoint` | Parameter `sqlHostName` with port `1433`. |
+| `sqlServerPrefix` | Parameter `sqlIpAddress` with `/32`; used by the Azure Local site's egress policies. |
 | `sqlAuthentication` | Fixed to `sql-login`. |
+| `modelServingNamespace` | Required parameter naming the namespace installed by platform operations for Foundry Local; the example uses `foundry-local`. |
 | `modelEndpoints` | Parameter supplied by platform operations. |
 | `registry` | Parameter naming the data-centre registry mirror. |
 | `egress` | Parameter for the operator's proxy and bypass list. |
@@ -86,6 +88,9 @@ store, not from this template:
 | --- | --- |
 | `registry-pull` | `flux-system` and each application namespace; release and image pulls. |
 | `database` | Each deployment-unit namespace; the key `connection-string` holds that unit's SQL login. |
+| `sql-admin` | `local-data`; `connection-string` is used by the provisioning job. |
+| `unit-logins` | `local-data`; one SQL login password for each deployment unit. |
+| `sql-tls` | `local-data`; key `ca.crt` is the operator-PKI authority certificate that signed the SQL Server VM certificate. Unit `database` connection strings must trust the same certificate chain, as units trust system authorities and the `local-ca` issuer. |
 | `run-token-signing` | `decision-service`. |
 | `run-token-verification` | `tool-gateway`. |
 | `exchange-certificate` | `boundary-gateway`. |

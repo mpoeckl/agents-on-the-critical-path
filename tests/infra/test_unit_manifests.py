@@ -285,8 +285,11 @@ def test_callers_and_projected_tokens(rendered: dict[str, list[dict[str, Any]]])
         for target in targets:
             sources = volumes[f"token-{target}"]["projected"]["sources"]
             token = sources[0]["serviceAccountToken"]
+            expected_audience = "foundry-local" if target == "model-serving" else target
             assert token == {
-                "audience": "api://AzureADTokenExchange" if target == "azure" else target,
+                "audience": (
+                    "api://AzureADTokenExchange" if target == "azure" else expected_audience
+                ),
                 "expirationSeconds": 3600,
                 "path": "token",
             }

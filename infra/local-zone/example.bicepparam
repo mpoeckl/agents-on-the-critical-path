@@ -20,7 +20,9 @@ param site = {
   gatewayClass: 'istio'
   loadBalancerClass: ''
   sqlEndpoint: 'sql.example.invalid,1433'
+  sqlServerPrefix: '10.50.0.0/24'
   sqlAuthentication: 'sql-login'
+  modelServingNamespace: 'foundry-local'
   modelEndpoints: {
     reasoning: 'https://reasoning.example.invalid/v1'
     embedding: 'https://embedding.example.invalid/v1'

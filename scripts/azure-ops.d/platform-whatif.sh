@@ -67,7 +67,8 @@ main() {
     --parameters "@$parameters_file" --action-on-unmanage "$PLATFORM_ACTION_ON_UNMANAGE" \
     --deny-settings-mode "$PLATFORM_DENY_SETTINGS_MODE" \
     --deny-settings-excluded-actions "${excluded_actions[*]}" \
-    --retention-interval PT1H --only-show-errors -o json >"$result_file" 2>"$error_file"; then
+    --retention-interval P1D --no-pretty-print --only-show-errors -o json \
+    >"$result_file" 2>"$error_file"; then
     error_code="$(jq -r '.error.code // .code // empty' "$error_file" 2>/dev/null || true)"
     if [[ ! "$error_code" =~ ^[A-Za-z][A-Za-z0-9._-]*$ ]]; then
       error_code="$(sed -nE 's/.*ERROR: \(([A-Za-z][A-Za-z0-9._-]*)\).*/\1/p' \
@@ -76,6 +77,11 @@ main() {
     [[ "$error_code" =~ ^[A-Za-z][A-Za-z0-9._-]*$ ]] || error_code="WhatIfFailed"
     cp_fail "$error_code"
   fi
+  error_code="$(jq -er '
+    .properties.error.code
+    | select(type == "string" and test("^[A-Za-z][A-Za-z0-9._-]*$"))
+  ' "$result_file" 2>/dev/null || true)"
+  [ -z "$error_code" ] || cp_fail "$error_code"
   rows="$(jq -r '
     .properties.changes as $changes
     | if ($changes | type) != "object" then error("unknown result")
@@ -88,13 +94,16 @@ main() {
         ($changes.resourceChanges | map(
           . as $resource
           | if type != "object"
-            or ($resource.resourceId | type) != "string"
+            or (($resource.id | type) != "string" and ($resource.symbolicName | type) != "string")
             or ($resource.changeType | type) != "string"
             or (["create", "modify", "noChange", "delete", "detach", "unsupported"]
               | index($resource.changeType)) == null
           then error("unknown result")
           else
-            ($resource.resourceId | split("/") | map(select(length > 0)) | last) as $name
+            (if ($resource.id | type) == "string" and ($resource.id | length) > 0
+             then ($resource.id | split("/") | map(select(length > 0)) | last)
+             else $resource.symbolicName
+             end) as $name
             | if ($name | type) != "string" or ($name | length) == 0 then error("unknown result")
               else "\($name)\t\($resource.changeType[0:1] | ascii_upcase)\($resource.changeType[1:])"
               end

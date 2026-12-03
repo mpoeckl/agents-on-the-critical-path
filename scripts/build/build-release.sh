@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Run Command returns standard error separately, and the command reads only standard output:
+# messages of the shell itself therefore go to standard output, where the command shows them.
+exec 2>&1
 
 if [ "$#" -ne 8 ]; then
   echo "build-release: arguments invalid"

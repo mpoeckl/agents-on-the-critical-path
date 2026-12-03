@@ -51,6 +51,8 @@ param sqlExtensionVersion string
 param storageClass string
 param loadBalancerClass string
 param sqlHostName string
+@minLength(1)
+param modelServingNamespace string
 param modelEndpoints {
   reasoning: string
   embedding: string
@@ -373,7 +375,9 @@ var site siteContract = {
   gatewayClass: 'istio'
   loadBalancerClass: loadBalancerClass
   sqlEndpoint: '${sqlHostName},1433'
+  sqlServerPrefix: '${sqlIpAddress}/32'
   sqlAuthentication: 'sql-login'
+  modelServingNamespace: modelServingNamespace
   modelEndpoints: modelEndpoints
   registry: registry
   egress: egress

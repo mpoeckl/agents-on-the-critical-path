@@ -45,6 +45,8 @@ EXPECTED_VARIABLES = {
     "SITE_REGISTRY",
     "SITE_PRIVATE_ENDPOINT_PREFIX",
     "SITE_API_SERVER_PREFIX",
+    "SITE_SQL_SERVER_PREFIX",
+    "SITE_MODEL_SERVING_NAMESPACE",
     "SITE_GATEWAY_CLASS",
     "SITE_LOAD_BALANCER_CLASS",
     "SITE_OPERATOR_NETWORK_PREFIX",
@@ -384,6 +386,126 @@ def test_model_fetch_has_only_public_https_egress(cloud: list[dict[str, Any]]) -
             "ports": [{"protocol": "TCP", "port": 443}],
         }
     ]
+
+
+def test_azure_local_local_data_is_reserved_for_provisioning(
+    azure_local: list[dict[str, Any]],
+) -> None:
+    namespace = next(
+        item
+        for item in by_kind(azure_local, "Namespace")
+        if item["metadata"]["name"] == "local-data"
+    )
+    assert namespace["metadata"]["labels"] == {
+        "app.kubernetes.io/part-of": "critical-path",
+        "critical-path/unit": "local-data",
+        "pod-security.kubernetes.io/enforce": "restricted",
+        "pod-security.kubernetes.io/audit": "restricted",
+        "pod-security.kubernetes.io/warn": "restricted",
+    }
+    assert namespace["metadata"]["annotations"] == {"critical-path/images": "decision-service"}
+    account = next(
+        item
+        for item in by_kind(azure_local, "ServiceAccount")
+        if item["metadata"] == {"name": "provisioning", "namespace": "local-data"}
+    )
+    assert account["automountServiceAccountToken"] is False
+    quota = next(
+        item
+        for item in by_kind(azure_local, "ResourceQuota")
+        if item["metadata"] == {"name": "provisioning", "namespace": "local-data"}
+    )
+    assert quota["spec"]["hard"] == {
+        "requests.cpu": "100m",
+        "requests.memory": "128Mi",
+        "limits.cpu": "500m",
+        "limits.memory": "512Mi",
+        "pods": "1",
+    }
+
+
+def test_azure_local_policies_allow_only_site_sql_and_model_egress(
+    azure_local: list[dict[str, Any]], cloud: list[dict[str, Any]]
+) -> None:
+    policies = by_kind(azure_local, "NetworkPolicy")
+    databases = {
+        item["metadata"]["namespace"]: item
+        for item in policies
+        if item["metadata"]["name"] == "allow-database-egress"
+    }
+    expected_database_namespaces = {
+        "decision-service",
+        "workflow-host",
+        "tool-gateway",
+        "connector-host",
+        "action-executor",
+        "boundary-gateway",
+        "evaluation-runner",
+    }
+    assert set(databases) == expected_database_namespaces
+    for policy in databases.values():
+        assert policy["spec"]["podSelector"] == {}
+        assert policy["spec"]["policyTypes"] == ["Egress"]
+        assert policy["spec"]["egress"] == [
+            {
+                "to": [{"ipBlock": {"cidr": "${SITE_SQL_SERVER_PREFIX}"}}],
+                "ports": [{"protocol": "TCP", "port": 1433}],
+            }
+        ]
+
+    model_policies = {
+        item["metadata"]["namespace"]: item
+        for item in policies
+        if item["metadata"]["name"] == "allow-model-egress"
+    }
+    assert set(model_policies) == {"workflow-host", "tool-gateway", "evaluation-runner"}
+    for policy in model_policies.values():
+        assert policy["spec"]["policyTypes"] == ["Egress"]
+        assert policy["spec"]["egress"] == [
+            {
+                "to": [
+                    {
+                        "namespaceSelector": {
+                            "matchLabels": {
+                                "kubernetes.io/metadata.name": "${SITE_MODEL_SERVING_NAMESPACE}"
+                            }
+                        }
+                    }
+                ],
+                "ports": [{"protocol": "TCP", "port": 443}],
+            }
+        ]
+
+    local_data = {
+        item["metadata"]["name"]: item
+        for item in policies
+        if item["metadata"].get("namespace") == "local-data"
+    }
+    cloud_local_data = {
+        item["metadata"]["name"]: item
+        for item in by_kind(cloud, "NetworkPolicy")
+        if item["metadata"].get("namespace") == "local-data"
+        and item["metadata"]["name"] in {"allow-dns", "deny-all"}
+    }
+    assert local_data["allow-dns"] == cloud_local_data["allow-dns"]
+    assert local_data["deny-all"] == cloud_local_data["deny-all"]
+    assert local_data["allow-provisioning-egress"]["spec"] == {
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "provision-local"}},
+        "policyTypes": ["Egress"],
+        "egress": [
+            {
+                "to": [{"ipBlock": {"cidr": "${SITE_SQL_SERVER_PREFIX}"}}],
+                "ports": [{"protocol": "TCP", "port": 1433}],
+            }
+        ],
+    }
+
+    policy_text = (PLATFORM / "sites/azure-local/policies/network-policies.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert "0.0.0.0/0" not in policy_text
+    assert policy_text.count("${SITE_SQL_SERVER_PREFIX}") == 8
+    assert policy_text.count("${SITE_MODEL_SERVING_NAMESPACE}") == 3
 
 
 def test_cert_manager_images_and_bom_are_pinned(cloud: list[dict[str, Any]]) -> None:

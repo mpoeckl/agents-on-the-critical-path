@@ -1,0 +1,35 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tool-gateway
+resources:
+- ../../../base/tool-gateway
+- disruption-budget.yaml
+images:
+- name: tool-gateway
+  newName: ${SITE_REGISTRY}/tool-gateway
+patches:
+- patch: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: tool-gateway
+    spec:
+      replicas: 2
+      template:
+        spec:
+          topologySpreadConstraints:
+          - maxSkew: 1
+            topologyKey: kubernetes.io/hostname
+            whenUnsatisfiable: ScheduleAnyway
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: tool-gateway
+          containers:
+          - name: tool-gateway
+            env:
+            - name: DEPLOYMENT_ENVIRONMENT
+              value: production
+            - name: MODEL_ENVIRONMENT
+              value: production
+            - name: RUN_TOKEN_ENVIRONMENT
+              value: production
