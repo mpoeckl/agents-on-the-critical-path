@@ -43,6 +43,21 @@ phase fails after stack creation, it reports the phase, stack and connection
 states, and the last content-free `first-boot:` lines from the node serial log.
 It then attempts the same cleanup as `site-down`.
 
+At deployment, the site configures the platform and application namespaces
+listed by the cloud stack. The `tier-a-tests` namespace remains in the
+platform's container-log collection scope but is deliberately excluded from
+the site's deployment-time Flux configurations, so a failed test cannot fail
+`site-up`.
+
+`/azure tier-a-test <run>` checks the site's successful stack and reads its
+release source and signature verification settings from the existing Flux
+configurations. It then updates the site stack with a unique test run ID and
+`registryDataHost` as extra variables for `tier-a-tests` only. This keeps the
+test release in the site's lifecycle while allowing the normal release
+configuration to omit those test-only values. The command waits for the Job
+and its summary logs in the platform workspace, then updates the stack to
+remove the test configuration; the Job is pruned before the next test run.
+
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
 configurations cleanly. It then deletes the run-tagged Arc-connected cluster,

@@ -338,3 +338,9 @@ def test_both_site_infrastructure_roots_render(
     assert cloud_model_serving["metadata"]["annotations"]["critical-path/images"] == (
         "thirdparty/vllm-openai-cpu,thirdparty/vllm-openai,thirdparty/kube-rbac-proxy"
     )
+    cloud_tier_a_tests = next(
+        resource
+        for resource in by_kind(cloud, "Namespace")
+        if resource["metadata"]["name"] == "tier-a-tests"
+    )
+    assert cloud_tier_a_tests["metadata"]["annotations"]["critical-path/images"] == ("tier-a-tests")

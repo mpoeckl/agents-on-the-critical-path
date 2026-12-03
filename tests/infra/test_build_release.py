@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess  # noqa: S404
 import textwrap
@@ -34,6 +35,7 @@ UNITS = {
     "exchange-relay",
     "notification-service",
     "partner-exchange",
+    "tier-a-tests",
     "tool-gateway",
     "workflow-host",
 }
@@ -423,11 +425,18 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     )
     for namespace in namespaces | overlay_namespaces:
         assert (release / namespace / "kustomization.yaml").is_file()
-    for namespace in {"tier-a-tests", "release-check"}:
+    for namespace in {"release-check"}:
         assert (
             yaml.safe_load((release / namespace / "kustomization.yaml").read_text())["resources"]
             == []
         )
+    tier_a = list(
+        yaml.safe_load_all((release / "tier-a-tests/resources.yaml").read_text(encoding="utf-8"))
+    )
+    test_job = next(item for item in tier_a if item and item.get("kind") == "Job")
+    assert test_job["metadata"]["name"] == "tier-a-tests-${SITE_TEST_RUN}"
+    assert test_job["spec"]["activeDeadlineSeconds"] == 900
+    assert test_job["spec"]["ttlSecondsAfterFinished"] == 3600
 
     local_data = list(
         yaml.safe_load_all((release / "local-data/resources.yaml").read_text(encoding="utf-8"))
@@ -510,7 +519,7 @@ def test_failed_build_step_has_no_summary_and_twelve_images_fit(
     full_summary = json.loads(
         (release_environment["capture"] / "summary.json").read_text(encoding="utf-8")
     )
-    assert len(receipt["images"]) == 12
+    assert len(receipt["images"]) == 13
     assert len(full_summary["thirdPartySigned"]) == 4
     assert all(len(line.encode()) < 3500 for line in result.stdout.splitlines())
 
@@ -604,3 +613,195 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
         and Path(call["docker_config"]).is_relative_to(release_environment["tool_dir"])
         for call in login_calls
     )
+
+
+@pytest.fixture
+def build_command_environment(tmp_path: Path) -> dict[str, str]:
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    log = tmp_path / "az-calls.jsonl"
+    az = fake_bin / "az"
+    az.write_text(
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            with Path(os.environ["AZ_COMMAND_LOG"]).open("a", encoding="utf-8") as log:
+                log.write(json.dumps(args) + "\\n")
+            if args[:3] == ["stack", "group", "show"]:
+                print(json.dumps({
+                    "registryLoginServer": {"value": "crcp1234567890123456789.azurecr.io"},
+                    "keyVaultName": {"value": "sample-vault"},
+                    "releaseSigningKeyName": {"value": "release-signing"},
+                    "platformSigningKeyName": {"value": "platform-signing"},
+                    "buildIdentityClientId": {"value": "11111111-2222-3333-4444-555555555555"},
+                    "buildMachineName": {"value": "vm-build"},
+                }))
+            elif args[:3] == ["vm", "get-instance-view", "--resource-group"]:
+                print(os.environ.get("AZ_MACHINE_STATE", "PowerState/deallocated"))
+            elif args[:2] == ["vm", "start"]:
+                pass
+            elif args[:2] == ["vm", "deallocate"]:
+                pass
+            elif args[:3] == ["vm", "run-command", "invoke"]:
+                script = args[args.index("--scripts") + 1]
+                if script.endswith("/scripts/build/tools.sh"):
+                    stdout = "build-tools: ready"
+                else:
+                    summary = {
+                        "version": os.environ.get("AZ_RECEIPT_VERSION", "0123456-42"),
+                        "commit": os.environ.get(
+                            "AZ_RECEIPT_COMMIT",
+                            "0123456789abcdef0123456789abcdef01234567",
+                        ),
+                        "images": {"workflow-host": "sha256:" + "a" * 64},
+                        "scan": {"workflow-host": [0, 1, 2, 3, 4]},
+                        "platformArtefact": os.environ.get(
+                            "AZ_RECEIPT_PLATFORM_DIGEST", "sha256:" + "b" * 64
+                        ),
+                        "releaseArtefact": "sha256:" + "c" * 64,
+                    }
+                    if os.environ.get("AZ_BUILD_STEP_FAILURE") == "1":
+                        stdout = (
+                            "build-release: scan and bill of materials\\n"
+                            "build-release: | trivy scan diagnostic\\n"
+                            "build-release: scan and bill of materials failed"
+                        )
+                    else:
+                        stdout = "build-release: source\\nbuild-release: summary\\n" + json.dumps(
+                            summary, separators=(",", ":")
+                        )
+                response = {
+                    "value": [{
+                        "code": "ProvisioningState/succeeded",
+                        "message": "[stdout]\\n" + stdout + "\\n\\n[stderr]\\n",
+                    }]
+                }
+                print(json.dumps(response))
+            else:
+                raise SystemExit("unexpected fake az call: " + " ".join(args))
+            """
+        ),
+        encoding="utf-8",
+    )
+    _write_executable(az, az.read_text(encoding="utf-8"))
+    return os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "AZ_COMMAND_LOG": str(log),
+        "AZURE_RESOURCE_GROUP": "rg-platform",
+        "AZURE_LOCATION": "swedencentral",
+        "GITHUB_SHA": COMMIT,
+        "GITHUB_RUN_NUMBER": "42",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REPOSITORY": "mpoeckl/agents-on-the-critical-path",
+    }
+
+
+def _run_build_command(environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["bash", str(OPS)],  # noqa: S607
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+
+
+def test_build_release_command_starts_and_deallocates_only_deallocated_machine(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert sum(call[:2] == ["vm", "start"] for call in calls) == 1
+    assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
+
+    Path(environment["AZ_COMMAND_LOG"]).unlink()
+    environment["AZ_MACHINE_STATE"] = "PowerState/running"
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert not any(call[:2] == ["vm", "start"] for call in calls)
+    assert not any(call[:2] == ["vm", "deallocate"] for call in calls)
+
+
+def test_build_release_command_passes_parameters_and_prints_tables_without_identifiers(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    result = _run_build_command(environment)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "| Image | Digest reference | Critical | High | Medium | Low | Unknown |" in result.stdout
+    )
+    assert "| Artefact | Tag | Digest |" in result.stdout
+    assert f"Version: {VERSION}" in result.stdout
+    assert "11111111-2222-3333-4444-555555555555" not in result.stdout
+    assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, re.IGNORECASE)
+
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    build_call = next(
+        call
+        for call in calls
+        if call[:3] == ["vm", "run-command", "invoke"]
+        and call[call.index("--scripts") + 1].endswith("/scripts/build/build-release.sh")
+    )
+    parameters = build_call[build_call.index("--parameters") + 1 :]
+    assert parameters == [
+        "arg1=https://github.com/mpoeckl/agents-on-the-critical-path.git",
+        f"arg2={COMMIT}",
+        f"arg3={VERSION}",
+        f"arg4={REGISTRY}",
+        "arg5=sample-vault",
+        "arg6=release-signing",
+        "arg7=platform-signing",
+        f"arg8={CLIENT_ID}",
+    ] + ["--output", "json", "--only-show-errors"]
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("AZ_RECEIPT_VERSION", "7654321-42"),
+        ("AZ_RECEIPT_COMMIT", "fedcba9876543210fedcba9876543210fedcba98"),
+        ("AZ_RECEIPT_PLATFORM_DIGEST", "not-a-digest"),
+    ],
+)
+def test_build_release_command_refuses_wrong_receipt(
+    build_command_environment: dict[str, str],
+    setting: str,
+    value: str,
+) -> None:
+    environment = build_command_environment
+    environment[setting] = value
+    result = _run_build_command(environment)
+    assert result.returncode == 1
+    assert "invalid summary" in result.stdout
+
+
+def test_build_release_command_reports_failed_step_diagnostics(
+    build_command_environment: dict[str, str],
+) -> None:
+    environment = build_command_environment
+    environment["AZ_BUILD_STEP_FAILURE"] = "1"
+    result = _run_build_command(environment)
+    assert result.returncode == 1
+    assert "scan and bill of materials" in result.stdout
+    assert "trivy scan diagnostic" in result.stdout

@@ -1,0 +1,120 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tier-a-tests-${SITE_TEST_RUN}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tier-a-tests
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: tier-a-tests
+        critical-path/test-run: ${SITE_TEST_RUN}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: tier-a-tests
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+      - name: registry-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: checks
+        image: ${SITE_REGISTRY}/tier-a-tests
+        command:
+        - python
+        - -m
+        - tier_a
+        env:
+        - name: SITE_TEST_RUN
+          value: ${SITE_TEST_RUN}
+        - name: SITE_PRIVATE_ENDPOINT_PREFIX
+          value: ${SITE_PRIVATE_ENDPOINT_PREFIX}
+        - name: SITE_EXCHANGE_NAMESPACE
+          value: ${SITE_EXCHANGE_NAMESPACE}
+        - name: SITE_REGISTRY
+          value: ${SITE_REGISTRY}
+        - name: SITE_REGISTRY_DATA_HOST
+          value: ${SITE_REGISTRY_DATA_HOST}
+        - name: SITE_MODEL_ENDPOINTS_REASONING
+          value: ${SITE_MODEL_ENDPOINTS_REASONING}
+        - name: SITE_MODEL_ENDPOINTS_EMBEDDING
+          value: ${SITE_MODEL_ENDPOINTS_EMBEDDING}
+        - name: MODEL_ENDPOINT_REASONING
+          value: ${SITE_MODEL_ENDPOINTS_REASONING}
+        - name: MODEL_ENDPOINT_EMBEDDING
+          value: ${SITE_MODEL_ENDPOINTS_EMBEDDING}
+        - name: MODEL_ENVIRONMENT
+          value: tier-a
+        - name: MODEL_TOKEN_FILE
+          value: /var/run/secrets/tokens/model/token
+        - name: MODEL_CA_FILE
+          value: /var/run/trust/ca.crt
+        - name: TIER_A_MODEL_TOKEN_FILE
+          value: /var/run/secrets/tokens/model/token
+        - name: TIER_A_OTHER_TOKEN_FILE
+          value: /var/run/secrets/tokens/other/token
+        - name: TIER_A_CA_FILE
+          value: /var/run/trust/ca.crt
+        - name: PYTHONDONTWRITEBYTECODE
+          value: "1"
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: "1"
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: model-token
+          mountPath: /var/run/secrets/tokens/model
+          readOnly: true
+        - name: other-token
+          mountPath: /var/run/secrets/tokens/other
+          readOnly: true
+        - name: trust
+          mountPath: /var/run/trust
+          readOnly: true
+        - name: scratch
+          mountPath: /tmp
+      volumes:
+      - name: model-token
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: foundry-local
+              expirationSeconds: 3600
+              path: token
+      - name: other-token
+        projected:
+          defaultMode: 288
+          sources:
+          - serviceAccountToken:
+              audience: tier-a-tests-other
+              expirationSeconds: 3600
+              path: token
+      - name: trust
+        secret:
+          secretName: tier-a-tests-ca
+          defaultMode: 288
+          items:
+          - key: ca.crt
+            path: ca.crt
+      - name: scratch
+        emptyDir: {}

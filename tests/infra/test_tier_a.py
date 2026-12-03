@@ -1,0 +1,394 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess  # noqa: S404
+import textwrap
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tests.infra.tools import require_tool
+
+ROOT = Path(__file__).resolve().parents[2]
+OVERLAY = ROOT / "deploy/overlays/cloud/tier-a-tests"
+PLATFORM = ROOT / "deploy/platform/sites/cloud/infrastructure"
+COMMAND = ROOT / "scripts/azure-ops.d/tier-a-test.sh"
+SITE_RUN = "r1a2b3c"
+RELEASE_CONFIGURATIONS = [
+    {
+        "name": "platform",
+        "properties": {
+            "ociRepository": {
+                "url": "oci://registry.azurecr.io/releases/platform",
+                "repositoryRef": {"tag": "abcdef0-42"},
+                "verify": {"verificationConfig": {"cosign.pub": "platform-public-key"}},
+            }
+        },
+    },
+    {
+        "name": "release-workflow-host",
+        "properties": {
+            "ociRepository": {
+                "url": "oci://registry.azurecr.io/releases/local-zone",
+                "repositoryRef": {"digest": "sha256:" + "a" * 64},
+                "verify": {"verificationConfig": {"cosign.pub": "release-public-key"}},
+            }
+        },
+    },
+]
+
+
+def _render(kustomize: str, path: Path) -> list[dict[str, Any]]:
+    result = subprocess.run(  # noqa: S603
+        [kustomize, "build", "--load-restrictor", "LoadRestrictionsNone", str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return [document for document in yaml.safe_load_all(result.stdout) if document]
+
+
+@pytest.fixture(scope="module")
+def kustomize() -> str:
+    return require_tool("kustomize")
+
+
+def _model_audience(path: Path) -> str:
+    deployment = yaml.safe_load(path.read_text(encoding="utf-8"))
+    volumes = deployment["spec"]["template"]["spec"]["volumes"]
+    model_volume = next(volume for volume in volumes if volume["name"] == "token-model-serving")
+    return next(
+        source["serviceAccountToken"]["audience"]
+        for source in model_volume["projected"]["sources"]
+        if "serviceAccountToken" in source
+    )
+
+
+def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
+    kustomize: str,
+) -> None:
+    resources = _render(kustomize, OVERLAY)
+    job = next(item for item in resources if item["kind"] == "Job")
+    assert job["metadata"]["name"] == "tier-a-tests-${SITE_TEST_RUN}"
+    assert job["spec"]["backoffLimit"] == 0
+    assert job["spec"]["activeDeadlineSeconds"] == 900
+    assert job["spec"]["ttlSecondsAfterFinished"] == 3600
+    pod = job["spec"]["template"]["spec"]
+    assert pod["serviceAccountName"] == "tier-a-tests"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert pod["containers"][0]["image"] == "${SITE_REGISTRY}/tier-a-tests"
+    assert pod["containers"][0]["resources"]["requests"]
+    assert pod["containers"][0]["resources"]["limits"]
+
+    projected = {
+        source["serviceAccountToken"]["audience"]
+        for volume in pod["volumes"]
+        if volume.get("projected")
+        for source in volume["projected"]["sources"]
+        if "serviceAccountToken" in source
+    }
+    base_audiences = {
+        _model_audience(ROOT / f"deploy/base/{unit}/deployment.yaml")
+        for unit in ("workflow-host", "tool-gateway")
+    }
+    assert len(base_audiences) == 1
+    assert projected == {*base_audiences, "tier-a-tests-other"}
+
+    settings = {item["name"]: item.get("value") for item in pod["containers"][0]["env"]}
+    assert {
+        "SITE_TEST_RUN",
+        "SITE_PRIVATE_ENDPOINT_PREFIX",
+        "SITE_EXCHANGE_NAMESPACE",
+        "SITE_REGISTRY",
+        "SITE_MODEL_ENDPOINTS_REASONING",
+        "SITE_MODEL_ENDPOINTS_EMBEDDING",
+        "SITE_REGISTRY_DATA_HOST",
+    } <= set(settings)
+    assert settings["MODEL_ENVIRONMENT"] == "tier-a"
+    assert settings["MODEL_TOKEN_FILE"] == "/var/run/secrets/tokens/model/token"  # noqa: S105
+    assert settings["MODEL_CA_FILE"] == "/var/run/trust/ca.crt"
+
+
+def test_tier_a_namespace_image_annotation_and_deployment_scope(kustomize: str) -> None:
+    resources = _render(kustomize, PLATFORM)
+    namespace = next(
+        item
+        for item in resources
+        if item["kind"] == "Namespace" and item["metadata"]["name"] == "tier-a-tests"
+    )
+    assert namespace["metadata"]["annotations"]["critical-path/images"] == "tier-a-tests"
+    model_binding = next(
+        item
+        for item in resources
+        if item["kind"] == "RoleBinding" and item["metadata"]["name"] == "model-caller"
+    )
+    assert {(subject["namespace"], subject["name"]) for subject in model_binding["subjects"]} >= {
+        ("tier-a-tests", "tier-a-tests")
+    }
+
+    cloud_site = (ROOT / "infra/sites/cloud/main.bicep").read_text(encoding="utf-8")
+    configured = cloud_site.split("applicationNamespaces: [", 1)[1].split("]", 1)[0]
+    assert "'tier-a-tests'" not in configured
+    assert "containerLogNamespaces: [\n      'tier-a-tests'\n    ]" in cloud_site
+    local_zone = (ROOT / "infra/local-zone/modules/flux-configurations.bicep").read_text(
+        encoding="utf-8"
+    )
+    assert "extraNamespaceVariables object = {}" in local_zone
+    assert "extraNamespaceVariables[namespace]" in local_zone
+
+
+@pytest.fixture
+def tier_command_environment(tmp_path: Path) -> dict[str, str]:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    log = tmp_path / "az.log"
+    bicep_log = tmp_path / "bicep.log"
+    release_log = tmp_path / "release-configurations.jsonl"
+    rest_log = tmp_path / "rest-requests.jsonl"
+    az = fake_bin / "az"
+    az.write_text(
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import re
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            Path(os.environ["AZ_LOG"]).open("a").write(json.dumps(args) + "\\n")
+            joined = " ".join(args)
+            if args[:2] == ["extension", "show"]:
+                print("1.11.6" if "connectedk8s" in args else "2.3.0")
+            elif args[:2] == ["account", "show"]:
+                print("test-subscription" if "id" in args else "test-tenant")
+            elif args[:3] == ["stack", "group", "show"]:
+                query = args[args.index("--query") + 1]
+                if query == "provisioningState":
+                    print(os.environ.get("AZ_STACK_STATE", "Succeeded"))
+                elif query == "tags.createdAt":
+                    print("2026-12-01T00:00:00Z")
+                elif query.startswith("outputs."):
+                    key = query.removeprefix("outputs.").removesuffix(".value")
+                    values = {
+                        "clusterConfigurationApplied": "true",
+                        "identityMode": '"workload-identity"',
+                        "oidcIssuerUrl": '"https://issuer.test"',
+                        "clusterName": '"arc-cp-r1a2b3c"',
+                        "nodeName": '"vm-cp-site-r1a2b3c-0"',
+                        "platformVnetId": (
+                            '"/subscriptions/sub/resourceGroups/rg-platform/'
+                            'providers/Microsoft.Network/virtualNetworks/platform"'
+                        ),
+                        "resolverInboundIp": '"10.40.1.34"',
+                        "privateEndpointPrefix": '"10.40.2.0/24"',
+                        "keyVaultId": (
+                            '"/subscriptions/sub/resourceGroups/rg-platform/'
+                            'providers/Microsoft.KeyVault/vaults/kv-test"'
+                        ),
+                        "keyVaultName": '"kv-test"',
+                        "logAnalyticsWorkspaceId": (
+                            '"/subscriptions/sub/resourceGroups/rg-platform/'
+                            'providers/Microsoft.OperationalInsights/workspaces/logs"'
+                        ),
+                        "logAnalyticsCustomerId": '"00000000-0000-0000-0000-000000000001"',
+                        "serviceBusHost": '"sb-test.servicebus.windows.net"',
+                        "queueIds": '{"l2c-test":"queue-id"}',
+                        "registryId": (
+                            '"/subscriptions/sub/resourceGroups/rg-platform/'
+                            'providers/Microsoft.ContainerRegistry/registries/registry"'
+                        ),
+                        "registryLoginServer": '"registry.azurecr.io"',
+                        "registryDataHost": '"registry-data.azurecr.io"',
+                        "pullTokenName": '"registry-pull"',
+                        "cloudVnetId": (
+                            '"/subscriptions/sub/resourceGroups/rg-cloud/'
+                            'providers/Microsoft.Network/virtualNetworks/cloud"'
+                        ),
+                    }
+                    print(values.get(key, "{}"))
+                else:
+                    print("{}")
+            elif args[:3] == ["k8s-configuration", "flux", "list"]:
+                print(os.environ["AZ_RELEASE_CONFIGURATIONS"])
+            elif args[:3] == ["k8s-configuration", "flux", "show"]:
+                print(json.dumps({"complianceState": os.environ.get("AZ_FLUX_STATE", "Compliant")}))
+            elif args[:2] == ["rest", "--method"]:
+                body_path = Path(args[args.index("--body") + 1].removeprefix("@"))
+                request = json.loads(body_path.read_text(encoding="utf-8"))
+                mode = body_path.stat().st_mode & 0o777
+                with Path(os.environ["AZ_REST_LOG"]).open("a", encoding="utf-8") as log:
+                    log.write(json.dumps({
+                        "url": args[args.index("--url") + 1],
+                        "resource": args[args.index("--resource") + 1],
+                        "body": request,
+                        "mode": mode,
+                        "path": str(body_path),
+                    }) + "\\n")
+                query = request["query"]
+                test_run = re.search(r"t[0-9a-f]{6}", query).group()
+                records = json.loads(os.environ["AZ_RESULT_RECORDS"])
+                rows = []
+                for record in records:
+                    record["run"] = test_run
+                    rows.append([json.dumps(record, separators=(",", ":"))])
+                print(json.dumps({"tables": [{"rows": rows}]}))
+            elif args[:3] == ["connectedk8s", "show", ""]:
+                print("Connected")
+            elif args[:3] == ["stack", "group", "create"]:
+                pass
+            else:
+                raise SystemExit("unexpected fake az call: " + joined)
+            """
+        ),
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    bicep = fake_bin / "bicep"
+    bicep.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "${CP_EXTRA_NAMESPACE_VARIABLES:-}" >> "$BICEP_LOG"
+printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$RELEASE_LOG"
+printf '{"parametersJson":"{}","templateSpecId":null}\\n'
+""",
+        encoding="utf-8",
+    )
+    bicep.chmod(0o755)
+    renderer = tmp_path / "renderer"
+    renderer.write_text("#!/usr/bin/env bash\nprintf '#cloud-config\\n'\n", encoding="utf-8")
+    renderer.chmod(0o755)
+    return os.environ | {
+        "PATH": f"{fake_bin}:{ROOT / '.tools/bin'}:{os.environ['PATH']}",
+        "AZ_LOG": str(log),
+        "BICEP_LOG": str(bicep_log),
+        "RELEASE_LOG": str(release_log),
+        "AZ_REST_LOG": str(rest_log),
+        "AZURE_RESOURCE_GROUP": "rg-site",
+        "AZURE_LOCATION": "swedencentral",
+        "CP_FIRST_BOOT_RENDERER": str(renderer),
+        "AZ_RELEASE_CONFIGURATIONS": json.dumps(RELEASE_CONFIGURATIONS),
+        "AZ_RESULT_RECORDS": json.dumps(
+            [
+                {"check": "resolve-service-bus", "outcome": "passed", "code": None},
+                {"summary": "tier-a-tests", "passed": 1, "failed": 0},
+            ]
+        ),
+    }
+
+
+def _run_command(
+    environment: dict[str, str],
+    *arguments: str,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["bash", str(COMMAND), *arguments],  # noqa: S607
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+
+
+def test_tier_a_test_refuses_invalid_or_unconfigured_site(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    assert _run_command(environment, "invalid").returncode == 1
+    assert not Path(environment["AZ_LOG"]).exists()
+    environment["AZ_STACK_STATE"] = "Failed"
+    refused = _run_command(environment, SITE_RUN)
+    assert refused.returncode == 1
+    assert "must have succeeded" in refused.stdout
+    assert "k8s-configuration" not in Path(environment["AZ_LOG"]).read_text()
+
+
+@pytest.mark.parametrize(
+    ("job_state", "record", "summary", "expected_status"),
+    [
+        ("Compliant", "passed", (1, 0), 0),
+        ("Non-compliant", "failed", (0, 1), 1),
+    ],
+)
+def test_tier_a_test_applies_waits_collects_and_removes_configuration(
+    tier_command_environment: dict[str, str],
+    job_state: str,
+    record: str,
+    summary: tuple[int, int],
+    expected_status: int,
+) -> None:
+    environment = tier_command_environment
+    environment["AZ_FLUX_STATE"] = job_state
+    environment["AZ_RESULT_RECORDS"] = json.dumps(
+        [
+            {
+                "check": "resolve-service-bus",
+                "outcome": record,
+                "code": None if record == "passed" else "resolution-failed",
+            },
+            {"summary": "tier-a-tests", "passed": summary[0], "failed": summary[1]},
+        ]
+    )
+    result = _run_command(environment, SITE_RUN)
+    assert result.returncode == expected_status, result.stdout + result.stderr
+    assert "| Check | Outcome | Code |" in result.stdout
+    assert f"Passed: {summary[0]}  Failed: {summary[1]}" in result.stdout
+    assert not re.search(r"\bt[0-9a-f]{6}\b", result.stdout)
+    assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, re.IGNORECASE)
+
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    assert len(configurations) == 2
+    flux_wait = next(call for call in calls if call[:3] == ["k8s-configuration", "flux", "show"])
+    assert "--name" in flux_wait and "release-tier-a-tests" in flux_wait
+    substitutions = Path(environment["BICEP_LOG"]).read_text(encoding="utf-8").splitlines()
+    assert len(substitutions) == 2
+    test_variables = json.loads(substitutions[0])
+    assert set(test_variables) == {"tier-a-tests"}
+    test_run = test_variables["tier-a-tests"]["SITE_TEST_RUN"]
+    assert re.fullmatch(r"t[0-9a-f]{6}", test_run)
+    assert test_variables["tier-a-tests"]["SITE_REGISTRY_DATA_HOST"] == ("registry-data.azurecr.io")
+    assert substitutions[1] == "{}"
+
+    rest_request = json.loads(Path(environment["AZ_REST_LOG"]).read_text(encoding="utf-8"))
+    assert rest_request["url"] == (
+        "https://api.loganalytics.io/v1/workspaces/00000000-0000-0000-0000-000000000001/query"
+    )
+    assert rest_request["resource"] == "https://api.loganalytics.io"
+    assert rest_request["mode"] == 0o600
+    assert not Path(rest_request["path"]).exists()
+    query = rest_request["body"]["query"]
+    assert rest_request["body"]["timespan"] == "P1D"
+    assert "PodNamespace == 'tier-a-tests'" in query
+    assert f"Line has '{test_run}'" in query
+    assert "extend Line = tostring(LogMessage)" in query
+    assert query.index("order by TimeGenerated asc") < query.index("project Line")
+
+    release_configurations = [
+        json.loads(line)
+        for line in Path(environment["RELEASE_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(release_configurations) == 2
+    assert release_configurations[0] == {
+        "platformRepository": "oci://registry.azurecr.io/releases/platform",
+        "releaseRepository": "oci://registry.azurecr.io/releases/local-zone",
+        "platformArtefact": {"tag": "abcdef0-42"},
+        "releaseArtefact": {"tag": "release", "digest": "sha256:" + "a" * 64},
+        "platformPublicKey": "platform-public-key",
+        "releasePublicKey": "release-public-key",
+    }
+    assert release_configurations[1] == release_configurations[0]
+
+
+def test_tier_a_test_command_has_no_direct_azure_resources_or_domain_behavior() -> None:
+    source = COMMAND.read_text(encoding="utf-8")
+    assert "az stack group create" not in source
+    assert "infra/sites/cloud/main.bicep" in source
+    assert "cp_sanitise" in source
