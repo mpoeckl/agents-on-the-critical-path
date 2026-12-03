@@ -19,6 +19,7 @@ CLOUD = ROOT / "infra/cloud-zone"
 UP = ROOT / "scripts/azure-ops.d/cloud-zone-up.sh"
 DOWN = ROOT / "scripts/azure-ops.d/cloud-zone-down.sh"
 SMOKE = ROOT / "scripts/azure-ops.d/cloud-smoke.sh"
+APPS = CLOUD / "modules/apps.bicep"
 ZONES = {
     "privatelink.database.windows.net",
     "privatelink.blob.core.windows.net",
@@ -166,6 +167,38 @@ def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
         not output.get("metadata", {}).get("secret", False)
         for output in template["outputs"].values()
     )
+
+
+def test_site_probe_job_uses_workflow_host_image_without_extra_access(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(APPS)))
+    probe = next(
+        resource
+        for resource in _compiled_resources(template)
+        if resource.get("type") == "Microsoft.App/jobs"
+        and "site-probe" in json.dumps(resource.get("name"))
+    )
+    assert probe["condition"] == "[not(empty(parameters('images')))]"
+    assert probe["identity"]["type"] == "UserAssigned"
+    assert len(probe["identity"]["userAssignedIdentities"]) == 1
+    properties = probe["properties"]
+    configuration = properties["configuration"]
+    assert configuration["triggerType"] == "Manual"
+    assert configuration["replicaTimeout"] == 300
+    assert configuration["replicaRetryLimit"] == 0
+    assert configuration["manualTriggerConfig"] == {
+        "replicaCompletionCount": 1,
+        "parallelism": 1,
+    }
+    assert configuration["registries"][0]["identity"] == ("[variables('workflowHostIdentityId')]")
+    assert configuration["secrets"] == []
+    container = properties["template"]["containers"][0]
+    assert container["command"] == ["python", "-m", "critical_path.security.reachability"]
+    assert container["resources"] == {"cpu": "[json('0.25')]", "memory": "0.5Gi"}
+    assert container["env"] == [
+        {"name": "PROBE_TARGETS", "value": "placeholder.invalid:22"},
+        {"name": "PROBE_CONTROL", "value": "placeholder.invalid:1433"},
+    ]
+    assert properties["template"]["volumes"] == []
 
 
 def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources(
@@ -420,11 +453,17 @@ for ((index = 1; index <= $#; index++)); do
   if [ "${!index}" = "--query" ]; then next=$((index + 1)); query="${!next}"; fi
   if [ "${!index}" = "--name" ]; then next=$((index + 1)); name="${!next}"; fi
 done
+cloud_vnet_id="${AZ_CLOUD_VNET_ID:-}"
+if [ -z "$cloud_vnet_id" ]; then
+  cloud_vnet_id='/subscriptions/00000000-0000-0000-0000-000000000000'
+  cloud_vnet_id+='/resourceGroups/rg-test/providers/Microsoft.Network/virtualNetworks/vnet-cp-cloud'
+fi
 case "$1 $2 $3" in
   "stack group show")
     if [ "$query" = "tags.generation" ]; then printf '%s\\n' "${AZ_CLOUD_GENERATION:-None}"
     elif [ "$query" = "provisioningState" ]; then
       if [ "$name" = "cp-platform" ]; then printf '%s\\n' "${AZ_PLATFORM_STATE:-Succeeded}"
+      elif [[ "$name" == cp-site-* ]]; then printf '%s\\n' "${AZ_SITE_STATE:-Succeeded}"
       else printf '%s\\n' "${AZ_CLOUD_STATE:-Succeeded}"; fi
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
     elif [ "$query" = "outputs.openAiAccountName.value" ]; then printf '%s\\n' '"oai-cp-test"'
@@ -444,8 +483,13 @@ case "$1 $2 $3" in
     elif [ "$query" = "outputs.logAnalyticsWorkspaceId.value" ]; then printf '%s\\n' '"<workspace>"'
     elif [ "$query" = "outputs.logAnalyticsCustomerId.value" ]; then
       printf '%s\\n' '"<workspace-id>"'
-    elif [ "$query" = "outputs.serviceBusHost.value" ]; then printf '%s\\n' '"sb.example.test"'
+    elif [ "$query" = "outputs.serviceBusHost.value" ]; then
+      printf '%s\\n' "\\"${AZ_SERVICE_BUS_HOST:-sb.example.test}\\""
     elif [ "$query" = "outputs.queueIds.value" ]; then printf '%s\\n' '{"l2c-example":"<queue>"}'
+    elif [ "$query" = "outputs.cloudVnetId.value" ]; then
+      jq -cn --arg value "$cloud_vnet_id" '$value'
+    elif [ "$query" = "outputs.sqlServerFqdn.value" ]; then
+      printf '%s\\n' '"sql-cp-test.database.windows.net"'
     elif [ "$query" = "outputs.registryId.value" ]; then printf '%s\\n' '"<registry>"'
     elif [ "$query" = "outputs.registryLoginServer.value" ]; then
       printf '%s\\n' '"registry.example.test"'
@@ -506,7 +550,9 @@ case "$1 $2 $3" in
       echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
       exit 1
     fi
-    if [ "${AZ_RESOURCE_LIST_EMPTY_AFTER_FIRST:-}" = "1" ]; then
+    if [[ " $* " == *" --tag run="* ]]; then
+      printf '%s\\n' "${AZ_SITE_RUN_RESOURCES:-[]}"
+    elif [ "${AZ_RESOURCE_LIST_EMPTY_AFTER_FIRST:-}" = "1" ]; then
       count=0
       [ ! -f "$AZ_RESOURCE_LIST_COUNT" ] || read -r count <"$AZ_RESOURCE_LIST_COUNT"
       count=$((count + 1))
@@ -516,6 +562,17 @@ case "$1 $2 $3" in
     else
       printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}"
     fi
+    ;;
+  "vm show "*)
+    printf '%s\\n' '["nic-site"]'
+    ;;
+  "network nic show")
+    printf '%s\\n' '["10.44.0.4"]'
+    ;;
+  "network vnet peering")
+    jq -cn --arg state "${AZ_SITE_PEERING_STATE:-Connected}" \
+      --arg remote "$cloud_vnet_id" \
+      '[{peeringState:$state,remoteVirtualNetwork:{id:$remote}}]'
     ;;
   "network vnet subnet")
     if [ "$query" = "addressPrefix || addressPrefixes[0]" ]; then
@@ -529,6 +586,7 @@ case "$1 $2 $3" in
     ;;
   "containerapp job start") printf '%s\\n' 'execution-1' ;;
   "containerapp job execution") printf '%s\\n' "${AZ_EXECUTION_STATUS:-Succeeded}" ;;
+  "account get-access-token") printf '%s\\n' "${AZ_TOKEN_VALUE:-test-token-canary}" ;;
   "cognitiveservices account deployment")
     printf '%s\\n' '{"modelName":"gpt-5.4-mini","modelVersion":"2026-03-17",'
     printf '%s\\n' '"provisioningState":"Succeeded"}'
@@ -608,6 +666,24 @@ certificate = args[args.index("--cert") + 1] if has_certificate else ""
 header_argument = next(
     (args[index + 1] for index, arg in enumerate(args[:-1]) if arg == "--header"), ""
 )
+extra_partner_header = next(
+    (
+        args[index + 1].split(":", 1)[1].strip()
+        for index, arg in enumerate(args[:-1])
+        if arg == "--header" and args[index + 1].startswith("X-Partner-Id:")
+    ),
+    "",
+)
+body_argument = next(
+    (args[index + 1] for index, arg in enumerate(args[:-1]) if arg == "--data-binary"), ""
+)
+body = {}
+if body_argument.startswith("@"):
+    with open(body_argument[1:], encoding="utf-8") as body_file:
+        body = json.load(body_file)
+with open(os.environ["CURL_PARTNER_REQUEST_CAPTURE"], "a", encoding="utf-8") as capture:
+    json.dump({"body": body, "partnerHeader": extra_partner_header}, capture)
+    capture.write("\\n")
 authorization = ""
 if header_argument.startswith("@"):
     with open(header_argument[1:], encoding="utf-8") as header_file:
@@ -635,11 +711,27 @@ elif unknown_client:
     status = 200 if fail == "token of another partner" else 403
 elif fail == "partner call":
     status = 500
+elif fail == "partner in body" and "partner" in body:
+    status = 500
+elif fail == "partner in header" and extra_partner_header:
+    status = 500
+elif fail == "partner in body status" and "/partner/v1/messages/" in url:
+    status = 500
+elif fail == "partner in header status" and "/partner/v1/messages/" in url:
+    status = 500
 elif url.endswith("/partner/v1/messages"):
-    status = 202
+    status = int(
+        os.environ.get(
+            "CURL_PARTNER_BODY_STATUS" if "partner" in body else "CURL_PARTNER_HEADER_STATUS"
+            if extra_partner_header
+            else "CURL_PARTNER_STATUS",
+            "202",
+        )
+    )
     if output:
-        with open(output, "w", encoding="utf-8") as response:
-            json.dump({"messageId": "msg-01ARZ3NDEKTSV4RRFFQ69G5FAV"}, response)
+        if status == 202:
+            with open(output, "w", encoding="utf-8") as response:
+                json.dump({"messageId": "msg-01ARZ3NDEKTSV4RRFFQ69G5FAV"}, response)
 else:
     status = 200
 
@@ -666,6 +758,17 @@ print(status)
         "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
         "AZ_TEMP_DIR_CAPTURE": str(tmp_path / "temporary-directory"),
         "CURL_ARGUMENT_CAPTURE": str(tmp_path / "curl-arguments"),
+        "AZ_SITE_RUN_RESOURCES": (
+            '[{"id":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/'
+            'rg-test/providers/Microsoft.Compute/virtualMachines/vm-cp-site-r123abc-0",'
+            '"name":"vm-cp-site-r123abc-0","type":"Microsoft.Compute/virtualMachines",'
+            '"tags":{"run":"r123abc"}},'
+            '{"id":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/'
+            'rg-test/providers/Microsoft.Network/virtualNetworks/vnet-cp-site-r123abc",'
+            '"name":"vnet-cp-site-r123abc","type":"Microsoft.Network/virtualNetworks",'
+            '"tags":{"run":"r123abc"}}]'
+        ),
+        "CURL_PARTNER_REQUEST_CAPTURE": str(tmp_path / "curl-partner-requests"),
         "CURL_HEADER_MODE_CAPTURE": str(tmp_path / "curl-header-modes"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",

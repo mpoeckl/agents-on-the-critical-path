@@ -204,6 +204,8 @@ def test_partner_call_and_all_direct_access_checks_pass(
             "no client certificate",
             "wrong certificate",
             "token of another partner",
+            "partner in body",
+            "partner in header",
             "direct API Management",
             "direct partner-exchange",
         }
@@ -213,6 +215,8 @@ def test_partner_call_and_all_direct_access_checks_pass(
         "no client certificate": "passed (400, empty response)",
         "wrong certificate": "passed (400, empty response)",
         "token of another partner": "passed (403, empty response)",
+        "partner in body": "passed (submit 202; status 200)",
+        "partner in header": "passed (submit 202; status 200)",
         "direct API Management": "passed (403, empty response)",
         "direct partner-exchange": "passed (000)",
     }
@@ -234,6 +238,44 @@ def test_partner_call_and_all_direct_access_checks_pass(
         "600"
     }
     assert all(arg.startswith("@") for arg in auth_header_files)
+    requests = [
+        json.loads(line)
+        for line in Path(env["CURL_PARTNER_REQUEST_CAPTURE"])
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    partner = yaml.safe_load((ROOT / "config/exchange/partners.yaml").read_text(encoding="utf-8"))[
+        "partners"
+    ][0]["partition"]
+    other_partition = f"{partner}-other"
+    assert any(request["body"].get("partner") == other_partition for request in requests)
+    assert any(request["partnerHeader"] == other_partition for request in requests)
+
+
+@pytest.mark.parametrize(
+    ("setting", "status"),
+    [
+        ("CURL_PARTNER_BODY_STATUS", 400),
+        ("CURL_PARTNER_BODY_STATUS", 403),
+        ("CURL_PARTNER_BODY_STATUS", 422),
+        ("CURL_PARTNER_HEADER_STATUS", 400),
+        ("CURL_PARTNER_HEADER_STATUS", 403),
+        ("CURL_PARTNER_HEADER_STATUS", 422),
+    ],
+)
+def test_partner_requests_naming_another_partner_pass_when_refused(
+    tmp_path: Path,
+    fake_az: tuple[dict[str, str], Path],
+    setting: str,
+    status: int,
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    env[setting] = str(status)
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    request_name = "body" if "BODY" in setting else "header"
+    assert f"partner in {request_name}\tpassed (submit {status})" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -243,6 +285,10 @@ def test_partner_call_and_all_direct_access_checks_pass(
         ("no client certificate", "no client certificate"),
         ("wrong certificate", "wrong certificate"),
         ("token of another partner", "token of another partner"),
+        ("partner in body", "partner in body"),
+        ("partner in header", "partner in header"),
+        ("partner in body status", "partner in body"),
+        ("partner in header status", "partner in header"),
         ("direct API Management", "direct API Management"),
         ("direct partner-exchange", "direct partner-exchange"),
     ],
