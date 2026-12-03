@@ -22,6 +22,7 @@ them and do not hold secrets. The commands below are invoked as `/azure
 | `/azure model-trial <ollama-image-tag> <model> [<model> ...]` | Compares candidate models on the runner using the client profile probes and an agent tool call. | No | |
 | `/azure build-release` | Builds and publishes a signed release on the private build machine. | Yes | 85 |
 | `/azure cancel-check <version>` | Interrupts a deploying site, sweeps the run and verifies cleanup. | Yes | 75 |
+| `/azure cloud-provision-logs [<execution>]` | Reports a cloud provisioning job execution, by default the latest: its state, its allowlisted provisioning lines and its platform events. | No | 15 |
 | `/azure cloud-smoke` | Runs the cloud-zone model endpoint smoke job. | Yes | 10 |
 | `/azure cloud-zone-down` | Removes the cloud zone stack after dependent site runs are removed. | Yes | 60 |
 | `/azure cloud-zone-up [<release version>]` | Creates or updates the cloud zone stack. | Yes | 75 |
@@ -53,12 +54,13 @@ prefixes and required rights are described in the [infrastructure guide](../infr
 
 | Script | Purpose |
 | --- | --- |
-| `bootstrap-test-subscription.sh` | One-time setup by the subscription owner: registers resource providers, creates the test resource group and managed identity, grants its rights, and sets repository variables. |
-| `ci.sh` | Runs continuous integration checks without Azure access. |
-| `dev-setup.sh` | Prepares a development environment. |
-| `inner-loop.sh` | Starts Tier 0 containers, starts the pinned model, removes containers and volumes, or prints test settings. |
-| `evaluate-agents.sh` | Runs the on-demand hello-v1 agent evaluation with the pinned model. |
-| `pull_models.py` | Pulls locally registered models and verifies their SHA-256 digests. |
+| `bootstrap-test-subscription.sh` | One-time setup of a test subscription by its owner: resource providers, one resource group for all test resources, and a managed identity that only workflows on the main branch can use, with rights limited to that resource group (plus Reader on the subscription for quota checks); sets the repository variables of the test environment and moves workflows staged in `scripts/setup/workflows`, if present, into `.github/workflows`. The identity lives in the test resource group: cleanup commands select resources by stack and tag and never by resource group. The deployment commands assign the identity the Azure Deployment Stack Owner and Resource Policy Contributor roles on the group through its right to assign roles |
+| `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
+| `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
+| `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
+| `evaluate-agents.sh` | Runs the on-demand `hello-v1` agent evaluation with the pinned model, reports the gate and measures, then removes the inner loop |
+| `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
+| `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, candidate comparisons, model profile tests and agent evaluation |
 
 The test identity is limited to the test resource group, with Reader on the
 subscription for quota checks. Cleanup commands select resources by stack and
