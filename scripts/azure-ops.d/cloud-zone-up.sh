@@ -4,6 +4,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/_partner.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/_provisioning.sh"
 
 if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [[ ! "$1" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]]; }; then
   echo "Invalid release version. Use /azure cloud-zone-up [<release version>]."
@@ -43,6 +44,7 @@ deploy_stack() {
     Microsoft.Authorization/roleAssignments/write \
     Microsoft.Authorization/roleAssignments/delete \
     Microsoft.App/jobs/start/action \
+    Microsoft.App/jobs/getAuthToken/action \
     Microsoft.Network/virtualNetworks/subnets/join/action \
     Microsoft.Network/publicIPAddresses/join/action \
     Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action >/dev/null || return 1
@@ -101,7 +103,7 @@ main() {
   cp_deadline 75 || return 1
 
   local version="${1:-}" state zones generation started duration vnet subnet_prefix resources records zone rows record_name ips ip is_in_subnet parameters_file
-  local job execution job_status healthy
+  local job execution job_status healthy provisioning_log follower
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = "succeeded" ] || {
     echo "The cp-platform stack must have succeeded. Run /azure platform-up first."
@@ -214,25 +216,34 @@ main() {
   api_management_gateway_host="$(cp_stack_output cp-cloud "$RG_CLOUD" apiManagementGatewayHost | jq -er 'strings')" || return 1
 
   if [ -n "$version" ]; then
-    job='cp-provision-cloud'
+    job="$CP_PROVISIONING_JOB"
+    provisioning_log="$CP_PARTNER_TEMP_DIR/provisioning.log"
+    cp_provisioning_extension ||
+      echo "The Container Apps CLI extension is unavailable; provisioning lines may be missing."
     execution="$(az containerapp job start --name "$job" --resource-group "$RG_CLOUD" \
       --query name -o tsv --only-show-errors)" || return 1
-    [ -n "$execution" ] && [ "$execution" != None ] || {
+    [[ "$execution" =~ $CP_EXECUTION_PATTERN ]] || {
       echo "The provisioning job did not return an execution."
       return 1
     }
+    # The log of the job's replica is read while it runs; it is gone soon after the replica ends.
+    follower=""
+    if [ -n "${CP_PROVISIONING_EXTENSION_DIR:-}" ]; then
+      cp_provisioning_follow "$execution" "$provisioning_log" 900 >/dev/null 2>&1 &
+      follower=$!
+    fi
     cp_wait "cloud provisioning" 900 execution_finished "$job" "$execution" || true
     job_status="$(execution_status "$job" "$execution" 2>/dev/null || echo unknown)"
     [[ "$job_status" =~ ^(Succeeded|Failed|Stopped|Running|Processing|unknown)$ ]] || job_status=unknown
+    [ -z "$follower" ] || cp_provisioning_stop "$follower" "$provisioning_log"
+    printf 'Provisioning execution status: %s\n' "$job_status"
     if [ "$job_status" != Succeeded ]; then
-      printf 'Provisioning execution status: %s\n' "$job_status"
-      az containerapp job logs show --name "$job" --resource-group "$RG_CLOUD" \
-        --execution "$execution" --container provision --format text --tail 100 \
-        --only-show-errors 2>/dev/null | grep -E \
-        '^(database: (created|present)|migrations: [0-9]+ applied|unit (workflow-host|exchange-relay|partner-exchange|notification-service): identity (present|created), user (present|created), role (present|created), mapping (present|created|not required)|(failed|refused):[a-z-]+ step=[a-z:-]+ error=[A-Za-z0-9]+( sql=[0-9]+)?)$' || true
+      cp_provisioning_report "$execution" "$provisioning_log"
       return 1
     fi
-    echo "Provisioning execution status: Succeeded"
+    if [ -s "$provisioning_log" ]; then
+      cp_provisioning_lines <"$provisioning_log"
+    fi
     CP_DEPLOY_APPS=true
     export CP_DEPLOY_APPS
     deploy_stack "$parameters_file" || return 1

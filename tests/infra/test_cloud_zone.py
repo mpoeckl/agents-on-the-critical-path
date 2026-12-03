@@ -33,6 +33,8 @@ EXCLUDED_ACTIONS = {
     "Microsoft.Authorization/roleAssignments/write",
     "Microsoft.Authorization/roleAssignments/delete",
     "Microsoft.App/jobs/start/action",
+    # The operations commands read the log stream of the provisioning job.
+    "Microsoft.App/jobs/getAuthToken/action",
     # Application Gateway checks these permissions of the caller at every update.
     "Microsoft.Network/virtualNetworks/subnets/join/action",
     "Microsoft.Network/publicIPAddresses/join/action",
