@@ -182,7 +182,7 @@ agents; cluster configuration receives the same proxy and bypass list for
 workloads. First boot configures apt, the K3s service and Arc to use the proxy;
 the metadata endpoint is always accessed without it. Arc gateway is not used.
 The database VM, cluster database and proxy egress policies, and model download
-through the proxy follow in M6-14e.
+through the proxy are not yet part of this profile.
 
 The first-boot renderer receives only these settings as `SITE_*` environment
 variables: `SITE_RUN`, `SITE_CLUSTER_NAME`, `SITE_RESOURCE_GROUP`,
