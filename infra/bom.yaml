@@ -761,6 +761,14 @@ models:
     owner: Qwen
     validatedIn:
       - tier-a
+  - name: Qwen2.5-7B-Instruct
+    version: a09a35458c702b33eeacc393d103063234e8bc28
+    source: https://huggingface.co/Qwen/Qwen2.5-7B-Instruct
+    digest: sha256:624bf7c47cd12468fdc16e38a47cf4f19e0415b859a223ba3c027eed2f0e1028
+    supportEnd: unknown
+    owner: platform operations
+    validatedIn:
+      - tier-b
   - name: all-MiniLM-L6-v2
     version: c9745ed1d9f207416be6d2e6f8de32d1f16199bf
     source: https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2

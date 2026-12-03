@@ -39,6 +39,31 @@ def test_loads_tier_a_role_files() -> None:
     assert cloud["extraction"].reported_model == "gpt-5.4-mini-2026-03-17"
 
 
+@pytest.mark.parametrize("environment", ["pre-production", "production"])
+def test_loads_azure_local_role_files_with_endpoint_settings(environment: str) -> None:
+    roles = load_model_roles(
+        _CONFIG,
+        zone="local",
+        environment=environment,
+        environ={
+            "MODEL_ENDPOINT_REASONING": "https://reasoning.example/v1",
+            "MODEL_ENDPOINT_EMBEDDING": "https://embedding.example/v1",
+        },
+    )
+    assert roles["reasoning"].endpoint == "https://reasoning.example/v1"
+    assert roles["reasoning"].model == "qwen2.5-7b-instruct"
+    assert roles["reasoning"].authentication == "service-account-token"
+    assert roles["embedding"].endpoint == "https://embedding.example/v1"
+    assert roles["embedding"].model == "all-minilm-l6-v2"
+    assert roles["embedding"].dimensions == 384
+
+
+@pytest.mark.parametrize("environment", ["pre-production", "production"])
+def test_azure_local_role_files_require_endpoint_settings(environment: str) -> None:
+    with pytest.raises(ValueError, match="endpoint setting is required"):
+        load_model_roles(_CONFIG, zone="local", environment=environment, environ={})
+
+
 def _configuration(tmp_path: Path) -> dict[str, Any]:
     (tmp_path / "profiles").mkdir()
     (tmp_path / "profiles" / "chat.yaml").write_text(
