@@ -23,6 +23,7 @@ names = (
     "SITE_GATEWAY_CLIENT_ID", "SITE_GATEWAY_TENANT_ID",
     "SITE_NODE_ROLE", "SITE_SERVER_ADDRESS", "SITE_NODE_COUNT", "SITE_NODE_SUBNET_PREFIX",
     "SITE_NODE_POOL_LABELS", "SITE_NODE_POOL_TAINTS", "SITE_JOIN_SECRET",
+    "SITE_EGRESS_PROXY", "SITE_EGRESS_NO_PROXY",
 )
 values = {}
 
@@ -101,6 +102,15 @@ labels = values["SITE_NODE_LABELS"].split(",")
 for label in labels:
     check_label(label, "SITE_NODE_LABELS")
 matches("SITE_NODE_ROLE", r"server|agent")
+if values["SITE_EGRESS_PROXY"]:
+    matches("SITE_EGRESS_PROXY", r"http://[a-zA-Z0-9.-]+:[0-9]{1,5}")
+    host, port = values["SITE_EGRESS_PROXY"][7:].rsplit(":", 1)
+    hostname("SITE_EGRESS_PROXY", host)
+    if not 1 <= int(port) <= 65535:
+        invalid("SITE_EGRESS_PROXY")
+    matches("SITE_EGRESS_NO_PROXY", r"[a-zA-Z0-9./:,-]+")
+elif values["SITE_EGRESS_NO_PROXY"]:
+    invalid("SITE_EGRESS_NO_PROXY")
 matches("SITE_NODE_COUNT", r"[1-9][0-9]*")
 matches("SITE_JOIN_SECRET", r"site-r[0-9a-f]{6}-join")
 if values["SITE_JOIN_SECRET"] != f"site-{values['SITE_RUN']}-join":
@@ -145,6 +155,8 @@ node_markers = {
     "SITE_NODE_POOL_TAINTS": "__K3S_NODE_TAINTS__",
     "SITE_JOIN_SECRET": "__K3S_TOKEN_SECRET__",
     "SITE_NODE_SUBNET_PREFIX": "__K3S_NODE_SUBNET_PREFIX__",
+    "SITE_EGRESS_PROXY": "__SITE_EGRESS_PROXY__",
+    "SITE_EGRESS_NO_PROXY": "__SITE_EGRESS_NO_PROXY__",
 }
 settings = "\n".join(
     f"{name}='{values[name]}' # {node_markers[name]}"

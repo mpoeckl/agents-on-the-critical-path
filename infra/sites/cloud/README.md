@@ -19,7 +19,7 @@ name or scope is tied to the run-specific identity or run ID.
 `/azure site-up <run> [<release version>]` first installs the pinned
 `connectedk8s` and `k8s-configuration` Azure CLI extensions, removes stale runs, verifies
 that `cp-platform` and `cp-cloud` succeeded, and refuses to start while another
-site stack is deploying. It requires the first-boot renderer from M6-13b at
+site stack is deploying. It requires the first-boot renderer at
 `infra/sites/cloud/first-boot/render.sh`; tests can set
 `CP_FIRST_BOOT_RENDERER` to a fake executable.
 
@@ -103,11 +103,16 @@ sweep. Both new commands redact run IDs and pass output through `cp_sanitise`.
 Offline tests substitute child scripts with `CP_COMMAND_DIR` and set
 `CP_WAIT_INTERVAL=0` to avoid polling delays.
 
-`/azure site-whatif lean` and `/azure site-whatif gpu` compile their respective
+`/azure site-whatif lean`, `/azure site-whatif gpu` and `/azure site-whatif fidelity` compile their respective
 site parameters for the placeholder run `r000000` and report counts by resource
 type and change type. They do not write a join secret or deploy resources. The
-persistent platform and cloud-zone stacks must already have outputs. The
-`fidelity` profile is not yet available.
+persistent platform and cloud-zone stacks must already have outputs. In this
+environment `fidelity` is built and previewed only, not deployed. When both
+platform edge outputs are empty, its preview announces stand-ins: the gateway
+ID uses `vpngw-<namePrefix>-fidelity-<suffix>` in the platform resource group,
+and the proxy is `http://10.40.2.4:8080`, the first usable address of the
+firewall subnet in the platform fidelity parameters. When the edge is present,
+the preview uses its actual `vpnGatewayId` and `explicitProxyUrl` outputs.
 
 ## Identities and permissions
 
@@ -132,6 +137,7 @@ and Service Bus assignments never apply to the vault or namespace.
 The stack supplies the imported `siteContract` to the shared cluster module.
 The `lean` node carries both the system and application labels. The `gpu`
 parameter file adds one GPU agent; it is for what-if only in this environment.
+The fidelity file adds two app agents to the server.
 The model clients project tokens with audience `foundry-local`, the same
 audience used by Foundry Local and every model-serving profile.
 
@@ -151,7 +157,7 @@ audience used by Foundry Local and every model-serving profile.
 | `modelEndpoints.reasoning` | `https://model-reasoning.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
 | `modelEndpoints.embedding` | `https://model-embedding.model-serving.svc.cluster.local:8443/v1` | Cloud model-serving overlay |
 | `registry` | Platform registry login server | `registryLoginServer` output of `cp-platform` |
-| `egress` | Direct; empty proxy; no-proxy list includes `10.42.0.0/16`, `10.43.0.0/16`, site CIDR, `.svc`, `.cluster.local`, private endpoint CIDR and SQL service name | K3s ranges, site parameters and platform output |
+| `egress` | Lean and GPU: direct with empty proxy. Fidelity: proxy mode with the platform explicit proxy. Both bypass K3s pod and service CIDRs, site CIDR, `.svc`, `.cluster.local`, private endpoint CIDR and SQL service name. Fidelity also bypasses the registry login server and data host, Service Bus host, Key Vault host and `169.254.169.254` | K3s ranges, site parameters and platform outputs |
 | `dnsServers` | Resolver inbound IP | `resolverInboundIp` output of `cp-platform` |
 | `privateEndpointPrefix` | Platform private endpoint CIDR | `privateEndpointPrefix` output of `cp-platform` |
 | `apiServerPrefix` | Node subnet CIDR | `nodeSubnetPrefix` parameter |
@@ -168,7 +174,10 @@ size, Kubernetes labels and taints. Pool names are lower-case alphanumeric,
 begin with a letter and have at most eight characters; each pool has zero to
 five nodes. The `lean` parameter file has no agent pools. The `gpu` parameter
 file has one agent, sized `Standard_NC24ads_A100_v4` and tainted
-`nvidia.com/gpu=present:NoSchedule`. The `fidelity` profile is not yet available.
+`nvidia.com/gpu=present:NoSchedule`. Fidelity requires exactly one `app` pool
+of two to five agents, labelled `critical-path/app=true` and without taints.
+The server retains both `critical-path/system=true` and `critical-path/app=true`.
+The fidelity parameter file uses two `Standard_D4s_v6` app agents.
 
 The GPU agent installs the production R580 server driver from Ubuntu:
 `nvidia-utils-580-server`, `nvidia-compute-utils-580-server` and
@@ -191,12 +200,30 @@ machine is deployed in this environment.
 
 The node subnet has no default outbound access. The subnet NSG permits traffic
 within the site CIDR, denies inbound traffic from the internet and other
-peered virtual networks, and sends outbound traffic through the NAT gateway.
+peered virtual networks. Lean and GPU send outbound traffic through the NAT gateway.
 The outbound `kill-switch` rule has priority 100 and allows traffic to
 `privateEndpointPrefix`. The link-failure verification can change this rule's
 access to `Deny` to block new exchange connections.
 The server receives the fifth address of the node subnet as a static private
 IP; agents use it to reach the K3s API and depend on the server deployment.
+
+Fidelity has no NAT gateway or NAT public IP and has no default route to the
+internet. Its `10.45.0.0/22` network contains the `10.45.0.0/24` node subnet
+and `10.45.3.0/27` GatewaySubnet. The gateway subnet must be a canonical IPv4
+range of /27 or larger, inside the site network and disjoint from the nodes.
+The site and cloud-zone networks remain peered. Instead of platform peering,
+two VNet-to-VNet VPN connections link the site and platform route-based
+gateways. Both use IKEv2 and the same secure shared key; every deployment
+sets a new key. The platform stack excludes
+`Microsoft.Network/virtualNetworkGateways/join/action` from its deny assignment
+to permit the connections.
+
+The explicit platform firewall proxy provides external egress for nodes and Arc
+agents; cluster configuration receives the same proxy and bypass list for
+workloads. First boot configures apt, the K3s service and Arc to use the proxy;
+the metadata endpoint is always accessed without it. Arc gateway is not used.
+The database VM, cluster database and proxy egress policies, and model download
+through the proxy are not yet part of this profile.
 
 The first-boot renderer receives only these settings as `SITE_*` environment
 variables: `SITE_RUN`, `SITE_CLUSTER_NAME`, `SITE_RESOURCE_GROUP`,
@@ -205,7 +232,7 @@ variables: `SITE_RUN`, `SITE_CLUSTER_NAME`, `SITE_RESOURCE_GROUP`,
 `SITE_IDENTITY_MODE`, `SITE_EXCHANGE_CERTIFICATE_SECRET`,
 `SITE_NODE_LABELS`, `SITE_NODE_ROLE`, `SITE_SERVER_ADDRESS`, `SITE_NODE_SUBNET_PREFIX`,
 `SITE_NODE_COUNT`, `SITE_NODE_POOL_LABELS`, `SITE_NODE_POOL_TAINTS`,
-`SITE_JOIN_SECRET`, `SITE_SQL_ENDPOINT`, `SITE_EXCHANGE_NAMESPACE`,
+`SITE_JOIN_SECRET`, `SITE_EGRESS_PROXY`, `SITE_EGRESS_NO_PROXY`, `SITE_SQL_ENDPOINT`, `SITE_EXCHANGE_NAMESPACE`,
 `SITE_PRIVATE_ENDPOINT_PREFIX`, `SITE_GATEWAY_CLIENT_ID` and
 `SITE_GATEWAY_TENANT_ID`. The gateway IDs are empty in workload identity mode.
 The registry token value is its Key Vault secret name, not a credential. The

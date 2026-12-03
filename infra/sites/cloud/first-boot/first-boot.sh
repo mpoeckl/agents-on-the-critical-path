@@ -38,6 +38,14 @@ download() {
   printf '%s  %s\n' "$digest" "$target" | sha256sum --check --status
 }
 
+if [ -n "$SITE_EGRESS_PROXY" ]; then
+  export HTTP_PROXY="$SITE_EGRESS_PROXY" HTTPS_PROXY="$SITE_EGRESS_PROXY" NO_PROXY="$SITE_EGRESS_NO_PROXY"
+  export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+  install -d -m 755 "${root}/etc/apt/apt.conf.d"
+  printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' \
+    "$HTTP_PROXY" "$HTTPS_PROXY" >"${root}/etc/apt/apt.conf.d/90critical-path-proxy"
+fi
+
 start metadata-block
 if ! command -v iptables >/dev/null; then
   apt-get update
@@ -309,6 +317,12 @@ if [ "$SITE_NODE_ROLE" = server ]; then
 else
   service=k3s-agent
 fi
+proxy_environment=""
+if [ -n "$SITE_EGRESS_PROXY" ]; then
+  printf 'HTTP_PROXY=%s\nHTTPS_PROXY=%s\nNO_PROXY=%s\n' \
+    "$HTTP_PROXY" "$HTTPS_PROXY" "$NO_PROXY" >"${root}/etc/systemd/system/${service}.service.env"
+  proxy_environment="EnvironmentFile=/etc/systemd/system/${service}.service.env"
+fi
 cat >"${root}/etc/systemd/system/${service}.service" <<UNIT
 [Unit]
 Description=K3s Kubernetes ${SITE_NODE_ROLE}
@@ -317,6 +331,7 @@ After=network-online.target critical-path-metadata-block.service
 Wants=network-online.target
 [Service]
 Type=notify
+${proxy_environment}
 ExecStart=/usr/local/bin/k3s ${SITE_NODE_ROLE}
 Restart=always
 RestartSec=5
@@ -413,6 +428,9 @@ if ! az connectedk8s show --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RE
   arc_args=()
   if [ "$SITE_IDENTITY_MODE" = workload-identity ]; then
     arc_args+=(--enable-oidc-issuer)
+  fi
+  if [ -n "$SITE_EGRESS_PROXY" ]; then
+    arc_args+=(--proxy-https "$SITE_EGRESS_PROXY" --proxy-http "$SITE_EGRESS_PROXY" --proxy-skip-range "$SITE_EGRESS_NO_PROXY")
   fi
   az connectedk8s connect --name "$SITE_CLUSTER_NAME" --resource-group "$SITE_RESOURCE_GROUP" \
     --location "$SITE_LOCATION" --kube-config "$KUBECONFIG" --disable-auto-upgrade \
