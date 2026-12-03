@@ -1,0 +1,420 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess  # noqa: S404
+import textwrap
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PROBE = ROOT / "scripts/tier-a/release_signature_check.sh"
+COMMAND = ROOT / "scripts/azure-ops.d/release-signature-check.sh"
+VERSION = "0123456-42"
+DIGEST = "sha256:" + "a" * 64
+BASH = shutil.which("bash") or "/bin/bash"
+
+
+def _executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(parents=True)
+    _executable(
+        fake_bin / "k3s",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import sys
+
+            args = sys.argv[1:]
+            assert args[0:2] == ["kubectl", "get"]
+            assert args[args.index("-n") + 1] == "release-check"
+            name = args[2]
+            values = {
+                "ocirepository": {
+                    "status": {
+                        "conditions": [
+                            {"type": "Ready", "status": "False", "reason": "VerificationFailed"},
+                            {"type": "SourceVerified", "status": "False"},
+                        ]
+                    }
+                },
+                "kustomization": {"status": {"lastAppliedRevision": "sha256:applied"}},
+                "configmap": {"data": {"version": "0123456-42"}},
+            }
+            print(json.dumps(values[name]))
+            """
+        ),
+    )
+    environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(PROBE)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=10,
+    )
+    assert result.stderr == ""
+    assert result.stdout == (
+        '{"marker":"0123456-42","applied":"sha256:applied",'
+        '"ready":"False","reason":"VerificationFailed","verified":"False"}\n'
+    )
+    assert len(result.stdout.splitlines()) == 1
+
+
+def test_release_signature_probe_uses_null_for_missing_status_values(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _executable(
+        fake_bin / "k3s",
+        "#!/usr/bin/env bash\nprintf '{}\\n'\n",
+    )
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(PROBE)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"},
+        timeout=10,
+    )
+    assert json.loads(result.stdout) == {
+        "marker": None,
+        "applied": None,
+        "ready": None,
+        "reason": None,
+        "verified": None,
+    }
+
+
+def test_release_signature_check_refuses_invalid_run_before_azure(
+    tmp_path: Path,
+) -> None:
+    log = tmp_path / "azure.log"
+    fake_az = tmp_path / "az"
+    _executable(fake_az, '#!/usr/bin/env bash\necho called >>"$AZ_LOG"\n')
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), "invalid"],
+        capture_output=True,
+        text=True,
+        env=os.environ | {"PATH": f"{tmp_path}:{os.environ['PATH']}", "AZ_LOG": str(log)},
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert "Invalid site run ID" in result.stdout
+    assert not log.exists()
+
+
+def _command_environment(
+    tmp_path: Path,
+    *,
+    marker_invalid: bool = False,
+    missing_copy: bool = False,
+    stack_state: str = "Succeeded",
+    missing_release_check: bool = False,
+    initial_unready: bool = False,
+) -> tuple[dict[str, str], Path]:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(parents=True)
+    state_path = tmp_path / "state.json"
+    log_path = tmp_path / "azure.jsonl"
+    summary = {
+        "version": VERSION,
+        "releaseRepository": "oci://registry.azurecr.io/releases/local-zone",
+        "releaseArtefact": {"tag": VERSION, "digest": DIGEST},
+        "invalidReleaseArtefact": None
+        if missing_copy
+        else {"tag": f"{VERSION}-invalid", "digest": DIGEST},
+    }
+    configurations = [
+        {
+            "name": name,
+            "complianceState": "Compliant",
+            "properties": {
+                "ociRepository": {
+                    "url": "oci://registry.azurecr.io/releases/local-zone",
+                    "repositoryRef": {"digest": DIGEST},
+                    "verify": {"verificationConfig": {"cosign.pub": "public-key"}},
+                }
+            },
+        }
+        for name in ("release-workflow-host", "release-release-check")
+    ]
+    if missing_release_check:
+        configurations.pop()
+    configurations.insert(
+        0,
+        {
+            "name": "platform",
+            "complianceState": "Compliant",
+            "properties": {
+                "ociRepository": {
+                    "url": "oci://registry.azurecr.io/releases/platform",
+                    "repositoryRef": {"tag": VERSION},
+                    "verify": {"verificationConfig": {"cosign.pub": "platform-key"}},
+                }
+            },
+        },
+    )
+    azure = f"""#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+state_file = Path(os.environ["AZ_STATE"])
+if state_file.exists():
+    state = json.loads(state_file.read_text())
+else:
+    state = {{"updates": [], "probes": 0}}
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+
+outputs = {{
+    "clusterConfigurationApplied": True,
+    "identityMode": "workload-identity",
+    "oidcIssuerUrl": "https://issuer.example",
+    "clusterName": "arc-cp-r1a2b3c",
+    "nodeName": "vm-cp-site-r1a2b3c-0",
+    "platformVnetId": (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/"
+        "virtualNetworks/platform"
+    ),
+    "resolverInboundIp": "10.40.1.34",
+    "privateEndpointPrefix": "10.40.2.0/24",
+    "keyVaultId": (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.KeyVault/"
+        "vaults/kv-test"
+    ),
+    "keyVaultName": "kv-test",
+    "logAnalyticsWorkspaceId": (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.OperationalInsights/"
+        "workspaces/logs"
+    ),
+    "serviceBusHost": "bus.example",
+    "registryDataHost": "registry-data.example",
+    "queueIds": {{"l2c-test": (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ServiceBus/"
+        "namespaces/bus/queues/l2c-test"
+    )}},
+    "registryId": (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ContainerRegistry/"
+        "registries/registry"
+    ),
+    "registryLoginServer": "registry.azurecr.io",
+    "pullTokenName": "registry-pull",
+    "buildIdentityClientId": "11111111-2222-3333-4444-555555555555",
+    "buildMachineName": "vm-build",
+    "cloudVnetId": (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/"
+        "virtualNetworks/cloud"
+    ),
+}}
+if args[:3] == ["stack", "group", "show"]:
+    query = args[args.index("--query") + 1]
+    if query == "provisioningState":
+        print(os.environ["AZ_STACK_STATE"])
+    elif query == "tags.generation":
+        print("g1")
+    elif query == "tags.createdAt":
+        print("2026-12-01T00:00:00Z")
+    elif query == "outputs":
+        print(json.dumps({{key: {{"value": value}} for key, value in outputs.items()}}))
+    elif query.startswith("outputs."):
+        key = query.removeprefix("outputs.").removesuffix(".value")
+        print(json.dumps(outputs[key]))
+elif args[:2] == ["account", "show"]:
+    print("test-tenant" if "tenantId" in args else "test-subscription")
+elif args[:3] == ["vm", "get-instance-view", "--resource-group"]:
+    print("PowerState/running")
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    configs = json.loads(os.environ["AZ_CONFIGS"])
+    if len(state["updates"]) == 1:
+        for item in configs:
+            if item["name"] == "release-release-check":
+                item["complianceState"] = "Non-compliant"
+    print(json.dumps(configs))
+elif args[:3] == ["vm", "run-command", "invoke"]:
+    script = args[args.index("--scripts") + 1]
+    if script.endswith("release_signature_check.sh"):
+        state["probes"] += 1
+        invalid_phase = len(state["updates"]) == 1
+        not_ready = invalid_phase or (
+            not state["updates"] and os.environ["AZ_INITIAL_UNREADY"] == "1"
+        )
+        marker = (
+            "{VERSION}-invalid"
+            if invalid_phase and os.environ["AZ_MARKER_INVALID"] == "1"
+            else "{VERSION}"
+        )
+        payload = {{
+            "marker": marker,
+            "applied": "sha256:applied",
+            "ready": "False" if not_ready else "True",
+            "reason": (
+                "VerificationFailed"
+                if invalid_phase
+                else "NotReady"
+                if not_ready
+                else "Succeeded"
+            ),
+            "verified": "False" if invalid_phase else "True",
+        }}
+        stdout = json.dumps(payload, separators=(",", ":"))
+    else:
+        stdout = json.dumps(json.loads(os.environ["AZ_SUMMARY"]), separators=(",", ":"))
+    response = {{
+        "value": [{{
+            "code": "ProvisioningState/succeeded",
+            "message": (
+                "Enable succeeded: \\n[stdout]\\n"
+                + stdout
+                + "\\n\\n[stderr]\\n"
+            ),
+        }}]
+    }}
+    print(json.dumps(response))
+elif args[:3] == ["stack", "group", "create"]:
+    parameter_arg = next(arg for arg in args if arg.startswith("@"))
+    parameters = json.loads(Path(parameter_arg[1:]).read_text())
+    overrides = parameters["parameters"]["releaseArtefactOverrides"]["value"]
+    state["updates"].append(overrides)
+    state_file.write_text(json.dumps(state))
+else:
+    raise SystemExit("unexpected fake az command: " + " ".join(args))
+"""
+    _executable(fake_bin / "az", azure)
+    _executable(
+        fake_bin / "bicep",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+
+            parameters = {"parameters": {"releaseArtefactOverrides": {
+                "value": json.loads(os.environ["CP_RELEASE_ARTEFACT_OVERRIDES"])
+            }}}
+            print(json.dumps({"parametersJson": json.dumps(parameters)}))
+            """
+        ),
+    )
+    renderer = tmp_path / "render.sh"
+    _executable(renderer, "#!/usr/bin/env bash\nprintf '#cloud-config\\n'\n")
+    environment = os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "AZ_STACK_STATE": stack_state,
+        "AZ_MARKER_INVALID": "1" if marker_invalid else "0",
+        "AZ_INITIAL_UNREADY": "1" if initial_unready else "0",
+        "AZ_STATE": str(state_path),
+        "AZ_LOG": str(log_path),
+        "AZ_CONFIGS": json.dumps(configurations),
+        "AZ_SUMMARY": json.dumps(summary),
+        "CP_FIRST_BOOT_RENDERER": str(renderer),
+    }
+    return environment, state_path
+
+
+def test_release_signature_check_overrides_then_restores_configuration(
+    tmp_path: Path,
+) -> None:
+    environment, state_path = _command_environment(tmp_path)
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), "r1a2b3c"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| release applied | Applied |" in result.stdout
+    assert "| invalid copy refused | Refused |" in result.stdout
+    assert "| marker unchanged | Unchanged |" in result.stdout
+    assert "| configuration restored | Restored |" in result.stdout
+    assert "r1a2b3c" not in result.stdout
+    state = json.loads(state_path.read_text())
+    assert state["updates"] == [
+        {"release-check": {"tag": f"{VERSION}-invalid"}},
+        {},
+    ]
+
+
+def test_release_signature_check_fails_if_invalid_marker_is_applied_and_restores(
+    tmp_path: Path,
+) -> None:
+    environment, state_path = _command_environment(tmp_path, marker_invalid=True)
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), "r1a2b3c"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "A release with an invalid signature was applied." in result.stdout
+    assert json.loads(state_path.read_text())["updates"] == [
+        {"release-check": {"tag": f"{VERSION}-invalid"}},
+        {},
+    ]
+
+
+def test_release_signature_check_refuses_stack_and_legacy_release(
+    tmp_path: Path,
+) -> None:
+    environment, state_path = _command_environment(tmp_path, stack_state="Failed")
+    failed_stack = subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), "r1a2b3c"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    assert failed_stack.returncode == 1
+    assert "site stack must have succeeded" in failed_stack.stdout
+    assert not state_path.exists()
+
+    legacy_env, legacy_state = _command_environment(tmp_path / "legacy", missing_copy=True)
+    legacy = subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), "r1a2b3c"],
+        capture_output=True,
+        text=True,
+        env=legacy_env,
+        timeout=30,
+    )
+    assert legacy.returncode == 1
+    assert "The release has no invalid copy; build a new release." in legacy.stdout
+    assert not legacy_state.exists()
+
+    missing_env, missing_state = _command_environment(
+        tmp_path / "missing-config", missing_release_check=True
+    )
+    missing = subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), "r1a2b3c"],
+        capture_output=True,
+        text=True,
+        env=missing_env,
+        timeout=30,
+    )
+    assert missing.returncode == 1
+    assert "site has no release configuration" in missing.stdout
+    assert not missing_state.exists()
+
+    unready_env, unready_state = _command_environment(tmp_path / "unready", initial_unready=True)
+    unready = subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), "r1a2b3c"],
+        capture_output=True,
+        text=True,
+        env=unready_env,
+        timeout=30,
+    )
+    assert unready.returncode == 1
+    assert "deployed release is not ready or verified" in unready.stdout
+    assert not unready_state.exists()

@@ -40,12 +40,16 @@ jq -ec --arg version "$version" --arg registry "$registry" '
     (.releaseArtefact | type == "object" and
       (.tag | type == "string" and length > 0) and
       (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
+    ((.invalidReleaseArtefact == null) or
+      (.invalidReleaseArtefact | type == "object" and
+        (.tag | type == "string" and length > 0) and
+        (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$")))) and
     (.platformPublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")) and
     (.releasePublicKey | type == "string" and startswith("-----BEGIN PUBLIC KEY-----")))
 ' "$directory/summary.json" >/dev/null
 if [ "$kind" = site ]; then
   jq -c '{version,platformRepository,releaseRepository,platformArtefact,
-    releaseArtefact,platformPublicKey,releasePublicKey}' "$directory/summary.json"
+    releaseArtefact,invalidReleaseArtefact,platformPublicKey,releasePublicKey}' "$directory/summary.json"
 else
   jq -ec --arg registry "$registry" '
     select(.images | type == "object" and

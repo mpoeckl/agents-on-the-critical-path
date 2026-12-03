@@ -64,6 +64,7 @@ param oidcIssuerUrl string
 param configureCluster bool
 param release object
 param extraNamespaceVariables object = {}
+param releaseArtefactOverrides object = {}
 param fluxExtensionVersion string
 param policyExtensionVersion string
 param monitorExtensionVersion string
@@ -334,6 +335,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
       'release-check'
     ]
     extraNamespaceVariables: extraNamespaceVariables
+    releaseArtefactOverrides: releaseArtefactOverrides
     modelServingReleasePath: profile == 'gpu' ? './model-serving-gpu' : './model-serving'
     containerLogNamespaces: [
       'tier-a-tests'

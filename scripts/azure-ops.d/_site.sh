@@ -187,12 +187,53 @@ site_build_parameters() {
   CP_CONFIGURE_CLUSTER="$configure"
   CP_OIDC_ISSUER_URL="$issuer"
   CP_RELEASE_JSON="$release_json"
-  export CP_CONFIGURE_CLUSTER CP_OIDC_ISSUER_URL CP_RELEASE_JSON
+  if [ -z "${CP_RELEASE_ARTEFACT_OVERRIDES:-}" ]; then
+    CP_RELEASE_ARTEFACT_OVERRIDES='{}'
+  fi
+  export CP_CONFIGURE_CLUSTER CP_OIDC_ISSUER_URL CP_RELEASE_JSON CP_RELEASE_ARTEFACT_OVERRIDES
   if ! bicep build-params "$parameter_file" --stdout |
     jq -er '.parametersJson | select(type == "string" and length > 0)' >"$path"; then
     echo "Unable to compile the cloud-site parameter file."
     return 1
   fi
+}
+
+tier_read_release() {
+  local configurations
+  configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+    --only-show-errors 2>/dev/null)" || return 1
+  jq -ce '
+    def config($name):
+      [.[] | select(.name == $name)] |
+      if length == 1 then .[0] else error("release configuration missing") end;
+    def properties: .properties // .;
+    def repository: properties.ociRepository // error("OCI source missing");
+    def artifact:
+      . as $reference |
+      if ($reference.digest | type == "string" and length > 0) then
+        {tag: ($reference.tag // "release"), digest: $reference.digest}
+      elif ($reference.tag | type == "string" and length > 0) then
+        {tag: $reference.tag}
+      else error("OCI reference missing") end;
+    (config("platform") | repository) as $platform |
+    (config("release-workflow-host") | repository) as $release |
+    {
+      platformRepository: $platform.url,
+      releaseRepository: $release.url,
+      platformArtefact: ($platform.repositoryRef | artifact),
+      releaseArtefact: ($release.repositoryRef | artifact),
+      releaseCheckConfiguration: any(.[]; .name == "release-release-check"),
+      platformPublicKey: $platform.verify.verificationConfig["cosign.pub"],
+      releasePublicKey: $release.verify.verificationConfig["cosign.pub"]
+    }
+    | select(
+        (.platformRepository | type == "string" and startswith("oci://")) and
+        (.releaseRepository | type == "string" and startswith("oci://")) and
+        (.platformPublicKey | type == "string" and length > 0) and
+        (.releasePublicKey | type == "string" and length > 0)
+      )
+  ' <<<"$configurations"
 }
 
 site_stack_up() {

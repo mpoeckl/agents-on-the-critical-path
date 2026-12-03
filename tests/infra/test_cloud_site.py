@@ -192,6 +192,7 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
                 }
             }
         ),
+        "CP_RELEASE_ARTEFACT_OVERRIDES": json.dumps({"release-check": {"tag": "v1-invalid"}}),
         "CP_QUEUE_IDS": json.dumps({"l2c-test": queue_id}),
         "CP_REGISTRY_ID": registry_id,
         "CP_REGISTRY_LOGIN_SERVER": "registry.azurecr.io",
@@ -214,6 +215,9 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
             "SITE_TEST_RUN": "t123abc",
             "SITE_REGISTRY_DATA_HOST": "registry-data.azurecr.io",
         }
+    }
+    assert configured["releaseArtefactOverrides"]["value"] == {
+        "release-check": {"tag": "v1-invalid"}
     }
     contract = (ROOT / "infra/local-zone/contract.bicep").read_text(encoding="utf-8")
     assert set(re.findall(r"^\s+(SITE_[A-Z_]+):", contract, re.MULTILINE)) == SITE_VARIABLES

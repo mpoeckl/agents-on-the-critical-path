@@ -23,6 +23,15 @@ site stack is deploying. It requires the first-boot renderer from M6-13b at
 `infra/sites/cloud/first-boot/render.sh`; tests can set
 `CP_FIRST_BOOT_RENDERER` to a fake executable.
 
+When cluster configuration is enabled, `CP_RELEASE_ARTEFACT_OVERRIDES` may
+select a non-empty tag for an application namespace. The value is an object
+mapping namespace names to objects containing only `tag`; all other release
+namespaces continue to use the signed release digest or tag. The
+`release-check` override is used only temporarily by
+`/azure release-signature-check <run>`. That command proves that Flux refuses
+the release copy with an invalid signature, keeps the marker and applied
+revision unchanged, and restores the configuration afterwards.
+
 The command deploys in two phases:
 
 1. Write a random join token as `site-<run>-join` in the platform Key Vault

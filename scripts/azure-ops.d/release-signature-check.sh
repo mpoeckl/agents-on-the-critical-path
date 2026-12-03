@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# Usage: /azure release-signature-check <run>
+# Confirms that Flux rejects an invalidly signed release without applying it.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
+
+SIGNATURE_OVERRIDE_STARTED=false
+SIGNATURE_STEPS=$'release applied\tNot run\ninvalid copy refused\tNot run\nmarker unchanged\tNot run\nconfiguration restored\tNot run'
+SIGNATURE_RELEASE_JSON=""
+SIGNATURE_PROBE=""
+
+signature_probe() {
+  local response message
+  response="$(az vm run-command invoke --resource-group "$RG_SITE" --name "$(site_node_name)" \
+    --command-id RunShellScript --scripts "@$SIGNATURE_PROBE_SCRIPT" \
+    --output json --only-show-errors 2>/dev/null)" || return 1
+  message="$(jq -er '
+    .value | select(type == "array" and length == 1) | .[0] |
+    select(.code == "ProvisioningState/succeeded") | .message | strings |
+    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n\\[stderr\\]\\n\\s*\\z") | .out
+  ' <<<"$response")" || return 1
+  jq -ce '
+    select(type == "object" and
+      (.marker == null or (.marker | type == "string")) and
+      (.applied == null or (.applied | type == "string")) and
+      (.ready == null or (.ready | type == "string")) and
+      (.reason == null or (.reason | type == "string")) and
+      (.verified == null or (.verified | type == "string")))
+  ' <<<"$message" >/dev/null || return 1
+  SIGNATURE_PROBE="$message"
+}
+
+signature_wait_invalid() {
+  local stop=$((SECONDS + 600)) remaining
+  while true; do
+    if signature_probe &&
+      jq -e '(.ready != "True") and (.verified == "False")' <<<"$SIGNATURE_PROBE" >/dev/null; then
+      return 0
+    fi
+    remaining=$((stop - SECONDS))
+    (( remaining > 0 )) || {
+      echo "Timed out waiting for the invalid signature to be refused."
+      return 1
+    }
+    (( remaining >= 30 )) || sleep "$remaining"
+    (( remaining < 30 )) || sleep 30
+  done
+}
+
+signature_wait_restored() {
+  local stop=$((SECONDS + 600)) remaining
+  while true; do
+    if site_flux_compliant && signature_probe &&
+      jq -e '.ready == "True" and .verified == "True"' <<<"$SIGNATURE_PROBE" >/dev/null; then
+      return 0
+    fi
+    remaining=$((stop - SECONDS))
+    (( remaining > 0 )) || {
+      echo "Timed out waiting for the release configuration to recover."
+      return 1
+    }
+    (( remaining >= 30 )) || sleep "$remaining"
+    (( remaining < 30 )) || sleep 30
+  done
+}
+
+signature_restore() {
+  CP_RELEASE_ARTEFACT_OVERRIDES='{}'
+  export CP_RELEASE_ARTEFACT_OVERRIDES
+  site_stack_up true "${CP_OIDC_ISSUER_URL:-}" "$SIGNATURE_RELEASE_JSON"
+}
+
+signature_on_exit() {
+  local status=$?
+  trap - EXIT
+  if [ "$SIGNATURE_OVERRIDE_STARTED" = true ]; then
+    if signature_restore; then
+      SIGNATURE_OVERRIDE_STARTED=false
+      [[ "$SIGNATURE_STEPS" != *"configuration restored"$'\t'"Not run"* ]] ||
+        SIGNATURE_STEPS="${SIGNATURE_STEPS//$'configuration restored\tNot run'/$'configuration restored\tRestored'}"
+    else
+      SIGNATURE_STEPS="${SIGNATURE_STEPS//$'configuration restored\tNot run'/$'configuration restored\tFailed'}"
+      status=1
+    fi
+  fi
+  rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
+  printf '%s' "$SIGNATURE_STEPS" | cp_table "Step" "Result"
+  exit "$status"
+}
+
+signature_step() {
+  local step="$1" result="$2"
+  SIGNATURE_STEPS="$(printf '%s\n' "$SIGNATURE_STEPS" |
+    awk -F '\t' -v OFS='\t' -v step="$step" -v result="$result" '$1 == step {$2=result} {print}')"
+}
+
+main() {
+  trap signature_on_exit EXIT
+  trap 'exit 1' INT TERM
+  [ "$#" -eq 1 ] || {
+    echo "Usage: /azure release-signature-check <run>"
+    return 1
+  }
+  cp_run_id_ok "$1" || {
+    echo "Invalid site run ID; expected r followed by six lower-case hexadecimal characters."
+    return 1
+  }
+  cp_init || return 1
+  cp_deadline 40 || return 1
+  CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
+  SITE_STACK="cp-site-$1"
+  CP_RUN_ID="$1"
+  export CP_NAME_PREFIX CP_RUN_ID
+  SIGNATURE_PROBE_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/tier-a/release_signature_check.sh"
+  SITE_PARAMETERS="$(mktemp)"
+
+  local state configured marker summary invalid_tag applied
+  state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
+  [ "$state" = succeeded ] || {
+    echo "The site stack must have succeeded."
+    return 1
+  }
+  configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied)" || return 1
+  [ "$(jq -r 'if . == true or . == "true" then "true" else "false" end' <<<"$configured")" = true ] || {
+    echo "The site has no release configuration."
+    return 1
+  }
+  site_load_stack_settings || return 1
+  SIGNATURE_RELEASE_JSON="$(tier_read_release)" || {
+    echo "The release configuration could not be read."
+    return 1
+  }
+  jq -e '.releaseCheckConfiguration == true' <<<"$SIGNATURE_RELEASE_JSON" >/dev/null || {
+    echo "The site has no release configuration."
+    return 1
+  }
+  site_prepare "$1" || return 1
+  signature_probe || {
+    echo "The site release state could not be read."
+    return 1
+  }
+  marker="$(jq -er '.marker | strings | select(test("^[0-9a-f]{7,40}-[0-9]+$"))' <<<"$SIGNATURE_PROBE")" || {
+    echo "The site release marker is unavailable."
+    return 1
+  }
+  summary="$(cp_release_read "$marker" site)" || {
+    echo "The release summary could not be read."
+    return 1
+  }
+  invalid_tag="$marker-invalid"
+  jq -e --arg marker "$marker" --arg repository "$(jq -r '.releaseRepository' <<<"$SIGNATURE_RELEASE_JSON")" '
+    .version == $marker and .releaseRepository == $repository and
+    (.invalidReleaseArtefact | type == "object" and .tag == ($marker + "-invalid") and
+      (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$")))
+  ' <<<"$summary" >/dev/null || {
+    if ! jq -e '.invalidReleaseArtefact | type == "object"' <<<"$summary" >/dev/null; then
+      echo "The release has no invalid copy; build a new release."
+    else
+      echo "The release summary does not match the deployed release."
+    fi
+    return 1
+  }
+  jq -e --arg marker "$marker" '
+    .marker == $marker and .ready == "True" and .verified == "True"
+  ' <<<"$SIGNATURE_PROBE" >/dev/null || {
+    echo "The deployed release is not ready or verified."
+    return 1
+  }
+  applied="$(jq -r '.applied // empty' <<<"$SIGNATURE_PROBE")"
+  [ -n "$applied" ] || {
+    echo "The release configuration has no applied revision."
+    return 1
+  }
+  signature_step "release applied" "Applied"
+
+  CP_RELEASE_ARTEFACT_OVERRIDES="$(jq -cn --arg tag "$invalid_tag" \
+    '{"release-check":{"tag":$tag}}')"
+  export CP_RELEASE_ARTEFACT_OVERRIDES
+  SIGNATURE_OVERRIDE_STARTED=true
+  site_stack_up true "${CP_OIDC_ISSUER_URL:-}" "$SIGNATURE_RELEASE_JSON" || return 1
+  if ! signature_wait_invalid; then
+    signature_step "invalid copy refused" "Timed out or failed"
+    return 1
+  fi
+  signature_step "invalid copy refused" "Refused"
+  signature_probe || return 1
+  if [ "$(jq -r '.marker // empty' <<<"$SIGNATURE_PROBE")" = "$invalid_tag" ]; then
+    echo "A release with an invalid signature was applied."
+    signature_step "marker unchanged" "Failed"
+    return 1
+  fi
+  if jq -e --arg marker "$marker" --arg applied "$applied" \
+    '.marker == $marker and .applied == $applied' <<<"$SIGNATURE_PROBE" >/dev/null; then
+    signature_step "marker unchanged" "Unchanged"
+  else
+    signature_step "marker unchanged" "Failed"
+    return 1
+  fi
+
+  signature_restore || return 1
+  SIGNATURE_OVERRIDE_STARTED=false
+  if ! signature_wait_restored; then
+    signature_step "configuration restored" "Timed out or failed"
+    return 1
+  fi
+  jq -e --arg marker "$marker" '.marker == $marker' <<<"$SIGNATURE_PROBE" >/dev/null || {
+    signature_step "configuration restored" "Failed"
+    return 1
+  }
+  signature_step "configuration restored" "Restored"
+}
+
+main "$@" 2>&1 | cp_sanitise
