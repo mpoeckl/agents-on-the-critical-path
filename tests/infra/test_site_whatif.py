@@ -45,7 +45,8 @@ jq -n --arg params "$params" '{parametersJson: $params}'
     text = text.replace(
         '  "stack group create")',
         '  "deployment group what-if")\n'
-        '    [ "${AZ_WHATIF_FAIL:-0}" = "0" ] || exit 1\n'
+        '    [ "${AZ_WHATIF_FAIL:-0}" = "0" ] || '
+        '{ printf "%s\\n" "${AZ_WHATIF_ERROR:-}" >&2; exit 1; }\n'
         "    for ((i=1; i<=$#; i++)); do\n"
         '      if [ "${!i}" = "--parameters" ]; then j=$((i+1)); path="${!j}"; '
         'cp "${path#@}" "$WHATIF_PARAMS"; fi\n'
@@ -122,7 +123,25 @@ jq -n --arg params "$params" '{parametersJson: $params}'
     assert run_command(WHATIF, env, "fidelity").returncode == 1
     assert run_command(WHATIF, env, "unknown").returncode == 1
     env["AZ_WHATIF_FAIL"] = "1"
-    assert run_command(WHATIF, env, "lean").returncode == 1
+    result = run_command(WHATIF, env, "lean")
+    assert result.returncode == 1
+    assert "Site what-if failed." in result.stdout
+    env["AZ_WHATIF_ERROR"] = "\n".join(
+        [
+            "ERROR: (InvalidTemplateDeployment) The deployment is not valid. "
+            "The tracking id is 'tracking-value'.",
+            "Code: InvalidTemplateDeployment",
+            "Message: The deployment is not valid.",
+            "Exception Details:\t(QuotaExceeded) Exceeds the quota of size-value.",
+            "\tCode: QuotaExceeded",
+            "\tMessage: Exceeds the quota of size-value.",
+        ]
+    )
+    result = run_command(WHATIF, env, "gpu")
+    assert result.returncode == 1
+    assert "Site what-if failed: InvalidTemplateDeployment, QuotaExceeded." in result.stdout
+    assert "tracking-value" not in result.stdout and "size-value" not in result.stdout
+    del env["AZ_WHATIF_ERROR"]
     env["AZ_WHATIF_FAIL"] = "0"
     env["AZ_WHATIF_RESULT"] = '{"changes":[]}'
     assert run_command(WHATIF, env, "lean").returncode == 0

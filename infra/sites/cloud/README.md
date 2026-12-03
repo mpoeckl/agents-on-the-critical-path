@@ -118,8 +118,10 @@ Offline tests substitute child scripts with `CP_COMMAND_DIR` and set
 
 `/azure site-whatif lean`, `/azure site-whatif gpu` and `/azure site-whatif fidelity` compile their respective
 site parameters for the placeholder run `r000000` and report counts by resource
-type and change type. They do not write a join secret or deploy resources. The
-persistent platform and cloud-zone stacks must already have outputs. In this
+type and change type. They do not write a join secret or deploy resources. A
+failed preview reports the outer and inner error codes of the what-if, never its
+messages. The persistent platform and cloud-zone stacks must already have
+outputs. In this
 environment `fidelity` is built and previewed only, not deployed. When both
 platform edge outputs are empty, its preview announces stand-ins: the gateway
 ID uses `vpngw-<namePrefix>-fidelity-<suffix>` in the platform resource group,

@@ -4,6 +4,23 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
+# Prints the outer and inner error codes of a failed what-if, never a message.
+site_whatif_error_codes() {
+  sed -nE \
+    -e 's/^ERROR: \(([A-Za-z][A-Za-z0-9._-]{0,79})\).*/\1/p' \
+    -e 's/^Exception Details:[[:space:]]*\(([A-Za-z][A-Za-z0-9._-]{0,79})\).*/\1/p' \
+    -e 's/^[[:space:]]+\(([A-Za-z][A-Za-z0-9._-]{0,79})\) .*/\1/p' \
+    -e 's/^[[:space:]]*Code: ([A-Za-z][A-Za-z0-9._-]{0,79})[[:space:]]*$/\1/p' \
+    "$1" | awk '!seen[$0]++ && n < 8 { printf "%s%s", (n++ ? ", " : ""), $0 } END { if (n) print "" }'
+}
+
+site_whatif_remove_files() {
+  local status=$?
+  rm -f "${SITE_WHATIF_ERRORS:-}"
+  site_remove_temp_files
+  return "$status"
+}
+
 main() {
   [ "$#" -eq 1 ] || { echo "Usage: /azure site-whatif <lean|fidelity|gpu>"; return 1; }
   local parameter_file
@@ -16,18 +33,20 @@ main() {
   cp_init || return 1
   cp_deadline 55 || return 1
   SITE_PARAMETERS="$(mktemp)"
-  chmod 600 "$SITE_PARAMETERS"
-  trap site_remove_temp_files EXIT
+  SITE_WHATIF_ERRORS="$(mktemp)"
+  chmod 600 "$SITE_PARAMETERS" "$SITE_WHATIF_ERRORS"
+  trap site_whatif_remove_files EXIT
   export SITE_WHATIF_PROFILE="$1"
   site_prepare r000000 || return 1
   site_build_parameters false "" '{}' "$SITE_PARAMETERS" "$parameter_file" || return 1
-  local result rows remaining
+  local result rows remaining codes
   remaining="$(cp_remaining)"
   if [ "$remaining" -le 0 ] || ! result="$(timeout "$remaining" \
     az deployment group what-if --name cp-site-whatif --resource-group "$RG_SITE" \
       --template-file infra/sites/cloud/main.bicep --parameters "@$SITE_PARAMETERS" \
-      --no-pretty-print --only-show-errors -o json 2>/dev/null)"; then
-    echo "Site what-if failed."
+      --no-pretty-print --only-show-errors -o json 2>"$SITE_WHATIF_ERRORS")"; then
+    codes="$(site_whatif_error_codes "$SITE_WHATIF_ERRORS" || true)"
+    echo "Site what-if failed${codes:+: $codes}."
     return 1
   fi
   if ! rows="$(jq -r '
