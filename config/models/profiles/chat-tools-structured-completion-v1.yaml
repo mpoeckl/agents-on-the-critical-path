@@ -1,0 +1,15 @@
+profile: chat-tools-structured-completion-v1
+operation: chat-tools-structured
+schemaSubset:
+  - type
+  - properties
+  - required
+  - additionalProperties
+  - items
+  - enum
+  - description
+  - $defs
+  - $ref
+  - anyOf
+parallelToolCalls: false
+outputLimitParameter: max_completion_tokens

@@ -25,12 +25,27 @@ def _load(tmp_path: Path, raw: dict[str, Any], roles: Any = None):
 def test_loads_repository_register_with_local_roles() -> None:
     roles = load_model_roles(_CONFIG, zone="local", environment="inner-loop")
     register = load_model_register(_REGISTER, roles=roles)
-    assert set(register.models) == {"qwen2.5:7b-instruct", "all-minilm:22m"}
+    assert {
+        "qwen2.5:7b-instruct",
+        "all-minilm:22m",
+        "qwen2.5-1.5b-instruct",
+        "all-minilm-l6-v2",
+        "gpt-5.4-mini",
+    } == set(register.models)
     assert register.models["qwen2.5:7b-instruct"].packaged_from == "Qwen/Qwen2.5-7B-Instruct"
     assert register.models["qwen2.5:7b-instruct"].chat_template == "bundled"
     assert register.models["all-minilm:22m"].chat_template == "none"
     assert register.models["all-minilm:22m"].digest.startswith("sha256:")
     assert register.serving_profiles["ollama-inner-loop"].runtime == "ollama"
+    assert register.models["qwen2.5-1.5b-instruct"].pinned_by == "revision"
+    assert register.models["qwen2.5-1.5b-instruct"].version == (
+        "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+    )
+    azure_model = register.models["gpt-5.4-mini"]
+    assert azure_model.pinned_by == "version"
+    assert azure_model.digest is None
+    assert azure_model.format == azure_model.quantisation == azure_model.parameters == "managed"
+    assert register.serving_profiles["azure-openai-data-zone"].image is None
 
     cloud_roles = load_model_roles(_CONFIG, zone="cloud", environment="inner-loop")
     cloud_register = load_model_register(_REGISTER, roles=cloud_roles)
@@ -38,6 +53,23 @@ def test_loads_repository_register_with_local_roles() -> None:
         "extraction",
         "reasoning",
     }
+    tier_a_local = load_model_roles(
+        _CONFIG,
+        zone="local",
+        environment="tier-a",
+        environ={
+            "MODEL_ENDPOINT_REASONING": "https://reasoning.example/v1",
+            "MODEL_ENDPOINT_EMBEDDING": "https://embedding.example/v1",
+        },
+    )
+    load_model_register(_REGISTER, roles=tier_a_local)
+    tier_a_cloud = load_model_roles(
+        _CONFIG,
+        zone="cloud",
+        environment="tier-a",
+        environ={"MODEL_ENDPOINT_EXTRACTION": "https://openai.example/openai/v1"},
+    )
+    load_model_register(_REGISTER, roles=tier_a_cloud)
 
 
 def test_register_records_service_image() -> None:
@@ -78,21 +110,27 @@ def test_refuses_invalid_register(tmp_path: Path, mutate: Any) -> None:
 
 
 def test_refuses_duplicate_serving_profile_mapping(tmp_path: Path) -> None:
-    text = _REGISTER.read_text(encoding="utf-8")
-    text = text.replace(
-        "    deployments: [local-inner-loop, cloud-inner-loop]\nmodels:",
-        "    deployments: [local-inner-loop, cloud-inner-loop]\n"
-        "  ollama-inner-loop:\n"
-        "    runtime: ollama\n"
-        "    image: ollama/ollama:0.40.19@sha256:"
-        "7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4\n"
-        "    deployments: [local-inner-loop, cloud-inner-loop]\nmodels:",
-        1,
-    )
-    path = tmp_path / "register.yaml"
-    path.write_text(text, encoding="utf-8")
+    raw = _raw_register()
+    raw["models"][0]["servingProfiles"].append("ollama-inner-loop")
     with pytest.raises(ValueError):
-        load_model_register(path)
+        _load(tmp_path, raw)
+
+
+@pytest.mark.parametrize(
+    ("profile_runtime", "image"),
+    [("azure-openai", "registry.example/model@sha256:" + "a" * 64), ("vllm", None)],
+)
+def test_serving_profile_image_null_only_for_azure_openai(
+    tmp_path: Path, profile_runtime: str, image: str | None
+) -> None:
+    raw = _raw_register()
+    raw["servingProfiles"]["ollama-inner-loop"] = {
+        "runtime": profile_runtime,
+        "image": image,
+        "deployments": ["local-inner-loop"],
+    }
+    with pytest.raises(ValueError):
+        _load(tmp_path, raw)
 
 
 def test_refuses_role_without_a_registered_model() -> None:

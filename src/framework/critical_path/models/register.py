@@ -13,6 +13,7 @@ from critical_path.models.roles import ModelRole
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _IMAGE = re.compile(r".+@sha256:[0-9a-f]{64}\Z")
+_REVISION = re.compile(r"[0-9a-f]{40}\Z")
 
 
 @dataclass(frozen=True)
@@ -21,7 +22,7 @@ class ServingProfile:
 
     name: str
     runtime: str
-    image: str
+    image: str | None
     deployments: tuple[str, ...]
 
 
@@ -36,7 +37,7 @@ class RegisteredModel:
     licence: str
     version: str
     pinned_by: str
-    digest: str
+    digest: str | None
     format: str
     quantisation: str
     parameters: str
@@ -75,8 +76,11 @@ def load_model_register(
         if set(value) != {"runtime", "image", "deployments"}:
             raise ValueError("Invalid serving profile")
         runtime = _string(value["runtime"])
-        image = _string(value["image"])
-        if not _IMAGE.fullmatch(image):
+        image = value["image"]
+        if runtime == "azure-openai":
+            if image is not None:
+                raise ValueError("Azure OpenAI serving profiles cannot have an image")
+        elif not isinstance(image, str) or not _IMAGE.fullmatch(image):
             raise ValueError("Serving profile image must be pinned by digest")
         deployments = _unique_strings(value["deployments"])
         profiles[name] = ServingProfile(name, runtime, image, deployments)
@@ -105,17 +109,38 @@ def load_model_register(
         if not isinstance(value, dict) or set(value) != model_fields:
             raise ValueError("Invalid model register entry")
         model = _string(value["model"])
-        digest = _string(value["digest"])
+        digest = value["digest"]
         if model in models:
             raise ValueError("Duplicate model")
-        if not _DIGEST.fullmatch(digest) or value["pinnedBy"] != "digest":
-            raise ValueError("Invalid model digest pin")
+        pinned_by = value["pinnedBy"]
+        version = _string(value["version"])
+        if pinned_by == "digest":
+            if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+                raise ValueError("Invalid model digest pin")
+        elif pinned_by == "revision":
+            if (
+                not isinstance(digest, str)
+                or not _DIGEST.fullmatch(digest)
+                or not _REVISION.fullmatch(version)
+            ):
+                raise ValueError("Invalid model revision pin")
+        elif pinned_by == "version":
+            if digest is not None or any(
+                value[field] != "managed" for field in ("format", "quantisation", "parameters")
+            ):
+                raise ValueError("Invalid managed model version pin")
+        else:
+            raise ValueError("Invalid model pin")
         chat_template = value["chatTemplate"]
         if chat_template not in {"bundled", "none"}:
             raise ValueError("Invalid model chat template")
         serving_profiles = _unique_strings(value["servingProfiles"])
         if any(profile not in profiles for profile in serving_profiles):
             raise ValueError("Unknown serving profile")
+        if pinned_by == "version" and not any(
+            profiles[profile].runtime == "azure-openai" for profile in serving_profiles
+        ):
+            raise ValueError("Managed model version requires Azure OpenAI")
         deployments = _unique_strings(value["deployments"])
         model_roles = _unique_strings(value["roles"])
         results = value["evaluationResults"]
@@ -138,8 +163,8 @@ def load_model_register(
             packaged_from=_string(value["packagedFrom"]),
             chat_template=chat_template,
             licence=_string(value["licence"]),
-            version=_string(value["version"]),
-            pinned_by="digest",
+            version=version,
+            pinned_by=pinned_by,
             digest=digest,
             format=_string(value["format"]),
             quantisation=_string(value["quantisation"]),

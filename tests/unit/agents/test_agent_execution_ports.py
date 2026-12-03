@@ -154,16 +154,22 @@ def test_model_rejects_forbidden_data_class_without_call_or_evidence(
 
 
 @pytest.mark.parametrize(
-    ("fail", "model_name", "expected_error"),
+    ("fail", "model_name", "reported_model", "expected_error", "model_changed"),
     [
-        (False, "changed-model", None),
-        (True, "changed-model", "model-timeout"),
-        (False, "untrusted model\nprivate", "model-unavailable"),
-        (False, "x" * 129, "model-unavailable"),
+        (False, "changed-model", "expected-model", None, True),
+        (False, "expected-model", "expected-model", None, False),
+        (True, "changed-model", "expected-model", "model-timeout", False),
+        (False, "untrusted model\nprivate", "expected-model", "model-unavailable", False),
+        (False, "x" * 129, "expected-model", "model-unavailable", False),
     ],
 )
 def test_model_evidence_and_events_use_resumed_labels(
-    monkeypatch: pytest.MonkeyPatch, fail: bool, model_name: str, expected_error: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    fail: bool,
+    model_name: str,
+    reported_model: str,
+    expected_error: str | None,
+    model_changed: bool,
 ) -> None:
     items: list[dict[str, Any]] = []
     events: list[Any] = []
@@ -192,7 +198,7 @@ def test_model_evidence_and_events_use_resumed_labels(
                 max_output_tokens=10,
             )
             assert response["interactionHash"] == HASH
-            assert ports.agent.model.model_for(HASH) == "reasoning:changed-model"
+            assert ports.agent.model.model_for(HASH) == f"reasoning:{model_name}"
         except ModelCallError as error:
             assert error.code == expected_error
             assert error.charged_tokens == (23 if fail else 8)
@@ -205,7 +211,11 @@ def test_model_evidence_and_events_use_resumed_labels(
     monkeypatch.setattr(execution.runtime, "run", run)
     decision_types = _decision_types()
     decision_types[("hello-decision", 1)]["rulesOnlyFallback"] = True
-    role = replace(ROLES["reasoning"], data_classes=frozenset({"DC2", "DC3"}))
+    role = replace(
+        ROLES["reasoning"],
+        data_classes=frozenset({"DC2", "DC3"}),
+        reported_model=reported_model,
+    )
     execution.execute_run(
         unit="workflow-host",
         connection_factory=Connection,
@@ -233,7 +243,7 @@ def test_model_evidence_and_events_use_resumed_labels(
     assert events[0].outcome == (expected_error or "called")
     assert events[0].evidence == (HASH,)
     assert [event.event_type for event in events] == (
-        ["model.called"] if expected_error else ["model.called", "model.changed"]
+        ["model.called", "model.changed"] if model_changed else ["model.called"]
     )
     assert items[1]["kind"] == "cited-excerpt"
     assert items[1]["access_attributes"] == {"unit": "unit-7", "restrictions": ["source"]}

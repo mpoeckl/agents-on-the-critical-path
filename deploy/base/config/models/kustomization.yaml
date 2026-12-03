@@ -7,5 +7,7 @@ configMapGenerator:
   - name: config-models
     files:
       - ../../../../config/models/cloud-inner-loop.yaml
+      - ../../../../config/models/cloud-tier-a.yaml
       - ../../../../config/models/local-inner-loop.yaml
+      - ../../../../config/models/local-tier-a.yaml
       - ../../../../config/models/register.yaml

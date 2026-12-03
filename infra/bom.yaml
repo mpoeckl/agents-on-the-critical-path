@@ -612,6 +612,13 @@ models:
     owner: Sentence Transformers
     validatedIn:
       - tier-a
+  - name: gpt-5.4-mini
+    version: 2026-03-17
+    source: https://learn.microsoft.com/azure/ai-services/openai/concepts/models
+    supportEnd: unknown
+    owner: OpenAI
+    validatedIn:
+      - tier-a
 azureLocal:
   - name: avm/res/azure-stack-hci/logical-network
     version: 0.3.1
