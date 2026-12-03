@@ -13,9 +13,11 @@ Scripts for deployment, verification and teardown of the reference implementatio
 | `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, candidate comparisons, model profile tests and agent evaluation |
 
 `dev-setup.sh` installs missing Ubuntu libraries needed by `mssql-python` and
-pulls the inner-loop images when Docker is available. `ci.sh` checks those
-libraries, starts the inner loop and runs required integration tests when Docker
-is available; its exit trap removes the containers and volumes even on failure.
+pulls the inner-loop images when Docker is available. `ci.sh` builds the service
+images and pulls the inner-loop images in the background while the Python and
+infrastructure checks run, then checks the images, checks those libraries, starts
+the inner loop and runs required integration tests when Docker is available; its
+exit trap removes the containers and volumes even on failure.
 This also removes any existing local inner-loop data; do not run it while
 another inner-loop session is using the services.
 
