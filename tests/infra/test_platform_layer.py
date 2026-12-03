@@ -94,12 +94,17 @@ def nested_resources(template: dict[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
-def deployment_parameters(resources: list[dict[str, Any]], name: str) -> dict[str, Any]:
+def deployment_parameters(
+    resources: list[dict[str, Any]], name: str, required_parameter: str | None = None
+) -> dict[str, Any]:
     deployment = next(
         resource
         for resource in resources
         if resource.get("type") == "Microsoft.Resources/deployments"
         and name in str(resource.get("name", ""))
+        and (
+            required_parameter is None or required_parameter in resource["properties"]["parameters"]
+        )
     )
     return deployment["properties"]["parameters"]
 
@@ -163,7 +168,9 @@ def test_fidelity_edge_template_is_conditional_and_configured() -> None:
     assert "microsoft.network/firewallpolicies/rulecollectiongroups" in resource_types
     assert "microsoft.network/virtualnetworkgateways" in resource_types
 
-    firewall_parameters = deployment_parameters(resources, "fidelity-firewall-")
+    firewall_parameters = deployment_parameters(
+        resources, "fidelity-firewall-", required_parameter="publicIPAddressObject"
+    )
     assert firewall_parameters["azureSkuTier"]["value"] == "Standard"
     assert firewall_parameters["networkRuleCollections"]["value"] == []
     assert firewall_parameters["firewallPolicyId"]["value"]
