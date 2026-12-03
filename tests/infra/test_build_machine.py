@@ -386,10 +386,6 @@ if args[:3] == ["stack", "group", "show"]:
         "privateEndpointPrefix": "10.0.0.0/24",
         "buildIdentityClientId": "12345678-9abc-4def-8123-456789abcdef",
         "buildMachineName": "vm-cp-build"}.items()}))
-elif args[:3] == ["acr", "repository", "list"]:
-    refusal = "denied: client with IP '192.0.2.1' is not allowed access"
-    print(os.environ.get("REGISTRY_REFUSAL", refusal), file=sys.stderr)
-    sys.exit(int(os.environ.get("REGISTRY_REFUSAL_STATUS", "1")))
 elif args[:2] == ["acr", "show"]:
     if os.environ.get("REGISTRY_SHOW_FAIL"):
         print("private diagnostic", file=sys.stderr)
@@ -410,6 +406,18 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
         encoding="utf-8",
     )
     az.chmod(0o755)
+    curl = tmp_path / "curl"
+    curl.write_text(
+        """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["REGISTRY_LOG"], "a") as log:
+    log.write(json.dumps(["curl", *sys.argv[1:]]) + "\\n")
+print(os.environ.get("REGISTRY_RUNNER_STATUS", "403"), end="")
+sys.exit(int(os.environ.get("REGISTRY_RUNNER_EXIT", "0")))
+""",
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
     return (
         os.environ
         | {
@@ -449,25 +457,32 @@ def test_registry_check_machine_lifecycle_and_parameters(
 
 
 @pytest.mark.parametrize(
-    ("message", "code", "success"),
+    ("status", "exit_code", "success"),
     [
-        ("RegistryPublicNetworkAccessDenied", "1", True),
-        ("denied: client with IP '192.0.2.1' is not allowed access", "1", True),
-        ("403 authentication denied", "1", False),
-        ("timeout", "124", False),
-        ("RegistryPublicNetworkAccessDenied", "0", False),
+        ("403", "0", True),
+        ("401", "0", False),
+        ("200", "0", False),
+        ("404", "0", False),
+        ("000", "28", False),
     ],
 )
-def test_registry_check_refusal_is_specific(
-    registry_az: tuple[dict[str, str], Path], message: str, code: str, success: bool
+def test_registry_check_runner_refusal_is_the_registry_answer(
+    registry_az: tuple[dict[str, str], Path], status: str, exit_code: str, success: bool
 ) -> None:
-    env, _ = registry_az
-    env.update(REGISTRY_REFUSAL=message, REGISTRY_REFUSAL_STATUS=code)
+    env, log = registry_az
+    env.update(REGISTRY_RUNNER_STATUS=status, REGISTRY_RUNNER_EXIT=exit_code)
     result = run_azure("registry-check", env)
     assert (result.returncode == 0) is success
-    assert message not in result.stdout + result.stderr
+    assert "example.azurecr.io" not in result.stdout + result.stderr
     if not success:
         assert "| runner | failed |" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert not any(call[:3] == ["acr", "repository", "list"] for call in calls)
+    probe = next(call for call in calls if call[0] == "curl")
+    assert probe[-1] == "https://example.azurecr.io/v2/"
+    assert probe[probe.index("--max-redirs") + 1] == "0"
+    assert probe[probe.index("--proto") + 1] == "=https"
+    assert any(call[:2] == ["vm", "run-command"] for call in calls) is success
 
 
 @pytest.mark.parametrize(
@@ -479,18 +494,10 @@ def test_registry_check_refusal_is_specific(
         ("Disabled", True, False),
     ],
 )
-def test_registry_check_azure_cli_masked_refusal(
+def test_registry_check_requires_disabled_public_access(
     registry_az: tuple[dict[str, str], Path], access: str, fail: bool, success: bool
 ) -> None:
     env, log = registry_az
-    env["REGISTRY_REFUSAL"] = (
-        "ERROR: Looks like you don't have access to registry 'example.azurecr.io'. "
-        "To see configured firewall rules, run 'az acr show --query networkRuleSet "
-        "--name example'. "
-        "To see if public network access is enabled, run 'az acr show --query publicNetworkAccess'."
-        "Please refer to https://aka.ms/acr/errors#connectivity_forbidden_error "
-        "for more information."
-    )
     env["REGISTRY_PUBLIC_ACCESS"] = access
     if fail:
         env["REGISTRY_SHOW_FAIL"] = "1"
@@ -502,6 +509,9 @@ def test_registry_check_azure_cli_masked_refusal(
     show = next(call for call in calls if call[:2] == ["acr", "show"])
     assert show[show.index("--query") + 1] == "publicNetworkAccess"
     assert show[show.index("--resource-group") + 1] == "rg-test"
+    if not success:
+        assert "| runner | failed |" in result.stdout
+        assert not any(call[0] == "curl" for call in calls)
 
 
 @pytest.mark.parametrize("failure", ["start", "cleanup", "guest"])

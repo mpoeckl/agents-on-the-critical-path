@@ -45,8 +45,7 @@ main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: /azure registry-check"
   cp_init
   cp_deadline 20
-  local outputs login data prefix client state runner status response guest count public_access
-  local cli_refusal
+  local outputs login data prefix client state status response guest count public_access
   outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs --output json --only-show-errors 2>/dev/null)" ||
     cp_fail "Could not read platform outputs."
@@ -57,26 +56,21 @@ main() {
   machine="$(jq -er '.buildMachineName.value | strings | select(length > 0)' <<<"$outputs" 2>/dev/null)" ||
     cp_fail "Required platform outputs are missing."
 
-  if runner="$(run_bounded az acr repository list --name "${login%%.*}" \
-    --output json --only-show-errors 2>&1)"; then
-    cp_fail "Runner registry access was not refused."
-  else
-    status=$?
-    cli_refusal="Looks like you don't have access to registry '$login'. To see configured firewall rules, run 'az acr show --query networkRuleSet --name ${login%%.*}'. To see if public network access is enabled, run 'az acr show --query publicNetworkAccess'.Please refer to https://aka.ms/acr/errors#connectivity_forbidden_error for more information."
-    if (( status == 124 )); then
-      cp_fail "Runner registry refusal could not be verified."
-    elif grep -Eiq \
-      'RegistryPublicNetworkAccessDenied|client with IP.{0,8}[0-9a-f:.]+.{0,8} is not allowed access' <<<"$runner"; then
-      :
-    elif [[ "$runner" == *"$cli_refusal"* ]]; then
-      public_access="$(run_bounded az acr show --resource-group "$RG_PLATFORM" \
-        --name "${login%%.*}" --query publicNetworkAccess --output tsv \
-        --only-show-errors 2>/dev/null)" || cp_fail "Runner registry refusal could not be verified."
-      [ "$public_access" = "Disabled" ] || cp_fail "Runner registry refusal could not be verified."
-    else
-      cp_fail "Runner registry refusal could not be verified."
-    fi
-  fi
+  # Azure CLI reports a refusal by the registry's firewall only as a warning, followed by a
+  # generic authentication error, so the runner check reads the setting in Azure Resource
+  # Manager and the registry's own answer to an anonymous request from the hosted runner.
+  public_access="$(run_bounded az acr show --resource-group "$RG_PLATFORM" \
+    --name "${login%%.*}" --query publicNetworkAccess --output tsv \
+    --only-show-errors 2>/dev/null)" || cp_fail "Runner registry refusal could not be verified."
+  [ "$public_access" = "Disabled" ] || cp_fail "Registry public network access is not disabled."
+  status="$(run_bounded curl --silent --output /dev/null --write-out '%{http_code}' \
+    --max-time 20 --proto '=https' --max-redirs 0 "https://$login/v2/" 2>/dev/null)" ||
+    status="000"
+  case "$status" in
+    403) ;;
+    2[0-9][0-9] | 401) cp_fail "Runner registry access was not refused." ;;
+    *) cp_fail "Runner registry refusal could not be verified." ;;
+  esac
   runner_result="refused"
   machine_result="failed"
   state="$(run_bounded az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
