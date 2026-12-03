@@ -251,29 +251,32 @@ module virtualNetwork 'br/public:avm/res/network/virtual-network:0.9.0' = {
     enableTelemetry: false
     location: location
     name: vnetName
-    subnets: concat([
-      {
-        addressPrefix: privateEndpointSubnetPrefix
-        defaultOutboundAccess: false
-        name: privateEndpointSubnetName
-        networkSecurityGroupResourceId: privateEndpointNsg.outputs.resourceId
-        privateEndpointNetworkPolicies: 'Enabled'
-      }
-      {
-        addressPrefix: buildSubnetPrefix
-        defaultOutboundAccess: false
-        name: buildSubnetName
-        natGatewayResourceId: buildNatGateway.outputs.resourceId
-        networkSecurityGroupResourceId: buildNsg.outputs.resourceId
-      }
-      {
-        addressPrefix: resolverInboundSubnetPrefix
-        defaultOutboundAccess: false
-        delegation: 'Microsoft.Network/dnsResolvers'
-        name: resolverSubnetName
-        networkSecurityGroupResourceId: resolverNsg.outputs.resourceId
-      }
-    ], fidelitySubnets)
+    subnets: concat(
+      [
+        {
+          addressPrefix: privateEndpointSubnetPrefix
+          defaultOutboundAccess: false
+          name: privateEndpointSubnetName
+          networkSecurityGroupResourceId: privateEndpointNsg.outputs.resourceId
+          privateEndpointNetworkPolicies: 'Enabled'
+        }
+        {
+          addressPrefix: buildSubnetPrefix
+          defaultOutboundAccess: false
+          name: buildSubnetName
+          natGatewayResourceId: buildNatGateway.outputs.resourceId
+          networkSecurityGroupResourceId: buildNsg.outputs.resourceId
+        }
+        {
+          addressPrefix: resolverInboundSubnetPrefix
+          defaultOutboundAccess: false
+          delegation: 'Microsoft.Network/dnsResolvers'
+          name: resolverSubnetName
+          networkSecurityGroupResourceId: resolverNsg.outputs.resourceId
+        }
+      ],
+      fidelitySubnets
+    )
     tags: tags
   }
 }

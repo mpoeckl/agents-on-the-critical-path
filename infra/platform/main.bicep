@@ -76,10 +76,10 @@ param buildMachineImage {
 func ipv4Number(address string) int => reduce(split(address, '.'), 0, (total, octet) => total * 256 + int(octet))
 
 func prefixIsCanonicalIpv4(prefix string, minimumPrefixLength int) bool =>
-  length(split(prefix, '/')) == 2 &&
-  parseCidr(prefix).cidr <= minimumPrefixLength &&
-  length(split(parseCidr(prefix).network, '.')) == 4 &&
-  split(prefix, '/')[0] == parseCidr(prefix).network
+  length(split(prefix, '/')) == 2 && parseCidr(prefix).cidr <= minimumPrefixLength && length(split(
+    parseCidr(prefix).network,
+    '.'
+  )) == 4 && split(prefix, '/')[0] == parseCidr(prefix).network
 
 func prefixStart(prefix string) int => ipv4Number(parseCidr(prefix).network)
 
@@ -91,24 +91,20 @@ func prefixesOverlap(left string, right string) bool =>
 func prefixIsContained(outer string, inner string) bool =>
   prefixStart(inner) >= prefixStart(outer) && prefixEnd(inner) <= prefixEnd(outer)
 
-var existingSubnetPrefixes = [
-  privateEndpointSubnetPrefix
-  buildSubnetPrefix
-  resolverInboundSubnetPrefix
-]
-var fidelityPrefixIsValid = prefixIsCanonicalIpv4(firewallSubnetPrefix, 26) &&
-  prefixIsCanonicalIpv4(gatewaySubnetPrefix, 27) &&
-  prefixIsContained(addressSpace, firewallSubnetPrefix) &&
-  prefixIsContained(addressSpace, gatewaySubnetPrefix) &&
-  !prefixesOverlap(firewallSubnetPrefix, gatewaySubnetPrefix) &&
-  !contains(existingSubnetPrefixes, firewallSubnetPrefix) &&
-  !contains(existingSubnetPrefixes, gatewaySubnetPrefix) &&
-  !prefixesOverlap(firewallSubnetPrefix, privateEndpointSubnetPrefix) &&
-  !prefixesOverlap(firewallSubnetPrefix, buildSubnetPrefix) &&
-  !prefixesOverlap(firewallSubnetPrefix, resolverInboundSubnetPrefix) &&
-  !prefixesOverlap(gatewaySubnetPrefix, privateEndpointSubnetPrefix) &&
-  !prefixesOverlap(gatewaySubnetPrefix, buildSubnetPrefix) &&
+var fidelityPrefixChecks = [
+  prefixIsCanonicalIpv4(firewallSubnetPrefix, 26)
+  prefixIsCanonicalIpv4(gatewaySubnetPrefix, 27)
+  prefixIsContained(addressSpace, firewallSubnetPrefix)
+  prefixIsContained(addressSpace, gatewaySubnetPrefix)
+  !prefixesOverlap(firewallSubnetPrefix, gatewaySubnetPrefix)
+  !prefixesOverlap(firewallSubnetPrefix, privateEndpointSubnetPrefix)
+  !prefixesOverlap(firewallSubnetPrefix, buildSubnetPrefix)
+  !prefixesOverlap(firewallSubnetPrefix, resolverInboundSubnetPrefix)
+  !prefixesOverlap(gatewaySubnetPrefix, privateEndpointSubnetPrefix)
+  !prefixesOverlap(gatewaySubnetPrefix, buildSubnetPrefix)
   !prefixesOverlap(gatewaySubnetPrefix, resolverInboundSubnetPrefix)
+]
+var fidelityPrefixIsValid = reduce(fidelityPrefixChecks, true, (valid, check) => valid && check)
 var fidelityEdgeEnabled = fidelityEdge
   ? (fidelityPrefixIsValid
       ? true
@@ -307,10 +303,10 @@ output logAnalyticsCustomerId string = monitoring.outputs.logAnalyticsCustomerId
 output suffix string = suffix
 
 @description('Private IP address of the fidelity Azure Firewall, or empty when the edge is off.')
-output firewallPrivateIp string = fidelityEdgeEnabled ? edge.outputs.firewallPrivateIp : ''
+output firewallPrivateIp string = edge.?outputs.firewallPrivateIp ?? ''
 
 @description('Explicit proxy URL for fidelity sites, or empty when the edge is off.')
-output explicitProxyUrl string = fidelityEdgeEnabled ? edge.outputs.explicitProxyUrl : ''
+output explicitProxyUrl string = edge.?outputs.explicitProxyUrl ?? ''
 
 @description('Resource ID of the platform VPN gateway, or empty when the edge is off.')
-output vpnGatewayId string = fidelityEdgeEnabled ? edge.outputs.vpnGatewayId : ''
+output vpnGatewayId string = edge.?outputs.vpnGatewayId ?? ''

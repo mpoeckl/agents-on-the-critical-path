@@ -83,12 +83,25 @@ def build_template() -> dict[str, Any]:
 
 def nested_resources(template: dict[str, Any]) -> list[dict[str, Any]]:
     resources = template.get("resources", [])
+    if isinstance(resources, dict):
+        resources = list(resources.values())
     found = list(resources)
     for resource in resources:
-        nested_template = resource.get("properties", {}).get("template")
-        if nested_template:
+        properties = resource.get("properties")
+        nested_template = properties.get("template") if isinstance(properties, dict) else None
+        if isinstance(nested_template, dict):
             found.extend(nested_resources(nested_template))
     return found
+
+
+def deployment_parameters(resources: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    deployment = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.Resources/deployments"
+        and name in str(resource.get("name", ""))
+    )
+    return deployment["properties"]["parameters"]
 
 
 def build_parameters(path: Path) -> dict[str, Any]:
@@ -131,14 +144,8 @@ def test_fidelity_parameter_files_only_differ_by_edge_switch() -> None:
     test_parameters = build_parameters(PLATFORM / "test.bicepparam")
     fidelity_parameters = build_parameters(PLATFORM / "fidelity.bicepparam")
     assert set(test_parameters) == set(fidelity_parameters)
-    assert {
-        name: value
-        for name, value in test_parameters.items()
-        if name != "fidelityEdge"
-    } == {
-        name: value
-        for name, value in fidelity_parameters.items()
-        if name != "fidelityEdge"
+    assert {name: value for name, value in test_parameters.items() if name != "fidelityEdge"} == {
+        name: value for name, value in fidelity_parameters.items() if name != "fidelityEdge"
     }
     assert test_parameters["fidelityEdge"]["value"] is False
     assert fidelity_parameters["fidelityEdge"]["value"] is True
@@ -174,25 +181,25 @@ def test_fidelity_edge_template_is_conditional_and_configured() -> None:
     assert policy_properties["sku"]["tier"] == "Standard"
     assert policy_properties["threatIntelMode"] == "Deny"
     assert policy_properties["dnsSettings"]["enableProxy"] is True
-    assert policy_properties["explicitProxy"] == {
+    policy_parameters = deployment_parameters(resources, "fidelity-firewall-policy")
+    assert policy_parameters["enableProxy"]["value"] is True
+    assert policy_parameters["tier"]["value"] == "Standard"
+    assert policy_parameters["threatIntelMode"]["value"] == "Deny"
+    assert policy_parameters["explicitProxy"]["value"] == {
         "enableExplicitProxy": True,
         "enablePacFile": False,
         "httpPort": 8080,
         "httpsPort": 8443,
     }
+    assert policy_properties["explicitProxy"]["httpPort"] == 8080
+    assert policy_properties["explicitProxy"]["httpsPort"] == 8443
 
-    rule_group = next(
-        resource
-        for resource in resources
-        if resource["type"].lower()
-        == "microsoft.network/firewallpolicies/rulecollectiongroups"
-    )
-    rule = rule_group["properties"]["ruleCollections"][0]["rules"][0]
+    rules = policy_parameters["ruleCollectionGroups"]["value"][0]["ruleCollections"][0]["rules"]
+    rule = rules[0]
     assert rule["ruleType"] == "ApplicationRule"
     assert rule["sourceAddresses"] == ["10.45.0.0/16"]
+    compiled_template = json.dumps(template)
     assert {
-        "management.azure.com",
-        "login.microsoftonline.com",
         "login.windows.net",
         "*.dp.kubernetesconfiguration.azure.com",
         "mcr.microsoft.com",
@@ -202,10 +209,21 @@ def test_fidelity_edge_template_is_conditional_and_configured() -> None:
         "get.helm.sh",
         "archive.ubuntu.com",
         "*.monitoring.azure.com",
-    } <= set(rule["targetFqdns"])
-    assert all(
-        protocol["port"] in (80, 443) for protocol in rule["protocols"]
+    } <= set(re.findall(r'"([^"]+)"', compiled_template))
+    assert "resourceManager" in compiled_template
+    assert "loginEndpoint" in compiled_template
+    assert all(protocol["port"] in (80, 443) for protocol in rule["protocols"])
+    assert all(rule_entry["ruleType"] == "ApplicationRule" for rule_entry in rules)
+
+    firewall_parameters = deployment_parameters(resources, "fidelity-firewall-")
+    assert firewall_parameters["azureSkuTier"]["value"] == "Standard"
+    assert firewall_parameters["availabilityZones"]["value"] == []
+    assert firewall_parameters["networkRuleCollections"]["value"] == []
+    assert (
+        firewall_parameters["publicIPAddressObject"]["value"]["publicIPAllocationMethod"]
+        == "Static"
     )
+    assert firewall_parameters["publicIPAddressObject"]["value"]["skuName"] == "Standard"
 
     gateway = next(
         resource
@@ -219,6 +237,12 @@ def test_fidelity_edge_template_is_conditional_and_configured() -> None:
     assert gateway["properties"]["vpnGatewayGeneration"] == "Generation2"
     assert gateway["sku"]["name"] == "VpnGw1AZ"
     assert gateway["properties"]["ipConfigurations"][0]["properties"]["publicIPAddress"]["id"]
+    gateway_parameters = deployment_parameters(resources, "fidelity-vpn-gateway")
+    assert gateway_parameters["gatewayType"]["value"] == "Vpn"
+    assert gateway_parameters["vpnType"]["value"] == "RouteBased"
+    assert gateway_parameters["vpnGatewayGeneration"]["value"] == "Generation2"
+    assert gateway_parameters["skuName"]["value"] == "VpnGw1AZ"
+    assert gateway_parameters["clusterSettings"]["value"] == {"clusterMode": "activePassiveNoBgp"}
 
     edge_deployment = next(
         resource
@@ -239,6 +263,8 @@ def test_edge_prefix_validation_uses_fail_and_checks_containment_and_overlap() -
     assert "fail(" in serialized
     assert "prefixIsContained" in serialized
     assert "prefixesOverlap" in serialized
+    assert "parseCidr(" in serialized
+    assert "broadcast" in serialized
 
 
 def test_platform_module_references_are_pinned_in_bom() -> None:
@@ -307,6 +333,7 @@ def test_platform_parameter_file_uses_environment_and_disables_test_purge_protec
         "sku": "server",
         "version": "24.04.202611301",
     }
+    assert parameters["fidelityEdge"]["value"] is False
     image = next(
         entry
         for entry in load_yaml(ROOT / "infra/bom.yaml")["platform"]
@@ -633,6 +660,11 @@ def test_platform_whatif_prints_resource_names_and_change_types(
     assert parameters["location"]["value"] == "swedencentral"
     assert parameters["generation"]["value"] == "g123abc"
     assert "--no-pretty-print" in Path(env["AZ_LOG"]).read_text(encoding="utf-8").split()
+    assert (
+        Path(env["BICEP_INPUT_LOG"])
+        .read_text(encoding="utf-8")
+        .endswith("infra/platform/test.bicepparam")
+    )
 
 
 def test_platform_whatif_fidelity_uses_fidelity_parameters(
@@ -647,8 +679,10 @@ def test_platform_whatif_fidelity_uses_fidelity_parameters(
         "parameters"
     ]
     assert parameters["fidelityEdge"]["value"] is True
-    assert Path(env["BICEP_INPUT_LOG"]).read_text(encoding="utf-8").endswith(
-        "infra/platform/fidelity.bicepparam"
+    assert (
+        Path(env["BICEP_INPUT_LOG"])
+        .read_text(encoding="utf-8")
+        .endswith("infra/platform/fidelity.bicepparam")
     )
 
 

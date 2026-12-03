@@ -21,9 +21,14 @@ param firewallAvailabilityZones int[]
 @description('Resource tags.')
 param tags object
 
+var azureEnvironment = environment()
+var resourceManagerFqdn = replace(replace(azureEnvironment.resourceManager, 'https://', ''), '/', '')
+var entraLoginFqdn = replace(replace(azureEnvironment.authentication.loginEndpoint, 'https://', ''), '/', '')
+var storageDomain = azureEnvironment.suffixes.storage
+
 var allowedFqdns = [
-  'management.azure.com'
-  'login.microsoftonline.com'
+  resourceManagerFqdn
+  entraLoginFqdn
   'login.windows.net'
   '*.login.microsoft.com'
   '*.dp.kubernetesconfiguration.azure.com'
@@ -34,7 +39,7 @@ var allowedFqdns = [
   '*.servicebus.windows.net'
   'mcr.microsoft.com'
   '*.data.mcr.microsoft.com'
-  '*.blob.core.windows.net'
+  '*.blob.${storageDomain}'
   'github.com'
   'release-assets.githubusercontent.com'
   'raw.githubusercontent.com'
@@ -42,7 +47,7 @@ var allowedFqdns = [
   'archive.ubuntu.com'
   'security.ubuntu.com'
   'packages.microsoft.com'
-  'azcliprod.blob.core.windows.net'
+  'azcliprod.blob.${storageDomain}'
   'aka.ms'
   'global.handler.control.monitor.azure.com'
   '${location}.handler.control.monitor.azure.com'
