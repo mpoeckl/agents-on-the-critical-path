@@ -50,6 +50,8 @@ EXPECTED_VARIABLES = {
     "SITE_GATEWAY_CLASS",
     "SITE_LOAD_BALANCER_CLASS",
     "SITE_OPERATOR_NETWORK_PREFIX",
+    "SITE_EGRESS_PROXY_PREFIX",
+    "SITE_EGRESS_PROXY_PORT",
 }
 EXPECTED_IMAGES = {
     (
@@ -108,6 +110,34 @@ def azure_local(kustomize: str) -> list[dict[str, Any]]:
 
 def by_kind(resources: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     return [resource for resource in resources if resource["kind"] == kind]
+
+
+@pytest.mark.parametrize(
+    ("site", "namespaces"),
+    [
+        ("cloud", {"boundary-gateway", "model-serving"}),
+        ("azure-local", {"boundary-gateway"}),
+    ],
+)
+def test_proxy_egress_sources(kustomize: str, site: str, namespaces: set[str]) -> None:
+    root = PLATFORM / "sites" / site / "egress"
+    assert render(kustomize, root / "direct") == []
+    policies = render(kustomize, root / "proxy")
+    assert {policy["metadata"]["namespace"] for policy in policies} == namespaces
+    for policy in policies:
+        assert policy["kind"] == "NetworkPolicy"
+        assert policy["spec"]["policyTypes"] == ["Egress"]
+        assert policy["spec"]["podSelector"] == (
+            {"matchLabels": {"app.kubernetes.io/name": "model-fetch"}}
+            if policy["metadata"]["namespace"] == "model-serving"
+            else {}
+        )
+        assert policy["spec"]["egress"] == [
+            {
+                "to": [{"ipBlock": {"cidr": "${SITE_EGRESS_PROXY_PREFIX}"}}],
+                "ports": [{"protocol": "TCP", "port": "${SITE_EGRESS_PROXY_PORT}"}],
+            }
+        ]
 
 
 def test_both_site_overlays_render(

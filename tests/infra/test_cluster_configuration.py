@@ -255,10 +255,14 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     )
 
     kustomizations = platform_properties["kustomizations"]
-    assert set(kustomizations) == {"infrastructure", "policies"}
+    assert set(kustomizations) == {"infrastructure", "policies", "egress"}
     assert kustomizations["infrastructure"]["path"] == "./infrastructure"
     assert kustomizations["policies"]["path"] == "./policies"
     assert kustomizations["policies"]["dependsOn"] == ["infrastructure"]
+    assert kustomizations["egress"]["dependsOn"] == ["policies"]
+    assert "./egress/proxy" in kustomizations["egress"]["path"]
+    assert "./egress/direct" in kustomizations["egress"]["path"]
+    assert "parameters('site').egress.mode" in kustomizations["egress"]["path"]
 
     release = _one_resource(
         resources,

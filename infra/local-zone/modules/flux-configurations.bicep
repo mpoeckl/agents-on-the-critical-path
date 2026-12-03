@@ -75,6 +75,17 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
           substitute: postBuildSubstitution
         }
       }
+      egress: {
+        path: site.egress.mode == 'proxy' ? './egress/proxy' : './egress/direct'
+        dependsOn: [
+          'policies'
+        ]
+        prune: true
+        wait: true
+        postBuild: {
+          substitute: postBuildSubstitution
+        }
+      }
     }
   }
 }

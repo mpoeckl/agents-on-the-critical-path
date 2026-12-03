@@ -333,7 +333,8 @@ platform_artifact() {
   cp -R "$platform_source/." "$platform_dir" || return 1
   rm -rf "$platform_dir/infrastructure" || return 1
   rm -rf "$platform_dir/policies" || return 1
-  mkdir -p "$platform_dir/infrastructure" "$platform_dir/policies/admission" || return 1
+  mkdir -p "$platform_dir/infrastructure" "$platform_dir/policies/admission" \
+    "$platform_dir/egress/direct" "$platform_dir/egress/proxy" || return 1
   cp "$work/release-public-key.pem" "$platform_dir/policies/admission/release-public-key.pem" ||
     return 1
   rm -rf "$platform_dir/sites" || return 1
@@ -346,7 +347,21 @@ publish_platform() {
     return 1
   kustomize build --load-restrictor LoadRestrictionsNone \
     "$platform_source/sites/cloud/policies" >"$platform_dir/policies/resources.yaml" || return 1
-  for directory in infrastructure policies; do
+  for directory in egress/direct egress/proxy; do
+    kustomize build --load-restrictor LoadRestrictionsNone \
+      "$platform_source/sites/cloud/$directory" >"$platform_dir/$directory/resources.yaml" ||
+      return 1
+  done
+  for directory in infrastructure policies egress/direct egress/proxy; do
+    if [ ! -s "$platform_dir/$directory/resources.yaml" ]; then
+      cat >"$platform_dir/$directory/kustomization.yaml" <<'YAML'
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: []
+YAML
+      [ "$?" -eq 0 ] || return 1
+      continue
+    fi
     cat >"$platform_dir/$directory/kustomization.yaml" <<'YAML'
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization

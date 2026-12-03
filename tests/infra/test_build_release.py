@@ -397,6 +397,18 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     )
     platform = release_environment["capture"] / "platform"
     assert (platform / "policies/admission/release-public-key.pem").read_text() == PUBLIC_KEY
+    for mode in ("direct", "proxy"):
+        directory = platform / "egress" / mode
+        result = subprocess.run(  # noqa: S603
+            [require_tool("kustomize"), "build", str(directory)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        policies = [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+        assert {policy["metadata"]["namespace"] for policy in policies} == (
+            {"boundary-gateway", "model-serving"} if mode == "proxy" else set()
+        )
     assert any(
         call["tool"] == "cosign"
         and call["args"][0] == "sign"
