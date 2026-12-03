@@ -118,19 +118,8 @@ var securityRules = [
   ]
   [
     {
-      name: 'allow-apim-http'
-      properties: {
-        priority: 100
-        direction: 'Inbound'
-        access: 'Allow'
-        protocol: 'Tcp'
-        sourceAddressPrefix: apiManagementSubnetPrefix
-        sourcePortRange: '*'
-        destinationAddressPrefix: '*'
-        destinationPortRange: '80'
-      }
-    }
-    {
+      // The internal load balancer of the environment forwards HTTPS to its edge proxy
+      // on port 31443, and the security group evaluates that backend port.
       name: 'allow-apim-https'
       properties: {
         priority: 110
@@ -140,7 +129,10 @@ var securityRules = [
         sourceAddressPrefix: apiManagementSubnetPrefix
         sourcePortRange: '*'
         destinationAddressPrefix: '*'
-        destinationPortRange: '443'
+        destinationPortRanges: [
+          '443'
+          '31443'
+        ]
       }
     }
     {

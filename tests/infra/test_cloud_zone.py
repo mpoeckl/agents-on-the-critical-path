@@ -72,6 +72,24 @@ def _compiled_resources(value: object) -> list[dict[str, object]]:
     return found
 
 
+def test_container_apps_subnet_admits_api_management_at_the_edge_proxy(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/network.bicep")))
+    variables = template["variables"]
+    rules_by_subnet = dict(zip(variables["subnetNames"], variables["securityRules"], strict=True))
+    rules = {rule["name"]: rule["properties"] for rule in rules_by_subnet["container-apps"]}
+    # The internal load balancer forwards HTTPS to the edge proxy on port 31443, and the
+    # security group evaluates the backend port; plain HTTP from API Management is not needed.
+    https = rules["allow-apim-https"]
+    assert https["destinationPortRanges"] == ["443", "31443"]
+    assert "destinationPortRange" not in https
+    assert "apiManagementSubnetPrefix" in https["sourceAddressPrefix"]
+    assert https["access"] == "Allow"
+    assert https["protocol"] == "Tcp"
+    assert "allow-apim-http" not in rules
+    assert rules["deny-virtual-network"]["access"] == "Deny"
+    assert https["priority"] < rules["deny-virtual-network"]["priority"]
+
+
 def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
     template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
     expected_parameters = {
