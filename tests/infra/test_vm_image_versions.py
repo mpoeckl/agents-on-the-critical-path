@@ -11,6 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DISPATCHER = ROOT / "scripts/azure-ops.sh"
+
+
 def _image(sku: str, version: str, offer: str = "ubuntu-24_04-lts") -> dict[str, str]:
     return {"publisher": "Canonical", "offer": offer, "sku": sku, "version": version}
 
