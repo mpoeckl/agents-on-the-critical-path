@@ -343,7 +343,9 @@ def test_fidelity_vpn_and_peering_conditions(bicep: str) -> None:
 
 def test_fidelity_egress_contract_is_shared_and_validated(bicep: str) -> None:
     main = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
-    egress = json.dumps(main["variables"]["siteEgress"])
+    egress = json.dumps(main["variables"]["siteEgress"]) + json.dumps(
+        main["variables"]["fidelityNoProxy"]
+    )
     for value in (
         "direct",
         "proxy",
@@ -407,6 +409,8 @@ def test_agent_markers_match_live_renderer(bicep: str) -> None:
         "SITE_NODE_POOL_LABELS": "critical-path/app=true",
         "SITE_NODE_POOL_TAINTS": "critical-path/gpu=true:NoSchedule",
         "SITE_JOIN_SECRET": "site-r123abc-join",
+        "SITE_EGRESS_PROXY": "http://10.40.2.4:8080",
+        "SITE_EGRESS_NO_PROXY": "10.45.0.0/22,.svc",
     }
     for setting in settings:
         marker, key = setting["marker"], setting["key"]
@@ -698,6 +702,8 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
         "SITE_NODE_POOL_LABELS",
         "SITE_NODE_POOL_TAINTS",
         "SITE_JOIN_SECRET",
+        "SITE_EGRESS_PROXY",
+        "SITE_EGRESS_NO_PROXY",
         "SITE_SQL_ENDPOINT",
         "SITE_EXCHANGE_NAMESPACE",
         "SITE_PRIVATE_ENDPOINT_PREFIX",

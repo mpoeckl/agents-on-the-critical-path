@@ -37,6 +37,8 @@ SETTINGS = {
     "SITE_NODE_POOL_LABELS": "",
     "SITE_NODE_POOL_TAINTS": "",
     "SITE_JOIN_SECRET": "site-r123abc-join",
+    "SITE_EGRESS_PROXY": "",
+    "SITE_EGRESS_NO_PROXY": "",
 }
 NODE_VALUES = {
     "__K3S_ROLE__": "server",
@@ -46,6 +48,8 @@ NODE_VALUES = {
     "__K3S_NODE_LABELS__": "",
     "__K3S_NODE_TAINTS__": "",
     "__K3S_TOKEN_SECRET__": "site-r123abc-join",
+    "__SITE_EGRESS_PROXY__": "",
+    "__SITE_EGRESS_NO_PROXY__": "",
 }
 NODE_NAMES = {
     "__K3S_ROLE__": "SITE_NODE_ROLE",
@@ -55,6 +59,8 @@ NODE_NAMES = {
     "__K3S_NODE_LABELS__": "SITE_NODE_POOL_LABELS",
     "__K3S_NODE_TAINTS__": "SITE_NODE_POOL_TAINTS",
     "__K3S_TOKEN_SECRET__": "SITE_JOIN_SECRET",
+    "__SITE_EGRESS_PROXY__": "SITE_EGRESS_PROXY",
+    "__SITE_EGRESS_NO_PROXY__": "SITE_EGRESS_NO_PROXY",
 }
 
 
@@ -134,6 +140,8 @@ def test_missing_setting_is_refused_without_document(renderer: Path, name: str) 
         ("SITE_JOIN_SECRET", ""),
         ("SITE_JOIN_SECRET", "site-r123abd-join"),
         ("SITE_JOIN_SECRET", "bad-secret"),
+        ("SITE_EGRESS_PROXY", "https://proxy:8080"),
+        ("SITE_EGRESS_NO_PROXY", "example.com"),
     ],
 )
 def test_malformed_setting_is_refused_without_document(
@@ -648,6 +656,8 @@ def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mo
     )
     tags = connect[connect.index("--tags") + 1 : connect.index("--tags") + 4]
     assert tags == ["project=agents-on-the-critical-path", "layer=site", "run=r123abc"]
+    assert "--proxy-http" not in connect
+    assert not (root / "etc/apt/apt.conf.d/90critical-path-proxy").exists()
     assert not list((root / "run").glob("critical-path.*"))
 
 
@@ -659,6 +669,39 @@ def set_node_values(root: Path, values: dict[str, str]) -> None:
             f"{NODE_NAMES[marker]}='{NODE_VALUES[marker]}'", f"{NODE_NAMES[marker]}='{value}'"
         )
     settings.write_text(content)
+
+
+def test_proxy_boot_configures_apt_k3s_and_arc(boot_node: tuple[Path, dict[str, str]]) -> None:
+    root, env = boot_node
+    proxy = "http://10.40.2.4:8080"
+    bypass = "10.45.0.0/22,.svc,169.254.169.254"
+    set_node_values(root, {"__SITE_EGRESS_PROXY__": proxy, "__SITE_EGRESS_NO_PROXY__": bypass})
+    result = run_boot(env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    apt = (root / "etc/apt/apt.conf.d/90critical-path-proxy").read_text()
+    assert f'Acquire::http::Proxy "{proxy}";' in apt
+    assert f'Acquire::https::Proxy "{proxy}";' in apt
+    service = (root / "etc/systemd/system/k3s.service").read_text()
+    assert "EnvironmentFile=/etc/systemd/system/k3s.service.env" in service
+    service_env = (root / "etc/systemd/system/k3s.service.env").read_text()
+    assert f"HTTP_PROXY={proxy}\nHTTPS_PROXY={proxy}\nNO_PROXY={bypass}\n" == service_env
+    commands = [
+        json.loads(line)
+        for line in Path(env["FAKE_BOOT_STATE"]).joinpath("commands").read_text().splitlines()
+    ]
+    connect = next(
+        command for command in commands if command[:3] == ["az", "connectedk8s", "connect"]
+    )
+    for argument, expected in (
+        ("--proxy-http", proxy),
+        ("--proxy-https", proxy),
+        ("--proxy-skip-range", bypass),
+    ):
+        assert connect[connect.index(argument) + 1] == expected
+    metadata = next(
+        command for command in commands if any("169.254.169.254/metadata" in arg for arg in command)
+    )
+    assert metadata[metadata.index("--noproxy") + 1] == "*"
 
 
 def use_rendered_agent(root: Path, env: dict[str, str]) -> None:

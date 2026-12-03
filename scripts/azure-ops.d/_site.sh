@@ -115,6 +115,8 @@ site_render_custom_data() {
     "SITE_NODE_POOL_LABELS=critical-path/system=true,critical-path/app=true" \
     "SITE_NODE_POOL_TAINTS=" \
     "SITE_JOIN_SECRET=site-${CP_RUN_ID}-join" \
+    "SITE_EGRESS_PROXY=" \
+    "SITE_EGRESS_NO_PROXY=" \
     "SITE_SQL_ENDPOINT=sql.local-data.svc.cluster.local,1433" \
     "SITE_EXCHANGE_NAMESPACE=$CP_SERVICE_BUS_HOST" \
     "SITE_PRIVATE_ENDPOINT_PREFIX=$CP_PRIVATE_ENDPOINT_PREFIX" \

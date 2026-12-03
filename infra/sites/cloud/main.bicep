@@ -115,16 +115,19 @@ var directEgressNoProxy = [
   privateEndpointPrefix
   'sql.local-data.svc.cluster.local'
 ]
+var fidelityNoProxy = concat(directEgressNoProxy, [
+  registryLoginServer
+  registryDataHost
+  serviceBusHost
+  '${keyVaultName}${environment().suffixes.keyvaultDns}'
+  '169.254.169.254'
+])
+var validNoProxy = empty(filter(fidelityNoProxy, value => empty(value) || !empty(filter(range(0, length(value)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-/:', substring(value, index, 1))))))
+var checkedNoProxy = validNoProxy ? fidelityNoProxy : fail('fidelity bypass entries must contain only host, port or CIDR characters')
 var siteEgress = {
   mode: checkedProfile == 'fidelity' ? 'proxy' : 'direct'
   proxy: checkedProfile == 'fidelity' ? egressProxyUrl : ''
-  noProxy: checkedProfile == 'fidelity' ? concat(directEgressNoProxy, [
-    registryLoginServer
-    registryDataHost
-    serviceBusHost
-    '${keyVaultName}${environment().suffixes.keyvaultDns}'
-    '169.254.169.254'
-  ]) : directEgressNoProxy
+  noProxy: checkedProfile == 'fidelity' ? checkedNoProxy : directEgressNoProxy
 }
 var poolNames = map(agentPools, pool => pool.name)
 var invalidPoolNames = filter(agentPools, pool => length(pool.name) < 1 || length(pool.name) > 8 || !contains('abcdefghijklmnopqrstuvwxyz', take(pool.name, 1)) || !empty(filter(range(0, length(pool.name)), index => !contains('abcdefghijklmnopqrstuvwxyz0123456789', substring(pool.name, index, 1)))))
@@ -216,6 +219,8 @@ module node 'modules/node.bicep' = {
     nodeCount: nodeCount
     nodeLabels: 'critical-path/system=true,critical-path/app=true'
     nodeTaints: ''
+    egressProxy: siteEgress.proxy
+    egressNoProxy: checkedProfile == 'fidelity' ? join(siteEgress.noProxy, ',') : ''
     joinSecretName: joinSecretName
     customData: customData
     tags: siteTags
@@ -243,6 +248,8 @@ module agentNodes 'modules/node.bicep' = [for spec in agentNodeSpecs: {
     nodeCount: nodeCount
     nodeLabels: join(spec.labels, ',')
     nodeTaints: join(spec.taints, ',')
+    egressProxy: siteEgress.proxy
+    egressNoProxy: checkedProfile == 'fidelity' ? join(siteEgress.noProxy, ',') : ''
     joinSecretName: joinSecretName
     customData: customData
     tags: siteTags
