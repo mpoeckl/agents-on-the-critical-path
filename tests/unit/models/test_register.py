@@ -133,6 +133,40 @@ def test_serving_profile_image_null_only_for_azure_openai(
         _load(tmp_path, raw)
 
 
+def test_foundry_local_profile_accepts_managed_runtime(tmp_path: Path) -> None:
+    raw = _raw_register()
+    raw["servingProfiles"]["foundry-local"] = {
+        "runtime": "foundry-local",
+        "image": None,
+        "deployments": ["local-pre-production", "local-production"],
+    }
+    register = _load(tmp_path, raw)
+    assert register.serving_profiles["foundry-local"].image is None
+
+
+def test_foundry_local_profile_refuses_image(tmp_path: Path) -> None:
+    raw = _raw_register()
+    raw["servingProfiles"]["foundry-local"] = {
+        "runtime": "foundry-local",
+        "image": "registry.example/model@sha256:" + "a" * 64,
+        "deployments": ["local-pre-production", "local-production"],
+    }
+    with pytest.raises(ValueError, match="Managed serving profiles"):
+        _load(tmp_path, raw)
+
+
+def test_managed_model_version_requires_azure_openai(tmp_path: Path) -> None:
+    raw = _raw_register()
+    raw["servingProfiles"]["foundry-local"] = {
+        "runtime": "foundry-local",
+        "image": None,
+        "deployments": ["local-pre-production", "local-production"],
+    }
+    raw["models"][-1]["servingProfiles"] = ["foundry-local"]
+    with pytest.raises(ValueError, match="Azure OpenAI"):
+        _load(tmp_path, raw)
+
+
 def test_refuses_role_without_a_registered_model() -> None:
     roles = load_model_roles(_CONFIG, zone="local", environment="inner-loop")
     roles["embedding"] = replace(roles["embedding"], model="missing:1")
