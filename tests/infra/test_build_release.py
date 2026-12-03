@@ -231,6 +231,10 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
                 if "/platform:" in reference
                 else "invalid-release"
                 if reference.endswith("-invalid")
+                else "admission-image"
+                if reference.endswith("-admission-image")
+                else "admission-policy"
+                if reference.endswith("-admission-policy")
                 else "release"
             )
             source_path = Path(
@@ -366,6 +370,10 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     assert summary["releaseArtefact"]["digest"].startswith("sha256:")
     assert summary["invalidReleaseArtefact"]["tag"] == f"{VERSION}-invalid"
     assert summary["invalidReleaseArtefact"]["digest"].startswith("sha256:")
+    assert summary["admissionProbeArtefacts"] == {
+        "image": {"tag": f"{VERSION}-admission-image", "digest": "sha256:" + "a" * 64},
+        "policy": {"tag": f"{VERSION}-admission-policy", "digest": "sha256:" + "a" * 64},
+    }
     summary_push = next(
         call
         for call in _calls(release_environment)
@@ -378,6 +386,7 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     assert receipt["platformArtefact"] == summary["platformArtefact"]["digest"]
     assert receipt["releaseArtefact"] == summary["releaseArtefact"]["digest"]
     assert receipt["invalidReleaseArtefact"] == summary["invalidReleaseArtefact"]["digest"]
+    assert receipt["admissionProbeArtefacts"] == summary["admissionProbeArtefacts"]
     invalid_push = next(
         call
         for call in _calls(release_environment)
@@ -396,6 +405,70 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
         ).read_text()
     )
     assert invalid_marker["data"]["version"] == f"{VERSION}-invalid"
+    admission_image = release_environment["capture"] / "admission-image"
+    image_marker = yaml.safe_load((admission_image / "release-check/resources.yaml").read_text())
+    assert image_marker["data"]["version"] == f"{VERSION}-admission-image"
+    image_kustomization = yaml.safe_load(
+        (admission_image / "release-check/kustomization.yaml").read_text()
+    )
+    assert image_kustomization["resources"] == ["resources.yaml", "admission-probe.yaml"]
+    probe = yaml.safe_load((admission_image / "release-check/admission-probe.yaml").read_text())
+    container = probe["spec"]["containers"][0]
+    assert probe["metadata"]["namespace"] == "release-check"
+    assert container["image"] == (
+        "${SITE_REGISTRY}/decision-service@"
+        + summary["images"]["decision-service"].rsplit("@", 1)[-1]
+    )
+    assert probe["spec"]["automountServiceAccountToken"] is False
+    assert probe["spec"]["restartPolicy"] == "Never"
+    assert probe["spec"]["securityContext"]["runAsNonRoot"] is True
+    assert container["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "capabilities": {"drop": ["ALL"]},
+        "readOnlyRootFilesystem": True,
+        "runAsNonRoot": True,
+        "runAsUser": 10001,
+    }
+    assert "limits" in container["resources"]
+
+    admission_policy = release_environment["capture"] / "admission-policy"
+    policy_marker = yaml.safe_load((admission_policy / "release-check/resources.yaml").read_text())
+    assert policy_marker["data"]["version"] == f"{VERSION}-admission-policy"
+    policy_kustomization = yaml.safe_load(
+        (admission_policy / "release-check/kustomization.yaml").read_text()
+    )
+    assert policy_kustomization["resources"] == ["resources.yaml", "admission-policy.yaml"]
+    policy = yaml.safe_load((admission_policy / "release-check/admission-policy.yaml").read_text())
+    assert policy["kind"] == "ClusterPolicy"
+    assert policy["metadata"]["name"] == "restrict-unit-images"
+    assert policy["spec"]["validationFailureAction"] == "Audit"
+    source_policy = next(
+        document
+        for document in yaml.safe_load_all(
+            (
+                release_environment["source"] / "deploy/platform/policies/admission/policies.yaml"
+            ).read_text()
+        )
+        if document
+        and document["kind"] == "ClusterPolicy"
+        and document["metadata"]["name"] == "restrict-unit-images"
+    )
+    source_policy["spec"]["validationFailureAction"] = "Audit"
+    assert policy == source_policy
+    for tag in ("admission-image", "admission-policy"):
+        artefact_name = "image" if tag == "admission-image" else "policy"
+        reference = (
+            f"{REGISTRY}/releases/local-zone@"
+            f"{summary['admissionProbeArtefacts'][artefact_name]['digest']}"
+        )
+        assert any(
+            call["tool"] == "cosign"
+            and call["args"][0] == "sign"
+            and call["args"][-1] == reference
+            and call["args"][call["args"].index("--key") + 1]
+            == "azurekms://sample-vault.vault.azure.net/release-signing"
+            for call in _calls(release_environment)
+        )
     invalid_calls = [
         call
         for call in _calls(release_environment)
@@ -732,6 +805,7 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
         "platformArtefact",
         "releaseArtefact",
         "invalidReleaseArtefact",
+        "admissionProbeArtefacts",
         "platformPublicKey",
         "releasePublicKey",
     }
@@ -824,6 +898,18 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                         "invalidReleaseArtefact": os.environ.get(
                             "AZ_RECEIPT_INVALID_RELEASE_DIGEST", "sha256:" + "d" * 64
                         ),
+                        "admissionProbeArtefacts": {
+                            "image": {
+                                "tag": os.environ.get("AZ_RECEIPT_VERSION", "0123456-42")
+                                + "-admission-image",
+                                "digest": "sha256:" + "e" * 64,
+                            },
+                            "policy": {
+                                "tag": os.environ.get("AZ_RECEIPT_VERSION", "0123456-42")
+                                + "-admission-policy",
+                                "digest": "sha256:" + "f" * 64,
+                            },
+                        },
                     }
                     if os.environ.get("AZ_BUILD_STEP_FAILURE") == "1":
                         stdout = (

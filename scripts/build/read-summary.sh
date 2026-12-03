@@ -49,7 +49,8 @@ jq -ec --arg version "$version" --arg registry "$registry" '
 ' "$directory/summary.json" >/dev/null
 if [ "$kind" = site ]; then
   jq -c '{version,platformRepository,releaseRepository,platformArtefact,
-    releaseArtefact,invalidReleaseArtefact,platformPublicKey,releasePublicKey}' "$directory/summary.json"
+    releaseArtefact,invalidReleaseArtefact,admissionProbeArtefacts,
+    platformPublicKey,releasePublicKey}' "$directory/summary.json"
 else
   jq -ec --arg registry "$registry" '
     select(.images | type == "object" and
