@@ -212,9 +212,9 @@ cp_partner_result() {
 }
 
 cp_partner_partition_check() {
-  local name="$1" response="$2" gateway="$3" cert="$4" key="$5" header="$6"
-  local body="$7" message_header="${8:-}" status message_id submit_status passed=false detail
-  local arguments=(--cacert "$gateway" --cert "$cert" --key "$key" --header "@$header"
+  local name="$1" response="$2" ca_file="$3" gateway="$4" cert="$5" key="$6" header="$7"
+  local body="$8" message_header="${9:-}" status message_id submit_status passed=false detail
+  local arguments=(--cacert "$ca_file" --cert "$cert" --key "$key" --header "@$header"
     --header 'Content-Type: application/json')
   [ -z "$message_header" ] || arguments+=(--header "$message_header")
   submit_status="$(cp_partner_request "$response" "${arguments[@]}" \
@@ -224,7 +224,7 @@ cp_partner_partition_check() {
     message_id="$(jq -er '.messageId | select(type == "string" and test("^[A-Za-z0-9._:-]{1,128}$"))' \
       "$response" 2>/dev/null || true)"
     if [ -n "$message_id" ]; then
-      status="$(cp_partner_request "$response" --cacert "$gateway" --cert "$cert" --key "$key" \
+      status="$(cp_partner_request "$response" --cacert "$ca_file" --cert "$cert" --key "$key" \
         --header "@$header" "https://$gateway/partner/v1/messages/$message_id")"
       [ "$status" = 200 ] && passed=true
     fi
@@ -312,10 +312,10 @@ cp_partner_checks() {
   jq -cn --arg partner "$other_partition" \
     '{type:"sample-report",references:["test-reference"],text:"Partner test message",partner:$partner}' \
     >"$foreign_body"
-  cp_partner_partition_check 'partner in body' "$response" "$gateway" "$cert" "$key" \
-    "$header" "$foreign_body"
-  cp_partner_partition_check 'partner in header' "$response" "$gateway" "$cert" "$key" \
-    "$header" "$body" "X-Partner-Id: $other_partition"
+  cp_partner_partition_check 'partner in body' "$response" "$work/gateway.crt" "$gateway" \
+    "$cert" "$key" "$header" "$foreign_body"
+  cp_partner_partition_check 'partner in header' "$response" "$work/gateway.crt" "$gateway" \
+    "$cert" "$key" "$header" "$body" "X-Partner-Id: $other_partition"
 
   status="$(cp_partner_request "$response" "https://$apim/partner/v1/messages")"
   passed=false

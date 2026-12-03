@@ -238,6 +238,9 @@ def test_partner_call_and_all_direct_access_checks_pass(
         "600"
     }
     assert all(arg.startswith("@") for arg in auth_header_files)
+    assert set(
+        Path(env["CURL_CA_VALIDATION_CAPTURE"]).read_text(encoding="utf-8").splitlines()
+    ) == {"True"}
     requests = [
         json.loads(line)
         for line in Path(env["CURL_PARTNER_REQUEST_CAPTURE"])

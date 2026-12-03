@@ -584,6 +584,13 @@ case "$1 $2 $3" in
   "network private-dns record-set")
     printf '%s\\n' "${AZ_DNS_RECORDS:-[]}"
     ;;
+  "containerapp job show")
+    if [ "$query" = "properties.template.containers[?name=='site-probe'].image | [0]" ]; then
+      printf '%s\\n' 'registry.example.test/workflow-host:release'
+    else
+      printf '%s\\n' '{}'
+    fi
+    ;;
   "containerapp job start") printf '%s\\n' 'execution-1' ;;
   "containerapp job execution") printf '%s\\n' "${AZ_EXECUTION_STATUS:-Succeeded}" ;;
   "account get-access-token") printf '%s\\n' "${AZ_TOKEN_VALUE:-test-token-canary}" ;;
@@ -658,6 +665,14 @@ args = sys.argv[1:]
 with open(os.environ["CURL_ARGUMENT_CAPTURE"], "a", encoding="utf-8") as capture:
     json.dump(args, capture)
     capture.write("\\n")
+ca_file = args[args.index("--cacert") + 1] if "--cacert" in args else ""
+if ca_file:
+    ca_valid = os.path.isfile(ca_file)
+    with open(os.environ["CURL_CA_VALIDATION_CAPTURE"], "a", encoding="utf-8") as capture:
+        capture.write(f"{ca_valid}\\n")
+    if not ca_valid:
+        print("000")
+        raise SystemExit(77)
 url = args[-1]
 fail = os.environ.get("CURL_FAIL", "")
 output = args[args.index("--output") + 1] if "--output" in args else None
@@ -758,6 +773,7 @@ print(status)
         "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
         "AZ_TEMP_DIR_CAPTURE": str(tmp_path / "temporary-directory"),
         "CURL_ARGUMENT_CAPTURE": str(tmp_path / "curl-arguments"),
+        "CURL_CA_VALIDATION_CAPTURE": str(tmp_path / "curl-ca-validation"),
         "AZ_SITE_RUN_RESOURCES": (
             '[{"id":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/'
             'rg-test/providers/Microsoft.Compute/virtualMachines/vm-cp-site-r123abc-0",'

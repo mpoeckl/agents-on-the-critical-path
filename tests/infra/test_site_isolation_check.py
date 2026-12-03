@@ -42,6 +42,11 @@ def test_site_isolation_check_starts_probe_and_reports_content_free_result(
     assert "containerapp job start --name cp-site-probe" in commands
     assert "PROBE_TARGETS=10.44.0.4:22,10.44.0.4:443,10.44.0.4:6443,10.44.0.4:10250" in commands
     assert "PROBE_CONTROL=sql-cp-test.database.windows.net:1433" in commands
+    assert "containerapp job show --name cp-site-probe" in commands
+    assert (
+        "--container-name site-probe --image registry.example.test/workflow-host:release"
+        in commands
+    )
     assert "network vnet peering list" in commands
 
 

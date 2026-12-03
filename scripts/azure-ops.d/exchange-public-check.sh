@@ -14,7 +14,7 @@ main() {
   cp_init || return 1
   cp_deadline 5 || return 1
 
-  local state host queues queue token header url unauthenticated authenticated
+  local state host queues queue token header url unauthenticated authenticated work
   state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
   [ "$state" = succeeded ] || {
     echo "The cp-platform stack must have succeeded."
@@ -64,5 +64,5 @@ main() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-  main "$@"
+  main "$@" 2>&1 | cp_sanitise
 fi

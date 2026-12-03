@@ -63,7 +63,7 @@ main() {
   cp_init || return 1
   cp_deadline 15 || return 1
 
-  local run="$1" state site_state resources cloud_vnet_id site_vnet peering sql_host
+  local run="$1" state site_state resources cloud_vnet_id site_vnet peering sql_host probe_image
   local addresses targets="" address port target_count=0 execution status
   state="$(cp_stack_state cp-cloud "$RG_CLOUD")" || return 1
   [ "$state" = succeeded ] || {
@@ -123,9 +123,21 @@ main() {
     return 1
   }
 
+  probe_image="$(az containerapp job show --name "${CP_NAME_PREFIX:-cp}-site-probe" \
+    --resource-group "$RG_CLOUD" \
+    --query "properties.template.containers[?name=='site-probe'].image | [0]" -o tsv \
+    --only-show-errors 2>/dev/null)" || {
+    echo "The site isolation probe image is unavailable."
+    return 1
+  }
+  [ -n "$probe_image" ] || {
+    echo "The site isolation probe image is unavailable."
+    return 1
+  }
   execution="$(az containerapp job start --name "${CP_NAME_PREFIX:-cp}-site-probe" \
     --resource-group "$RG_CLOUD" --env-vars "PROBE_TARGETS=$targets" \
-    "PROBE_CONTROL=$sql_host:1433" --query name -o tsv --only-show-errors 2>/dev/null)" || {
+    "PROBE_CONTROL=$sql_host:1433" --container-name site-probe --image "$probe_image" \
+    --query name -o tsv --only-show-errors 2>/dev/null)" || {
     echo "The site isolation probe did not start."
     return 1
   }

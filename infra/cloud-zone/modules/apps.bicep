@@ -296,7 +296,6 @@ resource modelSmoke 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
       '${workflowHostIdentityId}': {}
     }
   }
-
   properties: {
     environmentId: resourceId('Microsoft.App/managedEnvironments', environmentName)
     workloadProfileName: 'Consumption'
@@ -332,7 +331,6 @@ resource modelSmoke 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
       ]
     }
   }
-
 }
 
 resource siteProbe 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
