@@ -269,7 +269,8 @@ def test_stack_state_uses_top_level_cli_field(
         text=True,
         env=env | {"AZ_STACK_STATE": "Failed"},
     )
-    assert result.stdout == "Failed\n"
+    # The state is printed in lower case, as Azure returns it for deployment stacks.
+    assert result.stdout == "failed\n"
     assert "--query\nprovisioningState\n" in log_path.read_text(encoding="utf-8")
 
 

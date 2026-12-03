@@ -349,6 +349,7 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
         "Microsoft.ContainerRegistry/registries/importImage/action",
         "Microsoft.ContainerRegistry/registries/generateCredentials/action",
         "Microsoft.KeyVault/vaults/secrets/write",
+        "Microsoft.KeyVault/vaults/keys/write",
         "Microsoft.OperationalInsights/workspaces/sharedKeys/action",
     ):
         assert action in excluded
