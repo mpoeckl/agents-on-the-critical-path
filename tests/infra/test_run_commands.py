@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess  # noqa: S404
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+COMMANDS = ROOT / "scripts/azure-ops.d"
+
+
+@pytest.fixture
+def commands(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    state = tmp_path / "state"
+    state.mkdir()
+    fake = tmp_path / "commands"
+    fake.mkdir()
+    up = fake / "site-up.sh"
+    up.write_text(
+        """#!/usr/bin/env bash
+echo "$1" > "$STATE/run"
+echo $$ > "$STATE/child"
+trap 'touch "$STATE/trapped"' EXIT
+if [ "${UP_FAIL:-0}" = 1 ]; then exit 1; fi
+sleep 300 &
+echo $! > "$STATE/descendant"
+touch "$STATE/ready"
+wait
+"""
+    )
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+s = Path(os.environ["STATE"])
+a = sys.argv[1:]
+with (s / "calls").open("a") as f:
+    f.write(json.dumps(a) + "\\n")
+run = (s / "run").read_text().strip() if (s / "run").exists() else ""
+def output(value):
+    print(json.dumps(value))
+if a[:3] == ["stack", "group", "list"]:
+    (s / "sweeping").touch()
+    output([] if (s / "removed").exists() or not run else [
+        {"name": "cp-site-" + run, "tags": {"run": run}, "provisioningState": "deploying"}])
+elif a[:3] == ["stack", "group", "show"]:
+    q = a[a.index("--query") + 1]
+    if q == "provisioningState":
+        if (s / "removed").exists():
+            print("ResourceNotFound", file=sys.stderr)
+            sys.exit(1)
+        print("succeeded" if (s / "sweeping").exists() else
+              "deploying" if (s / "ready").exists() else "not-found")
+    elif q == "outputs.identityMode.value":
+        output("workload-identity")
+    elif q == "outputs.clusterName.value":
+        output("arc-cp-" + run)
+    elif q == "tags.createdAt":
+        print("None")
+    else:
+        output(False)
+elif a[:3] == ["stack", "group", "delete"]:
+    (s / "removed").touch()
+elif a[:2] == ["connectedk8s", "list"]:
+    output([])
+elif a[:2] == ["resource", "list"]:
+    output([{"name": "resource-" + run, "type": "test", "tags": {"run": run}}]
+           if (s / "ready").exists() and
+           (not (s / "removed").exists() or os.environ.get("LEFTOVER") == "1") else [])
+elif a[:2] == ["extension", "show"]:
+    print("1.11.6" if a[a.index("--name") + 1] == "connectedk8s" else "2.3.0")
+"""
+    )
+    az.chmod(0o755)
+    return os.environ | {
+        "STATE": str(state),
+        "CP_COMMAND_DIR": str(fake),
+        "CP_WAIT_INTERVAL": "0",
+        "AZURE_RESOURCE_GROUP": "test-group",
+        "AZURE_LOCATION": "swedencentral",
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }, state
+
+
+def run(name: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+
+
+def assert_private(result: subprocess.CompletedProcess[str]) -> None:
+    assert not re.search(r"r[0-9a-f]{6}", result.stdout + result.stderr)
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f-]{27}", result.stdout + result.stderr, re.IGNORECASE)
+
+
+@pytest.mark.parametrize("leftover", [False, True])
+def test_cancel_check_kills_group_and_sweeps_only_its_run(
+    commands: tuple[dict[str, str], Path], leftover: bool
+) -> None:
+    env, state = commands
+    if leftover:
+        env["LEFTOVER"] = "1"
+    result = run("cancel-check", env)
+    assert result.returncode == int(leftover), result.stdout + result.stderr
+    assert not (state / "trapped").exists()
+    for file in ("child", "descendant"):
+        process = Path("/proc") / (state / file).read_text().strip() / "stat"
+        assert not process.exists() or process.read_text().split()[2] == "Z"
+    calls = [json.loads(line) for line in (state / "calls").read_text().splitlines()]
+    deleted = [call for call in calls if call[:3] == ["stack", "group", "delete"]]
+    assert deleted
+    assert all(f"cp-site-{(state / 'run').read_text().strip()}" in call for call in deleted)
+    assert "| Step | Result |" in result.stdout
+    assert "| deployment interrupted | passed |" in result.stdout
+    assert f"| nothing left | {'failed' if leftover else 'passed'} |" in result.stdout
+    assert "minutes before interruption" in result.stdout
+    assert_private(result)
+
+
+def test_cancel_check_cleans_up_after_failed_child(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    result = run("cancel-check", env | {"UP_FAIL": "1"})
+    assert result.returncode == 1
+    assert (state / "sweeping").exists()
+    assert "| deployment started | failed |" in result.stdout
+    assert_private(result)
