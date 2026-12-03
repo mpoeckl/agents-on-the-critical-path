@@ -44,14 +44,16 @@ method (`GET` is `get`, `POST` is `create`), and model calls use `POST`. It is
 bound to `workflow-host`, `tool-gateway`, `evaluation-runner` and `tier-a-tests`.
 Service pods do not mount the Kubernetes API token by default. Workload
 manifests project only the audience-bound tokens of services they call, as
-required by [section 9.2](../../docs/09-security.md#92-identities).
+required by [section 9.2](../../docs/09-security.md#92-identities). Model
+clients use the common `foundry-local` audience on every site; the cloud
+proxies accept only that audience.
 
 ## Network flows
 
 Every application namespace denies ingress and egress by default and allows
 DNS to `kube-dns` on UDP and TCP 53. Service traffic uses TCP 8443; database
-traffic uses TCP 1433. Every listed flow has matching egress and ingress
-rules.
+traffic uses TCP 1433. Intra-cluster service flows have matching egress and
+ingress rules.
 
 | Source | Destination | Port | Permission matrix row |
 | --- | --- | --- | --- |
@@ -67,6 +69,9 @@ rules.
 | `boundary-gateway` | Public addresses outside private IPv4 ranges | 443 | `boundary-gateway` |
 | Cloud `model-fetch` job | Public addresses outside private, shared, and link-local ranges | 443 | Fetch pinned model files |
 | `decision-service`, `tool-gateway`, `connector-host`, and cloud `model-serving` | `${SITE_API_SERVER_PREFIX}` | 6443 | TokenReview, section 9.2 |
+| Each of the seven application units | `${SITE_SQL_SERVER_PREFIX}` (Azure Local site) | 1433 | Respective unit |
+| Azure Local provisioning job in `local-data` | `${SITE_SQL_SERVER_PREFIX}` | 1433 | SQL Server provisioning |
+| Azure Local `workflow-host`, `tool-gateway` and `evaluation-runner` | `${SITE_MODEL_SERVING_NAMESPACE}` | 443 | Model inference |
 
 `decision-service` also accepts TCP 8443 ingress from `istio-ingress`, installed
 by the following platform package. The boundary gateway's public HTTPS rule
@@ -75,12 +80,13 @@ engine does not support FQDN rules; the site firewall and egress path remain
 responsible for restricting destinations, as described in
 [section 9.4](../../docs/09-security.md#94-network-security).
 
-The site that provides model serving adds its namespace and matching ingress
-policy; in this source that is the cloud overlay. The cloud overlay also
-supplies the `local-data` and Tier A flows, including TCP 1433 from the
-provisioning job in `local-data` to SQL Server in the same namespace. Azure
-Local's database and model endpoints are outside Kubernetes and are handled by
-the site network. The permission matrix is in
+The cloud overlay supplies the `local-data` and Tier A flows, including TCP
+1433 from the provisioning job to SQL Server in the same namespace. Azure
+Local's site policies instead target its SQL Server VM prefix and the
+operator-installed model-serving namespace. Those additions allow only TCP
+1433 to the SQL prefix and TCP 443 to the model namespace; the optional vLLM
+fallback requires an adopter-specific address-range rule. The permission
+matrix is in
 [section 9.3](../../docs/09-security.md#93-permission-matrix).
 
 The cloud model-serving namespace grants the `model-fetch` job only TCP 443
@@ -97,9 +103,10 @@ requests, 16Gi memory limits and 10 pods.
 Flux post-build substitution supplies `${SITE_REGISTRY}`,
 `${SITE_PRIVATE_ENDPOINT_PREFIX}`, `${SITE_API_SERVER_PREFIX}`,
 `${SITE_GATEWAY_CLASS}`, `${SITE_LOAD_BALANCER_CLASS}` and
-`${SITE_OPERATOR_NETWORK_PREFIX}`. The private endpoint, API server and
-operator network values are CIDR prefixes. No site-specific values are
-committed in the shared manifests.
+`${SITE_OPERATOR_NETWORK_PREFIX}`, `${SITE_SQL_SERVER_PREFIX}` and
+`${SITE_MODEL_SERVING_NAMESPACE}`. The private endpoint, API server, operator
+network and SQL Server values are CIDR prefixes or namespace names as
+appropriate. No site-specific values are committed in the shared manifests.
 
 Every site provides the `registry-pull` credential in `flux-system`, in
 `kyverno` (the signature check reads the signatures from the site registry

@@ -8,11 +8,15 @@ Kubernetes manifests and GitOps configuration for the local zone
 | `platform/` | Platform source: namespaces, service accounts, roles, network policies (deny by default), resource quotas and certificate issuers |
 | `base/` | Kustomize base of the deployment units, applied by namespace-scoped Flux configurations, one per deployment unit |
 | `overlays/cloud/` | Cloud site for Tier A and for development: CPU model endpoint, sample connector |
-| `overlays/pre-production/` | Added by the Azure Local site adapter: no action identity, replay mode |
-| `overlays/production/` | Added by the Azure Local site adapter: Foundry Local, SQL Server on Azure Local VMs and optional vLLM |
+| `overlays/pre-production/` | Azure Local pre-production: no action identity; replays run without action tools |
+| `overlays/production/` | Azure Local production: Foundry Local and SQL Server on Azure Local VMs |
 | `flux/` | Flux sources and kustomizations that the local cluster pulls |
 
-Overlays differ in configuration only; `platform/` and `base/` are the same in every environment. Site values (storage and ingress classes, SQL Server and model endpoints, `registry`, proxy) come from the site contract through Flux post-build substitution ([site adapters](../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone)).
+The shared `base/` is common to every environment; the cloud and Azure Local
+platform sources add their site-specific namespaces, policies and infrastructure.
+Site values (storage and ingress classes, SQL Server and model endpoints,
+`registry`, proxy) come from the site contract through Flux post-build
+substitution ([site adapters](../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone)).
 
 ## Platform source
 
@@ -112,7 +116,9 @@ The model-serving overlay supplies the local Tier A vLLM endpoints. The
 `/var/run/trust/ca-bundle.pem`. In the cloud overlay, both units select
 `MODEL_ENVIRONMENT=tier-a`; the cloud workflow host obtains its Azure OpenAI
 endpoint and managed identity client ID from the cloud-zone deployment. The
-local endpoints authenticate with the projected model-serving token. Use
+local endpoints authenticate with the projected model token, whose common
+audience is `foundry-local`. The cloud proxy accepts only that audience, so the
+same client token contract works with Foundry Local. Use
 `python -m critical_path.models.smoke --zone local` or `--zone cloud` to check
 all configured roles without logging prompts, responses or tokens. Kustomize
 builds of these bases require `--load-restrictor LoadRestrictionsNone` for the
@@ -123,7 +129,7 @@ shared configuration files.
 The cloud `model-serving` overlay runs one CPU vLLM server for each of the
 `reasoning` and `embedding` roles. The servers bind only to `127.0.0.1:8000`;
 the Services expose the sidecars on port 8443. Each kube-rbac-proxy requires a
-projected token with audience `model-serving`, checks it through TokenReview,
+projected token with audience `foundry-local`, checks it through TokenReview,
 and authorises `services/proxy` with SubjectAccessReview. Its service-specific
 resource attributes make Kubernetes RBAC enforce the `model-caller` Role.
 The proxy serves TLS certificates issued by `local-ca` and polls the mounted
@@ -171,6 +177,40 @@ Fetching about 3.2 GB of model files precedes loading both models. Startup can
 take up to 15 minutes after the fetch job completes. These endpoints use
 `local-ca`; the model client's trust of that issuer and the model role
 configuration for the test site follow in M6-16.
+
+## Azure Local environments
+
+The `pre-production` and `production` overlays are built and validated here.
+Their deployment follows in Tier B and requires an Azure Local site. Both
+reuse the unit bases and the cloud provisioning spec and job. They do not
+deploy SQL Server or model-serving workloads: SQL Server 2025 runs on an Azure
+Local VM, and platform operations install Foundry Local as an Arc extension.
+Production HTTP units have two replicas, host-level topology spreading and a
+PodDisruptionBudget with one available pod. Pre-production uses one replica.
+Its `action-executor` directory is intentionally empty; Flux applies that
+directory, so replays run without action tools and no action identity is used.
+
+The operator supplies the same per-unit `database` connection strings and
+`registry-pull` credentials as for other sites. In `local-data`, the
+provisioning job reads `sql-admin/connection-string`, `unit-logins` and
+`sql-tls/ca.crt`; the latter is the operator-PKI authority certificate that
+signed the SQL Server VM certificate. The administrator connection string
+targets the VM. The units' `database` connection strings must trust the same
+certificate chain, because the units trust system authorities and the
+`local-ca` issuer. The operator also supplies the run-token, gateway
+certificate and CA Secrets required by the units and platform. SQL Server VM
+credentials are not stored in these manifests. Model role files
+`config/models/local-pre-production.yaml` and
+`config/models/local-production.yaml` arrive with the pull request for #226;
+the units start once those files are available.
+
+Every model client projects the same token audience, `foundry-local`, token
+path and request format. Azure Local's policies allow the seven database
+clients and the provisioning job to reach `${SITE_SQL_SERVER_PREFIX}` on TCP
+1433, and allow `workflow-host`, `tool-gateway` and `evaluation-runner` to
+reach `${SITE_MODEL_SERVING_NAMESPACE}` on TCP 443. These site policies add no
+general internet rule. The optional vLLM fallback is out of scope; an adopter
+must add a narrowly scoped egress rule for its address range.
 
 ## Inner loop
 
