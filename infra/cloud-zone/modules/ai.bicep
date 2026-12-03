@@ -68,12 +68,13 @@ resource openAiDeployment 'Microsoft.CognitiveServices/accounts/deployments@2025
 }
 
 // The existing references carry no dependency on the account modules, so each private endpoint
-// names its module: otherwise it is created before its account exists.
+// names its module: otherwise it is created before its account exists. The OpenAI endpoint also
+// waits for the model deployment, during which the account is not in a state that accepts it.
 resource openAiEndpoint 'Microsoft.Network/privateEndpoints@2026-03-01' = {
   name: 'pe-${namePrefix}-openai-${suffix}'
   location: location
   tags: tags
-  dependsOn: [openAiModule]
+  dependsOn: [openAiModule, openAiDeployment]
   properties: {
     subnet: {
       id: privateEndpointSubnetId
@@ -115,9 +116,9 @@ module contentSafetyModule 'br:mcr.microsoft.com/bicep/avm/res/cognitive-service
     customSubDomainName: contentSafetyAccountName
     disableLocalAuth: true
     publicNetworkAccess: 'Disabled'
+    // The kind ContentSafety refuses any trusted services setting, also 'None', so no bypass is set.
     networkAcls: {
       defaultAction: 'Deny'
-      bypass: 'None'
       virtualNetworkRules: []
       ipRules: []
     }

@@ -132,6 +132,19 @@ def test_ai_private_endpoints_wait_for_their_accounts(bicep: str) -> None:
             assert "contentSafetyModule" in depends_on or "content-safety-account" in depends_on
 
 
+def test_content_safety_sets_no_trusted_services() -> None:
+    # Azure refuses a bypass setting for the kind ContentSafety ("does not support Trusted
+    # Services"); the OpenAI account keeps bypass None.
+    source = (CLOUD / "modules/ai.bicep").read_text(encoding="utf-8")
+    content_safety = source[source.index("module contentSafetyModule") :]
+    content_safety = content_safety[: content_safety.index("\n}\n")]
+    open_ai = source[source.index("module openAiModule") :]
+    open_ai = open_ai[: open_ai.index("\n}\n")]
+    assert "bypass" not in content_safety
+    assert "defaultAction: 'Deny'" in content_safety
+    assert "bypass: 'None'" in open_ai
+
+
 def test_all_external_modules_are_versioned_and_listed_in_bom() -> None:
     bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
     versions = {entry["source"] for entry in bom["cloudZone"]}
