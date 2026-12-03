@@ -31,6 +31,28 @@ run_bounded() {
   timeout "$remaining" "$@"
 }
 
+# Runs a guest script through Run Command and writes its response to the file named first.
+# When the invocation itself fails, sets run_guest_reason to a reason that names no resource:
+# the Azure error code in parentheses, "timed out" or "failed".
+run_guest() {
+  local output="$1" errors status=0 code
+  shift
+  errors="$(mktemp)"
+  run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" --name "$machine" \
+    --command-id RunShellScript "$@" --output json --only-show-errors \
+    >"$output" 2>"$errors" || status=$?
+  code="$(grep -oE '\([A-Za-z][A-Za-z0-9]{2,80}\)' "$errors" | head -n 1 | tr -d '()' || true)"
+  rm -f "$errors"
+  if [ "$status" -eq 0 ]; then
+    return 0
+  elif [ "$status" -eq 124 ]; then
+    run_guest_reason="timed out"
+  else
+    run_guest_reason="${code:-failed}"
+  fi
+  return 1
+}
+
 guest_output() {
   jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
@@ -59,7 +81,7 @@ main() {
   local commit="${GITHUB_SHA:-}" run_number="${GITHUB_RUN_NUMBER:-}"
   local server="${GITHUB_SERVER_URL:-}" repository="${GITHUB_REPOSITORY:-}"
   local outputs registry key_vault release_key platform_key client_id state
-  local repository_url version tools_response build_response guest summary rows
+  local repository_url version tools_response build_response guest summary rows response_file
   [[ "$commit" =~ ^[0-9a-f]{40}$ && "$run_number" =~ ^[0-9]+$ && "$run_number" != 0 ]] ||
     cp_fail "GitHub commit or run number is invalid."
   [[ "$server" =~ ^https://[A-Za-z0-9.-]+$ &&
@@ -97,10 +119,11 @@ main() {
     *) cp_fail "Build machine state is unavailable." ;;
   esac
 
-  tools_response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" \
-    --name "$machine" --command-id RunShellScript --scripts "@$root/scripts/build/tools.sh" \
-    --output json --only-show-errors 2>/dev/null)" ||
-    cp_fail "Build machine tools could not be installed."
+  run_guest_reason="failed"
+  response_file="$(mktemp)"
+  run_guest "$response_file" --scripts "@$root/scripts/build/tools.sh" ||
+    cp_fail "Build machine tools could not be installed (Run Command: $run_guest_reason)."
+  tools_response="$(cat "$response_file")"
   guest="$(guest_output "$tools_response")" ||
     cp_fail "Build machine tools returned invalid output."
   if [ "$guest" != "build-tools: ready" ]; then
@@ -108,12 +131,12 @@ main() {
     cp_fail "Build machine tools could not be installed."
   fi
 
-  build_response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" \
-    --name "$machine" --command-id RunShellScript --scripts "@$root/scripts/build/build-release.sh" \
+  run_guest "$response_file" --scripts "@$root/scripts/build/build-release.sh" \
     --parameters "arg1=$repository_url" "arg2=$commit" "arg3=$version" "arg4=$registry" \
-      "arg5=$key_vault" "arg6=$release_key" "arg7=$platform_key" "arg8=$client_id" \
-    --output json --only-show-errors 2>/dev/null)" ||
-    cp_fail "Release build failed on the build machine."
+    "arg5=$key_vault" "arg6=$release_key" "arg7=$platform_key" "arg8=$client_id" ||
+    cp_fail "Release build failed on the build machine (Run Command: $run_guest_reason)."
+  build_response="$(cat "$response_file")"
+  rm -f "$response_file"
   guest="$(guest_output "$build_response")" ||
     cp_fail "Release build returned invalid output."
   summary="${guest##*$'\n'}"
