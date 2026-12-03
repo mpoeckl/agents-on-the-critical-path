@@ -58,6 +58,9 @@ orphaned `layer=site` Arc-connected clusters without a stack. `/azure sweep
 sweep before creating a new run.
 
 Neither `site-down` nor `sweep` deletes the join secret; it is left to expire.
+On a retry of an existing run, `site-up` retains its unexpired join secret so
+that it still matches the running server. If the secret is missing or expired,
+remove the run before creating it again.
 
 `/azure site-whatif lean` compiles the same site parameters for the placeholder
 run `r000000` and reports counts by resource type and change type. It does not

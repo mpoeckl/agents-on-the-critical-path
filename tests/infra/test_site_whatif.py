@@ -100,3 +100,34 @@ def test_site_up_writes_join_secret_before_stack_and_removes_files(
     commands = log.read_text(encoding="utf-8")
     assert commands.index("rest --method put") < commands.index("stack group create")
     assert token not in commands and token not in result.stdout + result.stderr
+
+
+def test_site_up_keeps_existing_run_token_or_refuses_expired_secret(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    az = Path(env["PATH"].split(":")[0]) / "az"
+    text = az.read_text(encoding="utf-8").replace(
+        '  "stack group create")',
+        '  "resource show "*) printf "%s\\n" "$AZ_EXPIRY" ;;\n  "stack group create")',
+    )
+    az.write_text(text, encoding="utf-8")
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [{"name": f"cp-site-{RUN}", "provisioningState": "Succeeded"}]
+    )
+    env["AZ_EXPIRY"] = str(int(time.time()) + 3600)
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    assert "resource show --ids" in commands
+    assert "rest --method put" not in commands
+    assert "stack group create" in commands
+
+    log.unlink()
+    env["AZ_EXPIRY"] = "0"
+    expired = run_command(UP, env, RUN)
+    assert expired.returncode == 1
+    assert "missing or expired" in expired.stdout
+    commands = log.read_text(encoding="utf-8")
+    assert "rest --method put" not in commands
+    assert "stack group create" not in commands
