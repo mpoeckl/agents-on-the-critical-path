@@ -20,6 +20,7 @@ param tags = {
   generation: resolvedGeneration
 }
 param keyVaultPurgeProtection = false
+param keyVaultTemplateDeployment = true
 param buildMachineSize = 'Standard_D4s_v6'
 param buildMachineImage = {
   publisher: 'Canonical'

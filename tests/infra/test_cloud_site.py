@@ -80,6 +80,8 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "profile",
         "addressSpace",
         "nodeSubnetPrefix",
+        "gatewaySubnetPrefix",
+        "sqlSubnetPrefix",
         "platformVnetId",
         "cloudVnetId",
         "resolverInboundIp",
@@ -93,6 +95,10 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "registryLoginServer",
         "pullTokenName",
         "nodeSize",
+        "sqlVmSize",
+        "sqlImage",
+        "vpnSharedKey",
+        "sqlAdminPassword",
         "agentPools",
         "nodeImage",
         "customData",
@@ -111,6 +117,8 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
     }
     assert expected_parameters <= set(template["parameters"])
     assert template["parameters"]["customData"]["type"] == "securestring"
+    assert template["parameters"]["vpnSharedKey"]["type"] == "securestring"
+    assert template["parameters"]["sqlAdminPassword"]["type"] == "securestring"
     assert {"clusterName", "nodeName", "bootstrapIdentityName", "gatewayIdentityName"} <= set(
         template["outputs"]
     )
@@ -220,8 +228,13 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
     assert "storageClass: 'local-path'" in main
     assert "gatewayClass: 'istio'" in main
-    assert "sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'" in main
-    assert "sqlServerPrefix: nodeSubnetPrefix" in main
+    assert (
+        "sqlEndpoint: checkedProfile == 'fidelity' ? '${sqlAddress},1433' : "
+        "'sql.local-data.svc.cluster.local,1433'" in main
+    )
+    assert (
+        "sqlServerPrefix: checkedProfile == 'fidelity' ? sqlSubnetPrefix : nodeSubnetPrefix" in main
+    )
     assert "modelServingNamespace: 'model-serving'" in main
     assert "https://model-reasoning.model-serving.svc.cluster.local:8443/v1" in main
     assert "https://model-embedding.model-serving.svc.cluster.local:8443/v1" in main
@@ -309,6 +322,15 @@ def test_fidelity_network_isolated_and_gateway_subnet_checked(bicep: str) -> Non
     subnets = vnet["properties"]["parameters"]["subnets"]["value"]
     assert "defaultOutboundAccess" in subnets
     assert "GatewaySubnet" in subnets
+    assert "snet-sql" in subnets
+    assert "sqlSubnetPrefix" in str(subnets)
+    sql_nsg = resources["sqlNsg"]["properties"]["parameters"]["securityRules"]["value"]
+    assert resources["sqlNsg"]["condition"] == "[equals(parameters('profile'), 'fidelity')]"
+    assert sql_nsg[0]["name"] == "allow-node-sql"
+    assert sql_nsg[0]["properties"]["sourceAddressPrefix"] == "[parameters('nodeSubnetPrefix')]"
+    assert sql_nsg[0]["properties"]["destinationPortRange"] == "1433"
+    assert sql_nsg[1]["properties"]["access"] == "Deny"
+    assert sql_nsg[1]["properties"]["sourceAddressPrefix"] == "VirtualNetwork"
     assert "natGatewayResourceId" in subnets
     assert "checkedGatewaySubnet" in subnets
     validation = template["variables"]["validGatewaySubnet"]
@@ -316,6 +338,8 @@ def test_fidelity_network_isolated_and_gateway_subnet_checked(bicep: str) -> Non
     assert "addressSpace" in validation and "nodeSubnetPrefix" in validation
     assert "empty(parameters('gatewaySubnetPrefix'))" in validation
     assert "fail(" in template["variables"]["checkedGatewaySubnet"]
+    assert "sqlSubnetPrefix" in template["variables"]["validSqlSubnet"]
+    assert "GatewaySubnet" in template["variables"]["checkedSqlSubnet"]
     assert "lessOrEquals" in json.dumps(template["functions"])
 
 
@@ -346,7 +370,8 @@ def test_fidelity_vpn_and_peering_conditions(bicep: str) -> None:
 
     main = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
     assert main["parameters"]["vpnSharedKey"]["type"] == "securestring"
-    assert "newGuid()" in main["parameters"]["vpnSharedKey"]["defaultValue"]
+    assert main["parameters"]["vpnSharedKey"]["defaultValue"] == ""
+    assert main["parameters"]["sqlAdminPassword"]["defaultValue"] == ""
     assert "vpnSharedKey" not in main["outputs"]
     for name in ("platformPeering", "platformRemotePeering"):
         assert "checkedProfile" in main["resources"][name]["condition"]
@@ -354,6 +379,68 @@ def test_fidelity_vpn_and_peering_conditions(bicep: str) -> None:
     assert "condition" not in main["resources"]["cloudPeering"]
     assert "condition" not in main["resources"]["cloudRemotePeering"]
     assert "fail(" in main["variables"]["checkedProfile"]
+
+
+def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
+    main = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    sql_vm = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/sql-vm.bicep")))
+    nic = sql_vm["resources"]["nic"]
+    vm = sql_vm["resources"]["vm"]
+    sql = sql_vm["resources"]["sqlVm"]
+    assert (
+        main["resources"]["sqlVm"]["condition"]
+        == "[equals(variables('checkedProfile'), 'fidelity')]"
+    )
+    assert "sqlVm" in json.dumps(main["resources"]["clusterConfiguration"].get("dependsOn", []))
+    assert (
+        nic["properties"]["ipConfigurations"][0]["properties"]["privateIPAllocationMethod"]
+        == "Static"
+    )
+    assert (
+        nic["properties"]["ipConfigurations"][0]["properties"]["privateIPAddress"]
+        == "[parameters('address')]"
+    )
+    assert "publicIPAddress" not in json.dumps(nic)
+    assert vm["properties"]["hardwareProfile"]["vmSize"] == "[parameters('vmSize')]"
+    assert (
+        vm["properties"]["storageProfile"]["imageReference"]["publisher"]
+        == "[parameters('image').publisher]"
+    )
+    assert vm["properties"]["securityProfile"]["securityType"] == "TrustedLaunch"
+    assert vm["properties"]["securityProfile"]["uefiSettings"] == {
+        "secureBootEnabled": True,
+        "vTpmEnabled": True,
+    }
+    assert vm["properties"]["osProfile"]["adminUsername"] == "cpadmin"
+    assert (
+        vm["properties"]["storageProfile"]["osDisk"]["managedDisk"]["storageAccountType"]
+        == "Premium_LRS"
+    )
+    assert [disk["lun"] for disk in vm["properties"]["storageProfile"]["dataDisks"]] == [0, 1]
+    assert sql["properties"]["sqlServerLicenseType"] == "PAYG"
+    assert sql["properties"]["sqlConnectivityUpdateSettings"]["connectivityType"] == "PRIVATE"
+    assert sql["properties"]["sqlConnectivityUpdateSettings"]["port"] == 1433
+    assert sql["properties"]["sqlConnectivityUpdateSettings"]["sqlAuthUpdateUserName"] == "cpadmin"
+    assert sql["properties"]["storageConfigurationSettings"]["sqlDataSettings"]["luns"] == [0]
+    assert sql["properties"]["storageConfigurationSettings"]["sqlLogSettings"]["luns"] == [1]
+    source = (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    assert "cidrHost(sqlSubnetPrefix, 3)" in source
+    assert "sqlEndpoint: checkedProfile == 'fidelity'" in source
+    assert (
+        "sqlServerPrefix: checkedProfile == 'fidelity' ? sqlSubnetPrefix : nodeSubnetPrefix"
+        in source
+    )
+    assert "profile == 'fidelity' ? [" in source
+    assert not any(
+        "password" in name.lower() or "secret" in name.lower() for name in main["outputs"]
+    )
+
+    params = json.loads(
+        build(bicep, "build-params", str(CLOUD / "fidelity.bicepparam"), "--stdout")
+    )
+    fidelity = json.loads(params["parametersJson"])["parameters"]
+    assert fidelity["sqlSubnetPrefix"]["value"] == "10.45.1.0/27"
+    assert fidelity["sqlImage"]["value"]["sku"] == "entdev-gen2"
 
 
 def test_fidelity_egress_contract_is_shared_and_validated(bicep: str) -> None:
@@ -371,6 +458,7 @@ def test_fidelity_egress_contract_is_shared_and_validated(bicep: str) -> None:
         "keyvaultDns",
         "169.254.169.254",
         "directEgressNoProxy",
+        "sqlAddress",
     ):
         assert value in egress
     assert "validProxy" in main["variables"]["checkedProfile"]
@@ -420,6 +508,7 @@ def test_fidelity_parameters_select_three_nodes_and_edge_values(bicep: str) -> N
     assert parameters["addressSpace"]["value"] == "10.45.0.0/22"
     assert parameters["nodeSubnetPrefix"]["value"] == "10.45.0.0/24"
     assert parameters["gatewaySubnetPrefix"]["value"] == "10.45.3.0/27"
+    assert parameters["sqlSubnetPrefix"]["value"] == "10.45.1.0/27"
     assert parameters["platformVpnGatewayId"]["value"] == env["CP_PLATFORM_VPN_GATEWAY_ID"]
     assert parameters["egressProxyUrl"]["value"] == env["CP_EGRESS_PROXY_URL"]
     assert parameters["registryDataHost"]["value"] == env["CP_REGISTRY_DATA_HOST"]
@@ -558,8 +647,16 @@ case "$1 $2 $3" in
     esac
     ;;
   "stack group create")
+    if [ -n "${AZ_SITE_PARAMETERS_COPY:-}" ]; then
+      for ((index = 1; index <= $#; index++)); do
+        if [ "${!index}" = "--parameters" ]; then
+          next=$((index + 1)); path="${!next}"; cp "${path#@}" "$AZ_SITE_PARAMETERS_COPY"
+        fi
+      done
+    fi
     if [ "${AZ_CREATE_FAIL:-0}" = "1" ]; then exit 1; fi
     ;;
+  "rest --method put") ;;
   "stack group delete") ;;
   "connectedk8s list "*)
     if [ -f "$AZ_STATE_FILE" ]; then echo '[]'
@@ -603,7 +700,12 @@ esac
         """#!/usr/bin/env bash
 printf 'build-params:%s:%s:' "${CP_CONFIGURE_CLUSTER:-}" "${CP_OIDC_ISSUER_URL:-}" >> "$AZ_LOG"
 printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$AZ_LOG"
-printf '{"parametersJson":"{}","templateSpecId":null}\\n'
+case "$2" in
+  *fidelity.bicepparam) params='{"profile":"fidelity"}' ;;
+  *gpu.bicepparam) params='{"profile":"gpu"}' ;;
+  *) params='{"profile":"lean"}' ;;
+esac
+jq -n --arg params "$params" '{parametersJson:$params,templateSpecId:null}'
 """,
         encoding="utf-8",
     )
@@ -755,6 +857,7 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
         "SITE_EGRESS_PROXY",
         "SITE_EGRESS_NO_PROXY",
         "SITE_SQL_ENDPOINT",
+        "SITE_SQL_ADMIN_SECRET",
         "SITE_EXCHANGE_NAMESPACE",
         "SITE_PRIVATE_ENDPOINT_PREFIX",
         "SITE_GATEWAY_CLIENT_ID",
@@ -770,6 +873,7 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     assert "SITE_NODE_POOL_LABELS=critical-path/system=true,critical-path/app=true" in rendered
     assert "SITE_NODE_POOL_TAINTS=" in rendered
     assert "SITE_JOIN_SECRET=site-r1a2b3c-join" in rendered
+    assert "SITE_SQL_ADMIN_SECRET=" in rendered
     assert "SITE_EXCHANGE_NAMESPACE=sb-test.servicebus.windows.net" in rendered
     assert "SITE_PRIVATE_ENDPOINT_PREFIX=10.40.2.0/24" in rendered
     assert "SITE_GATEWAY_CLIENT_ID=" in rendered
@@ -934,6 +1038,9 @@ def test_site_modules_are_versioned_and_listed_in_bom() -> None:
     assert references == {source for source in site_entries if source.startswith("br:")}
     image = next(entry for entry in bom["site"] if entry["name"] == "Ubuntu Server 24.04 LTS")
     assert image["version"] == "24.04.202611301"
+    sql_image = next(entry for entry in bom["site"] if entry["name"].startswith("SQL Server 2025"))
+    assert sql_image["version"] == "17.0.251204"
+    assert sql_image["validatedIn"] == []
     tools = {entry["name"]: entry["version"] for entry in bom["tools"]}
     assert tools["connectedk8s Azure CLI extension"] == "1.11.6"
     assert tools["k8s-configuration Azure CLI extension"] == "2.3.0"

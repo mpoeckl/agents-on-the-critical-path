@@ -116,14 +116,20 @@ done
 
 found="$(secret_exists local-data sql-admin)"
 if [ -z "$found" ]; then
-  new_password "$work/password"
-  python3 - "$SITE_SQL_ENDPOINT" "$work/password" "$work/connection-string" <<'PY'
+  sql_login=sa
+  if [ -n "$SITE_SQL_ADMIN_SECRET" ]; then
+    sql_login=cpadmin
+    install -m 600 "$work/sql-admin-password" "$work/password"
+  else
+    new_password "$work/password"
+  fi
+  python3 - "$SITE_SQL_ENDPOINT" "$sql_login" "$work/password" "$work/connection-string" <<'PY'
 import sys
-with open(sys.argv[2], encoding="utf-8") as source:
+with open(sys.argv[3], encoding="utf-8") as source:
     password = source.read()
-with open(sys.argv[3], "w", encoding="utf-8") as target:
+with open(sys.argv[4], "w", encoding="utf-8") as target:
     target.write(
-        f"Server={sys.argv[1]};UID=sa;"
+        f"Server={sys.argv[1]};UID={sys.argv[2]};"
         + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
     )
 PY

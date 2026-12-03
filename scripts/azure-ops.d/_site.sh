@@ -8,6 +8,7 @@ SITE_CREATED=false
 SITE_PHASE="initialisation"
 SITE_PARAMETERS=""
 SITE_CUSTOM_DATA=""
+SITE_CREDENTIALS=""
 CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
 
 site_json_value() {
@@ -94,7 +95,7 @@ site_load_platform_values() {
 }
 
 site_render_custom_data() {
-  local renderer subscription tenant exchange_secret
+  local renderer subscription tenant exchange_secret server_address node_subnet node_count sql_endpoint sql_secret
   renderer="${CP_FIRST_BOOT_RENDERER:-infra/sites/cloud/first-boot/render.sh}"
   if [ ! -x "$renderer" ]; then
     printf 'First-boot renderer is unavailable at %s. Install M6-13b or set CP_FIRST_BOOT_RENDERER for tests.\n' "$renderer"
@@ -108,6 +109,18 @@ site_render_custom_data() {
     exchange_secret="exchange-certificate"
     gateway_client_id="$CP_GATEWAY_CLIENT_ID"
     gateway_tenant_id="$CP_GATEWAY_TENANT_ID"
+  fi
+  server_address=10.44.0.4
+  node_subnet=10.44.0.0/24
+  node_count=1
+  sql_endpoint=sql.local-data.svc.cluster.local,1433
+  sql_secret=""
+  if [ "$CP_SITE_PROFILE" = fidelity ]; then
+    server_address=10.45.0.4
+    node_subnet=10.45.0.0/24
+    node_count=3
+    sql_endpoint=10.45.1.3,1433
+    sql_secret="site-${CP_RUN_ID}-sql"
   fi
   [ -z "${SITE_CUSTOM_DATA:-}" ] || rm -f "$SITE_CUSTOM_DATA"
   SITE_CUSTOM_DATA="$(mktemp)"
@@ -128,15 +141,16 @@ site_render_custom_data() {
     "SITE_EXCHANGE_CERTIFICATE_SECRET=$exchange_secret" \
     "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" \
     "SITE_NODE_ROLE=server" \
-    "SITE_SERVER_ADDRESS=10.44.0.4" \
-    "SITE_NODE_SUBNET_PREFIX=10.44.0.0/24" \
-    "SITE_NODE_COUNT=1" \
+    "SITE_SERVER_ADDRESS=$server_address" \
+    "SITE_NODE_SUBNET_PREFIX=$node_subnet" \
+    "SITE_NODE_COUNT=$node_count" \
     "SITE_NODE_POOL_LABELS=critical-path/system=true,critical-path/app=true" \
     "SITE_NODE_POOL_TAINTS=" \
     "SITE_JOIN_SECRET=site-${CP_RUN_ID}-join" \
     "SITE_EGRESS_PROXY=" \
     "SITE_EGRESS_NO_PROXY=" \
-    "SITE_SQL_ENDPOINT=sql.local-data.svc.cluster.local,1433" \
+    "SITE_SQL_ENDPOINT=$sql_endpoint" \
+    "SITE_SQL_ADMIN_SECRET=$sql_secret" \
     "SITE_EXCHANGE_NAMESPACE=$CP_SERVICE_BUS_HOST" \
     "SITE_PRIVATE_ENDPOINT_PREFIX=$CP_PRIVATE_ENDPOINT_PREFIX" \
     "SITE_GATEWAY_CLIENT_ID=$gateway_client_id" \
@@ -156,6 +170,11 @@ site_render_custom_data() {
 site_prepare() {
   local run="$1"
   CP_RUN_ID="$run"
+  CP_SITE_PROFILE="${CP_SITE_PROFILE:-${SITE_WHATIF_PROFILE:-lean}}"
+  case "$CP_SITE_PROFILE" in
+    lean|gpu|fidelity) ;;
+    *) echo "Site profile must be lean, gpu or fidelity."; return 1 ;;
+  esac
   CP_CREATED_AT="${CP_CREATED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
   CP_IDENTITY_MODE="${CP_IDENTITY_MODE:-workload-identity}"
   case "$CP_IDENTITY_MODE" in
@@ -174,7 +193,7 @@ site_prepare() {
       return 1
       ;;
   esac
-  export CP_RUN_ID CP_CREATED_AT CP_IDENTITY_MODE
+  export CP_RUN_ID CP_CREATED_AT CP_IDENTITY_MODE CP_SITE_PROFILE
   export CP_GATEWAY_PRINCIPAL_ID="${CP_GATEWAY_PRINCIPAL_ID:-}"
   export CP_GATEWAY_CLIENT_ID="${CP_GATEWAY_CLIENT_ID:-}"
   export CP_GATEWAY_TENANT_ID="${CP_GATEWAY_TENANT_ID:-}"
@@ -204,6 +223,7 @@ site_load_stack_settings() {
 site_build_parameters() {
   local configure="$1" issuer="$2" release_json="$3" path="$4"
   local parameter_file="${5:-infra/sites/cloud/test.bicepparam}"
+  local profile credentials sql_file vpn_file
   CP_CONFIGURE_CLUSTER="$configure"
   CP_OIDC_ISSUER_URL="$issuer"
   CP_RELEASE_JSON="$release_json"
@@ -213,11 +233,72 @@ site_build_parameters() {
     echo "Unable to compile the cloud-site parameter file."
     return 1
   fi
+  profile="$(jq -er '.parameters.profile.value // .profile // ""' "$path")" || return 1
+  [ "$profile" = fidelity ] || return 0
+  credentials="$(mktemp -d)" || return 1
+  SITE_CREDENTIALS="$credentials"
+  chmod 700 "$credentials"
+  sql_file="$credentials/sql"
+  vpn_file="$credentials/vpn"
+  if [ "${SITE_WHATIF_PROFILE:-}" = fidelity ]; then
+    python3 - "$sql_file" "$vpn_file" <<'PY' || { rm -rf -- "$credentials"; return 1; }
+import secrets
+import string
+import sys
+
+alphabet = string.ascii_letters + string.digits + "!@#$%^&*()-_+?"
+while True:
+    password = "".join(secrets.choice(alphabet) for _ in range(48))
+    if (any(char.islower() for char in password) and any(char.isupper() for char in password)
+            and any(char.isdigit() for char in password)
+            and any(not char.isalnum() for char in password)):
+        break
+with open(sys.argv[1], "w", encoding="ascii") as output:
+    output.write(password)
+with open(sys.argv[2], "w", encoding="ascii") as output:
+    output.write("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(48)))
+PY
+    if ! jq --rawfile sql "$sql_file" --rawfile vpn "$vpn_file" --arg profile "$profile" '
+      if .parameters then
+        .parameters.sqlAdminPassword = {value: $sql}
+        | .parameters.vpnSharedKey = {value: $vpn}
+      else
+        .sqlAdminPassword = {value: $sql}
+        | .vpnSharedKey = {value: $vpn}
+      end
+    ' "$path" >"$credentials/parameters"; then
+      rm -rf -- "$credentials"
+      return 1
+    fi
+  else
+    if ! jq --arg vault "$CP_KEY_VAULT_ID" --arg run "$CP_RUN_ID" '
+      def secret_ref($name): {reference: {keyVault: {id: $vault}, secretName: $name}};
+      if .parameters then
+        .parameters.sqlAdminPassword = secret_ref("site-" + $run + "-sql")
+        | .parameters.vpnSharedKey = secret_ref("site-" + $run + "-vpn")
+      else
+        .sqlAdminPassword = secret_ref("site-" + $run + "-sql")
+        | .vpnSharedKey = secret_ref("site-" + $run + "-vpn")
+      end
+    ' "$path" >"$credentials/parameters"; then
+      rm -rf -- "$credentials"
+      return 1
+    fi
+  fi
+  cat "$credentials/parameters" >"$path"
+  rm -rf -- "$credentials"
+  SITE_CREDENTIALS=""
 }
 
 site_stack_up() {
   local configure="$1" issuer="$2" release_json="$3"
-  site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" || return 1
+  local parameter_file
+  case "$CP_SITE_PROFILE" in
+    fidelity) parameter_file="infra/sites/cloud/fidelity.bicepparam" ;;
+    gpu) parameter_file="infra/sites/cloud/gpu.bicepparam" ;;
+    *) parameter_file="infra/sites/cloud/test.bicepparam" ;;
+  esac
+  site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" "$parameter_file" || return 1
   cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" \
     none
 }
@@ -392,12 +473,14 @@ site_up_exit() {
   local status=$?
   site_on_exit "$status"
   rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
+  rm -rf -- "${SITE_CREDENTIALS:-}"
   return "$status"
 }
 
 site_remove_temp_files() {
   local status=$?
   rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
+  rm -rf -- "${SITE_CREDENTIALS:-}"
   return "$status"
 }
 

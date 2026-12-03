@@ -8,6 +8,7 @@ param gatewayPrincipalId string
 param oidcIssuerUrl string
 param keyVaultId string
 param keyVaultName string
+param profile string
 param queueIds object
 param tags object
 
@@ -64,6 +65,18 @@ module joinSecretRole './secret-role.bicep' = {
   params: {
     keyVaultName: keyVaultName
     secretName: 'site-${run}-join'
+    principalId: bootstrap.outputs.principalId
+    principalName: bootstrapName
+    run: run
+  }
+}
+
+module sqlSecretRole './secret-role.bicep' = if (profile == 'fidelity') {
+  name: 'site-sql-secret-role-${run}'
+  scope: resourceGroup(split(keyVaultId, '/')[2], split(keyVaultId, '/')[4])
+  params: {
+    keyVaultName: keyVaultName
+    secretName: 'site-${run}-sql'
     principalId: bootstrap.outputs.principalId
     principalName: bootstrapName
     run: run

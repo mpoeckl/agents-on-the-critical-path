@@ -46,13 +46,14 @@ reach the instance metadata endpoint.
 | --- | --- | --- |
 | `registry-pull` | `flux-system`, `kyverno` and all application namespaces | Key Vault registry password and the scoped token name; `.dockerconfigjson` |
 | `database` | Six HTTP unit namespaces | Generated unit password; `connection-string` |
-| `sql-admin` | `local-data` | Generated administrator password; `password`, `connection-string` |
+| `sql-admin` | `local-data` | Generated administrator password for `lean` and `gpu`; the run's `site-<run>-sql` Key Vault secret for `fidelity`; `password`, `connection-string` |
 | `unit-logins` | `local-data` | Generated passwords, one key for each of the seven units, including `evaluation-runner` |
 | `run-token-signing` | `decision-service` | Generated Ed25519 private key; `private.pem` |
 | `run-token-verification` | `tool-gateway` | Public key derived from the signing key; `public.pem` |
 | `exchange-certificate` | `boundary-gateway` | Key Vault, certificate mode only; `certificate.pem` |
 
-The administrator connection string does not select a database: the
+The fidelity SQL administrator login is `cpadmin`; other profiles retain the
+generated `sa` password. The administrator connection string does not select a database: the
 provisioning job selects `master` and `critical_path` for its separate
 connections. Unit connection strings select `critical_path`.
 

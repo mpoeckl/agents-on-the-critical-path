@@ -4,46 +4,86 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
-site_write_join_secret() (
+site_write_run_secret() (
   umask 077
-  local directory expiry
+  local secret_name="$1" kind="$2" expiry="$3" directory
   directory="$(mktemp -d)" || return 1
   trap 'rm -rf -- "$directory"' EXIT
-  expiry="$(date -u -d '+1 day' +%s)" || return 1
-  python3 - "$directory/token" <<'PY' || return 1
+  python3 - "$directory/value" "$kind" <<'PY' || return 1
 import string
+import secrets
 import sys
 
-alphabet = string.ascii_letters + string.digits
-token = []
-with open("/dev/urandom", "rb") as random:
-    while len(token) < 48:
-        token.extend(alphabet[byte % len(alphabet)] for byte in random.read(64) if byte < 248)
+kind = sys.argv[2]
+if kind == "sql":
+    alphabet = string.ascii_letters + string.digits + "!@#$%^&*()-_+?"
+    while True:
+        value = "".join(secrets.choice(alphabet) for _ in range(48))
+        if (any(char.islower() for char in value) and any(char.isupper() for char in value)
+                and any(char.isdigit() for char in value)
+                and any(not char.isalnum() for char in value)):
+            break
+else:
+    alphabet = string.ascii_letters + string.digits
+    value = "".join(secrets.choice(alphabet) for _ in range(48))
 with open(sys.argv[1], "w", encoding="ascii") as output:
-    output.write("".join(token[:48]))
+    output.write(value)
 PY
-  jq -n --rawfile value "$directory/token" --argjson expiry "$expiry" \
+  jq -n --rawfile value "$directory/value" --argjson expiry "$expiry" \
     '{properties:{value:$value,contentType:"text/plain",attributes:{enabled:true,exp:$expiry}}}' \
     >"$directory/body" || return 1
   if ! az rest --method put \
-    --url "https://management.azure.com${CP_KEY_VAULT_ID}/secrets/site-${CP_RUN_ID}-join?api-version=2023-07-01" \
+    --url "https://management.azure.com${CP_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
     --headers Content-Type=application/json --body "@$directory/body" \
     --output none --only-show-errors >/dev/null 2>&1; then
-    echo "Could not write the site join secret."
+    echo "Could not write a site run secret."
     return 1
   fi
 )
 
+site_write_run_secrets() {
+  local expiry
+  expiry="$(date -u -d '+1 day' +%s)" || return 1
+  site_write_run_secret "site-${CP_RUN_ID}-join" join "$expiry" || return 1
+  if [ "$CP_SITE_PROFILE" = fidelity ]; then
+    site_write_run_secret "site-${CP_RUN_ID}-sql" sql "$expiry" || return 1
+    site_write_run_secret "site-${CP_RUN_ID}-vpn" vpn "$expiry" || return 1
+  fi
+}
+
+site_check_run_secret_expiry() {
+  local name="$1" expiry
+  expiry="$(az resource show --ids "${CP_KEY_VAULT_ID}/secrets/${name}" \
+    --api-version 2023-07-01 --query properties.attributes.exp -o tsv --only-show-errors \
+    2>/dev/null)" || {
+    echo "Could not read the existing site run secret expiry."
+    return 1
+  }
+  if ! [[ "$expiry" =~ ^[0-9]{1,12}$ ]] || (( expiry <= $(date -u +%s) )); then
+    echo "An existing site run secret is missing or expired; remove the run before retrying."
+    return 1
+  fi
+}
+
 main() {
-  [ "$#" -ge 1 ] && [ "$#" -le 2 ] || {
-    echo "Usage: /azure site-up <run> [<release version>]"
+  [ "$#" -ge 1 ] && [ "$#" -le 3 ] || {
+    echo "Usage: /azure site-up <run> [<release version>] [<profile>]"
     return 1
   }
   cp_run_id_ok "$1" || {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  local run="$1" version="${2:-}" release_json="" stacks deploying issuer started duration rows="" expiry
+  local run="$1" version="${2:-}" profile="${3:-${CP_SITE_PROFILE:-lean}}" release_json="" stacks deploying issuer started duration rows=""
+  if [ "$version" = lean ] || [ "$version" = gpu ] || [ "$version" = fidelity ]; then
+    [ "$#" -eq 2 ] || { echo "A release version cannot follow a profile."; return 1; }
+    profile="$version"
+    version=""
+  fi
+  case "$profile" in
+    lean|gpu|fidelity) ;;
+    *) echo "Unknown site profile."; return 1 ;;
+  esac
   local requested_mode="${CP_IDENTITY_MODE:-workload-identity}"
   if [ -n "$version" ] && [[ ! "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]]; then
     echo "Invalid release version; expected a commit hash and build number."
@@ -58,7 +98,9 @@ main() {
   cp_deadline 55 || return 1
   SITE_STACK="cp-site-$run"
   CP_RUN_ID="$run"
+  CP_SITE_PROFILE="$profile"
   export CP_RUN_ID
+  export CP_SITE_PROFILE
   # shellcheck disable=SC2034
   SITE_PARAMETERS="$(mktemp)"
   SITE_CREATED=false
@@ -99,18 +141,13 @@ main() {
 
   SITE_PHASE="write join secret"
   if jq -e --arg own "$SITE_STACK" 'any(.[]; .name == $own)' <<<"$stacks" >/dev/null; then
-    expiry="$(az resource show --ids "${CP_KEY_VAULT_ID}/secrets/site-${CP_RUN_ID}-join" \
-      --api-version 2023-07-01 --query properties.attributes.exp -o tsv --only-show-errors \
-      2>/dev/null)" || {
-      echo "Could not read the existing site join secret expiry."
-      return 1
-    }
-    if ! [[ "$expiry" =~ ^[0-9]{1,12}$ ]] || (( expiry <= $(date -u +%s) )); then
-      echo "The existing site join secret is missing or expired; remove the run before retrying."
-      return 1
+    site_check_run_secret_expiry "site-${CP_RUN_ID}-join" || return 1
+    if [ "$profile" = fidelity ]; then
+      site_check_run_secret_expiry "site-${CP_RUN_ID}-sql" || return 1
+      site_check_run_secret_expiry "site-${CP_RUN_ID}-vpn" || return 1
     fi
   else
-    site_write_join_secret || return 1
+    site_write_run_secrets || return 1
   fi
 
   rows=""

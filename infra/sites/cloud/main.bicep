@@ -19,12 +19,15 @@ param profile string
 param addressSpace string
 param nodeSubnetPrefix string
 param gatewaySubnetPrefix string = ''
+param sqlSubnetPrefix string = ''
 param platformVnetId string
 param platformVpnGatewayId string = ''
 param egressProxyUrl string = ''
 param registryDataHost string = ''
 @secure()
-param vpnSharedKey string = newGuid()
+param vpnSharedKey string = ''
+@secure()
+param sqlAdminPassword string = ''
 param cloudVnetId string
 param resolverInboundIp string
 param privateEndpointPrefix string
@@ -37,6 +40,20 @@ param registryId string
 param registryLoginServer string
 param pullTokenName string
 param nodeSize string
+@description('SQL Server VM size for the fidelity profile.')
+param sqlVmSize string = 'Standard_E4s_v6'
+@description('Marketplace image for the fidelity SQL Server VM.')
+param sqlImage {
+  publisher: string
+  offer: string
+  sku: string
+  version: string
+} = {
+  publisher: 'MicrosoftSQLServer'
+  offer: 'sql2025-ws2025'
+  sku: 'entdev-gen2'
+  version: '17.0.251204'
+}
 @description('Agent pools with Kubernetes labels and taints.')
 param agentPools {
   name: string
@@ -91,7 +108,9 @@ var validProxyPort = !empty(proxyPort) && length(proxyPort) <= 5 && empty(filter
   : false
 var validProxyHost = !empty(proxyHost) && length(proxyHost) <= 253 && empty(filter(split(proxyHost, '.'), label => empty(label) || length(label) > 63 || startsWith(label, '-') || endsWith(label, '-') || !empty(filter(range(0, length(label)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-', substring(label, index, 1))))))
 var validProxy = length(proxyParts) == 3 && proxyParts[0] == 'http' && validProxyHost && validProxyPort
-var checkedProfile = (profile == 'fidelity' ? validPlatformGatewayId && validProxy && !empty(registryDataHost) : empty(platformVpnGatewayId) && empty(egressProxyUrl))
+var checkedProfile = (profile == 'fidelity'
+  ? validPlatformGatewayId && validProxy && !empty(registryDataHost) && !empty(sqlSubnetPrefix) && !empty(vpnSharedKey) && !empty(sqlAdminPassword)
+  : empty(platformVpnGatewayId) && empty(egressProxyUrl) && empty(sqlSubnetPrefix) && empty(vpnSharedKey) && empty(sqlAdminPassword))
   ? profile
   : fail('fidelity requires a platform VPN gateway resource ID, an http proxy URL with host and port, and registryDataHost; VPN gateway and proxy must be empty otherwise')
 var siteTags = union(tags, {
@@ -116,7 +135,10 @@ var directEgressNoProxy = [
   privateEndpointPrefix
   'sql.local-data.svc.cluster.local'
 ]
-var fidelityNoProxy = concat(directEgressNoProxy, [
+var sqlAddress = profile == 'fidelity' ? cidrHost(sqlSubnetPrefix, 3) : ''
+var fidelityNoProxy = concat(directEgressNoProxy, profile == 'fidelity' ? [
+  sqlAddress
+] : [], [
   registryLoginServer
   registryDataHost
   serviceBusHost
@@ -166,9 +188,25 @@ module network 'modules/network.bicep' = {
     addressSpace: addressSpace
     nodeSubnetPrefix: checkedNodeSubnetPrefix
     gatewaySubnetPrefix: gatewaySubnetPrefix
+    sqlSubnetPrefix: sqlSubnetPrefix
     profile: profile
     resolverInboundIp: resolverInboundIp
     privateEndpointPrefix: privateEndpointPrefix
+    tags: siteTags
+  }
+}
+
+module sqlVm 'modules/sql-vm.bicep' = if (checkedProfile == 'fidelity') {
+  name: 'site-sql-vm-${checkedRun}'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    run: checkedRun
+    subnetId: network.outputs.sqlSubnetId
+    address: sqlAddress
+    vmSize: sqlVmSize
+    image: sqlImage
+    adminPassword: sqlAdminPassword
     tags: siteTags
   }
 }
@@ -197,6 +235,7 @@ module identities 'modules/identities.bicep' = {
     oidcIssuerUrl: oidcIssuerUrl
     keyVaultId: keyVaultId
     keyVaultName: keyVaultName
+    profile: checkedProfile
     queueIds: queueIds
     tags: siteTags
   }
@@ -346,8 +385,8 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
       storageClass: 'local-path'
       gatewayClass: 'istio'
       loadBalancerClass: ''
-      sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'
-      sqlServerPrefix: nodeSubnetPrefix
+      sqlEndpoint: checkedProfile == 'fidelity' ? '${sqlAddress},1433' : 'sql.local-data.svc.cluster.local,1433'
+      sqlServerPrefix: checkedProfile == 'fidelity' ? sqlSubnetPrefix : nodeSubnetPrefix
       sqlAuthentication: 'sql-login'
       modelServingNamespace: 'model-serving'
       modelEndpoints: {
@@ -407,6 +446,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
     platformRemotePeering
     cloudRemotePeering
     vpn
+    sqlVm
   ]
 }
 
@@ -439,8 +479,8 @@ output siteContract siteContract = {
   storageClass: 'local-path'
   gatewayClass: 'istio'
   loadBalancerClass: ''
-  sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'
-  sqlServerPrefix: nodeSubnetPrefix
+  sqlEndpoint: checkedProfile == 'fidelity' ? '${sqlAddress},1433' : 'sql.local-data.svc.cluster.local,1433'
+  sqlServerPrefix: checkedProfile == 'fidelity' ? sqlSubnetPrefix : nodeSubnetPrefix
   sqlAuthentication: 'sql-login'
   modelServingNamespace: 'model-serving'
   modelEndpoints: {
