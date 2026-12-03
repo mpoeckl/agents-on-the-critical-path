@@ -102,7 +102,7 @@ var checkedPools = validPools ? agentPools : fail('agentPools require unique nam
 var profilePoolsValid = profile == 'lean'
   ? empty(checkedPools)
   : length(checkedPools) == 1
-      ? checkedPools[0].name == 'gpu' && checkedPools[0].count == 1 && contains(checkedPools[0].labels, 'critical-path/gpu=true') && contains(checkedPools[0].taints, 'nvidia.com/gpu=present:NoSchedule')
+      ? checkedPools[0].name == 'gpu' && checkedPools[0].count == 1 && contains(checkedPools[0].labels, 'critical-path/gpu=true') && empty(filter(checkedPools[0].labels, label => startsWith(label, 'critical-path/gpu=') && label != 'critical-path/gpu=true')) && contains(checkedPools[0].taints, 'nvidia.com/gpu=present:NoSchedule') && empty(filter(checkedPools[0].taints, taint => startsWith(taint, 'nvidia.com/gpu=') && taint != 'nvidia.com/gpu=present:NoSchedule'))
       : false
 var profilePools = profilePoolsValid ? checkedPools : fail('lean requires no agent pools; gpu requires one gpu agent with the GPU label and taint')
 var agentNodeSpecs = flatten(map(profilePools, pool => map(range(0, pool.count), index => {

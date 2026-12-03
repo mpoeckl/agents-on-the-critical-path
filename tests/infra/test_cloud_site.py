@@ -257,6 +257,8 @@ def test_agent_pool_validation_and_secret_scope_are_required() -> None:
     assert "checkedPools[0].count == 1" in main
     assert "contains(checkedPools[0].labels, 'critical-path/gpu=true')" in main
     assert "contains(checkedPools[0].taints, 'nvidia.com/gpu=present:NoSchedule')" in main
+    assert "startsWith(label, 'critical-path/gpu=')" in main
+    assert "startsWith(taint, 'nvidia.com/gpu=')" in main
     assert "var joinSecretName = 'site-${checkedRun}-join'" in main
     assert "module agentNodes" in main
     assert "dependsOn: [\n    node\n  ]" in main
