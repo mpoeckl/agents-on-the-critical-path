@@ -536,7 +536,7 @@ case "$1 $2 $3" in
       outputs.keyVaultName.value) echo '"kv-test"' ;;
       outputs.logAnalyticsWorkspaceId.value) printf '"%s"\\n' "$AZ_WORKSPACE_ID" ;;
       outputs.serviceBusHost.value) echo '"sb-test.servicebus.windows.net"' ;;
-      outputs.registryDataHost.value) echo '"registry-data.azurecr.io"' ;;
+      outputs.registryDataHost.value) echo '"registry.region.data.azurecr.io"' ;;
       outputs.queueIds.value) printf '%s\\n' "$AZ_QUEUE_IDS" ;;
       outputs.registryId.value) printf '"%s"\\n' "$AZ_REGISTRY_ID" ;;
       outputs.registryLoginServer.value) echo '"registry.azurecr.io"' ;;

@@ -19,7 +19,7 @@ name or scope is tied to the run-specific identity or run ID.
 `/azure site-up <run> [<release version>]` first installs the pinned
 `connectedk8s` and `k8s-configuration` Azure CLI extensions, removes stale runs, verifies
 that `cp-platform` and `cp-cloud` succeeded, and refuses to start while another
-site stack is deploying. It requires the first-boot renderer from M6-13b at
+site stack is deploying. It requires the first-boot renderer at
 `infra/sites/cloud/first-boot/render.sh`; tests can set
 `CP_FIRST_BOOT_RENDERER` to a fake executable.
 
