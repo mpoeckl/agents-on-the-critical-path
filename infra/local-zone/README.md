@@ -80,6 +80,9 @@ application namespace. The module does not create or contain pull credentials.
 Flux refuses to apply an artefact when its signature does not verify against
 the public key assigned to that source. The configuration reports the
 verification failure and keeps the last applied revision.
+The configured static cosign public keys verify signatures locally and do not
+require a transparency log. Flux documents this static-key behaviour in its
+[OCIRepository verification reference](https://fluxcd.io/flux/components/source/ocirepositories/#verification).
 
 This separation preserves the release authority boundary in
 [section 9.7](../../docs/09-security.md#97-supply-chain). Only the platform

@@ -137,6 +137,15 @@ replaces it with the environment's release public key before rendering, so the
 trust root is included in the signed platform source. Policy webhook failures
 are set to `Fail` for application namespaces.
 
+The release image policy verifies signatures made with a static public key.
+Its `rekor.ignoreTlog` and `ctlog.ignoreSCT` settings allow signatures that
+were not uploaded to public transparency logs. These Kyverno settings are
+documented in its
+[Sigstore image verification reference](https://kyverno.io/docs/policy-types/cluster-policy/verify-images/sigstore/).
+The static-key Flux verification of the platform and workload OCI sources does
+not use Rekor or CT logs; see the
+[Flux OCIRepository verification reference](https://fluxcd.io/flux/components/source/ocirepositories/#verification).
+
 With Flux multi-tenancy enforcement enabled, the Flux extension applies each
 Kustomization by impersonating the `flux-applier` service account in the Flux
 configuration's namespace, as described in

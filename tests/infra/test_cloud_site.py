@@ -644,7 +644,9 @@ def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
     env, log = fake_az
     missing_summary = run_command(UP, env, RUN, "abcdef0-1")
     assert missing_summary.returncode == 1
-    assert "run without a version or install M6-9" in missing_summary.stdout
+    assert "Required release platform outputs are missing." in (
+        missing_summary.stdout + missing_summary.stderr
+    )
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
     env["AZ_CREATE_FAIL"] = "1"

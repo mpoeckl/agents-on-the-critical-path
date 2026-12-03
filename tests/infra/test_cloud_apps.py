@@ -357,15 +357,15 @@ def test_unversioned_deploy_has_no_images_or_job(fake_az: tuple[dict[str, str], 
     assert parameters["parameters"]["deployApps"]["value"] is False
 
 
-def test_bad_version_and_missing_release_helper_do_not_call_azure(
+def test_invalid_release_version_does_not_call_azure(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log = fake_az
-    for version in ("BAD-1", "123abcd-1"):
+    for version in ("BAD-1", "123abc-1"):
         result = _run_up(env, version)
         assert result.returncode == 1
         assert not log.exists()
-    assert "without a version" in result.stdout
+        assert "Invalid release version" in result.stdout
 
 
 def test_release_provisions_before_deploying_workers(

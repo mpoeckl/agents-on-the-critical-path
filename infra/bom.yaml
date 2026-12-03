@@ -15,6 +15,7 @@ tools:
     owner: Kubernetes SIG CLI
     validatedIn:
       - tier-0
+      - tier-a
   - name: kubeconform
     version: 0.8.0
     source: https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
@@ -31,6 +32,39 @@ tools:
     owner: Flux project
     validatedIn:
       - tier-0
+      - tier-a
+  - name: Azure CLI
+    version: 2.94.0-1~noble
+    source: https://packages.microsoft.com/repos/azure-cli/pool/main/a/azure-cli/azure-cli_2.94.0-1~noble_amd64.deb
+    digest: sha256:828683c0e853bbfaf27c35b3d24ed04c5d378571a010dd5f0a86e4b7904d2fa9
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn:
+      - tier-a
+  - name: cosign
+    version: 3.1.6
+    source: https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64
+    digest: sha256:318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+    supportEnd: unknown
+    owner: Sigstore
+    validatedIn:
+      - tier-a
+  - name: ORAS CLI
+    version: 1.4.0
+    source: https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz
+    digest: sha256:d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1
+    supportEnd: unknown
+    owner: ORAS project
+    validatedIn:
+      - tier-a
+  - name: Trivy
+    version: 0.77.0
+    source: https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+    digest: sha256:c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+    supportEnd: unknown
+    owner: Aqua Security
+    validatedIn:
+      - tier-a
   - name: ShellCheck
     version: 0.11.0.1
     source: https://pypi.org/project/shellcheck-py/0.11.0.1/
