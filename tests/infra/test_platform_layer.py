@@ -163,14 +163,14 @@ def test_fidelity_edge_template_is_conditional_and_configured() -> None:
     assert "microsoft.network/firewallpolicies/rulecollectiongroups" in resource_types
     assert "microsoft.network/virtualnetworkgateways" in resource_types
 
-    firewall = next(
-        resource
-        for resource in resources
-        if resource["type"].lower() == "microsoft.network/azurefirewalls"
+    firewall_parameters = deployment_parameters(resources, "fidelity-firewall-")
+    assert firewall_parameters["azureSkuTier"]["value"] == "Standard"
+    assert firewall_parameters["networkRuleCollections"]["value"] == []
+    assert firewall_parameters["firewallPolicyId"]["value"]
+    assert (
+        firewall_parameters["additionalProperties"]["value"]["Network"]["DNS"]["EnableProxy"]
+        == "true"
     )
-    assert firewall["properties"]["sku"] == {"name": "AZFW_VNet", "tier": "Standard"}
-    assert firewall["properties"]["networkRuleCollections"] == []
-    assert firewall["properties"]["firewallPolicy"]["id"]
 
     policy = next(
         resource
@@ -215,10 +215,7 @@ def test_fidelity_edge_template_is_conditional_and_configured() -> None:
     assert all(protocol["port"] in (80, 443) for protocol in rule["protocols"])
     assert all(rule_entry["ruleType"] == "ApplicationRule" for rule_entry in rules)
 
-    firewall_parameters = deployment_parameters(resources, "fidelity-firewall-")
-    assert firewall_parameters["azureSkuTier"]["value"] == "Standard"
     assert firewall_parameters["availabilityZones"]["value"] == []
-    assert firewall_parameters["networkRuleCollections"]["value"] == []
     assert (
         firewall_parameters["publicIPAddressObject"]["value"]["publicIPAllocationMethod"]
         == "Static"
