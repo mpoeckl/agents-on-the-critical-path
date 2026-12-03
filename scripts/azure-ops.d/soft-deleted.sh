@@ -23,7 +23,7 @@ main() {
     --only-show-errors 2>/dev/null)" || cp_fail "Could not list soft-deleted Key Vaults."
   ai_accounts="$(cp_az cognitiveservices account list-deleted -o json \
     --only-show-errors 2>/dev/null)" || cp_fail "Could not list soft-deleted Azure AI services accounts."
-  apim_services="$(cp_az apim deletedservice list --location "$CP_LOCATION" -o json \
+  apim_services="$(cp_az apim deletedservice list -o json \
     --only-show-errors 2>/dev/null)" || cp_fail "Could not list soft-deleted API Management services."
 
   resources="$(jq -cn \
@@ -31,9 +31,21 @@ main() {
     --argjson keyVaults "$key_vaults" \
     --argjson aiAccounts "$ai_accounts" \
     --argjson apimServices "$apim_services" '
+      def resource_location:
+        (.location // .properties.location // "") as $location
+        | if $location != "" then $location
+          else
+            (.id // "" | split("/") as $parts
+              | [range(0; ($parts | length)) as $i
+                | select($parts[$i] | ascii_downcase == "locations") | $i] as $locations
+              | if ($locations | length) == 0 then ""
+                else $parts[$locations[0] + 1] end)
+          end;
+      def normalised_location:
+        ascii_downcase | gsub("[^a-z0-9]"; "");
       def in_location:
-        ((.location // "") | ascii_downcase | gsub("[^a-z0-9]"; ""))
-          == ($location | ascii_downcase | gsub("[^a-z0-9]"; ""));
+        ((resource_location | normalised_location)
+          == ($location | normalised_location));
       def dates:
         {
           deletionDate: (.deletionDate // .deletedDate // .properties.deletionDate

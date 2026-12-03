@@ -31,7 +31,15 @@ done
 case "$1 $2 $3" in
   "keyvault list-deleted"*) printf '%s\\n' "${AZ_KEYVAULTS:-[]}" ;;
   "cognitiveservices account list-deleted") printf '%s\\n' "${AZ_AI_ACCOUNTS:-[]}" ;;
-  "apim deletedservice list") printf '%s\\n' "${AZ_APIM_SERVICES:-[]}" ;;
+  "apim deletedservice list")
+    for argument in "$@"; do
+      if [ "$argument" = "--location" ]; then
+        echo "unrecognized arguments: --location" >&2
+        exit 2
+      fi
+    done
+    printf '%s\\n' "${AZ_APIM_SERVICES:-[]}"
+    ;;
   "keyvault purge"*)
     if [[ ",${AZ_DENIED_NAMES:-}," == *",$name,"* ]]; then
       echo "AuthorizationFailed $AZ_TEST_GUID" >&2
@@ -95,9 +103,17 @@ def set_resources(env: dict[str, str]) -> None:
                 [
                     {
                         "name": "kv-cp-test",
-                        "location": "swedencentral",
+                        "properties": {"location": "swedencentral"},
                         "deletionDate": "2026-12-01",
                         "scheduledPurgeDate": "2026-12-31",
+                    },
+                    {
+                        "name": "kv-cp-from-id",
+                        "id": (
+                            f"/subscriptions/{GUID}/providers/Microsoft.KeyVault/"
+                            "locations/swedencentral/deletedVaults/kv-cp-from-id"
+                        ),
+                        "deletionDate": "2026-12-01",
                     },
                     {
                         "name": "kv-not-ours",
@@ -148,13 +164,17 @@ def set_resources(env: dict[str, str]) -> None:
                 [
                     {
                         "serviceName": "apim-cp-test",
-                        "location": "swedencentral",
+                        "location": "Sweden Central",
                         "deletionDate": "2026-12-04",
                         "scheduledPurgeDate": "2027-01-03",
                     },
                     {
                         "serviceName": "apim-not-ours",
-                        "location": "swedencentral",
+                        "location": "Sweden Central",
+                    },
+                    {
+                        "serviceName": "apim-cp-other-location",
+                        "location": "East US",
                     },
                 ]
             ),
@@ -171,16 +191,25 @@ def test_listing_filters_by_resource_prefix_and_location(
     result = run_command(env)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    for name in ("kv-cp-test", "oai-cp-test", "cs-cp-test", "apim-cp-test"):
+    for name in ("kv-cp-test", "kv-cp-from-id", "oai-cp-test", "cs-cp-test", "apim-cp-test"):
         assert name in result.stdout
-    for name in ("kv-not-ours", "other-ai-account", "apim-not-ours", "other-location"):
+    for name in (
+        "kv-not-ours",
+        "other-ai-account",
+        "apim-not-ours",
+        "apim-cp-other-location",
+        "other-location",
+    ):
         assert name not in result.stdout
     assert "| kv-cp-test | Key Vault | 2026-12-01 | 2026-12-31 |" in result.stdout
     assert "| apim-cp-test | API Management | 2026-12-04 | 2027-01-03 |" in result.stdout
     assert GUID.lower() not in result.stdout.lower()
     calls = log_path.read_text(encoding="utf-8")
     assert "keyvault list-deleted -o json" in calls
-    assert "apim deletedservice list --location swedencentral" in calls
+    apim_list = next(
+        line for line in calls.splitlines() if line.startswith("apim deletedservice list")
+    )
+    assert apim_list == "apim deletedservice list -o json --only-show-errors"
 
 
 def test_purge_continues_and_reports_each_result(
@@ -203,7 +232,7 @@ def test_purge_continues_and_reports_each_result(
     assert "| apim-cp-test | API Management | 2026-12-04 | 2027-01-03 | purged |" in result.stdout
     assert GUID.lower() not in (result.stdout + result.stderr).lower()
     calls = log_path.read_text(encoding="utf-8")
-    for name in ("kv-cp-test", "oai-cp-test", "cs-cp-test", "apim-cp-test"):
+    for name in ("kv-cp-test", "kv-cp-from-id", "oai-cp-test", "cs-cp-test", "apim-cp-test"):
         assert name in calls
 
 
@@ -216,7 +245,7 @@ def test_purge_succeeds_when_every_resource_is_purged(
     result = run_command(env, "purge")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("| purged |") == 4
+    assert result.stdout.count("| purged |") == 5
 
 
 def test_command_has_thirty_minute_deadline_and_sanitises_output() -> None:
