@@ -345,10 +345,10 @@ module sqlExtension 'br/public:avm/res/hybrid-compute/machine/extension:0.2.0' =
   name: 'azureLocalSqlExtension'
   params: {
     arcMachineName: 'sql-${namePrefix}'
-    name: 'LinuxAgent.SqlServer'
+    name: 'WindowsAgent.SqlServer'
     location: location
     publisher: 'Microsoft.AzureData'
-    type: 'LinuxAgent.SqlServer'
+    type: 'WindowsAgent.SqlServer'
     typeHandlerVersion: sqlExtensionVersion
     autoUpgradeMinorVersion: false
     enableAutomaticUpgrade: false
