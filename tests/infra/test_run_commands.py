@@ -197,3 +197,49 @@ def test_tier_a_run_removes_run_after_term(commands: tuple[dict[str, str], Path]
     assert "| site-up | failed |" in stdout
     assert "| site-down | passed |" in stdout
     assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))
+
+
+def test_cancel_check_sweeps_after_term(commands: tuple[dict[str, str], Path]) -> None:
+    env, state = commands
+    ready = state / "ready-pipe"
+    os.mkfifo(ready)
+    os.mkfifo(state / "block-pipe")
+    (Path(env["CP_COMMAND_DIR"]) / "site-up.sh").write_text(
+        'echo "$1" > "$STATE/run"\ntrap \'touch "$STATE/trapped"\' EXIT\n'
+        'echo ready > "$STATE/ready-pipe"\nread -r _ < "$STATE/block-pipe"\n'
+    )
+    with subprocess.Popen(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / "cancel-check.sh"), "0123456-42"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        with ready.open() as pipe:
+            assert pipe.readline().strip() == "ready"
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 1, stdout + stderr
+    assert (state / "sweeping").exists()
+    assert (state / "removed").exists()
+    assert not (state / "trapped").exists()
+    assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))
+
+
+@pytest.mark.parametrize("name", ["cancel-check", "tier-a-run"])
+def test_run_commands_reject_bad_version_without_starting_children(
+    commands: tuple[dict[str, str], Path], name: str
+) -> None:
+    env, state = commands
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "invalid"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert not (state / "calls").exists()
+    assert not (state / "run").exists()
+    assert_private(result)
