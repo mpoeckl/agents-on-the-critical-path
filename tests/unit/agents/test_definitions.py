@@ -285,8 +285,9 @@ def test_repository_workflow_loads_with_released_decision_and_rules() -> None:
     assert definitions[("hello-request", 3)].agent == "hello-explorer@2"
     assert definitions[("hello-request", 4)].agent == "hello-explorer@3"
     assert definitions[("hello-request", 5)].agent == "hello-explorer@4"
+    assert definitions[("hello-request", 6)].agent == "hello-explorer@5"
     definition = active(definitions, DEFINITION["trigger"])
-    assert definition is not None and reference(definition) == "hello-request@5"
+    assert definition is not None and reference(definition) == "hello-request@6"
 
 
 def test_repository_workflow_version_one_remains_rules_only_without_agents(
@@ -311,7 +312,7 @@ def test_workflow_can_resolve_released_agent(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "agent_reference",
-    ["hello-explorer@5", "missing-agent@1", "hello-explorer"],
+    ["hello-explorer@6", "missing-agent@1", "hello-explorer"],
 )
 def test_workflow_refuses_unreleased_agent(tmp_path: Path, agent_reference: str) -> None:
     data = deepcopy(DEFINITION)

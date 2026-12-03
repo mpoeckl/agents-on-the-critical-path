@@ -83,6 +83,7 @@ def test_repository_agent_specification_loads_with_model_configuration() -> None
         ("hello-explorer", 2),
         ("hello-explorer", 3),
         ("hello-explorer", 4),
+        ("hello-explorer", 5),
     }
     assert reference(specification) == "hello-explorer@1"
     assert specification.tools == (
@@ -100,6 +101,12 @@ def test_repository_agent_specification_loads_with_model_configuration() -> None
     assert current.prompt == "hello-explorer-v4"
     assert "nominate every option that appears in the records you read" in current.prompt_text
     assert "answer with the single word done and nothing else" in current.prompt_text
+    assert current.nomination_coverage == "selective"
+    latest = specifications[("hello-explorer", 5)]
+    assert reference(latest) == "hello-explorer@5"
+    assert latest.prompt == "hello-explorer-v4"
+    assert latest.nomination_coverage == "complete"
+    assert specifications[("hello-explorer", 1)].nomination_coverage == "selective"
 
 
 def test_repository_cloud_agent_specification_loads_with_model_configuration() -> None:
@@ -255,6 +262,7 @@ def test_manifest_contains_expected_right_categories_and_tools() -> None:
         lambda value: value.update(tools=["missing_tool"]),
         lambda value: value.update(secondRoundTriggers=["always"]),
         lambda value: value.update(accessScope="global"),
+        lambda value: value.update(nominationCoverage="invalid"),
         lambda value: value.update(
             budgets={"toolCalls": 0, "rounds": 2, "wallClockSeconds": 1, "tokens": 1}
         ),

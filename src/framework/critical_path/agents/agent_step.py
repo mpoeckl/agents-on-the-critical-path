@@ -400,6 +400,8 @@ def nomination_checks(
     valid_sources: list[str],
     valid_options: set[str] | None,
     excluded_options: set[str] | None = None,
+    *,
+    require_complete: bool = False,
 ) -> list[dict[str, str]]:
     """Report nomination failures without trusting output instructions under section 4.4."""
     if not isinstance(content, str):
@@ -422,6 +424,12 @@ def nomination_checks(
             checks.append({"code": "evaluated-option", "optionId": option_id})
         if valid_options is not None and option_id not in valid_options:
             checks.append({"code": "unknown-option", "optionId": option_id})
+    if require_complete and valid_options is not None:
+        nominated_options = set(option_ids)
+        checks.extend(
+            {"code": "candidate-not-nominated", "optionId": option_id}
+            for option_id in sorted(valid_options - nominated_options - (excluded_options or set()))
+        )
     return checks
 
 
@@ -462,6 +470,10 @@ def _nomination_call(
                 option_ids=(
                     sorted(_candidate_option_ids(state) - (excluded_options or set()))
                     if not load_candidates
+                    or (
+                        specification.nomination_coverage == "complete"
+                        and state.get("agentCandidatePoolLoaded") is True
+                    )
                     else None
                 ),
             ),
@@ -486,6 +498,7 @@ def _nomination_call(
                 valid_sources,
                 valid_options,
                 excluded_options,
+                require_complete=specification.nomination_coverage == "complete",
             )
         if not checks:
             return cast(list[dict[str, Any]], json.loads(response["content"])["candidates"])
