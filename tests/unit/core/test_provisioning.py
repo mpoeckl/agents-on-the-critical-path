@@ -8,9 +8,11 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+import yaml
 from critical_path.core import provisioning
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.provisioning import load_provisioning_spec
+from jsonschema import Draft202012Validator
 
 
 def _local() -> dict:
@@ -583,3 +585,25 @@ def test_load_catalogue_path_rejects_escape(tmp_path: Path) -> None:
     data["commitInterfaces"] = "connectors/../../outside.yaml"
     with pytest.raises(ValueError, match="^refused:provisioning-spec$"):
         load_provisioning_spec(_write(tmp_path / "spec.json", data), tmp_path)
+
+
+def test_sample_catalogue_matches_provisioning_configmap_and_schema() -> None:
+    root = Path(__file__).resolve().parents[3]
+    catalogue = (root / "config/connectors/sample-commit-interfaces.yaml").read_text()
+    manifest = next(
+        yaml.safe_load_all(
+            (root / "deploy/overlays/cloud/local-data/provisioning.yaml").read_text()
+        )
+    )
+    assert manifest["data"]["sample-commit-interfaces.yaml"] == catalogue
+    schema = json.loads((root / "contracts/commit-interfaces.schema.json").read_text())
+    Draft202012Validator.check_schema(schema)
+    Draft202012Validator(schema).validate(yaml.safe_load(catalogue))
+    assert (
+        len(
+            provisioning._load_commit_interfaces(
+                root / "config/connectors/sample-commit-interfaces.yaml"
+            )
+        )
+        == 27
+    )

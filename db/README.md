@@ -24,6 +24,8 @@ The output gives only counts for each unit, not the statements or database messa
 The local provisioning specification names the catalogue relative to the configuration
 directory, and the provisioning job mounts it there. The catalogue declares the
 permitted schemas and lists parameterless, no-row update, insert and delete probes.
+The provisioning ConfigMap contains a copy of the catalogue; keep it identical to
+the configuration file when updating either.
 Each statement must end in `WHERE 1 = 0`; provisioning accepts only a restricted
 syntax with literal values and validates the whole catalogue before connecting.
 Adopters maintain the known write and commit interfaces for their systems of record

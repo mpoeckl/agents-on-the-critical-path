@@ -219,6 +219,10 @@ def test_local_commit_boundary(
         (ROOT / "deploy/overlays/cloud/local-data/provisioning.yaml").read_text().split("---")[0]
     )
     data = json.loads(manifest["data"]["local.json"])
+    assert (
+        manifest["data"]["sample-commit-interfaces.yaml"]
+        == (ROOT / "config/connectors/sample-commit-interfaces.yaml").read_text()
+    )
     database = f"cp_boundary_{uuid4().hex}"
     logins = {entry["unit"]: f"cp_boundary_{uuid4().hex}" for entry in data["units"]}
     units = []
@@ -238,7 +242,7 @@ def test_local_commit_boundary(
     try:
         provision(factory, spec, MIGRATIONS)
         output = capsys.readouterr().out
-        assert all(f"unit {unit.unit}: commit-boundary refused=15" in output for unit in units)
+        assert all(f"unit {unit.unit}: commit-boundary refused=27" in output for unit in units)
         admin = factory(database, True)
         try:
             cursor = admin.cursor()
@@ -263,7 +267,7 @@ def test_local_commit_boundary(
                 assert failure.value.code == "commit-boundary"
                 output = capsys.readouterr().out
                 assert (
-                    "unit decision-service: commit-boundary refused=14 allowed=1 error=0" in output
+                    "unit decision-service: commit-boundary refused=26 allowed=1 error=0" in output
                 )
                 cursor.execute("SELECT COUNT(*) FROM sample.change")
                 assert cursor.fetchone()[0] == before
