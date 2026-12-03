@@ -284,6 +284,26 @@ def test_fidelity_profile_is_available_in_template(bicep: str) -> None:
     assert "critical-path/system=true,critical-path/app=true" in str(template["resources"])
 
 
+def test_fidelity_network_isolated_and_gateway_subnet_checked(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/network.bicep")))
+    resources = template["resources"]
+    for name in ("publicIp", "natGateway"):
+        resource = resources[name]
+        assert resource["condition"] == "[not(equals(parameters('profile'), 'fidelity'))]"
+    vnet = resources["vnetModule"]
+    subnets = vnet["properties"]["parameters"]["subnets"]["value"]
+    assert "defaultOutboundAccess" in subnets
+    assert "GatewaySubnet" in subnets
+    assert "natGatewayResourceId" in subnets
+    assert "checkedGatewaySubnet" in subnets
+    validation = template["variables"]["validGatewaySubnet"]
+    assert "prefixIsCanonicalIpv4" in validation
+    assert "addressSpace" in validation and "nodeSubnetPrefix" in validation
+    assert "empty(parameters('gatewaySubnetPrefix'))" in validation
+    assert "fail(" in template["variables"]["checkedGatewaySubnet"]
+    assert "lessOrEquals" in json.dumps(template["functions"])
+
+
 def test_gpu_parameters_match_lean_except_profile_and_pool(bicep: str) -> None:
     def parameters(name: str) -> dict:
         result = json.loads(build(bicep, "build-params", str(CLOUD / name), "--stdout"))

@@ -18,6 +18,7 @@ param run string
 param profile string
 param addressSpace string
 param nodeSubnetPrefix string
+param gatewaySubnetPrefix string = ''
 param platformVnetId string
 param cloudVnetId string
 param resolverInboundIp string
@@ -129,6 +130,8 @@ module network 'modules/network.bicep' = {
     run: checkedRun
     addressSpace: addressSpace
     nodeSubnetPrefix: checkedNodeSubnetPrefix
+    gatewaySubnetPrefix: gatewaySubnetPrefix
+    profile: profile
     resolverInboundIp: resolverInboundIp
     privateEndpointPrefix: privateEndpointPrefix
     tags: siteTags
