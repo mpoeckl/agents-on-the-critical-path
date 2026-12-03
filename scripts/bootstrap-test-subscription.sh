@@ -47,10 +47,12 @@ az account set --subscription "$SUBSCRIPTION"
 TENANT=$(az account show --query tenantId -o tsv)
 
 echo "Registering resource providers"
+# Microsoft.Web: the outbound virtual network integration of API Management Standard v2 uses a
+# subnet delegated to Microsoft.Web/serverFarms and requires the provider to be registered.
 for ns in Microsoft.ManagedIdentity Microsoft.Network Microsoft.Compute Microsoft.Storage \
   Microsoft.KeyVault Microsoft.ContainerRegistry Microsoft.ServiceBus Microsoft.Sql Microsoft.App \
   Microsoft.OperationalInsights Microsoft.Insights Microsoft.AlertsManagement Microsoft.Monitor \
-  Microsoft.CognitiveServices Microsoft.ApiManagement Microsoft.Kubernetes \
+  Microsoft.CognitiveServices Microsoft.ApiManagement Microsoft.Web Microsoft.Kubernetes \
   Microsoft.KubernetesConfiguration Microsoft.ExtendedLocation Microsoft.HybridCompute \
   Microsoft.HybridConnectivity Microsoft.GuestConfiguration Microsoft.PolicyInsights \
   Microsoft.AzureArcData Microsoft.AzureStackHCI Microsoft.ResourceConnector \
