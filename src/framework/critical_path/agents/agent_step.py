@@ -23,6 +23,8 @@ from critical_path.core.clock import parse_utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.models import ModelCallError, ModelRole
 
+_REPEATED_CALL_OUTCOME = "repeated-call"
+
 
 class ModelPort(Protocol):
     """Make bounded model requests under sections 4.10 and 4.12."""
@@ -332,7 +334,7 @@ def _do_exploration(
                 raise AgentStepFailed("model-rejected")
             key = keys[index]
             if key is not None and key in seen:
-                result = {"outcome": "repeated-call"}
+                result = {"outcome": _REPEATED_CALL_OUTCOME}
             else:
                 result = _invoke_proposed(state, definition, ports, call["name"], call["arguments"])
                 if key is not None:
@@ -350,7 +352,7 @@ def _do_exploration(
                                 remaining_call["id"],
                                 {
                                     "outcome": (
-                                        "repeated-call"
+                                        _REPEATED_CALL_OUTCOME
                                         if remaining_key is not None and remaining_key in seen
                                         else "budget-exhausted"
                                     )
@@ -370,7 +372,7 @@ def _do_exploration(
                                 remaining_call["id"],
                                 {
                                     "outcome": (
-                                        "repeated-call"
+                                        _REPEATED_CALL_OUTCOME
                                         if remaining_key is not None and remaining_key in seen
                                         else "budget-exhausted"
                                     )
