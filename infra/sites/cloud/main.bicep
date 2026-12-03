@@ -135,7 +135,7 @@ var directEgressNoProxy = [
   privateEndpointPrefix
   'sql.local-data.svc.cluster.local'
 ]
-var sqlAddress = profile == 'fidelity' ? cidrHost(sqlSubnetPrefix, 3) : ''
+var sqlAddress = profile == 'fidelity' ? cidrHost(sqlSubnetPrefix, 4) : ''
 var fidelityNoProxy = concat(directEgressNoProxy, profile == 'fidelity' ? [
   sqlAddress
 ] : [], [

@@ -18,10 +18,10 @@ func ipv4Number(address string) int => reduce(split(address, '.'), 0, (total, oc
 func prefixStart(prefix string) int => ipv4Number(parseCidr(prefix).network)
 func prefixEnd(prefix string) int => ipv4Number(parseCidr(prefix).broadcast)
 func prefixIsCanonicalIpv4(prefix string) bool =>
-  length(split(prefix, '/')) == 2 && parseCidr(prefix).cidr <= 27 && length(split(parseCidr(prefix).network, '.')) == 4 && split(prefix, '/')[0] == parseCidr(prefix).network
+  length(split(prefix, '/')) == 2 && length(split(parseCidr(prefix).network, '.')) == 4 && split(prefix, '/')[0] == parseCidr(prefix).network
 
 var validGatewaySubnet = profile == 'fidelity'
-  ? prefixIsCanonicalIpv4(gatewaySubnetPrefix) && prefixStart(gatewaySubnetPrefix) >= prefixStart(addressSpace) && prefixEnd(gatewaySubnetPrefix) <= prefixEnd(addressSpace) && (prefixEnd(gatewaySubnetPrefix) < prefixStart(nodeSubnetPrefix) || prefixStart(gatewaySubnetPrefix) > prefixEnd(nodeSubnetPrefix))
+  ? prefixIsCanonicalIpv4(gatewaySubnetPrefix) && parseCidr(gatewaySubnetPrefix).cidr <= 27 && prefixStart(gatewaySubnetPrefix) >= prefixStart(addressSpace) && prefixEnd(gatewaySubnetPrefix) <= prefixEnd(addressSpace) && (prefixEnd(gatewaySubnetPrefix) < prefixStart(nodeSubnetPrefix) || prefixStart(gatewaySubnetPrefix) > prefixEnd(nodeSubnetPrefix))
   : empty(gatewaySubnetPrefix)
 var checkedGatewaySubnet = validGatewaySubnet ? gatewaySubnetPrefix : fail('GatewaySubnet must be a canonical IPv4 range of /27 or larger inside addressSpace without overlapping the node subnet, and empty outside fidelity')
 var validSqlSubnet = profile == 'fidelity'

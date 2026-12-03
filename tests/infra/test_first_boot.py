@@ -438,11 +438,11 @@ def test_fidelity_sql_admin_uses_run_secret(secret_node: tuple[Path, Path, dict[
     (work / "sql-admin-password").write_text(expected_secret, encoding="utf-8")
     settings_path = Path(env["FIRST_BOOT_ROOT"]) / "opt/critical-path/settings"
     text = settings_path.read_text(encoding="utf-8")
-    text = text.replace(SETTINGS["SITE_SQL_ENDPOINT"], "10.45.1.3,1433")
+    text = text.replace(SETTINGS["SITE_SQL_ENDPOINT"], "10.45.1.4,1433")
     text = text.replace("SITE_SQL_ADMIN_SECRET=", "SITE_SQL_ADMIN_SECRET=site-r123abc-sql")
     settings_path.write_text(text, encoding="utf-8")
     settings = SETTINGS | {
-        "SITE_SQL_ENDPOINT": "10.45.1.3,1433",
+        "SITE_SQL_ENDPOINT": "10.45.1.4,1433",
         "SITE_SQL_ADMIN_SECRET": "site-r123abc-sql",
     }
     result = run_secrets(work, env | settings)

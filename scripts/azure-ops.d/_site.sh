@@ -119,7 +119,7 @@ site_render_custom_data() {
     server_address=10.45.0.4
     node_subnet=10.45.0.0/24
     node_count=3
-    sql_endpoint=10.45.1.3,1433
+    sql_endpoint=10.45.1.4,1433
     sql_secret="site-${CP_RUN_ID}-sql"
   fi
   [ -z "${SITE_CUSTOM_DATA:-}" ] || rm -f "$SITE_CUSTOM_DATA"
@@ -271,6 +271,7 @@ PY
       return 1
     fi
   else
+    # Microsoft Learn: "Create and deploy Azure deployment stacks in Bicep" accepts parameter files, and "Key Vault secret with template" documents this reference shape.
     if ! jq --arg vault "$CP_KEY_VAULT_ID" --arg run "$CP_RUN_ID" '
       def secret_ref($name): {reference: {keyVault: {id: $vault}, secretName: $name}};
       if .parameters then

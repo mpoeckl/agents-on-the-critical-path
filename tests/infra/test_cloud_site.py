@@ -340,7 +340,14 @@ def test_fidelity_network_isolated_and_gateway_subnet_checked(bicep: str) -> Non
     assert "fail(" in template["variables"]["checkedGatewaySubnet"]
     assert "sqlSubnetPrefix" in template["variables"]["validSqlSubnet"]
     assert "GatewaySubnet" in template["variables"]["checkedSqlSubnet"]
-    assert "lessOrEquals" in json.dumps(template["functions"])
+    network_source = (CLOUD / "modules/network.bicep").read_text(encoding="utf-8")
+    assert "parseCidr(gatewaySubnetPrefix).cidr <= 27" in network_source
+    assert "parseCidr(sqlSubnetPrefix).cidr <= 28" in network_source
+    assert "parseCidr(prefix).cidr <= 27" not in network_source
+    subnet_validation = json.dumps(template["variables"]["validGatewaySubnet"]) + json.dumps(
+        template["variables"]["validSqlSubnet"]
+    )
+    assert "lessOrEquals" in subnet_validation
 
 
 def test_fidelity_vpn_and_peering_conditions(bicep: str) -> None:
@@ -411,7 +418,8 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
         "secureBootEnabled": True,
         "vTpmEnabled": True,
     }
-    assert vm["properties"]["osProfile"]["adminUsername"] == "cpadmin"
+    assert vm["properties"]["osProfile"]["adminUsername"] == "[variables('adminLogin')]"
+    assert sql_vm["variables"]["adminLogin"] == "cpadmin"
     assert (
         vm["properties"]["storageProfile"]["osDisk"]["managedDisk"]["storageAccountType"]
         == "Premium_LRS"
@@ -420,11 +428,14 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
     assert sql["properties"]["sqlServerLicenseType"] == "PAYG"
     assert sql["properties"]["sqlConnectivityUpdateSettings"]["connectivityType"] == "PRIVATE"
     assert sql["properties"]["sqlConnectivityUpdateSettings"]["port"] == 1433
-    assert sql["properties"]["sqlConnectivityUpdateSettings"]["sqlAuthUpdateUserName"] == "cpadmin"
+    assert (
+        sql["properties"]["sqlConnectivityUpdateSettings"]["sqlAuthUpdateUserName"]
+        == "[variables('adminLogin')]"
+    )
     assert sql["properties"]["storageConfigurationSettings"]["sqlDataSettings"]["luns"] == [0]
     assert sql["properties"]["storageConfigurationSettings"]["sqlLogSettings"]["luns"] == [1]
     source = (CLOUD / "main.bicep").read_text(encoding="utf-8")
-    assert "cidrHost(sqlSubnetPrefix, 3)" in source
+    assert "cidrHost(sqlSubnetPrefix, 4)" in source
     assert "sqlEndpoint: checkedProfile == 'fidelity'" in source
     assert (
         "sqlServerPrefix: checkedProfile == 'fidelity' ? sqlSubnetPrefix : nodeSubnetPrefix"
@@ -440,7 +451,7 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
     )
     fidelity = json.loads(params["parametersJson"])["parameters"]
     assert fidelity["sqlSubnetPrefix"]["value"] == "10.45.1.0/27"
-    assert fidelity["sqlImage"]["value"]["sku"] == "entdev-gen2"
+    assert main["parameters"]["sqlImage"]["defaultValue"]["sku"] == "entdev-gen2"
 
 
 def test_fidelity_egress_contract_is_shared_and_validated(bicep: str) -> None:

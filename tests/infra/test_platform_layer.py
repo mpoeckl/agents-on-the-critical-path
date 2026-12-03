@@ -158,8 +158,8 @@ def test_platform_template_parameters_and_outputs() -> None:
 def test_fidelity_parameter_files_only_differ_by_edge_switch() -> None:
     test_parameters = build_parameters(PLATFORM / "test.bicepparam")
     fidelity_parameters = build_parameters(PLATFORM / "fidelity.bicepparam")
-    assert set(test_parameters) == set(fidelity_parameters)
     switches = {"fidelityEdge", "keyVaultTemplateDeployment"}
+    assert set(fidelity_parameters) - set(test_parameters) == {"keyVaultTemplateDeployment"}
     assert {name: value for name, value in test_parameters.items() if name not in switches} == {
         name: value for name, value in fidelity_parameters.items() if name not in switches
     }
