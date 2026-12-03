@@ -1,0 +1,80 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: model-fetch-gpu
+  namespace: model-serving
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: model-fetch
+        app.kubernetes.io/part-of: critical-path
+        critical-path/unit: model-serving
+    spec:
+      restartPolicy: Never
+      serviceAccountName: default
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: registry-pull
+      nodeSelector:
+        ${SITE_NODE_POOL_LABELS_GPU_KEY}: ${SITE_NODE_POOL_LABELS_GPU_VALUE}
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Equal
+          value: present
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fetch
+          image: ${SITE_REGISTRY}/thirdparty/vllm-openai-cpu@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
+          command:
+            - python
+            - /config/fetch.py
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: model-weights
+              mountPath: /models
+            - name: model-manifest
+              mountPath: /config/models.json
+              subPath: models.json
+              readOnly: true
+            - name: fetch-script
+              mountPath: /config/fetch.py
+              subPath: fetch.py
+              readOnly: true
+            - name: scratch
+              mountPath: /tmp
+      volumes:
+        - name: model-weights
+          persistentVolumeClaim:
+            claimName: model-weights-gpu
+        - name: model-manifest
+          configMap:
+            name: model-manifest
+        - name: fetch-script
+          configMap:
+            name: model-fetch-script
+        - name: scratch
+          emptyDir: {}

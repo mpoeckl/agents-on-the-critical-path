@@ -331,6 +331,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
       'tier-a-tests'
       'release-check'
     ]
+    modelServingReleasePath: profile == 'gpu' ? './model-serving-gpu' : './model-serving'
     containerLogNamespaces: [
       'tier-a-tests'
     ]

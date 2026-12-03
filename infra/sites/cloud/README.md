@@ -138,8 +138,11 @@ The NVIDIA Container Toolkit packages `nvidia-container-toolkit`,
 `nvidia-container-toolkit-base`, `libnvidia-container-tools` and
 `libnvidia-container1` are pinned to `1.20.2-1` from NVIDIA's repository. Its
 primary signing key fingerprint is `C95B321B61E88C1809C4F759DDCAE044F796ECB0`.
-The driver and runtime are installed before K3s starts. GPU model-serving and
-platform resources are not yet implemented; no GPU machine is deployed here.
+The driver and runtime are installed before K3s starts. The cloud platform
+source provides the NVIDIA runtime class and a device plugin on GPU nodes.
+The `gpu` profile selects the CUDA reasoning overlay while keeping the same
+model endpoint. The GPU model weights use a separate node-local claim; no GPU
+machine is deployed in this environment.
 
 The node subnet has no default outbound access. The subnet NSG permits traffic
 within the site CIDR, denies inbound traffic from the internet and other

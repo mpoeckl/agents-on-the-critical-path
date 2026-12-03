@@ -139,6 +139,19 @@ completion marker only after every file is fetched. Before starting, each
 server's init container checks that marker, its manifest-entry hash and pinned
 weight hashes. The vLLM containers run offline after the fetch job completes.
 
+The `model-serving-gpu` overlay replaces only the reasoning server with the
+digest-pinned CUDA image and schedules it on the GPU pool with runtime
+`nvidia` and one `nvidia.com/gpu`. The cloud adapter selects its release path
+for profile `gpu`; other sites use the default `model-serving` path. The
+embedding server, original fetch job and proxies are unchanged.
+
+The cloud site's `local-path` storage is node-local. The GPU overlay therefore
+adds a second model claim and a copy of the fetch job on the GPU node, using
+the same manifest, hashes and network policy label. The reasoning server reads
+that claim; embedding retains the original claim. This downloads the model
+files twice and is necessary because the GPU node cannot mount the CPU node's
+local volume.
+
 The served names are `qwen2.5-1.5b-instruct` and `all-minilm-l6-v2`; the
 embedding model has 384 dimensions. The reasoning server requests 3 CPUs and
 10 GiB of memory, with limits of 4 CPUs and 10 GiB. It uses

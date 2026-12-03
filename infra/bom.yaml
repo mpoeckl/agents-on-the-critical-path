@@ -649,6 +649,15 @@ thirdParty:
     owner: NVIDIA
     validatedIn:
       - tier-a
+  - name: vLLM CUDA
+    version: v0.34.0
+    source: docker.io/vllm/vllm-openai:v0.34.0
+    mirror: thirdparty/vllm-openai
+    digest: sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+    supportEnd: unknown
+    owner: vLLM project
+    validatedIn:
+      - tier-a
   - name: vLLM CPU
     version: v0.34.0
     source: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64

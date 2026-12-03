@@ -18,6 +18,8 @@ param platformPublicKey string
 param releasePublicKey string
 @description('Application namespaces that receive workload releases.')
 param applicationNamespaces array
+@description('Release path for the model-serving namespace.')
+param modelServingReleasePath string = './model-serving'
 @description('Namespaces whose ContainerLogV2 records are collected.')
 param containerLogNamespaces array
 @description('Resource ID of the Log Analytics workspace.')
@@ -89,6 +91,7 @@ module fluxConfigurations './modules/flux-configurations.bicep' = {
     platformPublicKey: platformPublicKey
     releasePublicKey: releasePublicKey
     applicationNamespaces: checkedApplicationNamespaces
+    modelServingReleasePath: modelServingReleasePath
   }
 }
 
