@@ -619,7 +619,7 @@ if authorization:
     claims = json.loads(base64.urlsafe_b64decode(payload))
     unknown_client = claims.get("azp") == "00000000-0000-4000-8000-000000000000"
 
-if "partner-exchange." in url:
+if "://cp-partner-exchange." in url:
     status = 200 if fail == "direct partner-exchange" else 7
 elif "azure-api.net" in url:
     status = 200 if fail == "direct API Management" else 403
