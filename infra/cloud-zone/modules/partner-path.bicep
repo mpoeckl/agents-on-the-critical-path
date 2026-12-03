@@ -11,6 +11,7 @@ param appGatewaySubnetId string
 param apiManagementSubnetId string
 param privateEndpointSubnetId string
 param containerAppsSubnetPrefix string
+param logAnalyticsWorkspaceId string
 param privateDnsZoneIds object
 param environmentDefaultDomain string
 param partnerGatewayDnsLabel string
@@ -259,6 +260,19 @@ module appGateway 'br:mcr.microsoft.com/bicep/avm/res/network/application-gatewa
         }
       }
     ]
+    // Access and firewall logs of the internet edge, for security operations and diagnosis.
+    diagnosticSettings: [
+      {
+        name: 'partner-gateway-logs'
+        workspaceResourceId: logAnalyticsWorkspaceId
+        logAnalyticsDestinationType: 'Dedicated'
+        logCategoriesAndGroups: [
+          { category: 'ApplicationGatewayAccessLog' }
+          { category: 'ApplicationGatewayFirewallLog' }
+        ]
+        metricCategories: [{ category: 'AllMetrics' }]
+      }
+    ]
     enableTelemetry: false
   }
   dependsOn: [gatewayCertificateRole]
@@ -278,6 +292,16 @@ module apiManagement 'br:mcr.microsoft.com/bicep/avm/res/api-management/service:
     subnetResourceId: apiManagementSubnetId
     publicNetworkAccess: apiManagementPublicNetworkAccess
     enableDeveloperPortal: false
+    // Gateway logs record requests without their bodies or headers.
+    diagnosticSettings: [
+      {
+        name: 'partner-api-logs'
+        workspaceResourceId: logAnalyticsWorkspaceId
+        logAnalyticsDestinationType: 'Dedicated'
+        logCategoriesAndGroups: [{ category: 'GatewayLogs' }]
+        metricCategories: [{ category: 'AllMetrics' }]
+      }
+    ]
     enableTelemetry: false
   }
 }

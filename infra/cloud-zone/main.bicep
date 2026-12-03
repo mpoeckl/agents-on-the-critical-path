@@ -151,6 +151,7 @@ module partnerPath 'modules/partner-path.bicep' = if (deployPartnerPath) {
     apiManagementSubnetId: network.outputs.apiManagementSubnetId
     privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
     containerAppsSubnetPrefix: containerAppsSubnetPrefix
+    logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
     privateDnsZoneIds: privateDnsZoneIds
     environmentDefaultDomain: appsEnvironment.outputs.appsEnvironmentDefaultDomain
     partnerGatewayDnsLabel: partnerGatewayDnsLabel

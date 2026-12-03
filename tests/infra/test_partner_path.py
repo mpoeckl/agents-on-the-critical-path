@@ -128,6 +128,12 @@ def test_partner_path_policies_and_modules_follow_the_required_order() -> None:
     assert "Microsoft_DefaultRuleSet" in source
     assert "AppGwSslPolicy20220101S" in source
     assert "parseCidr(containerAppsSubnetPrefix)" in source
+    assert "param logAnalyticsWorkspaceId string" in source
+    assert source.count("workspaceResourceId: logAnalyticsWorkspaceId") == 2
+    assert source.count("logAnalyticsDestinationType: 'Dedicated'") == 2
+    assert "{ category: 'ApplicationGatewayAccessLog' }" in source
+    assert "{ category: 'ApplicationGatewayFirewallLog' }" in source
+    assert "logCategoriesAndGroups: [{ category: 'GatewayLogs' }]" in source
 
     xml = ET.parse(PARTNER_POLICY).getroot()
     inbound = xml.find("inbound")
@@ -186,12 +192,12 @@ def test_partner_call_and_all_direct_access_checks_pass(
         }
     }
     assert rows == {
-        "partner call": "passed",
-        "no client certificate": "passed",
-        "wrong certificate": "passed",
-        "token of another partner": "passed",
-        "direct API Management": "passed",
-        "direct partner-exchange": "passed",
+        "partner call": "passed (submit 202, partner-exchange; status 200, empty response)",
+        "no client certificate": "passed (400, empty response)",
+        "wrong certificate": "passed (400, empty response)",
+        "token of another partner": "passed (403, empty response)",
+        "direct API Management": "passed (403, empty response)",
+        "direct partner-exchange": "passed (000)",
     }
     assert "eyJ" not in result.stdout
     assert "PRIVATE KEY" not in result.stdout
@@ -235,6 +241,52 @@ def test_partner_path_checks_fail_closed(
     env["CURL_FAIL"] = failure
     result = _run_up(env, "123abcd-1")
     assert result.returncode == 1
-    assert f"{row}\tfailed" in result.stdout
+    assert f"{row}\tfailed (" in result.stdout
     assert "PRIVATE KEY" not in result.stdout
     assert "eyJ" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("", "empty response"),
+        (
+            "<html><center>Microsoft-Azure-Application-Gateway/v2</center></html>",
+            "Application Gateway",
+        ),
+        (
+            '{"type":"urn:problem:authentication-failed","title":"Refused","status":401}',
+            "partner-exchange urn:problem:authentication-failed",
+        ),
+        ('{"statusCode":401,"message":"Access denied."}', "API Management"),
+        ('{"messageId":"msg-1","status":"received"}', "partner-exchange"),
+        ('{"type":"private value"}', "other response"),
+        ("private plain text", "other response"),
+    ],
+)
+def test_partner_responder_names_the_component_without_content(
+    tmp_path: Path, content: str, expected: str
+) -> None:
+    response = tmp_path / "response.body"
+    response.write_text(content, encoding="utf-8")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; cp_partner_responder "$2"',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_partner.sh"),
+            str(response),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == expected
+    assert "private" not in result.stdout
+
+
+def test_partner_test_token_is_backdated_against_clock_differences() -> None:
+    source = (ROOT / "scripts/azure-ops.d/_partner.sh").read_text(encoding="utf-8")
+    assert "iat:(now|floor-60),nbf:(now|floor-60),exp:(now|floor+300)" in source

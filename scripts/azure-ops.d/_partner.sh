@@ -138,7 +138,7 @@ cp_partner_token() {
     '{alg:"RS256",typ:"JWT",kid:$kid}')"
   payload="$(jq -cn --arg iss "$CP_PARTNER_TOKEN_ISSUER" \
     --arg aud "$CP_PARTNER_TOKEN_AUDIENCE" --arg azp "$application" --arg role "$role" \
-    '{iss:$iss,aud:$aud,azp:$azp,idtyp:"app",roles:[$role],iat:(now|floor),nbf:(now|floor),exp:(now|floor+300)}')"
+    '{iss:$iss,aud:$aud,azp:$azp,idtyp:"app",roles:[$role],iat:(now|floor-60),nbf:(now|floor-60),exp:(now|floor+300)}')"
   encoded_header="$(printf '%s' "$header" | cp_partner_b64url)"
   encoded_payload="$(printf '%s' "$payload" | cp_partner_b64url)"
   signature="$(printf '%s.%s' "$encoded_header" "$encoded_payload" |
@@ -166,10 +166,53 @@ cp_partner_record() {
   fi
 }
 
+# Sends one request of the partner path checks; prints the HTTP status, or 000
+# when no response arrived. The response body goes to the given file.
+cp_partner_request() {
+  local response="$1" code
+  shift
+  : >"$response"
+  code="$(curl --silent --connect-timeout 5 --max-time 15 --output "$response" \
+    --write-out '%{http_code}' "$@" 2>/dev/null)" || true
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+  printf '%s' "$code"
+}
+
+# Names the component that answered a partner path request, never its content:
+# the gateway's error page, an API Management error, a problem type of
+# partner-exchange or a partner-exchange message.
+cp_partner_responder() {
+  local file="$1" problem
+  if [ ! -s "$file" ]; then
+    printf 'empty response'
+  elif grep -q 'Microsoft-Azure-Application-Gateway' "$file" 2>/dev/null; then
+    printf 'Application Gateway'
+  elif problem="$(jq -er '.type | select(type == "string" and test("^urn:problem:[a-z0-9-]{1,64}$"))' \
+    "$file" 2>/dev/null)"; then
+    printf 'partner-exchange %s' "$problem"
+  elif jq -e '(.statusCode | type) == "number"' "$file" >/dev/null 2>&1; then
+    printf 'API Management'
+  elif jq -e '(.messageId | type) == "string"' "$file" >/dev/null 2>&1; then
+    printf 'partner-exchange'
+  else
+    printf 'other response'
+  fi
+}
+
+cp_partner_result() {
+  local name="$1" passed="$2" detail="$3"
+  if [ "$passed" = true ]; then
+    printf '%s\tpassed (%s)\n' "$name" "$detail"
+  else
+    printf '%s\tfailed (%s)\n' "$name" "$detail"
+    CP_PARTNER_CHECK_FAILED=true
+  fi
+}
+
 cp_partner_checks() {
   local work="$1" gateway="$2" apim="$3" environment_domain="$4"
-  local token cert key body status response message_id partition application partner_role header
-  local wrong_ca wrong_cert wrong_key direct_status
+  local token cert key body response status message_id partition application partner_role header
+  local wrong_ca wrong_cert wrong_key detail passed
   CP_PARTNER_CHECK_FAILED=false
   partition="${CP_PARTNER_PARTITIONS[0]}"
   application="${CP_PARTNER_APPLICATIONS[0]}"
@@ -179,42 +222,37 @@ cp_partner_checks() {
   cert="$work/client-0.crt"
   key="$work/client-0.key"
   body="$work/sample-report.json"
+  response="$work/response.body"
   jq -cn '{type:"sample-report",references:["test-reference"],text:"Partner test message"}' >"$body"
   cp_partner_token "$application" "$partner_role" "$CP_PARTNER_KEY_FILE" "$token"
   cp_partner_auth_header "$token" "$header"
-  response="$work/response.json"
-  status="$(curl --silent --show-error --connect-timeout 5 --max-time 15 \
-    --output "$response" --write-out '%{http_code}' \
-    --cacert "$work/gateway.crt" --cert "$cert" --key "$key" \
+
+  passed=false
+  status="$(cp_partner_request "$response" --cacert "$work/gateway.crt" --cert "$cert" --key "$key" \
     --header "@$header" --header 'Content-Type: application/json' \
-    --data-binary "@$body" "https://$gateway/partner/v1/messages" 2>/dev/null || echo 000)"
-  local partner_call_passed=false
+    --data-binary "@$body" "https://$gateway/partner/v1/messages")"
+  detail="submit $status, $(cp_partner_responder "$response")"
   if [ "$status" = 202 ]; then
-    message_id="$(jq -er '.messageId' "$response" 2>/dev/null || true)"
-    status=000
-    [ -z "$message_id" ] || status="$(curl --silent --show-error --connect-timeout 5 \
-      --max-time 15 --output /dev/null \
-      --write-out '%{http_code}' --cacert "$work/gateway.crt" --cert "$cert" --key "$key" \
-      --header "@$header" \
-      "https://$gateway/partner/v1/messages/$message_id" 2>/dev/null || echo 000)"
-    [ "$status" = 200 ] && partner_call_passed=true
+    message_id="$(jq -er '.messageId | select(type == "string" and test("^[A-Za-z0-9._:-]{1,128}$"))' \
+      "$response" 2>/dev/null || true)"
+    if [ -n "$message_id" ]; then
+      status="$(cp_partner_request "$response" --cacert "$work/gateway.crt" --cert "$cert" \
+        --key "$key" --header "@$header" "https://$gateway/partner/v1/messages/$message_id")"
+      detail="$detail; status $status, $(cp_partner_responder "$response")"
+      [ "$status" = 200 ] && passed=true
+    else
+      detail="$detail; no message ID"
+    fi
   fi
-  if [ "$partner_call_passed" = true ]; then
-    printf 'partner call\tpassed\n'
-  else
-    printf 'partner call\tfailed\n'
-    CP_PARTNER_CHECK_FAILED=true
-  fi
-  status="$(curl --silent --show-error --connect-timeout 5 --max-time 15 \
-    --output /dev/null --write-out '%{http_code}' \
-    --cacert "$work/gateway.crt" --header "@$header" \
+  cp_partner_result 'partner call' "$passed" "$detail"
+
+  status="$(cp_partner_request "$response" --cacert "$work/gateway.crt" --header "@$header" \
     --header 'Content-Type: application/json' --data-binary "@$body" \
-    "https://$gateway/partner/v1/messages" 2>/dev/null || echo 000)"
-  if [ "$status" = 000 ] || [ "$status" = 400 ]; then
-    printf 'no client certificate\tpassed\n'
-  else
-    printf 'no client certificate\tfailed\n'; CP_PARTNER_CHECK_FAILED=true
-  fi
+    "https://$gateway/partner/v1/messages")"
+  passed=false
+  { [ "$status" = 000 ] || [ "$status" = 400 ]; } && passed=true
+  cp_partner_result 'no client certificate' "$passed" "$status, $(cp_partner_responder "$response")"
+
   wrong_ca="$work/wrong-ca.crt"
   wrong_cert="$work/wrong-client.crt"; wrong_key="$work/wrong-client.key"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$work/wrong-ca.key" \
@@ -223,41 +261,32 @@ cp_partner_checks() {
     -subj '/CN=wrong partner' 2>/dev/null
   openssl x509 -req -in "$work/wrong.csr" -CA "$wrong_ca" -CAkey "$work/wrong-ca.key" \
     -CAcreateserial -days 1 -out "$wrong_cert" 2>/dev/null
-  status="$(curl --silent --show-error --connect-timeout 5 --max-time 15 \
-    --output /dev/null --write-out '%{http_code}' \
-    --cacert "$work/gateway.crt" --cert "$wrong_cert" --key "$wrong_key" \
-    --header "@$header" --header 'Content-Type: application/json' \
-    --data-binary "@$body" "https://$gateway/partner/v1/messages" 2>/dev/null || echo 000)"
-  if [ "$status" = 000 ] || [ "$status" = 400 ]; then
-    printf 'wrong certificate\tpassed\n'
-  else
-    printf 'wrong certificate\tfailed\n'; CP_PARTNER_CHECK_FAILED=true
-  fi
+  status="$(cp_partner_request "$response" --cacert "$work/gateway.crt" --cert "$wrong_cert" \
+    --key "$wrong_key" --header "@$header" --header 'Content-Type: application/json' \
+    --data-binary "@$body" "https://$gateway/partner/v1/messages")"
+  passed=false
+  { [ "$status" = 000 ] || [ "$status" = 400 ]; } && passed=true
+  cp_partner_result 'wrong certificate' "$passed" "$status, $(cp_partner_responder "$response")"
+
   cp_partner_token '00000000-0000-4000-8000-000000000000' "$partner_role" \
     "$CP_PARTNER_KEY_FILE" "$work/other.jwt"
   cp_partner_auth_header "$work/other.jwt" "$header"
-  status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-    --cacert "$work/gateway.crt" --cert "$cert" --key "$key" \
-    --header "@$header" \
-    --header 'Content-Type: application/json' --data-binary "@$body" \
-    "https://$gateway/partner/v1/messages" 2>/dev/null || echo 000)"
-  if [ "$status" = 401 ] || [ "$status" = 403 ]; then
-    printf 'token of another partner\tpassed\n'
-  else
-    printf 'token of another partner\tfailed\n'; CP_PARTNER_CHECK_FAILED=true
-  fi
-  direct_status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-    --connect-timeout 5 --max-time 15 "https://$apim/partner/v1/messages" 2>/dev/null || echo 000)"
-  if [ "$direct_status" = 000 ] || [ "$direct_status" = 403 ]; then
-    printf 'direct API Management\tpassed\n'
-  else
-    printf 'direct API Management\tfailed\n'; CP_PARTNER_CHECK_FAILED=true
-  fi
-  if ! curl --silent --show-error --connect-timeout 5 --max-time 15 \
-    "https://partner-exchange.$environment_domain/healthz" >/dev/null 2>&1; then
-    printf 'direct partner-exchange\tpassed\n'
-  else
-    printf 'direct partner-exchange\tfailed\n'; CP_PARTNER_CHECK_FAILED=true
-  fi
+  status="$(cp_partner_request "$response" --cacert "$work/gateway.crt" --cert "$cert" \
+    --key "$key" --header "@$header" --header 'Content-Type: application/json' \
+    --data-binary "@$body" "https://$gateway/partner/v1/messages")"
+  passed=false
+  { [ "$status" = 401 ] || [ "$status" = 403 ]; } && passed=true
+  cp_partner_result 'token of another partner' "$passed" "$status, $(cp_partner_responder "$response")"
+
+  status="$(cp_partner_request "$response" "https://$apim/partner/v1/messages")"
+  passed=false
+  { [ "$status" = 000 ] || [ "$status" = 403 ]; } && passed=true
+  cp_partner_result 'direct API Management' "$passed" "$status, $(cp_partner_responder "$response")"
+
+  status="$(cp_partner_request "$response" "https://partner-exchange.$environment_domain/healthz")"
+  passed=false
+  [ "$status" = 000 ] && passed=true
+  cp_partner_result 'direct partner-exchange' "$passed" "$status"
+  rm -f "$response"
   [ "$CP_PARTNER_CHECK_FAILED" = false ]
 }
