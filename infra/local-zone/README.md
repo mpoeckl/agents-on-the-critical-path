@@ -134,11 +134,12 @@ available there.
 
 ## Site adapters
 
-The cloud adapter from M6-13 deploys this module with each Tier A run and
-supplies the run's site contract, namespaces, extension versions, workspace,
-repositories, public keys and tags. It uses the same module as Azure Local.
-The azure-local adapter from M6-15 builds against this module and supplies its
-own contract and deployment parameters. Neither adapter changes the shared
+The cloud adapter in [`infra/sites/cloud`](../sites/cloud/README.md) deploys
+this module with each Tier A run and supplies the run's site contract,
+namespaces, extension versions, workspace, repositories, public keys and tags.
+It uses the same module as Azure Local. The Azure Local adapter in
+[`infra/sites/azure-local`](../sites/azure-local/README.md) builds against this
+module and supplies its own contract and deployment parameters. Neither adapter changes the shared
 workload or platform manifests.
 
 See [deployment and operations](../../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone),

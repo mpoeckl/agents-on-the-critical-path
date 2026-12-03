@@ -50,7 +50,8 @@ var allowedFqdns = [
   'azure.archive.ubuntu.com'
   'security.ubuntu.com'
   'packages.microsoft.com'
-  // https://huggingface.co/docs/hub/datasets-downloading#firewall-and-proxy-configuration
+  // https://huggingface.co/docs/hub/models-downloading#downloading-behind-a-proxy-or-firewall
+  // cas-bridge.xethub.hf.co serves the downloads of clients without the Xet protocol, such as fetch.py:
   // https://discuss.huggingface.co/t/how-to-get-a-list-of-all-huggingface-download-redirections-to-whitelist/30486/16
   'huggingface.co'
   'cas-bridge.xethub.hf.co'
