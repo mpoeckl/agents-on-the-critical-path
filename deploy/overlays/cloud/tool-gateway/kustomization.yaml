@@ -20,5 +20,7 @@ patches:
             env:
             - name: DEPLOYMENT_ENVIRONMENT
               value: tier-a
+            - name: MODEL_ENVIRONMENT
+              value: tier-a
             - name: RUN_TOKEN_ENVIRONMENT
               value: tier-a

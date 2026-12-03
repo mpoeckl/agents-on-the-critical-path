@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CLOUD = ROOT / "infra/cloud-zone"
 UP = ROOT / "scripts/azure-ops.d/cloud-zone-up.sh"
 DOWN = ROOT / "scripts/azure-ops.d/cloud-zone-down.sh"
+SMOKE = ROOT / "scripts/azure-ops.d/cloud-smoke.sh"
 ZONES = {
     "privatelink.database.windows.net",
     "privatelink.blob.core.windows.net",
@@ -370,6 +371,8 @@ case "$1 $2 $3" in
       if [ "$name" = "cp-platform" ]; then printf '%s\\n' "${AZ_PLATFORM_STATE:-Succeeded}"
       else printf '%s\\n' "${AZ_CLOUD_STATE:-Succeeded}"; fi
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
+    elif [ "$query" = "outputs.openAiAccountName.value" ]; then printf '%s\\n' '"oai-cp-test"'
+    elif [ "$query" = "outputs.openAiDeploymentName.value" ]; then printf '%s\\n' '"gpt-5.4-mini"'
     elif [ "$query" = "outputs.platformVnetId.value" ]; then printf '%s\\n' '"<platform-vnet>"'
     elif [ "$query" = "outputs.keyVaultId.value" ]; then
       key_vault_id='"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-test/'
@@ -383,6 +386,8 @@ case "$1 $2 $3" in
       printf '%s\\n' '"privatelink.cognitiveservices.azure.com":"<safety-zone>",'
       printf '%s\\n' '"privatelink.azure-api.net":"<apim-zone>"}'
     elif [ "$query" = "outputs.logAnalyticsWorkspaceId.value" ]; then printf '%s\\n' '"<workspace>"'
+    elif [ "$query" = "outputs.logAnalyticsCustomerId.value" ]; then
+      printf '%s\\n' '"<workspace-id>"'
     elif [ "$query" = "outputs.serviceBusHost.value" ]; then printf '%s\\n' '"sb.example.test"'
     elif [ "$query" = "outputs.queueIds.value" ]; then printf '%s\\n' '{"l2c-example":"<queue>"}'
     elif [ "$query" = "outputs.registryId.value" ]; then printf '%s\\n' '"<registry>"'
@@ -455,6 +460,10 @@ case "$1 $2 $3" in
     ;;
   "containerapp job start") printf '%s\\n' 'execution-1' ;;
   "containerapp job execution") printf '%s\\n' "${AZ_EXECUTION_STATUS:-Succeeded}" ;;
+  "cognitiveservices account deployment")
+    printf '%s\\n' '{"modelName":"gpt-5.4-mini","modelVersion":"2026-03-17",'
+    printf '%s\\n' '"provisioningState":"Succeeded"}'
+    ;;
   "containerapp job logs")
     printf '%s\\n' 'failed:provisioning step=connection error=RuntimeError'
     ;;
@@ -729,6 +738,62 @@ def test_cloud_zone_down_deletes_and_detects_remaining_resources(
     assert failed.returncode == 1
     assert "Remaining cloud-zone resource: Example/resource leftover" in failed.stdout
     assert "unrelated" not in failed.stdout
+
+
+def test_cloud_smoke_starts_waits_and_prints_deployment_table(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    result = run_command(SMOKE, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Model smoke job" in result.stdout
+    assert "Model deployment" in result.stdout
+    assert "Succeeded" in result.stdout
+    assert "gpt-5.4-mini 2026-03-17" in result.stdout
+    assert "<workspace-id>" not in result.stdout
+    assert "oai-cp-test" not in result.stdout
+    assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, flags=re.IGNORECASE)
+    text = log.read_text(encoding="utf-8")
+    assert "containerapp job start --name cp-model-smoke" in text
+    assert "containerapp job execution show" in text
+    assert "outputs.openAiAccountName.value" in text
+    assert "outputs.openAiDeploymentName.value" in text
+    assert "cognitiveservices account deployment show" in text
+    assert "monitor log-analytics query" not in text
+
+
+@pytest.mark.parametrize(("status", "expected_code"), [("Failed", 1), ("Succeeded", 0)])
+def test_cloud_smoke_exit_matches_execution_status(
+    fake_az: tuple[dict[str, str], Path], status: str, expected_code: int
+) -> None:
+    env, _ = fake_az
+    env["AZ_EXECUTION_STATUS"] = status
+    result = run_command(SMOKE, env)
+    assert result.returncode == expected_code, result.stdout + result.stderr
+
+
+def test_cloud_smoke_timeout_has_failed_exit_without_waiting(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_EXECUTION_STATUS"] = "Running"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; wait_for_execution() { return 1; }; main',
+            "cloud-smoke",
+            str(SMOKE),
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+    assert result.returncode == 1
+    assert "Model smoke job" in result.stdout
+    assert "Running" in result.stdout
 
 
 def test_cloud_zone_up_lists_resources_of_its_generation(

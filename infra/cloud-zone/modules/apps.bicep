@@ -15,6 +15,7 @@ param sqlServerFqdn string
 param sqlDatabaseName string
 param serviceBusHost string
 param cloudModelEnvironment string
+param openAiEndpoint string
 param contentSafetyEndpoint string
 param notificationLinkBase string
 param deployPartnerPath bool
@@ -37,11 +38,14 @@ var validatedImages = empty(images) && !deployApps ? noImages : {
   'notification-service': imageValid('notification-service', registryLoginServer, images) ? images['notification-service'] : fail('Invalid notification-service image digest.')
   'partner-exchange': imageValid('partner-exchange', registryLoginServer, images) ? images['partner-exchange'] : fail('Invalid partner-exchange image digest.')
 }
+var workflowHostIdentityId = unitIdentities['workflow-host'].id
 
 var catalogue = loadTextContent('../../../config/exchange/message-types.yaml')
 var partners = loadTextContent('../../../config/exchange/partners.yaml')
 var model = loadTextContent('../../../config/models/cloud-inner-loop.yaml')
+var tierAModel = loadTextContent('../../../config/models/cloud-tier-a.yaml')
 var chatProfile = loadTextContent('../../../config/models/profiles/chat-tools-structured-v1.yaml')
+var chatCompletionProfile = loadTextContent('../../../config/models/profiles/chat-tools-structured-completion-v1.yaml')
 var embeddingsProfile = loadTextContent('../../../config/models/profiles/embeddings-v1.yaml')
 var agent = loadTextContent('../../../config/agents/hello-intake-1.yaml')
 var prompt = loadTextContent('../../../config/agents/prompts/hello-intake-v1.txt')
@@ -52,18 +56,27 @@ var workers = [
     secrets: [
       { name: 'exchange-message-types-yaml', value: catalogue }
       { name: 'models-cloud-inner-loop-yaml', value: model }
+      { name: 'models-cloud-tier-a-yaml', value: tierAModel }
       { name: 'models-profiles-chat-tools-structured-v1-yaml', value: chatProfile }
+      { name: 'models-profiles-chat-tools-structured-completion-v1-yaml', value: chatCompletionProfile }
       { name: 'models-profiles-embeddings-v1-yaml', value: embeddingsProfile }
       { name: 'agents-hello-intake-1-yaml', value: agent }
       { name: 'agents-prompts-hello-intake-v1-txt', value: prompt }
     ]
     volumes: [
       { name: 'exchange', secrets: [{ secretRef: 'exchange-message-types-yaml', path: 'message-types.yaml' }] }
-      { name: 'models', secrets: [{ secretRef: 'models-cloud-inner-loop-yaml', path: 'cloud-inner-loop.yaml' }] }
+      {
+        name: 'models'
+        secrets: [
+          { secretRef: 'models-cloud-inner-loop-yaml', path: 'cloud-inner-loop.yaml' }
+          { secretRef: 'models-cloud-tier-a-yaml', path: 'cloud-tier-a.yaml' }
+        ]
+      }
       {
         name: 'profiles'
         secrets: [
           { secretRef: 'models-profiles-chat-tools-structured-v1-yaml', path: 'chat-tools-structured-v1.yaml' }
+          { secretRef: 'models-profiles-chat-tools-structured-completion-v1-yaml', path: 'chat-tools-structured-completion-v1.yaml' }
           { secretRef: 'models-profiles-embeddings-v1-yaml', path: 'embeddings-v1.yaml' }
         ]
       }
@@ -80,6 +93,8 @@ var workers = [
     extraEnvironment: [
       { name: 'ZONE', value: 'cloud' }
       { name: 'MODEL_ENVIRONMENT', value: cloudModelEnvironment }
+      { name: 'MODEL_ENDPOINT_EXTRACTION', value: '${openAiEndpoint}openai/v1' }
+      { name: 'MODEL_CLIENT_ID', value: unitIdentities['workflow-host'].clientId }
       { name: 'SCREENING', value: 'prompt-shields' }
       { name: 'CONTENT_SAFETY_ENDPOINT', value: contentSafetyEndpoint }
       { name: 'SCREENING_CLIENT_ID', value: unitIdentities['workflow-host'].clientId }
@@ -262,6 +277,54 @@ resource provisioning 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
               name: 'PROVISIONING_ADMIN_CONNECTION_STRING'
               value: 'Server=tcp:${sqlServerFqdn},1433;Database=${sqlDatabaseName};Encrypt=yes;Authentication=ActiveDirectoryMSI;UID=${sqlAdminClientId}'
             }
+            { name: 'OTEL_SDK_DISABLED', value: 'true' }
+          ]
+        }
+      ]
+    }
+  }
+
+}
+
+resource modelSmoke 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
+  name: '${namePrefix}-model-smoke'
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${workflowHostIdentityId}': {}
+    }
+  }
+  properties: {
+    environmentId: resourceId('Microsoft.App/managedEnvironments', environmentName)
+    workloadProfileName: 'Consumption'
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 300
+      replicaRetryLimit: 0
+      manualTriggerConfig: { replicaCompletionCount: 1, parallelism: 1 }
+      registries: [{ server: registryLoginServer, identity: workflowHostIdentityId }]
+      secrets: workers[0].secrets
+    }
+    template: {
+      volumes: [for volume in workers[0].volumes: {
+        name: volume.name
+        storageType: 'Secret'
+        secrets: volume.secrets
+      }]
+      containers: [
+        {
+          name: 'model-smoke'
+          image: validatedImages['workflow-host']
+          command: ['python', '-m', 'critical_path.models.smoke', '--zone', 'cloud']
+          resources: { cpu: json('0.5'), memory: '1Gi' }
+          volumeMounts: workers[0].mounts
+          env: [
+            { name: 'CONFIG_DIRECTORY', value: '/app/config' }
+            { name: 'MODEL_ENVIRONMENT', value: 'tier-a' }
+            { name: 'MODEL_ENDPOINT_EXTRACTION', value: '${openAiEndpoint}openai/v1' }
+            { name: 'MODEL_CLIENT_ID', value: unitIdentities['workflow-host'].clientId }
             { name: 'OTEL_SDK_DISABLED', value: 'true' }
           ]
         }

@@ -537,7 +537,7 @@ def execute_run(
                         evidence_hashes=(interaction_hash,),
                         versions=versions,
                     )
-                    if failure is None and result["model"] != self.role.model:
+                    if failure is None and result["model"] != self.role.reported_model:
                         audit(cursor, "model.changed", "model-changed", versions=versions)
                     connection.commit()
                 except BaseException:

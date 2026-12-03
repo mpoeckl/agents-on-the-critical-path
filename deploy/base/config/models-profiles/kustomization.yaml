@@ -7,4 +7,5 @@ configMapGenerator:
   - name: config-models-profiles
     files:
       - ../../../../config/models/profiles/chat-tools-structured-v1.yaml
+      - ../../../../config/models/profiles/chat-tools-structured-completion-v1.yaml
       - ../../../../config/models/profiles/embeddings-v1.yaml

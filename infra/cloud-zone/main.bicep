@@ -239,6 +239,7 @@ module apps 'modules/apps.bicep' = {
     sqlDatabaseName: data.outputs.sqlDatabaseName
     serviceBusHost: serviceBusHost
     cloudModelEnvironment: cloudModelEnvironment
+    openAiEndpoint: ai.outputs.openAiEndpoint
     contentSafetyEndpoint: ai.outputs.contentSafetyEndpoint
     notificationLinkBase: notificationLinkBase
     deployPartnerPath: deployPartnerPath

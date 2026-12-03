@@ -1,16 +1,20 @@
 """OpenAI-compatible model clients from sections 4.10, 4.12 and 15.4."""
 
 import math
+import os
+import ssl
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import httpx
+from azure.identity import ManagedIdentityCredential
 from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 from opentelemetry import trace
 
@@ -83,6 +87,35 @@ class ModelCallError(ContentFreeError):  # noqa: N818
         super().__init__(code)
 
 
+class ManagedIdentityAuth(httpx.Auth):
+    """Attach a cached Azure Cognitive Services token under section 9.2."""
+
+    def __init__(self, client_id: str) -> None:
+        self._credential = ManagedIdentityCredential(client_id=client_id)
+        self._token: str | None = None
+        self._expires_on = 0.0
+        self._lock = threading.Lock()
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        """Refresh the managed-identity token five minutes before expiry."""
+        try:
+            with self._lock:
+                if self._token is None or self._expires_on <= time.time() + 300:
+                    token = self._credential.get_token(
+                        "https://cognitiveservices.azure.com/.default"
+                    )
+                    self._token = token.token
+                    self._expires_on = token.expires_on
+                request.headers["Authorization"] = "Bearer " + self._token
+        except Exception:
+            raise ContentFreeError("model-unavailable") from None
+        yield request
+
+    def close(self) -> None:
+        """Close the credential session with its owning model client."""
+        self._credential.close()
+
+
 @dataclass(frozen=True)
 class ModelResponse:
     """One chat completion and endpoint token usage under section 4.10."""
@@ -105,16 +138,20 @@ class ChatModel:
         client: OpenAI,
         *,
         owns_client: bool,
+        auth: httpx.Auth | None,
     ) -> None:
         self._role = role
         self._profile = profile
         self._client = client
         self._owns_client = owns_client
+        self._auth = auth
 
     def close(self) -> None:
         """Close the SDK transport only when this model created it."""
         if self._owns_client:
             self._client.close()
+        if isinstance(self._auth, ManagedIdentityAuth):
+            self._auth.close()
 
     def complete(
         self,
@@ -282,16 +319,21 @@ class EmbeddingModel:
         client: OpenAI,
         *,
         owns_client: bool,
+        auth: httpx.Auth | None,
     ) -> None:
         self._role = role
         self._profile = profile
         self._client = client
         self._owns_client = owns_client
+        self._auth = auth
+        self.reported_model = role.reported_model
 
     def close(self) -> None:
         """Close the SDK transport only when this model created it."""
         if self._owns_client:
             self._client.close()
+        if isinstance(self._auth, ManagedIdentityAuth):
+            self._auth.close()
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         """Embed bounded text and emit content-free telemetry, section 6.7."""
@@ -348,6 +390,7 @@ class EmbeddingModel:
             _usage(response, "prompt_tokens"),
             0,
         )
+        self.reported_model = getattr(response, "model", None) or self._role.model
         try:
             vectors = [item.embedding for item in response.data]
             if len(vectors) != len(texts) or any(
@@ -366,13 +409,15 @@ def create_chat_model(
     profile: ClientProfile,
     *,
     token_path: str | Path | None = None,
+    ca_file: str | Path | None = None,
+    client_id: str | None = None,
     http_client: httpx.Client | None = None,
 ) -> ChatModel:
     """Create a chat client for a configured role under sections 4.10 and 15.4."""
     if role.profile != profile.name or profile.operation != "chat-tools-structured":
         raise ValueError("Model role and client profile do not match")
-    client, owns = _openai_client(role, token_path, http_client)
-    return ChatModel(role, profile, client, owns_client=owns)
+    client, owns, auth = _openai_client(role, token_path, ca_file, client_id, http_client)
+    return ChatModel(role, profile, client, owns_client=owns, auth=auth)
 
 
 def create_embedding_model(
@@ -380,29 +425,41 @@ def create_embedding_model(
     profile: ClientProfile,
     *,
     token_path: str | Path | None = None,
+    ca_file: str | Path | None = None,
+    client_id: str | None = None,
     http_client: httpx.Client | None = None,
 ) -> EmbeddingModel:
     """Create an embeddings client for a configured role under sections 4.10 and 15.4."""
     if role.profile != profile.name or profile.operation != "embeddings" or role.dimensions is None:
         raise ValueError("Model role and client profile do not match")
-    client, owns = _openai_client(role, token_path, http_client)
-    return EmbeddingModel(role, profile, client, owns_client=owns)
+    client, owns, auth = _openai_client(role, token_path, ca_file, client_id, http_client)
+    return EmbeddingModel(role, profile, client, owns_client=owns, auth=auth)
 
 
 def _openai_client(
     role: ModelRole,
     token_path: str | Path | None,
+    ca_file: str | Path | None,
+    client_id: str | None,
     http_client: httpx.Client | None,
-) -> tuple[OpenAI, bool]:
-    auth = None
+) -> tuple[OpenAI, bool, httpx.Auth | None]:
+    auth: httpx.Auth | None = None
     if role.authentication == "service-account-token":
         if token_path is None:
             raise ValueError("An audience-bound model token path is required")
         auth = ProjectedTokenAuth(token_path)
+    elif role.authentication == "managed-identity":
+        if not client_id:
+            raise ValueError("A managed-identity client ID is required")
+        auth = ManagedIdentityAuth(client_id)
     owns_http_client = http_client is None
     if http_client is None:
+        verify: ssl.SSLContext | bool = (
+            ssl.create_default_context(cafile=str(ca_file)) if ca_file is not None else True
+        )
         http_client = httpx.Client(
             auth=auth,
+            verify=verify,
             follow_redirects=False,
             trust_env=False,
         )
@@ -416,7 +473,22 @@ def _openai_client(
         timeout=role.timeout_seconds,
         http_client=http_client,
     )
-    return sdk_client, owns_http_client
+    return sdk_client, owns_http_client, auth
+
+
+class ModelClientSettings(TypedDict):
+    token_path: str | None
+    ca_file: str | None
+    client_id: str | None
+
+
+def model_settings_from_environment() -> ModelClientSettings:
+    """Return model client settings under section 13.2."""
+    return {
+        "token_path": os.environ.get("MODEL_TOKEN_FILE"),
+        "ca_file": os.environ.get("MODEL_CA_FILE"),
+        "client_id": os.environ.get("MODEL_CLIENT_ID"),
+    }
 
 
 def _status_error(error: APIStatusError) -> ModelCallError:

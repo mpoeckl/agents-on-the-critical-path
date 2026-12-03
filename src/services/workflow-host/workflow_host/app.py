@@ -34,6 +34,7 @@ from critical_path.models import (
     create_chat_model,
     load_model_roles,
     load_profiles,
+    model_settings_from_environment,
 )
 from critical_path.rules.releases import RuleSetRelease, load_rule_sets
 from critical_path.service import create_app
@@ -123,7 +124,7 @@ def _load_configuration() -> tuple[
                 check_schema(declaration["function"]["parameters"], profile)
             if role.name not in model_clients:
                 model_clients[role.name] = (
-                    create_chat_model(role, profile, token_path=os.environ.get("MODEL_TOKEN_FILE")),
+                    create_chat_model(role, profile, **model_settings_from_environment()),
                     role,
                 )
         return (

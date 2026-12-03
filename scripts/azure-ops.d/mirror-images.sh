@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Usage: /azure mirror-images
+# Imports the pinned site images and charts into the private platform registry
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+started_machine=false
+machine=""
+
+cleanup() {
+  local status="$?"
+  trap - EXIT
+  if [ "$started_machine" = true ]; then
+    if ! timeout 180 az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine" \
+      --output none --only-show-errors >/dev/null 2>&1; then
+      echo "Could not deallocate the build machine." >&2
+      status=1
+    fi
+  fi
+  exit "$status"
+}
+
+read_mirrors() {
+  python3 - "$root/infra/bom.yaml" <<'PY'
+import json
+import re
+import sys
+
+try:
+    lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+    start = lines.index("thirdParty:") + 1
+    entries = []
+    entry = None
+    for line in lines[start:]:
+        if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*:", line):
+            break
+        if line.startswith("  - name: "):
+            entry = {"name": line[10:]}
+            entries.append(entry)
+        elif re.fullmatch(r"      - tier-[0abc]", line):
+            continue
+        else:
+            match = re.fullmatch(r"    ([A-Za-z]+): ?(.*)", line)
+            if not match or entry is None or match[1] in entry:
+                raise ValueError()
+            entry[match[1]] = match[2]
+    else:
+        raise ValueError()
+    result = []
+    seen = set()
+    for entry in entries:
+        if "mirror" not in entry:
+            continue
+        mirror, source, digest = entry["mirror"], entry["source"], entry["digest"]
+        if not re.fullmatch(r"thirdparty/[a-z0-9][a-z0-9._/-]*", mirror):
+            raise ValueError()
+        if mirror in seen or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            raise ValueError()
+        seen.add(mirror)
+        source = source.removeprefix("oci://")
+        match = re.fullmatch(
+            r"([a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]+)?/"
+            r"[a-z0-9]+(?:[._/-][a-z0-9]+)*)(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?",
+            source,
+        )
+        if not match:
+            raise ValueError()
+        result.append({"mirror": mirror, "source": match[1], "digest": digest})
+    if not result:
+        raise ValueError()
+    print(json.dumps(result, separators=(",", ":")))
+except (OSError, ValueError, KeyError):
+    print("Invalid third-party bill of materials.", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+main() {
+  [ "$#" -eq 0 ] || cp_fail "Usage: /azure mirror-images"
+  cp_init
+  cp_deadline 90
+  local entries outputs registry client state remaining payload result response index count
+  local mirror source digest status rows="" failed=false
+  entries="$(read_mirrors)" || return 1
+  remaining="$(cp_remaining)"
+  outputs="$(timeout "$remaining" az stack group show --name cp-platform \
+    --resource-group "$RG_PLATFORM" --query outputs -o json --only-show-errors 2>/dev/null)" ||
+    cp_fail "Could not read platform outputs."
+  registry="$(jq -er '.registryLoginServer.value | strings' <<<"$outputs")" ||
+    cp_fail "The registry login server is missing."
+  client="$(jq -er '.buildIdentityClientId.value | strings' <<<"$outputs")" ||
+    cp_fail "The build identity is missing."
+  machine="$(jq -er '.buildMachineName.value | strings' <<<"$outputs")" ||
+    cp_fail "The build machine is missing."
+  if ! [[ "$registry" =~ ^[a-z0-9]+\.azurecr\.io$ ]] ||
+    ! [[ "$client" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
+    ! [[ "$machine" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$ ]]; then
+    cp_fail "Invalid platform outputs."
+  fi
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || cp_fail "The mirror deadline expired."
+  state="$(timeout "$remaining" az vm get-instance-view --resource-group "$RG_PLATFORM" \
+    --name "$machine" --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+    -o tsv --only-show-errors 2>/dev/null)" || cp_fail "Could not read build machine state."
+  trap cleanup EXIT
+  case "$state" in
+    PowerState/deallocated)
+      started_machine=true
+      remaining="$(cp_remaining)"
+      (( remaining > 0 )) || cp_fail "The mirror deadline expired."
+      timeout "$remaining" az vm start --resource-group "$RG_PLATFORM" --name "$machine" \
+        --output none --only-show-errors >/dev/null 2>&1 || cp_fail "Could not start build machine."
+      ;;
+    PowerState/running) ;;
+    *) cp_fail "The build machine power state is unavailable." ;;
+  esac
+  payload="$(printf '%s' "$entries" | base64 -w 0)"
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || cp_fail "The mirror deadline expired."
+  # The script is passed literally to Run Command, not expanded on the runner.
+  # shellcheck disable=SC2016
+  response="$(timeout "$remaining" az vm run-command invoke --resource-group "$RG_PLATFORM" \
+    --name "$machine" --command-id RunShellScript --scripts '
+python3 - "$1" "$2" "$3" <<'"'"'PY'"'"'
+import base64
+import json
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+try:
+    server, client, payload = sys.argv[1:]
+    entries = json.loads(base64.b64decode(payload))
+    no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    query = urllib.parse.urlencode({"api-version": "2018-02-01",
+                                    "resource": "https://containerregistry.azure.net",
+                                    "client_id": client})
+    request = urllib.request.Request("http://169.254.169.254/metadata/identity/oauth2/token?" + query,
+                                     headers={"Metadata": "true"})
+    with no_proxy.open(request, timeout=15) as response:
+        access = json.load(response)["access_token"]
+    claims = access.split(".")[1]
+    tenant = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["tid"]
+    if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", tenant):
+        raise ValueError()
+    def post(path, values):
+        data = urllib.parse.urlencode(values).encode()
+        with no_proxy.open("https://" + server + path, data=data, timeout=30) as response:
+            return json.load(response)
+    refresh = post("/oauth2/exchange", {"grant_type": "access_token",
+                   "service": server, "tenant": tenant, "access_token": access})["refresh_token"]
+    statuses = []
+    for entry in entries:
+        try:
+            token = post("/oauth2/token", {"grant_type": "refresh_token", "service": server,
+                         "scope": "repository:" + entry["mirror"] + ":pull",
+                         "refresh_token": refresh})["access_token"]
+            request = urllib.request.Request(
+                "https://" + server + "/v2/" + entry["mirror"] + "/manifests/" + entry["digest"],
+                headers={"Authorization": "Bearer " + token,
+                         "Accept": "application/vnd.oci.image.index.v1+json, "
+                                   "application/vnd.oci.image.manifest.v1+json, "
+                                   "application/vnd.docker.distribution.manifest.list.v2+json, "
+                                   "application/vnd.docker.distribution.manifest.v2+json"},
+                method="HEAD")
+            try:
+                with no_proxy.open(request, timeout=30) as response:
+                    statuses.append("present" if response.status == 200 else "failed")
+            except urllib.error.HTTPError as error:
+                statuses.append("absent" if error.code == 404 else "failed")
+        except Exception:
+            statuses.append("failed")
+    print("MIRROR_RESULT=" + json.dumps(statuses, separators=(",", ":")))
+except Exception:
+    print("MIRROR_ERROR")
+    sys.exit(1)
+PY
+' --parameters "arg1=$registry" "arg2=$client" "arg3=$payload" \
+    -o json --only-show-errors 2>/dev/null)" || cp_fail "Private registry check failed."
+  result="$(jq -r '.value[]?.message // empty' <<<"$response" |
+    sed -n 's/^MIRROR_RESULT=//p')" || cp_fail "Private registry check failed."
+  count="$(jq 'length' <<<"$entries")"
+  jq -e --argjson count "$count" 'type == "array" and length == $count and
+    all(.[]; . == "present" or . == "absent" or . == "failed")' \
+    <<<"$result" >/dev/null 2>&1 || cp_fail "Private registry check returned an invalid result."
+  for ((index = 0; index < count; index++)); do
+    mirror="$(jq -r ".[$index].mirror" <<<"$entries")"
+    source="$(jq -r ".[$index].source" <<<"$entries")"
+    digest="$(jq -r ".[$index].digest" <<<"$entries")"
+    status="$(jq -r ".[$index]" <<<"$result")"
+    if [ "$status" = absent ]; then
+      remaining="$(cp_remaining)"
+      if (( remaining > 0 )) && timeout "$remaining" az acr import --name "${registry%%.*}" \
+        --resource-group "$RG_PLATFORM" --source "$source@$digest" --repository "$mirror" \
+        --output none --only-show-errors >/dev/null 2>&1; then
+        status=imported
+      else
+        status=failed
+      fi
+    fi
+    [ "$status" != failed ] || failed=true
+    rows+="${mirror}"$'\t'"${status}"$'\n'
+  done
+  printf '%s' "$rows" | cp_table "Repository" "Status"
+  [ "$failed" = false ]
+}
+
+main "$@"

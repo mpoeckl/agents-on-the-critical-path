@@ -294,6 +294,7 @@ def test_platform_service_resources_and_outputs_are_configured() -> None:
         "buildIdentityId",
         "buildIdentityPrincipalId",
         "buildIdentityClientId",
+        "buildMachineName",
         "releaseSigningKeyName",
         "platformSigningKeyName",
     } <= set(outputs)
@@ -332,6 +333,8 @@ case "$1 $2 $3" in
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
     esac
     ;;
+  "vm get-instance-view "*) printf '%s\\n' "PowerState/running" ;;
+  "vm deallocate "*) exit 0 ;;
   "resource show "*)
     if [ "$AZ_SECRET_STATE" = "missing" ]; then
       printf '%s\\n' "ResourceNotFound" >&2
@@ -359,8 +362,21 @@ esac
     az.chmod(0o755)
     bicep = tmp_path / "bicep"
     bicep.write_text(
-        """#!/usr/bin/env bash
-printf '%s\\n' '{"parametersJson":"{}"}'
+        """#!/usr/bin/env python3
+import json
+
+parameters = {
+    "parameters": {
+        "buildMachineSize": {"value": "Standard_D4s_v6"},
+        "buildMachineImage": {"value": {
+            "publisher": "Canonical",
+            "offer": "ubuntu-24_04-lts",
+            "sku": "server",
+            "version": "24.04.202411150",
+        }},
+    }
+}
+print(json.dumps({"parametersJson": json.dumps(parameters)}))
 """,
         encoding="utf-8",
     )
@@ -383,6 +399,7 @@ printf '%s\\n' '{"parametersJson":"{}"}'
                 },
                 "registryLoginServer": {"value": "crcpabc12345.azurecr.io"},
                 "pullTokenName": {"value": "site-pull"},
+                "buildMachineName": {"value": "vm-cp-build"},
             }
         ),
         "AZ_SECRET_STATE": "",
