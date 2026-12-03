@@ -168,27 +168,24 @@ def test_fidelity_edge_template_is_conditional_and_configured() -> None:
     assert "microsoft.network/firewallpolicies/rulecollectiongroups" in resource_types
     assert "microsoft.network/virtualnetworkgateways" in resource_types
 
+    assert template["parameters"]["firewallAvailabilityZones"]["defaultValue"] == []
     firewall_parameters = deployment_parameters(
         resources, "fidelity-firewall-", required_parameter="publicIPAddressObject"
     )
     assert firewall_parameters["azureSkuTier"]["value"] == "Standard"
     assert firewall_parameters["networkRuleCollections"]["value"] == []
     assert firewall_parameters["firewallPolicyId"]["value"]
-    assert (
-        firewall_parameters["additionalProperties"]["value"]["Network"]["DNS"]["EnableProxy"]
-        == "true"
+    assert "additionalProperties" not in firewall_parameters
+    assert firewall_parameters["availabilityZones"]["value"] == (
+        "[parameters('firewallAvailabilityZones')]"
     )
+    firewall_public_ip = firewall_parameters["publicIPAddressObject"]["value"]
+    assert firewall_public_ip["publicIPAllocationMethod"] == "Static"
+    assert firewall_public_ip["skuName"] == "Standard"
 
-    policy = next(
-        resource
-        for resource in resources
-        if resource["type"].lower() == "microsoft.network/firewallpolicies"
+    policy_parameters = deployment_parameters(
+        resources, "fidelity-firewall-policy", required_parameter="ruleCollectionGroups"
     )
-    policy_properties = policy["properties"]
-    assert policy_properties["sku"]["tier"] == "Standard"
-    assert policy_properties["threatIntelMode"] == "Deny"
-    assert policy_properties["dnsSettings"]["enableProxy"] is True
-    policy_parameters = deployment_parameters(resources, "fidelity-firewall-policy")
     assert policy_parameters["enableProxy"]["value"] is True
     assert policy_parameters["tier"]["value"] == "Standard"
     assert policy_parameters["threatIntelMode"]["value"] == "Deny"
@@ -198,62 +195,97 @@ def test_fidelity_edge_template_is_conditional_and_configured() -> None:
         "httpPort": 8080,
         "httpsPort": 8443,
     }
-    assert policy_properties["explicitProxy"]["httpPort"] == 8080
-    assert policy_properties["explicitProxy"]["httpsPort"] == 8443
 
     rules = policy_parameters["ruleCollectionGroups"]["value"][0]["ruleCollections"][0]["rules"]
     rule = rules[0]
     assert rule["ruleType"] == "ApplicationRule"
-    assert rule["sourceAddresses"] == ["10.45.0.0/16"]
-    compiled_template = json.dumps(template)
+    assert rule["sourceAddresses"] == ["[parameters('fidelitySiteAddressSpace')]"]
+    edge_template = template["resources"]["edge"]["properties"]["template"]
+    allowed_fqdns = set(edge_template["variables"]["allowedFqdns"])
+    assert rule["targetFqdns"] == "[variables('allowedFqdns')]"
     assert {
         "login.windows.net",
-        "*.dp.kubernetesconfiguration.azure.com",
+        "guestnotificationservice.azure.com",
+        "*.guestnotificationservice.azure.com",
+        "*.his.arc.azure.com",
+        "*.servicebus.windows.net",
+        "sts.windows.net",
         "mcr.microsoft.com",
         "*.data.mcr.microsoft.com",
+        "linuxgeneva-microsoft.azurecr.io",
+        "dl.k8s.io",
+        "cdn.dl.k8s.io",
         "github.com",
         "raw.githubusercontent.com",
         "get.helm.sh",
         "archive.ubuntu.com",
+        "azure.archive.ubuntu.com",
+        "security.ubuntu.com",
+        "packages.microsoft.com",
+        "global.handler.control.monitor.azure.com",
         "*.monitoring.azure.com",
-    } <= set(re.findall(r'"([^"]+)"', compiled_template))
-    assert "resourceManager" in compiled_template
-    assert "loginEndpoint" in compiled_template
+        "*.ods.opinsights.azure.com",
+        "*.oms.opinsights.azure.com",
+    } <= allowed_fqdns
+    assert "[format('{0}.login.microsoft.com', parameters('location'))]" in allowed_fqdns
+    assert (
+        "[format('{0}.dp.kubernetesconfiguration.azure.com', parameters('location'))]"
+        in allowed_fqdns
+    )
+    assert "[variables('resourceManagerFqdn')]" in allowed_fqdns
+    assert "[variables('entraLoginFqdn')]" in allowed_fqdns
+    assert "[format('azcliprod.blob.{0}', variables('storageDomain'))]" in allowed_fqdns
+    assert (
+        "[format('{0}.handler.control.monitor.azure.com', parameters('location'))]" in allowed_fqdns
+    )
+    assert "[format('{0}.ingest.monitor.azure.com', parameters('location'))]" in allowed_fqdns
+    assert (
+        not {
+            "*.login.microsoft.com",
+            "*.dp.kubernetesconfiguration.azure.com",
+            "*.blob.core.windows.net",
+            "*.guestconfiguration.azure.com",
+            "*.kubernetesconfiguration.azure.com",
+            "aka.ms",
+        }
+        & allowed_fqdns
+    )
     assert all(protocol["port"] in (80, 443) for protocol in rule["protocols"])
     assert all(rule_entry["ruleType"] == "ApplicationRule" for rule_entry in rules)
 
-    assert firewall_parameters["availabilityZones"]["value"] == []
-    assert (
-        firewall_parameters["publicIPAddressObject"]["value"]["publicIPAllocationMethod"]
-        == "Static"
+    gateway_parameters = deployment_parameters(
+        resources, "fidelity-vpn-gateway", required_parameter="clusterSettings"
     )
-    assert firewall_parameters["publicIPAddressObject"]["value"]["skuName"] == "Standard"
-
-    gateway = next(
-        resource
-        for resource in resources
-        if resource["type"].lower() == "microsoft.network/virtualnetworkgateways"
-    )
-    assert gateway["properties"]["gatewayType"] == "Vpn"
-    assert gateway["properties"]["vpnType"] == "RouteBased"
-    assert gateway["properties"]["enableBgp"] is False
-    assert gateway["properties"]["activeActive"] is False
-    assert gateway["properties"]["vpnGatewayGeneration"] == "Generation2"
-    assert gateway["sku"]["name"] == "VpnGw1AZ"
-    assert gateway["properties"]["ipConfigurations"][0]["properties"]["publicIPAddress"]["id"]
-    gateway_parameters = deployment_parameters(resources, "fidelity-vpn-gateway")
     assert gateway_parameters["gatewayType"]["value"] == "Vpn"
     assert gateway_parameters["vpnType"]["value"] == "RouteBased"
     assert gateway_parameters["vpnGatewayGeneration"]["value"] == "Generation2"
     assert gateway_parameters["skuName"]["value"] == "VpnGw1AZ"
     assert gateway_parameters["clusterSettings"]["value"] == {"clusterMode": "activePassiveNoBgp"}
-
-    edge_deployment = next(
+    assert "microsoft.network/virtualnetworkgateways/connections" not in resource_types
+    gateway_deployment = next(
         resource
-        for resource in template["resources"]
-        if resource["type"].lower() == "microsoft.resources/deployments"
-        and "fidelity-edge" in resource["name"]
+        for resource in resources
+        if resource.get("type") == "Microsoft.Resources/deployments"
+        and "fidelity-vpn-gateway" in str(resource.get("name", ""))
     )
+    gateway_resources = nested_resources(gateway_deployment["properties"]["template"])
+    gateway_public_ip = next(
+        resource["properties"]["parameters"]
+        for resource in gateway_resources
+        if resource.get("type") == "Microsoft.Resources/deployments"
+        and "publicIPAllocationMethod" in resource.get("properties", {}).get("parameters", {})
+        and "skuName" in resource.get("properties", {}).get("parameters", {})
+    )
+    assert gateway_public_ip["skuName"] == (
+        "[if(equals(parameters('skuName'), 'Basic'), createObject('value', 'Basic'), "
+        "createObject('value', 'Standard'))]"
+    )
+    assert gateway_public_ip["publicIPAllocationMethod"] == (
+        "[if(equals(parameters('skuName'), 'Basic'), createObject('value', 'Dynamic'), "
+        "createObject('value', 'Static'))]"
+    )
+
+    edge_deployment = template["resources"]["edge"]
     assert "fidelityEdgeEnabled" in edge_deployment["condition"]
     assert all(
         "if(" in template["outputs"][name]["value"]

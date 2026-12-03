@@ -30,25 +30,27 @@ var allowedFqdns = [
   resourceManagerFqdn
   entraLoginFqdn
   'login.windows.net'
-  '*.login.microsoft.com'
-  '*.dp.kubernetesconfiguration.azure.com'
-  '*.kubernetesconfiguration.azure.com'
-  '*.guestconfiguration.azure.com'
+  '${location}.login.microsoft.com'
+  '${location}.dp.kubernetesconfiguration.azure.com'
+  'guestnotificationservice.azure.com'
   '*.his.arc.azure.com'
   '*.guestnotificationservice.azure.com'
   '*.servicebus.windows.net'
+  'sts.windows.net'
   'mcr.microsoft.com'
   '*.data.mcr.microsoft.com'
-  '*.blob.${storageDomain}'
+  'linuxgeneva-microsoft.azurecr.io'
+  'dl.k8s.io'
+  'cdn.dl.k8s.io'
   'github.com'
   'release-assets.githubusercontent.com'
   'raw.githubusercontent.com'
   'get.helm.sh'
   'archive.ubuntu.com'
+  'azure.archive.ubuntu.com'
   'security.ubuntu.com'
   'packages.microsoft.com'
   'azcliprod.blob.${storageDomain}'
-  'aka.ms'
   'global.handler.control.monitor.azure.com'
   '${location}.handler.control.monitor.azure.com'
   '${location}.ingest.monitor.azure.com'
@@ -115,13 +117,6 @@ module firewallPolicy 'br/public:avm/res/network/firewall-policy:0.4.0' = {
 module firewall 'br/public:avm/res/network/azure-firewall:0.11.1' = {
   name: 'fidelity-firewall-${suffix}'
   params: {
-    additionalProperties: {
-      Network: {
-        DNS: {
-          EnableProxy: 'true'
-        }
-      }
-    }
     applicationRuleCollections: []
     availabilityZones: firewallAvailabilityZones
     azureSkuTier: 'Standard'
