@@ -69,6 +69,7 @@ param registry = 'registry.example.invalid'
 param egress = {
   mode: 'proxy'
   proxy: 'http://proxy.example.invalid:3128'
+  proxyAddressPrefix: '192.0.2.0/24'
   noProxy: [
     '192.0.2.0/24'
     '198.51.100.0/24'

@@ -35,6 +35,13 @@ spec:
         command:
         - python
         - /config/fetch.py
+        env:
+        - name: HTTPS_PROXY
+          value: "${SITE_EGRESS_PROXY}"
+        - name: HTTP_PROXY
+          value: "${SITE_EGRESS_PROXY}"
+        - name: NO_PROXY
+          value: "${SITE_EGRESS_NO_PROXY}"
         resources:
           requests:
             cpu: 100m

@@ -269,6 +269,11 @@ def test_pods_use_restricted_security_and_only_pinned_approved_images(
     assert fetch_spec["activeDeadlineSeconds"] == 1800
     assert fetch_pod["serviceAccountName"] == "default"
     assert fetch_pod["automountServiceAccountToken"] is False
+    assert fetch_pod["containers"][0]["env"] == [
+        {"name": "HTTPS_PROXY", "value": "${SITE_EGRESS_PROXY}"},
+        {"name": "HTTP_PROXY", "value": "${SITE_EGRESS_PROXY}"},
+        {"name": "NO_PROXY", "value": "${SITE_EGRESS_NO_PROXY}"},
+    ]
 
 
 def test_all_pod_resources_fit_model_serving_quota(
@@ -477,6 +482,8 @@ def test_pinned_model_manifest_and_disabled_substitution(rendered: list[dict[str
     assert variables <= {
         "SITE_REGISTRY",
         "SITE_STORAGE_CLASS",
+        "SITE_EGRESS_PROXY",
+        "SITE_EGRESS_NO_PROXY",
         "SITE_NODE_POOL_LABELS_APP_KEY",
         "SITE_NODE_POOL_LABELS_APP_VALUE",
     }

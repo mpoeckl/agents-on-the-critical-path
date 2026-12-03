@@ -50,6 +50,8 @@ EXPECTED_VARIABLES = {
     "SITE_GATEWAY_CLASS",
     "SITE_LOAD_BALANCER_CLASS",
     "SITE_OPERATOR_NETWORK_PREFIX",
+    "SITE_EGRESS_PROXY_PREFIX",
+    "SITE_EGRESS_PROXY_PORT",
 }
 EXPECTED_IMAGES = {
     (
@@ -108,6 +110,34 @@ def azure_local(kustomize: str) -> list[dict[str, Any]]:
 
 def by_kind(resources: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     return [resource for resource in resources if resource["kind"] == kind]
+
+
+@pytest.mark.parametrize(
+    ("site", "namespaces"),
+    [
+        ("cloud", {"boundary-gateway", "model-serving"}),
+        ("azure-local", {"boundary-gateway"}),
+    ],
+)
+def test_proxy_egress_sources(kustomize: str, site: str, namespaces: set[str]) -> None:
+    root = PLATFORM / "sites" / site / "egress"
+    assert render(kustomize, root / "direct") == []
+    policies = render(kustomize, root / "proxy")
+    assert {policy["metadata"]["namespace"] for policy in policies} == namespaces
+    for policy in policies:
+        assert policy["kind"] == "NetworkPolicy"
+        assert policy["spec"]["policyTypes"] == ["Egress"]
+        assert policy["spec"]["podSelector"] == (
+            {"matchLabels": {"app.kubernetes.io/name": "model-fetch"}}
+            if policy["metadata"]["namespace"] == "model-serving"
+            else {}
+        )
+        assert policy["spec"]["egress"] == [
+            {
+                "to": [{"ipBlock": {"cidr": "${SITE_EGRESS_PROXY_PREFIX}"}}],
+                "ports": [{"protocol": "TCP", "port": "${SITE_EGRESS_PROXY_PORT}"}],
+            }
+        ]
 
 
 def test_both_site_overlays_render(
@@ -386,6 +416,34 @@ def test_model_fetch_has_only_public_https_egress(cloud: list[dict[str, Any]]) -
             "ports": [{"protocol": "TCP", "port": 443}],
         }
     ]
+
+
+def test_cloud_database_egress_allows_local_data_and_site_sql(
+    cloud: list[dict[str, Any]],
+) -> None:
+    policies = by_kind(cloud, "NetworkPolicy")
+    databases = [
+        policy
+        for policy in policies
+        if policy["metadata"]["name"] in {"allow-database-egress", "allow-provisioning-egress"}
+    ]
+    assert {policy["metadata"]["namespace"] for policy in databases} == BASE_UNITS | {"local-data"}
+    tier_a = next(
+        policy for policy in policies if policy["metadata"]["name"] == "allow-tier-a-egress"
+    )
+    rules = [policy["spec"]["egress"][0] for policy in databases]
+    rules.extend(
+        rule
+        for rule in tier_a["spec"]["egress"]
+        if rule["ports"] == [{"protocol": "TCP", "port": 1433}]
+    )
+    assert len(rules) == 9
+    for rule in rules:
+        assert rule["ports"] == [{"protocol": "TCP", "port": 1433}]
+        assert rule["to"] == [
+            {"namespaceSelector": {"matchLabels": {"critical-path/unit": "local-data"}}},
+            {"ipBlock": {"cidr": "${SITE_SQL_SERVER_PREFIX}"}},
+        ]
 
 
 def test_azure_local_local_data_is_reserved_for_provisioning(

@@ -24,6 +24,8 @@ param extraNamespaceVariables object = {}
 param releaseArtefactOverrides object = {}
 @description('Release path for the model-serving namespace.')
 param modelServingReleasePath string = './model-serving'
+@description('Release path for the local-data namespace.')
+param localDataReleasePath string = './local-data'
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' existing = {
   name: last(split(site.clusterResourceId, '/'))
 }
@@ -77,6 +79,17 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
           substitute: postBuildSubstitution
         }
       }
+      egress: {
+        path: site.egress.mode == 'proxy' ? './egress/proxy' : './egress/direct'
+        dependsOn: [
+          'policies'
+        ]
+        prune: true
+        wait: true
+        postBuild: {
+          substitute: postBuildSubstitution
+        }
+      }
     }
   }
 }
@@ -115,7 +128,7 @@ resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
       }
       kustomizations: {
         workload: {
-          path: namespace == 'model-serving' ? modelServingReleasePath : './${namespace}'
+          path: namespace == 'model-serving' ? modelServingReleasePath : (namespace == 'local-data' ? localDataReleasePath : './${namespace}')
           prune: true
           wait: true
           postBuild: {

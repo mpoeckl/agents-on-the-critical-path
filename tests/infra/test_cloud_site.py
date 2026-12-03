@@ -40,6 +40,8 @@ SITE_VARIABLES = {
     "SITE_REGISTRY",
     "SITE_EGRESS_MODE",
     "SITE_EGRESS_PROXY",
+    "SITE_EGRESS_PROXY_PREFIX",
+    "SITE_EGRESS_PROXY_PORT",
     "SITE_EGRESS_NO_PROXY",
     "SITE_DNS_SERVERS",
     "SITE_PRIVATE_ENDPOINT_PREFIX",
@@ -302,6 +304,10 @@ def test_agent_pool_validation_and_secret_scope_are_required() -> None:
     assert "startsWith(label, 'critical-path/app=')" in main
     assert "empty(checkedPools[0].taints)" in main
     assert "modelServingReleasePath: profile == 'gpu' ? './model-serving-gpu'" in main
+    assert (
+        "localDataReleasePath: profile == 'fidelity' ? './local-data-external' : './local-data'"
+        in main
+    )
     assert "var joinSecretName = 'site-${checkedRun}-join'" in main
     assert "module agentNodes" in main
     assert "dependsOn: [\n    node\n  ]" in main

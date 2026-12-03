@@ -21,7 +21,9 @@ configure SQL Server encryption, including TDE with an HSM-backed key through
 EKM, and provision the databases and least-privilege SQL logins before any
 workload uses them.
 
-The `egress` contract configures workloads, not the Arc agents. On a
+The `egress` contract configures workloads, not the Arc agents. Its
+`proxyAddressPrefix` is the operator's proxy CIDR in proxy mode and is empty
+in direct mode; the proxy URL includes its port. On a
 multi-rack instance using the
 [customer HTTPS proxy](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/multi-rack/aks-customer-proxy),
 provide the `https-proxy` cluster tag in `tags` as an IPv4 address and port.
@@ -66,7 +68,7 @@ gateway uses its certificate credential ([ADR-0013](../../../docs/adr/ADR-0013-l
 | `modelServingNamespace` | Required parameter naming the namespace installed by platform operations for Foundry Local; the example uses `foundry-local`. |
 | `modelEndpoints` | Parameter supplied by platform operations. |
 | `registry` | Parameter naming the data-centre registry mirror. |
-| `egress` | Parameter for the operator's proxy and bypass list. |
+| `egress` | Parameter for the operator's proxy URL, proxy address range and bypass list. |
 | `dnsServers` | Parameter used by the logical network. |
 | `privateEndpointPrefix` | Parameter for private endpoints in Azure. |
 | `apiServerPrefix` | Control plane IP parameter with `/32`. |

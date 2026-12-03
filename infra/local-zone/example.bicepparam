@@ -31,6 +31,7 @@ param site = {
   egress: {
     mode: 'direct'
     proxy: ''
+    proxyAddressPrefix: ''
     noProxy: [
       '10.0.0.0/8'
       '10.96.0.0/12'

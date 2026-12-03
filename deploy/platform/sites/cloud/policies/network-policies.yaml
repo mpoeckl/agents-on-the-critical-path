@@ -223,6 +223,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: local-data
+        - ipBlock:
+            cidr: ${SITE_SQL_SERVER_PREFIX}
       ports:
         - protocol: TCP
           port: 1433
@@ -241,6 +243,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: local-data
+        - ipBlock:
+            cidr: ${SITE_SQL_SERVER_PREFIX}
       ports:
         - protocol: TCP
           port: 1433
@@ -259,6 +263,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: local-data
+        - ipBlock:
+            cidr: ${SITE_SQL_SERVER_PREFIX}
       ports:
         - protocol: TCP
           port: 1433
@@ -277,6 +283,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: local-data
+        - ipBlock:
+            cidr: ${SITE_SQL_SERVER_PREFIX}
       ports:
         - protocol: TCP
           port: 1433
@@ -295,6 +303,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: local-data
+        - ipBlock:
+            cidr: ${SITE_SQL_SERVER_PREFIX}
       ports:
         - protocol: TCP
           port: 1433
@@ -313,6 +323,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: local-data
+        - ipBlock:
+            cidr: ${SITE_SQL_SERVER_PREFIX}
       ports:
         - protocol: TCP
           port: 1433
@@ -331,6 +343,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: local-data
+        - ipBlock:
+            cidr: ${SITE_SQL_SERVER_PREFIX}
       ports:
         - protocol: TCP
           port: 1433
@@ -349,6 +363,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: local-data
+        - ipBlock:
+            cidr: ${SITE_SQL_SERVER_PREFIX}
       ports:
         - protocol: TCP
           port: 1433
@@ -434,6 +450,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               critical-path/unit: local-data
+        - ipBlock:
+            cidr: ${SITE_SQL_SERVER_PREFIX}
       ports:
         - protocol: TCP
           port: 1433

@@ -249,7 +249,9 @@ def test_contract_and_example_variables(
         name: _resolve_site_expression(expression, evaluated_site)
         for name, expression in expressions.items()
     }
-    assert len(variables) == 27
+    assert len(variables) == 29
+    assert variables["SITE_EGRESS_PROXY_PREFIX"] == "192.0.2.0/24"
+    assert variables["SITE_EGRESS_PROXY_PORT"] == "3128"
     assert variables["SITE_IDENTITY_MODE"] == "certificate"
     assert variables["SITE_GATEWAY_CLASS"] == "istio"
     assert variables["SITE_SQL_ENDPOINT"] == "sql.example.invalid,1433"

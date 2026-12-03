@@ -24,6 +24,7 @@ EXPECTED_PARAMETERS = {
     "extraNamespaceVariables",
     "releaseArtefactOverrides",
     "modelServingReleasePath",
+    "localDataReleasePath",
     "containerLogNamespaces",
     "logAnalyticsWorkspaceId",
     "fluxExtensionVersion",
@@ -63,6 +64,8 @@ EXPECTED_VARIABLES = {
     "SITE_REGISTRY",
     "SITE_EGRESS_MODE",
     "SITE_EGRESS_PROXY",
+    "SITE_EGRESS_PROXY_PREFIX",
+    "SITE_EGRESS_PROXY_PORT",
     "SITE_EGRESS_NO_PROXY",
     "SITE_DNS_SERVERS",
     "SITE_PRIVATE_ENDPOINT_PREFIX",
@@ -132,6 +135,10 @@ def _one_resource(resources: list[dict[str, Any]], resource_type: str, name: str
 
 
 def _resolve_site_expression(expression: str, site: dict[str, Any]) -> Any:
+    if "last(split(parameters('site').egress.proxy, ':'))" in expression:
+        return (
+            site["egress"]["proxy"].rsplit(":", 1)[-1] if site["egress"]["mode"] == "proxy" else ""
+        )
     direct = re.fullmatch(r"\[parameters\('site'\)((?:\.[A-Za-z0-9_]+)+)\]", expression)
     if direct:
         value: Any = site
@@ -180,11 +187,13 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
         "extraNamespaceVariables",
         "releaseArtefactOverrides",
         "modelServingReleasePath",
+        "localDataReleasePath",
     }
     assert parameters["policyExcludedNamespaces"]["defaultValue"] == EXPECTED_POLICY_EXCLUSIONS
     assert parameters["extraNamespaceVariables"]["defaultValue"] == {}
     assert parameters["releaseArtefactOverrides"]["defaultValue"] == {}
     assert parameters["modelServingReleasePath"]["defaultValue"] == "./model-serving"
+    assert parameters["localDataReleasePath"]["defaultValue"] == "./local-data"
 
     missing = template["variables"]["checkedApplicationNamespaces"]
     assert "decision-service" in str(template["variables"]["requiredApplicationNamespaces"])
@@ -254,10 +263,14 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     )
 
     kustomizations = platform_properties["kustomizations"]
-    assert set(kustomizations) == {"infrastructure", "policies"}
+    assert set(kustomizations) == {"infrastructure", "policies", "egress"}
     assert kustomizations["infrastructure"]["path"] == "./infrastructure"
     assert kustomizations["policies"]["path"] == "./policies"
     assert kustomizations["policies"]["dependsOn"] == ["infrastructure"]
+    assert kustomizations["egress"]["dependsOn"] == ["policies"]
+    assert "./egress/proxy" in kustomizations["egress"]["path"]
+    assert "./egress/direct" in kustomizations["egress"]["path"]
+    assert "parameters('site').egress.mode" in kustomizations["egress"]["path"]
 
     release = _one_resource(
         resources,
@@ -284,6 +297,7 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     assert release["dependsOn"] == ["platform"]
     path = release["properties"]["kustomizations"]["workload"]["path"]
     assert "model-serving" in path and "modelServingReleasePath" in path
+    assert "local-data" in path and "localDataReleasePath" in path
 
     release_workload = release["properties"]["kustomizations"]["workload"]
     assert release_workload["prune"] is True
@@ -388,6 +402,8 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
         "SITE_REGISTRY": "example.azurecr.io",
         "SITE_EGRESS_MODE": "direct",
         "SITE_EGRESS_PROXY": "",
+        "SITE_EGRESS_PROXY_PREFIX": "",
+        "SITE_EGRESS_PROXY_PORT": "",
         "SITE_EGRESS_NO_PROXY": ",".join(site["egress"]["noProxy"]),
         "SITE_DNS_SERVERS": "10.0.0.4",
         "SITE_PRIVATE_ENDPOINT_PREFIX": "10.30.0.0/16",
@@ -399,6 +415,22 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
         "SITE_GATEWAY_CLIENT_ID": "00000000-0000-0000-0000-000000000002",
     }
     assert actual == expected
+    proxy_site = {
+        **site,
+        "egress": {
+            **site["egress"],
+            "mode": "proxy",
+            "proxy": "http://proxy.example.invalid:3128",
+            "proxyAddressPrefix": "192.0.2.0/24",
+        },
+    }
+    assert (
+        _resolve_site_expression(expressions["SITE_EGRESS_PROXY_PREFIX"], proxy_site)
+        == "192.0.2.0/24"
+    )
+    assert _resolve_site_expression(expressions["SITE_EGRESS_PROXY_PORT"], proxy_site) == "3128"
+    assert "proxyAddressPrefix" in str(template["variables"]["validEgress"])
+    assert "fail(" in template["variables"]["checkedSite"]
 
     monitoring_template = _build_json(bicep, LOCAL_ZONE / "modules/monitoring.bicep")
     monitoring = _one_resource(

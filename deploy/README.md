@@ -25,7 +25,9 @@ The cluster-scoped platform source lives in `platform/`. Its
 definitions and establishes namespaces, service accounts, roles and quotas.
 Apply the matching `policies/` root afterwards; it provides default-deny
 network policies, the documented permitted flows and the site's `local-ca`
-issuer. The cloud and Azure Local site overlays follow the same order. See
+issuer. The cloud and Azure Local site overlays follow the same order.
+The `egress` root follows `policies`, selecting the direct or proxy source
+according to the site contract. See
 [`platform/README.md`](platform/README.md) for the namespace, identity, network
 and certificate contract.
 
@@ -69,6 +71,9 @@ unchanged job is not guaranteed to run again. The release build must arrange
 for a template change when provisioning needs to run again. The SQL
 configuration forces TLS 1.2 and encryption. SQL Server certificate renewal
 may require a SQL pod restart.
+The cloud `local-data-external` overlay contains only the provisioning job and
+its configuration, without the SQL Server container. Fidelity selects it for
+the external SQL Server.
 
 Each HTTP service uses a certificate from `local-ca`, serves HTTPS on port 8443
 and reloads its serving certificate and key after renewal. Its init container
@@ -110,6 +115,8 @@ ledger verification and audit export settings also follow in M7.
 | `evaluation-runner` | `agents` and `agents/prompts`, `decision-types`, `exchange`, `models` and `models/profiles`, `rule-sets`, `tools`, `workflows` |
 
 The model-serving overlay supplies the local Tier A vLLM endpoints. The
+model-fetch job uses the site's HTTP and HTTPS proxy and bypass list; empty
+proxy values leave downloads direct.
 `workflow-host` and `tool-gateway` base deployments obtain
 `MODEL_ENDPOINT_REASONING` and `MODEL_ENDPOINT_EMBEDDING` from the site's
 `modelEndpoints` contract and trust model TLS with

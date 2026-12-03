@@ -217,6 +217,18 @@ def test_fidelity_edge_template_is_conditional_and_configured() -> None:
     assert rule["sourceAddresses"] == ["[parameters('fidelitySiteAddressSpace')]"]
     edge_template = template["resources"]["edge"]["properties"]["template"]
     allowed_fqdns = set(edge_template["variables"]["allowedFqdns"])
+    assert {
+        "huggingface.co",
+        "cas-bridge.xethub.hf.co",
+        "cas-server.xethub.hf.co",
+        "cas-server.xethub-eu.hf.co",
+        "transfer.xethub.hf.co",
+        "transfer.xethub-eu.hf.co",
+        "us.aws.cdn.hf.co",
+        "us.gcp.cdn.hf.co",
+        "cdn-lfs-us-1.hf.co",
+        "cdn-lfs-eu-1.hf.co",
+    } <= allowed_fqdns
     assert rule["targetFqdns"] == "[variables('allowedFqdns')]"
     assert {
         "login.windows.net",
