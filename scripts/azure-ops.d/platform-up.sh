@@ -3,28 +3,11 @@
 # Creates or updates the platform layer stack cp-platform
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/_platform.sh"
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PATH="$root/.tools/bin:$PATH"
 export PATH
-
-excluded_actions=(
-  Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write
-  Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete
-  Microsoft.Network/virtualNetworks/peer/action
-  Microsoft.Network/virtualNetworks/join/action
-  Microsoft.Network/privateDnsZones/join/action
-  Microsoft.Authorization/roleAssignments/write
-  Microsoft.Authorization/roleAssignments/delete
-  Microsoft.Compute/virtualMachines/start/action
-  Microsoft.Compute/virtualMachines/deallocate/action
-  Microsoft.Compute/virtualMachines/runCommand/action
-  Microsoft.ContainerRegistry/registries/importImage/action
-  Microsoft.ContainerRegistry/registries/generateCredentials/action
-  Microsoft.KeyVault/vaults/secrets/write
-  Microsoft.KeyVault/vaults/keys/write
-  Microsoft.OperationalInsights/workspaces/sharedKeys/action
-)
 
 build_parameters() {
   local generation="$1" destination="$2" bicep_bin="${CP_BICEP_BIN:-bicep}"
@@ -81,8 +64,9 @@ update_stack() {
     shift
     cp_stack_up "$@"
   ' bash "$root/scripts/azure-ops.d/lib.sh" cp-platform "$RG_PLATFORM" \
-    "$root/infra/platform/main.bicep" "$parameters_file" denyWriteAndDelete \
-    "${excluded_actions[@]}"; then
+    "$root/infra/platform/main.bicep" "$parameters_file" "$PLATFORM_DENY_SETTINGS_MODE" \
+    "${PLATFORM_DENY_SETTINGS_EXCLUDED_ACTIONS[@]}" -- \
+    --action-on-unmanage "$PLATFORM_ACTION_ON_UNMANAGE"; then
     return 0
   else
     status=$?

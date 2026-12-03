@@ -53,7 +53,7 @@ Arc agents require WebSocket connections through the explicit proxy. The Arc net
 
 The route-based VPN gateway is active-standby, uses `VpnGw1AZ` generation 2 and a Standard static public IP, and has BGP disabled. No VPN connection is created by this package. M6-14d creates the connection on the site's gateway and needs `Microsoft.Network/virtualNetworkGateways/read` on the platform gateway; the platform stack requires no additional excluded action.
 
-This environment runs what-if only for the edge. For indicative US list pricing, Azure Firewall Standard is about US$1.25 per deployed firewall hour plus data processing, and VpnGw1AZ is about US$0.21 per gateway hour (US$153.30 per month divided by 730 hours). Rates vary by region and agreement; verify the selected region in the [Azure Firewall pricing](https://azure.microsoft.com/en-us/pricing/details/azure-firewall/) and [VPN Gateway pricing](https://azure.microsoft.com/en-us/pricing/details/vpn-gateway/) pages before deployment. Both resources are billed while provisioned.
+For indicative US list pricing, Azure Firewall Standard is about US$1.25 per deployed firewall hour plus data processing, and VpnGw1AZ is about US$0.21 per gateway hour (US$153.30 per month divided by 730 hours). Rates vary by region and agreement; verify the selected region in the [Azure Firewall pricing](https://azure.microsoft.com/en-us/pricing/details/azure-firewall/) and [VPN Gateway pricing](https://azure.microsoft.com/en-us/pricing/details/vpn-gateway/) pages before deployment. Both resources are billed while provisioned.
 
 `modules/dns.bicep` creates and links the eight shared service private DNS zones without auto-registration. Private endpoints in this and later layers register through private DNS zone groups. The resolver inbound endpoint has a static IP in `snet-dns-inbound`; that address is the DNS server for cloud and site networks.
 
@@ -100,6 +100,14 @@ The test address plan uses `10.40.0.0/22`, with `10.40.0.0/24` for private endpo
 | `Microsoft.OperationalInsights/workspaces/sharedKeys/action` | Diagnostic settings of the cloud zone and of the sites that send to the platform workspace: Azure checks this action on the workspace when another stack writes such a setting |
 
 The excluded actions permit run-level operations without changing the stack's protected resource definitions. The pipeline identity is not an excluded principal. `/azure platform-up` generates the `site-pull` password only when the Key Vault secret is missing or expires within ten days. The password is renewed for 30 days and written through Azure Resource Manager. It is handled only in mode-600 temporary files, removed on exit, and never printed. The site's identity reads `registry-pull-password` from Key Vault.
+
+## Stack what-if
+
+`/azure platform-whatif` and `/azure platform-whatif fidelity` run `az stack-whatif group create` against the `cp-platform` deployment stack resource ID, using the same deny mode, excluded actions and unmanage action as `/azure platform-up`. The stack itself does not need to exist yet. The preview shows each changed resource's final resource ID segment and change type, including resources to detach or delete, and reports a deny-settings change when present.
+
+The CLI returns the REST `Microsoft.Resources/deploymentStacksWhatIfResults` result. Resource changes are read from `properties.changes.resourceChanges[]`, using `resourceId` and `changeType`; a stack deny-settings change is read from `properties.changes.denySettingsChange`. A result with a different shape is rejected rather than shown as an empty preview.
+
+The preview identity needs `Microsoft.Resources/deploymentStacksWhatIfResults/write` and, because the request includes deny settings, `Microsoft.Resources/deploymentStacks/manageDenySetting/action`. It also needs `Microsoft.Resources/deploymentStacksWhatIfResults/delete` to remove the result. The command deletes its uniquely named result on exit; if cleanup cannot run, Azure expires it after the one-hour `PT1H` retention interval.
 
 ## Commands
 
