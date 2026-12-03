@@ -11,6 +11,20 @@ def test_loads_profiles() -> None:
     assert profiles["chat-tools-structured-v1"].parallel_tool_calls is False
     assert profiles["embeddings-v1"].operation == "embeddings"
     assert profiles["embeddings-v1"].dimensions_parameter is False
+    azure = profiles["chat-tools-structured-completion-v1"]
+    assert azure.output_limit_parameter == "max_completion_tokens"
+    check_schema(
+        {
+            "type": "object",
+            "properties": {"result": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+            "required": ["result"],
+            "additionalProperties": False,
+            "$defs": {"value": {"type": "string"}},
+        },
+        azure,
+    )
+    with pytest.raises(ValueError):
+        check_schema({"type": "string", "minLength": 1}, azure)
 
 
 def test_loads_dimensions_parameter_from_profile(tmp_path: Path) -> None:

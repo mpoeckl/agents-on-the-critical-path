@@ -7,25 +7,74 @@ if ! command -v uv > /dev/null 2>&1; then
   python -m pip install --disable-pip-version-check --quiet uv
 fi
 
+services=(decision-service connector-host action-executor tool-gateway workflow-host
+  boundary-gateway exchange-relay partner-exchange notification-service)
+images_pid=""
+images_log=""
+
+docker_available() {
+  command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1
+}
+
+# Builds the image of every service and of the evaluation runner, then pulls the images of the
+# inner loop. Runs in the background while the Python and infrastructure checks run.
+build_images() {
+  local service
+  for service in "${services[@]}" evaluation-runner; do
+    echo "$service image"
+    docker build -f src/services/Dockerfile --build-arg SERVICE="$service" \
+      -t "critical-path-$service-ci" .
+  done
+  if [ -f deploy/inner-loop/compose.yaml ]; then
+    MSSQL_SA_PASSWORD=unused docker compose --project-name critical-path-inner-loop \
+      --env-file /dev/null -f deploy/inner-loop/compose.yaml pull --quiet ||
+      echo "Inner-loop images were not pulled in advance."
+  fi
+}
+
+stop_background() {
+  [ -z "$images_pid" ] || kill "$images_pid" > /dev/null 2>&1 || true
+  [ -z "$images_log" ] || rm -f "$images_log"
+}
+
 if [ -f pyproject.toml ]; then
   echo "Python workspace"
   uv sync --locked
+  if docker_available; then
+    images_log="$(mktemp)"
+    trap stop_background EXIT
+    build_images > "$images_log" 2>&1 &
+    images_pid=$!
+  fi
   uv run ruff check .
   uv run ruff format --check .
   uv run mypy src/framework src/services
-  uv run pytest -m "not integration and not model" -q
 
   if find infra -type f ! -name README.md -print -quit | grep -q . ||
     find deploy -type f ! -name README.md ! -path 'deploy/inner-loop/*' -print -quit | grep -q .; then
+    # The infrastructure tests run once, in check-infra.sh, with the tools that they need.
+    uv run pytest -m "not integration and not model" -q --ignore=tests/infra
     bash scripts/install-tools.sh
     bash scripts/check-infra.sh
+  else
+    uv run pytest -m "not integration and not model" -q
   fi
 
-  if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
-    for service in decision-service connector-host action-executor tool-gateway workflow-host boundary-gateway exchange-relay partner-exchange notification-service; do
-      echo "$service image"
-      docker build -f src/services/Dockerfile --build-arg SERVICE="$service" \
-        -t "critical-path-$service-ci" .
+  if [ -n "$images_pid" ]; then
+    images_status=0
+    wait "$images_pid" || images_status=$?
+    images_pid=""
+    if [ "$images_status" -ne 0 ]; then
+      cat "$images_log" >&2
+      echo "The service images could not be built." >&2
+      exit "$images_status"
+    fi
+    grep -E '^[a-z-]+ image$|not pulled in advance' "$images_log" || true
+    rm -f "$images_log"
+    images_log=""
+    trap - EXIT
+    for service in "${services[@]}"; do
+      echo "$service image check"
       container=$(docker run -d --rm "critical-path-$service-ci")
       trap 'docker rm -f "$container" > /dev/null 2>&1 || true' EXIT
       ready=false
@@ -43,9 +92,7 @@ if [ -f pyproject.toml ]; then
       docker rm -f "$container" > /dev/null
       trap - EXIT
     done
-    echo "evaluation-runner image"
-    docker build -f src/services/Dockerfile --build-arg SERVICE=evaluation-runner \
-      -t critical-path-evaluation-runner-ci .
+    echo "evaluation-runner image check"
     docker run --rm critical-path-evaluation-runner-ci python -m evaluation_runner --help
     test "$(docker run --rm critical-path-evaluation-runner-ci id -u)" -ne 0
   else

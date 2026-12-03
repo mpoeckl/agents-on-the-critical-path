@@ -21,12 +21,14 @@ run_part() {
     fi
   else
     local status=$?
-    if grep -q 'mcr.microsoft.com' "$log_file"; then
+    cat "$log_file" >&2
+    # Only Bicep's restore errors mean that a module could not be restored; any other failure,
+    # such as a test that prints a module reference, keeps its own output above.
+    if grep -Eq 'Error BCP(192|062|104):' "$log_file" && grep -q 'mcr.microsoft.com' "$log_file"; then
       local module
-      module="$(grep -Eo 'br:mcr\.microsoft\.com[^[:space:]\"'\'']+' "$log_file" | head -n 1 || true)"
+      module="$(grep -E 'Error BCP(192|062|104):' "$log_file" |
+        grep -Eo 'br:mcr\.microsoft\.com[^[:space:]\"'\'']+' | head -n 1 || true)"
       printf 'module restore failed: %s\n' "${module:-mcr.microsoft.com module}" >&2
-    else
-      cat "$log_file" >&2
     fi
     printf 'failed: %s (exit %s)\n' "$name" "$status"
     failures=1

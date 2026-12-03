@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from critical_path.core.configuration import load_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +42,7 @@ def test_bill_of_materials_has_all_sections_and_valid_entries(bom: dict[str, Any
                 "version",
                 "source",
                 "digest",
+                "mirror",
                 "supportEnd",
                 "owner",
                 "validatedIn",
@@ -58,6 +60,11 @@ def test_bill_of_materials_has_all_sections_and_valid_entries(bom: dict[str, Any
             assert set(entry["validatedIn"]) <= TIERS
             if "digest" in entry:
                 assert re.fullmatch(r"sha256:[0-9a-fA-F]{64}", entry["digest"])
+            if "mirror" in entry:
+                assert section == "thirdParty"
+                assert re.fullmatch(r"thirdparty/[a-z0-9][a-z0-9._/-]*", entry["mirror"])
+                assert "digest" in entry
+                assert not entry["source"].startswith("https://")
 
 
 def test_image_digests_are_recorded_in_bill_of_materials(bom: dict[str, Any]) -> None:
@@ -93,3 +100,39 @@ def test_gpu_driver_and_toolkit_versions_are_recorded(bom: dict[str, Any]) -> No
         "libnvidia-container1",
     ):
         assert site[package] == "1.20.2-1"
+
+
+def test_site_registry_references_match_mirrored_bom_entries(bom: dict[str, Any]) -> None:
+    mirrors = {entry["mirror"]: entry["digest"] for entry in bom["thirdParty"] if "mirror" in entry}
+    assert len(mirrors) == sum("mirror" in entry for entry in bom["thirdParty"])
+    prefix = "${SITE_REGISTRY}/thirdparty/"
+    found: list[tuple[str, str]] = []
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if (
+                    key in {"image", "repository", "newName", "url"}
+                    and isinstance(item, str)
+                    and item.removeprefix("oci://").startswith(prefix)
+                ):
+                    reference = item.removeprefix("oci://")
+                    if "@" in reference:
+                        reference, digest = reference.split("@", 1)
+                    elif key == "url":
+                        digest = value["ref"]["digest"]
+                    else:
+                        digest = value["digest"]
+                    found.append((reference.removeprefix("${SITE_REGISTRY}/"), digest))
+                else:
+                    visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    for path in ROOT.joinpath("deploy").rglob("*.yaml"):
+        for document in yaml.safe_load_all(path.read_text(encoding="utf-8")):
+            visit(document)
+    assert found
+    for repository, digest in found:
+        assert mirrors[repository] == digest

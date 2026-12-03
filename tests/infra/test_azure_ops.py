@@ -60,6 +60,7 @@ case "$1 $2 $3" in
     printf '%s\\n' "${!variable:-${AZ_VMS:-[]}}"
     ;;
   "apim list") printf '%s\\n' "${AZ_APIM:-[]}" ;;
+  "vm list-skus "*) printf '%s\\n' "${AZ_SKUS:-[]}" ;;
   "network application-gateway list") printf '%s\\n' "${AZ_GATEWAYS:-[]}" ;;
   resource\\ list\\ *) printf '%s\\n' "${AZ_RESOURCES:-[]}" ;;
   "keyvault list-deleted") printf '%s\\n' "${AZ_DELETED_KV:-[]}" ;;
@@ -103,6 +104,41 @@ def test_dispatcher_refuses_unknown_and_invalid_words(
     result = run_azure(f"/azure {word}", fake_az[0])
     assert result.returncode == 1
     assert "Unknown command" in result.stdout
+
+
+def test_skus_reports_trusted_launch_and_generations(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_SKUS"] = json.dumps(
+        [
+            {
+                "name": "Standard_NC24ads_A100_v4",
+                "capabilities": [
+                    {"name": "vCPUs", "value": "24"},
+                    {"name": "MemoryGB", "value": "220"},
+                    {"name": "HyperVGenerations", "value": "V2"},
+                ],
+                "restrictions": [],
+            },
+            {
+                "name": "Standard_NC4as_T4_v3",
+                "capabilities": [
+                    {"name": "vCPUs", "value": "4"},
+                    {"name": "TrustedLaunchDisabled", "value": "True"},
+                ],
+                "restrictions": [{"reasonCode": "NotAvailableForSubscription"}],
+            },
+        ]
+    )
+    result = run_azure(
+        "/azure skus swedencentral Standard_NC24ads_A100_v4 Standard_NC4as_T4_v3 Standard_X1", env
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| Trusted launch | Generations | Restrictions |" in result.stdout
+    assert "| Standard_NC24ads_A100_v4 | 24 | 220 | yes | V2 |  |" in result.stdout
+    assert "| Standard_NC4as_T4_v3 | 4 |  | no |  | NotAvailableForSubscription |" in result.stdout
+    assert "| Standard_X1 | | | | | not offered |" in result.stdout
 
 
 def test_status_outputs_tables_without_identifiers(

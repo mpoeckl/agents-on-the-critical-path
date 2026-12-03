@@ -99,6 +99,10 @@ spec:
           value: /var/run/tls/ca.crt
         - name: MODEL_TOKEN_FILE
           value: /var/run/secrets/tokens/model-serving/token
+        - name: MODEL_CA_FILE
+          value: /var/run/trust/ca-bundle.pem
+        - name: MODEL_ENDPOINT_EMBEDDING
+          value: ${SITE_MODEL_ENDPOINTS_EMBEDDING}
         - name: SERVICE_TOKEN_AUDIENCE
           value: tool-gateway
         - name: SERVICE_ACCOUNT_UNITS

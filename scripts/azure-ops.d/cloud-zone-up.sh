@@ -84,7 +84,8 @@ report_app_states() {
 report_failed_resources() {
   local resources
   resources="$(az resource list --resource-group "$RG_CLOUD" -o json --only-show-errors 2>/dev/null || echo '[]')"
-  jq -r '.[] | select(.properties.provisioningState == "Failed") | [.type, .name] | @tsv' \
+  jq -r '.[] | select((.provisioningState // .properties.provisioningState) == "Failed")
+    | [.type, .name] | @tsv' \
     <<<"$resources" | while IFS=$'\t' read -r type name; do
       [ -z "$type$name" ] || printf 'Failed resource: %s %s\n' "$type" "$name"
     done
@@ -206,10 +207,13 @@ main() {
   duration=$((SECONDS - started))
   printf 'Generation: %s\nDuration: %ss\n' "$generation" "$duration"
   cp_section "Cloud-zone resources"
-  resources="$(az resource list --resource-group "$RG_CLOUD" --tag layer=cloud-zone \
-    --tag "generation=$generation" -o json --only-show-errors)" || return 1
-  jq -r '.[] | [.type, .name, (.properties.provisioningState // "unknown")] | @tsv' \
-    <<<"$resources" | cp_table "Type" "Name" "State"
+  # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
+  resources="$(az resource list --resource-group "$RG_CLOUD" -o json --only-show-errors)" || return 1
+  jq -r --arg generation "$generation" '.[]
+    | select((.tags // {}) as $tags
+      | $tags.layer == "cloud-zone" and $tags.generation == $generation)
+    | [.type, .name, (.provisioningState // .properties.provisioningState // "unknown")]
+    | @tsv' <<<"$resources" | cp_table "Type" "Name" "State"
 
   vnet="$(jq -er '.outputs.cloudVnetName.value' <<<"$(az stack group show \
     --name cp-cloud --resource-group "$RG_CLOUD" -o json --only-show-errors)")" || return 1

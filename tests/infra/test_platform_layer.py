@@ -37,6 +37,7 @@ EXPECTED_OUTPUTS = {
     "buildIdentityId",
     "buildIdentityPrincipalId",
     "buildIdentityClientId",
+    "buildMachineName",
     "releaseSigningKeyName",
     "platformSigningKeyName",
     "logAnalyticsWorkspaceId",
@@ -54,6 +55,8 @@ REQUIRED_PARAMETERS = {
     "tags",
     "keyVaultPurgeProtection",
     "pullTokenRepositories",
+    "buildMachineSize",
+    "buildMachineImage",
 }
 
 
@@ -147,6 +150,20 @@ def test_platform_parameter_file_uses_environment_and_disables_test_purge_protec
     assert parameters["privateEndpointSubnetPrefix"]["value"] == "10.40.0.0/24"
     assert parameters["buildSubnetPrefix"]["value"] == "10.40.1.0/27"
     assert parameters["resolverInboundSubnetPrefix"]["value"] == "10.40.1.32/28"
+    assert parameters["buildMachineSize"]["value"] == "Standard_D4s_v6"
+    assert parameters["buildMachineImage"]["value"] == {
+        "publisher": "Canonical",
+        "offer": "ubuntu-24_04-lts",
+        "sku": "server",
+        "version": "24.04.202611301",
+    }
+    image = next(
+        entry
+        for entry in load_yaml(ROOT / "infra/bom.yaml")["platform"]
+        if entry["name"] == "Ubuntu Server 24.04 LTS"
+    )
+    assert image["version"] == parameters["buildMachineImage"]["value"]["version"]
+    assert image["source"] == "Canonical:ubuntu-24_04-lts:server:" + image["version"]
 
 
 @pytest.fixture
@@ -166,6 +183,13 @@ if output is None:
         "parameters": {
             "location": {"value": os.environ["AZURE_LOCATION"]},
             "generation": {"value": os.environ["CP_GENERATION"]},
+            "buildMachineSize": {"value": "Standard_D4s_v6"},
+            "buildMachineImage": {"value": {
+                "publisher": "Canonical",
+                "offer": "ubuntu-24_04-lts",
+                "sku": "server",
+                "version": "24.04.202611301",
+            }},
         }
     }
     output = json.dumps({"parametersJson": json.dumps(parameters)})
@@ -222,6 +246,8 @@ case "$1 $2 $3" in
     printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
     ;;
   "stack group delete") exit 0 ;;
+  "vm get-instance-view "*) printf '%s\\n' "${AZ_VM_STATE:-PowerState/running}" ;;
+  "vm deallocate "*) [ "${AZ_DEALLOCATE_FAIL:-0}" != 1 ] || exit 1 ;;
   "resource show "*) printf '%s\\n' "ResourceNotFound" >&2; exit 1 ;;
   "acr token credential")
     printf '%s\\n' '{"passwords":[{"name":"password1","value":"fake-password"}]}'
@@ -230,7 +256,13 @@ case "$1 $2 $3" in
   "deployment group what-if")
     printf '%s\\n' "$AZ_WHATIF"
     ;;
-  resource\\ list\\ *) printf '%s\\n' "${AZ_RESOURCES:-[]}" ;;
+  resource\\ list\\ *)
+    if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
+      echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
+      exit 1
+    fi
+    printf '%s\\n' "${AZ_RESOURCES:-[]}"
+    ;;
   *) printf '{}\\n' ;;
 esac
 """,
@@ -253,6 +285,7 @@ esac
                 },
                 "registryLoginServer": {"value": "crcpabc12345.azurecr.io"},
                 "pullTokenName": {"value": "site-pull"},
+                "buildMachineName": {"value": "vm-cp-build"},
             }
         ),
         "AZ_WHATIF": json.dumps(
@@ -325,6 +358,8 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
     ]
     assert parameters["location"]["value"] == "swedencentral"
     assert parameters["generation"]["value"] == "g123abc"
+    assert parameters["buildMachineSize"]["value"] == "Standard_D4s_v6"
+    assert parameters["buildMachineImage"]["value"]["sku"] == "server"
 
     calls = read_az_calls(log_path)
     arguments = [argument for call in calls for argument in call]
@@ -392,6 +427,27 @@ def test_platform_down_refuses_while_dependent_stacks_exist(
     assert "/azure sweep --all" in result.stdout
     assert "/azure cloud-zone-down" in result.stdout
     assert not any(call[:3] == ["stack", "group", "delete"] for call in read_az_calls(log_path))
+
+
+def test_platform_down_lists_remaining_platform_resources(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log_path = fake_az
+    env["AZ_RESOURCES"] = json.dumps(
+        [
+            {
+                "name": "kv-cp-abc12345",
+                "type": "Microsoft.KeyVault/vaults",
+                "tags": {"layer": "platform"},
+            },
+            {"name": "unrelated", "type": "Example/resource", "tags": None},
+        ]
+    )
+    result = run_azure("platform-down", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(call[:3] == ["stack", "group", "delete"] for call in read_az_calls(log_path))
+    assert "| kv-cp-abc12345 | Microsoft.KeyVault/vaults |" in result.stdout
+    assert "unrelated" not in result.stdout
 
 
 def test_platform_whatif_prints_resource_names_and_change_types(
