@@ -61,13 +61,14 @@ redacted_tail() {
 }
 
 # Prints the standard output of a guest script. A response without the expected shape, or
-# with anything on standard error, fails after printing the last lines of that output.
+# with anything on standard error, fails after printing the last lines of that output. The
+# pattern uses [\s\S] because "." of jq's regular expressions does not match a newline.
 guest_output() {
   local parts stderr_text
   parts="$(jq -ec '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
-    capture("^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>.*?)\\n?\\[stderr\\]\\n(?<err>.*)$"; "s")
+    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n?\\n\\[stderr\\]\\n(?<err>[\\s\\S]*)\\z")
   ' <<<"$1")" || return 1
   stderr_text="$(jq -r '.err' <<<"$parts")"
   if [ -n "${stderr_text//[[:space:]]/}" ]; then
@@ -75,7 +76,7 @@ guest_output() {
     printf '%s\n' "$stderr_text" | redacted_tail >&3
     return 1
   fi
-  jq -r '.out | sub("\\n$"; "")' <<<"$parts"
+  jq -r '.out' <<<"$parts"
 }
 
 # Prints the diagnostic lines of a failed guest script ("<prefix>: | <text>"), which the guest
