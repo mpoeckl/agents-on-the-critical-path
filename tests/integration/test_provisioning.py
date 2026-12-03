@@ -12,7 +12,14 @@ import yaml
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import new_id
-from critical_path.core.provisioning import Principal, ProvisioningSpec, Unit, main, provision
+from critical_path.core.provisioning import (
+    Principal,
+    ProvisioningSpec,
+    Unit,
+    load_provisioning_spec,
+    main,
+    provision,
+)
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 
@@ -225,16 +232,16 @@ def test_local_commit_boundary(
     )
     database = f"cp_boundary_{uuid4().hex}"
     logins = {entry["unit"]: f"cp_boundary_{uuid4().hex}" for entry in data["units"]}
-    units = []
     for entry in data["units"]:
         unit = entry["unit"]
         password = tmp_path / unit
         password.write_text(secrets.token_urlsafe(32), encoding="utf-8")
-        units.append(
-            Unit(unit, entry["writesAudit"], Principal("sql-login", logins[unit], password))
-        )
-    catalogue = ROOT / "config" / data["commitInterfaces"]
-    spec = ProvisioningSpec("local", database, True, tuple(units), catalogue)
+        entry["principal"]["login"] = logins[unit]
+        entry["principal"]["passwordFile"] = str(password)
+    data["database"] = database
+    spec_path = tmp_path / "local.json"
+    spec_path.write_text(json.dumps(data), encoding="utf-8")
+    spec = load_provisioning_spec(spec_path, ROOT / "config")
 
     def factory(name: str, autocommit: bool):
         return connect_sql(inner_loop_settings, name, autocommit=autocommit)
@@ -242,7 +249,7 @@ def test_local_commit_boundary(
     try:
         provision(factory, spec, MIGRATIONS)
         output = capsys.readouterr().out
-        assert all(f"unit {unit.unit}: commit-boundary refused=27" in output for unit in units)
+        assert all(f"unit {unit.unit}: commit-boundary refused=27" in output for unit in spec.units)
         admin = factory(database, True)
         try:
             cursor = admin.cursor()
