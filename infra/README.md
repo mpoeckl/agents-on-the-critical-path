@@ -16,7 +16,10 @@ protecting the resources each stack manages.
 
 The site adapter profiles are `lean`, `gpu` and `fidelity`. This test environment
 deploys `lean` for Tier A. It builds, lints and previews `gpu` and `fidelity` with
-what-if only. A fidelity deployment also needs the items listed in the
+what-if only. When the subscription refuses the GPU size, by quota or by policy,
+the `gpu` preview uses a general-purpose stand-in size for the GPU agent, as the
+[cloud site adapter README](sites/cloud/README.md) describes. A fidelity
+deployment also needs the items listed in the
 [cloud site adapter README](sites/cloud/README.md#fidelity-sql-server).
 
 ## Test session

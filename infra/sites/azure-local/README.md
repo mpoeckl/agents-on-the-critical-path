@@ -14,8 +14,8 @@ VM switch and a gallery image with SQL Server 2025 on a supported Linux guest.
 The image must support Azure Local guest management. The operator also provides
 the registry mirror, operator PKI, secret store, DNS, a proxy for Azure Arc and
 management traffic, and a private connection to the Service Bus private
-endpoint. Register the SQL host name in DNS for the static SQL IP address and
-ensure the SQL Server certificate names that host. Supply an administrative
+endpoint. Register the SQL host name in DNS for the static SQL IP address; the
+SQL Server certificate must name that host. Supply an administrative
 SSH public key and an Azure RBAC administrator group. The operator must
 configure SQL Server encryption, including TDE with an HSM-backed key through
 EKM, and provision the databases and least-privilege SQL logins before any

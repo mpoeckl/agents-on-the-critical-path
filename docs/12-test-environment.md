@@ -71,7 +71,7 @@ Rules for the test site:
 - **Test identities.** Where the pipeline cannot register applications, tokens of test partners and test users come from a test issuer whose signing key is a test credential in Key Vault; API Management and the services validate them by the same rules as tokens of Microsoft Entra ID.
 - **Same network policy engine and ingress.** K3s is installed without its default ingress controller and network policy implementation; the test site uses the same network policy engine (for example Calico) and the same Gateway API implementation as the production cluster.
 - **No hidden Azure identity.** Pods cannot reach the instance metadata endpoint of the virtual machines, so that no component silently uses an Azure managed identity that the local zone would not have.
-- **Same data features.** SQL Server 2025 on Linux in a container, in the developer edition that matches the production edition (Standard or Enterprise) and with the full-text search package (the standard image does not include it), provides ledger tables, the vector data type and full-text search. It does not show the limits of the production edition, the production operating system or performance: the `fidelity` profile runs SQL Server on an Azure VM with the production operating system, and pre-production uses the production SQL Server profile.
+- **Same data features.** SQL Server 2025 on Linux in a container, in the developer edition that matches the production edition (Standard or Enterprise) and with the full-text search package (the standard image does not include it), provides ledger tables, the vector data type and full-text search. It does not show the limits of the production edition, the production operating system or performance: the `fidelity` profile runs SQL Server on an Azure VM with the production operating system, Windows Server 2025, and pre-production uses the production SQL Server profile.
 - **Same model contract.** A small open-weight model runs on CPU with [vLLM](https://docs.vllm.ai/en/latest/getting_started/installation/cpu/) behind the same service name, path, token audience and client as production; an authenticating proxy checks the tokens as in the vLLM fallback profile ([model serving profiles](08-azure-architecture.md#model-serving-profiles)). [Ollama](https://docs.ollama.com/api/openai-compatibility) has no token authentication and suits only the inner loop (Tier 0).
 
 ### Profiles of the cloud site
@@ -79,7 +79,7 @@ Rules for the test site:
 | Profile | Content | Use |
 | --- | --- | --- |
 | `lean` | One node, NAT gateway, SQL Server container, small model on CPU | Every pull request; development |
-| `fidelity` | Several nodes, Azure Firewall with explicit proxy, VPN instead of peering, SQL Server on an Azure VM with the production operating system and the developer edition that matches the production edition | Network-fidelity runs per release and at least monthly |
+| `fidelity` | Several nodes, Azure Firewall with explicit proxy, VPN instead of peering, SQL Server on an Azure VM with the production operating system (Windows Server 2025) and the developer edition that matches the production edition | Network-fidelity runs per release and at least monthly |
 | `gpu` | `lean` plus a GPU node with vLLM | Model-serving path (Tier A+) |
 
 Adopters can deploy the cloud site into their own subscription to develop and test the local zone before Azure Local is available. Moving to Azure Local changes the site adapter and its parameter file, not the manifests or the cluster configuration.
