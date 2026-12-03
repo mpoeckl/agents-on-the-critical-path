@@ -45,8 +45,12 @@ jq -n --arg params "$params" '{parametersJson: $params}'
     text = text.replace(
         '  "stack group create")',
         '  "deployment group what-if")\n'
-        '    [ "${AZ_WHATIF_FAIL:-0}" = "0" ] || '
-        '{ printf "%s\\n" "${AZ_WHATIF_ERROR:-}" >&2; exit 1; }\n'
+        '    if [ "${AZ_WHATIF_FAIL:-0}" != "0" ] || '
+        '[ -f "${AZ_WHATIF_FAIL_ONCE:-/missing}" ]; then\n'
+        '      rm -f "${AZ_WHATIF_FAIL_ONCE:-/missing}"\n'
+        '      printf "%s\\n" "${AZ_WHATIF_ERROR:-}" >&2\n'
+        "      exit 1\n"
+        "    fi\n"
         "    for ((i=1; i<=$#; i++)); do\n"
         '      if [ "${!i}" = "--parameters" ]; then j=$((i+1)); path="${!j}"; '
         'cp "${path#@}" "$WHATIF_PARAMS"; fi\n'
@@ -132,17 +136,47 @@ jq -n --arg params "$params" '{parametersJson: $params}'
             "The tracking id is 'tracking-value'.",
             "Code: InvalidTemplateDeployment",
             "Message: The deployment is not valid.",
-            "Exception Details:\t(QuotaExceeded) Exceeds the quota of size-value.",
-            "\tCode: QuotaExceeded",
-            "\tMessage: Exceeds the quota of size-value.",
+            "Exception Details:\t(SkuNotAvailable) The size-value is not available.",
+            "\tCode: SkuNotAvailable",
+            "\tMessage: The size-value is not available.",
         ]
     )
     result = run_command(WHATIF, env, "gpu")
     assert result.returncode == 1
+    assert "Site what-if failed: InvalidTemplateDeployment, SkuNotAvailable." in result.stdout
+    assert "stand-in" not in result.stdout
+    assert "tracking-value" not in result.stdout and "size-value" not in result.stdout
+    env["AZ_WHATIF_ERROR"] = "\n".join(
+        [
+            "ERROR: InvalidTemplateDeployment - The deployment is not valid. "
+            "The tracking id is 'tracking-value'.",
+            "QuotaExceeded - Exceeds the quota of size-value.",
+        ]
+    )
+    result = run_command(WHATIF, env, "gpu")
+    assert result.returncode == 1
+    assert "stand-in size Standard_D4s_v6" in result.stdout
     assert "Site what-if failed: InvalidTemplateDeployment, QuotaExceeded." in result.stdout
     assert "tracking-value" not in result.stdout and "size-value" not in result.stdout
-    del env["AZ_WHATIF_ERROR"]
     env["AZ_WHATIF_FAIL"] = "0"
+    fail_once = directory / "whatif-fail-once"
+    env["AZ_WHATIF_FAIL_ONCE"] = str(fail_once)
+    fail_once.write_text("", encoding="utf-8")
+    result = run_command(WHATIF, env, "lean")
+    assert result.returncode == 1
+    assert "Site what-if failed: InvalidTemplateDeployment, QuotaExceeded." in result.stdout
+    assert "stand-in" not in result.stdout
+    fail_once.write_text("", encoding="utf-8")
+    result = run_command(WHATIF, env, "gpu")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "stand-in size Standard_D4s_v6 for the GPU agent" in result.stdout
+    assert "| Microsoft.Network/virtualNetworks | Create | 2 |" in result.stdout
+    assert json.loads(Path(env["WHATIF_PARAMS"]).read_text()) == {
+        "profile": "gpu",
+        "agentPools": [{"name": "gpu", "count": 1, "size": "Standard_D4s_v6"}],
+    }
+    assert "tracking-value" not in result.stdout and "size-value" not in result.stdout
+    del env["AZ_WHATIF_ERROR"], env["AZ_WHATIF_FAIL_ONCE"]
     env["AZ_WHATIF_RESULT"] = '{"changes":[]}'
     assert run_command(WHATIF, env, "lean").returncode == 0
     env["AZ_WHATIF_RESULT"] = '{"changes":[{"resourceId":"/invalid","changeType":"Create"}]}'

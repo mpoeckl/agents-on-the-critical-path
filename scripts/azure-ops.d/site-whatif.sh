@@ -4,14 +4,23 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
+# A general-purpose size for previewing the GPU agent when the preflight
+# validation of the what-if refuses the GPU size for lack of quota.
+readonly SITE_WHATIF_GPU_STAND_IN="Standard_D4s_v6"
+
 # Prints the outer and inner error codes of a failed what-if, never a message.
 site_whatif_error_codes() {
-  sed -nE \
-    -e 's/^ERROR: \(([A-Za-z][A-Za-z0-9._-]{0,79})\).*/\1/p' \
-    -e 's/^Exception Details:[[:space:]]*\(([A-Za-z][A-Za-z0-9._-]{0,79})\).*/\1/p' \
-    -e 's/^[[:space:]]+\(([A-Za-z][A-Za-z0-9._-]{0,79})\) .*/\1/p' \
-    -e 's/^[[:space:]]*Code: ([A-Za-z][A-Za-z0-9._-]{0,79})[[:space:]]*$/\1/p' \
-    "$1" | awk '!seen[$0]++ && n < 8 { printf "%s%s", (n++ ? ", " : ""), $0 } END { if (n) print "" }'
+  {
+    sed -nE \
+      -e 's/^ERROR: \(([A-Za-z][A-Za-z0-9._-]{0,79})\).*/\1/p' \
+      -e 's/^(ERROR: )?([A-Z][A-Za-z0-9._]{2,79}) - .*/\2/p' \
+      -e 's/^Exception Details:[[:space:]]*\(([A-Za-z][A-Za-z0-9._-]{0,79})\).*/\1/p' \
+      -e 's/^[[:space:]]+\(([A-Za-z][A-Za-z0-9._-]{0,79})\) .*/\1/p' \
+      -e 's/^[[:space:]]*Code: ([A-Za-z][A-Za-z0-9._-]{0,79})[[:space:]]*$/\1/p' \
+      "$1"
+    grep -oE "[\"']code[\"'][[:space:]]*:[[:space:]]*[\"'][A-Za-z][A-Za-z0-9._-]{0,79}[\"']" "$1" |
+      sed -E "s/.*[\"']([^\"']+)[\"']\$/\1/"
+  } | awk '!seen[$0]++ && n < 8 { printf "%s%s", (n++ ? ", " : ""), $0 } END { if (n) print "" }'
 }
 
 site_whatif_remove_files() {
@@ -19,6 +28,32 @@ site_whatif_remove_files() {
   rm -f "${SITE_WHATIF_ERRORS:-}"
   site_remove_temp_files
   return "$status"
+}
+
+# Runs the what-if with the current parameters; its errors go to a private file.
+site_whatif_run() {
+  local remaining
+  remaining="$(cp_remaining)"
+  [ "$remaining" -gt 0 ] || return 1
+  timeout "$remaining" az deployment group what-if --name cp-site-whatif --resource-group "$RG_SITE" \
+    --template-file infra/sites/cloud/main.bicep --parameters "@$SITE_PARAMETERS" \
+    --no-pretty-print --only-show-errors -o json 2>"$SITE_WHATIF_ERRORS"
+}
+
+# Replaces the size of the GPU agent pool with the stand-in size.
+site_whatif_use_gpu_stand_in() {
+  local updated
+  updated="$(mktemp)" || return 1
+  chmod 600 "$updated"
+  if ! jq --arg size "$SITE_WHATIF_GPU_STAND_IN" '
+    def stand_in: map(if .name == "gpu" then .size = $size else . end);
+    if .parameters then .parameters.agentPools.value |= stand_in else .agentPools |= stand_in end
+  ' "$SITE_PARAMETERS" >"$updated"; then
+    rm -f "$updated"
+    return 1
+  fi
+  cat "$updated" >"$SITE_PARAMETERS"
+  rm -f "$updated"
 }
 
 main() {
@@ -39,15 +74,20 @@ main() {
   export SITE_WHATIF_PROFILE="$1"
   site_prepare r000000 || return 1
   site_build_parameters false "" '{}' "$SITE_PARAMETERS" "$parameter_file" || return 1
-  local result rows remaining codes
-  remaining="$(cp_remaining)"
-  if [ "$remaining" -le 0 ] || ! result="$(timeout "$remaining" \
-    az deployment group what-if --name cp-site-whatif --resource-group "$RG_SITE" \
-      --template-file infra/sites/cloud/main.bicep --parameters "@$SITE_PARAMETERS" \
-      --no-pretty-print --only-show-errors -o json 2>"$SITE_WHATIF_ERRORS")"; then
+  local result rows codes
+  if ! result="$(site_whatif_run)"; then
     codes="$(site_whatif_error_codes "$SITE_WHATIF_ERRORS" || true)"
-    echo "Site what-if failed${codes:+: $codes}."
-    return 1
+    if [ "$1" != gpu ] || [[ ", $codes, " != *", QuotaExceeded, "* ]] || ! site_whatif_use_gpu_stand_in; then
+      echo "Site what-if failed${codes:+: $codes}."
+      return 1
+    fi
+    echo "The what-if found no quota for the GPU size;" \
+      "the preview uses the stand-in size $SITE_WHATIF_GPU_STAND_IN for the GPU agent."
+    if ! result="$(site_whatif_run)"; then
+      codes="$(site_whatif_error_codes "$SITE_WHATIF_ERRORS" || true)"
+      echo "Site what-if failed${codes:+: $codes}."
+      return 1
+    fi
   fi
   if ! rows="$(jq -r '
     def resource_type:
