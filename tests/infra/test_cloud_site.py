@@ -388,6 +388,37 @@ def test_gpu_parameters_match_lean_except_profile_and_pool(bicep: str) -> None:
     assert gpu == lean
 
 
+def test_fidelity_parameters_select_three_nodes_and_edge_values(bicep: str) -> None:
+    env = os.environ | {
+        "CP_PLATFORM_VPN_GATEWAY_ID": (
+            "/subscriptions/sub/resourceGroups/rg/providers/"
+            "Microsoft.Network/virtualNetworkGateways/gateway"
+        ),
+        "CP_EGRESS_PROXY_URL": "http://10.40.2.4:8080",
+        "CP_REGISTRY_DATA_HOST": "registry.region.data.azurecr.io",
+    }
+    result = json.loads(
+        build(bicep, "build-params", str(CLOUD / "fidelity.bicepparam"), "--stdout", env=env)
+    )
+    parameters = json.loads(result["parametersJson"])["parameters"]
+    assert parameters["profile"]["value"] == "fidelity"
+    assert parameters["addressSpace"]["value"] == "10.45.0.0/22"
+    assert parameters["nodeSubnetPrefix"]["value"] == "10.45.0.0/24"
+    assert parameters["gatewaySubnetPrefix"]["value"] == "10.45.3.0/27"
+    assert parameters["platformVpnGatewayId"]["value"] == env["CP_PLATFORM_VPN_GATEWAY_ID"]
+    assert parameters["egressProxyUrl"]["value"] == env["CP_EGRESS_PROXY_URL"]
+    assert parameters["registryDataHost"]["value"] == env["CP_REGISTRY_DATA_HOST"]
+    assert parameters["agentPools"]["value"] == [
+        {
+            "name": "app",
+            "count": 2,
+            "size": "Standard_D4s_v6",
+            "labels": ["critical-path/app=true"],
+            "taints": [],
+        }
+    ]
+
+
 def test_agent_markers_match_live_renderer(bicep: str) -> None:
     from tests.infra.test_first_boot import SETTINGS
 
