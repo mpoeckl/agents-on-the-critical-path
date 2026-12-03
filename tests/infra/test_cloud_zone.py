@@ -466,7 +466,16 @@ case "$1 $2 $3" in
       echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
       exit 1
     fi
-    printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}"
+    if [ "${AZ_RESOURCE_LIST_EMPTY_AFTER_FIRST:-}" = "1" ]; then
+      count=0
+      [ ! -f "$AZ_RESOURCE_LIST_COUNT" ] || read -r count <"$AZ_RESOURCE_LIST_COUNT"
+      count=$((count + 1))
+      printf '%s\\n' "$count" >"$AZ_RESOURCE_LIST_COUNT"
+      if (( count > 1 )); then printf '[]\\n'
+      else printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}"; fi
+    else
+      printf '%s\\n' "${AZ_REMAINING_RESOURCES:-[]}"
+    fi
     ;;
   "network vnet subnet")
     if [ "$query" = "addressPrefix" ]; then printf '%s\\n' '10.41.1.64/26'; else printf '{}\\n'; fi
@@ -607,6 +616,7 @@ print(status)
         "AZ_LOG": str(log),
         "AZ_PARAMETER_CAPTURE": str(tmp_path / "parameters.json"),
         "AZ_STACK_UPDATES": str(tmp_path / "stack-updates"),
+        "AZ_RESOURCE_LIST_COUNT": str(tmp_path / "resource-list-count"),
         "AZ_SECRET_COUNT": str(tmp_path / "secret-count"),
         "AZ_SECRET_CAPTURE_DIR": str(tmp_path),
         "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
@@ -755,14 +765,38 @@ def test_cloud_zone_down_deletes_and_detects_remaining_resources(
     result = run_command(DOWN, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "deleteAll" in log.read_text(encoding="utf-8")
+
+
+def test_cloud_zone_down_waits_for_resource_removal(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_REMAINING_RESOURCES"] = json.dumps(
+        [{"name": "removing", "type": "Example/resource", "tags": {"layer": "cloud-zone"}}]
+    )
+    env["AZ_RESOURCE_LIST_EMPTY_AFTER_FIRST"] = "1"
+    env["CP_CLOUD_DOWN_WAIT_SECONDS"] = "3"
+    env["CP_WAIT_INTERVAL"] = "1"
+    result = run_command(DOWN, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Remaining cloud-zone resource:" not in result.stdout
+
+
+def test_cloud_zone_down_reports_resources_that_remain_after_wait(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
     env["AZ_REMAINING_RESOURCES"] = json.dumps(
         [
             {"name": "leftover", "type": "Example/resource", "tags": {"layer": "cloud-zone"}},
             {"name": "unrelated", "type": "Example/resource", "tags": None},
         ]
     )
+    env["CP_CLOUD_DOWN_WAIT_SECONDS"] = "1"
+    env["CP_WAIT_INTERVAL"] = "1"
     failed = run_command(DOWN, env)
     assert failed.returncode == 1
+    assert "Timed out waiting for cloud-zone resources to be removed" in failed.stdout
     assert "Remaining cloud-zone resource: Example/resource leftover" in failed.stdout
     assert "unrelated" not in failed.stdout
 

@@ -4,11 +4,24 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+cloud_zone_resources_absent() {
+  local resources
+  resources="$(az resource list --resource-group "$RG_CLOUD" -o json --only-show-errors)" || return 1
+  jq -e 'all(.[]; (.tags // {}).layer != "cloud-zone")' <<<"$resources" >/dev/null
+}
+
 main() {
   cp_init || return 1
   cp_deadline 60 || return 1
 
-  local stacks site_stack remaining deleted rows
+  local stacks site_stack remaining deleted rows wait_seconds
+  wait_seconds="${CP_CLOUD_DOWN_WAIT_SECONDS:-900}"
+  if [[ ! "$wait_seconds" =~ ^[0-9]+$ ]]; then
+    echo "CP_CLOUD_DOWN_WAIT_SECONDS must be an integer."
+    return 1
+  fi
+  if (( wait_seconds > 900 )); then wait_seconds=900; fi
+
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   site_stack="$(jq -r '[.[] | select(.name | startswith("cp-site-")) | .name][0] // ""' \
     <<<"$stacks")" || return 1
@@ -18,6 +31,8 @@ main() {
   }
 
   cp_stack_down cp-cloud "$RG_CLOUD" || return 1
+  cp_wait "cloud-zone resources to be removed" "$wait_seconds" \
+    cloud_zone_resources_absent || true
   # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
   remaining="$(az resource list --resource-group "$RG_CLOUD" -o json --only-show-errors)" || return 1
   rows="$(jq -r '.[] | select((.tags // {}).layer == "cloud-zone") | [.type, .name] | @tsv' \
