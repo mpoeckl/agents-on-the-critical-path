@@ -75,3 +75,21 @@ def test_image_digests_are_recorded_in_bill_of_materials(bom: dict[str, Any]) ->
     for path in files:
         for digest in re.findall(r"@sha256:([0-9a-fA-F]{64})", path.read_text(encoding="utf-8")):
             assert f"sha256:{digest.lower()}" in recorded, path
+
+
+def test_gpu_driver_and_toolkit_versions_are_recorded(bom: dict[str, Any]) -> None:
+    site = {entry["name"]: entry["version"] for entry in bom["site"]}
+    assert site["linux-modules-nvidia-580-server for running azure kernel"] == "580.173.02"
+    for package in (
+        "nvidia-utils-580-server",
+        "nvidia-compute-utils-580-server",
+        "libnvidia-compute-580-server",
+    ):
+        assert site[package] == "580.173.02-0ubuntu0.24.04.1"
+    for package in (
+        "nvidia-container-toolkit",
+        "nvidia-container-toolkit-base",
+        "libnvidia-container-tools",
+        "libnvidia-container1",
+    ):
+        assert site[package] == "1.20.2-1"

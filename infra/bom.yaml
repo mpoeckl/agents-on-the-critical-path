@@ -240,6 +240,62 @@ site:
     owner: Canonical
     validatedIn:
       - tier-a
+  - name: linux-modules-nvidia-580-server for running azure kernel
+    version: 580.173.02
+    source: https://packages.ubuntu.com/noble/linux-modules-nvidia-580-server-azure
+    supportEnd: unknown
+    owner: Canonical
+    validatedIn:
+      - tier-a
+  - name: nvidia-utils-580-server
+    version: 580.173.02-0ubuntu0.24.04.1
+    source: https://packages.ubuntu.com/noble/nvidia-utils-580-server
+    supportEnd: unknown
+    owner: Canonical
+    validatedIn:
+      - tier-a
+  - name: nvidia-compute-utils-580-server
+    version: 580.173.02-0ubuntu0.24.04.1
+    source: https://packages.ubuntu.com/noble/nvidia-compute-utils-580-server
+    supportEnd: unknown
+    owner: Canonical
+    validatedIn:
+      - tier-a
+  - name: libnvidia-compute-580-server
+    version: 580.173.02-0ubuntu0.24.04.1
+    source: https://packages.ubuntu.com/noble/libnvidia-compute-580-server
+    supportEnd: unknown
+    owner: Canonical
+    validatedIn:
+      - tier-a
+  - name: nvidia-container-toolkit
+    version: 1.20.2-1
+    source: https://nvidia.github.io/libnvidia-container/stable/deb/amd64/
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
+  - name: nvidia-container-toolkit-base
+    version: 1.20.2-1
+    source: https://nvidia.github.io/libnvidia-container/stable/deb/amd64/
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
+  - name: libnvidia-container-tools
+    version: 1.20.2-1
+    source: https://nvidia.github.io/libnvidia-container/stable/deb/amd64/
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
+  - name: libnvidia-container1
+    version: 1.20.2-1
+    source: https://nvidia.github.io/libnvidia-container/stable/deb/amd64/
+    supportEnd: unknown
+    owner: NVIDIA
+    validatedIn:
+      - tier-a
   - name: Azure CLI
     version: 2.94.0-1~noble
     source: https://packages.microsoft.com/repos/azure-cli/pool/main/a/azure-cli/azure-cli_2.94.0-1~noble_amd64.deb

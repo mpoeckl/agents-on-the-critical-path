@@ -269,6 +269,40 @@ if [ "$SITE_NODE_ROLE" = agent ]; then
   ok
 fi
 
+if [ "$SITE_NODE_ROLE" = agent ] && [[ ",${SITE_NODE_POOL_LABELS}," == *",critical-path/gpu=true,"* ]]; then
+  start gpu-driver
+  curl --fail --silent --show-error --location --retry 3 \
+    https://nvidia.github.io/libnvidia-container/gpgkey -o "$work/nvidia.asc"
+  gpg --show-keys --with-colons "$work/nvidia.asc" >"$work/nvidia-key-info"
+  [ "$(awk -F: '$1 == "pub" { count++ } END { print count+0 }' "$work/nvidia-key-info")" -eq 1 ]
+  primary_fingerprint="$(awk -F: '$1 == "pub" { primary=1; next } primary && $1 == "fpr" { print $10; exit }' "$work/nvidia-key-info")"
+  [ "$primary_fingerprint" = C95B321B61E88C1809C4F759DDCAE044F796ECB0 ]
+  install -d -m 755 "${root}/usr/share/keyrings" "${root}/etc/apt/sources.list.d"
+  gpg --dearmor <"$work/nvidia.asc" >"${root}/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg"
+  chmod 644 "${root}/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg"
+  architecture="$(dpkg --print-architecture)"
+  [ "$architecture" = amd64 ]
+  printf '%s\n' "deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://nvidia.github.io/libnvidia-container/stable/deb/${architecture} /" \
+    >"${root}/etc/apt/sources.list.d/nvidia-container-toolkit.list"
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    "linux-modules-nvidia-580-server-$(uname -r)" \
+    'nvidia-utils-580-server=580.173.02-0ubuntu0.24.04.1' \
+    'nvidia-compute-utils-580-server=580.173.02-0ubuntu0.24.04.1' \
+    'libnvidia-compute-580-server=580.173.02-0ubuntu0.24.04.1' \
+    'nvidia-container-toolkit=1.20.2-1' \
+    'nvidia-container-toolkit-base=1.20.2-1' \
+    'libnvidia-container-tools=1.20.2-1' \
+    'libnvidia-container1=1.20.2-1'
+  modprobe nvidia
+  [ "$(modinfo -F version nvidia)" = 580.173.02 ]
+  nvidia-smi -L >"$work/gpus"
+  gpu_count="$(grep -c '^GPU [0-9][0-9]*:' "$work/gpus")"
+  [ "$gpu_count" -gt 0 ]
+  printf 'first-boot: gpu-driver gpus=%s\n' "$gpu_count" >&3
+  ok
+fi
+
 start k3s
 if [ "$SITE_NODE_ROLE" = server ]; then
   service=k3s
