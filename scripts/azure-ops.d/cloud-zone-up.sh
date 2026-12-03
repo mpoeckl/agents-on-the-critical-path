@@ -275,7 +275,7 @@ main() {
     --name cp-cloud --resource-group "$RG_CLOUD" -o json --only-show-errors)")" || return 1
   subnet_prefix="$(az network vnet subnet show --resource-group "$RG_CLOUD" \
     --vnet-name "$vnet" --name snet-private-endpoints \
-    --query addressPrefix -o tsv --only-show-errors)" || return 1
+    --query 'addressPrefix || addressPrefixes[0]' -o tsv --only-show-errors)" || return 1
   cp_section "Private endpoint DNS records"
   rows=""
   for zone in "${required_zones[@]}"; do
@@ -284,6 +284,7 @@ main() {
     while IFS=$'\t' read -r record_name ips; do
       [ -n "$record_name" ] || continue
       is_in_subnet=no
+      [ -n "$ips" ] || is_in_subnet='no address'
       while IFS= read -r ip; do
         [ -n "$ip" ] || continue
         if python3 -c 'import ipaddress,sys; print("yes" if ipaddress.ip_address(sys.argv[1]) in ipaddress.ip_network(sys.argv[2]) else "no")' \
@@ -293,7 +294,9 @@ main() {
         fi
       done <<<"$(tr ',' '\n' <<<"$ips")"
       rows+="$zone"$'\t'"$record_name"$'\t'"$is_in_subnet"$'\n'
-    done < <(jq -r '.[] | [.name, ([.arecords[]?.ipv4Address] | join(","))] | @tsv' <<<"$records")
+    # Azure CLI versions name the A records aRecords, arecords or properties.aRecords.
+    done < <(jq -r '.[] | [.name, ([(.aRecords // .arecords // .ARecords // .properties.aRecords // [])[]?
+      | .ipv4Address | strings] | join(","))] | @tsv' <<<"$records")
   done
   printf '%s' "$rows" | cp_table "Zone" "Record" "In private subnet"
 }

@@ -518,7 +518,11 @@ case "$1 $2 $3" in
     fi
     ;;
   "network vnet subnet")
-    if [ "$query" = "addressPrefix" ]; then printf '%s\\n' '10.41.1.64/26'; else printf '{}\\n'; fi
+    if [ "$query" = "addressPrefix || addressPrefixes[0]" ]; then
+      printf '%s\\n' '10.41.1.64/26'
+    else
+      printf '{}\\n'
+    fi
     ;;
   "network private-dns record-set")
     printf '%s\\n' "${AZ_DNS_RECORDS:-[]}"
@@ -691,6 +695,30 @@ def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], 
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("records", "expected"),
+    [
+        ('[{"name":"sql","arecords":[{"ipv4Address":"10.41.1.65"}]}]', "| sql | yes |"),
+        (
+            '[{"name":"sql","properties":{"aRecords":[{"ipv4Address":"10.41.1.65"}]}}]',
+            "| sql | yes |",
+        ),
+        ('[{"name":"sql","aRecords":[{"ipv4Address":"10.40.9.4"}]}]', "| sql | no |"),
+        ('[{"name":"sql"}]', "| sql | no address |"),
+    ],
+)
+def test_cloud_zone_up_reports_private_endpoint_records(
+    fake_az: tuple[dict[str, str], Path], records: str, expected: str
+) -> None:
+    env, _log = fake_az
+    env["AZ_PLATFORM_STATE"] = "succeeded"
+    env["AZ_CLOUD_GENERATION"] = "g123abc"
+    env["AZ_DNS_RECORDS"] = records
+    result = run_command(UP, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"| privatelink.database.windows.net {expected}" in result.stdout
+
+
 def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
@@ -698,9 +726,10 @@ def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     # Azure returns the provisioning state of a deployment stack in lower case.
     env["AZ_PLATFORM_STATE"] = "succeeded"
     env["AZ_CLOUD_GENERATION"] = "g123abc"
-    env["AZ_DNS_RECORDS"] = '[{"name":"sql","arecords":[{"ipv4Address":"10.41.1.65"}]}]'
+    env["AZ_DNS_RECORDS"] = '[{"name":"sql","aRecords":[{"ipv4Address":"10.41.1.65"}]}]'
     result = run_command(UP, env)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "| privatelink.database.windows.net | sql | yes |" in result.stdout
     assert "Generation: g123abc" in result.stdout
     assert result.stdout.count("written (") == 3
     assert "API Management public network access" in result.stdout
