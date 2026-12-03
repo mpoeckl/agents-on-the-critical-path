@@ -14,10 +14,12 @@ data_result="not run"
 auth_result="not run"
 catalogue_result="not run"
 cleanup_result=""
+probe_dir=""
 
 cleanup() {
   local status=$?
   trap - EXIT
+  [ -z "$probe_dir" ] || rm -rf -- "$probe_dir"
   if (( cleanup_needed )); then
     if ! timeout 120 az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine" \
       --output none --only-show-errors >/dev/null 2>&1; then
@@ -46,6 +48,7 @@ main() {
   cp_init
   cp_deadline 20
   local outputs login data prefix client state status response guest count public_access
+  local access_token tenant
   outputs="$(run_bounded az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs --output json --only-show-errors 2>/dev/null)" ||
     cp_fail "Could not read platform outputs."
@@ -57,18 +60,33 @@ main() {
     cp_fail "Required platform outputs are missing."
 
   # Azure CLI reports a refusal by the registry's firewall only as a warning, followed by a
-  # generic authentication error, so the runner check reads the setting in Azure Resource
-  # Manager and the registry's own answer to an anonymous request from the hosted runner.
+  # generic authentication error, and the registry answers the anonymous challenge of /v2/
+  # even when public network access is disabled. The runner check therefore reads the setting
+  # in Azure Resource Manager and exchanges the runner's own Microsoft Entra token at the
+  # registry, which its firewall refuses with HTTP 403.
   public_access="$(run_bounded az acr show --resource-group "$RG_PLATFORM" \
     --name "${login%%.*}" --query publicNetworkAccess --output tsv \
     --only-show-errors 2>/dev/null)" || cp_fail "Runner registry refusal could not be verified."
   [ "$public_access" = "Disabled" ] || cp_fail "Registry public network access is not disabled."
+  probe_dir="$(mktemp -d)"
+  chmod 700 "$probe_dir"
+  access_token="$(run_bounded az account get-access-token \
+    --resource https://containerregistry.azure.net --query accessToken --output tsv \
+    --only-show-errors 2>/dev/null)" && [ -n "$access_token" ] &&
+    tenant="$(run_bounded az account show --query tenantId --output tsv \
+      --only-show-errors 2>/dev/null)" && [ -n "$tenant" ] ||
+    cp_fail "Runner registry refusal could not be verified."
+  (umask 077 && printf 'grant_type=access_token&service=%s&tenant=%s&access_token=%s' \
+    "$login" "$tenant" "$access_token" >"$probe_dir/request")
+  access_token=""
   status="$(run_bounded curl --silent --output /dev/null --write-out '%{http_code}' \
-    --max-time 20 --proto '=https' --max-redirs 0 "https://$login/v2/" 2>/dev/null)" ||
-    status="000"
+    --max-time 20 --proto '=https' --max-redirs 0 --data "@$probe_dir/request" \
+    "https://$login/oauth2/exchange" 2>/dev/null)" || status="000"
+  rm -rf -- "$probe_dir"
+  probe_dir=""
   case "$status" in
     403) ;;
-    2[0-9][0-9] | 401) cp_fail "Runner registry access was not refused." ;;
+    2[0-9][0-9]) cp_fail "Runner registry access was not refused." ;;
     *) cp_fail "Runner registry refusal could not be verified." ;;
   esac
   runner_result="refused"

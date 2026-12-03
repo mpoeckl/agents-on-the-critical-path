@@ -386,6 +386,10 @@ if args[:3] == ["stack", "group", "show"]:
         "privateEndpointPrefix": "10.0.0.0/24",
         "buildIdentityClientId": "12345678-9abc-4def-8123-456789abcdef",
         "buildMachineName": "vm-cp-build"}.items()}))
+elif args[:2] == ["account", "get-access-token"]:
+    print("runner-entra-token-0123456789")
+elif args[:2] == ["account", "show"]:
+    print("87654321-9abc-4def-8123-456789abcdef")
 elif args[:2] == ["acr", "show"]:
     if os.environ.get("REGISTRY_SHOW_FAIL"):
         print("private diagnostic", file=sys.stderr)
@@ -410,8 +414,11 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
     curl.write_text(
         """#!/usr/bin/env python3
 import json, os, sys
+args = sys.argv[1:]
+data = args[args.index("--data") + 1]
+body = open(data[1:], encoding="utf-8").read() if data.startswith("@") else ""
 with open(os.environ["REGISTRY_LOG"], "a") as log:
-    log.write(json.dumps(["curl", *sys.argv[1:]]) + "\\n")
+    log.write(json.dumps(["curl", *args, "body=" + body]) + "\\n")
 print(os.environ.get("REGISTRY_RUNNER_STATUS", "403"), end="")
 sys.exit(int(os.environ.get("REGISTRY_RUNNER_EXIT", "0")))
 """,
@@ -474,14 +481,24 @@ def test_registry_check_runner_refusal_is_the_registry_answer(
     result = run_azure("registry-check", env)
     assert (result.returncode == 0) is success
     assert "example.azurecr.io" not in result.stdout + result.stderr
+    assert "runner-entra-token" not in result.stdout + result.stderr
     if not success:
         assert "| runner | failed |" in result.stdout
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert not any(call[:3] == ["acr", "repository", "list"] for call in calls)
+    token_call = next(call for call in calls if call[:2] == ["account", "get-access-token"])
+    assert token_call[token_call.index("--resource") + 1] == "https://containerregistry.azure.net"
     probe = next(call for call in calls if call[0] == "curl")
-    assert probe[-1] == "https://example.azurecr.io/v2/"
+    assert probe[-2] == "https://example.azurecr.io/oauth2/exchange"
     assert probe[probe.index("--max-redirs") + 1] == "0"
     assert probe[probe.index("--proto") + 1] == "=https"
+    assert probe[probe.index("--data") + 1].startswith("@")
+    assert not any("runner-entra-token" in argument for argument in probe[:-1])
+    assert probe[-1] == (
+        "body=grant_type=access_token&service=example.azurecr.io"
+        "&tenant=87654321-9abc-4def-8123-456789abcdef&access_token=runner-entra-token-0123456789"
+    )
+    assert not Path(probe[probe.index("--data") + 1][1:]).exists()
     assert any(call[:2] == ["vm", "run-command"] for call in calls) is success
 
 
