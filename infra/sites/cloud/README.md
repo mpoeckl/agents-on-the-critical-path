@@ -70,6 +70,10 @@ test release in the site's lifecycle while allowing the normal release
 configuration to omit those test-only values. The command waits for the Job
 and its summary logs in the platform workspace, then updates the stack to
 remove the test configuration; the Job is pruned before the next test run.
+The job also checks that `decision-service`, `tool-gateway` and
+`connector-host` refuse calls without a token, with a token for another
+audience, and with the test job's own service account for an operation outside
+the permission matrix, as required by section 9.10.
 
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
