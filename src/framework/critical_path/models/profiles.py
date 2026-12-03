@@ -1,10 +1,40 @@
 """Model client profiles from sections 4.10 and 15.4."""
 
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from critical_path.core.configuration import load_yaml
+
+_VALIDATION_KEYWORDS = frozenset(
+    {
+        "minLength",
+        "maxLength",
+        "pattern",
+        "format",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "patternProperties",
+        "unevaluatedProperties",
+        "propertyNames",
+        "minProperties",
+        "maxProperties",
+        "unevaluatedItems",
+        "contains",
+        "minContains",
+        "maxContains",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
+    }
+)
+_ANNOTATION_KEYWORDS = frozenset(
+    {"title", "examples", "$comment", "default", "deprecated", "readOnly", "writeOnly"}
+)
 
 
 @dataclass(frozen=True)
@@ -73,7 +103,9 @@ def check_schema(schema: dict[str, Any], profile: ClientProfile) -> None:
         raise ValueError("Invalid schema")
     for keyword, value in schema.items():
         if keyword not in profile.schema_subset:
-            raise ValueError("Unsupported schema keyword")
+            if keyword not in _VALIDATION_KEYWORDS | _ANNOTATION_KEYWORDS:
+                raise ValueError("Unsupported schema keyword")
+            continue
         if keyword in {"properties", "$defs"}:
             if not isinstance(value, dict):
                 raise ValueError("Invalid schema")
@@ -92,3 +124,33 @@ def check_schema(schema: dict[str, Any], profile: ClientProfile) -> None:
                 raise ValueError("Invalid schema")
             for nested in value:
                 check_schema(nested, profile)
+
+
+def request_schema(schema: dict[str, Any], profile: ClientProfile) -> dict[str, Any]:
+    """Reduce a contract to the endpoint subset under section 4.10."""
+    check_schema(schema, profile)
+    result = deepcopy(schema)
+
+    def reduce(current: dict[str, Any]) -> None:
+        for keyword in list(current):
+            if keyword not in profile.schema_subset:
+                del current[keyword]
+                continue
+            value = current[keyword]
+            if keyword in {"properties", "$defs"}:
+                for nested in value.values():
+                    reduce(nested)
+            elif keyword == "items":
+                if isinstance(value, dict):
+                    reduce(value)
+                elif isinstance(value, list):
+                    for nested in value:
+                        reduce(nested)
+            elif keyword == "additionalProperties" and isinstance(value, dict):
+                reduce(value)
+            elif keyword == "anyOf":
+                for nested in value:
+                    reduce(nested)
+
+    reduce(result)
+    return result

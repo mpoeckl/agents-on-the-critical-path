@@ -468,3 +468,47 @@ def test_completion_profile_uses_max_completion_tokens() -> None:
     )
     assert script.requests[0]["max_completion_tokens"] == 20
     assert "max_tokens" not in script.requests[0]
+
+
+def test_completion_profile_sends_reduced_schema_copies() -> None:
+    script = ScriptedModel()
+    script.queue(Content("{}"))
+    profile = _PROFILES["chat-tools-structured-completion-v1"]
+    role = replace(_ROLES["reasoning"], profile=profile.name)
+    model = create_chat_model(role, profile, http_client=script.client())
+    response_schema = {
+        "type": "object",
+        "properties": {"values": {"type": "array", "items": {"type": "string"}}},
+        "required": ["values"],
+        "minItems": 1,
+        "maxItems": 10,
+        "minLength": 1,
+        "maxLength": 20,
+    }
+    tool_parameters = {
+        "type": "object",
+        "properties": {"value": {"type": "string", "minLength": 1, "maxLength": 20}},
+        "required": ["value"],
+    }
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": tool_parameters}}]
+
+    model.complete(
+        [{"role": "user", "content": "question"}],
+        tools=tools,
+        response_schema=response_schema,
+        timeout_seconds=5,
+        max_output_tokens=20,
+    )
+
+    request = script.requests[0]
+    sent_schema = request["response_format"]["json_schema"]["schema"]
+    sent_tool_schema = request["tools"][0]["function"]["parameters"]
+    for schema in (sent_schema, sent_tool_schema):
+        assert "minItems" not in schema
+        assert "maxItems" not in schema
+        assert "minLength" not in str(schema)
+        assert "maxLength" not in str(schema)
+    assert response_schema["minItems"] == 1
+    assert response_schema["maxItems"] == 10
+    assert tool_parameters["properties"]["value"]["minLength"] == 1
+    assert tool_parameters["properties"]["value"]["maxLength"] == 20

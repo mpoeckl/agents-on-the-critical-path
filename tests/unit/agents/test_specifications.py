@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 import yaml
 from critical_path.agents.specifications import (
+    ToolManifests,
     load_agent_specifications,
     load_tool_manifests,
     reference,
@@ -18,9 +19,10 @@ ROOT = Path(__file__).resolve().parents[3]
 CONFIG_AGENTS = ROOT / "config" / "agents"
 CONTRACTS_AGENTS = ROOT / "contracts" / "agents"
 MANIFEST_PATH = ROOT / "config" / "tools" / "manifests.yaml"
+MODELS_PATH = ROOT / "config" / "models"
 PROFILES = load_profiles(ROOT / "config" / "models" / "profiles")
-ROLES = load_model_roles(ROOT / "config" / "models", zone="local", environment="inner-loop")
-CLOUD_ROLES = load_model_roles(ROOT / "config" / "models", zone="cloud", environment="inner-loop")
+ROLES = load_model_roles(MODELS_PATH, zone="local", environment="inner-loop")
+CLOUD_ROLES = load_model_roles(MODELS_PATH, zone="cloud", environment="inner-loop")
 
 
 def _copy_agent_files(directory: Path) -> Path:
@@ -121,6 +123,47 @@ def test_repository_cloud_agent_specification_loads_with_model_configuration() -
     assert specification.budgets.tool_calls == 0
     assert specification.budgets.rounds == 2
     assert set(specification.output_schemas) == {"extraction"}
+
+
+@pytest.mark.parametrize(
+    "role_file",
+    sorted(
+        path.name
+        for path in MODELS_PATH.glob("*.yaml")
+        if path.stem.startswith(("cloud-", "local-"))
+    ),
+)
+def test_all_released_agent_specs_load_for_each_zone_role_file(role_file: str) -> None:
+    zone = "cloud" if role_file.startswith("cloud-") else "local"
+    environment = Path(role_file).stem.removeprefix(f"{zone}-")
+    endpoint_settings = {
+        "MODEL_ENDPOINT_EXTRACTION": "https://extraction.example/v1",
+        "MODEL_ENDPOINT_REASONING": "https://reasoning.example/v1",
+        "MODEL_ENDPOINT_EMBEDDING": "https://embedding.example/v1",
+    }
+    roles = load_model_roles(
+        MODELS_PATH,
+        zone=zone,
+        environment=environment,
+        environ=endpoint_settings,
+    )
+    manifests = load_tool_manifests(MANIFEST_PATH) if zone == "local" else ToolManifests({}, {})
+
+    specifications = load_agent_specifications(
+        CONFIG_AGENTS,
+        contracts_directory=CONTRACTS_AGENTS,
+        manifests=manifests,
+        profiles=PROFILES,
+        roles=roles,
+        zone=zone,
+    )
+
+    expected = set()
+    for specification_path in CONFIG_AGENTS.glob("*.yaml"):
+        raw_specification = yaml.safe_load(specification_path.read_text(encoding="utf-8"))
+        if raw_specification["zone"] == zone:
+            expected.add((raw_specification["agent"], raw_specification["version"]))
+    assert set(specifications) == expected
 
 
 @pytest.mark.parametrize(
@@ -309,7 +352,7 @@ def test_empty_or_overlong_prompt_is_refused(tmp_path: Path, prompt_text: str) -
     [
         lambda schema: schema.update({"$schema": "https://json-schema.org/draft/2019-09/schema"}),
         lambda schema: schema["$defs"].pop("explanation"),
-        lambda schema: schema["$defs"]["nomination"].update({"patternProperties": {".*": {}}}),
+        lambda schema: schema["$defs"]["nomination"].update({"if": {"type": "object"}}),
     ],
 )
 def test_invalid_or_unsupported_output_schema_is_refused(

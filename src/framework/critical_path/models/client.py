@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -20,7 +21,7 @@ from opentelemetry import trace
 
 from critical_path.core.canonical import canonical_json
 from critical_path.core.errors import ContentFreeError
-from critical_path.models.profiles import ClientProfile, check_schema
+from critical_path.models.profiles import ClientProfile, check_schema, request_schema
 from critical_path.models.roles import ModelRole, cost
 from critical_path.security.in_cluster import ProjectedTokenAuth
 
@@ -198,12 +199,16 @@ class ChatModel:
         ):
             raise ModelCallError("model-rejected")
         try:
-            if tools is not None:
-                for tool in tools:
+            request_tools = deepcopy(tools)
+            if request_tools is not None:
+                for tool in request_tools:
                     function = tool["function"]
                     check_schema(function["parameters"], self._profile)
+                    function["parameters"] = request_schema(function["parameters"], self._profile)
+            request_response_schema = None
             if response_schema is not None:
                 check_schema(response_schema, self._profile)
+                request_response_schema = request_schema(response_schema, self._profile)
         except (KeyError, TypeError, ValueError):
             raise ModelCallError("model-rejected") from None
         request: dict[str, Any] = {
@@ -215,15 +220,15 @@ class ChatModel:
         }
         if self._role.temperature is not None:
             request["temperature"] = self._role.temperature
-        if tools is not None:
-            request["tools"] = tools
+        if request_tools is not None:
+            request["tools"] = request_tools
             request["parallel_tool_calls"] = self._profile.parallel_tool_calls
-        if response_schema is not None:
+        if request_response_schema is not None:
             request["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
                     "name": schema_name,
-                    "schema": response_schema,
+                    "schema": request_response_schema,
                     "strict": True,
                 },
             }

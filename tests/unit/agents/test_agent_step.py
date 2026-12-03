@@ -11,6 +11,7 @@ from critical_path.agents.agent_step import (
     AgentStepFailed,
     AgentStepPorts,
     explore,
+    nomination_checks,
     second_round,
 )
 from critical_path.agents.definitions import WorkflowDefinition
@@ -553,6 +554,25 @@ def test_second_invalid_nomination_records_one_output_invalid_event() -> None:
         explore(_state(), DEFINITION, SPECIFICATION, ports, data={})
 
     assert ports.records.events == [("output.invalid", "output-invalid")]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {
+            "kind": "nomination",
+            "candidates": [{"optionId": f"option-{index}", "sources": []} for index in range(11)],
+        },
+        {
+            "kind": "nomination",
+            "candidates": [{"optionId": "option-a", "sources": ["x" * 256]}],
+        },
+    ],
+)
+def test_nomination_schema_limits_are_enforced(answer: dict[str, Any]) -> None:
+    checks = nomination_checks(json.dumps(answer), SPECIFICATION, [], None)
+
+    assert checks == [{"code": "schema"}]
 
 
 def test_complete_nomination_accepts_all_provider_candidates_without_repair() -> None:
