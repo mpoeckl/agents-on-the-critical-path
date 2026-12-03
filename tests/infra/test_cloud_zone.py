@@ -23,6 +23,7 @@ ZONES = {
     "privatelink.blob.core.windows.net",
     "privatelink.openai.azure.com",
     "privatelink.cognitiveservices.azure.com",
+    "privatelink.azure-api.net",
 }
 EXCLUDED_ACTIONS = {
     "Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write",
@@ -63,12 +64,24 @@ def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
         "containerAppsSubnetPrefix",
         "privateEndpointSubnetPrefix",
         "platformVnetId",
+        "keyVaultId",
         "resolverInboundIp",
         "privateDnsZoneIds",
         "logAnalyticsWorkspaceId",
         "sqlSkuName",
         "sqlAutoPauseDelayMinutes",
         "zoneRedundant",
+        "deployPartnerPath",
+        "partnerGatewayDnsLabel",
+        "partnerGatewayCertificate",
+        "partnerClientCa",
+        "partnerClientThumbprints",
+        "partnerIssuerKey",
+        "partnerTokenIssuer",
+        "partnerTokenAudience",
+        "apiManagementPublisherEmail",
+        "apiManagementPublisherName",
+        "apiManagementPublicNetworkAccess",
         "archiveRetentionDays",
         "openAiDeploymentName",
         "openAiModelName",
@@ -105,6 +118,9 @@ def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
         "contentSafetyAccountId",
         "contentSafetyAccountName",
         "contentSafetyEndpoint",
+        "partnerGatewayHost",
+        "apiManagementName",
+        "apiManagementGatewayHost",
     }
     assert expected_outputs <= set(template["outputs"])
     assert not any("secret" in name.lower() for name in template["outputs"])
@@ -116,7 +132,9 @@ def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
 
 def test_all_external_modules_are_versioned_and_listed_in_bom() -> None:
     bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
-    versions = {entry["source"] for entry in bom["cloudZone"]}
+    versions = {
+        entry["source"] for entry in bom["cloudZone"] if entry["source"].startswith("br:")
+    }
     references = set()
     for path in CLOUD.rglob("*.bicep"):
         references.update(
@@ -204,6 +222,7 @@ printf 'CP_PRIVATE_DNS_ZONE_IDS=%s\\n' "${CP_PRIVATE_DNS_ZONE_IDS:-}" >> "$AZ_LO
 printf 'CP_LOG_ANALYTICS_WORKSPACE_ID=%s\\n' "${CP_LOG_ANALYTICS_WORKSPACE_ID:-}" >> "$AZ_LOG"
 printf 'CP_DEPLOY_APPS=%s\\n' "${CP_DEPLOY_APPS:-}" >> "$AZ_LOG"
 printf 'CP_CLOUD_IMAGES=%s\\n' "${CP_CLOUD_IMAGES:-}" >> "$AZ_LOG"
+printf 'CP_KEY_VAULT_ID=%s\\n' "${CP_KEY_VAULT_ID:-}" >> "$AZ_LOG"
         query=""
 name=""
 for ((index = 1; index <= $#; index++)); do
@@ -218,18 +237,31 @@ case "$1 $2 $3" in
       else printf '%s\\n' "${AZ_CLOUD_STATE:-Succeeded}"; fi
     elif [ "$query" = "outputs.${AZ_MISSING_OUTPUT:-never}.value" ]; then printf 'null\\n'
     elif [ "$query" = "outputs.platformVnetId.value" ]; then printf '%s\\n' '"<platform-vnet>"'
+    elif [ "$query" = "outputs.keyVaultId.value" ]; then
+      printf '%s\\n' '"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-test/providers/Microsoft.KeyVault/vaults/kv-test"'
     elif [ "$query" = "outputs.resolverInboundIp.value" ]; then printf '%s\\n' '"10.40.1.34"'
     elif [ "$query" = "outputs.privateDnsZoneIds.value" ]; then
       printf '%s\\n' '{"privatelink.database.windows.net":"<sql-zone>",'
       printf '%s\\n' '"privatelink.blob.core.windows.net":"<blob-zone>",'
       printf '%s\\n' '"privatelink.openai.azure.com":"<openai-zone>",'
-      printf '%s\\n' '"privatelink.cognitiveservices.azure.com":"<safety-zone>"}'
+      printf '%s\\n' '"privatelink.cognitiveservices.azure.com":"<safety-zone>",'
+      printf '%s\\n' '"privatelink.azure-api.net":"<apim-zone>"}'
     elif [ "$query" = "outputs.logAnalyticsWorkspaceId.value" ]; then printf '%s\\n' '"<workspace>"'
     elif [ "$query" = "outputs.serviceBusHost.value" ]; then printf '%s\\n' '"sb.example.test"'
     elif [ "$query" = "outputs.queueIds.value" ]; then printf '%s\\n' '{"l2c-example":"<queue>"}'
     elif [ "$query" = "outputs.registryId.value" ]; then printf '%s\\n' '"<registry>"'
     elif [ "$query" = "outputs.registryLoginServer.value" ]; then
       printf '%s\\n' '"registry.example.test"'
+    elif [ "$query" = "outputs.apiManagementName.value" ]; then
+      if [ -n "${AZ_EXISTING_APIM:-}" ] || [ -f "$AZ_STACK_UPDATES" ]; then
+        printf '%s\\n' '"apim-cp-test"'
+      else printf 'null\\n'; fi
+    elif [ "$query" = "outputs.partnerGatewayHost.value" ]; then
+      printf '%s\\n' '"cpg123abcpartner.swedencentral.cloudapp.azure.com"'
+    elif [ "$query" = "outputs.apiManagementGatewayHost.value" ]; then
+      printf '%s\\n' '"apim-cp-test.azure-api.net"'
+    elif [ "$query" = "outputs.appsEnvironmentDefaultDomain.value" ]; then
+      printf '%s\\n' '"environment.test"'
     else printf '%s\\n' '{"outputs":{"cloudVnetName":{"value":"vnet-cp-cloud-12345678"}}}'; fi
     ;;
   "stack group create")
@@ -239,9 +271,36 @@ case "$1 $2 $3" in
         parameter_argument="${!next}"
         parameter_file="${parameter_argument#@}"
         cp "$parameter_file" "$AZ_PARAMETER_CAPTURE"
+        count=0
+        [ ! -f "$AZ_STACK_UPDATES" ] || read -r count <"$AZ_STACK_UPDATES"
+        count=$((count + 1))
+        printf '%s\\n' "$count" >"$AZ_STACK_UPDATES"
+        cp "$parameter_file" "$AZ_PARAMETER_CAPTURE.$count"
       fi
     done
     exit 0
+    ;;
+  "rest --method put")
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--url" ]; then next=$((index + 1)); url="${!next}"; fi
+      if [ "${!index}" = "--body" ]; then next=$((index + 1)); body="${!next}"; fi
+    done
+    count=0
+    [ ! -f "$AZ_SECRET_COUNT" ] || read -r count <"$AZ_SECRET_COUNT"
+    count=$((count + 1))
+    printf '%s\\n' "$count" >"$AZ_SECRET_COUNT"
+    cp "${body#@}" "$AZ_SECRET_CAPTURE_DIR/secret-$count.json"
+    stat -c '%a' "${body#@}" >>"$AZ_FILE_MODE_CAPTURE"
+    dirname "${body#@}" >"$AZ_TEMP_DIR_CAPTURE"
+    secret="${url%%\\?*}"; secret="${secret##*/}"
+    if [ "$secret" = partner-gateway-tls ]; then
+      printf '%s\\n' '{"properties":{"secretUriWithVersion":"https://kv-test.vault.azure.net/secrets/partner-gateway-tls/version-1","attributes":{"exp":1798848000}}}'
+    else
+      printf '%s\\n' '{"properties":{"attributes":{"exp":1798848000}}}'
+    fi
+    ;;
+  "apim show "*)
+    printf '%s\\n' "${AZ_APIM_PUBLIC_NETWORK_ACCESS:-Disabled}"
     ;;
   "stack group delete") exit 0 ;;
   "stack group list") printf '%s\\n' "${AZ_SITE_STACKS:-[]}" ;;
@@ -290,6 +349,18 @@ values = {
     "registryLoginServer": os.environ["CP_REGISTRY_LOGIN_SERVER"],
     "images": json.loads(os.environ["CP_CLOUD_IMAGES"]),
     "deployApps": json.loads(os.environ["CP_DEPLOY_APPS"]),
+    "keyVaultId": os.environ["CP_KEY_VAULT_ID"],
+    "deployPartnerPath": True,
+    "partnerGatewayDnsLabel": os.environ["CP_PARTNER_GATEWAY_DNS_LABEL"],
+    "partnerGatewayCertificate": os.environ["CP_PARTNER_GATEWAY_CERTIFICATE"],
+    "partnerClientCa": os.environ["CP_PARTNER_CLIENT_CA"],
+    "partnerClientThumbprints": json.loads(os.environ["CP_PARTNER_CLIENT_THUMBPRINTS"]),
+    "partnerIssuerKey": json.loads(os.environ["CP_PARTNER_ISSUER_KEY"]),
+    "partnerTokenIssuer": os.environ["CP_PARTNER_TOKEN_ISSUER"],
+    "partnerTokenAudience": os.environ["CP_PARTNER_TOKEN_AUDIENCE"],
+    "apiManagementPublisherEmail": "operations@example.org",
+    "apiManagementPublisherName": "Agents on the critical path test",
+    "apiManagementPublicNetworkAccess": os.environ["CP_APIM_PUBLIC_NETWORK_ACCESS"],
 }
 parameters = {"parameters": {key: {"value": value} for key, value in values.items()}}
 print(json.dumps({"parametersJson": json.dumps(parameters), "templateSpecId": None}))
@@ -297,9 +368,78 @@ print(json.dumps({"parametersJson": json.dumps(parameters), "templateSpecId": No
         encoding="utf-8",
     )
     bicep.chmod(0o755)
+    curl = tmp_path / "curl"
+    curl.write_text(
+        """#!/usr/bin/env python3
+import base64
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+url = args[-1]
+fail = os.environ.get("CURL_FAIL", "")
+output = args[args.index("--output") + 1] if "--output" in args else None
+has_certificate = "--cert" in args
+certificate = args[args.index("--cert") + 1] if has_certificate else ""
+authorization = next((arg for arg in args if arg.startswith("Authorization: Bearer ")), "")
+unknown_client = False
+if authorization:
+    token = authorization.rsplit(" ", 1)[-1]
+    payload = token.split(".")[1]
+    payload += "=" * (-len(payload) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(payload))
+    unknown_client = claims.get("azp") == "00000000-0000-4000-8000-000000000000"
+
+if "partner-exchange." in url:
+    status = 200 if fail == "direct partner-exchange" else 7
+elif "azure-api.net" in url:
+    status = 200 if fail == "direct API Management" else 403
+elif not has_certificate:
+    status = 200 if fail == "no client certificate" else 400
+elif "wrong-client" in certificate:
+    status = 200 if fail == "wrong certificate" else 400
+elif unknown_client:
+    status = 200 if fail == "token of another partner" else 403
+elif fail == "partner call":
+    status = 500
+elif url.endswith("/partner/v1/messages"):
+    status = 202
+    if output:
+        with open(output, "w", encoding="utf-8") as response:
+            json.dump({"messageId": "msg-01ARZ3NDEKTSV4RRFFQ69G5FAV"}, response)
+else:
+    status = 200
+
+if output == "/dev/null":
+    pass
+elif output and status == 202:
+    pass
+elif output:
+    open(output, "w", encoding="utf-8").close()
+if status == 7:
+    raise SystemExit(7)
+print(status)
+""",
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    getent = tmp_path / "getent"
+    getent.write_text(
+        """#!/usr/bin/env bash
+[ "${DIRECT_PARTNER_RESOLVES:-false}" = true ]
+""",
+        encoding="utf-8",
+    )
+    getent.chmod(0o755)
     env = os.environ | {
         "AZ_LOG": str(log),
         "AZ_PARAMETER_CAPTURE": str(tmp_path / "parameters.json"),
+        "AZ_STACK_UPDATES": str(tmp_path / "stack-updates"),
+        "AZ_SECRET_COUNT": str(tmp_path / "secret-count"),
+        "AZ_SECRET_CAPTURE_DIR": str(tmp_path),
+        "AZ_FILE_MODE_CAPTURE": str(tmp_path / "secret-file-modes"),
+        "AZ_TEMP_DIR_CAPTURE": str(tmp_path / "temporary-directory"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
@@ -336,15 +476,35 @@ def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     result = run_command(UP, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Generation: g123abc" in result.stdout
+    assert result.stdout.count("written (") == 3
+    assert "API Management public network access" in result.stdout
+    assert "Disabled" in result.stdout
     log_text = log.read_text(encoding="utf-8")
     assert "CP_PLATFORM_VNET_ID=<platform-vnet>" in log_text
     assert "CP_RESOLVER_INBOUND_IP=10.40.1.34" in log_text
     assert 'CP_PRIVATE_DNS_ZONE_IDS={"privatelink.database.windows.net"' in log_text
     assert "CP_LOG_ANALYTICS_WORKSPACE_ID=<workspace>" in log_text
+    assert "CP_KEY_VAULT_ID=/subscriptions/" in log_text
+    assert log_text.count("stack group create") == 2
     compiled_parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
     assert compiled_parameters["parameters"]["generation"]["value"] == "g123abc"
     assert compiled_parameters["parameters"]["platformVnetId"]["value"] == "<platform-vnet>"
     assert compiled_parameters["parameters"]["resolverInboundIp"]["value"] == "10.40.1.34"
+    assert compiled_parameters["parameters"]["apiManagementPublicNetworkAccess"]["value"] == "Disabled"
+    assert compiled_parameters["parameters"]["partnerGatewayDnsLabel"]["value"] == "cpg123abcpartner"
+    assert (
+        compiled_parameters["parameters"]["partnerGatewayCertificate"]["value"]
+        == "https://kv-test.vault.azure.net/secrets/partner-gateway-tls/version-1"
+    )
+    assert Path(env["AZ_PARAMETER_CAPTURE"] + ".1").exists()
+    initial_parameters = json.loads(
+        Path(env["AZ_PARAMETER_CAPTURE"] + ".1").read_text(encoding="utf-8")
+    )
+    assert initial_parameters["parameters"]["apiManagementPublicNetworkAccess"]["value"] == "Enabled"
+    temporary_directory = Path(
+        Path(env["AZ_TEMP_DIR_CAPTURE"]).read_text(encoding="utf-8").strip()
+    )
+    assert not temporary_directory.exists()
     assert "--parameters @" in log_text
     assert ".bicepparam" not in log_text
     args = log_text
@@ -353,6 +513,29 @@ def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     assert all(action in args for action in EXCLUDED_ACTIONS)
     assert "<platform-vnet>" not in result.stdout
     assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, flags=re.IGNORECASE)
+
+
+def test_cloud_zone_up_with_existing_apim_uses_one_disabled_update(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_EXISTING_APIM"] = "apim-cp-test"
+    result = run_command(UP, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    assert commands.count("stack group create") == 1
+    parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
+    assert parameters["parameters"]["apiManagementPublicNetworkAccess"]["value"] == "Disabled"
+
+
+def test_cloud_zone_up_refuses_apim_public_network_access(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, _ = fake_az
+    env["AZ_APIM_PUBLIC_NETWORK_ACCESS"] = "Enabled"
+    result = run_command(UP, env)
+    assert result.returncode == 1
+    assert "public network access is not disabled" in result.stdout
 
 
 def test_cloud_zone_up_generates_a_valid_generation_when_missing(

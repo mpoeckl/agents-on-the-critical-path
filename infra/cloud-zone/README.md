@@ -36,6 +36,7 @@ Each cloud unit has a separate user-assigned managed identity. Role assignments 
 | `exchange-relay` | AcrPull on the registry; Service Bus Data Receiver on each `l2c-` queue and Data Sender on each `c2l-` queue |
 | `partner-exchange` | AcrPull on the registry only |
 | `notification-service` | AcrPull on the registry only |
+| Application Gateway | Key Vault Secrets User on the `partner-gateway-tls` secret only |
 | SQL administrator | AcrPull on the registry for the provisioning job; Entra SQL administrator for the cloud database |
 
 `partner-exchange` and `notification-service` need no other Azure roles: their current implementations use their database principals, not queues or model endpoints. The job alone uses the administrator identity. None of the apps has database administrator access.
@@ -87,7 +88,19 @@ The NAT gateway and public IP, four private endpoints, storage and active server
 
 Production uses zone-redundant SQL and storage, a firewall route instead of the test NAT gateway, and private DNS zones and DNS from the organisation's landing zone. Add customer-managed keys and archive immutability where records policy requires them. Service Bus, Key Vault and Container Registry remain in the platform layer; see [platform resources](../platform/README.md).
 
-M6-12 adds Application Gateway, API Management, the test issuer and partner path.
+## Partner path
+
+When `deployPartnerPath` is true, the stack deploys `pip-cp-cloud-appgw-<suffix>`, `waf-cp-cloud-appgw-<suffix>`, `agw-cp-cloud-appgw-<suffix>`, `apim-cp-<suffix>` and `pe-apim-cp-<suffix>`. The Application Gateway WAF_v2 is the only public listener. Its Standard static IP uses the generated `cp<generation>partner` DNS label. The gateway is zone redundant when `zoneRedundant` is true, scales from zero to two instances, and uses the Microsoft Default Rule Set 2.1 WAF rules in prevention mode with request-body inspection.
+
+The gateway certificate and client CA are stored on the gateway and listener. Strict mutual TLS validates the partner certificate issuer; the gateway rewrites `X-Client-Certificate-Thumbprint` with the verified fingerprint, replacing any client-supplied value. API Management Standard v2 uses outbound virtual-network integration on `snet-apim`, an inbound private endpoint on `snet-private-endpoints`, and the platform `privatelink.azure-api.net` zone. Its `partner` API validates the issuer, audience, app-only claim, partner role, and match between `azp` and the forwarded certificate thumbprint, then deletes that header. It applies the 60-per-minute rate limit, daily quota of 10,000 calls, and JSON schema validation with a 64 KiB limit. It does not configure diagnostics logging. The published `partner-<partition>` products do not require subscriptions. The restricted `test-issuer` API serves the signing JWKS only to the Container Apps subnet.
+
+For each deployment, `cloud-zone-up` generates the test issuer key, client CA and per-partner certificates, and gateway server certificate in a mode-700 temporary directory. The private key and PKCS#12 files are written to the platform Key Vault as expiring secrets through Azure Resource Manager. Only the issuer public JWK, client CA, certificate thumbprints and versioned gateway-secret URI are passed as deployment parameters. The temporary directory is removed by the command's exit trap. Test credentials are regenerated for every deployment.
+
+The first deployment creates API Management with public network access enabled, then updates it to disabled after its private endpoint exists. Later updates set it to disabled in one stack update. The command reads the final value from Azure and fails unless it is `Disabled`. With a release version it runs the partner call and status request through the gateway, then checks missing and untrusted client certificates, a token for an unknown client, direct API Management access, and direct `partner-exchange` access. It prints only pass/fail results.
+
+The gateway listener uses Application Gateway API 2025-05-01 properties, including `AppGwSslPolicy20220101S`, trusted-client SSL profiles and rewrite rules, following the [Application Gateway resource reference](https://learn.microsoft.com/azure/templates/microsoft.network/applicationgateways). The WAF policy uses Microsoft Default Rule Set 2.1, following the [managed rule set reference](https://learn.microsoft.com/azure/web-application-firewall/ag/application-gateway-crs-rulegroups-rules). API Management Standard v2 outbound integration and private endpoint settings follow [outbound virtual network integration](https://learn.microsoft.com/azure/api-management/integrate-vnet-outbound) and the [private endpoint guidance](https://learn.microsoft.com/azure/api-management/private-endpoint). The public IP, managed identity, Application Gateway and API Management use the pinned AVM modules in `infra/bom.yaml`. The API Management module exposes VNet integration and public network access; the service resource API maps those values to the Standard v2 integration configuration.
+
+Application Gateway and API Management are charged per hour while the cloud zone exists. They are deleted by `/azure cloud-zone-down`.
 
 ---
 
