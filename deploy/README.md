@@ -193,11 +193,16 @@ directory, so replays run without action tools and no action identity is used.
 The operator supplies the same per-unit `database` connection strings and
 `registry-pull` credentials as for other sites. In `local-data`, the
 provisioning job reads `sql-admin/connection-string`, `unit-logins` and
-`sql-tls`; the administrator connection string targets the VM. The operator
-also supplies the run-token, gateway certificate and CA Secrets required by
-the units and platform. SQL Server VM credentials are not stored in these
-manifests. Model role files for these environments are delivered separately;
-the units start only after M6-15c supplies those files.
+`sql-tls/ca.crt`; the latter is the operator-PKI authority certificate that
+signed the SQL Server VM certificate. The administrator connection string
+targets the VM. The units' `database` connection strings must trust the same
+certificate chain, because the units trust system authorities and the
+`local-ca` issuer. The operator also supplies the run-token, gateway
+certificate and CA Secrets required by the units and platform. SQL Server VM
+credentials are not stored in these manifests. Model role files
+`config/models/local-pre-production.yaml` and
+`config/models/local-production.yaml` arrive with the pull request for #226;
+the units start once those files are available.
 
 Every model client projects the same token audience, `foundry-local`, token
 path and request format. Azure Local's policies allow the seven database

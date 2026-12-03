@@ -88,6 +88,9 @@ store, not from this template:
 | --- | --- |
 | `registry-pull` | `flux-system` and each application namespace; release and image pulls. |
 | `database` | Each deployment-unit namespace; the key `connection-string` holds that unit's SQL login. |
+| `sql-admin` | `local-data`; `connection-string` is used by the provisioning job. |
+| `unit-logins` | `local-data`; one SQL login password for each deployment unit. |
+| `sql-tls` | `local-data`; key `ca.crt` is the operator-PKI authority certificate that signed the SQL Server VM certificate. Unit `database` connection strings must trust the same certificate chain, as units trust system authorities and the `local-ca` issuer. |
 | `run-token-signing` | `decision-service`. |
 | `run-token-verification` | `tool-gateway`. |
 | `exchange-certificate` | `boundary-gateway`. |
