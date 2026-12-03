@@ -228,13 +228,18 @@ resource blobDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-previ
   }
 }
 
+// The outputs use names and module outputs only: a template compiled with symbolic names reads
+// an existing resource as soon as its runtime properties are used, before the module that
+// creates it has run.
 output sqlServerId string = sqlServer.id
 output sqlServerName string = sqlServer.name
-output sqlServerFqdn string = sqlServer.properties.fullyQualifiedDomainName
+output sqlServerFqdn string = '${sqlServerName}${environment().suffixes.sqlServerHostname}'
 output sqlDatabaseName string = database.name
 output sqlAdminIdentityId string = sqlAdminIdentity.outputs.resourceId
 output sqlAdminIdentityName string = sqlAdminIdentity.outputs.name
+output sqlAdminPrincipalId string = sqlAdminIdentity.outputs.principalId
+output sqlAdminClientId string = sqlAdminIdentity.outputs.clientId
 output storageAccountId string = storage.id
 output storageAccountName string = storage.name
-output blobEndpoint string = storage.properties.primaryEndpoints.blob
+output blobEndpoint string = 'https://${storageAccountName}.blob.${environment().suffixes.storage}/'
 output archiveContainerName string = archiveContainer.name

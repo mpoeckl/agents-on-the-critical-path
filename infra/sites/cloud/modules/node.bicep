@@ -133,6 +133,8 @@ resource vm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
       osDisk: {
         name: 'osdisk-${namePrefix}-site-${run}-${nodeSuffix}'
         createOption: 'FromImage'
+        // The stack removes only the resources of its template; the disk goes with the VM.
+        deleteOption: 'Delete'
         diskSizeGB: 128
         managedDisk: {
           storageAccountType: 'Premium_LRS'
