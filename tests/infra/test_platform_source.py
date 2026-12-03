@@ -418,6 +418,34 @@ def test_model_fetch_has_only_public_https_egress(cloud: list[dict[str, Any]]) -
     ]
 
 
+def test_cloud_database_egress_allows_local_data_and_site_sql(
+    cloud: list[dict[str, Any]],
+) -> None:
+    policies = by_kind(cloud, "NetworkPolicy")
+    databases = [
+        policy
+        for policy in policies
+        if policy["metadata"]["name"] in {"allow-database-egress", "allow-provisioning-egress"}
+    ]
+    assert {policy["metadata"]["namespace"] for policy in databases} == BASE_UNITS | {"local-data"}
+    tier_a = next(
+        policy for policy in policies if policy["metadata"]["name"] == "allow-tier-a-egress"
+    )
+    rules = [policy["spec"]["egress"][0] for policy in databases]
+    rules.extend(
+        rule
+        for rule in tier_a["spec"]["egress"]
+        if rule["ports"] == [{"protocol": "TCP", "port": 1433}]
+    )
+    assert len(rules) == 9
+    for rule in rules:
+        assert rule["ports"] == [{"protocol": "TCP", "port": 1433}]
+        assert rule["to"] == [
+            {"namespaceSelector": {"matchLabels": {"critical-path/unit": "local-data"}}},
+            {"ipBlock": {"cidr": "${SITE_SQL_SERVER_PREFIX}"}},
+        ]
+
+
 def test_azure_local_local_data_is_reserved_for_provisioning(
     azure_local: list[dict[str, Any]],
 ) -> None:
