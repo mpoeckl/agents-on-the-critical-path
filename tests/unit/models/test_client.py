@@ -1,6 +1,8 @@
 import math
+import ssl
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -12,6 +14,7 @@ from critical_path.models import (
     create_embedding_model,
     load_model_roles,
     load_profiles,
+    model_settings_from_environment,
 )
 
 from tests.model_double import (
@@ -321,3 +324,147 @@ def test_embedding_with_wrong_vector_length_is_unavailable() -> None:
     with pytest.raises(ModelCallError) as error:
         model.embed(["text"])
     assert error.value.code == "model-unavailable"
+
+
+def test_ca_bundle_is_passed_to_https_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_default_context = ssl.create_default_context
+    real_init = httpx.Client.__init__
+    arguments: dict[str, Any] = {}
+
+    def create_context(*, cafile: str) -> ssl.SSLContext:
+        arguments["cafile"] = cafile
+        return real_default_context(cafile=cafile)
+
+    def initialise_client(client: httpx.Client, *args: Any, **kwargs: Any) -> None:
+        arguments.update(kwargs)
+        real_init(client, *args, **kwargs)
+
+    monkeypatch.setattr("critical_path.models.client.ssl.create_default_context", create_context)
+    monkeypatch.setattr(httpx.Client, "__init__", initialise_client)
+    model = create_chat_model(
+        _ROLES["reasoning"],
+        _PROFILES["chat-tools-structured-v1"],
+        ca_file="/etc/ssl/certs/ca-certificates.crt",
+    )
+    assert arguments["cafile"] == "/etc/ssl/certs/ca-certificates.crt"
+    assert isinstance(arguments["verify"], ssl.SSLContext)
+    assert arguments["trust_env"] is False
+    model.close()
+
+
+def test_managed_identity_token_is_cached_and_refreshed(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr("critical_path.models.client.time.time", lambda: now[0])
+    requested_scopes: list[tuple[str, ...]] = []
+
+    class FakeCredential:
+        def __init__(self, *, client_id: str) -> None:
+            assert client_id == "managed-client"
+            self.count = 0
+
+        def get_token(self, *scopes: str) -> Any:
+            requested_scopes.append(scopes)
+            self.count += 1
+            return SimpleNamespace(token=f"token-{self.count}", expires_on=3000.0)
+
+    monkeypatch.setattr("critical_path.models.client.ManagedIdentityCredential", FakeCredential)
+    script = ScriptedModel()
+    script.queue(Content("one"), Content("two"), Content("three"))
+    requests: list[httpx.Request] = []
+    transport = script.transport()
+
+    def record(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return transport.handle_request(request)
+
+    role = replace(
+        _ROLES["reasoning"],
+        endpoint="https://models.example/v1",
+        authentication="managed-identity",
+    )
+    model = create_chat_model(
+        role,
+        _PROFILES["chat-tools-structured-v1"],
+        client_id="managed-client",
+        http_client=httpx.Client(transport=httpx.MockTransport(record)),
+    )
+    for _ in range(2):
+        model.complete(
+            [{"role": "user", "content": "question"}],
+            timeout_seconds=5,
+            max_output_tokens=20,
+        )
+    now[0] = 2700.0
+    model.complete(
+        [{"role": "user", "content": "question"}],
+        timeout_seconds=5,
+        max_output_tokens=20,
+    )
+    headers = [request.headers["Authorization"] for request in requests]
+    assert headers[0] == headers[1] and headers[2] != headers[1]
+    assert requested_scopes == [("https://cognitiveservices.azure.com/.default",)] * 2
+
+
+def test_managed_identity_requires_client_id_and_hides_credential_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    role = replace(
+        _ROLES["reasoning"],
+        endpoint="https://models.example/v1",
+        authentication="managed-identity",
+    )
+    with pytest.raises(ValueError, match="client ID"):
+        create_chat_model(role, _PROFILES["chat-tools-structured-v1"])
+
+    class FailedCredential:
+        def __init__(self, *, client_id: str) -> None:
+            pass
+
+        def get_token(self, *scopes: str) -> Any:
+            raise RuntimeError("sensitive credential detail")
+
+    monkeypatch.setattr("critical_path.models.client.ManagedIdentityCredential", FailedCredential)
+    model = create_chat_model(
+        role,
+        _PROFILES["chat-tools-structured-v1"],
+        client_id="managed-client",
+        http_client=httpx.Client(transport=ScriptedModel().transport()),
+    )
+    with pytest.raises(ModelCallError) as error:
+        model.complete(
+            [{"role": "user", "content": "question"}],
+            timeout_seconds=5,
+            max_output_tokens=20,
+        )
+    assert error.value.code == "model-unavailable"
+    assert "sensitive" not in str(error.value)
+
+
+def test_model_settings_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MODEL_TOKEN_FILE", "/token")
+    monkeypatch.setenv("MODEL_CA_FILE", "/trust/ca.pem")
+    monkeypatch.setenv("MODEL_CLIENT_ID", "client-id")
+    assert model_settings_from_environment() == {
+        "token_path": "/token",
+        "ca_file": "/trust/ca.pem",
+        "client_id": "client-id",
+    }
+
+
+def test_completion_profile_uses_max_completion_tokens() -> None:
+    script = ScriptedModel()
+    script.queue(Content('{"answer":"ok"}'))
+    profile = _PROFILES["chat-tools-structured-v1"]
+    profile = replace(
+        profile,
+        name="chat-tools-structured-completion-v1",
+        output_limit_parameter="max_completion_tokens",
+    )
+    role = replace(_ROLES["reasoning"], profile=profile.name)
+    create_chat_model(role, profile, http_client=script.client()).complete(
+        [{"role": "user", "content": "question"}],
+        timeout_seconds=5,
+        max_output_tokens=20,
+    )
+    assert script.requests[0]["max_completion_tokens"] == 20
+    assert "max_tokens" not in script.requests[0]

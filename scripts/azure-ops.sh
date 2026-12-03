@@ -27,7 +27,7 @@ Commands (read-only):
 
 - `/azure whoami`: state of the subscription and the signed-in identity type
 - `/azure quota <region> [<region> ...]`: vCPU quotas of the relevant VM families and the quotas of small Azure OpenAI models
-- `/azure skus <region> <size> [<size> ...]`: availability and restrictions of VM sizes
+- `/azure skus <region> <size> [<size> ...]`: availability, trusted launch support, generations and restrictions of VM sizes
 - `/azure models <region>`: small Azure OpenAI models (mini, nano) and embedding models available in the region
 - `/azure rg`: resources in the test resource group
 - `/azure deployments`: deployments in the test resource group, with the errors of failed ones
@@ -78,13 +78,15 @@ EOF
   skus)
     r="${words[2]:-}"
     region_ok "$r" && [ "${#words[@]}" -ge 4 ] || { echo "Usage: /azure skus <region> <size> [<size> ...]"; exit 1; }
-    echo "| Size | vCPUs | Memory (GB) | Restrictions |"
-    echo "| --- | --- | --- | --- |"
+    echo "| Size | vCPUs | Memory (GB) | Trusted launch | Generations | Restrictions |"
+    echo "| --- | --- | --- | --- | --- | --- |"
     for s in "${words[@]:3}"; do
       size_ok "$s" || { echo "Invalid size: $s"; exit 1; }
+      # A size without trusted launch reports the capability TrustedLaunchDisabled as True.
       az vm list-skus -l "$r" --size "$s" --resource-type virtualMachines -o json | jq -r --arg s "$s" '
-        [.[] | select(.name == $s)] | if length == 0 then "| \($s) | | | not offered |" else .[0] |
-        "| \(.name) | \([.capabilities[] | select(.name == "vCPUs") | .value][0] // "") | \([.capabilities[] | select(.name == "MemoryGB") | .value][0] // "") | \([.restrictions[]?.reasonCode] | unique | join(", ")) |" end'
+        [.[] | select(.name == $s)] | if length == 0 then "| \($s) | | | | | not offered |" else .[0] |
+        (reduce (.capabilities // [])[] as $c ({}; .[$c.name] = $c.value)) as $cap |
+        "| \(.name) | \($cap.vCPUs // "") | \($cap.MemoryGB // "") | \(if $cap.TrustedLaunchDisabled == "True" then "no" else "yes" end) | \($cap.HyperVGenerations // "") | \([.restrictions[]?.reasonCode] | unique | join(", ")) |" end'
     done
     ;;
 

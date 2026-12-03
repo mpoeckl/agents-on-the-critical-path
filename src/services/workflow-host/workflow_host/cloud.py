@@ -28,6 +28,7 @@ from critical_path.models import (
     create_chat_model,
     load_model_roles,
     load_profiles,
+    model_settings_from_environment,
 )
 from critical_path.service import create_app
 from fastapi import FastAPI
@@ -94,7 +95,7 @@ def _configuration() -> tuple[_Settings | None, bool]:
         model = create_chat_model(
             role,
             profiles[role.profile],
-            token_path=os.environ.get("MODEL_TOKEN_FILE"),
+            **model_settings_from_environment(),
         )
         catalogue = load_message_types(config_root / "exchange" / "message-types.yaml", contracts)
         screening = screening_from_environment()

@@ -1,0 +1,12 @@
+zone: cloud
+environment: tier-a
+roles:
+  extraction:
+    endpoint: ${MODEL_ENDPOINT_EXTRACTION}
+    model: gpt-5.4-mini
+    reportedModel: gpt-5.4-mini-2026-03-17
+    authentication: managed-identity
+    profile: chat-tools-structured-completion-v1
+    dataClasses: [DC1, DC2]
+    limits: {timeoutSeconds: 60, maxOutputTokens: 1024}
+    prices: {inputPerMillion: 0.825, outputPerMillion: 4.95}

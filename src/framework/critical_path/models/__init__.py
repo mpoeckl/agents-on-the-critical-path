@@ -7,6 +7,7 @@ from critical_path.models.client import (
     ModelResponse,
     create_chat_model,
     create_embedding_model,
+    model_settings_from_environment,
 )
 from critical_path.models.profiles import ClientProfile, check_schema, load_profiles
 from critical_path.models.register import (
@@ -34,4 +35,5 @@ __all__ = [
     "load_model_roles",
     "load_model_register",
     "load_profiles",
+    "model_settings_from_environment",
 ]

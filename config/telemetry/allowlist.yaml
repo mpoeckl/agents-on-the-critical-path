@@ -234,7 +234,10 @@ attributes:
     type: string
     values:
       - all-minilm:22m
+      - all-minilm-l6-v2
+      - gpt-5.4-mini
       - qwen2.5:7b-instruct
+      - qwen2.5-1.5b-instruct
       - test-model
       - test-model-first
       - test-model-second

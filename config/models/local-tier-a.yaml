@@ -1,0 +1,20 @@
+zone: local
+environment: tier-a
+roles:
+  reasoning:
+    endpoint: ${MODEL_ENDPOINT_REASONING}
+    model: qwen2.5-1.5b-instruct
+    authentication: service-account-token
+    profile: chat-tools-structured-v1
+    dataClasses: [DC1, DC2, DC3, DC4]
+    limits: {timeoutSeconds: 300, maxOutputTokens: 1024, temperature: 0}
+    prices: {inputPerMillion: 0, outputPerMillion: 0}
+  embedding:
+    endpoint: ${MODEL_ENDPOINT_EMBEDDING}
+    model: all-minilm-l6-v2
+    authentication: service-account-token
+    profile: embeddings-v1
+    dimensions: 384
+    dataClasses: [DC1, DC2, DC3, DC4]
+    limits: {timeoutSeconds: 60, maxOutputTokens: 1024}
+    prices: {inputPerMillion: 0, outputPerMillion: 0}

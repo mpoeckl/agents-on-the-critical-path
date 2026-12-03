@@ -1,6 +1,10 @@
 """Model role configuration and pricing from sections 4.10 and 15.4."""
 
+import ipaddress
 import math
+import os
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -10,6 +14,7 @@ from critical_path.models.profiles import load_profiles
 
 _ROLE_NAMES = {"extraction", "reasoning", "drafting", "embedding"}
 _DATA_CLASSES = {"DC1", "DC2", "DC3", "DC4"}
+_ENDPOINT_SETTING = re.compile(r"\$\{MODEL_ENDPOINT_([A-Z]+)\}\Z")
 
 
 @dataclass(frozen=True)
@@ -30,9 +35,20 @@ class ModelRole:
     output_price_per_million: float
     dimensions: int | None
     temperature: float | None = None
+    reported_model: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.reported_model is None:
+            object.__setattr__(self, "reported_model", self.model)
 
 
-def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> dict[str, ModelRole]:
+def load_model_roles(
+    directory: str | Path,
+    *,
+    zone: str,
+    environment: str,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, ModelRole]:
     """Load and validate zone model roles from sections 4.10 and 15.4."""
     root = Path(directory)
     raw = load_yaml(root / f"{zone}-{environment}.yaml")
@@ -45,6 +61,7 @@ def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> d
     ):
         raise ValueError("Invalid model role configuration")
     profiles = load_profiles(root / "profiles")
+    settings = os.environ if environ is None else environ
     roles: dict[str, ModelRole] = {}
     for name, value in raw["roles"].items():
         if name not in _ROLE_NAMES or not isinstance(value, dict):
@@ -58,12 +75,27 @@ def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> d
             "limits",
             "prices",
             "dimensions",
+            "reportedModel",
         }:
             raise ValueError("Unknown model role member")
         endpoint = value.get("endpoint")
         if not isinstance(endpoint, str):
             raise ValueError("Invalid model endpoint")
+        for key, member in value.items():
+            if key != "endpoint" and _contains_setting_reference(member):
+                raise ValueError("Invalid model role setting")
+        setting_match = _ENDPOINT_SETTING.fullmatch(endpoint)
+        if setting_match is not None:
+            expected_setting = f"MODEL_ENDPOINT_{name.upper()}"
+            if setting_match.group(0) != "${" + expected_setting + "}":
+                raise ValueError("Invalid model endpoint setting")
+            endpoint = settings.get(expected_setting, "")
+            if not isinstance(endpoint, str) or not endpoint:
+                raise ValueError("Model endpoint setting is required")
+        elif "${" in endpoint or "}" in endpoint:
+            raise ValueError("Invalid model endpoint setting")
         model = value.get("model")
+        reported_model = value.get("reportedModel", model)
         authentication = value.get("authentication")
         profile_name = value.get("profile")
         parts = urlsplit(endpoint)
@@ -76,7 +108,7 @@ def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> d
             or parts.fragment
         ):
             raise ValueError("Invalid model endpoint")
-        if authentication not in {"none", "service-account-token"}:
+        if authentication not in {"none", "service-account-token", "managed-identity"}:
             raise ValueError("Invalid model authentication")
         if authentication == "none" and not (
             parts.scheme in {"http", "https"} and parts.hostname in {"127.0.0.1", "localhost"}
@@ -84,8 +116,14 @@ def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> d
             raise ValueError("Unauthenticated model endpoint must be loopback")
         if authentication == "service-account-token" and parts.scheme != "https":
             raise ValueError("Service-token model endpoint must use HTTPS")
+        if authentication == "managed-identity" and (
+            parts.scheme != "https" or _is_loopback_host(parts.hostname)
+        ):
+            raise ValueError("Managed-identity model endpoint must use non-loopback HTTPS")
         if not isinstance(model, str) or not model:
             raise ValueError("Invalid model name")
+        if not isinstance(reported_model, str) or not reported_model:
+            raise ValueError("Invalid reported model name")
         if not isinstance(profile_name, str) or profile_name not in profiles:
             raise ValueError("Unknown model profile")
         profile = profiles[profile_name]
@@ -162,8 +200,33 @@ def load_model_roles(directory: str | Path, *, zone: str, environment: str) -> d
             output_price_per_million=float(output_price),
             dimensions=dimensions,
             temperature=float(temperature) if temperature is not None else None,
+            reported_model=reported_model,
         )
     return roles
+
+
+def _contains_setting_reference(value: object) -> bool:
+    if isinstance(value, str):
+        return "${" in value or "}" in value
+    if isinstance(value, dict):
+        return any(
+            _contains_setting_reference(key) or _contains_setting_reference(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(_contains_setting_reference(item) for item in value)
+    return False
+
+
+def _is_loopback_host(hostname: str | None) -> bool:
+    if hostname is None:
+        return False
+    if hostname.lower() == "localhost" or hostname.lower().endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
 
 
 def cost(role: ModelRole, input_tokens: int, output_tokens: int) -> float:
