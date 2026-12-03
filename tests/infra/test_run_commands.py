@@ -1,0 +1,282 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess  # noqa: S404
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+COMMANDS = ROOT / "scripts/azure-ops.d"
+
+
+@pytest.fixture
+def commands(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    state = tmp_path / "state"
+    state.mkdir()
+    fake = tmp_path / "commands"
+    fake.mkdir()
+    up = fake / "site-up.sh"
+    up.write_text(
+        """#!/usr/bin/env bash
+echo "$1" > "$STATE/run"
+echo $$ > "$STATE/child"
+trap 'touch "$STATE/trapped"' EXIT
+if [ "${UP_FAIL:-0}" = 1 ]; then exit 1; fi
+sleep 300 &
+echo $! > "$STATE/descendant"
+touch "$STATE/ready"
+wait
+"""
+    )
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+s = Path(os.environ["STATE"])
+a = sys.argv[1:]
+with (s / "calls").open("a") as f:
+    f.write(json.dumps(a) + "\\n")
+run = (s / "run").read_text().strip() if (s / "run").exists() else ""
+def output(value):
+    print(json.dumps(value))
+if a[:3] == ["stack", "group", "list"]:
+    (s / "sweeping").touch()
+    output([] if (s / "removed").exists() or not run else [
+        {"name": "cp-site-" + run, "tags": {"run": run}, "provisioningState": "deploying"}])
+elif a[:3] == ["stack", "group", "show"]:
+    q = a[a.index("--query") + 1]
+    if q == "provisioningState":
+        if (s / "removed").exists():
+            print("ResourceNotFound", file=sys.stderr)
+            sys.exit(1)
+        print("succeeded" if (s / "sweeping").exists() else
+              "deploying" if (s / "ready").exists() else "not-found")
+    elif q == "outputs.identityMode.value":
+        output("workload-identity")
+    elif q == "outputs.clusterName.value":
+        output("arc-cp-" + run)
+    elif q == "tags.createdAt":
+        print("None")
+    else:
+        output(False)
+elif a[:3] == ["stack", "group", "delete"]:
+    (s / "removed").touch()
+elif a[:2] == ["connectedk8s", "list"]:
+    output([])
+elif a[:2] == ["resource", "list"]:
+    output([{"name": "resource-" + run, "type": "test", "tags": {"run": run}}]
+           if (s / "ready").exists() and
+           (not (s / "removed").exists() or os.environ.get("LEFTOVER") == "1") else [])
+elif a[:2] == ["extension", "show"]:
+    print("1.11.6" if a[a.index("--name") + 1] == "connectedk8s" else "2.3.0")
+"""
+    )
+    az.chmod(0o755)
+    return os.environ | {
+        "STATE": str(state),
+        "CP_COMMAND_DIR": str(fake),
+        "CP_WAIT_INTERVAL": "0",
+        "AZURE_RESOURCE_GROUP": "test-group",
+        "AZURE_LOCATION": "swedencentral",
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }, state
+
+
+def run(name: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+
+
+def assert_private(result: subprocess.CompletedProcess[str]) -> None:
+    assert not re.search(r"r[0-9a-f]{6}", result.stdout + result.stderr)
+    assert not re.search(r"[0-9a-f]{8}-[0-9a-f-]{27}", result.stdout + result.stderr, re.IGNORECASE)
+
+
+@pytest.mark.parametrize("leftover", [False, True])
+def test_cancel_check_kills_group_and_sweeps_only_its_run(
+    commands: tuple[dict[str, str], Path], leftover: bool
+) -> None:
+    env, state = commands
+    if leftover:
+        env["LEFTOVER"] = "1"
+    result = run("cancel-check", env)
+    assert result.returncode == int(leftover), result.stdout + result.stderr
+    assert not (state / "trapped").exists()
+    for file in ("child", "descendant"):
+        process = Path("/proc") / (state / file).read_text().strip() / "stat"
+        assert not process.exists() or process.read_text().split()[2] == "Z"
+    calls = [json.loads(line) for line in (state / "calls").read_text().splitlines()]
+    deleted = [call for call in calls if call[:3] == ["stack", "group", "delete"]]
+    assert deleted
+    assert all(f"cp-site-{(state / 'run').read_text().strip()}" in call for call in deleted)
+    assert "| Step | Result |" in result.stdout
+    assert "| deployment interrupted | passed |" in result.stdout
+    assert f"| nothing left | {'failed' if leftover else 'passed'} |" in result.stdout
+    assert "minutes before interruption" in result.stdout
+    assert_private(result)
+
+
+def test_cancel_check_cleans_up_after_failed_child(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    result = run("cancel-check", env | {"UP_FAIL": "1"})
+    assert result.returncode == 1
+    assert (state / "sweeping").exists()
+    assert "| deployment started | failed |" in result.stdout
+    assert_private(result)
+
+
+@pytest.mark.parametrize("failure", ["", "site-up", "tier-a-test", "site-down"])
+def test_tier_a_run_orders_steps_and_always_removes_run(
+    commands: tuple[dict[str, str], Path], failure: str
+) -> None:
+    env, state = commands
+    fake = Path(env["CP_COMMAND_DIR"])
+    for step in ("site-up", "tier-a-test", "site-down"):
+        (fake / f"{step}.sh").write_text(
+            f"""#!/usr/bin/env bash
+echo "{step}:$1" >> "$STATE/order"
+echo "result $1 11111111-2222-3333-4444-555555555555"
+[ "${{FAIL_STEP:-}}" != "{step}" ]
+"""
+        )
+    result = run("tier-a-run", env | {"FAIL_STEP": failure})
+    assert result.returncode == int(bool(failure)), result.stdout + result.stderr
+    order = [line.split(":")[0] for line in (state / "order").read_text().splitlines()]
+    expected = ["site-up"]
+    if failure != "site-up":
+        expected.append("tier-a-test")
+    expected.append("site-down")
+    if failure == "site-down":
+        expected.append("site-down")
+    assert order == expected
+    runs = {line.split(":")[1] for line in (state / "order").read_text().splitlines()}
+    assert len(runs) == 1
+    assert "| Step | Result | Minutes |" in result.stdout
+    assert f"| {failure or 'site-down'} | {'failed' if failure else 'passed'} |" in result.stdout
+    assert_private(result)
+
+
+def test_tier_a_run_removes_run_after_term(commands: tuple[dict[str, str], Path]) -> None:
+    env, state = commands
+    ready = state / "ready-pipe"
+    block = state / "block-pipe"
+    os.mkfifo(ready)
+    os.mkfifo(block)
+    fake = Path(env["CP_COMMAND_DIR"])
+    (fake / "site-up.sh").write_text(
+        'echo "$1" > "$STATE/run"\necho ready > "$STATE/ready-pipe"\n'
+        'read -r _ < "$STATE/block-pipe"\n'
+    )
+    (fake / "site-down.sh").write_text('echo "$1" > "$STATE/down"\n')
+    with subprocess.Popen(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / "tier-a-run.sh"), "0123456-42"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        with ready.open() as pipe:
+            assert pipe.readline().strip() == "ready"
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 1, stdout + stderr
+    assert (state / "down").read_text() == (state / "run").read_text()
+    assert "| site-up | failed |" in stdout
+    assert "| site-down | passed |" in stdout
+    assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))
+
+
+def test_cancel_check_sweeps_after_term(commands: tuple[dict[str, str], Path]) -> None:
+    env, state = commands
+    ready = state / "ready-pipe"
+    os.mkfifo(ready)
+    os.mkfifo(state / "block-pipe")
+    (Path(env["CP_COMMAND_DIR"]) / "site-up.sh").write_text(
+        'echo "$1" > "$STATE/run"\ntrap \'touch "$STATE/trapped"\' EXIT\n'
+        'echo ready > "$STATE/ready-pipe"\nread -r _ < "$STATE/block-pipe"\n'
+    )
+    with subprocess.Popen(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / "cancel-check.sh"), "0123456-42"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        with ready.open() as pipe:
+            assert pipe.readline().strip() == "ready"
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 1, stdout + stderr
+    assert (state / "sweeping").exists()
+    assert (state / "removed").exists()
+    assert not (state / "trapped").exists()
+    assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))
+
+
+@pytest.mark.parametrize("name", ["cancel-check", "tier-a-run"])
+def test_run_commands_reject_bad_version_without_starting_children(
+    commands: tuple[dict[str, str], Path], name: str
+) -> None:
+    env, state = commands
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "invalid"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert not (state / "calls").exists()
+    assert not (state / "run").exists()
+    assert_private(result)
+
+
+@pytest.mark.parametrize(
+    ("name", "launcher"), [("cancel-check", "setsid"), ("tier-a-run", "timeout")]
+)
+def test_signal_before_child_process_group_exists_does_not_block_cleanup(
+    commands: tuple[dict[str, str], Path], name: str, launcher: str
+) -> None:
+    env, state = commands
+    ready = state / "ready-pipe"
+    os.mkfifo(ready)
+    os.mkfifo(state / "block-pipe")
+    wrapper = Path(env["PATH"].split(":")[0]) / launcher
+    wrapper.write_text(
+        '#!/bin/bash\nif [ ! -f "$STATE/pending" ]; then\n'
+        'echo $$ > "$STATE/pending"\necho ready > "$STATE/ready-pipe"\n'
+        'read -r _ < "$STATE/block-pipe"\nfi\n'
+        f'exec /usr/bin/{launcher} "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    (Path(env["CP_COMMAND_DIR"]) / "site-down.sh").write_text('touch "$STATE/down"\n')
+    with subprocess.Popen(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / f"{name}.sh"), "0123456-42"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        with ready.open() as pipe:
+            assert pipe.readline().strip() == "ready"
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 1, stdout + stderr
+    child = Path("/proc") / (state / "pending").read_text().strip() / "stat"
+    assert not child.exists() or child.read_text().split()[2] == "Z"
+    assert (state / ("sweeping" if name == "cancel-check" else "down")).exists()
+    assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))
