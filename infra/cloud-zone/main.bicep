@@ -200,10 +200,6 @@ module cloudRoles 'modules/identities.bicep' = {
   }
 }
 
-resource sqlAdmin 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
-  name: 'id-${namePrefix}-sql-admin-${suffix}'
-}
-
 module platformRoles 'modules/identities.bicep' = {
   name: 'cloud-platform-roles'
   scope: resourceGroup(split(registryId, '/')[2], split(registryId, '/')[4])
@@ -218,9 +214,8 @@ module platformRoles 'modules/identities.bicep' = {
     openAiAccountId: ''
     contentSafetyAccountId: ''
     principals: identities.outputs.unitIdentities
-    sqlAdminPrincipalId: sqlAdmin.properties.principalId
+    sqlAdminPrincipalId: data.outputs.sqlAdminPrincipalId
   }
-  dependsOn: [data]
 }
 
 module apps 'modules/apps.bicep' = {
@@ -231,7 +226,7 @@ module apps 'modules/apps.bicep' = {
     environmentName: appsEnvironment.outputs.appsEnvironmentName
     unitIdentities: identities.outputs.unitIdentities
     sqlAdminIdentityId: data.outputs.sqlAdminIdentityId
-    sqlAdminClientId: sqlAdmin.properties.clientId
+    sqlAdminClientId: data.outputs.sqlAdminClientId
     images: images
     deployApps: deployApps
     registryLoginServer: registryLoginServer
