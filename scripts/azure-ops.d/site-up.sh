@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure site-up <run> [<release version>]
+# Usage: /azure site-up <run> [<release version>] [<profile>]
 # Creates the cloud site for a Tier A run.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"

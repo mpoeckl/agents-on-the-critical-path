@@ -837,6 +837,9 @@ def run_command(
 def test_site_up_rejects_bad_run_and_release_without_azure_calls(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
+    assert UP.read_text(encoding="utf-8").splitlines()[1] == (
+        "# Usage: /azure site-up <run> [<release version>] [<profile>]"
+    )
     env, log = fake_az
     invalid_run = run_command(UP, env, "bad")
     invalid_release = run_command(UP, env, RUN, "bad")
