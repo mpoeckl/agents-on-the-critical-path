@@ -168,6 +168,7 @@ main() {
     (.images | type == "object") and (.scan | type == "object") and
     all(.images[]; type == "string" and test("^sha256:[0-9a-f]{64}$")) and
     all(.scan[]; type == "array" and length == 5 and all(.[]; type == "number")) and
+    ((.images | keys) == (.scan | keys)) and
     (.platformArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
     (.releaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$"))
   ' <<<"$summary" >/dev/null || {
@@ -175,11 +176,11 @@ main() {
     cp_fail "Release build returned an invalid summary."
   }
 
+  # Inside to_entries the context is one image entry, so the counts are read from the bound
+  # root object rather than from the entry.
   rows="$(jq -r '
-    .images | to_entries[] |
-    [.key, .value, (.scan[.key][0]|tostring), (.scan[.key][1]|tostring),
-      (.scan[.key][2]|tostring), (.scan[.key][3]|tostring),
-      (.scan[.key][4]|tostring)] | @tsv
+    .scan as $scan | .images | to_entries[] |
+    [.key, .value] + ($scan[.key] | map(tostring)) | @tsv
   ' <<<"$summary" | while IFS=$'\t' read -r image digest critical high medium low unknown; do
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$image" \
       "$registry/$image@$digest" "$critical" "$high" "$medium" "$low" "$unknown"
