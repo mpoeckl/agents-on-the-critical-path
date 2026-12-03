@@ -23,6 +23,7 @@ EXPECTED_PARAMETERS = {
     "applicationNamespaces",
     "extraNamespaceVariables",
     "modelServingReleasePath",
+    "localDataReleasePath",
     "containerLogNamespaces",
     "logAnalyticsWorkspaceId",
     "fluxExtensionVersion",
@@ -184,10 +185,12 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
         "policyExcludedNamespaces",
         "extraNamespaceVariables",
         "modelServingReleasePath",
+        "localDataReleasePath",
     }
     assert parameters["policyExcludedNamespaces"]["defaultValue"] == EXPECTED_POLICY_EXCLUSIONS
     assert parameters["extraNamespaceVariables"]["defaultValue"] == {}
     assert parameters["modelServingReleasePath"]["defaultValue"] == "./model-serving"
+    assert parameters["localDataReleasePath"]["defaultValue"] == "./local-data"
 
     missing = template["variables"]["checkedApplicationNamespaces"]
     assert "decision-service" in str(template["variables"]["requiredApplicationNamespaces"])
@@ -284,6 +287,7 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     assert release["dependsOn"] == ["platform"]
     path = release["properties"]["kustomizations"]["workload"]["path"]
     assert "model-serving" in path and "modelServingReleasePath" in path
+    assert "local-data" in path and "localDataReleasePath" in path
 
     release_workload = release["properties"]["kustomizations"]["workload"]
     assert release_workload["prune"] is True

@@ -456,6 +456,22 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     provisioning = next(item for item in local_data if item and item.get("kind") == "Job")
     pod_annotations = provisioning["spec"]["template"]["metadata"]["annotations"]
     assert pod_annotations["critical-path/release"] == VERSION
+    external_data = [
+        item
+        for item in yaml.safe_load_all(
+            (release / "local-data-external/resources.yaml").read_text(encoding="utf-8")
+        )
+        if item
+    ]
+    assert {(item["kind"], item["metadata"]["namespace"]) for item in external_data} == {
+        ("ConfigMap", "local-data"),
+        ("Job", "local-data"),
+    }
+    external_job = next(item for item in external_data if item["kind"] == "Job")
+    assert (
+        external_job["spec"]["template"]["metadata"]["annotations"]["critical-path/release"]
+        == VERSION
+    )
 
     references = {
         container["image"]

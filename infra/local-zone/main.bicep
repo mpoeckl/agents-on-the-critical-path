@@ -22,6 +22,8 @@ param applicationNamespaces array
 param extraNamespaceVariables object = {}
 @description('Release path for the model-serving namespace.')
 param modelServingReleasePath string = './model-serving'
+@description('Release path for the local-data namespace.')
+param localDataReleasePath string = './local-data'
 @description('Namespaces whose ContainerLogV2 records are collected.')
 param containerLogNamespaces array
 @description('Resource ID of the Log Analytics workspace.')
@@ -105,6 +107,7 @@ module fluxConfigurations './modules/flux-configurations.bicep' = {
     applicationNamespaces: checkedApplicationNamespaces
     extraNamespaceVariables: extraNamespaceVariables
     modelServingReleasePath: modelServingReleasePath
+    localDataReleasePath: localDataReleasePath
   }
 }
 

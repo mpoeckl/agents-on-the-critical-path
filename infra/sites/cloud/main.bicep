@@ -393,6 +393,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
     ]
     extraNamespaceVariables: extraNamespaceVariables
     modelServingReleasePath: profile == 'gpu' ? './model-serving-gpu' : './model-serving'
+    localDataReleasePath: profile == 'fidelity' ? './local-data-external' : './local-data'
     containerLogNamespaces: [
       'tier-a-tests'
     ]
