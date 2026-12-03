@@ -304,6 +304,43 @@ def test_fidelity_network_isolated_and_gateway_subnet_checked(bicep: str) -> Non
     assert "lessOrEquals" in json.dumps(template["functions"])
 
 
+def test_fidelity_vpn_and_peering_conditions(bicep: str) -> None:
+    vpn = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/vpn.bicep")))
+    assert vpn["parameters"]["vpnSharedKey"]["type"] == "securestring"
+    assert "outputs" not in vpn
+    gateway = next(
+        item for item in vpn["resources"] if item["type"] == "Microsoft.Resources/deployments"
+    )
+    parameters = gateway["properties"]["parameters"]
+    assert parameters["clusterSettings"]["value"] == {"clusterMode": "activePassiveNoBgp"}
+    assert parameters["skuName"]["value"] == "VpnGw1AZ"
+    assert parameters["vpnGatewayGeneration"]["value"] == "Generation2"
+    assert parameters["vpnType"]["value"] == "RouteBased"
+    connections = [
+        item for item in vpn["resources"] if item["type"] == "Microsoft.Network/connections"
+    ]
+    assert len(connections) == 2
+    first, second = [item["properties"] for item in connections]
+    for connection in (first, second):
+        assert connection["connectionType"] == "Vnet2Vnet"
+        assert connection["connectionProtocol"] == "IKEv2"
+        assert connection["enableBgp"] is False
+        assert connection["sharedKey"] == "[parameters('vpnSharedKey')]"
+    assert first["virtualNetworkGateway1"] == second["virtualNetworkGateway2"]
+    assert first["virtualNetworkGateway2"] == second["virtualNetworkGateway1"]
+
+    main = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    assert main["parameters"]["vpnSharedKey"]["type"] == "securestring"
+    assert "newGuid()" in main["parameters"]["vpnSharedKey"]["defaultValue"]
+    assert "vpnSharedKey" not in main["outputs"]
+    for name in ("platformPeering", "platformRemotePeering"):
+        assert "checkedProfile" in main["resources"][name]["condition"]
+    assert "checkedProfile" in main["resources"]["vpn"]["condition"]
+    assert "condition" not in main["resources"]["cloudPeering"]
+    assert "condition" not in main["resources"]["cloudRemotePeering"]
+    assert "fail(" in main["variables"]["checkedProfile"]
+
+
 def test_gpu_parameters_match_lean_except_profile_and_pool(bicep: str) -> None:
     def parameters(name: str) -> dict:
         result = json.loads(build(bicep, "build-params", str(CLOUD / name), "--stdout"))

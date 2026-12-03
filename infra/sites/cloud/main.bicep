@@ -20,6 +20,9 @@ param addressSpace string
 param nodeSubnetPrefix string
 param gatewaySubnetPrefix string = ''
 param platformVnetId string
+param platformVpnGatewayId string = ''
+@secure()
+param vpnSharedKey string = newGuid()
 param cloudVnetId string
 param resolverInboundIp string
 param privateEndpointPrefix string
@@ -73,8 +76,15 @@ param tags object
 var validRun = length(run) == 7 && startsWith(run, 'r') && empty(filter(range(1, 6), index => !contains('0123456789abcdef', substring(run, index, 1))))
 var checkedRun = validRun ? run : fail('run must match ^r[0-9a-f]{6}$')
 var clusterName = 'arc-${namePrefix}-${checkedRun}'
+var gatewayIdParts = split(platformVpnGatewayId, '/')
+var validPlatformGatewayId = length(gatewayIdParts) == 9
+  ? empty(gatewayIdParts[0]) && toLower(gatewayIdParts[1]) == 'subscriptions' && !empty(gatewayIdParts[2]) && toLower(gatewayIdParts[3]) == 'resourcegroups' && !empty(gatewayIdParts[4]) && toLower(gatewayIdParts[5]) == 'providers' && toLower(gatewayIdParts[6]) == 'microsoft.network' && toLower(gatewayIdParts[7]) == 'virtualnetworkgateways' && !empty(gatewayIdParts[8])
+  : false
+var checkedProfile = (profile == 'fidelity' ? validPlatformGatewayId : empty(platformVpnGatewayId))
+  ? profile
+  : fail('platformVpnGatewayId must be a VPN gateway resource ID in fidelity and empty otherwise')
 var siteTags = union(tags, {
-  profile: profile
+  profile: checkedProfile
 })
 var checkedRegistry = !empty(registryId) && !empty(pullTokenName) && !empty(registryLoginServer)
   ? registryLoginServer
@@ -138,6 +148,19 @@ module network 'modules/network.bicep' = {
   }
 }
 
+module vpn 'modules/vpn.bicep' = if (checkedProfile == 'fidelity') {
+  name: 'site-vpn-${checkedRun}'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    run: checkedRun
+    siteVnetId: network.outputs.vnetId
+    platformVpnGatewayId: platformVpnGatewayId
+    vpnSharedKey: vpnSharedKey
+    tags: siteTags
+  }
+}
+
 module identities 'modules/identities.bicep' = {
   name: 'site-identities-${checkedRun}'
   params: {
@@ -176,6 +199,9 @@ module node 'modules/node.bicep' = {
     customData: customData
     tags: siteTags
   }
+  dependsOn: [
+    vpn
+  ]
 }
 
 module agentNodes 'modules/node.bicep' = [for spec in agentNodeSpecs: {
@@ -209,7 +235,7 @@ resource siteVnet 'Microsoft.Network/virtualNetworks@2025-01-01' existing = {
   name: 'vnet-${namePrefix}-site-${checkedRun}'
 }
 
-resource platformPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = {
+resource platformPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@2025-01-01' = if (checkedProfile != 'fidelity') {
   parent: siteVnet
   name: 'peer-${namePrefix}-site-${checkedRun}-to-platform'
   properties: {
@@ -243,7 +269,7 @@ resource cloudPeering 'Microsoft.Network/virtualNetworks/virtualNetworkPeerings@
   ]
 }
 
-module platformRemotePeering 'modules/remote-peering.bicep' = {
+module platformRemotePeering 'modules/remote-peering.bicep' = if (checkedProfile != 'fidelity') {
   name: 'platform-site-peering-${checkedRun}'
   scope: resourceGroup(split(platformVnetId, '/')[2], split(platformVnetId, '/')[4])
   params: {
@@ -355,6 +381,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
     cloudPeering
     platformRemotePeering
     cloudRemotePeering
+    vpn
   ]
 }
 
