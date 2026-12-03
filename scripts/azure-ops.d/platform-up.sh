@@ -22,6 +22,7 @@ excluded_actions=(
   Microsoft.ContainerRegistry/registries/importImage/action
   Microsoft.ContainerRegistry/registries/generateCredentials/action
   Microsoft.KeyVault/vaults/secrets/write
+  Microsoft.KeyVault/vaults/keys/write
   Microsoft.OperationalInsights/workspaces/sharedKeys/action
 )
 
