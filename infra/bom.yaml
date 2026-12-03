@@ -132,6 +132,27 @@ platform:
     owner: Azure
     validatedIn:
       - tier-a
+  - name: avm/res/network/azure-firewall
+    version: 0.11.1
+    source: br/public:avm/res/network/azure-firewall:0.11.1
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/firewall-policy
+    version: 0.4.0
+    source: br/public:avm/res/network/firewall-policy:0.4.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/network/virtual-network-gateway
+    version: 0.12.0
+    source: br/public:avm/res/network/virtual-network-gateway:0.12.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
   - name: avm/res/network/private-dns-zone
     version: 0.8.1
     source: br/public:avm/res/network/private-dns-zone:0.8.1

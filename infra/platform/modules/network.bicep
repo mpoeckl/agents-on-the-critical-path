@@ -19,6 +19,15 @@ param buildSubnetPrefix string
 @description('Required. DNS resolver inbound subnet address prefix.')
 param resolverInboundSubnetPrefix string
 
+@description('Whether to deploy fidelity edge subnets.')
+param fidelityEdge bool
+
+@description('Address prefix of AzureFirewallSubnet.')
+param firewallSubnetPrefix string
+
+@description('Address prefix of GatewaySubnet.')
+param gatewaySubnetPrefix string
+
 @description('Required. Resource tags.')
 param tags object
 
@@ -30,6 +39,20 @@ var privateEndpointSubnetName = 'snet-private-endpoints'
 var buildSubnetName = 'snet-build'
 var resolverSubnetName = 'snet-dns-inbound'
 var resolverIp = cidrHost(resolverInboundSubnetPrefix, 4)
+var fidelitySubnets = fidelityEdge
+  ? [
+      {
+        addressPrefix: firewallSubnetPrefix
+        defaultOutboundAccess: false
+        name: 'AzureFirewallSubnet'
+      }
+      {
+        addressPrefix: gatewaySubnetPrefix
+        defaultOutboundAccess: false
+        name: 'GatewaySubnet'
+      }
+    ]
+  : []
 
 module privateEndpointNsg 'br/public:avm/res/network/network-security-group:0.5.4' = {
   name: 'platform-private-endpoint-nsg-${suffix}'
@@ -228,29 +251,32 @@ module virtualNetwork 'br/public:avm/res/network/virtual-network:0.9.0' = {
     enableTelemetry: false
     location: location
     name: vnetName
-    subnets: [
-      {
-        addressPrefix: privateEndpointSubnetPrefix
-        defaultOutboundAccess: false
-        name: privateEndpointSubnetName
-        networkSecurityGroupResourceId: privateEndpointNsg.outputs.resourceId
-        privateEndpointNetworkPolicies: 'Enabled'
-      }
-      {
-        addressPrefix: buildSubnetPrefix
-        defaultOutboundAccess: false
-        name: buildSubnetName
-        natGatewayResourceId: buildNatGateway.outputs.resourceId
-        networkSecurityGroupResourceId: buildNsg.outputs.resourceId
-      }
-      {
-        addressPrefix: resolverInboundSubnetPrefix
-        defaultOutboundAccess: false
-        delegation: 'Microsoft.Network/dnsResolvers'
-        name: resolverSubnetName
-        networkSecurityGroupResourceId: resolverNsg.outputs.resourceId
-      }
-    ]
+    subnets: concat(
+      [
+        {
+          addressPrefix: privateEndpointSubnetPrefix
+          defaultOutboundAccess: false
+          name: privateEndpointSubnetName
+          networkSecurityGroupResourceId: privateEndpointNsg.outputs.resourceId
+          privateEndpointNetworkPolicies: 'Enabled'
+        }
+        {
+          addressPrefix: buildSubnetPrefix
+          defaultOutboundAccess: false
+          name: buildSubnetName
+          natGatewayResourceId: buildNatGateway.outputs.resourceId
+          networkSecurityGroupResourceId: buildNsg.outputs.resourceId
+        }
+        {
+          addressPrefix: resolverInboundSubnetPrefix
+          defaultOutboundAccess: false
+          delegation: 'Microsoft.Network/dnsResolvers'
+          name: resolverSubnetName
+          networkSecurityGroupResourceId: resolverNsg.outputs.resourceId
+        }
+      ],
+      fidelitySubnets
+    )
     tags: tags
   }
 }
