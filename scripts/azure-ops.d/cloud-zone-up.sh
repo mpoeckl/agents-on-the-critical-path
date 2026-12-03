@@ -42,7 +42,10 @@ deploy_stack() {
     Microsoft.Network/virtualNetworks/peer/action \
     Microsoft.Authorization/roleAssignments/write \
     Microsoft.Authorization/roleAssignments/delete \
-    Microsoft.App/jobs/start/action >/dev/null || return 1
+    Microsoft.App/jobs/start/action \
+    Microsoft.Network/virtualNetworks/subnets/join/action \
+    Microsoft.Network/publicIPAddresses/join/action \
+    Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action >/dev/null || return 1
 }
 
 execution_status() {

@@ -33,6 +33,10 @@ EXCLUDED_ACTIONS = {
     "Microsoft.Authorization/roleAssignments/write",
     "Microsoft.Authorization/roleAssignments/delete",
     "Microsoft.App/jobs/start/action",
+    # Application Gateway checks these permissions of the caller at every update.
+    "Microsoft.Network/virtualNetworks/subnets/join/action",
+    "Microsoft.Network/publicIPAddresses/join/action",
+    "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action",
 }
 
 
