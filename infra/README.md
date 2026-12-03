@@ -9,14 +9,15 @@ protecting the resources each stack manages.
 | Layer | Responsibility | Guidance |
 | --- | --- | --- |
 | [`platform/`](platform/README.md) | Shared Service Bus, private registry, build machine, Key Vault, private DNS and resolver, and optional firewall and VPN | [Test environment, section 12.5](../docs/12-test-environment.md#125-tier-a-design) |
-| [`cloud-zone/`](cloud-zone/README.md) | Container Apps, Azure SQL, model services and the network connections for the cloud zone | [Cloud zone](../docs/08-azure-architecture.md#83-cloud-zone) |
+| [`cloud-zone/`](cloud-zone/README.md) | Container Apps, Azure SQL, model services, Application Gateway and API Management for the partner path, archive storage, and the network connections for the cloud zone | [Cloud zone](../docs/08-azure-architecture.md#83-cloud-zone) |
 | [`local-zone/`](local-zone/README.md) | Shared cluster configuration and the contract produced by every site adapter | [Site adapters](../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone) |
 | [`sites/cloud/`](sites/cloud/README.md) | Tier A site adapter: K3s on Azure virtual machines connected to Azure Arc | [Test environment, section 12.5](../docs/12-test-environment.md#125-tier-a-design) |
 | [`sites/azure-local/`](sites/azure-local/README.md) | Site adapter for AKS on Azure Local, logical networks and virtual machines | [Azure Local](../docs/08-azure-architecture.md#84-local-zone-on-azure-local) |
 
 The site adapter profiles are `lean`, `gpu` and `fidelity`. This test environment
-deploys `lean` for Tier A. The `gpu` and `fidelity` profiles are built, linted and
-previewed with what-if only, in accordance with decision D3.
+deploys `lean` for Tier A. It builds, lints and previews `gpu` and `fidelity` with
+what-if only. A fidelity deployment also needs the items listed in the
+[cloud site adapter README](sites/cloud/README.md#fidelity-sql-server).
 
 ## Test session
 
@@ -34,8 +35,8 @@ Use the commands in this order:
 7. `/azure status`, then `/azure sweep`
 8. `/azure cloud-zone-down`
 9. `/azure platform-down`
-10. `/azure soft-deleted`, or `/azure soft-deleted purge` when the caller has the
-    required subscription-level rights.
+10. `/azure soft-deleted`, or `/azure soft-deleted purge` when the pipeline
+    identity has the required subscription-level rights.
 
 See the [test environment](../docs/12-test-environment.md) and
 [deployment and operations](../docs/13-deployment-and-operations.md) guidance
@@ -47,9 +48,10 @@ services accounts and API Management services in the test environment's
 location. Purging requires subscription-scope rights:
 `Microsoft.KeyVault/locations/deletedVaults/purge/action`,
 `Microsoft.CognitiveServices/locations/resourceGroups/deletedAccounts/delete`
-and `Microsoft.ApiManagement/locations/deletedservices/delete`. If the pipeline
-identity lacks these rights, the subscription owner can run
-`/azure soft-deleted purge`.
+and `Microsoft.ApiManagement/locations/deletedservices/delete`. The subscription
+owner must either grant these actions to the pipeline identity for final
+cleanup, or purge the listed resources directly with `az keyvault purge`,
+`az cognitiveservices account purge` and `az apim deletedservice purge`.
 
 ## Bill of materials and capabilities
 
