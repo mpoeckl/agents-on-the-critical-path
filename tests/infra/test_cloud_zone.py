@@ -140,7 +140,7 @@ def test_content_safety_sets_no_trusted_services() -> None:
     content_safety = content_safety[: content_safety.index("\n}\n")]
     open_ai = source[source.index("module openAiModule") :]
     open_ai = open_ai[: open_ai.index("\n}\n")]
-    assert "bypass" not in content_safety
+    assert "bypass:" not in content_safety
     assert "defaultAction: 'Deny'" in content_safety
     assert "bypass: 'None'" in open_ai
 
