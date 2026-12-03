@@ -181,7 +181,10 @@ budgets, access scope and tools. Tool manifests assign tool categories to each
 decision right and the loader refuses tools outside those rights. Prompt assembly
 keeps instructions separate from delimited data. `agent_step` enforces wall-clock,
 round, token and tool-call budgets and validates nominations before rules rank
-them. `explanation` checks cited source versions and verifies rendered numbers
+them. As specified in [section 4.12](../../docs/04-agent-and-rules-framework.md#412-budgets-and-stop-conditions),
+responses containing only repeated tool calls end exploration, while repeats alongside
+new calls receive a result without another gateway call or tool-call charge.
+`explanation` checks cited source versions and verifies rendered numbers
 against provider values. Agent ports keep model, tool, switch, event and proposal
 operations behind the workflow; an agent failure either uses the configured
 rules-only fallback or escalates.
