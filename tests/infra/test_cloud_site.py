@@ -341,6 +341,27 @@ def test_fidelity_vpn_and_peering_conditions(bicep: str) -> None:
     assert "fail(" in main["variables"]["checkedProfile"]
 
 
+def test_fidelity_egress_contract_is_shared_and_validated(bicep: str) -> None:
+    main = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    egress = json.dumps(main["variables"]["siteEgress"])
+    for value in (
+        "direct",
+        "proxy",
+        "egressProxyUrl",
+        "registryLoginServer",
+        "registryDataHost",
+        "serviceBusHost",
+        "keyvaultDns",
+        "169.254.169.254",
+        "directEgressNoProxy",
+    ):
+        assert value in egress
+    assert "validProxy" in main["variables"]["checkedProfile"]
+    assert "platformVpnGatewayId" in main["variables"]["checkedProfile"]
+    assert "siteEgress" in json.dumps(main["resources"]["clusterConfiguration"])
+    assert "siteEgress" in json.dumps(main["outputs"]["siteContract"])
+
+
 def test_gpu_parameters_match_lean_except_profile_and_pool(bicep: str) -> None:
     def parameters(name: str) -> dict:
         result = json.loads(build(bicep, "build-params", str(CLOUD / name), "--stdout"))

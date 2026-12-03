@@ -21,6 +21,8 @@ param nodeSubnetPrefix string
 param gatewaySubnetPrefix string = ''
 param platformVnetId string
 param platformVpnGatewayId string = ''
+param egressProxyUrl string = ''
+param registryDataHost string = ''
 @secure()
 param vpnSharedKey string = newGuid()
 param cloudVnetId string
@@ -80,9 +82,17 @@ var gatewayIdParts = split(platformVpnGatewayId, '/')
 var validPlatformGatewayId = length(gatewayIdParts) == 9
   ? empty(gatewayIdParts[0]) && toLower(gatewayIdParts[1]) == 'subscriptions' && !empty(gatewayIdParts[2]) && toLower(gatewayIdParts[3]) == 'resourcegroups' && !empty(gatewayIdParts[4]) && toLower(gatewayIdParts[5]) == 'providers' && toLower(gatewayIdParts[6]) == 'microsoft.network' && toLower(gatewayIdParts[7]) == 'virtualnetworkgateways' && !empty(gatewayIdParts[8])
   : false
-var checkedProfile = (profile == 'fidelity' ? validPlatformGatewayId : empty(platformVpnGatewayId))
+var proxyParts = split(egressProxyUrl, ':')
+var proxyHost = length(proxyParts) == 3 && startsWith(proxyParts[1], '//') ? substring(proxyParts[1], 2) : ''
+var proxyPort = length(proxyParts) == 3 ? proxyParts[2] : ''
+var validProxyPort = !empty(proxyPort) && length(proxyPort) <= 5 && empty(filter(range(0, length(proxyPort)), index => !contains('0123456789', substring(proxyPort, index, 1))))
+  ? int(proxyPort) >= 1 && int(proxyPort) <= 65535
+  : false
+var validProxyHost = !empty(proxyHost) && length(proxyHost) <= 253 && empty(filter(split(proxyHost, '.'), label => empty(label) || length(label) > 63 || startsWith(label, '-') || endsWith(label, '-') || !empty(filter(range(0, length(label)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-', substring(label, index, 1))))))
+var validProxy = length(proxyParts) == 3 && proxyParts[0] == 'http' && validProxyHost && validProxyPort
+var checkedProfile = (profile == 'fidelity' ? validPlatformGatewayId && validProxy && !empty(registryDataHost) : empty(platformVpnGatewayId) && empty(egressProxyUrl))
   ? profile
-  : fail('platformVpnGatewayId must be a VPN gateway resource ID in fidelity and empty otherwise')
+  : fail('fidelity requires a platform VPN gateway resource ID, an http proxy URL with host and port, and registryDataHost; VPN gateway and proxy must be empty otherwise')
 var siteTags = union(tags, {
   profile: checkedProfile
 })
@@ -105,6 +115,17 @@ var directEgressNoProxy = [
   privateEndpointPrefix
   'sql.local-data.svc.cluster.local'
 ]
+var siteEgress = {
+  mode: checkedProfile == 'fidelity' ? 'proxy' : 'direct'
+  proxy: checkedProfile == 'fidelity' ? egressProxyUrl : ''
+  noProxy: checkedProfile == 'fidelity' ? concat(directEgressNoProxy, [
+    registryLoginServer
+    registryDataHost
+    serviceBusHost
+    '${keyVaultName}${environment().suffixes.keyvaultDns}'
+    '169.254.169.254'
+  ]) : directEgressNoProxy
+}
 var poolNames = map(agentPools, pool => pool.name)
 var invalidPoolNames = filter(agentPools, pool => length(pool.name) < 1 || length(pool.name) > 8 || !contains('abcdefghijklmnopqrstuvwxyz', take(pool.name, 1)) || !empty(filter(range(0, length(pool.name)), index => !contains('abcdefghijklmnopqrstuvwxyz0123456789', substring(pool.name, index, 1)))))
 var invalidPoolSizes = filter(agentPools, pool => pool.count < 0 || pool.count > 5 || empty(pool.size))
@@ -326,11 +347,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
         embedding: 'https://model-embedding.model-serving.svc.cluster.local:8443/v1'
       }
       registry: checkedRegistry
-      egress: {
-        mode: 'direct'
-        proxy: ''
-        noProxy: directEgressNoProxy
-      }
+      egress: siteEgress
       dnsServers: [
         resolverInboundIp
       ]
@@ -423,11 +440,7 @@ output siteContract siteContract = {
     embedding: 'https://model-embedding.model-serving.svc.cluster.local:8443/v1'
   }
   registry: checkedRegistry
-  egress: {
-    mode: 'direct'
-    proxy: ''
-    noProxy: directEgressNoProxy
-  }
+  egress: siteEgress
   dnsServers: [
     resolverInboundIp
   ]
