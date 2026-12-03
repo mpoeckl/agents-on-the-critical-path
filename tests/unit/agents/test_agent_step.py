@@ -263,6 +263,135 @@ def test_tool_loop_returns_gateway_records_as_data_and_nominates_provider_values
     }
 
 
+def test_repeated_call_ends_exploration_and_nominates() -> None:
+    model = ScriptedModel()
+    model.queue(
+        ToolCalls([("search_guidance", '{"text":"guidance","limit":1}')]),
+        ToolCalls([("search_guidance", '{ "limit": 1, "text": "guidance" }')]),
+        Content(_nomination()),
+    )
+    tools = Tools()
+    state = _state()
+
+    hashes = explore(state, DEFINITION, SPECIFICATION, _ports(model, tools=tools), data={})
+
+    assert len(hashes) == 3
+    assert tools.proposed == [("agent", "search_guidance", {"text": "guidance", "limit": 1})]
+    assert state["toolCallsUsed"] == 3
+    assert state["budgetUse"] == {"rounds": 1, "tokens": 45, "modelCalls": 3}
+    assert state["agentNominations"] == [{"optionId": "option-a", "sources": []}]
+    assert model.requests[2]["messages"] == model.requests[1]["messages"]
+    assert "tools" not in model.requests[2]
+
+
+def test_mixed_calls_answer_repeats_and_invoke_only_new_arguments() -> None:
+    model = ScriptedModel()
+    model.queue(
+        ToolCalls([("search_guidance", {"text": "first", "limit": 1})]),
+        ToolCalls(
+            [
+                ("search_guidance", '{"limit": 1, "text": "first"}'),
+                ("search_guidance", {"text": "second", "limit": 1}),
+                ("search_guidance", {"text": "second", "limit": 1}),
+            ]
+        ),
+        Content("done"),
+        Content(_nomination()),
+    )
+    tools = Tools()
+    state = _state()
+
+    explore(state, DEFINITION, SPECIFICATION, _ports(model, tools=tools), data={})
+
+    assert [call[2]["text"] for call in tools.proposed] == ["first", "second"]
+    assert state["toolCallsUsed"] == 4
+    results = model.requests[2]["messages"][-3:]
+    assert [message["tool_call_id"] for message in results] == ["call-0", "call-1", "call-2"]
+    assert json.loads(results[0]["content"][6:-7]) == {"outcome": "repeated-call"}
+    assert "records" in json.loads(results[1]["content"][6:-7])
+    assert json.loads(results[2]["content"][6:-7]) == {"outcome": "repeated-call"}
+
+
+def test_repeat_after_new_call_at_budget_boundary_is_answered() -> None:
+    model = ScriptedModel()
+    model.queue(
+        ToolCalls([("search_guidance", {"text": "first", "limit": 1})]),
+        ToolCalls(
+            [
+                ("search_guidance", {"text": "second", "limit": 1}),
+                ("search_guidance", {"text": "first", "limit": 1}),
+            ]
+        ),
+        Content(_nomination()),
+    )
+    tools = Tools()
+    state = _state()
+    specification = replace(SPECIFICATION, budgets=Budgets(4, 2, 240, 30000))
+
+    explore(state, DEFINITION, specification, _ports(model, tools=tools), data={})
+
+    assert len(tools.proposed) == 2
+    assert state["toolCallsUsed"] == 4
+    assert json.loads(model.requests[2]["messages"][-1]["content"][6:-7]) == {
+        "outcome": "repeated-call"
+    }
+
+
+def test_calls_from_a_previous_exploration_round_are_not_repeats() -> None:
+    model = ScriptedModel()
+    call = ToolCalls([("search_guidance", {"text": "guidance", "limit": 1})])
+    model.queue(call, call, Content(_nomination()), call, call, Content(_nomination()))
+    tools = Tools()
+    state = _state()
+    specification = replace(SPECIFICATION, budgets=Budgets(8, 2, 240, 30000))
+    ports = _ports(model, tools=tools)
+
+    explore(state, DEFINITION, specification, ports, data={})
+    explore(state, DEFINITION, specification, ports, data={})
+
+    assert len(tools.proposed) == 2
+    assert state["budgetUse"]["rounds"] == 2
+    assert state["toolCallsUsed"] == 4
+
+
+@pytest.mark.parametrize("arguments", ["{not-json", '["not-an-object"]'])
+def test_invalid_arguments_are_not_treated_as_repeats(arguments: str) -> None:
+    model = ScriptedModel()
+    invalid = ToolCalls([("search_guidance", arguments)])
+    model.queue(invalid, invalid, Content("done"), Content(_nomination()))
+    tools = Tools()
+    state = _state()
+
+    explore(state, DEFINITION, SPECIFICATION, _ports(model, tools=tools), data={})
+
+    assert not tools.proposed
+    assert state["toolCallsUsed"] == 2
+    assert len(model.requests) == 4
+    assert json.loads(model.requests[2]["messages"][-1]["content"][6:-7]) == {
+        "outcome": "invalid-arguments"
+    }
+
+
+def test_same_arguments_for_different_tools_are_not_repeats() -> None:
+    model = ScriptedModel()
+    model.queue(
+        ToolCalls([("search_guidance", {"text": "guidance"})]),
+        ToolCalls([("other_tool", {"text": "guidance"})]),
+        Content("done"),
+        Content(_nomination()),
+    )
+    tools = Tools()
+    state = _state()
+
+    explore(state, DEFINITION, SPECIFICATION, _ports(model, tools=tools), data={})
+
+    assert [call[1] for call in tools.proposed] == ["search_guidance", "other_tool"]
+    assert state["toolCallsUsed"] == 4
+    assert json.loads(model.requests[2]["messages"][-1]["content"][6:-7]) == {
+        "outcome": "forbidden"
+    }
+
+
 def test_tool_budget_reserves_candidate_provider_call() -> None:
     model = ScriptedModel()
     model.queue(Content(_nomination()))

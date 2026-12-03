@@ -58,6 +58,18 @@ module registrySecretRole './secret-role.bicep' = {
   }
 }
 
+module joinSecretRole './secret-role.bicep' = {
+  name: 'site-join-secret-role-${run}'
+  scope: resourceGroup(split(keyVaultId, '/')[2], split(keyVaultId, '/')[4])
+  params: {
+    keyVaultName: keyVaultName
+    secretName: 'site-${run}-join'
+    principalId: bootstrap.outputs.principalId
+    principalName: bootstrapName
+    run: run
+  }
+}
+
 module certificateSecretRole './secret-role.bicep' = if (identityMode == 'certificate') {
   name: 'exchange-certificate-secret-role-${run}'
   scope: resourceGroup(split(keyVaultId, '/')[2], split(keyVaultId, '/')[4])

@@ -1,0 +1,133 @@
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+
+from tests.infra.test_cloud_site import RUN, run_command
+from tests.infra.test_cloud_site import fake_az as fake_az
+
+ROOT = Path(__file__).resolve().parents[2]
+WHATIF = ROOT / "scripts/azure-ops.d/site-whatif.sh"
+UP = ROOT / "scripts/azure-ops.d/site-up.sh"
+
+
+def test_site_whatif_summarises_types_and_refuses_profiles(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    az = Path(env["PATH"].split(":")[0]) / "az"
+    text = az.read_text(encoding="utf-8")
+    text = text.replace(
+        '  "stack group create")',
+        '  "deployment group what-if")\n'
+        '    [ "${AZ_WHATIF_FAIL:-0}" = "0" ] || exit 1\n'
+        '    printf "%s\\n" "$AZ_WHATIF_RESULT"\n'
+        "    ;;\n"
+        '  "stack group create")',
+    )
+    az.write_text(text, encoding="utf-8")
+    prefix = "/subscriptions/sub/resourceGroups/private/providers/Microsoft.Network"
+    env["AZ_WHATIF_RESULT"] = json.dumps(
+        {
+            "changes": [
+                {"resourceId": prefix + "/virtualNetworks/one", "changeType": "Create"},
+                {"resourceId": prefix + "/virtualNetworks/two", "changeType": "Create"},
+                {"resourceId": prefix + "/virtualNetworks/one/subnets/a", "changeType": "Modify"},
+            ]
+        }
+    )
+    result = run_command(WHATIF, env, "lean")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| Microsoft.Network/virtualNetworks | Create | 2 |" in result.stdout
+    assert "| Microsoft.Network/virtualNetworks/subnets | Modify | 1 |" in result.stdout
+    assert "private" not in result.stdout and "/one" not in result.stdout
+    assert "--no-pretty-print" in log.read_text(encoding="utf-8")
+    assert "rest --method put" not in log.read_text(encoding="utf-8")
+    assert run_command(WHATIF, env, "gpu").stdout.strip() == "Profile not yet available."
+    assert run_command(WHATIF, env, "fidelity").returncode == 1
+    assert run_command(WHATIF, env, "unknown").returncode == 1
+    env["AZ_WHATIF_FAIL"] = "1"
+    assert run_command(WHATIF, env, "lean").returncode == 1
+    env["AZ_WHATIF_FAIL"] = "0"
+    env["AZ_WHATIF_RESULT"] = '{"changes":[]}'
+    assert run_command(WHATIF, env, "lean").returncode == 0
+    env["AZ_WHATIF_RESULT"] = '{"changes":[{"resourceId":"/invalid","changeType":"Create"}]}'
+    assert run_command(WHATIF, env, "lean").returncode == 1
+    env["AZ_PLATFORM_STATE"] = "Failed"
+    assert run_command(WHATIF, env, "lean").returncode == 1
+    env["AZ_PLATFORM_STATE"] = "Succeeded"
+    env["AZ_CLOUD_VNET_ID"] = ""
+    assert run_command(WHATIF, env, "lean").returncode == 1
+
+
+def test_site_up_writes_join_secret_before_stack_and_removes_files(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    directory = Path(env["PATH"].split(":")[0])
+    az = directory / "az"
+    text = az.read_text(encoding="utf-8")
+    text = text.replace(
+        '  "stack group create")',
+        '  "rest --method put")\n'
+        "    for ((i=1; i<=$#; i++)); do\n"
+        '      if [ "${!i}" = "--body" ]; then j=$((i+1)); body="${!j}"; body="${body#@}"; fi\n'
+        "    done\n"
+        '    stat -c "%a" "$body" > "$AZ_SECRET_MODE"\n'
+        '    cp "$body" "$AZ_SECRET_COPY"\n'
+        '    printf "%s\\n" "$body" > "$AZ_SECRET_PATH"\n'
+        "    ;;\n"
+        '  "stack group create")',
+    )
+    az.write_text(text, encoding="utf-8")
+    env["AZ_SECRET_COPY"] = str(directory / "copy")
+    env["AZ_SECRET_MODE"] = str(directory / "mode")
+    env["AZ_SECRET_PATH"] = str(directory / "path")
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    body = json.loads(Path(env["AZ_SECRET_COPY"]).read_text(encoding="utf-8"))["properties"]
+    token = body["value"]
+    assert re.fullmatch(r"[A-Za-z0-9]{48}", token)
+    assert body["contentType"] == "text/plain"
+    assert body["attributes"]["enabled"]
+    assert abs(body["attributes"]["exp"] - time.time() - 86400) < 60
+    assert Path(env["AZ_SECRET_MODE"]).read_text(encoding="utf-8").strip() == "600"
+    assert not Path(Path(env["AZ_SECRET_PATH"]).read_text(encoding="utf-8").strip()).exists()
+    commands = log.read_text(encoding="utf-8")
+    assert commands.index("rest --method put") < commands.index("stack group create")
+    assert token not in commands and token not in result.stdout + result.stderr
+
+
+def test_site_up_keeps_existing_run_token_or_refuses_expired_secret(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    az = Path(env["PATH"].split(":")[0]) / "az"
+    text = az.read_text(encoding="utf-8").replace(
+        '  "stack group create")',
+        '  "resource show "*) printf "%s\\n" "$AZ_EXPIRY" ;;\n  "stack group create")',
+    )
+    az.write_text(text, encoding="utf-8")
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [{"name": f"cp-site-{RUN}", "provisioningState": "Succeeded"}]
+    )
+    env["AZ_EXPIRY"] = str(int(time.time()) + 3600)
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    assert "resource show --ids" in commands
+    assert "rest --method put" not in commands
+    assert "stack group create" in commands
+
+    log.unlink()
+    env["AZ_EXPIRY"] = "0"
+    expired = run_command(UP, env, RUN)
+    assert expired.returncode == 1
+    assert "missing or expired" in expired.stdout
+    commands = log.read_text(encoding="utf-8")
+    assert "rest --method put" not in commands
+    assert "stack group create" not in commands

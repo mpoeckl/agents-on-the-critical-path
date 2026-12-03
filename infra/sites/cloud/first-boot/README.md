@@ -9,6 +9,17 @@ Calico, connects the cluster to Arc and configures the OIDC issuer when
 workload identity is selected. It creates the Secrets and reports whether the
 Service Bus and registry names resolve inside the private endpoint range.
 
+The adapter replaces the seven K3s markers in the rendered settings for each
+node. They specify its role, the server's private address and subnet, the expected
+number of nodes, its comma-separated labels and taints, and the join secret
+name. For every site, provision `site-<run>-join` in Key Vault before
+booting the nodes and enable access to that secret. The token is read from
+Key Vault into a protected file and the K3s configuration, never passed in
+command arguments or written to the console. Agents install and start K3s
+with the same metadata firewall
+but do not configure Calico, Arc or cluster Secrets. The server waits for the
+expected number of Ready nodes before connecting Arc.
+
 The node's bootstrap identity reads the registry credential, and in certificate
 mode the exchange certificate, from the platform Key Vault. The node alone can
 reach the instance metadata and Azure host endpoints: firewall rules block

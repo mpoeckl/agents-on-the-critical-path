@@ -66,6 +66,8 @@ The test address plan uses `10.40.0.0/22`, with `10.40.0.0/24` for private endpo
 | `Microsoft.ContainerRegistry/registries/importImage/action` | Import run images |
 | `Microsoft.ContainerRegistry/registries/generateCredentials/action` | Generate the site pull token password |
 | `Microsoft.KeyVault/vaults/secrets/write` | Store the site pull token password and test credentials in the platform vault; secret values are never output |
+| `Microsoft.KeyVault/vaults/keys/write` | Let stack updates write the signing keys again: Key Vault performs the key write of a deployment under its own management-plane identity, which the deny assignment of each existing key otherwise refuses. Deleting keys stays denied |
+| `Microsoft.OperationalInsights/workspaces/sharedKeys/action` | Diagnostic settings of the cloud zone and of the sites that send to the platform workspace: Azure checks this action on the workspace when another stack writes such a setting |
 
 The excluded actions permit run-level operations without changing the stack's protected resource definitions. The pipeline identity is not an excluded principal. `/azure platform-up` generates the `site-pull` password only when the Key Vault secret is missing or expires within ten days. The password is renewed for 30 days and written through Azure Resource Manager. It is handled only in mode-600 temporary files, removed on exit, and never printed. The site's identity reads `registry-pull-password` from Key Vault.
 

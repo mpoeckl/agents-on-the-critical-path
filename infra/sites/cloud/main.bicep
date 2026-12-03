@@ -29,6 +29,14 @@ param registryId string
 param registryLoginServer string
 param pullTokenName string
 param nodeSize string
+@description('Agent pools with Kubernetes labels and taints.')
+param agentPools {
+  name: string
+  count: int
+  size: string
+  labels: string[]
+  taints: string[]
+}[] = []
 @description('Marketplace image reference with an explicit version.')
 param nodeImage {
   publisher: string
@@ -84,6 +92,24 @@ var directEgressNoProxy = [
   privateEndpointPrefix
   'sql.local-data.svc.cluster.local'
 ]
+var poolNames = map(agentPools, pool => pool.name)
+var invalidPoolNames = filter(agentPools, pool => length(pool.name) < 1 || length(pool.name) > 8 || !contains('abcdefghijklmnopqrstuvwxyz', take(pool.name, 1)) || !empty(filter(range(0, length(pool.name)), index => !contains('abcdefghijklmnopqrstuvwxyz0123456789', substring(pool.name, index, 1)))))
+var invalidPoolSizes = filter(agentPools, pool => pool.count < 0 || pool.count > 5 || empty(pool.size))
+var invalidPoolSettings = filter(agentPools, pool => !empty(filter(concat(pool.labels, pool.taints), value => empty(value) || !empty(filter(range(0, length(value)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-=:', substring(value, index, 1)))))))
+var validPools = empty(invalidPoolNames) && empty(invalidPoolSizes) && empty(invalidPoolSettings) && length(union(poolNames, poolNames)) == length(poolNames)
+var checkedPools = validPools ? agentPools : fail('agentPools require unique names matching ^[a-z][a-z0-9]{0,7}$, counts from 0 to 5 and non-empty sizes')
+var agentNodeSpecs = flatten(map(checkedPools, pool => map(range(0, pool.count), index => {
+  pool: pool.name
+  index: index
+  size: pool.size
+  labels: pool.labels
+  taints: pool.taints
+})))
+var validNodeSubnetPrefix = !empty(nodeSubnetPrefix) && empty(filter(range(0, length(nodeSubnetPrefix)), index => !contains('0123456789./', substring(nodeSubnetPrefix, index, 1))))
+var checkedNodeSubnetPrefix = validNodeSubnetPrefix ? nodeSubnetPrefix : fail('nodeSubnetPrefix must be an IPv4 CIDR')
+var serverAddress = cidrHost(checkedNodeSubnetPrefix, 4)
+var nodeCount = 1 + length(agentNodeSpecs)
+var joinSecretName = 'site-${checkedRun}-join'
 
 module network 'modules/network.bicep' = {
   name: 'site-network-${checkedRun}'
@@ -92,7 +118,7 @@ module network 'modules/network.bicep' = {
     namePrefix: namePrefix
     run: checkedRun
     addressSpace: addressSpace
-    nodeSubnetPrefix: nodeSubnetPrefix
+    nodeSubnetPrefix: checkedNodeSubnetPrefix
     resolverInboundIp: resolverInboundIp
     privateEndpointPrefix: privateEndpointPrefix
     tags: siteTags
@@ -125,10 +151,46 @@ module node 'modules/node.bicep' = {
     identityResourceId: identities.outputs.bootstrapIdentityResourceId
     nodeSize: nodeSize
     nodeImage: nodeImage
+    role: 'server'
+    pool: ''
+    index: 0
+    serverAddress: serverAddress
+    nodeSubnetPrefix: checkedNodeSubnetPrefix
+    nodeCount: nodeCount
+    nodeLabels: 'critical-path/system=true,critical-path/app=true'
+    nodeTaints: ''
+    joinSecretName: joinSecretName
     customData: customData
     tags: siteTags
   }
 }
+
+module agentNodes 'modules/node.bicep' = [for spec in agentNodeSpecs: {
+  name: 'site-node-${checkedRun}-${spec.pool}-${spec.index}'
+  params: {
+    location: location
+    namePrefix: namePrefix
+    run: checkedRun
+    subnetId: network.outputs.nodeSubnetId
+    identityResourceId: identities.outputs.bootstrapIdentityResourceId
+    nodeSize: spec.size
+    nodeImage: nodeImage
+    role: 'agent'
+    pool: spec.pool
+    index: spec.index
+    serverAddress: serverAddress
+    nodeSubnetPrefix: checkedNodeSubnetPrefix
+    nodeCount: nodeCount
+    nodeLabels: join(spec.labels, ',')
+    nodeTaints: join(spec.taints, ',')
+    joinSecretName: joinSecretName
+    customData: customData
+    tags: siteTags
+  }
+  dependsOn: [
+    node
+  ]
+}]
 
 resource siteVnet 'Microsoft.Network/virtualNetworks@2025-01-01' existing = {
   name: 'vnet-${namePrefix}-site-${checkedRun}'
@@ -282,6 +344,8 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
 
 output clusterName string = clusterName
 output nodeName string = node.outputs.nodeName
+output agentNodeNames array = [for (spec, index) in agentNodeSpecs: agentNodes[index].outputs.nodeName]
+output serverAddress string = serverAddress
 output bootstrapIdentityName string = identities.outputs.bootstrapIdentityName
 output gatewayIdentityName string = identityMode == 'workload-identity' ? identities.outputs.gatewayIdentityName : ''
 output gatewayClientId string = effectiveGatewayClientId

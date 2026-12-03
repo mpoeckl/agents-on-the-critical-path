@@ -114,6 +114,37 @@ def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
     )
 
 
+def test_ai_private_endpoints_wait_for_their_accounts(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/ai.bicep")))
+    resources = template["resources"]
+    values = resources.values() if isinstance(resources, dict) else resources
+    endpoints = {
+        json.dumps(resource["name"]): json.dumps(resource.get("dependsOn", []))
+        for resource in values
+        if resource.get("type") == "Microsoft.Network/privateEndpoints"
+    }
+    assert len(endpoints) == 2
+    for name, depends_on in endpoints.items():
+        # Symbolic names or resource IDs, depending on the language version of the template.
+        if "-openai-" in name:
+            assert "openAiModule" in depends_on or "openai-account" in depends_on
+        else:
+            assert "contentSafetyModule" in depends_on or "content-safety-account" in depends_on
+
+
+def test_content_safety_sets_no_trusted_services() -> None:
+    # Azure refuses a bypass setting for the kind ContentSafety ("does not support Trusted
+    # Services"); the OpenAI account keeps bypass None.
+    source = (CLOUD / "modules/ai.bicep").read_text(encoding="utf-8")
+    content_safety = source[source.index("module contentSafetyModule") :]
+    content_safety = content_safety[: content_safety.index("\n}\n")]
+    open_ai = source[source.index("module openAiModule") :]
+    open_ai = open_ai[: open_ai.index("\n}\n")]
+    assert "bypass:" not in content_safety
+    assert "defaultAction: 'Deny'" in content_safety
+    assert "bypass: 'None'" in open_ai
+
+
 def test_all_external_modules_are_versioned_and_listed_in_bom() -> None:
     bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
     versions = {entry["source"] for entry in bom["cloudZone"]}
@@ -324,6 +355,7 @@ def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], 
     result = run_command(UP, env)
     assert result.returncode == 1
     assert "Run /azure platform-up first" in result.stdout
+    assert "unbound variable" not in result.stdout + result.stderr
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
@@ -331,6 +363,8 @@ def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log = fake_az
+    # Azure returns the provisioning state of a deployment stack in lower case.
+    env["AZ_PLATFORM_STATE"] = "succeeded"
     env["AZ_CLOUD_GENERATION"] = "g123abc"
     env["AZ_DNS_RECORDS"] = '[{"name":"sql","arecords":[{"ipv4Address":"10.41.1.65"}]}]'
     result = run_command(UP, env)
