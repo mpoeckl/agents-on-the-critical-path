@@ -232,6 +232,26 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
     )
 
     assert "partner-api-management" in json.dumps(private_endpoint.get("dependsOn", []))
+    deployments = {
+        resource["name"]: resource
+        for resource in by_type["Microsoft.Resources/deployments"]
+        if isinstance(resource.get("name"), str)
+    }
+    gateway_logs = deployments["partner-application-gateway"]["properties"]["parameters"][
+        "diagnosticSettings"
+    ]["value"]
+    assert gateway_logs[0]["logCategoriesAndGroups"] == [
+        {"category": "ApplicationGatewayAccessLog"},
+        {"category": "ApplicationGatewayFirewallLog"},
+    ]
+    assert gateway_logs[0]["logAnalyticsDestinationType"] == "Dedicated"
+    api_logs = deployments["partner-api-management"]["properties"]["parameters"][
+        "diagnosticSettings"
+    ]["value"]
+    assert api_logs[0]["logCategoriesAndGroups"] == [{"category": "GatewayLogs"}]
+    assert api_logs[0]["logAnalyticsDestinationType"] == "Dedicated"
+    partner_path_deployment = deployments["cloud-partner-path"]
+    assert "logAnalyticsWorkspaceId" in partner_path_deployment["properties"]["parameters"]
     named_values = [
         resource
         for resource in by_type["Microsoft.ApiManagement/service/namedValues"]
