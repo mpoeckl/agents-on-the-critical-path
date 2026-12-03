@@ -263,6 +263,11 @@ def test_agent_pool_validation_and_secret_scope_are_required() -> None:
     assert "contains(checkedPools[0].taints, 'nvidia.com/gpu=present:NoSchedule')" in main
     assert "startsWith(label, 'critical-path/gpu=')" in main
     assert "startsWith(taint, 'nvidia.com/gpu=')" in main
+    assert "checkedPools[0].name == 'app'" in main
+    assert "checkedPools[0].count >= 2 && checkedPools[0].count <= 5" in main
+    assert "contains(checkedPools[0].labels, 'critical-path/app=true')" in main
+    assert "startsWith(label, 'critical-path/app=')" in main
+    assert "empty(checkedPools[0].taints)" in main
     assert "modelServingReleasePath: profile == 'gpu' ? './model-serving-gpu'" in main
     assert "var joinSecretName = 'site-${checkedRun}-join'" in main
     assert "module agentNodes" in main
@@ -270,6 +275,13 @@ def test_agent_pool_validation_and_secret_scope_are_required() -> None:
     assert "module joinSecretRole './secret-role.bicep' = {" in identities
     assert "secretName: 'site-${run}-join'" in identities
     assert "scope: resourceGroup(split(keyVaultId" in identities
+
+
+def test_fidelity_profile_is_available_in_template(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    assert template["parameters"]["profile"]["allowedValues"] == ["lean", "gpu", "fidelity"]
+    assert "fidelity requires one app pool" in template["variables"]["profilePools"]
+    assert "critical-path/system=true,critical-path/app=true" in str(template["resources"])
 
 
 def test_gpu_parameters_match_lean_except_profile_and_pool(bicep: str) -> None:
