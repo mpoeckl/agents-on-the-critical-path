@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess  # noqa: S404
 from pathlib import Path
 
@@ -135,3 +136,64 @@ def test_cancel_check_cleans_up_after_failed_child(
     assert (state / "sweeping").exists()
     assert "| deployment started | failed |" in result.stdout
     assert_private(result)
+
+
+@pytest.mark.parametrize("failure", ["", "site-up", "tier-a-test", "site-down"])
+def test_tier_a_run_orders_steps_and_always_removes_run(
+    commands: tuple[dict[str, str], Path], failure: str
+) -> None:
+    env, state = commands
+    fake = Path(env["CP_COMMAND_DIR"])
+    for step in ("site-up", "tier-a-test", "site-down"):
+        (fake / f"{step}.sh").write_text(
+            f"""#!/usr/bin/env bash
+echo "{step}:$1" >> "$STATE/order"
+echo "result $1 11111111-2222-3333-4444-555555555555"
+[ "${{FAIL_STEP:-}}" != "{step}" ]
+"""
+        )
+    result = run("tier-a-run", env | {"FAIL_STEP": failure})
+    assert result.returncode == int(bool(failure)), result.stdout + result.stderr
+    order = [line.split(":")[0] for line in (state / "order").read_text().splitlines()]
+    expected = ["site-up"]
+    if failure != "site-up":
+        expected.append("tier-a-test")
+    expected.append("site-down")
+    if failure == "site-down":
+        expected.append("site-down")
+    assert order == expected
+    runs = {line.split(":")[1] for line in (state / "order").read_text().splitlines()}
+    assert len(runs) == 1
+    assert "| Step | Result | Minutes |" in result.stdout
+    assert f"| {failure or 'site-down'} | {'failed' if failure else 'passed'} |" in result.stdout
+    assert_private(result)
+
+
+def test_tier_a_run_removes_run_after_term(commands: tuple[dict[str, str], Path]) -> None:
+    env, state = commands
+    ready = state / "ready-pipe"
+    block = state / "block-pipe"
+    os.mkfifo(ready)
+    os.mkfifo(block)
+    fake = Path(env["CP_COMMAND_DIR"])
+    (fake / "site-up.sh").write_text(
+        'echo "$1" > "$STATE/run"\necho ready > "$STATE/ready-pipe"\n'
+        'read -r _ < "$STATE/block-pipe"\n'
+    )
+    (fake / "site-down.sh").write_text('echo "$1" > "$STATE/down"\n')
+    with subprocess.Popen(  # noqa: S603
+        ["/bin/bash", str(COMMANDS / "tier-a-run.sh"), "0123456-42"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        with ready.open() as pipe:
+            assert pipe.readline().strip() == "ready"
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 1, stdout + stderr
+    assert (state / "down").read_text() == (state / "run").read_text()
+    assert "| site-up | failed |" in stdout
+    assert "| site-down | passed |" in stdout
+    assert_private(subprocess.CompletedProcess([], 1, stdout, stderr))
