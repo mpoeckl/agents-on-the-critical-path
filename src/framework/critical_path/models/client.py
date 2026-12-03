@@ -200,7 +200,7 @@ class ChatModel:
             raise ModelCallError("model-rejected")
         try:
             request_tools = deepcopy(tools)
-            if tools is not None:
+            if request_tools is not None:
                 for tool in request_tools:
                     function = tool["function"]
                     check_schema(function["parameters"], self._profile)
@@ -220,7 +220,7 @@ class ChatModel:
         }
         if self._role.temperature is not None:
             request["temperature"] = self._role.temperature
-        if tools is not None:
+        if request_tools is not None:
             request["tools"] = request_tools
             request["parallel_tool_calls"] = self._profile.parallel_tool_calls
         if request_response_schema is not None:
