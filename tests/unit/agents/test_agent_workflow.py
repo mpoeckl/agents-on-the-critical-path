@@ -7,14 +7,15 @@ from typing import Any
 import pytest
 from critical_path.agents import agent_step, explanation
 from critical_path.agents.agent_step import AgentStepFailed
-from critical_path.agents.runtime import run
+from critical_path.agents.runtime import resume, run
 from critical_path.agents.specifications import Budgets
 from critical_path.agents.workflow import initial_state, result_from_state, run_steps
 from critical_path.core.errors import ContentFreeError
 
-from tests.model_double import Content, Refusal, ScriptedModel
+from tests.model_double import Content, Refusal, ScriptedModel, ToolCalls
 from tests.unit.agents.test_agent_step import SPECIFICATION, _nomination, _ports
 from tests.unit.agents.test_explanation import Excerpts, _answer
+from tests.unit.agents.test_workflow import RunScopedStorage
 
 pytest_plugins = ["tests.unit.agents.test_workflow"]
 
@@ -63,6 +64,36 @@ def test_agent_workflow_citations_and_runtime(setup: Any) -> None:
     assert result.retrieved[0] == {"source": "sample-record:R-17", "version": "7"}
     citation = result.proposal["citations"][0]
     assert result.excerpts == [{"source": citation["source"], "hash": citation["hash"]}]
+
+
+def test_resume_after_checkpointed_repeat_does_not_repeat_exploration(
+    setup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedModel()
+    call = ToolCalls([("search_guidance", {"text": "guidance", "limit": 1})])
+    model.queue(
+        call,
+        call,
+        Content(_nomination("OPT-1")),
+        Content(_answer(("OPT-1", "See source.", ["sample-record:R-17"]))),
+    )
+    run_input, ports = _configured(setup, model)
+    tools = setup[1]
+    monkeypatch.setattr(tools, "invoke_proposed", tools.invoke, raising=False)
+
+    async def execute() -> Any:
+        storage = RunScopedStorage(run_input.run_id, "hello-request@1")
+        storage.interrupt_at = 2
+        with pytest.raises(RuntimeError, match="Checkpoint persistence failed"):
+            await run(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+        assert len(model.requests) == 3
+        return await resume(run_input.workflow, run_input, ports, checkpoint_storage=storage)
+
+    result = asyncio.run(execute())
+    assert result.outcome == "proposal"
+    assert [name for name, _ in tools.calls].count("search_guidance") == 1
+    assert len(model.requests) == 4
+    assert len(next(step for step in result.trace if step.name == "explore").evidence_hashes) == 3
 
 
 @pytest.mark.parametrize("policy", ["fallback", "escalate", "stop"])

@@ -91,6 +91,7 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "registryLoginServer",
         "pullTokenName",
         "nodeSize",
+        "agentPools",
         "nodeImage",
         "customData",
         "identityMode",
@@ -193,6 +194,7 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     assert configured["addressSpace"]["value"] == "10.44.0.0/22"
     assert configured["nodeSubnetPrefix"]["value"] == "10.44.0.0/24"
     assert configured["nodeSize"]["value"] == "Standard_D8s_v6"
+    assert configured["agentPools"]["value"] == []
     assert configured["nodeImage"]["value"]["publisher"] == "Canonical"
     assert configured["nodeImage"]["value"]["version"] != "latest"
     assert configured["profile"]["value"] == "lean"
@@ -204,6 +206,115 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     assert "sqlEndpoint: 'sql.local-data.svc.cluster.local,1433'" in main
     assert "https://model-reasoning.model-serving.svc.cluster.local:8443/v1" in main
     assert "https://model-embedding.model-serving.svc.cluster.local:8443/v1" in main
+
+
+def test_node_template_renders_server_and_agent_settings(bicep: str) -> None:
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/node.bicep")))
+    assert template["parameters"]["customData"]["type"] == "securestring"
+    assert template["parameters"]["role"]["allowedValues"] == ["server", "agent"]
+    nic, vm = template["resources"]
+    ip = nic["properties"]["ipConfigurations"][0]["properties"]
+    assert "'Static', 'Dynamic'" in ip["privateIPAllocationMethod"]
+    assert "parameters('serverAddress')" in ip["privateIPAddress"]
+    assert "parameters('role')" in template["variables"]["nodeSuffix"]
+    assert "parameters('pool')" in template["variables"]["nodeSuffix"]
+    assert "parameters('index')" in template["variables"]["nodeSuffix"]
+    assert vm["properties"]["osProfile"]["customData"] == "[base64(variables('nodeCustomData'))]"
+    assert vm["properties"]["securityProfile"]["securityType"] == "TrustedLaunch"
+    assert vm["properties"]["diagnosticsProfile"]["bootDiagnostics"]["enabled"] is True
+    assert {item["marker"] for item in template["variables"]["settings"]} == set(
+        template["variables"]["markers"]
+    )
+    assert "parameters('nodeLabels')" in str(template["variables"]["settings"])
+    assert "parameters('nodeTaints')" in str(template["variables"]["settings"])
+    assert "lambdaVariables('setting').marker" in template["variables"]["nodeCustomData"]
+    assert "fail(" in template["variables"]["checkedCustomData"]
+    assert "fail(" in template["variables"]["checkedAgentData"]
+    assert template["variables"]["serverBlockStart"] == "      # BEGIN SERVER ONLY\n"
+    assert template["variables"]["serverBlockEnd"] == "      # END SERVER ONLY\n"
+    assert template["variables"]["serverToolsStart"] == "      # BEGIN SERVER TOOLS\n"
+    assert template["variables"]["serverToolsEnd"] == "      # END SERVER TOOLS\n"
+    assert template["variables"]["secretFileStart"] == "  # BEGIN SERVER SECRET FILE\n"
+    assert template["variables"]["secretFileEnd"] == "  # END SERVER SECRET FILE\n"
+    assert "parameters('role')" in template["variables"]["withoutServerBlock"]
+    assert "parameters('role')" in template["variables"]["withoutServerTools"]
+    assert "parameters('role')" in template["variables"]["roleCustomData"]
+
+
+def test_agent_pool_validation_and_secret_scope_are_required() -> None:
+    main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    identities = (CLOUD / "modules/identities.bicep").read_text(encoding="utf-8")
+    assert "var checkedPools = validPools ? agentPools : fail(" in main
+    assert "pool.count < 0 || pool.count > 5" in main
+    assert "length(pool.name) < 1 || length(pool.name) > 8" in main
+    assert "length(union(poolNames, poolNames)) == length(poolNames)" in main
+    assert "cidrHost(checkedNodeSubnetPrefix, 4)" in main
+    assert "checkedNodeSubnetPrefix = validNodeSubnetPrefix ? nodeSubnetPrefix : fail(" in main
+    assert "flatten(map(checkedPools" in main
+    assert "var joinSecretName = 'site-${checkedRun}-join'" in main
+    assert "module agentNodes" in main
+    assert "dependsOn: [\n    node\n  ]" in main
+    assert "module joinSecretRole './secret-role.bicep' = {" in identities
+    assert "secretName: 'site-${run}-join'" in identities
+    assert "scope: resourceGroup(split(keyVaultId" in identities
+
+
+def test_agent_markers_match_live_renderer(bicep: str) -> None:
+    from tests.infra.test_first_boot import SETTINGS
+
+    template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/node.bicep")))
+    result = subprocess.run(
+        ["bash", str(CLOUD / "first-boot/render.sh")],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=os.environ | SETTINGS,
+    )
+    document = result.stdout
+    settings = template["variables"]["settings"]
+    values = {
+        "SITE_NODE_ROLE": "agent",
+        "SITE_SERVER_ADDRESS": "10.44.0.4",
+        "SITE_NODE_SUBNET_PREFIX": "10.44.0.0/24",
+        "SITE_NODE_COUNT": "3",
+        "SITE_NODE_POOL_LABELS": "critical-path/app=true",
+        "SITE_NODE_POOL_TAINTS": "critical-path/gpu=true:NoSchedule",
+        "SITE_JOIN_SECRET": "site-r123abc-join",
+    }
+    for setting in settings:
+        marker, key = setting["marker"], setting["key"]
+        lines = [line for line in document.splitlines() if marker in line]
+        assert len(lines) == 1
+        line = lines[0]
+        assert f"{key}=" in line
+        document = document.replace(line, f"{line.split(key + '=')[0]}{key}='{values[key]}'")
+    for start, end in (
+        ("serverBlockStart", "serverBlockEnd"),
+        ("serverToolsStart", "serverToolsEnd"),
+        ("secretFileStart", "secretFileEnd"),
+    ):
+        begin, finish = template["variables"][start], template["variables"][end]
+        assert document.count(begin) == document.count(finish) == 1
+        before, after = document.split(begin)[0], document.split(finish)[1]
+        document = before + after
+    cloud_init = yaml.safe_load(document)
+    paths = {entry["path"] for entry in cloud_init["write_files"]}
+    assert "/opt/critical-path/site-secrets.sh" not in paths
+    script = next(
+        entry["content"]
+        for entry in cloud_init["write_files"]
+        if entry["path"] == "/opt/critical-path/first-boot.sh"
+    )
+    assert "start calico" not in script
+    assert "az connectedk8s connect" not in script
+    assert "helm" not in script
+    rendered_settings = next(
+        entry["content"]
+        for entry in cloud_init["write_files"]
+        if entry["path"] == "/opt/critical-path/settings"
+    )
+    for key, value in values.items():
+        assert f"{key}='{value}'" in rendered_settings
 
 
 @pytest.fixture
@@ -417,6 +528,9 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log = fake_az
+    # Azure returns the provisioning state of a deployment stack in lower case.
+    env["AZ_PLATFORM_STATE"] = "succeeded"
+    env["AZ_CLOUD_STATE"] = "succeeded"
     result = run_command(UP, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
@@ -446,6 +560,13 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
         "SITE_IDENTITY_MODE",
         "SITE_EXCHANGE_CERTIFICATE_SECRET",
         "SITE_NODE_LABELS",
+        "SITE_NODE_ROLE",
+        "SITE_SERVER_ADDRESS",
+        "SITE_NODE_SUBNET_PREFIX",
+        "SITE_NODE_COUNT",
+        "SITE_NODE_POOL_LABELS",
+        "SITE_NODE_POOL_TAINTS",
+        "SITE_JOIN_SECRET",
         "SITE_SQL_ENDPOINT",
         "SITE_EXCHANGE_NAMESPACE",
         "SITE_PRIVATE_ENDPOINT_PREFIX",
@@ -455,6 +576,13 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     assert "SITE_CLUSTER_NAME=arc-cp-r1a2b3c" in rendered
     assert "SITE_REGISTRY=registry.azurecr.io" in rendered
     assert "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" in rendered
+    assert "SITE_NODE_ROLE=server" in rendered
+    assert "SITE_SERVER_ADDRESS=10.44.0.4" in rendered
+    assert "SITE_NODE_SUBNET_PREFIX=10.44.0.0/24" in rendered
+    assert "SITE_NODE_COUNT=1" in rendered
+    assert "SITE_NODE_POOL_LABELS=critical-path/system=true,critical-path/app=true" in rendered
+    assert "SITE_NODE_POOL_TAINTS=" in rendered
+    assert "SITE_JOIN_SECRET=site-r1a2b3c-join" in rendered
     assert "SITE_EXCHANGE_NAMESPACE=sb-test.servicebus.windows.net" in rendered
     assert "SITE_PRIVATE_ENDPOINT_PREFIX=10.40.2.0/24" in rendered
     assert "SITE_GATEWAY_CLIENT_ID=" in rendered
@@ -608,7 +736,7 @@ def test_site_modules_are_versioned_and_listed_in_bom() -> None:
     # The section also lists the node image and the first-boot downloads of M6-13b.
     assert references == {source for source in site_entries if source.startswith("br:")}
     image = next(entry for entry in bom["site"] if entry["name"] == "Ubuntu Server 24.04 LTS")
-    assert image["version"] == "24.04.202411150"
+    assert image["version"] == "24.04.202611301"
     tools = {entry["name"]: entry["version"] for entry in bom["tools"]}
     assert tools["connectedk8s Azure CLI extension"] == "1.11.6"
     assert tools["k8s-configuration Azure CLI extension"] == "2.3.0"

@@ -23,6 +23,8 @@ from critical_path.core.clock import parse_utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.models import ModelCallError, ModelRole
 
+_REPEATED_CALL_OUTCOME = "repeated-call"
+
 
 class ModelPort(Protocol):
     """Make bounded model requests under sections 4.10 and 4.12."""
@@ -288,6 +290,7 @@ def _do_exploration(
     tool_declarations: list[dict[str, Any]],
     interaction_hashes: list[str],
 ) -> None:
+    seen: set[tuple[str, str]] = set()
     while True:
         used = _tool_calls_used(state, definition)
         if used >= specification.budgets.tool_calls - 1:
@@ -305,7 +308,22 @@ def _do_exploration(
         calls = response["toolCalls"]
         if not calls:
             return
-        messages.append(_tool_call_messages(response))
+        assistant_message = _tool_call_messages(response)
+        keys: list[tuple[str, str] | None] = []
+        for call in calls:
+            try:
+                arguments = json.loads(call["arguments"])
+            except (json.JSONDecodeError, TypeError):
+                keys.append(None)
+                continue
+            keys.append(
+                (call["name"], json.dumps(arguments, sort_keys=True, separators=(",", ":")))
+                if isinstance(arguments, dict)
+                else None
+            )
+        if all(key is not None and key in seen for key in keys):
+            return
+        messages.append(assistant_message)
         for index, call in enumerate(calls):
             if (
                 not isinstance(call, dict)
@@ -314,29 +332,51 @@ def _do_exploration(
                 or not isinstance(call.get("arguments"), str)
             ):
                 raise AgentStepFailed("model-rejected")
-            result = _invoke_proposed(state, definition, ports, call["name"], call["arguments"])
+            key = keys[index]
+            if key is not None and key in seen:
+                result = {"outcome": _REPEATED_CALL_OUTCOME}
+            else:
+                result = _invoke_proposed(state, definition, ports, call["name"], call["arguments"])
+                if key is not None:
+                    seen.add(key)
             messages.append(tool_result(call["id"], result))
             if state.get("budgetStop") == "budget-exhausted":
-                for remaining_call in calls[index + 1 :]:
+                for remaining_call, remaining_key in zip(
+                    calls[index + 1 :], keys[index + 1 :], strict=True
+                ):
                     if isinstance(remaining_call, dict) and isinstance(
                         remaining_call.get("id"), str
                     ):
                         messages.append(
                             tool_result(
                                 remaining_call["id"],
-                                {"outcome": "budget-exhausted"},
+                                {
+                                    "outcome": (
+                                        _REPEATED_CALL_OUTCOME
+                                        if remaining_key is not None and remaining_key in seen
+                                        else "budget-exhausted"
+                                    )
+                                },
                             )
                         )
                 raise AgentStepFailed("budget-exhausted")
             if _tool_calls_used(state, definition) >= specification.budgets.tool_calls - 1:
-                for remaining_call in calls[index + 1 :]:
+                for remaining_call, remaining_key in zip(
+                    calls[index + 1 :], keys[index + 1 :], strict=True
+                ):
                     if isinstance(remaining_call, dict) and isinstance(
                         remaining_call.get("id"), str
                     ):
                         messages.append(
                             tool_result(
                                 remaining_call["id"],
-                                {"outcome": "budget-exhausted"},
+                                {
+                                    "outcome": (
+                                        _REPEATED_CALL_OUTCOME
+                                        if remaining_key is not None and remaining_key in seen
+                                        else "budget-exhausted"
+                                    )
+                                },
                             )
                         )
                 return

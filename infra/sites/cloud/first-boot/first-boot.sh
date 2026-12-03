@@ -59,7 +59,7 @@ chmod 755 "${root}/usr/local/sbin/critical-path-metadata-block"
 cat >"${root}/etc/systemd/system/critical-path-metadata-block.service" <<'UNIT'
 [Unit]
 Description=Block pod access to Azure host endpoints
-Before=k3s.service
+Before=k3s.service k3s-agent.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/critical-path-metadata-block
@@ -88,17 +88,6 @@ printf '%s\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/microsoft.gpg] https:
   >"${root}/etc/apt/sources.list.d/azure-cli.list"
 apt-get update
 apt-get install -y --no-install-recommends 'azure-cli=2.94.0-1~noble'
-download 'https://azcliprod.blob.core.windows.net/cli-extensions/connectedk8s-1.11.6-py2.py3-none-any.whl' \
-  5080400ba06dff8c4fde2003e2ee5cc15f72ffa619864fc8a6a8cb964458421d \
-  "$work/connectedk8s-1.11.6-py2.py3-none-any.whl"
-az extension add --source "$work/connectedk8s-1.11.6-py2.py3-none-any.whl" --yes
-
-install -d -m 755 "${root}/usr/local/bin"
-download 'https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz' \
-  896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea \
-  "$work/helm.tar.gz"
-tar -xzf "$work/helm.tar.gz" -C "$work" linux-amd64/helm
-install -m 755 "$work/linux-amd64/helm" "${root}/usr/local/bin/helm"
 download 'https://github.com/k3s-io/k3s/releases/download/v1.37.2%2Bk3s1/k3s' \
   265b3ee6a3198ef14033c63ef46cbb32370d83795199fb6d1b01f21575eddbda \
   "$work/k3s"
@@ -108,6 +97,17 @@ download 'https://github.com/k3s-io/k3s/releases/download/v1.37.2%2Bk3s1/k3s-air
 install -d -m 755 "${root}/usr/local/bin" "${root}/var/lib/rancher/k3s/agent/images"
 install -m 755 "$work/k3s" "${root}/usr/local/bin/k3s"
 install -m 644 "$work/k3s-images.tar.zst" "${root}/var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst"
+# BEGIN SERVER TOOLS
+if [ "$SITE_NODE_ROLE" = server ]; then
+download 'https://azcliprod.blob.core.windows.net/cli-extensions/connectedk8s-1.11.6-py2.py3-none-any.whl' \
+  5080400ba06dff8c4fde2003e2ee5cc15f72ffa619864fc8a6a8cb964458421d \
+  "$work/connectedk8s-1.11.6-py2.py3-none-any.whl"
+az extension add --source "$work/connectedk8s-1.11.6-py2.py3-none-any.whl" --yes
+download 'https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz' \
+  896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea \
+  "$work/helm.tar.gz"
+tar -xzf "$work/helm.tar.gz" -C "$work" linux-amd64/helm
+install -m 755 "$work/linux-amd64/helm" "${root}/usr/local/bin/helm"
 download 'https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/tigera-operator.yaml' \
   45b60c303e2f00c94bf742fe198a83c435157cd7be3e064cae153afae6d54694 \
   "$work/tigera-operator.yaml"
@@ -121,14 +121,16 @@ grep -Fq 'quay.io/tigera/operator@sha256:6ab9a5d52aa88bda4279605c40c6fd4b722007f
 if grep -Fq 'quay.io/tigera/operator:' "$work/tigera-operator.yaml"; then
   false
 fi
+fi
+# END SERVER TOOLS
 ok
 
 vault_secret() {
   local name="$1" output="$2"
-  curl --fail --silent --show-error --noproxy '*' -H Metadata:true \
+  curl --fail --silent --show-error --connect-timeout 10 --max-time 30 --noproxy '*' -H Metadata:true \
     'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fvault.azure.net' \
-    -o "$work/identity.json"
-  python3 - "$work/identity.json" "$work/curl.conf" <<'PY'
+    -o "$work/identity.json" || return 1
+  python3 - "$work/identity.json" "$work/curl.conf" <<'PY' || return 1
 import json
 import sys
 with open(sys.argv[1], encoding="utf-8") as source:
@@ -136,10 +138,10 @@ with open(sys.argv[1], encoding="utf-8") as source:
 with open(sys.argv[2], "w", encoding="utf-8") as target:
     target.write("header = " + json.dumps("Authorization: Bearer " + token) + "\n")
 PY
-  curl --fail --silent --show-error --config "$work/curl.conf" \
+  curl --fail --silent --show-error --connect-timeout 10 --max-time 30 --config "$work/curl.conf" \
     "https://${SITE_KEY_VAULT_NAME}.vault.azure.net/secrets/${name}?api-version=7.4" \
-    -o "$work/vault.json"
-  python3 - "$work/vault.json" "$output" <<'PY'
+    -o "$work/vault.json" || return 1
+  python3 - "$work/vault.json" "$output" <<'PY' || return 1
 import json
 import sys
 with open(sys.argv[1], encoding="utf-8") as source:
@@ -151,6 +153,94 @@ with open(sys.argv[2], "w", encoding="utf-8") as target:
 PY
   rm -f "$work/identity.json" "$work/curl.conf" "$work/vault.json"
 }
+
+start node-config
+[[ "$SITE_JOIN_SECRET" =~ ^site-r[0-9a-f]{6}-join$ ]]
+[ "$SITE_JOIN_SECRET" = "site-${SITE_RUN}-join" ]
+deadline=$((SECONDS + 600))
+until vault_secret "$SITE_JOIN_SECRET" "$work/join-token"; do
+  (( SECONDS < deadline ))
+  sleep 5
+done
+python3 - "${root}/etc/rancher/k3s/config.yaml" "$work/join-token" \
+  "$SITE_NODE_ROLE" "$SITE_SERVER_ADDRESS" "$SITE_NODE_COUNT" \
+  "$SITE_NODE_POOL_LABELS" "$SITE_NODE_POOL_TAINTS" "$SITE_JOIN_SECRET" \
+  "$SITE_NODE_LABELS" "$SITE_NODE_SUBNET_PREFIX" <<'PY'
+import ipaddress
+import json
+from pathlib import Path
+import re
+import sys
+
+config, token_file, role, address, count, label_text, taint_text, secret, default_labels, subnet = sys.argv[1:]
+if role not in ("server", "agent") or not re.fullmatch(r"[1-9][0-9]*", count):
+    raise ValueError("invalid node settings")
+network = ipaddress.IPv4Network(subnet)
+node_address = ipaddress.IPv4Address(address)
+if node_address not in network or node_address in (network.network_address, network.broadcast_address):
+    raise ValueError("invalid server address")
+if not re.fullmatch(r"site-r[0-9a-f]{6}-join", secret):
+    raise ValueError("invalid secret name")
+labels = label_text.split(",") if label_text else []
+if not labels and role == "server":
+    labels = default_labels.split(",")
+taints = taint_text.split(",") if taint_text else []
+def qualified_name(value):
+    parts = value.split("/")
+    if len(parts) > 2:
+        return False
+    name = parts[-1]
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?", name):
+        return False
+    if len(parts) == 2:
+        prefix = parts[0]
+        if len(prefix) > 253 or not all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+            for part in prefix.split(".")
+        ):
+            return False
+    return True
+
+def label_value(value):
+    return not value or bool(re.fullmatch(
+        r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?", value
+    ))
+
+for label in labels:
+    key, separator, value = label.partition("=")
+    if not separator or not qualified_name(key) or not label_value(value):
+        raise ValueError("invalid node label")
+for taint in taints:
+    expression, separator, effect = taint.partition(":")
+    key, equal, value = expression.partition("=")
+    if (not separator or effect not in ("NoSchedule", "PreferNoSchedule", "NoExecute")
+            or not qualified_name(key) or not label_value(value) or (not equal and value)):
+        raise ValueError("invalid node setting")
+lines = []
+if role == "server":
+    lines.extend((
+        "flannel-backend: none",
+        "disable-network-policy: true",
+        "disable: [traefik]",
+        "cluster-cidr: 10.42.0.0/16",
+        "service-cidr: 10.43.0.0/16",
+        "secrets-encryption: true",
+        'write-kubeconfig-mode: "0600"',
+    ))
+else:
+    lines.append("server: " + json.dumps(f"https://{address}:6443"))
+token = Path(token_file).read_text(encoding="utf-8")
+if not token or any(ord(char) < 32 or ord(char) == 127 for char in token):
+    raise ValueError("invalid join token")
+lines.append("token: " + json.dumps(token))
+for key, values in (("node-label", labels), ("node-taint", taints)):
+    if values:
+        lines.append(key + ":")
+        lines.extend("  - " + json.dumps(value) for value in values)
+Path(config).write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+chmod 600 "${root}/etc/rancher/k3s/config.yaml"
+ok
 
 start registry-credential
 vault_secret "$SITE_REGISTRY_SECRET" "$work/registry-password"
@@ -168,16 +258,32 @@ PY
 chmod 600 "${root}/etc/rancher/k3s/registries.yaml"
 ok
 
+if [ "$SITE_NODE_ROLE" = agent ]; then
+  start wait-server
+  deadline=$((SECONDS + 600))
+  # shellcheck disable=SC2016
+  until timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/6443"' _ "$SITE_SERVER_ADDRESS"; do
+    (( SECONDS < deadline ))
+    sleep 5
+  done
+  ok
+fi
+
 start k3s
-cat >"${root}/etc/systemd/system/k3s.service" <<'UNIT'
+if [ "$SITE_NODE_ROLE" = server ]; then
+  service=k3s
+else
+  service=k3s-agent
+fi
+cat >"${root}/etc/systemd/system/${service}.service" <<UNIT
 [Unit]
-Description=K3s Kubernetes server
+Description=K3s Kubernetes ${SITE_NODE_ROLE}
 Requires=critical-path-metadata-block.service
 After=network-online.target critical-path-metadata-block.service
 Wants=network-online.target
 [Service]
 Type=notify
-ExecStart=/usr/local/bin/k3s server
+ExecStart=/usr/local/bin/k3s ${SITE_NODE_ROLE}
 Restart=always
 RestartSec=5
 Delegate=yes
@@ -189,10 +295,49 @@ LimitCORE=infinity
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now k3s.service
+systemctl enable "${service}.service"
+systemctl start --no-block "${service}.service"
+deadline=$((SECONDS + 600))
+until systemctl is-active --quiet "${service}.service"; do
+  (( SECONDS < deadline ))
+  sleep 5
+done
 ok
 
+if [ "$SITE_NODE_ROLE" = agent ]; then
+  step="done"
+  printf 'first-boot: done\n' >&3
+  exit 0
+fi
+
+# BEGIN SERVER ONLY
+wait_nodes() {
+  local deadline=$((SECONDS + 600))
+  until k3s kubectl get nodes -o json --request-timeout=10s >"$work/nodes.json" &&
+    python3 - "$work/nodes.json" "$SITE_NODE_COUNT" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    nodes = json.load(source)["items"]
+if len(nodes) < int(sys.argv[2]) or any(
+    not any(c.get("type") == "Ready" and c.get("status") == "True"
+            for c in node.get("status", {}).get("conditions", []))
+    for node in nodes
+):
+    raise SystemExit(1)
+PY
+  do
+    (( SECONDS < deadline ))
+    sleep 5
+  done
+}
+
 start calico
+deadline=$((SECONDS + 600))
+until k3s kubectl get --raw=/readyz --request-timeout=10s; do
+  (( SECONDS < deadline ))
+  sleep 5
+done
 k3s kubectl apply --server-side -f "$work/operator-crds.yaml"
 k3s kubectl apply -f "$work/tigera-operator.yaml"
 k3s kubectl wait --for=condition=Established --timeout=120s crd/installations.operator.tigera.io crd/imagesets.operator.tigera.io
@@ -224,7 +369,7 @@ spec:
         nodeSelector: all()
 YAML
 k3s kubectl apply -f "$work/calico.yaml"
-k3s kubectl wait --for=condition=Ready node --all --timeout=600s
+wait_nodes
 ok
 
 start arc
@@ -272,7 +417,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as target:
     target.write('  - "service-account-max-token-expiration=24h"\n')
 PY
   systemctl restart k3s.service
-  k3s kubectl wait --for=condition=Ready node --all --timeout=600s
+  wait_nodes
   ok
 fi
 
@@ -303,3 +448,4 @@ done
 ok
 step="done"
 printf 'first-boot: done\n' >&3
+# END SERVER ONLY

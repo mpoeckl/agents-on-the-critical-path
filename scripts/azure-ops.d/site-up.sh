@@ -4,6 +4,36 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
+site_write_join_secret() (
+  umask 077
+  local directory expiry
+  directory="$(mktemp -d)" || return 1
+  trap 'rm -rf -- "$directory"' EXIT
+  expiry="$(date -u -d '+1 day' +%s)" || return 1
+  python3 - "$directory/token" <<'PY' || return 1
+import string
+import sys
+
+alphabet = string.ascii_letters + string.digits
+token = []
+with open("/dev/urandom", "rb") as random:
+    while len(token) < 48:
+        token.extend(alphabet[byte % len(alphabet)] for byte in random.read(64) if byte < 248)
+with open(sys.argv[1], "w", encoding="ascii") as output:
+    output.write("".join(token[:48]))
+PY
+  jq -n --rawfile value "$directory/token" --argjson expiry "$expiry" \
+    '{properties:{value:$value,contentType:"text/plain",attributes:{enabled:true,exp:$expiry}}}' \
+    >"$directory/body" || return 1
+  if ! az rest --method put \
+    --url "https://management.azure.com${CP_KEY_VAULT_ID}/secrets/site-${CP_RUN_ID}-join?api-version=2023-07-01" \
+    --headers Content-Type=application/json --body "@$directory/body" \
+    --output none --only-show-errors >/dev/null 2>&1; then
+    echo "Could not write the site join secret."
+    return 1
+  fi
+)
+
 main() {
   [ "$#" -ge 1 ] && [ "$#" -le 2 ] || {
     echo "Usage: /azure site-up <run> [<release version>]"
@@ -13,7 +43,7 @@ main() {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  local run="$1" version="${2:-}" release_json="" stacks deploying issuer started duration rows=""
+  local run="$1" version="${2:-}" release_json="" stacks deploying issuer started duration rows="" expiry
   local requested_mode="${CP_IDENTITY_MODE:-workload-identity}"
   if [ -n "$version" ] && [[ ! "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]]; then
     echo "Invalid release version; expected a commit hash and build number."
@@ -63,6 +93,22 @@ main() {
   if [ "$deploying" -gt 0 ]; then
     echo "Another cloud site stack is deploying; retry when it has finished."
     return 1
+  fi
+
+  SITE_PHASE="write join secret"
+  if jq -e --arg own "$SITE_STACK" 'any(.[]; .name == $own)' <<<"$stacks" >/dev/null; then
+    expiry="$(az resource show --ids "${CP_KEY_VAULT_ID}/secrets/site-${CP_RUN_ID}-join" \
+      --api-version 2023-07-01 --query properties.attributes.exp -o tsv --only-show-errors \
+      2>/dev/null)" || {
+      echo "Could not read the existing site join secret expiry."
+      return 1
+    }
+    if ! [[ "$expiry" =~ ^[0-9]{1,12}$ ]] || (( expiry <= $(date -u +%s) )); then
+      echo "The existing site join secret is missing or expired; remove the run before retrying."
+      return 1
+    fi
+  else
+    site_write_join_secret || return 1
   fi
 
   rows=""

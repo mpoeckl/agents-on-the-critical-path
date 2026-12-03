@@ -113,9 +113,14 @@ EOF
     for d in $(az deployment group list -g "$rg" --query "[?properties.provisioningState=='Failed'].name" -o tsv); do
       echo
       echo "Errors of ${d}:"
-      az deployment operation group list -g "$rg" -n "$d" \
-        --query "[?properties.provisioningState=='Failed'].properties.statusMessage.error.message | [0:20]" -o tsv \
-        | sed 's/^/- /'
+      # Messages of failed operations with two levels of inner errors (preflight validation
+      # reports its cause only there); GUIDs are replaced.
+      az deployment operation group list -g "$rg" -n "$d" -o json |
+        jq -r '[.[] | select(.properties.provisioningState == "Failed")
+          | ((.properties.statusMessage | objects | .error) // {})
+          | (.message, (.details[]? | .message, (.details[]? | .message)))]
+          | map(select(type == "string" and length > 0)) | unique | .[0:30][]' |
+        sed -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g; s/^/- /'
     done
     ;;
 
