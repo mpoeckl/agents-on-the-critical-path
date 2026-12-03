@@ -477,6 +477,9 @@ start secrets
 if [ "$SITE_IDENTITY_MODE" = certificate ]; then
   vault_secret "$SITE_EXCHANGE_CERTIFICATE_SECRET" "$work/certificate.pem"
 fi
+if [ -n "$SITE_SQL_ADMIN_SECRET" ]; then
+  vault_secret "$SITE_SQL_ADMIN_SECRET" "$work/sql-admin-password"
+fi
 bash "$boot_dir/site-secrets.sh" "$work"
 ok
 

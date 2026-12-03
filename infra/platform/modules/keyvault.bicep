@@ -21,6 +21,7 @@ param keyVaultSoftDeleteDays int
 
 @description('Required. Whether Key Vault purge protection is enabled.')
 param keyVaultPurgeProtection bool
+param keyVaultTemplateDeployment bool
 
 @description('Required. Principal ID of the build machine identity.')
 param buildIdentityPrincipalId string
@@ -34,7 +35,7 @@ module keyVault 'br/public:avm/res/key-vault/vault:0.9.0' = {
     enableTelemetry: false
     enableVaultForDeployment: false
     enableVaultForDiskEncryption: false
-    enableVaultForTemplateDeployment: false
+    enableVaultForTemplateDeployment: keyVaultTemplateDeployment
     keys: [
       {
         curveName: 'P-256'

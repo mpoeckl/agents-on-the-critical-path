@@ -330,6 +330,12 @@ site:
     owner: Canonical
     validatedIn:
       - tier-a
+  - name: SQL Server 2025 on Windows Server 2025, Enterprise Developer
+    version: 17.0.251204
+    source: MicrosoftSQLServer:sql2025-ws2025:entdev-gen2:17.0.251204
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
   - name: GPU site agent VM size
     version: Standard_NC24ads_A100_v4
     source: https://learn.microsoft.com/azure/virtual-machines/sizes/gpu-accelerated/ncadsa100v4-series

@@ -10,6 +10,7 @@ Scripts for deployment, verification and teardown of the reference implementatio
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
 | `evaluate-agents.sh` | Runs the on-demand `hello-v1` agent evaluation with the pinned model, reports the gate and measures, then removes the inner loop |
 | `/azure tier-a-test <run>` | Starts the signed, on-demand Tier A test Job for a deployed cloud site, waits for its checks and collects the content-free results from the platform workspace; removes the test configuration on success or failure |
+| `/azure release-signature-check <run>` | Applies the release's invalidly signed copy to `release-check`, verifies that Flux rejects it without changing the applied revision or marker, then restores the release configuration |
 | `/azure cancel-check <version>` | Interrupts a deploying site with a process-group kill, sweeps only that run and verifies that no stack, connected cluster or tagged resource remains; 75-minute deadline |
 | `/azure tier-a-run <version>` | Deploys, tests and removes a new run in one job, with teardown after failure or a signal and a 110-minute deadline |
 | `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
@@ -37,7 +38,7 @@ candidate models before one enters the register. Run
 `/azure model-profile-tests` in an operations issue to execute the marked client
 profile tests on the runner and clean up the model container and volume.
 After `scripts/dev-setup.sh`, run `bash scripts/evaluate-agents.sh` to evaluate
-`hello-v1` with `hello-explorer@4` and the pinned model. `/azure evaluate-agents` runs the same script
+`hello-v1` with `hello-explorer@5` and the pinned model. `/azure evaluate-agents` runs the same script
 from the default branch and posts the gate result, measure values, run time and
 report file in a nested collapsed block in the operations issue. It makes no
 Azure changes. The report is evidence, not a baseline; the supervisor commits it to

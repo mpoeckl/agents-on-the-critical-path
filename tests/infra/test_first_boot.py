@@ -26,6 +26,7 @@ SETTINGS = {
     "SITE_EXCHANGE_CERTIFICATE_SECRET": "",
     "SITE_NODE_LABELS": "critical-path/system=true,critical-path/app=true",
     "SITE_SQL_ENDPOINT": "sql.local-data.svc.cluster.local,1433",
+    "SITE_SQL_ADMIN_SECRET": "",
     "SITE_EXCHANGE_NAMESPACE": "exchange.servicebus.windows.net",
     "SITE_PRIVATE_ENDPOINT_PREFIX": "10.40.0.0/24",
     "SITE_GATEWAY_CLIENT_ID": "",
@@ -427,6 +428,35 @@ def test_site_secrets_create_and_resume_without_regenerating(
     assert set(json.loads((state / "tool-gateway_run-token-verification").read_text())["data"]) == {
         "public.pem"
     }
+
+
+def test_fidelity_sql_admin_uses_run_secret(secret_node: tuple[Path, Path, dict[str, str]]) -> None:
+    import base64
+
+    _, work, env = secret_node
+    expected_secret = "Fidelity" + "-Admin-" + "Password-7!"
+    (work / "sql-admin-password").write_text(expected_secret, encoding="utf-8")
+    settings_path = Path(env["FIRST_BOOT_ROOT"]) / "opt/critical-path/settings"
+    text = settings_path.read_text(encoding="utf-8")
+    text = text.replace(SETTINGS["SITE_SQL_ENDPOINT"], "10.45.1.4,1433")
+    text = text.replace("SITE_SQL_ADMIN_SECRET=", "SITE_SQL_ADMIN_SECRET=site-r123abc-sql")
+    settings_path.write_text(text, encoding="utf-8")
+    settings = SETTINGS | {
+        "SITE_SQL_ENDPOINT": "10.45.1.4,1433",
+        "SITE_SQL_ADMIN_SECRET": "site-r123abc-sql",
+    }
+    result = run_secrets(work, env | settings)
+    assert result.returncode == 0, result.stderr
+    state = Path(env["FAKE_STATE"])
+    admin = json.loads((state / "local-data_sql-admin").read_text())["data"]
+    assert base64.b64decode(admin["password"]).decode() == expected_secret
+    assert base64.b64decode(admin["connection-string"]).decode() == (
+        f"Server={settings['SITE_SQL_ENDPOINT']};UID=cpadmin;"
+        + "P"
+        + "WD="
+        + expected_secret
+        + ";Encrypt=yes;TrustServerCertificate=no"
+    )
 
 
 def test_certificate_secret_is_created_only_in_certificate_mode(

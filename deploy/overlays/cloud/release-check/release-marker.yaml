@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: release-marker
+  labels:
+    app.kubernetes.io/part-of: critical-path
+    critical-path/unit: release-check
+data:
+  version: unreleased

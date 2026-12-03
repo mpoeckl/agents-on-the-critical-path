@@ -1,0 +1,11 @@
+workflow: hello-request
+version: 6
+appliesTo: new-proposals
+decisionType: hello-decision
+trigger: org.example.exchange.candidate-event.v1
+validation: get_reference_record
+contextTools: [get_reference_record]
+candidateProvider: list_hello_options
+agent: hello-explorer@5
+ruleSets: [hello-limits]
+rankingObjective: [no_unacknowledged_warning, "lowest:effortHours", option_id]

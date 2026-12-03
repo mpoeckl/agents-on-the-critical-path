@@ -15,6 +15,10 @@ from critical_path.models import ClientProfile, check_schema
 _REPAIR_CHECKS = {
     "schema": "The output does not match the response format.",
     "unknown-option": "Nominate only option IDs that the data lists.",
+    "candidate-not-nominated": (
+        "Nominate every candidate of the request, one entry for each, also the candidates "
+        "that you expect to fail a rule; the failed checks name the candidates that are missing."
+    ),
     "evaluated-option": (
         "In a second round, nominate only options that were not evaluated before; "
         "an empty list of candidates is a valid answer."

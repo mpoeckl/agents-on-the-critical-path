@@ -310,6 +310,7 @@ def _test_configuration(
     shutil.copytree(REPOSITORY_CONFIGURATION, config)
     (config / "workflows" / "hello-request-4.yaml").unlink()
     (config / "workflows" / "hello-request-5.yaml").unlink()
+    (config / "workflows" / "hello-request-6.yaml").unlink()
     agent_path = config / "agents" / "hello-explorer-1.yaml"
     agent = yaml.safe_load(agent_path.read_text(encoding="utf-8"))
     agent.update(agent="test-explorer")
@@ -383,8 +384,8 @@ def test_hello_explorer_submits_ranked_cited_proposal(
             "list_hello_options",
         }
         assert _model_calls(model) == sum(event == "model.called" for event, _ in events)
-        assert proposal["versions"]["workflow"] == "hello-request@5"
-        assert proposal["versions"]["agent"] == "hello-explorer@4"
+        assert proposal["versions"]["workflow"] == "hello-request@6"
+        assert proposal["versions"]["agent"] == "hello-explorer@5"
         assert proposal["versions"]["prompt"] == "hello-explorer-v4"
         assert proposal["versions"]["model"] == "reasoning:test-model"
         options = {item["optionId"]: item for item in proposal["options"]}
@@ -423,6 +424,7 @@ def test_hello_explorer_submits_ranked_cited_proposal(
 def test_second_round_reranks_all_nominations(
     second_effort: int,
     outcome: str,
+    tmp_path: Path,
     workflow_services: Callable[..., WorkflowServices],
     unit_sql_connections: Connections,
     sql_connections: Callable[[], mssql_python.Connection],
@@ -430,7 +432,13 @@ def test_second_round_reranks_all_nominations(
     connector_client_for: Callable[[str], ConnectorClient],
 ) -> None:
     model = ScriptedModel()
-    services = workflow_services("workflow-host", REPOSITORY_CONFIGURATION, model)
+    configuration = tmp_path / "config"
+    shutil.copytree(REPOSITORY_CONFIGURATION, configuration)
+    specification_path = configuration / "agents" / "hello-explorer-5.yaml"
+    specification = yaml.safe_load(specification_path.read_text(encoding="utf-8"))
+    specification["nominationCoverage"] = "selective"
+    specification_path.write_text(yaml.safe_dump(specification), encoding="utf-8")
+    services = workflow_services("workflow-host", configuration, model)
     subject, guidance_id = f"explorer:{uuid4().hex}", f"guidance:{uuid4().hex}"
     unit, source = f"unit-{uuid4().hex}", f"urn:test:rerank:{uuid4().hex}"
     _index_guidance(

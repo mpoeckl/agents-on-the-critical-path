@@ -20,6 +20,8 @@ param releasePublicKey string
 param applicationNamespaces array
 @description('Additional post-build variables keyed by on-demand namespace releases.')
 param extraNamespaceVariables object = {}
+@description('Release artefact tags overridden for selected application namespaces.')
+param releaseArtefactOverrides object = {}
 @description('Release path for the model-serving namespace.')
 param modelServingReleasePath string = './model-serving'
 @description('Release path for the local-data namespace.')
@@ -82,6 +84,10 @@ var validEgress = site.egress.mode == 'direct'
   ? empty(site.egress.proxy) && empty(site.egress.proxyAddressPrefix)
   : validProxy && !empty(site.egress.proxyAddressPrefix)
 var checkedSite = validEgress ? site : fail('direct egress requires an empty proxy and prefix; proxy egress requires a proxy URL with port and a proxy address prefix')
+var invalidReleaseArtefactOverrides = filter(items(releaseArtefactOverrides), entry => !contains(checkedApplicationNamespaces, entry.key) || length(entry.value) != 1 || empty(entry.value.tag ?? ''))
+var checkedReleaseArtefactOverrides = empty(invalidReleaseArtefactOverrides)
+  ? releaseArtefactOverrides
+  : fail('releaseArtefactOverrides must map application namespaces to an object containing only a non-empty tag')
 
 module extensions './modules/extensions.bicep' = {
   name: 'localZoneExtensions'
@@ -106,6 +112,7 @@ module fluxConfigurations './modules/flux-configurations.bicep' = {
     releasePublicKey: releasePublicKey
     applicationNamespaces: checkedApplicationNamespaces
     extraNamespaceVariables: extraNamespaceVariables
+    releaseArtefactOverrides: checkedReleaseArtefactOverrides
     modelServingReleasePath: modelServingReleasePath
     localDataReleasePath: localDataReleasePath
   }

@@ -16,7 +16,12 @@ The platform source is rendered with the release public key and signed with
 the separate platform key. Rendered workload manifests are published with
 digest-pinned unit images, the migration provisioning job is annotated with
 the release version, and each namespace selected by the cloud site has a
-directory in the release artefact.
+directory in the release artefact. The `release-check` namespace contains a
+`release-marker` ConfigMap whose version is replaced during preparation.
+Alongside the signed release, the build publishes an invalid copy tagged
+`<version>-invalid` with that marker changed to `<version>-invalid`. A
+temporary cosign key signs only this copy; its key directory is mode 700 and
+the key never leaves the build machine's temporary directory.
 
 The version is the first seven characters of the Git commit followed by the
 workflow run number, for example `0123abc-42`. The tool summary includes the
@@ -47,7 +52,8 @@ verification accept key-signed bundles.
 
 The command publishes the full `releases/summary:<version>` and prints only a
 compact receipt as its final line: version, commit, image digests by
-repository, per-image severity counts and both artefact digests. The hosted
+repository, per-image severity counts and the platform, release and invalid
+copy artefact digests. The hosted
 Run Command response is limited to 4,096 bytes. `cp_release_summary` reads the
 site fields from the full summary on the build machine;
 `cp_release_images` reads the four cloud-zone image references. Both return

@@ -79,7 +79,8 @@ The stack uses `denyWriteAndDelete` and `deleteAll`. Only these actions are excl
 | `Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write` and `/delete` | Per-run site stacks create and remove their peerings with the cloud VNet |
 | `Microsoft.Network/virtualNetworks/peer/action` | Azure requires the peering action to establish peering |
 | `Microsoft.Authorization/roleAssignments/write` and `/delete` | Per-run identities receive and lose their resource roles |
-| `Microsoft.App/jobs/start/action` | M6-11 starts the cloud provisioning job |
+| `Microsoft.App/jobs/start/action` | `cloud-zone-up` starts the cloud provisioning job |
+| `Microsoft.Network/virtualNetworks/subnets/join/action`, `Microsoft.Network/publicIPAddresses/join/action` and `Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action` | Application Gateway checks these permissions of the caller on its subnet, public IP address and WAF policy at every update, and the deny assignment would refuse them from the second stack update on ([Application Gateway infrastructure configuration](https://learn.microsoft.com/azure/application-gateway/configuration-infrastructure#virtual-network-permission)). Joining attaches a resource; writing and deleting the protected resources stays denied |
 
 The pipeline identity changes protected resources only through deployment-stack updates and needs `Azure Deployment Stack Owner` on the cloud resource group. `platform-up` assigns this when layers share one resource group. There are no excluded principals or child-scope deny settings.
 

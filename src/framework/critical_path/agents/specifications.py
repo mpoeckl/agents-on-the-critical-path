@@ -31,6 +31,8 @@ _SPECIFICATION_FIELDS = {
     "accessScope",
     "evaluationSet",
 }
+_OPTIONAL_SPECIFICATION_FIELDS = {"nominationCoverage"}
+_NOMINATION_COVERAGES = {"selective", "complete"}
 _BUDGET_FIELDS = {"toolCalls", "rounds", "wallClockSeconds", "tokens"}
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9-]*\Z")
 _TOOL_NAME = re.compile(r"[a-z][a-z0-9_-]*\Z")
@@ -66,6 +68,7 @@ class AgentSpecification:
     model_role: str
     prompt: str
     output_schema: str
+    nomination_coverage: str
     tools: tuple[str, ...]
     budgets: Budgets
     second_round_triggers: tuple[str, ...]
@@ -203,7 +206,10 @@ def load_agent_specifications(
                 raise ValueError
             if raw.get("zone") in {"local", "cloud"} and raw["zone"] != zone:
                 continue
-            if set(raw) != _SPECIFICATION_FIELDS:
+            if set(raw) not in {
+                frozenset(_SPECIFICATION_FIELDS),
+                frozenset(_SPECIFICATION_FIELDS | _OPTIONAL_SPECIFICATION_FIELDS),
+            }:
                 raise ValueError
             agent = raw["agent"]
             version = raw["version"]
@@ -212,6 +218,7 @@ def load_agent_specifications(
             model_role = raw["modelRole"]
             prompt = raw["prompt"]
             output_schema = raw["outputSchema"]
+            nomination_coverage = raw.get("nominationCoverage", "selective")
             if (
                 not isinstance(agent, str)
                 or not _IDENTIFIER.fullmatch(agent)
@@ -225,6 +232,8 @@ def load_agent_specifications(
                 or not _IDENTIFIER.fullmatch(prompt)
                 or not isinstance(output_schema, str)
                 or not _IDENTIFIER.fullmatch(output_schema)
+                or not isinstance(nomination_coverage, str)
+                or nomination_coverage not in _NOMINATION_COVERAGES
                 or not isinstance(raw["purpose"], str)
                 or not raw["purpose"].strip()
                 or not isinstance(raw["evaluationSet"], str)
@@ -299,6 +308,7 @@ def load_agent_specifications(
                 model_role=model_role,
                 prompt=prompt,
                 output_schema=output_schema,
+                nomination_coverage=nomination_coverage,
                 tools=tools,
                 budgets=Budgets(
                     tool_calls=budgets_raw["toolCalls"],

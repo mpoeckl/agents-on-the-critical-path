@@ -223,11 +223,12 @@ prepare_release() {
       -name kustomization.yaml -print0)
   done <"$images_file"
   python3 - "$repository/infra/sites/cloud/main.bicep" "$source_overlays/local-data/provisioning.yaml" \
+    "$source_overlays/release-check/release-marker.yaml" \
     "$version" "$names_file" <<'PY'
 import re
 import sys
 
-site_path, provisioning_path, version, namespaces_path = sys.argv[1:]
+site_path, provisioning_path, marker_path, version, namespaces_path = sys.argv[1:]
 site = open(site_path, encoding="utf-8").read()
 match = re.search(r"applicationNamespaces:\s*\[(.*?)\]", site, re.S)
 if not match:
@@ -250,6 +251,13 @@ replacement = (
 if text.count(needle) != 1:
     raise SystemExit(1)
 open(path, "w", encoding="utf-8").write(text.replace(needle, replacement))
+
+path = marker_path
+text = open(path, encoding="utf-8").read()
+needle = "  version: unreleased"
+if text.count(needle) != 1:
+    raise SystemExit(1)
+open(path, "w", encoding="utf-8").write(text.replace(needle, f"  version: {version}"))
 PY
   if [ "$?" -ne 0 ]; then
     return 1
@@ -394,8 +402,45 @@ publish_release() {
   printf '%s\n' "$digest" >"$work/release.digest" || return 1
 }
 
+publish_invalid_release() {
+  local invalid_dir key_dir reference descriptor digest status=0
+  invalid_dir="$(mktemp -d "$work/invalid-release.XXXXXX")" || return 1
+  cp -R "$release_dir/." "$invalid_dir/" || return 1
+  python3 - "$invalid_dir/release-check/resources.yaml" "$version" <<'PY' || return 1
+import sys
+
+path, version = sys.argv[1:]
+with open(path, encoding="utf-8") as source:
+    text = source.read()
+needle = f"data:\n  version: {version}\n"
+if text.count(needle) != 1:
+    raise SystemExit(1)
+with open(path, "w", encoding="utf-8") as output:
+    output.write(text.replace(needle, f"data:\n  version: {version}-invalid\n"))
+PY
+  reference="$registry/releases/local-zone:$version-invalid"
+  flux push artifact "oci://$reference" --path="$invalid_dir" \
+    --source="$repository_url" --revision="$commit" || return 1
+  descriptor="$(oras manifest fetch --descriptor "$reference")" || return 1
+  digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$descriptor")" ||
+    return 1
+  key_dir="$(mktemp -d "$work/invalid-key.XXXXXX")" || return 1
+  chmod 700 "$key_dir" || return 1
+  if ! COSIGN_PASSWORD='' cosign generate-key-pair --output-key-prefix "$key_dir/cosign"; then
+    status=1
+  elif ! COSIGN_PASSWORD='' cosign sign --yes --use-signing-config=false --new-bundle-format=false \
+    --tlog-upload=false --key "$key_dir/cosign.key" \
+    "$registry/releases/local-zone@$digest"; then
+    status=1
+  fi
+  rm -rf -- "$key_dir" || status=1
+  [ "$status" -eq 0 ] || return 1
+  printf '%s\n' "$digest" >"$work/invalid-release.digest" || return 1
+}
+
 publish_summary() {
-  local images_json scans_json third_party_json summary_file platform_digest release_digest receipt
+  local images_json scans_json third_party_json summary_file platform_digest release_digest
+  local invalid_release_digest receipt
   images_json="$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = $p[1])' \
     <"$images_file")" || return 1
   scans_json="$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | fromjson))' \
@@ -404,6 +449,7 @@ publish_summary() {
     return 1
   platform_digest="$(cat "$work/platform.digest")" || return 1
   release_digest="$(cat "$work/release.digest")" || return 1
+  invalid_release_digest="$(cat "$work/invalid-release.digest")" || return 1
   summary_file="$work/summary.json"
   jq -n -c \
     --arg version "$version" --arg commit "$commit" \
@@ -411,6 +457,7 @@ publish_summary() {
     --arg releaseRepository "oci://$registry/releases/local-zone" \
     --arg platformTag "$version" --arg platformDigest "$platform_digest" \
     --arg releaseTag "$version" --arg releaseDigest "$release_digest" \
+    --arg invalidReleaseTag "$version-invalid" --arg invalidReleaseDigest "$invalid_release_digest" \
     --argjson images "$images_json" --argjson thirdPartySigned "$third_party_json" \
     --argjson scan "$scans_json" --slurpfile tools "$tool_dir/versions.json" \
     --rawfile platformPublicKey "$work/platform-public-key.pem" \
@@ -420,6 +467,7 @@ publish_summary() {
       releaseRepository:$releaseRepository,
       platformArtefact:{tag:$platformTag,digest:$platformDigest},
       releaseArtefact:{tag:$releaseTag,digest:$releaseDigest},
+      invalidReleaseArtefact:{tag:$invalidReleaseTag,digest:$invalidReleaseDigest},
       platformPublicKey:$platformPublicKey,releasePublicKey:$releasePublicKey}' >"$summary_file" ||
     return 1
   (cd "$work" && oras push "$registry/releases/summary:$version" \
@@ -427,10 +475,13 @@ publish_summary() {
   receipt="$(jq -n -c \
     --arg version "$version" --arg commit "$commit" \
     --arg platformArtefact "$platform_digest" --arg releaseArtefact "$release_digest" \
+    --arg invalidReleaseArtefact "$invalid_release_digest" \
     --argjson images "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | split("@")[-1]))' <"$images_file")" \
     --argjson scan "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | fromjson | [.CRITICAL,.HIGH,.MEDIUM,.LOW,.UNKNOWN]))' <"$scans_file")" \
     '{version:$version,commit:$commit,images:$images,scan:$scan,
       platformArtefact:$platformArtefact,releaseArtefact:$releaseArtefact}')" || return 1
+  receipt="$(jq -c --arg invalidReleaseArtefact "$invalid_release_digest" \
+    '. + {invalidReleaseArtefact:$invalidReleaseArtefact}' <<<"$receipt")" || return 1
   printf '%s\n' "$receipt"
 }
 
@@ -443,6 +494,7 @@ run_step sign sign_images
 run_step "platform artefact" platform_artifact
 run_step "publish platform artefact" publish_platform
 run_step "release artefact" publish_release
+run_step "invalid release artefact" publish_invalid_release
 printf 'build-release: summary\n'
 if ! publish_summary >"$work/step.log" 2>&1; then
   step_diagnostics

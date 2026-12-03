@@ -90,6 +90,14 @@ jq -n --arg params "$params" '{parametersJson: $params}'
     assert result.returncode == 0, result.stdout + result.stderr
     assert "uses stand-in values" in result.stdout
     parameters = json.loads(Path(env["WHATIF_PARAMS"]).read_text())
+    sql_password = parameters.pop("sqlAdminPassword")["value"]
+    vpn_key = parameters.pop("vpnSharedKey")["value"]
+    assert re.fullmatch(r"[A-Za-z0-9!@#$%^&*()\-_+?]{48}", sql_password)
+    assert any(character.islower() for character in sql_password)
+    assert any(character.isupper() for character in sql_password)
+    assert any(character.isdigit() for character in sql_password)
+    assert any(not character.isalnum() for character in sql_password)
+    assert re.fullmatch(r"[A-Za-z0-9]{48}", vpn_key)
     assert parameters == {
         "profile": "fidelity",
         "gateway": (
@@ -100,6 +108,7 @@ jq -n --arg params "$params" '{parametersJson: $params}'
         "data": "registry.region.data.azurecr.io",
     }
     assert "rg-platform" not in result.stdout and "abcd1234" not in result.stdout
+    assert "rest --method put" not in log.read_text(encoding="utf-8")
     env["AZ_VPN_GATEWAY_ID"] = parameters["gateway"].replace("abcd1234", "real1234")
     env["AZ_PROXY_URL"] = "http://10.40.2.5:8080"
     result = run_command(WHATIF, env, "fidelity")
@@ -162,6 +171,59 @@ def test_site_up_writes_join_secret_before_stack_and_removes_files(
     commands = log.read_text(encoding="utf-8")
     assert commands.index("rest --method put") < commands.index("stack group create")
     assert token not in commands and token not in result.stdout + result.stderr
+
+
+def test_fidelity_site_up_writes_run_secrets_once_and_uses_key_vault_references(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    directory = Path(env["PATH"].split(":")[0])
+    az = directory / "az"
+    text = az.read_text(encoding="utf-8").replace(
+        '  "stack group create")',
+        '  "rest --method put")\n'
+        "    for ((i=1; i<=$#; i++)); do\n"
+        '      if [ "${!i}" = "--url" ]; then j=$((i+1)); url="${!j}"; '
+        'name="${url##*/secrets/}"; name="${name%%\\?*}"; fi\n'
+        '      if [ "${!i}" = "--body" ]; then j=$((i+1)); body="${!j}"; body="${body#@}"; fi\n'
+        "    done\n"
+        '    mkdir -p "$AZ_SECRET_DIR"; cp "$body" "$AZ_SECRET_DIR/$name"; '
+        'printf "%s\\n" "$name" >> "$AZ_SECRET_NAMES"\n'
+        "    ;;\n"
+        '  "stack group create")',
+    )
+    az.write_text(text, encoding="utf-8")
+    env["AZ_SECRET_DIR"] = str(directory / "secrets")
+    env["AZ_SECRET_NAMES"] = str(directory / "secret-names")
+    env["AZ_SITE_PARAMETERS_COPY"] = str(directory / "site-parameters.json")
+    result = run_command(UP, env, RUN, "fidelity")
+    assert result.returncode == 0, result.stdout + result.stderr
+    names = Path(env["AZ_SECRET_NAMES"]).read_text().splitlines()
+    assert names == [f"site-{RUN}-join", f"site-{RUN}-sql", f"site-{RUN}-vpn"]
+    documents = {
+        name: json.loads((Path(env["AZ_SECRET_DIR"]) / name).read_text())["properties"]
+        for name in names
+    }
+    assert len({document["attributes"]["exp"] for document in documents.values()}) == 1
+    sql_password = documents[f"site-{RUN}-sql"]["value"]
+    assert len(sql_password) >= 32
+    assert any(character.islower() for character in sql_password)
+    assert any(character.isupper() for character in sql_password)
+    assert any(character.isdigit() for character in sql_password)
+    assert any(not character.isalnum() for character in sql_password)
+    assert re.fullmatch(r"[A-Za-z0-9]{48}", documents[f"site-{RUN}-vpn"]["value"])
+    parameters = json.loads(Path(env["AZ_SITE_PARAMETERS_COPY"]).read_text())
+    vault_id = env["AZ_KEY_VAULT_ID"]
+    for parameter, name in (
+        ("sqlAdminPassword", f"site-{RUN}-sql"),
+        ("vpnSharedKey", f"site-{RUN}-vpn"),
+    ):
+        assert parameters[parameter] == {
+            "reference": {"keyVault": {"id": vault_id}, "secretName": name}
+        }
+    commands = log.read_text(encoding="utf-8")
+    assert commands.index("rest --method put") < commands.index("stack group create")
+    assert sql_password not in commands and sql_password not in result.stdout + result.stderr
 
 
 def test_site_up_keeps_existing_run_token_or_refuses_expired_secret(
