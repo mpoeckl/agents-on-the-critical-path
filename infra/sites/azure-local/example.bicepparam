@@ -50,9 +50,10 @@ param loadBalancerAddresses = [
   '192.0.2.110-192.0.2.119'
 ]
 param advertiseMode = 'ARP'
-param sqlImageId = '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.AzureStackHCI/galleryImages/sql-example'
+param sqlImageId = '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.AzureStackHCI/galleryImages/sql2025-windows-server2025'
 param sqlIpAddress = '192.0.2.11'
 param sqlAdminUsername = 'operator'
+param sqlAdminPassword = az.getSecret('00000000-0000-0000-0000-000000000000', 'example-rg', 'example-vault', 'sql-admin-password')
 param sqlProcessors = 4
 param sqlMemoryMb = 8192
 param sqlLicenseType = 'PAYG'
