@@ -34,6 +34,7 @@ leaves behind.
 | `/azure cloud-smoke` | Runs the cloud-zone model endpoint smoke job. | Yes | 10 |
 | `/azure cloud-zone-down` | Removes the cloud zone stack after dependent site runs are removed. | Yes | 60 |
 | `/azure cloud-zone-up [<release version>]` | Creates or updates the cloud zone stack. | Yes | 75 |
+| `/azure exchange-public-check` | Checks that Service Bus refuses public endpoint requests with and without a pipeline token. | No | 5 |
 | `/azure extension-versions <extension> [<extension> ...]` | Lists published Azure CLI extension versions and package digests for the bill of materials. | No | |
 | `/azure file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
 | `/azure image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
@@ -46,6 +47,7 @@ leaves behind.
 | `/azure registry-check` | Checks that only the build machine can reach the private registry. | Yes | 20 |
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
 | `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
+| `/azure site-isolation-check <run>` | Checks that the cloud site's network security group drops connections from the cloud zone. | Yes | 15 |
 | `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 55 |
 | `/azure site-whatif <lean\|fidelity\|gpu>` | Summarises cloud-site changes without deploying them. | No | 55 |
 | `/azure soft-deleted [purge]` | Lists matching soft-deleted resources, or purges them when requested and permitted. | Yes | 30 |
@@ -69,7 +71,7 @@ prefixes and required rights are described in the [infrastructure guide](../infr
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |
 | `evaluate-agents.sh` | Runs the on-demand `hello-v1` agent evaluation with the pinned model, reports the gate and measures, then removes the inner loop |
 | `pull_models.py` | Pulls models registered for `local-inner-loop` from the local Ollama API and verifies their SHA-256 digests |
-| `azure-ops.sh` | Allowlisted, read-only Azure checks (quotas, VM sizes, models, resources, deployments) that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, candidate comparisons, model profile tests and agent evaluation |
+| `azure-ops.sh` | Allowlisted Azure checks and deployment, test and teardown commands that the "Azure operations" workflow runs for comments of the repository owner; runner-only model digest pinning, candidate comparisons, model profile tests and agent evaluation |
 
 The test identity is limited to the test resource group, with Reader on the
 subscription for quota checks. Cleanup commands select resources by stack and

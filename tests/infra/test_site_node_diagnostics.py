@@ -33,7 +33,8 @@ case "$args" in
     for line in $(seq 1 20); do printf 'fatal: unable to start %s\n' "$line"; done ;;
   *"get pods -n flux-system -o jsonpath"*)
     printf 'flux-system fluxconfig-agent ready=false restarts=0 waiting= last=/\n'
-    printf 'flux-system helm-controller ready=false restarts=3 waiting=CrashLoopBackOff last=Error/1\n'
+    printf 'flux-system helm-controller ready=false restarts=3 '
+    printf 'waiting=CrashLoopBackOff last=Error/1\n'
     printf 'flux-system source-controller ready=true restarts=0 waiting= last=/\n' ;;
   *"get pods -n kube-system -o jsonpath"*)
     printf 'kube-system azure-policy ready=false restarts=7 waiting=CrashLoopBackOff last=Error/2\n'

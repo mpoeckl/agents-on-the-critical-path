@@ -41,6 +41,8 @@ Each cloud unit has a separate user-assigned managed identity. Role assignments 
 
 `partner-exchange` and `notification-service` need no other Azure roles: their current implementations use their database principals, not queues or model endpoints. The job alone uses the administrator identity. None of the apps has database administrator access.
 
+The manual `site-probe` job uses the `workflow-host` image and registry identity, has no volumes or secrets, and starts only when requested. Its placeholder targets are replaced for each `/azure site-isolation-check <run>` execution. The check requires successful cloud and site stacks and a connected VNet peering, then confirms that the control connection reaches SQL while every connection to the site's machines times out. The partner path checks also send a message with an unexpected `partner` body field and a valid message with `X-Partner-Id` naming another partner. A refusal passes; an accepted message passes only when its status is visible to the authenticated partner.
+
 ## Workers and configuration
 
 With release images, the stack deploys `workflow-host`, `exchange-relay` and `notification-service` as workers without ingress. Each uses its own identity for the registry and database, the Consumption profile, 0.5 CPU, 1 GiB memory, one replica and health probes on port 8000. This test profile uses one replica; section 8.3 calls for at least two in the architecture. Image references must use the configured registry and a SHA-256 digest.
