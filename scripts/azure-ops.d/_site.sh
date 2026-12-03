@@ -253,10 +253,15 @@ site_remove_cluster() {
 
 site_tagged_resources() {
   local group resources
+  local -A seen=()
   for group in "$RG_SITE" "$RG_PLATFORM" "$RG_CLOUD"; do
-    resources="$(az resource list --resource-group "$group" --tag "run=$CP_RUN_ID" \
-      -o json --only-show-errors)" || return 1
-    jq -r '.[] | [.name, .type] | @tsv' <<<"$resources"
+    [ -z "${seen[$group]:-}" ] || continue
+    seen["$group"]=1
+    # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
+    resources="$(az resource list --resource-group "$group" -o json --only-show-errors)" ||
+      return 1
+    jq -r --arg run "$CP_RUN_ID" '.[] | select((.tags // {}).run == $run) | [.name, .type] | @tsv' \
+      <<<"$resources"
   done
 }
 
