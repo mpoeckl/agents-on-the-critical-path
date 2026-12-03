@@ -122,12 +122,13 @@ resource sqlVm 'Microsoft.SqlVirtualMachine/sqlVirtualMachines@2023-10-01' = {
     sqlManagement: 'Full'
     sqlImageOffer: image.offer
     sqlImageSku: 'Developer'
-    #disable-next-line BCP037
-    sqlConnectivityUpdateSettings: {
-      connectivityType: 'PRIVATE'
-      port: 1433
-      sqlAuthUpdateUserName: adminLogin
-      sqlAuthUpdatePassword: adminPassword
+    serverConfigurationsManagementSettings: {
+      sqlConnectivityUpdateSettings: {
+        connectivityType: 'PRIVATE'
+        port: 1433
+        sqlAuthUpdateUserName: adminLogin
+        sqlAuthUpdatePassword: adminPassword
+      }
     }
     storageConfigurationSettings: {
       diskConfigurationType: 'NEW'

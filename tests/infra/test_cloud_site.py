@@ -426,12 +426,15 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
     )
     assert [disk["lun"] for disk in vm["properties"]["storageProfile"]["dataDisks"]] == [0, 1]
     assert sql["properties"]["sqlServerLicenseType"] == "PAYG"
-    assert sql["properties"]["sqlConnectivityUpdateSettings"]["connectivityType"] == "PRIVATE"
-    assert sql["properties"]["sqlConnectivityUpdateSettings"]["port"] == 1433
+    connectivity = sql["properties"]["serverConfigurationsManagementSettings"][
+        "sqlConnectivityUpdateSettings"
+    ]
+    assert connectivity["connectivityType"] == "PRIVATE"
+    assert connectivity["port"] == 1433
     assert (
-        sql["properties"]["sqlConnectivityUpdateSettings"]["sqlAuthUpdateUserName"]
-        == "[variables('adminLogin')]"
+        connectivity["sqlAuthUpdateUserName"] == "[variables('adminLogin')]"
     )
+    assert connectivity["sqlAuthUpdatePassword"] == "[parameters('adminPassword')]"
     assert sql["properties"]["storageConfigurationSettings"]["sqlDataSettings"]["luns"] == [0]
     assert sql["properties"]["storageConfigurationSettings"]["sqlLogSettings"]["luns"] == [1]
     source = (CLOUD / "main.bicep").read_text(encoding="utf-8")
