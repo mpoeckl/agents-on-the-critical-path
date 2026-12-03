@@ -1,0 +1,236 @@
+# ruff: noqa: S603, S607, S314
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import subprocess
+import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.infra.test_cloud_apps import _release_stub, _run_up
+from tests.infra.test_cloud_zone import ROOT
+
+pytest_plugins = ("tests.infra.test_cloud_zone",)
+
+PARTNER_PATH = ROOT / "infra/cloud-zone/modules/partner-path.bicep"
+PARTNER_POLICY = ROOT / "infra/cloud-zone/policies/partner-api.xml"
+TEST_ISSUER_POLICY = ROOT / "infra/cloud-zone/policies/test-issuer.xml"
+
+
+def _run_without_release(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/cloud-zone-up.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+    )
+
+
+def test_generated_test_credentials_are_private_and_public_settings_are_valid(
+    fake_az: tuple[dict[str, str], Path],
+    tmp_path: Path,
+) -> None:
+    env, log = fake_az
+    partner_directory = yaml.safe_load(
+        (ROOT / "config/exchange/partners.yaml").read_text(encoding="utf-8")
+    )
+    partners = partner_directory["partners"]
+    result = _run_without_release(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "partner-gateway-tls\twritten (" in result.stdout
+    for partner in partners:
+        assert f"partner-test-client-{partner['partition']}\twritten (" in result.stdout
+    assert "partner-test-issuer\twritten (" in result.stdout
+    assert "PRIVATE KEY" not in result.stdout
+    assert "eyJ" not in result.stdout
+
+    mode_capture = Path(env["AZ_FILE_MODE_CAPTURE"]).read_text(encoding="utf-8").splitlines()
+    assert mode_capture == ["600", "600", "600"]
+    directory = Path(Path(env["AZ_TEMP_DIR_CAPTURE"]).read_text(encoding="utf-8").strip())
+    assert not directory.exists()
+
+    parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
+    settings = parameters["parameters"]
+    issuer = settings["partnerIssuerKey"]["value"]
+    canonical = json.dumps(
+        {"e": issuer["e"], "kty": "RSA", "n": issuer["n"]}, separators=(",", ":")
+    ).encode()
+    expected_kid = base64.urlsafe_b64encode(hashlib.sha256(canonical).digest()).decode().rstrip("=")
+    assert issuer["kid"] == expected_kid
+    thumbprints = settings["partnerClientThumbprints"]["value"]
+    expected_applications = [partner["clientApplications"][0] for partner in partners]
+    assert set(thumbprints) == set(expected_applications)
+    assert all(len(value) == 40 and value.isupper() for value in thumbprints.values())
+    assert settings["partnerGatewayDnsLabel"]["value"] == (
+        f"cp{settings['generation']['value']}partner"
+    )
+    assert settings["partnerClientCa"]["value"]
+    assert settings["partnerGatewayCertificate"]["value"].endswith("/version-1")
+
+    secret_bodies = sorted(Path(env["AZ_SECRET_CAPTURE_DIR"]).glob("secret-*.json"))
+    assert len(secret_bodies) == 3
+    for path in secret_bodies:
+        body = json.loads(path.read_text(encoding="utf-8"))
+        properties = body["properties"]
+        assert properties["attributes"]["exp"] > datetime.now(UTC).timestamp()
+        assert properties["attributes"]["exp"] < datetime.now(UTC).timestamp() + 31 * 86400
+    content_types = {
+        json.loads(path.read_text(encoding="utf-8"))["properties"]["contentType"]
+        for path in secret_bodies
+    }
+    assert content_types == {
+        "application/x-pkcs12",
+        "application/x-pem-file",
+    }
+    p12_bodies = [
+        json.loads(path.read_text(encoding="utf-8"))["properties"]["value"]
+        for path in secret_bodies
+        if json.loads(path.read_text(encoding="utf-8"))["properties"]["contentType"]
+        == "application/x-pkcs12"
+    ]
+    for index, value in enumerate(p12_bodies):
+        archive = tmp_path / f"secret-{index}.p12"
+        archive.write_bytes(base64.b64decode(value))
+        checked = subprocess.run(
+            ["openssl", "pkcs12", "-in", str(archive), "-noout", "-passin", "pass:"],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        assert checked.returncode == 0, checked.stderr
+
+    az_arguments = log.read_text(encoding="utf-8")
+    assert "az rest" not in az_arguments
+    assert "PRIVATE KEY" not in az_arguments
+    assert "eyJ" not in az_arguments
+
+
+def test_partner_path_policies_and_modules_follow_the_required_order() -> None:
+    source = PARTNER_PATH.read_text(encoding="utf-8")
+    assert "if (deployPartnerPath)" in source
+    assert "avm/res/network/application-gateway:0.10.0" in source
+    assert "avm/res/api-management/service:0.16.0" in source
+    assert "virtualNetworkType: 'External'" in source
+    assert "publicNetworkAccess: apiManagementPublicNetworkAccess" in source
+    assert "privateDnsZoneIds['privatelink.azure-api.net']" in source
+    assert "Microsoft_DefaultRuleSet" in source
+    assert "AppGwSslPolicy20220101S" in source
+    assert "parseCidr(containerAppsSubnetPrefix)" in source
+
+    xml = ET.parse(PARTNER_POLICY).getroot()
+    inbound = xml.find("inbound")
+    assert inbound is not None
+    elements = [child.tag for child in inbound]
+    assert elements == [
+        "base",
+        "validate-jwt",
+        "set-variable",
+        "choose",
+        "set-header",
+        "rate-limit-by-key",
+        "quota-by-key",
+        "choose",
+    ]
+    claims = xml.find("./inbound/validate-jwt/required-claims/claim[@name='roles']")
+    assert claims is not None
+    assert claims.attrib["match"] == "any"
+    assert claims.text.strip() == "__PARTNER_ROLE_CLAIMS__"
+    assert xml.find("./inbound/set-variable[@name='partner-client-thumbprints']") is not None
+    policy_text = PARTNER_POLICY.read_text(encoding="utf-8")
+    assert "JObject.Parse((string)context.Variables" in policy_text
+    assert "string.IsNullOrEmpty(client)" in policy_text
+    assert "Partner.${partition}" in source
+    assert "var partnerPartitions = ['partner-017']" not in source
+    body_validation = inbound.findall("choose")[1]
+    assert body_validation.find("when").get("condition") == ('@(context.Request.Method == "POST")')
+    content_validation = body_validation.find("when/validate-content")
+    assert content_validation is not None
+    test_issuer = ET.parse(TEST_ISSUER_POLICY).getroot()
+    ip_filter = test_issuer.find("./inbound/ip-filter")
+    assert ip_filter is not None
+    assert ip_filter.find("address-range") is not None
+    assert "partner-issuer-jwks" in ET.tostring(test_issuer, encoding="unicode")
+
+
+def test_partner_call_and_all_direct_access_checks_pass(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = {
+        line.split("\t", maxsplit=1)[0]: line.split("\t", maxsplit=1)[1]
+        for line in result.stdout.splitlines()
+        if "\t" in line
+        and line.split("\t", maxsplit=1)[0]
+        in {
+            "partner call",
+            "no client certificate",
+            "wrong certificate",
+            "token of another partner",
+            "direct API Management",
+            "direct partner-exchange",
+        }
+    }
+    assert rows == {
+        "partner call": "passed",
+        "no client certificate": "passed",
+        "wrong certificate": "passed",
+        "token of another partner": "passed",
+        "direct API Management": "passed",
+        "direct partner-exchange": "passed",
+    }
+    assert "eyJ" not in result.stdout
+    assert "PRIVATE KEY" not in result.stdout
+    curl_arguments = [
+        json.loads(line)
+        for line in Path(env["CURL_ARGUMENT_CAPTURE"]).read_text(encoding="utf-8").splitlines()
+    ]
+    auth_header_files = [
+        args[index + 1]
+        for args in curl_arguments
+        for index, arg in enumerate(args[:-1])
+        if arg == "--header" and args[index + 1].startswith("@")
+    ]
+    assert auth_header_files
+    assert all("eyJ" not in arg and "Bearer " not in arg for args in curl_arguments for arg in args)
+    assert set(Path(env["CURL_HEADER_MODE_CAPTURE"]).read_text(encoding="utf-8").splitlines()) == {
+        "600"
+    }
+    assert all(arg.startswith("@") for arg in auth_header_files)
+
+
+@pytest.mark.parametrize(
+    ("failure", "row"),
+    [
+        ("partner call", "partner call"),
+        ("no client certificate", "no client certificate"),
+        ("wrong certificate", "wrong certificate"),
+        ("token of another partner", "token of another partner"),
+        ("direct API Management", "direct API Management"),
+        ("direct partner-exchange", "direct partner-exchange"),
+    ],
+)
+def test_partner_path_checks_fail_closed(
+    tmp_path: Path,
+    fake_az: tuple[dict[str, str], Path],
+    failure: str,
+    row: str,
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    env["CURL_FAIL"] = failure
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 1
+    assert f"{row}\tfailed" in result.stdout
+    assert "PRIVATE KEY" not in result.stdout
+    assert "eyJ" not in result.stdout

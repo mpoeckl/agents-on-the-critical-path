@@ -18,6 +18,11 @@ param cloudModelEnvironment string
 param openAiEndpoint string
 param contentSafetyEndpoint string
 param notificationLinkBase string
+param deployPartnerPath bool
+param apiManagementGatewayHost string
+param partnerTokenIssuer string
+param partnerTokenAudience string
+param apiManagementSubnetPrefix string
 param tags object
 
 // Validate the images only when a phase uses them: without images and apps, nothing is checked.
@@ -36,6 +41,7 @@ var validatedImages = empty(images) && !deployApps ? noImages : {
 var workflowHostIdentityId = unitIdentities['workflow-host'].id
 
 var catalogue = loadTextContent('../../../config/exchange/message-types.yaml')
+var partners = loadTextContent('../../../config/exchange/partners.yaml')
 var model = loadTextContent('../../../config/models/cloud-inner-loop.yaml')
 var tierAModel = loadTextContent('../../../config/models/cloud-tier-a.yaml')
 var chatProfile = loadTextContent('../../../config/models/profiles/chat-tools-structured-v1.yaml')
@@ -116,6 +122,29 @@ var workers = [
       { name: 'NOTIFICATION_CHANNEL', value: 'log' }
     ]
   }
+  {
+    name: 'partner-exchange'
+    secrets: [
+      { name: 'exchange-message-types-yaml', value: catalogue }
+      { name: 'exchange-partners-yaml', value: partners }
+    ]
+    volumes: [
+      {
+        name: 'exchange'
+        secrets: [
+          { secretRef: 'exchange-message-types-yaml', path: 'message-types.yaml' }
+          { secretRef: 'exchange-partners-yaml', path: 'partners.yaml' }
+        ]
+      }
+    ]
+    mounts: [{ volumeName: 'exchange', mountPath: '/app/config/exchange' }]
+    extraEnvironment: [
+      { name: 'PARTNER_DIRECTORY_FILE', value: '/app/config/exchange/partners.yaml' }
+      { name: 'PARTNER_TOKEN_ISSUER', value: partnerTokenIssuer }
+      { name: 'PARTNER_TOKEN_AUDIENCE', value: partnerTokenAudience }
+      { name: 'PARTNER_JWKS_URL', value: 'https://${apiManagementGatewayHost}/test-issuer/jwks.json' }
+    ]
+  }
 ]
 
 var probes = [
@@ -136,7 +165,7 @@ var probes = [
 ]
 
 resource apps 'Microsoft.App/containerApps@2025-01-01' = [
-  for worker in workers: if (deployApps) {
+  for worker in workers: if (deployApps && (worker.name != 'partner-exchange' || deployPartnerPath)) {
     name: '${namePrefix}-${worker.name}'
     location: location
     tags: tags
@@ -151,6 +180,19 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [
       workloadProfileName: 'Consumption'
       configuration: {
         activeRevisionsMode: 'Single'
+        ingress: worker.name == 'partner-exchange' ? {
+          external: true
+          targetPort: 8000
+          transport: 'auto'
+          allowInsecure: false
+          ipSecurityRestrictions: [
+            {
+              name: 'api-management-only'
+              ipAddressRange: apiManagementSubnetPrefix
+              action: 'Allow'
+            }
+          ]
+        } : null
         registries: [{ server: registryLoginServer, identity: unitIdentities[worker.name].id }]
         secrets: worker.secrets
       }

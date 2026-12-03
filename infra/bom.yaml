@@ -210,6 +210,20 @@ cloudZone:
     owner: Azure
     validatedIn:
       - tier-a
+  - name: avm/res/network/application-gateway
+    version: 0.10.0
+    source: br:mcr.microsoft.com/bicep/avm/res/network/application-gateway:0.10.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
+  - name: avm/res/api-management/service
+    version: 0.16.0
+    source: br:mcr.microsoft.com/bicep/avm/res/api-management/service:0.16.0
+    supportEnd: unknown
+    owner: Azure
+    validatedIn:
+      - tier-a
   - name: avm/res/network/virtual-network
     version: 0.10.2
     source: br:mcr.microsoft.com/bicep/avm/res/network/virtual-network:0.10.2
@@ -264,6 +278,13 @@ cloudZone:
     source: br:mcr.microsoft.com/bicep/avm/res/cognitive-services/account:0.19.3
     supportEnd: unknown
     owner: Azure
+    validatedIn:
+      - tier-a
+  - name: Microsoft_DefaultRuleSet
+    version: '2.1'
+    source: https://learn.microsoft.com/azure/web-application-firewall/ag/application-gateway-crs-rulegroups-rules
+    supportEnd: unknown
+    owner: Microsoft
     validatedIn:
       - tier-a
 site:

@@ -155,11 +155,17 @@ def test_workers_mount_released_configuration() -> None:
         "embeddingsProfile": "config/models/profiles/embeddings-v1.yaml",
         "agent": "config/agents/hello-intake-1.yaml",
         "prompt": "config/agents/prompts/hello-intake-v1.txt",
+        "partners": "config/exchange/partners.yaml",
     }
     for variable, path in expected.items():
         assert template["variables"][variable] == (ROOT / path).read_text(encoding="utf-8")
     workers = {worker["name"]: worker for worker in template["variables"]["workers"]}
-    assert set(workers) == {"workflow-host", "exchange-relay", "notification-service"}
+    assert set(workers) == {
+        "workflow-host",
+        "exchange-relay",
+        "notification-service",
+        "partner-exchange",
+    }
     for worker in workers.values():
         secrets = {item["name"]: item["value"] for item in worker["secrets"]}
         mounts = {item["volumeName"]: item["mountPath"] for item in worker["mounts"]}
@@ -186,12 +192,23 @@ def test_workers_mount_released_configuration() -> None:
         "NOTIFICATION_LINK_BASE",
         "NOTIFICATION_CHANNEL",
     }
+    assert {item["name"] for item in workers["partner-exchange"]["extraEnvironment"]} == {
+        "PARTNER_DIRECTORY_FILE",
+        "PARTNER_TOKEN_ISSUER",
+        "PARTNER_TOKEN_AUDIENCE",
+        "PARTNER_JWKS_URL",
+    }
     app = template["resources"]["apps"]
     assert app["type"] == "Microsoft.App/containerApps"
-    assert app["condition"] == "[parameters('deployApps')]"
+    assert "parameters('deployApps')" in app["condition"]
+    assert "parameters('deployPartnerPath')" in app["condition"]
     assert app["identity"]["type"] == "UserAssigned"
     assert app["properties"]["workloadProfileName"] == "Consumption"
-    assert "ingress" not in app["properties"]["configuration"]
+    ingress = app["properties"]["configuration"]["ingress"]
+    assert "partner-exchange" in ingress
+    assert "apiManagementSubnetPrefix" in ingress
+    assert "allowInsecure" in ingress
+    assert "ipSecurityRestrictions" in ingress
     assert app["properties"]["template"]["scale"] == {"minReplicas": 1, "maxReplicas": 1}
     container = app["properties"]["template"]["containers"][0]
     assert "validatedImages" in container["image"]
@@ -350,7 +367,8 @@ def test_unversioned_deploy_has_no_images_or_job(fake_az: tuple[dict[str, str], 
     result = _run_up(env)
     assert result.returncode == 0, result.stdout + result.stderr
     commands = log.read_text(encoding="utf-8")
-    assert commands.count("stack group create") == 1
+    assert commands.count("stack group create") == 2
+    assert "API Management public network access" in result.stdout
     assert "containerapp job start" not in commands
     parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
     assert parameters["parameters"]["images"]["value"] == {}
@@ -383,10 +401,11 @@ def test_release_provisions_before_deploying_workers(
     job = commands.index("containerapp job start")
     wait = commands.index("containerapp job execution")
     second = commands.index("stack group create", first + 1)
+    third = commands.index("stack group create", second + 1)
     health = commands.index("containerapp revision show")
-    assert first < job < wait < second < health
+    assert first < second < job < wait < third < health
     assert "CP_DEPLOY_APPS=false" in commands[first:job]
-    assert "CP_DEPLOY_APPS=true" in commands[second:health]
+    assert "CP_DEPLOY_APPS=true" in commands[third:health]
     assert "Healthy" in result.stdout
     assert "sha256" not in result.stdout
     assert not re.search(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", result.stdout)
@@ -401,7 +420,7 @@ def test_failed_provisioning_never_deploys_workers(
     result = _run_up(env, "123abcd-1")
     assert result.returncode == 1
     commands = log.read_text(encoding="utf-8")
-    assert commands.count("stack group create") == 1
+    assert commands.count("stack group create") == 2
     assert "containerapp job logs" in commands
     assert "Provisioning execution status: Failed" in result.stdout
     assert "failed:provisioning step=connection error=RuntimeError" in result.stdout

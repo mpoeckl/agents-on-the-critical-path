@@ -1,0 +1,24 @@
+<policies>
+  <inbound>
+    <base />
+    <ip-filter>
+      <address-range from="__CONTAINER_APPS_SUBNET_START__" to="__CONTAINER_APPS_SUBNET_END__" />
+    </ip-filter>
+    <return-response>
+      <set-status code="200" reason="OK" />
+      <set-header name="Content-Type" exists-action="override">
+        <value>application/json</value>
+      </set-header>
+      <set-body>{{partner-issuer-jwks}}</set-body>
+    </return-response>
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

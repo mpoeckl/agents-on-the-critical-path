@@ -1,0 +1,65 @@
+<policies>
+  <inbound>
+    <base />
+    <validate-jwt header-name="Authorization" require-scheme="Bearer" output-token-variable-name="partner-token" failed-validation-httpcode="401">
+      <issuer-signing-keys>
+        <key id="{{partner-issuer-kid}}" n="{{partner-issuer-n}}" e="{{partner-issuer-e}}" />
+      </issuer-signing-keys>
+      <audiences>
+        <audience>{{partner-token-audience}}</audience>
+      </audiences>
+      <issuers>
+        <issuer>{{partner-token-issuer}}</issuer>
+      </issuers>
+      <required-claims>
+        <claim name="idtyp">
+          <value>app</value>
+        </claim>
+        <claim name="roles" match="any">
+          __PARTNER_ROLE_CLAIMS__
+        </claim>
+      </required-claims>
+    </validate-jwt>
+    <set-variable name="partner-client-thumbprints" value="{{partner-client-thumbprints}}" />
+    <choose>
+      <when condition="@{
+        var token = (Jwt)context.Variables[&quot;partner-token&quot;];
+        var client = token.Claims.GetValueOrDefault(&quot;azp&quot;, new string[] { }).FirstOrDefault();
+        if (string.IsNullOrEmpty(client)) { return true; }
+        var thumbprints = JObject.Parse((string)context.Variables[&quot;partner-client-thumbprints&quot;]);
+        var expected = thumbprints.Value&lt;string&gt;(client);
+        var supplied = context.Request.Headers.GetValueOrDefault(&quot;X-Client-Certificate-Thumbprint&quot;, &quot;&quot;).ToUpperInvariant().Replace(&quot;:&quot;, &quot;&quot;);
+        return string.IsNullOrEmpty(expected) || !string.Equals(supplied, expected, StringComparison.Ordinal);
+      }">
+        <return-response>
+          <set-status code="403" reason="Forbidden" />
+        </return-response>
+      </when>
+    </choose>
+    <set-header name="X-Client-Certificate-Thumbprint" exists-action="delete" />
+    <rate-limit-by-key calls="60" renewal-period="60" counter-key="@{
+      var token = (Jwt)context.Variables[&quot;partner-token&quot;];
+      return token.Claims.GetValueOrDefault(&quot;azp&quot;, new string[] { }).FirstOrDefault() ?? &quot;&quot;;
+    }" />
+    <quota-by-key calls="10000" renewal-period="86400" counter-key="@{
+      var token = (Jwt)context.Variables[&quot;partner-token&quot;];
+      return token.Claims.GetValueOrDefault(&quot;azp&quot;, new string[] { }).FirstOrDefault() ?? &quot;&quot;;
+    }" />
+    <choose>
+      <when condition="@(context.Request.Method == &quot;POST&quot;)">
+        <validate-content unspecified-content-type-action="prevent" max-size="65536" size-exceeded-action="prevent" errors-variable-name="validation-errors">
+          <content type="application/json" validate-as="json" action="prevent" />
+        </validate-content>
+      </when>
+    </choose>
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>
