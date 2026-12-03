@@ -122,11 +122,12 @@ type and change type. They do not write a join secret or deploy resources. A
 failed preview reports the outer and inner error codes of the what-if, never its
 messages. The persistent platform and cloud-zone stacks must already have
 outputs. A what-if runs the preflight validation of Azure, which refuses a VM
-size without quota: when the `gpu` preview fails with `QuotaExceeded`, it says
+size without quota or one that a policy of the subscription disallows: when the
+`gpu` preview fails with `QuotaExceeded` or `RequestDisallowedByPolicy`, it says
 so and previews the GPU agent again with the general-purpose stand-in size
-`Standard_D4s_v6`, which checks the rest of the profile; `gpu.bicepparam` keeps
-the GPU size. In this environment `fidelity` is built and previewed only, not
-deployed. When both
+`Standard_D4s_v6`. When that preview passes, the refusal concerned the GPU size
+and the rest of the profile is valid; `gpu.bicepparam` keeps the GPU size. In
+this environment `fidelity` is built and previewed only, not deployed. When both
 platform edge outputs are empty, its preview announces stand-ins: the gateway
 ID uses `vpngw-<namePrefix>-fidelity-<suffix>` in the platform resource group,
 and the proxy is `http://10.40.2.4:8080`, the first usable address of the

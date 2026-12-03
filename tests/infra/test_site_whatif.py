@@ -166,9 +166,20 @@ jq -n --arg params "$params" '{parametersJson: $params}'
     assert result.returncode == 1
     assert "Site what-if failed: InvalidTemplateDeployment, QuotaExceeded." in result.stdout
     assert "stand-in" not in result.stdout
+    env["AZ_WHATIF_ERROR"] = "\n".join(
+        [
+            "ERROR: InvalidTemplateDeployment - The deployment is not valid. "
+            "The tracking id is 'tracking-value'.",
+            "RequestDisallowedByPolicy - The size-value was disallowed by policy.",
+        ]
+    )
     fail_once.write_text("", encoding="utf-8")
     result = run_command(WHATIF, env, "gpu")
     assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "refused the gpu profile with InvalidTemplateDeployment, RequestDisallowedByPolicy"
+        in result.stdout
+    )
     assert "stand-in size Standard_D4s_v6 for the GPU agent" in result.stdout
     assert "| Microsoft.Network/virtualNetworks | Create | 2 |" in result.stdout
     assert json.loads(Path(env["WHATIF_PARAMS"]).read_text()) == {

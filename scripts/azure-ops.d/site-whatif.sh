@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
 # A general-purpose size for previewing the GPU agent when the preflight
-# validation of the what-if refuses the GPU size for lack of quota.
+# validation of the what-if refuses the profile by quota or by policy.
 readonly SITE_WHATIF_GPU_STAND_IN="Standard_D4s_v6"
 
 # Prints the outer and inner error codes of a failed what-if, never a message.
@@ -38,6 +38,11 @@ site_whatif_run() {
   timeout "$remaining" az deployment group what-if --name cp-site-whatif --resource-group "$RG_SITE" \
     --template-file infra/sites/cloud/main.bicep --parameters "@$SITE_PARAMETERS" \
     --no-pretty-print --only-show-errors -o json 2>"$SITE_WHATIF_ERRORS"
+}
+
+# Succeeds when the error codes include a refusal by quota or by policy.
+site_whatif_refused_by_subscription() {
+  [[ ", $1, " == *", QuotaExceeded, "* || ", $1, " == *", RequestDisallowedByPolicy, "* ]]
 }
 
 # Replaces the size of the GPU agent pool with the stand-in size.
@@ -77,11 +82,12 @@ main() {
   local result rows codes
   if ! result="$(site_whatif_run)"; then
     codes="$(site_whatif_error_codes "$SITE_WHATIF_ERRORS" || true)"
-    if [ "$1" != gpu ] || [[ ", $codes, " != *", QuotaExceeded, "* ]] || ! site_whatif_use_gpu_stand_in; then
+    if [ "$1" != gpu ] || ! site_whatif_refused_by_subscription "$codes" ||
+      ! site_whatif_use_gpu_stand_in; then
       echo "Site what-if failed${codes:+: $codes}."
       return 1
     fi
-    echo "The what-if found no quota for the GPU size;" \
+    echo "The what-if refused the gpu profile with $codes;" \
       "the preview uses the stand-in size $SITE_WHATIF_GPU_STAND_IN for the GPU agent."
     if ! result="$(site_whatif_run)"; then
       codes="$(site_whatif_error_codes "$SITE_WHATIF_ERRORS" || true)"
