@@ -334,5 +334,5 @@ def test_both_site_infrastructure_roots_render(
         "thirdparty/mssql-server,decision-service"
     )
     assert cloud_model_serving["metadata"]["annotations"]["critical-path/images"] == (
-        "thirdparty/vllm-openai-cpu,thirdparty/kube-rbac-proxy"
+        "thirdparty/vllm-openai-cpu,thirdparty/vllm-openai,thirdparty/kube-rbac-proxy"
     )

@@ -128,7 +128,37 @@ def test_both_site_overlays_render(
         for resource in resources:
             namespace = resource.get("metadata", {}).get("namespace")
             if namespace is not None:
-                assert namespace in rendered_namespaces | {"flux-system"}
+                assert namespace in rendered_namespaces | {"flux-system", "kube-system"}
+
+
+def test_gpu_device_plugin_is_confined_to_gpu_nodes(
+    cloud: list[dict[str, Any]], azure_local: list[dict[str, Any]]
+) -> None:
+    runtime = next(resource for resource in by_kind(cloud, "RuntimeClass"))
+    assert runtime["metadata"]["name"] == runtime["handler"] == "nvidia"
+    daemon = next(
+        resource
+        for resource in by_kind(cloud, "DaemonSet")
+        if resource["metadata"]["name"] == "nvidia-device-plugin"
+    )
+    assert daemon["metadata"]["namespace"] == "kube-system"
+    assert not by_kind(azure_local, "DaemonSet")
+    spec = daemon["spec"]["template"]["spec"]
+    assert spec["runtimeClassName"] == "nvidia"
+    assert spec["nodeSelector"] == {"critical-path/gpu": "true"}
+    assert spec["tolerations"] == [
+        {"key": "nvidia.com/gpu", "operator": "Equal", "value": "present", "effect": "NoSchedule"}
+    ]
+    assert spec["automountServiceAccountToken"] is False
+    container = spec["containers"][0]
+    assert container["image"] == (
+        "${SITE_REGISTRY}/thirdparty/k8s-device-plugin@"
+        "sha256:7673383d44a84bece724d9ca8feeadf4eee69cd46475fdff614cbbca6732d463"
+    )
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    assert container["resources"]["requests"] and container["resources"]["limits"]
+    assert spec["volumes"][0]["hostPath"]["path"] == "/var/lib/kubelet/device-plugins"
 
 
 def test_application_namespaces_have_security_posture_and_quotas(

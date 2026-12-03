@@ -6,9 +6,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
 main() {
   [ "$#" -eq 1 ] || { echo "Usage: /azure site-whatif <lean|fidelity|gpu>"; return 1; }
+  local parameter_file
   case "$1" in
-    lean) ;;
-    fidelity|gpu) echo "Profile not yet available."; return 1 ;;
+    lean) parameter_file="infra/sites/cloud/test.bicepparam" ;;
+    gpu) parameter_file="infra/sites/cloud/gpu.bicepparam" ;;
+    fidelity) echo "Profile not yet available."; return 1 ;;
     *) echo "Unknown site profile."; return 1 ;;
   esac
   cp_init || return 1
@@ -17,7 +19,7 @@ main() {
   chmod 600 "$SITE_PARAMETERS"
   trap site_remove_temp_files EXIT
   site_prepare r000000 || return 1
-  site_build_parameters false "" '{}' "$SITE_PARAMETERS" || return 1
+  site_build_parameters false "" '{}' "$SITE_PARAMETERS" "$parameter_file" || return 1
   local result rows remaining
   remaining="$(cp_remaining)"
   if [ "$remaining" -le 0 ] || ! result="$(timeout "$remaining" \

@@ -18,6 +18,8 @@ param platformPublicKey string
 param releasePublicKey string
 @description('Application namespaces that receive workload releases.')
 param applicationNamespaces array
+@description('Release path for the model-serving namespace.')
+param modelServingReleasePath string = './model-serving'
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' existing = {
   name: last(split(site.clusterResourceId, '/'))
 }
@@ -104,7 +106,7 @@ resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
       }
       kustomizations: {
         workload: {
-          path: './${namespace}'
+          path: namespace == 'model-serving' ? modelServingReleasePath : './${namespace}'
           prune: true
           wait: true
           postBuild: {

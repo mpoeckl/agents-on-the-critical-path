@@ -7,6 +7,7 @@ resources:
   - quotas.yaml
   - auth-delegator.yaml
   - model-caller.yaml
+  - gpu-device-plugin.yaml
 patches:
   - path: kyverno-replicas.yaml
   - path: namespace-local-data.yaml
