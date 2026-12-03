@@ -43,6 +43,7 @@ def _agent_configuration(tmp_path: Path) -> Path:
     (config / "workflows" / "hello-request-3.yaml").unlink()
     (config / "workflows" / "hello-request-4.yaml").unlink()
     (config / "workflows" / "hello-request-5.yaml").unlink()
+    (config / "workflows" / "hello-request-6.yaml").unlink()
     specification = (config / "agents" / "hello-explorer-1.yaml").read_text(encoding="utf-8")
     specification = (
         specification.replace("agent: hello-explorer", "agent: test-explorer")

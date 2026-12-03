@@ -37,7 +37,7 @@ candidate models before one enters the register. Run
 `/azure model-profile-tests` in an operations issue to execute the marked client
 profile tests on the runner and clean up the model container and volume.
 After `scripts/dev-setup.sh`, run `bash scripts/evaluate-agents.sh` to evaluate
-`hello-v1` with `hello-explorer@4` and the pinned model. `/azure evaluate-agents` runs the same script
+`hello-v1` with `hello-explorer@5` and the pinned model. `/azure evaluate-agents` runs the same script
 from the default branch and posts the gate result, measure values, run time and
 report file in a nested collapsed block in the operations issue. It makes no
 Azure changes. The report is evidence, not a baseline; the supervisor commits it to
