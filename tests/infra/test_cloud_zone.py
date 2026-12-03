@@ -714,11 +714,22 @@ def test_cloud_zone_up_refuses_apim_public_network_access(
 def test_cloud_zone_up_generates_a_valid_generation_when_missing(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
-    env, _ = fake_az
+    env, log = fake_az
     result = run_command(UP, env)
     assert result.returncode == 0, result.stdout + result.stderr
     match = re.search(r"Generation: (g[0-9a-f]{6})", result.stdout)
     assert match
+    generation = match.group(1)
+    parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
+    assert parameters["parameters"]["generation"]["value"] == generation
+    # A new stack carries the generation of its template, so that the next run reuses it.
+    creates = [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.startswith("stack group create")
+    ]
+    assert creates
+    assert all(f"generation={generation}" in line for line in creates)
 
 
 def test_cloud_zone_down_refuses_site_stack(fake_az: tuple[dict[str, str], Path]) -> None:
