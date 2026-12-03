@@ -347,7 +347,9 @@ def test_servers_are_offline_and_proxies_authorize_their_service(
         assert startup_probe["failureThreshold"] * startup_probe["periodSeconds"] == 900
         proxy = next(container for container in pod["containers"] if container["name"] == "proxy")
         args = proxy["args"]
-        assert "--auth-token-audiences=model-serving" in args
+        assert [arg for arg in args if arg.startswith("--auth-token-audiences=")] == [
+            "--auth-token-audiences=foundry-local"
+        ]
         assert "--tls-reload-interval=1m" in args
         assert "--secure-listen-address=0.0.0.0:8443" in args
         assert "--upstream=http://127.0.0.1:8000/" in args

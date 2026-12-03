@@ -25,7 +25,9 @@ details.
 | `gatewayClass` | Kubernetes Gateway API class. | `SITE_GATEWAY_CLASS` |
 | `loadBalancerClass` | Load-balancer class, or empty to use the cluster default. | `SITE_LOAD_BALANCER_CLASS` |
 | `sqlEndpoint` | SQL Server endpoint in ODBC `Server` form, `<host>,<port>`. | `SITE_SQL_ENDPOINT` |
+| `sqlServerPrefix` | CIDR range of SQL Server instances reached outside the cluster. | `SITE_SQL_SERVER_PREFIX` |
 | `sqlAuthentication` | `sql-login`, the dedicated login per deployment unit. | `SITE_SQL_AUTHENTICATION` |
+| `modelServingNamespace` | Namespace of the in-cluster model service. | `SITE_MODEL_SERVING_NAMESPACE` |
 | `modelEndpoints` | HTTPS OpenAI-compatible endpoints keyed by model role. The current roles are `reasoning` and `embedding`. | `SITE_MODEL_ENDPOINTS_REASONING` and `SITE_MODEL_ENDPOINTS_EMBEDDING`. |
 | `registry` | Registry host, optionally with port, without a scheme. | `SITE_REGISTRY` |
 | `egress.mode`, `.proxy`, `.noProxy` | `mode` is `direct` or `proxy`; `proxy` is empty in direct mode. `noProxy` lists the cluster, service and site ranges, `.svc`, `.cluster.local`, private endpoint names and SQL Server endpoint. | `SITE_EGRESS_MODE`, `SITE_EGRESS_PROXY` and comma-joined `SITE_EGRESS_NO_PROXY`. |
@@ -39,7 +41,7 @@ details.
 proxy mode, URL and bypass list. `artefactReference` contains a non-empty tag
 and an optional `sha256:` digest with 64 hexadecimal characters. When a digest
 is present it takes precedence over the tag. `siteVariables` maps the site
-contract to the 25 current substitution names listed above. The
+contract to the 27 current substitution names listed above. The
 `clusterResourceId` is intentionally omitted.
 
 ## Cluster module

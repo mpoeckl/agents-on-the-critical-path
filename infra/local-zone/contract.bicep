@@ -55,8 +55,14 @@ type siteContract = {
   @description('SQL Server endpoint in ODBC Server form: host,port.')
   @minLength(1)
   sqlEndpoint: string
+  @description('CIDR range of SQL Server instances reached outside the cluster.')
+  @minLength(1)
+  sqlServerPrefix: string
   @description('The only currently supported SQL authentication mode.')
   sqlAuthentication: 'sql-login'
+  @description('Namespace of the in-cluster model service.')
+  @minLength(1)
+  modelServingNamespace: string
   @description('HTTPS OpenAI-compatible endpoints keyed by model role.')
   modelEndpoints: {
     @minLength(1)
@@ -109,7 +115,9 @@ func siteVariables(site siteContract) object => {
   SITE_GATEWAY_CLASS: site.gatewayClass
   SITE_LOAD_BALANCER_CLASS: site.loadBalancerClass
   SITE_SQL_ENDPOINT: site.sqlEndpoint
+  SITE_SQL_SERVER_PREFIX: site.sqlServerPrefix
   SITE_SQL_AUTHENTICATION: site.sqlAuthentication
+  SITE_MODEL_SERVING_NAMESPACE: site.modelServingNamespace
   SITE_MODEL_ENDPOINTS_REASONING: site.modelEndpoints.reasoning
   SITE_MODEL_ENDPOINTS_EMBEDDING: site.modelEndpoints.embedding
   SITE_REGISTRY: site.registry

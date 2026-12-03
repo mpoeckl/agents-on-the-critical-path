@@ -61,7 +61,9 @@ gateway uses its certificate credential ([ADR-0013](../../../docs/adr/ADR-0013-l
 | `gatewayClass` | Fixed to `istio`. |
 | `loadBalancerClass` | Parameter; empty selects the default. |
 | `sqlEndpoint` | Parameter `sqlHostName` with port `1433`. |
+| `sqlServerPrefix` | Parameter `sqlIpAddress` with `/32`; used by the Azure Local site's egress policies. |
 | `sqlAuthentication` | Fixed to `sql-login`. |
+| `modelServingNamespace` | Required parameter naming the namespace installed by platform operations for Foundry Local; the example uses `foundry-local`. |
 | `modelEndpoints` | Parameter supplied by platform operations. |
 | `registry` | Parameter naming the data-centre registry mirror. |
 | `egress` | Parameter for the operator's proxy and bypass list. |

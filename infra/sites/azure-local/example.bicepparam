@@ -60,6 +60,7 @@ param sqlExtensionVersion = '1.1'
 param storageClass = 'default'
 param loadBalancerClass = ''
 param sqlHostName = 'sql.example.invalid'
+param modelServingNamespace = 'foundry-local'
 param modelEndpoints = {
   reasoning: 'https://reasoning.example.invalid/v1'
   embedding: 'https://embedding.example.invalid/v1'
