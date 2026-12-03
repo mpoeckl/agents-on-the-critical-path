@@ -20,6 +20,15 @@ with the same metadata firewall
 but do not configure Calico, Arc or cluster Secrets. The server waits for the
 expected number of Ready nodes before connecting Arc.
 
+After `wait-server`, an agent with the pool label `critical-path/gpu=true`
+installs the pinned NVIDIA R580 server driver and container toolkit before
+starting K3s. The GPU profile uses `Standard_NC24ads_A100_v4`, with an A100.
+The repository key is checked by its primary fingerprint before
+it is installed. The signed modules for the running Azure kernel must report
+the pinned driver version, and `nvidia-smi -L` must find a GPU. The
+`gpu-driver` step reports only the GPU count, not device details. The server
+and other agents do not run this step.
+
 The node's bootstrap identity reads the registry credential, and in certificate
 mode the exchange certificate, from the platform Key Vault. The node alone can
 reach the instance metadata and Azure host endpoints: firewall rules block
@@ -60,7 +69,8 @@ third-party dependencies instead come from the platform registry, using the
 site's scoped pull credential.
 
 Each step writes `first-boot: <step> started` and then `ok` or `failed`, with
-no values or command output. Resolution writes only `private` or `public`.
+no command output. GPU detection writes only a count; resolution writes only
+`private` or `public`.
 The site command reads these lines from the node's serial console on failure.
 An Azure-connected run is needed to validate Arc connectivity, image pulls and
 private DNS; local fake-command tests do not establish those properties.

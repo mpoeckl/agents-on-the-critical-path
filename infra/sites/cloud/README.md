@@ -62,11 +62,11 @@ On a retry of an existing run, `site-up` retains its unexpired join secret so
 that it still matches the running server. If the secret is missing or expired,
 remove the run before creating it again.
 
-`/azure site-whatif lean` compiles the same site parameters for the placeholder
-run `r000000` and reports counts by resource type and change type. It does not
-write a join secret or deploy resources. The persistent platform and cloud-zone
-stacks must already have outputs. The `fidelity` and `gpu` profiles are not yet
-available.
+`/azure site-whatif lean` and `/azure site-whatif gpu` compile their respective
+site parameters for the placeholder run `r000000` and report counts by resource
+type and change type. They do not write a join secret or deploy resources. The
+persistent platform and cloud-zone stacks must already have outputs. The
+`fidelity` profile is not yet available.
 
 ## Identities and permissions
 
@@ -89,15 +89,15 @@ and Service Bus assignments never apply to the vault or namespace.
 ## Cloud site contract
 
 The stack supplies the imported `siteContract` to the shared cluster module.
-The `lean` node carries both the system and application labels. The GPU label
-is declared for contract compatibility, but no GPU node is deployed.
+The `lean` node carries both the system and application labels. The `gpu`
+parameter file adds one GPU agent; it is for what-if only in this environment.
 
 | Contract item | Cloud site value | Source |
 | --- | --- | --- |
 | `clusterResourceId` | `arc-cp-<run>` in the site resource group | Site run and resource group |
 | `nodePoolLabels.system` | `critical-path/system=true` | Lean node |
 | `nodePoolLabels.app` | `critical-path/app=true` | Lean node |
-| `nodePoolLabels.gpu` | `critical-path/gpu=true` | Contract default for the later GPU profile |
+| `nodePoolLabels.gpu` | `critical-path/gpu=true` | GPU agent pool |
 | `storageClass` | `local-path` | K3s local storage |
 | `gatewayClass` | `istio` | Cloud overlay Gateway API implementation |
 | `loadBalancerClass` | Empty | K3s service load balancer |
@@ -121,8 +121,28 @@ is declared for contract compatibility, but no GPU node is deployed.
 The `agentPools` parameter describes additional nodes by pool name, count,
 size, Kubernetes labels and taints. Pool names are lower-case alphanumeric,
 begin with a letter and have at most eight characters; each pool has zero to
-five nodes. The `lean` parameter file has no agent pools. The later `gpu` and
-`fidelity` profiles will supply their own pools.
+five nodes. The `lean` parameter file has no agent pools. The `gpu` parameter
+file has one agent, sized `Standard_NC24ads_A100_v4` and tainted
+`nvidia.com/gpu=present:NoSchedule`. The `fidelity` profile is not yet available.
+
+The GPU agent installs the production R580 server driver from Ubuntu:
+`nvidia-utils-580-server`, `nvidia-compute-utils-580-server` and
+`libnvidia-compute-580-server` are pinned to `580.173.02-0ubuntu0.24.04.1`.
+It installs Canonical-signed `linux-modules-nvidia-580-server-$(uname -r)` for
+the running Azure kernel, without DKMS, and refuses a module version other than
+`580.173.02`. The pinned image and driver version must be updated together:
+the kernel-specific package avoids a reboot into the archive's newest kernel,
+and the version check stops a node without matching signed modules.
+
+The NVIDIA Container Toolkit packages `nvidia-container-toolkit`,
+`nvidia-container-toolkit-base`, `libnvidia-container-tools` and
+`libnvidia-container1` are pinned to `1.20.2-1` from NVIDIA's repository. Its
+primary signing key fingerprint is `C95B321B61E88C1809C4F759DDCAE044F796ECB0`.
+The driver and runtime are installed before K3s starts. The cloud platform
+source provides the NVIDIA runtime class and a device plugin on GPU nodes.
+The `gpu` profile selects the CUDA reasoning overlay while keeping the same
+model endpoint. The GPU model weights use a separate node-local claim; no GPU
+machine is deployed in this environment.
 
 The node subnet has no default outbound access. The subnet NSG permits traffic
 within the site CIDR, denies inbound traffic from the internet and other

@@ -15,16 +15,37 @@ WHATIF = ROOT / "scripts/azure-ops.d/site-whatif.sh"
 UP = ROOT / "scripts/azure-ops.d/site-up.sh"
 
 
-def test_site_whatif_summarises_types_and_refuses_profiles(
+def test_site_whatif_summarises_types_and_selects_profiles(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log = fake_az
-    az = Path(env["PATH"].split(":")[0]) / "az"
+    directory = Path(env["PATH"].split(":")[0])
+    az = directory / "az"
+    bicep = directory / "bicep"
+    bicep.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "$2" >> "$BICEP_LOG"
+case "$2" in
+  infra/sites/cloud/test.bicepparam) params='{"profile":"lean","agentPools":[]}' ;;
+  infra/sites/cloud/gpu.bicepparam)
+    params='{"profile":"gpu","agentPools":[{"name":"gpu","count":1}]}' ;;
+  *) exit 1 ;;
+esac
+jq -n --arg params "$params" '{parametersJson: $params}'
+""",
+        encoding="utf-8",
+    )
+    env["BICEP_LOG"] = str(directory / "bicep.log")
+    env["WHATIF_PARAMS"] = str(directory / "whatif-params.json")
     text = az.read_text(encoding="utf-8")
     text = text.replace(
         '  "stack group create")',
         '  "deployment group what-if")\n'
         '    [ "${AZ_WHATIF_FAIL:-0}" = "0" ] || exit 1\n'
+        "    for ((i=1; i<=$#; i++)); do\n"
+        '      if [ "${!i}" = "--parameters" ]; then j=$((i+1)); path="${!j}"; '
+        'cp "${path#@}" "$WHATIF_PARAMS"; fi\n'
+        "    done\n"
         '    printf "%s\\n" "$AZ_WHATIF_RESULT"\n'
         "    ;;\n"
         '  "stack group create")',
@@ -47,7 +68,20 @@ def test_site_whatif_summarises_types_and_refuses_profiles(
     assert "private" not in result.stdout and "/one" not in result.stdout
     assert "--no-pretty-print" in log.read_text(encoding="utf-8")
     assert "rest --method put" not in log.read_text(encoding="utf-8")
-    assert run_command(WHATIF, env, "gpu").stdout.strip() == "Profile not yet available."
+    assert json.loads(Path(env["WHATIF_PARAMS"]).read_text()) == {
+        "profile": "lean",
+        "agentPools": [],
+    }
+    result = run_command(WHATIF, env, "gpu")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(Path(env["WHATIF_PARAMS"]).read_text()) == {
+        "profile": "gpu",
+        "agentPools": [{"name": "gpu", "count": 1}],
+    }
+    assert Path(env["BICEP_LOG"]).read_text().splitlines() == [
+        "infra/sites/cloud/test.bicepparam",
+        "infra/sites/cloud/gpu.bicepparam",
+    ]
     assert run_command(WHATIF, env, "fidelity").returncode == 1
     assert run_command(WHATIF, env, "unknown").returncode == 1
     env["AZ_WHATIF_FAIL"] = "1"
