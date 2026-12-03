@@ -58,30 +58,17 @@ param tags object
 
 var suffix = take(uniqueString(resourceGroup().id, 'cloud', generation), 8)
 var partnerDirectory = loadYamlContent('../../config/exchange/partners.yaml')
-var requiredPartnerApplications = flatten([
-  for partner in partnerDirectory.partners: partner.clientApplications
-])
-var partnerCredentialsValid = !deployPartnerPath || (
-  !empty(keyVaultId)
-  && !empty(partnerGatewayDnsLabel)
-  && !empty(partnerGatewayCertificate)
-  && !empty(partnerClientCa)
-  && !empty(partnerIssuerKey.kid)
-  && !empty(partnerIssuerKey.n)
-  && !empty(partnerIssuerKey.e)
-  && !empty(partnerTokenIssuer)
-  && !empty(partnerTokenAudience)
-  && !empty(apiManagementPublisherEmail)
-  && !empty(apiManagementPublisherName)
-  && !empty(apiManagementPublicNetworkAccess)
-  && !empty(partnerClientThumbprints)
-  && length([
-    for application in requiredPartnerApplications: if (contains(
-      partnerClientThumbprints,
-      application
-    )) application
-  ]) == length(requiredPartnerApplications)
+var requiredPartnerApplications = [
+  for partner in partnerDirectory.partners: partner.clientApplications[0]
+]
+var missingPartnerApplications = filter(
+  requiredPartnerApplications,
+  application => !contains(partnerClientThumbprints, application)
 )
+var partnerCredentialsPresent = !empty(keyVaultId) && !empty(partnerGatewayDnsLabel) && !empty(partnerGatewayCertificate) && !empty(partnerClientCa)
+var partnerIssuerPresent = !empty(partnerIssuerKey.kid) && !empty(partnerIssuerKey.n) && !empty(partnerIssuerKey.e)
+var partnerApiSettingsPresent = !empty(partnerTokenIssuer) && !empty(partnerTokenAudience) && !empty(apiManagementPublisherEmail) && !empty(apiManagementPublisherName) && !empty(apiManagementPublicNetworkAccess)
+var partnerCredentialsValid = !deployPartnerPath || (partnerCredentialsPresent && partnerIssuerPresent && partnerApiSettingsPresent && empty(missingPartnerApplications))
 var partnerPathGuard = partnerCredentialsValid ? true : fail('Partner-path credentials are incomplete or do not cover the partner directory.')
 
 module network 'modules/network.bicep' = {

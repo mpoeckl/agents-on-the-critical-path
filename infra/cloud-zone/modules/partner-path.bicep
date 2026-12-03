@@ -26,6 +26,9 @@ param apiManagementPublicNetworkAccess string
 
 var partnerDirectory = loadYamlContent('../../../config/exchange/partners.yaml')
 var partnerPartitions = [for partner in partnerDirectory.partners: partner.partition]
+var partnerRoleClaimValues = [
+  for partition in partnerPartitions: '<value>Partner.${partition}</value>'
+]
 var partnerServiceName = 'apim-${namePrefix}-${suffix}'
 var partnerGatewayHost = '${partnerServiceName}.azure-api.net'
 var partnerPublicHost = '${partnerGatewayDnsLabel}.${location}.cloudapp.azure.com'
@@ -377,10 +380,7 @@ resource partnerApiPolicy 'Microsoft.ApiManagement/service/apis/policies@2024-05
     value: replace(
       loadTextContent('../policies/partner-api.xml'),
       '__PARTNER_ROLE_CLAIMS__',
-      join(
-        [for partition in partnerPartitions: '<value>Partner.${partition}</value>'],
-        '\n          '
-      )
+      join(partnerRoleClaimValues, '\n          ')
     )
   }
   dependsOn: [apiManagementNamedValues]
