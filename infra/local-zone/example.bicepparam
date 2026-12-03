@@ -83,7 +83,6 @@ param applicationNamespaces = [
   'evaluation-runner'
   'model-serving'
   'local-data'
-  'tier-a-tests'
   'release-check'
 ]
 param containerLogNamespaces = [

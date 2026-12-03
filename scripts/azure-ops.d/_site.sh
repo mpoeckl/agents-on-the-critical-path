@@ -59,6 +59,7 @@ site_load_platform_values() {
   CP_KEY_VAULT_NAME="$(site_required_output cp-platform "$RG_PLATFORM" keyVaultName)" || return 1
   CP_LOG_ANALYTICS_WORKSPACE_ID="$(site_required_output cp-platform "$RG_PLATFORM" logAnalyticsWorkspaceId)" || return 1
   CP_SERVICE_BUS_HOST="$(site_required_output cp-platform "$RG_PLATFORM" serviceBusHost)" || return 1
+  CP_REGISTRY_DATA_HOST="$(site_required_output cp-platform "$RG_PLATFORM" registryDataHost)" || return 1
   CP_QUEUE_IDS="$(site_required_output cp-platform "$RG_PLATFORM" queueIds)" || return 1
   CP_REGISTRY_ID="$(site_required_output cp-platform "$RG_PLATFORM" registryId)" || return 1
   CP_REGISTRY_LOGIN_SERVER="$(site_required_output cp-platform "$RG_PLATFORM" registryLoginServer)" || return 1
@@ -70,7 +71,7 @@ site_load_platform_values() {
   }
   export CP_PLATFORM_VNET_ID CP_RESOLVER_INBOUND_IP CP_PRIVATE_ENDPOINT_PREFIX
   export CP_KEY_VAULT_ID CP_KEY_VAULT_NAME CP_LOG_ANALYTICS_WORKSPACE_ID
-  export CP_SERVICE_BUS_HOST CP_QUEUE_IDS CP_REGISTRY_ID CP_REGISTRY_LOGIN_SERVER
+  export CP_SERVICE_BUS_HOST CP_REGISTRY_DATA_HOST CP_QUEUE_IDS CP_REGISTRY_ID CP_REGISTRY_LOGIN_SERVER
   export CP_PULL_TOKEN_NAME CP_CLOUD_VNET_ID
 }
 

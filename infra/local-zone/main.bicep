@@ -18,6 +18,8 @@ param platformPublicKey string
 param releasePublicKey string
 @description('Application namespaces that receive workload releases.')
 param applicationNamespaces array
+@description('Additional post-build variables keyed by on-demand namespace releases.')
+param extraNamespaceVariables object = {}
 @description('Release path for the model-serving namespace.')
 param modelServingReleasePath string = './model-serving'
 @description('Namespaces whose ContainerLogV2 records are collected.')
@@ -91,6 +93,7 @@ module fluxConfigurations './modules/flux-configurations.bicep' = {
     platformPublicKey: platformPublicKey
     releasePublicKey: releasePublicKey
     applicationNamespaces: checkedApplicationNamespaces
+    extraNamespaceVariables: extraNamespaceVariables
     modelServingReleasePath: modelServingReleasePath
   }
 }

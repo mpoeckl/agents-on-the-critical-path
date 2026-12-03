@@ -172,6 +172,32 @@ take up to 15 minutes after the fetch job completes. These endpoints use
 `local-ca`; the model client's trust of that issuer and the model role
 configuration for the test site follow in M6-16.
 
+## Tier A test job
+
+The `tier-a-tests` namespace contains an on-demand Job, not a deployment-time
+release. `/azure site-up <run> <version>` therefore does not run these tests or
+fail because of them. Start a test with `/azure tier-a-test <run>` after the
+site stack and release have succeeded. The command creates a unique
+`SITE_TEST_RUN`, applies the signed release configuration, waits for the Job
+and its result logs in the platform workspace, prints a table and removes the
+test configuration on success or failure.
+
+The Job checks that the Service Bus, registry and registry data host names
+resolve only inside the private endpoint prefix; that the instance metadata
+endpoint is blocked; that all six HTTP units are ready over TLS using `local-ca`;
+that reasoning and embedding model endpoints accept the projected model
+audience and reject missing and wrong-audience tokens; and that Service Bus TLS
+connects to a private address. It also runs
+`python -m critical_path.models.smoke --zone local` with
+`MODEL_ENVIRONMENT=tier-a`.
+
+Each check emits one JSON line with the run ID, check name, `passed` or `failed`
+outcome, and a short code or `null`. A final JSON line gives the passed and
+failed counts. Lines contain no addresses, host names, tokens or response
+bodies. Azure Monitor collects only `tier-a-tests` container logs into the
+platform workspace; the command waits for the matching summary before
+reporting results.
+
 ## Inner loop
 
 `inner-loop/compose.yaml` runs SQL Server 2025 and the Service Bus emulator for

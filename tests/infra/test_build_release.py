@@ -34,6 +34,7 @@ UNITS = {
     "exchange-relay",
     "notification-service",
     "partner-exchange",
+    "tier-a-tests",
     "tool-gateway",
     "workflow-host",
 }
@@ -422,11 +423,18 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     )
     for namespace in namespaces | overlay_namespaces:
         assert (release / namespace / "kustomization.yaml").is_file()
-    for namespace in {"tier-a-tests", "release-check"}:
+    for namespace in {"release-check"}:
         assert (
             yaml.safe_load((release / namespace / "kustomization.yaml").read_text())["resources"]
             == []
         )
+    tier_a = list(
+        yaml.safe_load_all((release / "tier-a-tests/resources.yaml").read_text(encoding="utf-8"))
+    )
+    test_job = next(item for item in tier_a if item and item.get("kind") == "Job")
+    assert test_job["metadata"]["name"] == "tier-a-tests-${SITE_TEST_RUN}"
+    assert test_job["spec"]["activeDeadlineSeconds"] == 900
+    assert test_job["spec"]["ttlSecondsAfterFinished"] == 3600
 
     local_data = list(
         yaml.safe_load_all((release / "local-data/resources.yaml").read_text(encoding="utf-8"))
@@ -509,7 +517,7 @@ def test_failed_build_step_has_no_summary_and_twelve_images_fit(
     full_summary = json.loads(
         (release_environment["capture"] / "summary.json").read_text(encoding="utf-8")
     )
-    assert len(receipt["images"]) == 12
+    assert len(receipt["images"]) == 13
     assert len(full_summary["thirdPartySigned"]) == 4
     assert all(len(line.encode()) < 3500 for line in result.stdout.splitlines())
 

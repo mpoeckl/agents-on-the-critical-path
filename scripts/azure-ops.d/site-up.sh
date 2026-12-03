@@ -51,7 +51,9 @@ main() {
   fi
   cp_init || return 1
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
+  CP_EXTRA_NAMESPACE_VARIABLES='{}'
   export CP_NAME_PREFIX
+  export CP_EXTRA_NAMESPACE_VARIABLES
   site_install_extensions || return 1
   cp_deadline 55 || return 1
   SITE_STACK="cp-site-$run"

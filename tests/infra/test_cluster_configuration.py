@@ -21,6 +21,7 @@ EXPECTED_PARAMETERS = {
     "platformPublicKey",
     "releasePublicKey",
     "applicationNamespaces",
+    "extraNamespaceVariables",
     "modelServingReleasePath",
     "containerLogNamespaces",
     "logAnalyticsWorkspaceId",
@@ -40,7 +41,6 @@ EXPECTED_NAMESPACES = {
     "evaluation-runner",
     "model-serving",
     "local-data",
-    "tier-a-tests",
     "release-check",
 }
 EXPECTED_VARIABLES = {
@@ -174,9 +174,11 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
     assert set(parameters) == EXPECTED_PARAMETERS
     assert {name for name, definition in parameters.items() if "defaultValue" in definition} == {
         "policyExcludedNamespaces",
+        "extraNamespaceVariables",
         "modelServingReleasePath",
     }
     assert parameters["policyExcludedNamespaces"]["defaultValue"] == EXPECTED_POLICY_EXCLUSIONS
+    assert parameters["extraNamespaceVariables"]["defaultValue"] == {}
     assert parameters["modelServingReleasePath"]["defaultValue"] == "./model-serving"
 
     missing = template["variables"]["checkedApplicationNamespaces"]
@@ -253,13 +255,11 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     release = _one_resource(
         resources,
         "Microsoft.KubernetesConfiguration/fluxConfigurations",
-        "[format('release-{0}', parameters('applicationNamespaces')[copyIndex()])]",
+        "[format('release-{0}', variables('releaseNamespaces')[copyIndex()])]",
     )
-    assert release["copy"]["count"] == "[length(parameters('applicationNamespaces'))]"
+    assert release["copy"]["count"] == "[length(variables('releaseNamespaces'))]"
     assert release["properties"]["scope"] == "namespace"
-    assert release["properties"]["namespace"] == (
-        "[parameters('applicationNamespaces')[copyIndex()]]"
-    )
+    assert release["properties"]["namespace"] == ("[variables('releaseNamespaces')[copyIndex()]]")
     assert release["properties"]["ociRepository"]["localAuthRef"] == "registry-pull"
     assert release["properties"]["ociRepository"]["verify"] == {
         "provider": "cosign",
@@ -273,15 +273,11 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     path = release["properties"]["kustomizations"]["workload"]["path"]
     assert "model-serving" in path and "modelServingReleasePath" in path
 
-    for configuration in (platform, release):
-        substitutions = [item for item in configuration["properties"]["kustomizations"].values()]
-        assert substitutions
-        for kustomization in substitutions:
-            assert kustomization["prune"] is True
-            assert kustomization["wait"] is True
-            assert kustomization["postBuild"]["substitute"] == (
-                "[variables('postBuildSubstitution')]"
-            )
+    release_workload = release["properties"]["kustomizations"]["workload"]
+    assert release_workload["prune"] is True
+    assert release_workload["wait"] is True
+    assert "parameters('extraNamespaceVariables')" in release_workload["postBuild"]["substitute"]
+    assert "variables('postBuildSubstitution')" in release_workload["postBuild"]["substitute"]
     for kustomization in kustomizations.values():
         assert kustomization["prune"] is True
         assert kustomization["wait"] is True

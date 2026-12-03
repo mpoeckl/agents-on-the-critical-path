@@ -18,6 +18,8 @@ param platformPublicKey string
 param releasePublicKey string
 @description('Application namespaces that receive workload releases.')
 param applicationNamespaces array
+@description('Additional post-build variables keyed by on-demand namespace releases.')
+param extraNamespaceVariables object = {}
 @description('Release path for the model-serving namespace.')
 param modelServingReleasePath string = './model-serving'
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' existing = {
@@ -27,6 +29,7 @@ resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' ex
 var postBuildSubstitution = siteVariables(site)
 var platformDigest = platformArtefact.?digest ?? ''
 var releaseDigest = releaseArtefact.?digest ?? ''
+var releaseNamespaces = concat(applicationNamespaces, map(items(extraNamespaceVariables), entry => entry.key))
 
 resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-01' = {
   scope: connectedCluster
@@ -77,7 +80,7 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
 }
 
 resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-01' = [
-  for namespace in applicationNamespaces: {
+  for namespace in releaseNamespaces: {
     scope: connectedCluster
     name: 'release-${namespace}'
     dependsOn: [
@@ -110,7 +113,7 @@ resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
           prune: true
           wait: true
           postBuild: {
-            substitute: postBuildSubstitution
+            substitute: union(postBuildSubstitution, extraNamespaceVariables[namespace] ?? {})
           }
         }
       }

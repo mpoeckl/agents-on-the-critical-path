@@ -55,7 +55,8 @@ are required except `policyExcludedNamespaces`, whose default is
 | `platformRepository`, `releaseRepository` | OCI repositories in the form `oci://<registry>/releases/platform` and `oci://<registry>/releases/local-zone`. |
 | `platformArtefact`, `releaseArtefact` | Signed artefact tag and optional digest. |
 | `platformPublicKey`, `releasePublicKey` | Public cosign PEM keys. Each is used only for its corresponding artefact. |
-| `applicationNamespaces` | Must include `decision-service`, `workflow-host`, `tool-gateway`, `connector-host`, `action-executor`, `boundary-gateway` and `evaluation-runner`. The cloud site also includes `model-serving`, `local-data`, `tier-a-tests` and `release-check`. |
+| `applicationNamespaces` | Must include `decision-service`, `workflow-host`, `tool-gateway`, `connector-host`, `action-executor`, `boundary-gateway` and `evaluation-runner`. The cloud site also includes `model-serving`, `local-data` and `release-check`. |
+| `extraNamespaceVariables` | Optional post-build variables keyed by on-demand namespace releases. The cloud site supplies `tier-a-tests` only while `/azure tier-a-test` runs; the default is empty. |
 | `containerLogNamespaces` | Namespaces whose `ContainerLogV2` records are collected. An empty list collects no container logs. |
 | `logAnalyticsWorkspaceId` | Resource ID of the Log Analytics workspace. |
 | `fluxExtensionVersion`, `policyExtensionVersion`, `monitorExtensionVersion` | Pinned extension versions. Minor auto-upgrade is disabled. |
@@ -107,7 +108,8 @@ workspace. A DCR transformation filters only the `ContainerLogV2` stream to
 the namespaces in `containerLogNamespaces`. When the list is empty, the rule
 omits the `ContainerLogV2` stream entirely. The namespace filter is not applied
 to inventory or metrics.
-For Tier A, the cloud site names `tier-a-tests`, whose test job writes only
+For Tier A, the cloud site creates a namespace-scoped release for
+`tier-a-tests` only during `/azure tier-a-test`. The job writes only
 content-free result lines.
 
 ## Capability matrix and check

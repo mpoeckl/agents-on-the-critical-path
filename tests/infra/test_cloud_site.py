@@ -101,6 +101,7 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "oidcIssuerUrl",
         "configureCluster",
         "release",
+        "extraNamespaceVariables",
         "fluxExtensionVersion",
         "policyExtensionVersion",
         "monitorExtensionVersion",
@@ -181,6 +182,14 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
         "CP_KEY_VAULT_NAME": "kv-test",
         "CP_LOG_ANALYTICS_WORKSPACE_ID": workspace_id,
         "CP_SERVICE_BUS_HOST": "sb-test.servicebus.windows.net",
+        "CP_EXTRA_NAMESPACE_VARIABLES": json.dumps(
+            {
+                "tier-a-tests": {
+                    "SITE_TEST_RUN": "t123abc",
+                    "SITE_REGISTRY_DATA_HOST": "registry-data.azurecr.io",
+                }
+            }
+        ),
         "CP_QUEUE_IDS": json.dumps({"l2c-test": queue_id}),
         "CP_REGISTRY_ID": registry_id,
         "CP_REGISTRY_LOGIN_SERVER": "registry.azurecr.io",
@@ -198,6 +207,12 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     assert configured["nodeImage"]["value"]["publisher"] == "Canonical"
     assert configured["nodeImage"]["value"]["version"] != "latest"
     assert configured["profile"]["value"] == "lean"
+    assert configured["extraNamespaceVariables"]["value"] == {
+        "tier-a-tests": {
+            "SITE_TEST_RUN": "t123abc",
+            "SITE_REGISTRY_DATA_HOST": "registry-data.azurecr.io",
+        }
+    }
     contract = (ROOT / "infra/local-zone/contract.bicep").read_text(encoding="utf-8")
     assert set(re.findall(r"^\s+(SITE_[A-Z_]+):", contract, re.MULTILINE)) == SITE_VARIABLES
     main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
@@ -392,6 +407,7 @@ case "$1 $2 $3" in
       outputs.keyVaultName.value) echo '"kv-test"' ;;
       outputs.logAnalyticsWorkspaceId.value) printf '"%s"\\n' "$AZ_WORKSPACE_ID" ;;
       outputs.serviceBusHost.value) echo '"sb-test.servicebus.windows.net"' ;;
+      outputs.registryDataHost.value) echo '"registry-data.azurecr.io"' ;;
       outputs.queueIds.value) printf '%s\\n' "$AZ_QUEUE_IDS" ;;
       outputs.registryId.value) printf '"%s"\\n' "$AZ_REGISTRY_ID" ;;
       outputs.registryLoginServer.value) echo '"registry.azurecr.io"' ;;
