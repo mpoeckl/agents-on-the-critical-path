@@ -149,6 +149,7 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
     log = tmp_path / "az.log"
     bicep_log = tmp_path / "bicep.log"
     release_log = tmp_path / "release-configurations.jsonl"
+    rest_log = tmp_path / "rest-requests.jsonl"
     az = fake_bin / "az"
     az.write_text(
         textwrap.dedent(
@@ -218,9 +219,20 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                 print(os.environ["AZ_RELEASE_CONFIGURATIONS"])
             elif args[:3] == ["k8s-configuration", "flux", "show"]:
                 print(json.dumps({"complianceState": os.environ.get("AZ_FLUX_STATE", "Compliant")}))
-            elif args[:3] == ["monitor", "log-analytics", "query"]:
-                query = args[args.index("--analytics-query") + 1]
-                test_run = re.search(r'"run":"(t[0-9a-f]{6})"', query).group(1)
+            elif args[:2] == ["rest", "--method"]:
+                body_path = Path(args[args.index("--body") + 1].removeprefix("@"))
+                request = json.loads(body_path.read_text(encoding="utf-8"))
+                mode = body_path.stat().st_mode & 0o777
+                with Path(os.environ["AZ_REST_LOG"]).open("a", encoding="utf-8") as log:
+                    log.write(json.dumps({
+                        "url": args[args.index("--url") + 1],
+                        "resource": args[args.index("--resource") + 1],
+                        "body": request,
+                        "mode": mode,
+                        "path": str(body_path),
+                    }) + "\\n")
+                query = request["query"]
+                test_run = re.search(r"t[0-9a-f]{6}", query).group()
                 records = json.loads(os.environ["AZ_RESULT_RECORDS"])
                 rows = []
                 for record in records:
@@ -256,6 +268,7 @@ printf '{"parametersJson":"{}","templateSpecId":null}\\n'
         "AZ_LOG": str(log),
         "BICEP_LOG": str(bicep_log),
         "RELEASE_LOG": str(release_log),
+        "AZ_REST_LOG": str(rest_log),
         "AZURE_RESOURCE_GROUP": "rg-site",
         "AZURE_LOCATION": "swedencentral",
         "CP_FIRST_BOOT_RENDERER": str(renderer),
@@ -335,17 +348,28 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
     assert len(configurations) == 2
     flux_wait = next(call for call in calls if call[:3] == ["k8s-configuration", "flux", "show"])
     assert "--name" in flux_wait and "release-tier-a-tests" in flux_wait
-    log_query = next(call for call in calls if call[:3] == ["monitor", "log-analytics", "query"])
-    assert "--workspace" in log_query
-    assert "tier-a-tests" in log_query[log_query.index("--analytics-query") + 1]
-
     substitutions = Path(environment["BICEP_LOG"]).read_text(encoding="utf-8").splitlines()
     assert len(substitutions) == 2
     test_variables = json.loads(substitutions[0])
     assert set(test_variables) == {"tier-a-tests"}
-    assert re.fullmatch(r"t[0-9a-f]{6}", test_variables["tier-a-tests"]["SITE_TEST_RUN"])
+    test_run = test_variables["tier-a-tests"]["SITE_TEST_RUN"]
+    assert re.fullmatch(r"t[0-9a-f]{6}", test_run)
     assert test_variables["tier-a-tests"]["SITE_REGISTRY_DATA_HOST"] == ("registry-data.azurecr.io")
     assert substitutions[1] == "{}"
+
+    rest_request = json.loads(Path(environment["AZ_REST_LOG"]).read_text(encoding="utf-8"))
+    assert rest_request["url"] == (
+        "https://api.loganalytics.io/v1/workspaces/00000000-0000-0000-0000-000000000001/query"
+    )
+    assert rest_request["resource"] == "https://api.loganalytics.io"
+    assert rest_request["mode"] == 0o600
+    assert not Path(rest_request["path"]).exists()
+    query = rest_request["body"]["query"]
+    assert rest_request["body"]["timespan"] == "P1D"
+    assert "PodNamespace == 'tier-a-tests'" in query
+    assert f"Line has '{test_run}'" in query
+    assert "extend Line = tostring(LogMessage)" in query
+    assert query.index("order by TimeGenerated asc") < query.index("project Line")
 
     release_configurations = [
         json.loads(line)

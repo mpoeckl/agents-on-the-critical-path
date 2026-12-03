@@ -10,6 +10,7 @@ TIER_CONFIGURATION_UPDATE_STARTED=false
 TIER_JOB_STATE=""
 TIER_LOG_LINES=""
 TIER_SUMMARY=""
+TIER_QUERY_BODY=""
 
 tier_new_run_id() {
   printf 't%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
@@ -76,18 +77,35 @@ tier_configuration_terminal() {
 }
 
 tier_query_logs() {
-  local customer_id query response result
+  local customer_id query response result status=0
   customer_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId)" || return 1
   customer_id="$(jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))' \
     <<<"$customer_id")" || return 1
   query="ContainerLogV2
 | where PodNamespace == 'tier-a-tests'
 | where PodName startswith 'tier-a-tests-${TIER_TEST_RUN}-'
-| where LogMessage contains '\"run\":\"${TIER_TEST_RUN}\"'
-| project LogMessage
-| order by TimeGenerated asc"
-  response="$(az monitor log-analytics query --workspace "$customer_id" \
-    --analytics-query "$query" --timespan P1D -o json --only-show-errors 2>/dev/null)" || return 1
+| extend Line = tostring(LogMessage)
+| where Line has '${TIER_TEST_RUN}'
+| order by TimeGenerated asc
+| project Line"
+  TIER_QUERY_BODY="$(mktemp)" || return 1
+  chmod 600 "$TIER_QUERY_BODY" || {
+    rm -f "$TIER_QUERY_BODY"
+    TIER_QUERY_BODY=""
+    return 1
+  }
+  jq -cn --arg query "$query" '{query:$query,timespan:"P1D"}' >"$TIER_QUERY_BODY" || {
+    rm -f "$TIER_QUERY_BODY"
+    TIER_QUERY_BODY=""
+    return 1
+  }
+  response="$(az rest --method post \
+    --url "https://api.loganalytics.io/v1/workspaces/${customer_id}/query" \
+    --resource https://api.loganalytics.io --body "@$TIER_QUERY_BODY" \
+    -o json --only-show-errors 2>/dev/null)" || status=$?
+  rm -f "$TIER_QUERY_BODY"
+  TIER_QUERY_BODY=""
+  [ "$status" -eq 0 ] || return 1
   result="$(jq -ce --arg run "$TIER_TEST_RUN" '
     [.tables[]?.rows[]? | .[0] | select(type == "string") | fromjson? |
       select(type == "object" and .run == $run)]
@@ -136,7 +154,8 @@ tier_on_exit() {
       status=1
     fi
   fi
-  rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}"
+  rm -f "${SITE_PARAMETERS:-}" "${SITE_CUSTOM_DATA:-}" "${TIER_QUERY_BODY:-}"
+  TIER_QUERY_BODY=""
   exit "$status"
 }
 
