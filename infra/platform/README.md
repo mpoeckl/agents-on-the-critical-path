@@ -52,7 +52,7 @@ The Standard firewall has a Standard static public IP, the configured availabili
 
 Arc agents require WebSocket connections through the explicit proxy. The Arc network requirements page's allowlist request translates `*.servicebus.windows.net` into the specific names required for the selected region.
 
-The route-based VPN gateway is active-standby, uses `VpnGw1AZ` generation 2 and a Standard static public IP, and has BGP disabled. Fidelity sites create both VPN connections and require `Microsoft.Network/virtualNetworkGateways/join/action` on the platform gateway, which the platform stack excludes from its deny assignment.
+The route-based VPN gateway is active-standby, uses `VpnGw1AZ` generation 2 and a Standard static public IP, and has BGP disabled. Fidelity sites create both VPN connections in their own stack. A connection needs `Microsoft.Network/connections/write` on the connection resource ([VPN Gateway roles and permissions](https://learn.microsoft.com/en-us/azure/vpn-gateway/roles-permissions)), and Azure defines no join action for virtual network gateways, so the platform stack excludes no gateway action from its deny assignment; the first `fidelity` run confirms that the connections need no further exclusion.
 
 This environment runs what-if only for the edge. For indicative US list pricing, Azure Firewall Standard is about US$1.25 per deployed firewall hour plus data processing, and VpnGw1AZ is about US$0.21 per gateway hour (US$153.30 per month divided by 730 hours). Rates vary by region and agreement; verify the selected region in the [Azure Firewall pricing](https://azure.microsoft.com/en-us/pricing/details/azure-firewall/) and [VPN Gateway pricing](https://azure.microsoft.com/en-us/pricing/details/vpn-gateway/) pages before deployment. Both resources are billed while provisioned.
 
@@ -92,7 +92,6 @@ The test address plan uses `10.40.0.0/22`, with `10.40.0.0/24` for private endpo
 | `Microsoft.Network/virtualNetworks/peer/action` | Connect or disconnect the run's virtual networks |
 | `Microsoft.Network/virtualNetworks/join/action` | Attach run resources to the shared network |
 | `Microsoft.Network/privateDnsZones/join/action` | Attach run private endpoints to shared DNS zones |
-| `Microsoft.Network/virtualNetworkGateways/join/action` | Connect the VPN connections of `fidelity` sites to the platform gateway |
 | `Microsoft.Authorization/roleAssignments/write` and `Microsoft.Authorization/roleAssignments/delete` | Create and remove run-owned role assignments |
 | `Microsoft.Compute/virtualMachines/start/action`, `Microsoft.Compute/virtualMachines/deallocate/action` and `Microsoft.Compute/virtualMachines/runCommand/action` | Start, stop and bootstrap run virtual machines |
 | `Microsoft.ContainerRegistry/registries/importImage/action` | Import run images |

@@ -264,9 +264,9 @@ range of /27 or larger, inside the site network and disjoint from the nodes.
 The site and cloud-zone networks remain peered. Instead of platform peering,
 two VNet-to-VNet VPN connections link the site and platform route-based
 gateways. Both use IKEv2 and the same secure shared key; every deployment
-sets a new key. The platform stack excludes
-`Microsoft.Network/virtualNetworkGateways/join/action` from its deny assignment
-to permit the connections.
+sets a new key. Both connections are resources of the site stack; Azure defines
+no join action for virtual network gateways, so the platform stack excludes no
+gateway action from its deny assignment.
 
 The explicit platform firewall proxy provides external egress for nodes and Arc
 agents; cluster configuration receives the same proxy and bypass list for
