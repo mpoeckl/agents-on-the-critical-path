@@ -86,6 +86,32 @@ On a retry of an existing run, `site-up` retains its unexpired join secret so
 that it still matches the running server. If the secret is missing or expired,
 remove the run before creating it again.
 
+`/azure cancel-check <version>` proves the cancellation cleanup required by
+section 15.7. Within a 75-minute deadline it starts a new deployment, waits up
+to 20 minutes for a deploying site stack and a run-tagged resource, then kills
+the entire child process group with `SIGKILL`, without running its exit trap.
+The deployment log is temporary and is not printed. The command reports the
+deployment duration, sweeps only that run regardless of age or state, waits
+for Resource Manager to finish deploying before removal, and verifies that
+the stack, connected cluster and all run-tagged resources are gone. Its step
+table fails if anything remains. Failure or a signal also triggers cleanup.
+
+`/azure tier-a-run <version>` creates a new run and runs `site-up`,
+`tier-a-test` and `site-down` in one job, printing each command's output in a
+section and a final `Step | Result | Minutes` table. Tests run only after a
+successful deployment. Teardown runs after success, failure or a signal.
+The overall deadline is 110 minutes, including a reserved 25 minutes for
+teardown, within the workflow's 120-minute job limit.
+
+A real job cancellation can kill the runner before its cleanup finishes.
+After such a cancellation, `/azure sweep` or the stale-run sweep of the next
+deploying command removes the remains when eligible under the age limits
+above; `/azure sweep --all` selects them immediately. The supervisor runs
+`sweep` and `status` at the end of each test session; there is no scheduled
+sweep. Both new commands redact run IDs and pass output through `cp_sanitise`.
+Offline tests substitute child scripts with `CP_COMMAND_DIR` and set
+`CP_WAIT_INTERVAL=0` to avoid polling delays.
+
 `/azure site-whatif lean`, `/azure site-whatif gpu` and `/azure site-whatif fidelity` compile their respective
 site parameters for the placeholder run `r000000` and report counts by resource
 type and change type. They do not write a join secret or deploy resources. The

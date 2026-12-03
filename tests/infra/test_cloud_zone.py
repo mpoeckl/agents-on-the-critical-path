@@ -210,6 +210,14 @@ def test_partner_path_compiles_with_guarded_gateway_and_api_management_resources
     )
     assert "for partition in partnerPartitions" in partner_module
     assert by_type["Microsoft.ApiManagement/service/products"]
+    # APIM refuses approvalRequired on products that require no subscription.
+    partner_products = [
+        resource
+        for resource in by_type["Microsoft.ApiManagement/service/products"]
+        if "partner-" in json.dumps(resource["name"])
+    ]
+    assert partner_products
+    assert all("approvalRequired" not in resource["properties"] for resource in partner_products)
     assert "Partner-path credentials are incomplete" in json.dumps(template["variables"])
     assert all(
         application in json.dumps(template["variables"])
@@ -709,11 +717,22 @@ def test_cloud_zone_up_refuses_apim_public_network_access(
 def test_cloud_zone_up_generates_a_valid_generation_when_missing(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
-    env, _ = fake_az
+    env, log = fake_az
     result = run_command(UP, env)
     assert result.returncode == 0, result.stdout + result.stderr
     match = re.search(r"Generation: (g[0-9a-f]{6})", result.stdout)
     assert match
+    generation = match.group(1)
+    parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
+    assert parameters["parameters"]["generation"]["value"] == generation
+    # A new stack carries the generation of its template, so that the next run reuses it.
+    creates = [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.startswith("stack group create")
+    ]
+    assert creates
+    assert all(f"generation={generation}" in line for line in creates)
 
 
 def test_cloud_zone_down_refuses_site_stack(fake_az: tuple[dict[str, str], Path]) -> None:
@@ -825,3 +844,19 @@ def test_cloud_zone_up_lists_resources_of_its_generation(
     assert result.returncode == 0, result.stdout + result.stderr
     assert "| Example/resource | current | Succeeded |" in result.stdout
     assert "previous" not in result.stdout
+
+
+def test_existing_resources_are_not_read_before_the_deployment_creates_them() -> None:
+    # A template compiled with symbolic names reads an existing resource as soon as its
+    # runtime properties are used, before the module that creates the resource has run.
+    for path in sorted(CLOUD.rglob("*.bicep")):
+        source = path.read_text(encoding="utf-8")
+        names = re.findall(r"^resource (\w+) '[^']+' existing", source, flags=re.MULTILINE)
+        for name in names:
+            assert not re.search(rf"\b{name}(\[[^\]]*\])?\.properties", source), (
+                f"{path.name}: {name}.properties"
+            )
+    data = (CLOUD / "modules/data.bicep").read_text(encoding="utf-8")
+    assert "environment().suffixes.sqlServerHostname" in data
+    assert "output sqlAdminPrincipalId string = sqlAdminIdentity.outputs.principalId" in data
+    assert "output sqlAdminClientId string = sqlAdminIdentity.outputs.clientId" in data

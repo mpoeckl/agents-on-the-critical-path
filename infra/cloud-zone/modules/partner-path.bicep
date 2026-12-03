@@ -394,7 +394,6 @@ resource partnerProducts 'Microsoft.ApiManagement/service/products@2024-05-01' =
       displayName: 'partner-${partition}'
       description: 'Partner API product for ${partition}'
       subscriptionRequired: false
-      approvalRequired: false
       state: 'published'
     }
     dependsOn: [apiManagement]

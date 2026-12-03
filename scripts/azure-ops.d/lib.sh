@@ -76,6 +76,7 @@ cp_wait() {
   local description="$1" timeout="$2"
   shift 2
   local started="$SECONDS" stop=$((SECONDS + timeout)) next_progress=60 elapsed remaining
+  local interval="${CP_WAIT_INTERVAL:-15}"
   while true; do
     if "$@" >/dev/null 2>&1; then
       return 0
@@ -93,8 +94,8 @@ cp_wait() {
     if [ "${CP_DEADLINE:-0}" -gt 0 ] && (( CP_DEADLINE - SECONDS < remaining )); then
       remaining=$((CP_DEADLINE - SECONDS))
     fi
-    (( remaining > 15 )) || { sleep "$remaining"; continue; }
-    sleep 15
+    (( remaining > interval )) || { sleep "$remaining"; continue; }
+    sleep "$interval"
   done
 }
 
