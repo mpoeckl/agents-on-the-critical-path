@@ -102,6 +102,8 @@ def test_check_schema_allows_validation_keywords_and_annotations() -> None:
                     "type": "number",
                     "minimum": 1,
                     "maximum": 3,
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 4,
                     "multipleOf": 0.5,
                 },
             },
@@ -134,7 +136,14 @@ def test_request_schema_reduces_nested_validation_keywords_without_mutation() ->
         "$defs": {
             "nested": {
                 "type": "object",
-                "properties": {"value": {"type": "number", "maximum": 5}},
+                "properties": {
+                    "value": {
+                        "type": "number",
+                        "maximum": 5,
+                        "exclusiveMinimum": 0,
+                        "exclusiveMaximum": 10,
+                    }
+                },
                 "additionalProperties": {"type": "string", "pattern": "x"},
                 "anyOf": [
                     {"type": "string", "format": "uri"},
@@ -173,5 +182,6 @@ def test_request_schema_rejects_unsupported_shaping_keywords() -> None:
     profile = load_profiles(_ROOT / "config" / "models" / "profiles")[
         "chat-tools-structured-completion-v1"
     ]
-    with pytest.raises(ValueError, match="Unsupported schema keyword"):
-        request_schema({"type": "string", "not": {"type": "null"}}, profile)
+    for keyword, value in (("not", {"type": "null"}), ("const", "value")):
+        with pytest.raises(ValueError, match="Unsupported schema keyword"):
+            request_schema({"type": "string", keyword: value}, profile)

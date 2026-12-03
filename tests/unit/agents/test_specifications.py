@@ -158,17 +158,11 @@ def test_all_released_agent_specs_load_for_each_zone_role_file(role_file: str) -
         zone=zone,
     )
 
-    expected = (
-        {("hello-intake", 1)}
-        if zone == "cloud"
-        else {
-            ("hello-explorer", 1),
-            ("hello-explorer", 2),
-            ("hello-explorer", 3),
-            ("hello-explorer", 4),
-            ("hello-explorer", 5),
-        }
-    )
+    expected = set()
+    for specification_path in CONFIG_AGENTS.glob("*.yaml"):
+        raw_specification = yaml.safe_load(specification_path.read_text(encoding="utf-8"))
+        if raw_specification["zone"] == zone:
+            expected.add((raw_specification["agent"], raw_specification["version"]))
     assert set(specifications) == expected
 
 

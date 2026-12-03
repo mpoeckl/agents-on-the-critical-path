@@ -15,6 +15,8 @@ _VALIDATION_KEYWORDS = frozenset(
         "format",
         "minimum",
         "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
         "multipleOf",
         "patternProperties",
         "unevaluatedProperties",
