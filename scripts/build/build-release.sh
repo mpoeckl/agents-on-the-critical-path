@@ -190,7 +190,10 @@ PY
 prepare_release() {
   local source_overlays="$repository/deploy/overlays/cloud" image_name image_digest
   local namespace directory kustomization output names_file="$work/namespaces.txt"
-  cp -R "$source_overlays" "$work/overlays"
+  mkdir -p "$work/deploy/overlays"
+  cp -R "$source_overlays" "$work/deploy/overlays/cloud"
+  cp -R "$repository/deploy/base" "$work/deploy/base"
+  source_overlays="$work/deploy/overlays/cloud"
   while IFS=$'\t' read -r image_name digest_ref; do
     image_digest="${digest_ref##*@}"
     while IFS= read -r -d '' kustomization; do
@@ -199,10 +202,10 @@ prepare_release() {
         cd "$directory"
         kustomize edit set image "$image_name=\${SITE_REGISTRY}/${image_name}@${image_digest}"
       ) || return 1
-    done < <(find "$work/overlays" -mindepth 2 -maxdepth 2 -type f \
+    done < <(find "$source_overlays" -mindepth 2 -maxdepth 2 -type f \
       -name kustomization.yaml -print0)
   done <"$images_file"
-  python3 - "$repository/infra/sites/cloud/main.bicep" "$work/overlays/local-data/provisioning.yaml" \
+  python3 - "$repository/infra/sites/cloud/main.bicep" "$source_overlays/local-data/provisioning.yaml" \
     "$version" "$names_file" <<'PY'
 import re
 import sys
@@ -237,7 +240,7 @@ PY
 
   mkdir -p "$release_dir" || return 1
   while IFS= read -r namespace; do
-    directory="$work/overlays/$namespace"
+    directory="$source_overlays/$namespace"
     output="$release_dir/$namespace"
     mkdir -p "$output"
     if [ -f "$directory/kustomization.yaml" ]; then
@@ -275,7 +278,7 @@ resources:
 - resources.yaml
 YAML
     [ "$?" -eq 0 ] || return 1
-  done < <(find "$work/overlays" -mindepth 2 -maxdepth 2 -type f \
+  done < <(find "$source_overlays" -mindepth 2 -maxdepth 2 -type f \
     -name kustomization.yaml -print0)
 
   : >"$third_party_file"
@@ -291,12 +294,15 @@ sign_images() {
   local repository_name digest_ref sbom
   while IFS=$'\t' read -r repository_name digest_ref; do
     sbom="$work/$repository_name.spdx.json"
-    cosign sign --yes --tlog-upload=false --key "$release_key_uri" "$digest_ref" || return 1
-    cosign attest --yes --tlog-upload=false --key "$release_key_uri" --type spdxjson \
+    cosign sign --yes --use-signing-config=false --new-bundle-format=false \
+      --tlog-upload=false --key "$release_key_uri" "$digest_ref" || return 1
+    cosign attest --yes --use-signing-config=false --new-bundle-format=false \
+      --tlog-upload=false --key "$release_key_uri" --type spdxjson \
       --predicate "$sbom" "$digest_ref" || return 1
   done <"$images_file"
   while IFS= read -r digest_ref; do
-    cosign sign --yes --tlog-upload=false --key "$release_key_uri" "$digest_ref" || return 1
+    cosign sign --yes --use-signing-config=false --new-bundle-format=false \
+      --tlog-upload=false --key "$release_key_uri" "$digest_ref" || return 1
   done <"$third_party_file"
 }
 
@@ -337,7 +343,8 @@ YAML
   descriptor="$(oras manifest fetch --descriptor "$reference")" || return 1
   digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$descriptor")" ||
     return 1
-  cosign sign --yes --tlog-upload=false --key "$platform_key_uri" \
+  cosign sign --yes --use-signing-config=false --new-bundle-format=false \
+    --tlog-upload=false --key "$platform_key_uri" \
     "$registry/releases/platform@$digest" || return 1
   printf '%s\n' "$digest" >"$work/platform.digest" || return 1
 }
@@ -349,13 +356,14 @@ publish_release() {
   descriptor="$(oras manifest fetch --descriptor "$reference")" || return 1
   digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$descriptor")" ||
     return 1
-  cosign sign --yes --tlog-upload=false --key "$release_key_uri" \
+  cosign sign --yes --use-signing-config=false --new-bundle-format=false \
+    --tlog-upload=false --key "$release_key_uri" \
     "$registry/releases/local-zone@$digest" || return 1
   printf '%s\n' "$digest" >"$work/release.digest" || return 1
 }
 
 publish_summary() {
-  local images_json scans_json third_party_json summary_file platform_digest release_digest compact
+  local images_json scans_json third_party_json summary_file platform_digest release_digest receipt
   images_json="$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = $p[1])' \
     <"$images_file")" || return 1
   scans_json="$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | fromjson))' \
@@ -382,11 +390,16 @@ publish_summary() {
       releaseArtefact:{tag:$releaseTag,digest:$releaseDigest},
       platformPublicKey:$platformPublicKey,releasePublicKey:$releasePublicKey}' >"$summary_file" ||
     return 1
-  [ "$(wc -c <"$summary_file")" -lt 3500 ] || return 1
   oras push "$registry/releases/summary:$version" "$summary_file:application/json" \
     >/dev/null 2>&1 || return 1
-  compact="$(jq -c . "$summary_file")" || return 1
-  printf '%s\n' "$compact"
+  receipt="$(jq -n -c \
+    --arg version "$version" --arg commit "$commit" \
+    --arg platformArtefact "$platform_digest" --arg releaseArtefact "$release_digest" \
+    --argjson images "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | split("@")[-1]))' <"$images_file")" \
+    --argjson scan "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | fromjson | [.CRITICAL,.HIGH,.MEDIUM,.LOW,.UNKNOWN]))' <"$scans_file")" \
+    '{version:$version,commit:$commit,images:$images,scan:$scan,
+      platformArtefact:$platformArtefact,releaseArtefact:$releaseArtefact}')" || return 1
+  printf '%s\n' "$receipt"
 }
 
 run_step source source_repository

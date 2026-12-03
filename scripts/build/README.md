@@ -10,6 +10,8 @@ The command builds every entry in `images.txt` once from the requested commit,
 scans it with Trivy, writes an SPDX JSON software bill of materials, and signs
 the image and its attestation with the release key in Key Vault. It also signs
 the mirrored third-party images referenced by the rendered cloud overlays.
+Run `/azure mirror-images` before `/azure build-release` so all third-party
+images are present in the private registry and can be signed.
 The platform source is rendered with the release public key and signed with
 the separate platform key. Rendered workload manifests are published with
 digest-pinned unit images, the migration provisioning job is annotated with
@@ -37,13 +39,19 @@ exceptions:
 Expired or malformed exceptions do not suppress a finding. Do not add a sample
 exception to the file.
 
-The command publishes `releases/summary:<version>` and prints the compact
-summary as its final line. It includes image digest references, third-party
-signing, per-image severity counts, tool versions, both artefact tags and
-digests, both OCI repositories and their public keys. `cp_release_summary`
-reads and validates the summary on the build machine for `/azure site-up`;
-`cp_release_images` selects the four cloud-zone images for
-`/azure cloud-zone-up`.
+Cosign 3 is pinned to classic signatures and attestations by passing
+`--use-signing-config=false --new-bundle-format=false --tlog-upload=false`.
+The first two flags are deprecated and will be removed in cosign 4. Keep
+cosign on 3.x until both Kyverno image verification and Flux `OCIRepository`
+verification accept key-signed bundles.
+
+The command publishes the full `releases/summary:<version>` and prints only a
+compact receipt as its final line: version, commit, image digests by
+repository, per-image severity counts and both artefact digests. The hosted
+Run Command response is limited to 4,096 bytes. `cp_release_summary` reads the
+site fields from the full summary on the build machine;
+`cp_release_images` reads the four cloud-zone image references. Both return
+only the fields their deployment commands need.
 
 The operation has an 85-minute deadline. Allow that full budget for the first
 uncached build, which downloads tools and builds all images. Later builds keep

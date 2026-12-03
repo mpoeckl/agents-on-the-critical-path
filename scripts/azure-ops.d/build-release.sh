@@ -108,16 +108,22 @@ main() {
   jq -e --arg version "$version" --arg commit "$commit" '
     type == "object" and .version == $version and .commit == $commit and
     (.images | type == "object") and (.scan | type == "object") and
-    (.platformArtefact | type == "object") and (.releaseArtefact | type == "object")
+    all(.images[]; type == "string" and test("^sha256:[0-9a-f]{64}$")) and
+    all(.scan[]; type == "array" and length == 5 and all(.[]; type == "number")) and
+    (.platformArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
+    (.releaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$"))
   ' <<<"$summary" >/dev/null ||
     cp_fail "Release build returned an invalid summary."
 
   rows="$(jq -r '
     .images | to_entries[] |
-    [.key, .value, (.scan[.key].CRITICAL|tostring), (.scan[.key].HIGH|tostring),
-      (.scan[.key].MEDIUM|tostring), (.scan[.key].LOW|tostring),
-      (.scan[.key].UNKNOWN|tostring)] | @tsv
-  ' <<<"$summary")"
+    [.key, .value, (.scan[.key][0]|tostring), (.scan[.key][1]|tostring),
+      (.scan[.key][2]|tostring), (.scan[.key][3]|tostring),
+      (.scan[.key][4]|tostring)] | @tsv
+  ' <<<"$summary" | while IFS=$'\t' read -r image digest critical high medium low unknown; do
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$image" \
+      "$registry/$image@$digest" "$critical" "$high" "$medium" "$low" "$unknown"
+  done)"
   printf 'Version: %s\n\n' "$version"
   printf '| Image | Digest reference | Critical | High | Medium | Low | Unknown |\n'
   printf '| --- | --- | --- | --- | --- | --- | --- |\n'
@@ -127,8 +133,8 @@ main() {
   done <<<"$rows"
   printf '\n| Artefact | Tag | Digest |\n| --- | --- | --- |\n'
   jq -r '
-    (["platform", .platformArtefact], ["release", .releaseArtefact]) |
-    "| \(.[0]) | \(.[1].tag) | \(.[1].digest) |"
+    "| platform | '"$version"' | \(.platformArtefact) |",
+    "| release | '"$version"' | \(.releaseArtefact) |"
   ' <<<"$summary"
 }
 

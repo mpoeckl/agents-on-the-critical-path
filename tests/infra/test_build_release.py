@@ -18,9 +18,13 @@ BUILD = ROOT / "scripts/build/build-release.sh"
 OPS = ROOT / "scripts/azure-ops.d/build-release.sh"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 VERSION = f"{COMMIT[:7]}-42"
-REGISTRY = "sample.azurecr.io"
+REGISTRY = "crcp1234567890123456789.azurecr.io"
 CLIENT_ID = "11111111-2222-3333-4444-555555555555"
-PUBLIC_KEY = "-----BEGIN PUBLIC KEY-----\nAQIDBA==\n-----END PUBLIC KEY-----\n"
+PUBLIC_KEY = (
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE" + "A" * 87 + "==\n"
+    "-----END PUBLIC KEY-----\n"
+)
 UNITS = {
     "action-executor",
     "boundary-gateway",
@@ -51,6 +55,21 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
         ignore=shutil.ignore_patterns(
             ".git", ".tools", ".venv", "node_modules", "__pycache__", ".pytest_cache"
         ),
+    )
+    workloads = source / "deploy/overlays/cloud/model-serving/workloads.yaml"
+    workloads.write_text(
+        workloads.read_text(encoding="utf-8")
+        + "\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: fourth-third-party-image\n"
+        "spec:\n  containers:\n  - name: extra\n"
+        "    image: thirdparty/extra@sha256:" + "c" * 64 + "\n",
+        encoding="utf-8",
+    )
+    model_kustomization = source / "deploy/overlays/cloud/model-serving/kustomization.yaml"
+    model_kustomization.write_text(
+        model_kustomization.read_text(encoding="utf-8") + "- name: thirdparty/extra\n"
+        "  newName: ${SITE_REGISTRY}/thirdparty/extra\n"
+        "  digest: sha256:" + "c" * 64 + "\n",
+        encoding="utf-8",
     )
     tool_dir = tmp_path / "persistent-tools"
     (tool_dir / "bin").mkdir(parents=True)
@@ -133,13 +152,26 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
             if args[args.index("--format") + 1] == "spdx-json":
                 output.write_text(json.dumps({"spdxVersion": "SPDX-2.3"}))
             else:
-                vulnerabilities = []
+                vulnerabilities = [
+                    {"Severity": "HIGH", "VulnerabilityID": f"HIGH-{index}"}
+                    for index in range(120)
+                ]
+                vulnerabilities += [
+                    {"Severity": "MEDIUM", "VulnerabilityID": f"MEDIUM-{index}"}
+                    for index in range(240)
+                ]
+                vulnerabilities += [
+                    {"Severity": "LOW", "VulnerabilityID": f"LOW-{index}"}
+                    for index in range(110)
+                ]
                 if os.environ.get("FAKE_VULNERABILITY") == "critical":
-                    vulnerabilities = [{
-                        "VulnerabilityID": "CVE-2099-1234",
-                        "Severity": "CRITICAL",
-                        "FixedVersion": "1.2.3",
-                    }]
+                    vulnerabilities.append(
+                        {
+                            "VulnerabilityID": "CVE-2099-1234",
+                            "Severity": "CRITICAL",
+                            "FixedVersion": "1.2.3",
+                        }
+                    )
                 output.write_text(json.dumps({"Results": [{"Vulnerabilities": vulnerabilities}]}))
             raise SystemExit(0)
         if name == "cosign":
@@ -165,6 +197,9 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
             elif args[0] == "push":
                 attachment = Path(args[2].split(":", 1)[0])
                 shutil.copy2(attachment, Path(os.environ["FAKE_CAPTURE"]) / "summary.json")
+            elif args[0] == "pull":
+                output = Path(args[args.index("--output") + 1])
+                shutil.copy2(os.environ["FAKE_SUMMARY"], output / "summary.json")
             raise SystemExit(0)
         if name == "kustomize":
             command = [os.environ["REAL_KUSTOMIZE"], *args]
@@ -256,19 +291,29 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
 ) -> None:
     result = _run_build(release_environment)
     assert result.returncode == 0, result.stderr + result.stdout
-    assert result.stdout.splitlines()[-1].startswith('{"version":')
-
-    summary = json.loads(result.stdout.splitlines()[-1])
+    receipt = json.loads(result.stdout.splitlines()[-1])
+    summary = json.loads((release_environment["capture"] / "summary.json").read_text())
     assert summary["version"] == VERSION
     assert summary["commit"] == COMMIT
     assert set(summary["images"]) == UNITS
     assert set(summary["scan"]) == UNITS
     assert summary["platformPublicKey"] == PUBLIC_KEY
     assert summary["releasePublicKey"] == PUBLIC_KEY
-    assert summary["thirdPartySigned"]
+    assert len(summary["thirdPartySigned"]) == 4
+    assert summary["scan"]["workflow-host"] == {
+        "CRITICAL": 0,
+        "HIGH": 120,
+        "MEDIUM": 240,
+        "LOW": 110,
+        "UNKNOWN": 0,
+    }
     assert summary["platformArtefact"]["digest"].startswith("sha256:")
     assert summary["releaseArtefact"]["digest"].startswith("sha256:")
-    assert len(result.stdout.splitlines()[-1].encode()) < 3500
+    assert receipt["images"]["workflow-host"].startswith("sha256:")
+    assert receipt["scan"]["workflow-host"] == [0, 120, 240, 110, 0]
+    assert receipt["platformArtefact"] == summary["platformArtefact"]["digest"]
+    assert receipt["releaseArtefact"] == summary["releaseArtefact"]["digest"]
+    assert all(len(line.encode()) < 3500 for line in result.stdout.splitlines())
 
     calls = _calls(release_environment)
     for unit in UNITS:
@@ -295,12 +340,28 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
             and "--type" in call["args"]
             and "spdxjson" in call["args"]
             and image_ref in call["args"]
+            and all(
+                flag in call["args"]
+                for flag in (
+                    "--use-signing-config=false",
+                    "--new-bundle-format=false",
+                    "--tlog-upload=false",
+                )
+            )
             for call in calls
         )
 
     assert any(
         call["tool"] == "cosign"
         and call["args"][0] == "sign"
+        and all(
+            flag in call["args"]
+            for flag in (
+                "--use-signing-config=false",
+                "--new-bundle-format=false",
+                "--tlog-upload=false",
+            )
+        )
         and "platform-signing" in " ".join(call["args"])
         and "/releases/platform@" in " ".join(call["args"])
         for call in calls
@@ -320,7 +381,7 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
 ) -> None:
     result = _run_build(release_environment)
     assert result.returncode == 0, result.stderr + result.stdout
-    summary = json.loads(result.stdout.splitlines()[-1])
+    summary = json.loads((release_environment["capture"] / "summary.json").read_text())
     release = release_environment["capture"] / "release"
     site = (release_environment["source"] / "infra/sites/cloud/main.bicep").read_text()
     namespace_block = site.split("applicationNamespaces: [", 1)[1].split("]", 1)[0]
@@ -416,5 +477,69 @@ def test_failed_build_step_has_no_summary_and_twelve_images_fit(
     result = _run_build(release_environment, add_two_images=True)
     assert result.returncode == 0, result.stderr + result.stdout
     summary_line = result.stdout.splitlines()[-1]
-    assert len(json.loads(summary_line)["images"]) == 12
-    assert len(summary_line.encode()) < 3500
+    receipt = json.loads(summary_line)
+    full_summary = json.loads(
+        (release_environment["capture"] / "summary.json").read_text(encoding="utf-8")
+    )
+    assert len(receipt["images"]) == 12
+    assert len(full_summary["thirdPartySigned"]) == 4
+    assert all(len(line.encode()) < 3500 for line in result.stdout.splitlines())
+
+
+def test_read_summary_prints_only_site_or_cloud_image_fields(
+    release_environment: dict[str, Any],
+) -> None:
+    built = _run_build(release_environment)
+    assert built.returncode == 0, built.stderr + built.stdout
+    summary_path = release_environment["capture"] / "summary.json"
+    environment = release_environment["env"].copy()
+    environment["FAKE_SUMMARY"] = str(summary_path)
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603
+        [
+            bash,  # noqa: S607
+            str(ROOT / "scripts/build/read-summary.sh"),
+            REGISTRY,
+            VERSION,
+            CLIENT_ID,
+            "site",
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    site = json.loads(result.stdout)
+    assert set(site) == {
+        "version",
+        "platformRepository",
+        "releaseRepository",
+        "platformArtefact",
+        "releaseArtefact",
+        "platformPublicKey",
+        "releasePublicKey",
+    }
+    image_result = subprocess.run(  # noqa: S603
+        [
+            bash,  # noqa: S607
+            str(ROOT / "scripts/build/read-summary.sh"),
+            REGISTRY,
+            VERSION,
+            CLIENT_ID,
+            "images",
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+        timeout=30,
+    )
+    assert image_result.returncode == 0, image_result.stderr
+    images = json.loads(image_result.stdout)
+    assert set(images) == {"version", "images"}
+    assert all(reference.startswith(f"{REGISTRY}/") for reference in images["images"].values())
+    assert len(result.stdout.encode()) < 3500
+    assert len(image_result.stdout.encode()) < 3500
