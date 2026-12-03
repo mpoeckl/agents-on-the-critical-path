@@ -154,11 +154,14 @@ cp_stack_output() {
     --query "outputs.$3.value" -o json --only-show-errors
 }
 
+# Prints the provisioning state of a deployment stack in lower case (Azure returns, for example,
+# succeeded, failed or deploying), not-found when the stack does not exist.
 cp_stack_state() {
   local state
   if state="$(az stack group show --name "$1" --resource-group "$2" \
     --query provisioningState -o tsv --only-show-errors 2>&1)"; then
-    printf '%s\n' "${state:-unknown}"
+    state="${state:-unknown}"
+    printf '%s\n' "${state,,}"
   elif grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$state"; then
     printf 'not-found\n'
   else

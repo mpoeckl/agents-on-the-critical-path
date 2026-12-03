@@ -42,7 +42,7 @@ site_load_platform_values() {
   for stack_group in "cp-platform:$RG_PLATFORM" "cp-cloud:$RG_CLOUD"; do
     IFS=: read -r stack group <<<"$stack_group"
     state="$(cp_stack_state "$stack" "$group")" || return 1
-    if [ "$state" != "Succeeded" ]; then
+    if [ "$state" != "succeeded" ]; then
       printf 'The %s stack must have succeeded. Run its /azure up command first.\n' "$stack"
       return 1
     fi

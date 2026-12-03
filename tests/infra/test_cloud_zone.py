@@ -324,6 +324,7 @@ def test_cloud_zone_up_requires_platform_success(fake_az: tuple[dict[str, str], 
     result = run_command(UP, env)
     assert result.returncode == 1
     assert "Run /azure platform-up first" in result.stdout
+    assert "unbound variable" not in result.stdout + result.stderr
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
@@ -331,6 +332,8 @@ def test_cloud_zone_up_reuses_generation_and_passes_stack_protections(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log = fake_az
+    # Azure returns the provisioning state of a deployment stack in lower case.
+    env["AZ_PLATFORM_STATE"] = "succeeded"
     env["AZ_CLOUD_GENERATION"] = "g123abc"
     env["AZ_DNS_RECORDS"] = '[{"name":"sql","arecords":[{"ipv4Address":"10.41.1.65"}]}]'
     result = run_command(UP, env)

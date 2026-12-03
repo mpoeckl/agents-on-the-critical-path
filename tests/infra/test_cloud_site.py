@@ -417,6 +417,9 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log = fake_az
+    # Azure returns the provisioning state of a deployment stack in lower case.
+    env["AZ_PLATFORM_STATE"] = "succeeded"
+    env["AZ_CLOUD_STATE"] = "succeeded"
     result = run_command(UP, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
