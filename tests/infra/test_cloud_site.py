@@ -386,7 +386,15 @@ def test_fidelity_vpn_and_peering_conditions(bicep: str) -> None:
     assert "checkedProfile" in main["resources"]["vpn"]["condition"]
     assert "condition" not in main["resources"]["cloudPeering"]
     assert "condition" not in main["resources"]["cloudRemotePeering"]
-    assert "fail(" in main["variables"]["checkedProfile"]
+    profile_failure = main["variables"]["checkedProfile"]
+    assert "fail(" in profile_failure
+    for requirement in (
+        "sqlSubnetPrefix",
+        "vpnSharedKey",
+        "sqlAdminPassword",
+        "empty otherwise",
+    ):
+        assert requirement in profile_failure
 
 
 def test_fidelity_sql_vm_and_contract(bicep: str) -> None:

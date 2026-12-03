@@ -112,7 +112,7 @@ var checkedProfile = (profile == 'fidelity'
   ? validPlatformGatewayId && validProxy && !empty(registryDataHost) && !empty(sqlSubnetPrefix) && !empty(vpnSharedKey) && !empty(sqlAdminPassword)
   : empty(platformVpnGatewayId) && empty(egressProxyUrl) && empty(sqlSubnetPrefix) && empty(vpnSharedKey) && empty(sqlAdminPassword))
   ? profile
-  : fail('fidelity requires a platform VPN gateway resource ID, an http proxy URL with host and port, and registryDataHost; VPN gateway and proxy must be empty otherwise')
+  : fail('fidelity requires sqlSubnetPrefix, vpnSharedKey, sqlAdminPassword, a platform VPN gateway resource ID, an http proxy URL with host and port, and registryDataHost; fidelity-only values must be empty otherwise')
 var siteTags = union(tags, {
   profile: checkedProfile
 })
