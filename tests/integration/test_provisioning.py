@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import yaml
 from critical_path.core.clock import ManualClock
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import new_id
@@ -19,6 +20,7 @@ from tests.integration.conftest import connect_sql
 
 pytestmark = pytest.mark.integration
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "local"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_local_provisioning(
@@ -194,6 +196,79 @@ def test_local_provisioning(
                 passwords["connector-host"],
             )
             connection.close()
+        finally:
+            admin.close()
+    finally:
+        server = factory("master", True)
+        try:
+            server.cursor().execute(
+                f"IF DB_ID(N'{database}') IS NOT NULL "
+                f"BEGIN ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+                f"DROP DATABASE [{database}]; END"
+            )
+            for login in logins.values():
+                server.cursor().execute(f"IF SUSER_ID(N'{login}') IS NOT NULL DROP LOGIN [{login}]")
+        finally:
+            server.close()
+
+
+def test_local_commit_boundary(
+    inner_loop_settings: dict[str, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest = yaml.safe_load(
+        (ROOT / "deploy/overlays/cloud/local-data/provisioning.yaml").read_text().split("---")[0]
+    )
+    data = json.loads(manifest["data"]["local.json"])
+    database = f"cp_boundary_{uuid4().hex}"
+    logins = {entry["unit"]: f"cp_boundary_{uuid4().hex}" for entry in data["units"]}
+    units = []
+    for entry in data["units"]:
+        unit = entry["unit"]
+        password = tmp_path / unit
+        password.write_text(secrets.token_urlsafe(32), encoding="utf-8")
+        units.append(
+            Unit(unit, entry["writesAudit"], Principal("sql-login", logins[unit], password))
+        )
+    catalogue = ROOT / "config" / data["commitInterfaces"]
+    spec = ProvisioningSpec("local", database, True, tuple(units), catalogue)
+
+    def factory(name: str, autocommit: bool):
+        return connect_sql(inner_loop_settings, name, autocommit=autocommit)
+
+    try:
+        provision(factory, spec, MIGRATIONS)
+        output = capsys.readouterr().out
+        assert all(f"unit {unit.unit}: commit-boundary refused=15" in output for unit in units)
+        admin = factory(database, True)
+        try:
+            cursor = admin.cursor()
+            cursor.execute("SELECT COUNT(*) FROM sample.change")
+            before = cursor.fetchone()[0]
+            cursor.execute("CREATE USER [boundary-committer] WITHOUT LOGIN")
+            cursor.execute("ALTER ROLE [sample-committer] ADD MEMBER [boundary-committer]")
+            cursor.execute("EXECUTE AS USER = 'boundary-committer'")
+            try:
+                cursor.execute(
+                    "INSERT INTO sample.change (commit_ref, object_id, source_id, "
+                    "organisational_unit, data_class, restrictions, committed_at, author, "
+                    "changed_fields, version_before, version_after) "
+                    "SELECT '', '', '', '', 1, '[]', '2026-01-01', '', '{}', 0, 1 WHERE 1 = 0"
+                )
+            finally:
+                cursor.execute("REVERT")
+            cursor.execute("GRANT INSERT ON OBJECT::sample.change TO [decision-service]")
+            try:
+                with pytest.raises(ContentFreeError) as failure:
+                    provision(factory, spec, MIGRATIONS)
+                assert failure.value.code == "commit-boundary"
+                output = capsys.readouterr().out
+                assert (
+                    "unit decision-service: commit-boundary refused=14 allowed=1 error=0" in output
+                )
+                cursor.execute("SELECT COUNT(*) FROM sample.change")
+                assert cursor.fetchone()[0] == before
+            finally:
+                cursor.execute("REVOKE INSERT ON OBJECT::sample.change FROM [decision-service]")
         finally:
             admin.close()
     finally:
