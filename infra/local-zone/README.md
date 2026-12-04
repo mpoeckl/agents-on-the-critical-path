@@ -65,6 +65,11 @@ are required except `policyExcludedNamespaces`, whose default is
 | `tags` | Tags passed to resources that support tags. |
 | `policyExcludedNamespaces` | Optional exclusions for the approved-registry assignment. |
 
+Each extension has a system-assigned identity. On an Arc-enabled cluster, the
+extension agents reach Azure only with this identity, for example the Flux
+configuration agent and the Azure Policy and Azure Monitor agents. The Azure CLI
+adds it by default; the template declares it.
+
 The outputs are only the names of the extensions and Flux configurations.
 Public keys in `example.bicepparam` are test-only placeholders; no matching
 private keys are stored in the repository.

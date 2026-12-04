@@ -97,3 +97,79 @@ def test_refuses_invalid_names(tmp_path: Path, name: str) -> None:
     result = _run(f"/azure extension-versions {name}", env)
     assert result.returncode != 0
     assert not Path(env["AZ_LOG"]).exists()
+
+
+CLUSTER_TYPES = ["connectedCluster", "managedCluster"]
+TYPES = {
+    "value": [
+        {"properties": {"version": "1.26.6", "supportedClusterTypes": CLUSTER_TYPES}},
+        {"properties": {"version": "1.9.10", "supportedClusterTypes": ["connectedCluster"]}},
+        {"properties": {"version": "1.26.12", "supportedClusterTypes": ["connectedCluster"]}},
+        {"properties": {}},
+    ]
+}
+
+
+def _type_environment(tmp_path: Path, location: str | None = "swedencentral") -> dict[str, str]:
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$AZ_LOG"
+case "$1" in
+  rest)
+    case "$*" in
+      *extensionTypes/microsoft.flux/versions*) printf '%s\\n' "$AZ_TYPES" ;;
+      *) echo "ERROR: (ResourceNotFound) not found" >&2; exit 1 ;;
+    esac
+    ;;
+  *) printf '%s\\n' "$AZ_INDEX" ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    env = {
+        **os.environ,
+        "AZ_INDEX": json.dumps(INDEX),
+        "AZ_TYPES": json.dumps(TYPES),
+        "AZ_LOG": str(tmp_path / "az-arguments.txt"),
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
+    env.pop("AZURE_LOCATION", None)
+    if location is not None:
+        env["AZURE_LOCATION"] = location
+    return env
+
+
+def test_lists_cluster_extension_type_versions_in_the_region(tmp_path: Path) -> None:
+    env = _type_environment(tmp_path)
+    command = "/azure extension-versions microsoft.flux microsoft.unknown k8s-configuration"
+    result = _run(command, env)
+    assert result.returncode == 0, result.stdout
+    assert f"| k8s-configuration | 2.10.1 | sha256:{'b' * 64} |" in result.stdout
+    header = "| Cluster extension type | Version on the stable train | Cluster types |"
+    assert header in result.stdout
+    expected = (
+        "| microsoft.flux | 1.26.12 | connectedCluster |",
+        "| microsoft.flux | 1.26.6 | connectedCluster, managedCluster |",
+        "| microsoft.flux | 1.9.10 | connectedCluster |",
+    )
+    positions = [result.stdout.index(row) for row in expected]
+    assert positions == sorted(positions)
+    assert "| microsoft.unknown | not found | none |" in result.stdout
+    arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
+    url = (
+        "/locations/swedencentral/extensionTypes/microsoft.flux/versions"
+        "?api-version=2024-11-01-preview&releaseTrain=stable"
+    )
+    assert url in arguments
+    provider = "/subscriptions/{subscriptionId}/providers/Microsoft.KubernetesConfiguration/"
+    assert provider in arguments
+
+
+def test_cluster_extension_types_need_the_region(tmp_path: Path) -> None:
+    env = _type_environment(tmp_path, location=None)
+    result = _run("/azure extension-versions microsoft.flux", env)
+    assert result.returncode != 0
+    assert "AZURE_LOCATION" in result.stdout
+    assert not Path(env["AZ_LOG"]).exists()

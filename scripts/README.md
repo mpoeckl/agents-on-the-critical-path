@@ -35,7 +35,7 @@ leaves behind.
 | `/azure cloud-zone-down` | Removes the cloud zone stack after dependent site runs are removed. | Yes | 60 |
 | `/azure cloud-zone-up [<release version>]` | Creates or updates the cloud zone stack. | Yes | 75 |
 | `/azure exchange-public-check` | Checks that Service Bus refuses public endpoint requests with and without a pipeline token. | No | 5 |
-| `/azure extension-versions <extension> [<extension> ...]` | Lists published Azure CLI extension versions and package digests for the bill of materials. | No | |
+| `/azure extension-versions <extension> [<extension> ...]` | Lists published Azure CLI extension versions and package digests for the bill of materials; a name with dots, such as `microsoft.flux`, is a cluster extension type, listed with its versions on the stable release train in the region. | No | |
 | `/azure file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
 | `/azure image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
 | `/azure mirror-images` | Imports pinned site images and charts into the private platform registry. | Yes | 90 |

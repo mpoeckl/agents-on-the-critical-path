@@ -220,6 +220,8 @@ def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
     }
     for resource in extensions:
         properties = resource["properties"]
+        # Arc extension agents reach Azure only with the extension's own identity.
+        assert resource["identity"] == {"type": "SystemAssigned"}
         assert properties["autoUpgradeMinorVersion"] is False
         assert properties["version"] == expected_versions[properties["extensionType"]]
         if properties["extensionType"] == "microsoft.azuremonitor.containers":

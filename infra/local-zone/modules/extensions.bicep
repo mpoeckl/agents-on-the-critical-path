@@ -14,9 +14,15 @@ resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' ex
   name: last(split(clusterResourceId, '/'))
 }
 
+// On an Arc-enabled cluster, the extension agents reach Azure with the extension's own
+// system-assigned identity. The Azure CLI adds it by default; a template must declare it,
+// otherwise the cluster identity operator cannot issue the extension's tokens.
 resource flux 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
   scope: connectedCluster
   name: 'flux'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     extensionType: 'microsoft.flux'
     autoUpgradeMinorVersion: false
@@ -30,6 +36,9 @@ resource flux 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
 resource policy 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
   scope: connectedCluster
   name: 'azurepolicy'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     extensionType: 'microsoft.policyinsights'
     autoUpgradeMinorVersion: false
@@ -40,6 +49,9 @@ resource policy 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
 resource monitor 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
   scope: connectedCluster
   name: 'azuremonitor-containers'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     extensionType: 'microsoft.azuremonitor.containers'
     // A pinned version of this extension type resolves only on the release train named in lower case.
