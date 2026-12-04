@@ -22,3 +22,25 @@ patches:
               value: tier-a
             - name: RUN_TOKEN_ENVIRONMENT
               value: tier-a
+            - name: USER_TOKEN_ISSUER
+              value: urn:critical-path:tier-a:test-users
+            - name: USER_TOKEN_AUDIENCE
+              value: urn:critical-path:tier-a:decision-api
+            - name: USER_TOKEN_JWKS_FILE
+              value: /var/run/secrets/user-token-keys/jwks.json
+            - name: USER_UNIT_CLAIM
+              value: unit
+            - name: USER_CLEARANCE_CLAIM
+              value: clearance
+            - name: USER_RESTRICTIONS_CLAIM
+              value: restrictions
+            volumeMounts:
+            - name: user-token-keys
+              mountPath: /var/run/secrets/user-token-keys
+              readOnly: true
+          volumes:
+          - name: user-token-keys
+            secret:
+              secretName: tier-a-user-token-keys
+              optional: true
+              defaultMode: 288
