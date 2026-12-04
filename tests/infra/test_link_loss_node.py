@@ -14,6 +14,8 @@ SCRIPT = ROOT / "scripts/tier-a/link_loss.sh"
 RUN = "t1a2b3c"
 DECISION = "dec-0123456789ABCDEFGHJKMNPQRS"
 CASE = "case-0123456789ABCDEFGHJKMNPQRS"
+MESSAGE = "msg-0123456789ABCDEFGHJKMNPQRS"
+CORRELATION = "cor-0123456789ABCDEFGHJKMNPQRS"
 TIME = "2026-12-04T11:00:00Z"
 
 
@@ -71,6 +73,7 @@ elif "logs" in a:
         "LINK_LOSS_RECEIVED",
         "LINK_LOSS_RESTORE_SECONDS",
         "LINK_LOSS_RESTORE_UNTIL",
+        "LINK_LOSS_CORRELATION_ID",
     )
     cron = {
         "spec": {
@@ -131,6 +134,8 @@ if os.environ.get("FAKE_DNS"):
 def invoke(node: dict[str, str], *args: str) -> tuple[subprocess.CompletedProcess[str], dict]:
     if args and args[0] == "start" and len(args) == 10:
         args += (TIME, "may", "600", TIME)
+    if args and args[0] == "start" and len(args) == 14:
+        args += (CORRELATION,)
     completed = subprocess.run(
         ["bash", str(SCRIPT), *args],
         capture_output=True,
@@ -173,6 +178,7 @@ def test_start_clones_template_with_phase_settings_and_run_labels(node: dict[str
         "LINK_LOSS_RECEIVED": "may",
         "LINK_LOSS_RESTORE_SECONDS": "600",
         "LINK_LOSS_RESTORE_UNTIL": TIME,
+        "LINK_LOSS_CORRELATION_ID": CORRELATION,
     }
 
 
@@ -226,6 +232,171 @@ def test_maximum_hold_is_accepted(node: dict[str, str]) -> None:
     )
     assert completed.returncode == 0
     assert result["outcome"] == "started"
+
+
+def test_idle_requires_started_at_and_accepts_empty_correlation(node: dict[str, str]) -> None:
+    args = (
+        "start",
+        RUN,
+        "idle",
+        "",
+        "",
+        "hello-decision",
+        "",
+        "300",
+        "sample",
+        "DC2",
+        "",
+        "none",
+        "600",
+        "",
+        "",
+    )
+    completed, result = invoke(node, *args)
+    assert completed.returncode == 2
+    assert result["outcome"] == "arguments"
+    assert calls(node) == []
+
+    completed, result = invoke(node, *args[:3], TIME, *args[4:])
+    assert completed.returncode == 0
+    assert result["outcome"] == "started"
+    container = json.loads(Path(node["JOB"]).read_text())["spec"]["template"]["spec"]["containers"][
+        0
+    ]
+    assert container["args"] == ["idle"]
+    assert {item["name"]: item["value"] for item in container["env"]}[
+        "LINK_LOSS_CORRELATION_ID"
+    ] == ""
+
+
+@pytest.mark.parametrize("correlation", ["", "msg-0123456789ABCDEFGHJKMNPQRS", "cor-secret"])
+def test_resume_requires_valid_correlation(node: dict[str, str], correlation: str) -> None:
+    completed, result = invoke(
+        node,
+        "start",
+        RUN,
+        "resume",
+        TIME,
+        TIME,
+        "hello-decision",
+        "",
+        "300",
+        "sample",
+        "DC2",
+        "",
+        "may",
+        "600",
+        TIME,
+        correlation,
+    )
+    assert completed.returncode == 2
+    assert result["outcome"] == "arguments"
+    assert calls(node) == []
+    assert "secret" not in completed.stdout
+
+
+def test_restore_accepts_unknown_correlation(node: dict[str, str]) -> None:
+    completed, result = invoke(
+        node,
+        "start",
+        RUN,
+        "restore",
+        TIME,
+        "",
+        "hello-decision",
+        "",
+        "300",
+        "sample",
+        "DC2",
+        "",
+        "may",
+        "600",
+        TIME,
+        "",
+    )
+    assert completed.returncode == 0
+    assert result["outcome"] == "started"
+
+
+def test_status_preserves_received_correlation_and_filters_invalid_fields(
+    node: dict[str, str],
+) -> None:
+    base = {"run": RUN, "phase": "received", "step": "received", "outcome": "passed"}
+    line = base | {"count": 1, "messageId": MESSAGE, "correlationId": CORRELATION}
+    node["LOGS"] = "\n".join(
+        json.dumps(item)
+        for item in (
+            line,
+            base | {"count": 1, "messageId": MESSAGE},
+            line | {"correlationId": MESSAGE},
+            line | {"correlationId": "cor-secret"},
+            line | {"unexpected": "secret"},
+        )
+    )
+    completed, result = invoke(node, "status", RUN, "received")
+    assert completed.returncode == 0
+    assert result["lines"] == [line]
+    assert "secret" not in completed.stdout
+
+
+def test_status_preserves_received_correlation_in_bounded_output(node: dict[str, str]) -> None:
+    base = {"run": RUN, "phase": "received", "outcome": "passed"}
+    phase = base | {"step": "phase"}
+    received = base | {
+        "step": "received",
+        "count": 1,
+        "messageId": MESSAGE,
+        "correlationId": CORRELATION,
+    }
+    node["LOGS"] = "\n".join([json.dumps(phase)] * 100 + [json.dumps(received), json.dumps(phase)])
+    completed, result = invoke(node, "status", RUN, "received")
+    assert completed.returncode == 0
+    assert len(completed.stdout.encode()) <= 4096
+    assert received in result["lines"]
+    assert result["lines"][-1] == phase
+
+
+def test_status_preserves_idle_success(node: dict[str, str]) -> None:
+    base = {"run": RUN, "phase": "idle", "outcome": "passed"}
+    lines = [base | {"step": "idle"}, base | {"step": "phase"}]
+    node["LOGS"] = "\n".join(map(json.dumps, lines))
+    completed, result = invoke(node, "status", RUN, "idle")
+    assert completed.returncode == 0
+    assert result["lines"] == lines
+
+
+@pytest.mark.parametrize(
+    ("phase", "step", "code", "extra"),
+    [
+        ("idle", "idle", "site-not-idle", {}),
+        ("received", "received", "unexpected-traffic", {}),
+        ("resume", "decision", "correlation-mismatch", {}),
+        ("restore", "decision", "ambiguous", {"result": "ambiguous"}),
+        ("restore", "phase", "ambiguous", {}),
+    ],
+)
+def test_status_preserves_new_safe_failures(
+    node: dict[str, str], phase: str, step: str, code: str, extra: dict[str, str]
+) -> None:
+    line = {"run": RUN, "phase": phase, "step": step, "outcome": "failed", "code": code} | extra
+    node["LOGS"] = json.dumps(line)
+    completed, result = invoke(node, "status", RUN, phase)
+    assert completed.returncode == 0
+    assert result["lines"] == [line]
+
+
+def test_status_filters_misleading_ambiguous_results(node: dict[str, str]) -> None:
+    base = {"run": RUN, "phase": "restore", "step": "decision"}
+    node["LOGS"] = "\n".join(
+        json.dumps(item)
+        for item in (
+            base | {"outcome": "passed", "result": "ambiguous"},
+            base | {"outcome": "failed", "code": "timeout", "result": "ambiguous"},
+        )
+    )
+    completed, result = invoke(node, "status", RUN, "restore")
+    assert completed.returncode == 0
+    assert result["lines"] == []
 
 
 @pytest.mark.parametrize(

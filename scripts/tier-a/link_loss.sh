@@ -14,8 +14,9 @@ import sys
 import time
 from datetime import datetime, timezone
 
-PHASES = {"pause", "received", "resume", "delivery", "restore"}
+PHASES = {"idle", "pause", "received", "resume", "delivery", "restore"}
 STEPS = {
+    "idle": {"idle", "phase"},
     "pause": {"pause", "phase"},
     "received": {"received", "phase"},
     "resume": {"resume", "intake", "decision", "proposal", "hold", "phase"},
@@ -30,6 +31,7 @@ ERRORS = {
     "duplicate-delivery", "queue-record-invalid", "queue-before-fault",
     "record-invalid", "pagination-invalid", "case-response-invalid",
     "etag-missing", "version-invalid", "timeout", "service-error",
+    "site-not-idle", "unexpected-traffic", "ambiguous", "correlation-mismatch",
 }
 ID = re.compile(r"(?:case|dec|msg|cor)-[0-9A-HJKMNP-TV-Z]{26}")
 RUN = re.compile(r"t[0-9a-f]{6}")
@@ -91,9 +93,10 @@ def valid_line(value, run, phase):
         "caseId": lambda v: isinstance(v, str) and bool(ID.fullmatch(v)) and v.startswith("case-"),
         "decisionId": lambda v: isinstance(v, str) and bool(ID.fullmatch(v)) and v.startswith("dec-"),
         "messageId": lambda v: isinstance(v, str) and bool(ID.fullmatch(v)) and v.startswith("msg-"),
+        "correlationId": lambda v: isinstance(v, str) and bool(ID.fullmatch(v)) and v.startswith("cor-"),
         "queuedAt": timestamp,
         "logRole": lambda v: v == "Auditor",
-        "result": lambda v: v in {"rejected", "terminal", "none", "timed-out"},
+        "result": lambda v: v in {"rejected", "terminal", "none", "timed-out", "ambiguous"},
         "count": lambda v: type(v) is int and 0 <= v <= 1000000,
         "duplicates": lambda v: type(v) is int and 0 <= v <= 1000000,
         "seconds": lambda v: type(v) is int and 0 <= v <= 100000000,
@@ -104,7 +107,7 @@ def valid_line(value, run, phase):
         return False
     fields = {
         ("pause", "pause"): {"agentStep", "r3", "intake", "suspended"},
-        ("received", "received"): {"count", "messageId"},
+        ("received", "received"): {"count", "messageId", "correlationId"},
         ("resume", "intake"): {"intake"},
         ("resume", "decision"): {"caseId", "decisionId"},
         ("resume", "proposal"): {"caseId", "decisionId", "queuedAt", "logRole"},
@@ -120,9 +123,14 @@ def valid_line(value, run, phase):
             allowed |= {"count", "duplicates"}
         if (phase, value["step"]) == ("restore", "decision"):
             allowed |= {"result"}
-            if "result" in value and value["result"] != "timed-out":
+            if "result" in value and not (
+                value["result"] == "timed-out"
+                or (value["result"] == "ambiguous" and value.get("code") == "ambiguous")
+            ):
                 return False
         return "code" in extras and extras <= allowed
+    if value.get("result") == "ambiguous":
+        return False
     return extras == fields.get((phase, value["step"]), set()) and value["step"] not in {
         "resume", "restore",
     }
@@ -133,10 +141,10 @@ def job_name(run, phase):
 
 
 def start(run, phase, settings):
-    started, closed, decision_type, decision, hold, unit, clearance, ended, received, restore, until = settings
+    started, closed, decision_type, decision, hold, unit, clearance, ended, received, restore, until, correlation = settings
     if any(value and not timestamp(value) for value in (started, closed, ended, until)):
         raise ValueError()
-    if phase in {"received", "resume", "delivery", "restore"} and not started:
+    if phase in {"idle", "received", "resume", "delivery", "restore"} and not started:
         raise ValueError()
     if phase in {"resume", "delivery"} and not closed:
         raise ValueError()
@@ -151,6 +159,10 @@ def start(run, phase, settings):
     )):
         raise ValueError()
     if phase == "delivery" and not decision:
+        raise ValueError()
+    if (correlation and not (ID.fullmatch(correlation) and correlation.startswith("cor-"))) or (
+        phase == "resume" and not correlation
+    ):
         raise ValueError()
     if not re.fullmatch(r"[0-9]{1,4}", hold) or int(hold) > 3600:
         raise ValueError()
@@ -173,7 +185,8 @@ def start(run, phase, settings):
         ("SITE_TEST_RUN", "LINK_LOSS_STARTED_AT", "LINK_LOSS_CLOSED_AT",
          "LINK_LOSS_DECISION_TYPE", "LINK_LOSS_DECISION_ID", "LINK_LOSS_HOLD_SECONDS",
          "LINK_LOSS_UNIT", "LINK_LOSS_CLEARANCE", "LINK_LOSS_ENDED_AT",
-         "LINK_LOSS_RECEIVED", "LINK_LOSS_RESTORE_SECONDS", "LINK_LOSS_RESTORE_UNTIL"),
+         "LINK_LOSS_RECEIVED", "LINK_LOSS_RESTORE_SECONDS", "LINK_LOSS_RESTORE_UNTIL",
+         "LINK_LOSS_CORRELATION_ID"),
         (run, *settings), strict=True,
     ))
     for key, value in values.items():
@@ -246,8 +259,9 @@ def status(run, phase):
                 continue
     output = {"action": "status", "run": run, "outcome": "ok",
               "phase": phase, "state": state, "lines": []}
-    # Preserve the first announced decision and final phase even when logs are lengthy.
+    # Preserve the received message, first announced decision and final phase.
     priority = [i for i, line in enumerate(lines) if line["step"] == "decision" and "decisionId" in line][:1]
+    priority += [i for i, line in enumerate(lines) if line["step"] == "received" and "correlationId" in line][:1]
     priority += [i for i, line in enumerate(lines) if line["step"] == "phase"][-1:]
     selected = []
     for index in dict.fromkeys(priority + list(range(len(lines)))):
@@ -334,7 +348,7 @@ def main(args):
     try:
         if not run:
             raise ValueError()
-        if action == "start" and len(args) == 14 and args[2] in PHASES:
+        if action == "start" and len(args) == 15 and args[2] in PHASES:
             start(run, args[2], args[3:])
         elif action == "status" and len(args) == 3 and args[2] in PHASES:
             status(run, args[2])

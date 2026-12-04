@@ -53,6 +53,8 @@ spec:
               value: ""
             - name: LINK_LOSS_RESTORE_UNTIL
               value: ""
+            - name: LINK_LOSS_CORRELATION_ID
+              value: ""
             - name: LINK_LOSS_DECISION_TYPE
               value: hello-decision
             - name: LINK_LOSS_DECISION_ID
