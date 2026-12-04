@@ -61,7 +61,7 @@ are required except `policyExcludedNamespaces`, whose default is
 | `extraNamespaceVariables` | Optional post-build variables keyed by on-demand namespace releases. The cloud site supplies `tier-a-tests` only while `/azure tier-a-test` runs; the default is empty. |
 | `containerLogNamespaces` | Namespaces whose `ContainerLogV2` records are collected. An empty list collects no container logs. |
 | `logAnalyticsWorkspaceId` | Resource ID of the Log Analytics workspace. |
-| `fluxExtensionVersion`, `policyExtensionVersion`, `monitorExtensionVersion` | Pinned extension versions. Minor auto-upgrade is disabled. |
+| `fluxExtensionVersion`, `policyExtensionVersion`, `monitorExtensionVersion` | Pinned extension versions. Minor auto-upgrade is disabled. An empty `monitorExtensionVersion` lets the Azure Monitor extension follow the stable release train with minor upgrades until a site reports the published version to pin with `/azure extension-versions <run>`. |
 | `tags` | Tags passed to resources that support tags. |
 | `policyExcludedNamespaces` | Optional exclusions for the approved-registry assignment. |
 

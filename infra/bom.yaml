@@ -523,9 +523,10 @@ cluster:
     validatedIn:
       - tier-a
   - name: Azure Monitor Containers extension (microsoft.azuremonitor.containers)
-    # The extension version is the version of the agent release; 3.10.0 is still a pre-release.
-    version: 3.9.1
-    source: https://github.com/microsoft/Docker-Provider/releases/tag/3.9.1-ci-prod-10-25-2026-46052686
+    # The versions of the agent releases (3.1.36, 3.9.1) are not published as extension versions;
+    # the extension follows the stable train until a Tier A site reports the version to pin.
+    version: stable release train
+    source: https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions
     supportEnd: unknown
     owner: Microsoft
     validatedIn:

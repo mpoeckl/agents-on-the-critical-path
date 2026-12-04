@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Usage: /azure extension-versions <extension> [<extension> ...]
-# Lists the five newest published versions of Azure CLI extensions with the SHA-256 of each package, from the extension index (nothing on Azure), for pinning in the bill of materials; a name with dots, such as microsoft.flux, is a cluster extension type, listed with its versions on the stable release train in the region
+# Usage: /azure extension-versions <extension> [<extension> ...] | --site <run>
+# Lists the five newest published versions of Azure CLI extensions with the SHA-256 of each package, from the extension index (nothing on Azure), for pinning in the bill of materials; a name with dots, such as microsoft.flux, is a cluster extension type, listed with its versions on the stable release train in the region; with --site, the extensions installed on the connected cluster of a site run, with their pinned and installed versions
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -88,7 +88,34 @@ provider_rows() {
     -o tsv 2>&1 | tr '|' ' ' || true
 }
 
+# The cluster extensions of a site run with the pinned and the installed version of each.
+site_rows() {
+  local run="$1" cluster_id response
+  cluster_id="$(az resource list --resource-group "$RG_SITE" \
+    --resource-type Microsoft.Kubernetes/connectedClusters --tag "run=${run}" \
+    --query '[0].id' -o tsv --only-show-errors)" || return 1
+  [ -n "$cluster_id" ] || cp_fail "No connected cluster of run ${run}."
+  response="$(az rest --method get --only-show-errors \
+    --url "${cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions?api-version=2025-03-01" \
+    -o json)" || return 1
+  jq -r '(.value // [])[] | [
+      .name,
+      (.properties.extensionType // "unknown"),
+      (.properties.version // "none"),
+      (.properties.currentVersion // "unknown"),
+      ((.properties.autoUpgradeMinorVersion // false) | tostring),
+      (.properties.provisioningState // "unknown")
+    ] | @tsv' <<<"$response" |
+    cp_table "Extension" "Type" "Pinned version" "Installed version" "Minor auto-upgrade" "State"
+}
+
 main() {
+  if [ "${1:-}" = "--site" ]; then
+    { [ "$#" -eq 2 ] && cp_run_id_ok "$2"; } || cp_fail "Usage: /azure extension-versions --site <run>"
+    cp_init
+    site_rows "$2"
+    return
+  fi
   [ "$#" -ge 1 ] && [ "$#" -le 10 ] ||
     cp_fail "Usage: /azure extension-versions <extension> [<extension> ...]"
   local name index="" cli_names=() type_names=() rows=""

@@ -208,3 +208,93 @@ def test_cluster_extension_types_need_the_region(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert "AZURE_LOCATION" in result.stdout
     assert not Path(env["AZ_LOG"]).exists()
+
+
+SITE_EXTENSIONS = {
+    "value": [
+        {
+            "name": "flux",
+            "properties": {
+                "extensionType": "microsoft.flux",
+                "version": "1.26.6",
+                "currentVersion": "1.26.6",
+                "autoUpgradeMinorVersion": False,
+                "provisioningState": "Succeeded",
+            },
+        },
+        {
+            "name": "azuremonitor-containers",
+            "properties": {
+                "extensionType": "microsoft.azuremonitor.containers",
+                "currentVersion": "3.2.1",
+                "autoUpgradeMinorVersion": True,
+                "provisioningState": "Succeeded",
+            },
+        },
+    ]
+}
+
+
+def _site_environment(tmp_path: Path, cluster: str = "arc-cp-r0b1a2e") -> dict[str, str]:
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$AZ_LOG"
+case "$1 $2" in
+  "resource list") printf '%s\\n' "$AZ_CLUSTER" ;;
+  "rest --method") printf '%s\\n' "$AZ_EXTENSIONS" ;;
+  *) echo "unexpected" >&2; exit 1 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    cluster_id = ""
+    if cluster:
+        cluster_id = (
+            "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg"
+            f"/providers/Microsoft.Kubernetes/connectedClusters/{cluster}"
+        )
+    return {
+        **os.environ,
+        "AZ_CLUSTER": cluster_id,
+        "AZ_EXTENSIONS": json.dumps(SITE_EXTENSIONS),
+        "AZ_LOG": str(tmp_path / "az-arguments.txt"),
+        "AZURE_RESOURCE_GROUP": "rg",
+        "AZURE_LOCATION": "swedencentral",
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
+
+
+def test_lists_the_extensions_installed_on_a_site(tmp_path: Path) -> None:
+    env = _site_environment(tmp_path)
+    result = _run("/azure extension-versions --site r0b1a2e", env)
+    assert result.returncode == 0, result.stdout
+    assert "| flux | microsoft.flux | 1.26.6 | 1.26.6 | false | Succeeded |" in result.stdout
+    monitor = (
+        "| azuremonitor-containers | microsoft.azuremonitor.containers | none | 3.2.1 | true |"
+    )
+    assert monitor in result.stdout
+    arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
+    assert "--tag run=r0b1a2e" in arguments
+    url = "connectedClusters/arc-cp-r0b1a2e/providers/Microsoft.KubernetesConfiguration/extensions"
+    assert url in arguments
+    assert "00000000-0000-0000-0000-000000000000" not in result.stdout
+
+
+def test_site_listing_needs_an_existing_cluster(tmp_path: Path) -> None:
+    env = _site_environment(tmp_path, cluster="")
+    result = _run("/azure extension-versions --site r0b1a2e", env)
+    assert result.returncode != 0
+    assert "No connected cluster of run r0b1a2e." in result.stdout
+    arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
+    assert not any(line.startswith("rest ") for line in arguments.splitlines())
+
+
+@pytest.mark.parametrize("command", ["--site", "--site R0B1A2E", "--site r0b1a2e extra"])
+def test_site_listing_refuses_wrong_arguments(tmp_path: Path, command: str) -> None:
+    env = _site_environment(tmp_path)
+    result = _run(f"/azure extension-versions {command}", env)
+    assert result.returncode != 0
+    assert "Usage: /azure extension-versions --site <run>" in result.stdout
+    assert not Path(env["AZ_LOG"]).exists()
