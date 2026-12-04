@@ -51,7 +51,7 @@ The site supplies `registry-pull` and a `database` Secret in each HTTP unit
 namespace, and `registry-pull` in `local-data` and the evaluation namespace.
 The `database` key `connection-string` holds the entire connection
 string, including the site's SQL Server endpoint (`Server`), the `critical_path`
-database (`Database`), the unit's login and password, `Encrypt=yes` and
+database (`Database`), the unit's login (`<unit>-login`) and password, `Encrypt=yes` and
 `TrustServerCertificate=no`. It is read directly through `secretKeyRef`, not
 assembled in a manifest. The provisioning job reads the whole administrator
 connection string from `sql-admin/connection-string`; SQL Server reads the SA
@@ -64,8 +64,11 @@ The site adapter creates these Secrets; no Secret values are in this source.
 
 The cloud `local-data` overlay provides SQL Server with a 16 GiB claim, a
 service and a certificate, and a provisioning job using the
-`decision-service` image. The job creates the database and the seven unit
-logins and applies the forward-only migrations. The force annotation permits
+`decision-service` image. The job creates the database, the logins of the
+seven units and of the ledger verifier, and applies the forward-only
+migrations. Each login carries its unit's name with the suffix `-login`,
+because the database role of the unit already holds the unit's name and a
+database user cannot share its name with a role. The force annotation permits
 Flux to replace the completed job when its immutable pod template changes; an
 unchanged job is not guaranteed to run again. The release build must arrange
 for a template change when provisioning needs to run again. The SQL
