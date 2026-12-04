@@ -108,6 +108,12 @@ TYPES = {
         {"properties": {}},
     ]
 }
+LEGACY_TYPES = {
+    "versions": [
+        {"releaseTrain": "Stable", "versions": ["3.1.29", "3.1.30"]},
+        {"releaseTrain": "Preview", "versions": ["3.1.40"]},
+    ]
+}
 
 
 def _type_environment(tmp_path: Path, location: str | None = "swedencentral") -> dict[str, str]:
@@ -118,8 +124,10 @@ printf '%s\\n' "$*" >> "$AZ_LOG"
 case "$1" in
   rest)
     case "$*" in
-      *extensionTypes/microsoft.flux/versions*) printf '%s\\n' "$AZ_TYPES" ;;
-      *) echo "ERROR: (ResourceNotFound) not found" >&2; exit 1 ;;
+      *microsoft.flux/versions?api-version=2024-11-01-preview*) printf '%s\\n' "$AZ_TYPES" ;;
+      *microsoft.legacy/versions?api-version=2022-01-15-preview*) printf '%s\\n' "$AZ_LEGACY" ;;
+      *microsoft.empty/versions*) printf '{"value": []}\\n' ;;
+      *) echo "ERROR: (InvalidResourceType) The resource type could not be found." >&2; exit 1 ;;
     esac
     ;;
   *) printf '%s\\n' "$AZ_INDEX" ;;
@@ -132,6 +140,7 @@ esac
         **os.environ,
         "AZ_INDEX": json.dumps(INDEX),
         "AZ_TYPES": json.dumps(TYPES),
+        "AZ_LEGACY": json.dumps(LEGACY_TYPES),
         "AZ_LOG": str(tmp_path / "az-arguments.txt"),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
@@ -143,20 +152,23 @@ esac
 
 def test_lists_cluster_extension_type_versions_in_the_region(tmp_path: Path) -> None:
     env = _type_environment(tmp_path)
-    command = "/azure extension-versions microsoft.flux microsoft.unknown k8s-configuration"
+    command = "/azure extension-versions microsoft.flux microsoft.empty k8s-configuration"
     result = _run(command, env)
     assert result.returncode == 0, result.stdout
     assert f"| k8s-configuration | 2.10.1 | sha256:{'b' * 64} |" in result.stdout
-    header = "| Cluster extension type | Version on the stable train | Cluster types |"
+    header = (
+        "| Cluster extension type | Version on the stable train | Cluster types | API version |"
+    )
     assert header in result.stdout
+    api = "2024-11-01-preview"
     expected = (
-        "| microsoft.flux | 1.26.12 | connectedCluster |",
-        "| microsoft.flux | 1.26.6 | connectedCluster, managedCluster |",
-        "| microsoft.flux | 1.9.10 | connectedCluster |",
+        f"| microsoft.flux | 1.26.12 | connectedCluster | {api} |",
+        f"| microsoft.flux | 1.26.6 | connectedCluster, managedCluster | {api} |",
+        f"| microsoft.flux | 1.9.10 | connectedCluster | {api} |",
     )
     positions = [result.stdout.index(row) for row in expected]
     assert positions == sorted(positions)
-    assert "| microsoft.unknown | not found | none |" in result.stdout
+    assert "| microsoft.empty | not found | none | none |" in result.stdout
     arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
     url = (
         "/locations/swedencentral/extensionTypes/microsoft.flux/versions"
@@ -165,6 +177,23 @@ def test_lists_cluster_extension_type_versions_in_the_region(tmp_path: Path) -> 
     assert url in arguments
     provider = "/subscriptions/{subscriptionId}/providers/Microsoft.KubernetesConfiguration/"
     assert provider in arguments
+    assert "microsoft.flux/versions?api-version=2023-05-01-preview" not in arguments
+
+
+def test_falls_back_to_older_answers_and_reports_errors(tmp_path: Path) -> None:
+    env = _type_environment(tmp_path)
+    result = _run("/azure extension-versions microsoft.legacy microsoft.unknown", env)
+    assert result.returncode == 0, result.stdout
+    newest = "| microsoft.legacy | 3.1.30 | unknown | 2022-01-15-preview |"
+    older = "| microsoft.legacy | 3.1.29 | unknown | 2022-01-15-preview |"
+    assert newest in result.stdout
+    assert older in result.stdout
+    assert result.stdout.index(newest) < result.stdout.index(older)
+    assert "3.1.40" not in result.stdout
+    error = "ERROR: (InvalidResourceType) The resource type could not be found."
+    assert f"| microsoft.unknown | error | {error}" in result.stdout
+    arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
+    assert "microsoft.legacy/versions?api-version=2022-01-15-preview -o json" in arguments
 
 
 def test_cluster_extension_types_need_the_region(tmp_path: Path) -> None:

@@ -6,7 +6,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 name_pattern='^[a-z0-9][a-z0-9-]{0,62}$'
 type_pattern='^[a-z][a-z0-9-]{0,62}(\.[a-z0-9][a-z0-9-]{0,62}){1,4}$'
-extension_types_api='2024-11-01-preview'
 
 # jq definition: newest_versions sorts version strings such as 1.3.0b6 numerically,
 # a final release before its prereleases, and keeps the five newest.
@@ -36,20 +35,47 @@ cli_rows() {
   fi
 }
 
+# Extension type versions API: the first version that answers is used; the newer response
+# lists one object per version, the older one lists the versions per release train.
+extension_types_apis=(2024-11-01-preview 2023-05-01-preview 2022-01-15-preview)
+type_versions='
+  [
+    ((if type == "array" then . else (.value // []) end)[]
+      | {version: (.properties.version // ""),
+         types: ((.properties.supportedClusterTypes // []) | join(", "))}),
+    ((if type == "object" then (.versions // []) else [] end)[]
+      | select(((.releaseTrain // "") | ascii_downcase) == "stable")
+      | (.versions // [])[]
+      | {version: ., types: ""})
+  ]
+  | map(select(.version != ""))
+  | newest_versions(.version) | .[]
+  | [$name, .version, (if .types == "" then "unknown" else .types end), $api] | @tsv'
+
 type_rows() {
-  local name="$1" response found
-  response="$(az rest --method get --only-show-errors \
-    --url "/subscriptions/{subscriptionId}/providers/Microsoft.KubernetesConfiguration/locations/${AZURE_LOCATION}/extensionTypes/${name}/versions?api-version=${extension_types_api}&releaseTrain=stable" \
-    -o json 2>/dev/null)" || response='{"value": []}'
-  found="$(jq -r --arg name "$name" "$newest_versions"'
-      (.value // [])
-      | map(select((.properties.version // "") != ""))
-      | newest_versions(.properties.version) | .[]
-      | [$name, .properties.version, ((.properties.supportedClusterTypes // []) | join(", "))] | @tsv' <<<"$response")"
+  local name="$1" api query response found="" error="" answered=false error_file
+  error_file="$(mktemp)"
+  for api in "${extension_types_apis[@]}"; do
+    query="api-version=${api}"
+    [ "$api" = 2022-01-15-preview ] || query+="&releaseTrain=stable"
+    if response="$(az rest --method get --only-show-errors \
+      --url "/subscriptions/{subscriptionId}/providers/Microsoft.KubernetesConfiguration/locations/${AZURE_LOCATION}/extensionTypes/${name}/versions?${query}" \
+      -o json 2>"$error_file")"; then
+      answered=true
+      found="$(jq -r --arg name "$name" --arg api "$api" "$newest_versions$type_versions" \
+        <<<"$response" 2>/dev/null)" || found=""
+      [ -z "$found" ] || break
+    else
+      error="$(head -c 300 "$error_file" | tr '\n\t|' '   ')"
+    fi
+  done
+  rm -f "$error_file"
   if [ -n "$found" ]; then
     printf '%s\n' "$found"
+  elif [ "$answered" = true ]; then
+    printf '%s\tnot found\tnone\tnone\n' "$name"
   else
-    printf '%s\tnot found\tnone\n' "$name"
+    printf '%s\terror\t%s\tnone\n' "$name" "${error:-no answer}"
   fi
 }
 
@@ -82,7 +108,8 @@ main() {
       rows+="$(type_rows "$name")"$'\n'
     done
     [ "${#cli_names[@]}" -eq 0 ] || printf '\n'
-    printf '%s' "$rows" | cp_table "Cluster extension type" "Version on the stable train" "Cluster types"
+    printf '%s' "$rows" |
+      cp_table "Cluster extension type" "Version on the stable train" "Cluster types" "API version"
   fi
 }
 
