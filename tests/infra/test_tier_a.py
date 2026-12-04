@@ -201,7 +201,8 @@ def test_tier_a_namespace_image_annotation_and_deployment_scope(kustomize: str) 
         encoding="utf-8"
     )
     assert "extraNamespaceVariables object = {}" in local_zone
-    assert "extraNamespaceVariables[namespace]" in local_zone
+    # Safe access, because Azure Resource Manager refuses a missing property of an object.
+    assert "extraNamespaceVariables[?namespace] ?? {}" in local_zone
 
 
 @pytest.fixture

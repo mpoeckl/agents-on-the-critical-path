@@ -132,7 +132,8 @@ resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
           prune: true
           wait: true
           postBuild: {
-            substitute: union(postBuildSubstitution, extraNamespaceVariables[namespace] ?? {})
+            // Safe access: Azure Resource Manager refuses a missing property before ?? applies.
+            substitute: union(postBuildSubstitution, extraNamespaceVariables[?namespace] ?? {})
           }
         }
       }

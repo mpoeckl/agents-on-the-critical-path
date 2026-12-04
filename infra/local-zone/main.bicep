@@ -34,7 +34,7 @@ param logAnalyticsWorkspaceId string
 param fluxExtensionVersion string
 @description('Pinned Azure Policy extension version.')
 param policyExtensionVersion string
-@description('Pinned Azure Monitor extension version.')
+@description('Pinned Azure Monitor extension version; empty follows the stable release train until a site reports the version to pin.')
 param monitorExtensionVersion string
 @description('Tags applied to the cluster configuration resources.')
 param tags object

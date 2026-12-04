@@ -8,7 +8,7 @@ param logAnalyticsWorkspaceId string
 param fluxExtensionVersion string
 @description('Pinned Azure Policy extension version.')
 param policyExtensionVersion string
-@description('Pinned Azure Monitor extension version.')
+@description('Pinned Azure Monitor extension version; empty follows the stable release train with minor upgrades until a site reports the version to pin.')
 param monitorExtensionVersion string
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' existing = {
   name: last(split(clusterResourceId, '/'))
@@ -54,10 +54,12 @@ resource monitor 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
   }
   properties: {
     extensionType: 'microsoft.azuremonitor.containers'
-    // A pinned version of this extension type resolves only on the release train named in lower case.
+    // A pinned version must be published on this release train. The regional listing of
+    // published versions is not available everywhere: with an empty pin the extension follows
+    // the train, and /azure extension-versions <run> shows the installed version to pin.
     releaseTrain: 'stable'
-    autoUpgradeMinorVersion: false
-    version: monitorExtensionVersion
+    autoUpgradeMinorVersion: empty(monitorExtensionVersion)
+    version: empty(monitorExtensionVersion) ? null : monitorExtensionVersion
     configurationSettings: {
       'amalogs.useAADAuth': 'true'
       logAnalyticsWorkspaceResourceID: logAnalyticsWorkspaceId

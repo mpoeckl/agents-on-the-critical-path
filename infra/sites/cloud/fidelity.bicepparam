@@ -52,7 +52,9 @@ param release = json(readEnvironmentVariable('CP_RELEASE_JSON', '{}'))
 param releaseArtefactOverrides = json(readEnvironmentVariable('CP_RELEASE_ARTEFACT_OVERRIDES', '{}'))
 param fluxExtensionVersion = '1.26.6'
 param policyExtensionVersion = '1.17.1'
-param monitorExtensionVersion = '3.9.1'
+// Empty until a site reports the published version to pin (/azure extension-versions <run>);
+// meanwhile the Azure Monitor extension follows the stable release train.
+param monitorExtensionVersion = ''
 param tags = {
   project: 'agents-on-the-critical-path'
   layer: 'site'

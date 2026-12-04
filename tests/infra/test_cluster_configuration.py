@@ -222,11 +222,17 @@ def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
         properties = resource["properties"]
         # Arc extension agents reach Azure only with the extension's own identity.
         assert resource["identity"] == {"type": "SystemAssigned"}
-        assert properties["autoUpgradeMinorVersion"] is False
-        assert properties["version"] == expected_versions[properties["extensionType"]]
+        expected_version = expected_versions[properties["extensionType"]]
         if properties["extensionType"] == "microsoft.azuremonitor.containers":
-            # Azure refuses the default release train "Stable" for a pinned version.
+            # An empty pin follows the stable train until a site reports the version to pin.
             assert properties["releaseTrain"] == "stable"
+            pin = "empty(parameters('monitorExtensionVersion'))"
+            assert pin in str(properties["autoUpgradeMinorVersion"])
+            assert pin in str(properties["version"])
+            assert expected_version.strip("[]") in str(properties["version"])
+        else:
+            assert properties["autoUpgradeMinorVersion"] is False
+            assert properties["version"] == expected_version
 
     flux = next(
         resource
