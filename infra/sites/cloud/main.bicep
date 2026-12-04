@@ -86,6 +86,8 @@ param gatewayTenantId string
 @description('OIDC issuer URL from the Arc-connected cluster; empty during phase one.')
 param oidcIssuerUrl string
 param configureCluster bool
+@description('Suspend reconciliation of workload release configurations.')
+param releasesSuspended bool = false
 param release object
 param extraNamespaceVariables object = {}
 param releaseArtefactOverrides object = {}
@@ -419,6 +421,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
     }
     platformPublicKey: release.?platformPublicKey ?? ''
     releasePublicKey: release.?releasePublicKey ?? ''
+    releasesSuspended: releasesSuspended
     applicationNamespaces: [
       'decision-service'
       'workflow-host'

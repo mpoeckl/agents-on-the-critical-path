@@ -38,6 +38,7 @@ leaves behind.
 | `/azure extension-versions <extension> [<extension> ...] \| --site <run>` | Lists published Azure CLI extension versions and package digests for the bill of materials; a name with dots, such as `microsoft.flux`, is a cluster extension type, listed with its versions on the stable release train in the region; `--site <run>` lists the extensions installed on the site's connected cluster with their pinned and installed versions. | No | |
 | `/azure file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
 | `/azure image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
+| `/azure link-loss-check <run>` | Verifies that local work continues during exchange link loss and delivery resumes without duplicates after restoration. | Yes | 120 |
 | `/azure mirror-images` | Imports pinned site images and charts into the private platform registry. | Yes | 90 |
 | `/azure partner-path-logs [<hours>]` | Lists the partner path records of Application Gateway, its firewall and API Management from the platform workspace, without content, by default of the last two hours. | No | 10 |
 | `/azure platform-down` | Removes the platform layer after dependent stacks have been removed. | Yes | |
@@ -49,7 +50,7 @@ leaves behind.
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
 | `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
 | `/azure site-isolation-check <run>` | Checks that the cloud site's network security group drops connections from the cloud zone. | Yes | 15 |
-| `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 70 |
+| `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 80 |
 | `/azure site-whatif <lean\|fidelity\|gpu>` | Summarises cloud-site changes without deploying them. | No | 55 |
 | `/azure soft-deleted [purge]` | Lists matching soft-deleted resources, or purges them when requested and permitted. | Yes | 30 |
 | `/azure status` | Lists test environment stacks, runs, machines, gateways, unmanaged and soft-deleted resources. | No | |

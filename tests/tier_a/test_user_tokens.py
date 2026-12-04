@@ -125,6 +125,71 @@ def test_cli_writes_a_private_token_without_printing_it(
     assert capsys.readouterr() == ("", "")
 
 
+def test_cli_mints_security_operations_role(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    (tmp_path / "private.pem").write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    (tmp_path / "kid").write_text("site-key")
+    output = tmp_path / "token"
+    monkeypatch.setenv("TIER_A_USER_TOKEN_KEY_DIR", str(tmp_path))
+
+    assert (
+        main(
+            [
+                "--role",
+                "SecurityOperations",
+                "--unit",
+                "sample",
+                "--clearance",
+                "DC2",
+                "--out",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    claims = jwt.decode(
+        output.read_text(encoding="ascii").strip(),
+        key.public_key(),
+        algorithms=["RS256"],
+        audience=AUDIENCE,
+        issuer=ISSUER,
+    )
+    assert claims["roles"] == ["SecurityOperations"]
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("role", ["Reader", "UseCaseOwner", "Security operations", ""])
+def test_cli_refuses_other_roles(
+    role: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    output = tmp_path / "token"
+    assert (
+        main(
+            [
+                "--role",
+                role,
+                "--unit",
+                "sample",
+                "--clearance",
+                "DC2",
+                "--out",
+                str(output),
+            ]
+        )
+        == 1
+    )
+    assert not output.exists()
+    assert capsys.readouterr().out == ""
+
+
 def test_cli_refuses_existing_token_path_without_overwriting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

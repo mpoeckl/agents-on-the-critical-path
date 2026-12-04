@@ -39,7 +39,8 @@ the `restrict-unit-images` policy, then restores the release configuration.
 The command records only refusal reason codes and policy state, not the
 Kubernetes or Flux messages.
 
-The command deploys in two phases:
+The command deploys the site in phase one and configures the cluster in phase
+two:
 
 1. Write a random join token as `site-<run>-join` in the platform Key Vault
    through Azure Resource Manager. It expires after one day. For `fidelity`,
@@ -54,16 +55,38 @@ The command deploys in two phases:
 2. Update the stack with the OIDC issuer URL, creating the gateway's federated
    identity credential. Without a release version this is the final phase.
    With a version, the command obtains the signed platform and workload
-   artefact summary from `cp_release_summary`, enables the shared cluster
-   configuration, and waits up to 40 minutes for every Flux configuration to
-   report `Compliant`. A source that keeps failing signature verification
-   cannot recover without a new release, key or registry credential, so when
-   an object of a Flux configuration has reported `VerificationError` for 10
-   minutes, the wait ends early and the command fails.
+   artefact summary from `cp_release_summary`, then:
+   a. updates the stack with the shared cluster configuration and
+      `releasesSuspended=true`, and waits up to 25 minutes for only the
+      `platform` Flux configuration to report `Compliant`;
+   b. updates the stack with `releasesSuspended=false`, then waits for every
+      Flux configuration to report `Compliant`, using the remainder of the
+      40-minute combined Flux wait budget after the platform wait. It gets at
+      least 15 minutes.
+   The platform source creates the namespaces and admission policies that
+   constrain workloads. Keeping releases suspended until the platform is
+   compliant prevents workload objects being applied without those controls.
+   A source that keeps failing signature verification cannot recover without
+   a new release, key or registry credential, so when an object of the
+   platform configuration reports `VerificationError` for 10 minutes during
+   the first wait, or any configuration reports it during the second wait,
+   the wait ends early and the command fails. The two waits have a combined
+   maximum of 40 minutes.
 
-The command has a 70-minute deadline and prints each phase and duration. If a
-phase fails after stack creation, it reports the phase, stack and connection
-states, each Flux configuration as Azure reports it (compliance state, number
+The Arc connection wait is limited to 30 minutes. The command has an
+80-minute deployment deadline and prints each phase and its elapsed duration.
+The platform Flux wait is limited to 25 minutes. The release Flux wait gets
+the remainder of the combined 40-minute Flux wait budget, less time used by
+the platform wait, and therefore always gets at least 15 minutes. After a
+failure following stack creation, the failure report and cleanup have up to
+30 additional minutes, leaving time within the workflow's 120-minute limit
+for setup and posting the result.
+
+The two stack updates and both Flux waits, when a release version is supplied,
+are reported separately as `phase two (platform)`, `Flux platform`, `phase two
+(releases)` and `Flux`. If a phase fails after stack creation, it reports the
+phase, stack and connection states, each Flux configuration as Azure reports
+it (compliance state, number
 of reported objects, and the kind and Ready reason of each object that is not
 compliant, without condition messages), and the last content-free
 `first-boot:` lines from the node serial log. When the cluster is connected, it also runs four fixed scripts on the
@@ -120,6 +143,24 @@ limits follow the pipeline in section 12.5 and the verification runner's
 removes the Job, test identities and namespace configuration on completion,
 failure or signal. It reports only step outcomes, elapsed time and opaque
 identifiers.
+
+`/azure link-loss-check <run>` runs the Tier A checks, prepares the site test
+helpers and signing keys, pauses intake and checks for an idle site before
+submitting a partner test message. After confirming receipt, it narrows the
+kill switch to the Service Bus private endpoint, denies connections and
+restarts the boundary gateway container in place to close established
+connections. This preserves the pod identity and avoids depending on a
+replacement pod during the fault. It probes the endpoint, resumes intake and
+checks that local work queues a message without delivery during the fault. It
+then restores the rule, probes connectivity and
+checks that delivery resumes without duplicates. Cleanup restores intake,
+resolves any remaining test decision and removes the test resources. The
+command has a 120-minute deadline and reports content-free results.
+
+Tier A tests assume exclusive use: Azure operations run one at a time, each
+site belongs to one run, and only test commands use the partner path.
+The link-loss idle check is a sanity check scoped to the `sample` unit, which
+contains the prepared record and Tier A cases. It does not prove exclusivity.
 
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
@@ -302,8 +343,10 @@ The node subnet has no default outbound access. The subnet NSG permits traffic
 within the site CIDR, denies inbound traffic from the internet and other
 peered virtual networks. Lean and GPU send outbound traffic through the NAT gateway.
 The outbound `kill-switch` rule has priority 100 and allows traffic to
-`privateEndpointPrefix`. The link-failure verification can change this rule's
-access to `Deny` to block new exchange connections.
+`privateEndpointPrefix`. During `/azure link-loss-check <run>`, the command
+narrows the rule to the Service Bus private endpoint IPv4 address and sets its
+access to `Deny`, blocking new exchange connections without blocking other
+private endpoints. It restores the original allow rule after the fault.
 The server receives the fifth address of the node subnet as a static private
 IP; agents use it to reach the K3s API and depend on the server deployment.
 

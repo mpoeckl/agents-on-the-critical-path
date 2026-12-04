@@ -20,6 +20,7 @@ EXPECTED_PARAMETERS = {
     "releaseArtefact",
     "platformPublicKey",
     "releasePublicKey",
+    "releasesSuspended",
     "applicationNamespaces",
     "extraNamespaceVariables",
     "releaseArtefactOverrides",
@@ -191,7 +192,9 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
         "releaseArtefactOverrides",
         "modelServingReleasePath",
         "localDataReleasePath",
+        "releasesSuspended",
     }
+    assert parameters["releasesSuspended"]["defaultValue"] is False
     assert parameters["policyExcludedNamespaces"]["defaultValue"] == EXPECTED_POLICY_EXCLUSIONS
     assert parameters["extraNamespaceVariables"]["defaultValue"] == {}
     assert parameters["releaseArtefactOverrides"]["defaultValue"] == {}
@@ -265,6 +268,7 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     platform_properties = platform["properties"]
     assert platform_properties["scope"] == "cluster"
     assert platform_properties["namespace"] == "flux-system"
+    assert "suspend" not in platform_properties
     assert platform_properties["sourceKind"] == "OCIRepository"
     assert platform_properties["ociRepository"]["localAuthRef"] == "registry-pull"
     assert platform_properties["ociRepository"]["verify"] == {
@@ -293,6 +297,7 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     )
     assert release["copy"]["count"] == "[length(variables('releaseNamespaces'))]"
     assert release["properties"]["scope"] == "namespace"
+    assert release["properties"]["suspend"] == "[parameters('releasesSuspended')]"
     assert release["properties"]["namespace"] == ("[variables('releaseNamespaces')[copyIndex()]]")
     assert release["properties"]["ociRepository"]["localAuthRef"] == "registry-pull"
     assert release["properties"]["ociRepository"]["verify"] == {
