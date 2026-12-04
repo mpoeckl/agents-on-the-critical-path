@@ -279,6 +279,7 @@ def test_collector_canary() -> None:
         if os.environ.get("INNER_LOOP_REQUIRED") == "1":
             raise
         pytest.skip("Inner-loop collector is unavailable")
+    previous = {signal: len(payloads) for signal, payloads in read_collector_output().items()}
     for signal, payload in _payloads(token, run_id).items():
         response = httpx.post(
             f"http://127.0.0.1:4318/v1/{signal}",
@@ -291,8 +292,23 @@ def test_collector_canary() -> None:
 
     deadline = time.monotonic() + 60
     while True:
-        output = read_collector_output()
-        if _controls(output, run_id) and "cp.telemetry.dropped" in json.dumps(output["metrics"]):
+        output = {
+            signal: payloads[previous[signal] :]
+            for signal, payloads in read_collector_output().items()
+        }
+        dropped = []
+        for payload in output["metrics"]:
+            for resource, scope in _resources(
+                payload, "resourceMetrics", "scopeMetrics", allowlist
+            ):
+                service = resource.get("resource", {}).get("attributes", [])
+                for metric in scope.get("metrics", []):
+                    if (
+                        metric["name"] == "cp.telemetry.dropped"
+                        and _attr("service.name", "telemetry-collector") in service
+                    ):
+                        dropped.extend(metric.get("sum", {}).get("dataPoints", []))
+        if _controls(output, run_id) and any(int(p.get("asInt", "0")) > 0 for p in dropped):
             break
         assert time.monotonic() < deadline, "Collector controls did not arrive"
         time.sleep(0.2)
@@ -304,18 +320,11 @@ def test_collector_canary() -> None:
     assert "cp.operation" in trace_text and "ValueError" in trace_text
     assert "cp.event" in log_text and "run.started" in log_text
     points = []
-    dropped = []
     for payload in output["metrics"]:
-        for resource, scope in _resources(payload, "resourceMetrics", "scopeMetrics", allowlist):
-            service = resource.get("resource", {}).get("attributes", [])
+        for _, scope in _resources(payload, "resourceMetrics", "scopeMetrics", allowlist):
             for metric in scope.get("metrics", []):
                 if metric["name"] == "cp.count":
                     points.extend(metric.get("sum", {}).get("dataPoints", []))
-                if (
-                    metric["name"] == "cp.telemetry.dropped"
-                    and _attr("service.name", "telemetry-collector") in service
-                ):
-                    dropped.extend(metric.get("sum", {}).get("dataPoints", []))
     own_points = [
         point for point in points if _attr("cp.run_id", run_id) in point.get("attributes", [])
     ]
