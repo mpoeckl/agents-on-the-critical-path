@@ -530,16 +530,16 @@ with open(policies_path, encoding="utf-8") as source:
     documents = source.read().split("---")
 policy = [
     document for document in documents
-    if "kind: ClusterPolicy" in document and "name: restrict-unit-images" in document
+    if "kind: ValidatingPolicy" in document and "name: restrict-unit-images" in document
 ]
 if len(policy) != 1:
     raise SystemExit(1)
 document = policy[0]
-needle = "validationFailureAction: Enforce"
+needle = "validationActions: [Deny]"
 if document.count(needle) != 1:
     raise SystemExit(1)
 with open(policy_path, "w", encoding="utf-8") as output:
-    output.write("---\n" + document.replace(needle, "validationFailureAction: Audit"))
+    output.write("---\n" + document.replace(needle, "validationActions: [Audit]"))
 with open(kustomization_path, encoding="utf-8") as source:
     kustomization = source.read()
 needle = "resources:\n- resources.yaml\n"
