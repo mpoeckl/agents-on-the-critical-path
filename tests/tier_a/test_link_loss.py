@@ -366,9 +366,6 @@ def test_restore_none_only_when_no_message_received(
     assert result == 0 and lines[1]["result"] == "none"
     result, lines = execute(monkeypatch, capsys, service, "restore", LINK_LOSS_RECEIVED="may")
     assert result == 1 and lines[-2]["result"] == "timed-out" and lines[-1]["code"] == "timeout"
-    service.cases = [{"caseId": CASE, "decisionType": "hello-decision@1", "decisions": []}]
-    result, lines = execute(monkeypatch, capsys, service, "restore", LINK_LOSS_RECEIVED="none")
-    assert result == 1 and lines[-2]["result"] == "timed-out"
 
 
 def test_restore_cutoff_bounds_wait_after_admission_delay(
@@ -388,7 +385,7 @@ def test_restore_cutoff_bounds_wait_after_admission_delay(
     assert len([path for _, path, _ in service.requests if path.endswith("/cases")]) == 1
 
 
-def test_restore_expired_cutoff_still_restores_intake(
+def test_restore_no_submission_ignores_expired_cutoff(
     monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
     service = Service()
@@ -401,9 +398,26 @@ def test_restore_expired_cutoff_still_restores_intake(
         LINK_LOSS_RECEIVED="none",
         LINK_LOSS_RESTORE_UNTIL=(START + timedelta(seconds=10)).isoformat(),
     )
-    assert result == 1 and service.switches["intake"]
-    assert lines[-2]["result"] == "timed-out" and lines[-1]["code"] == "timeout"
+    assert result == 0 and service.switches["intake"]
+    assert lines[-2]["result"] == "none" and lines[-1]["outcome"] == "passed"
     assert not any(path.endswith("/cases") for _, path, _ in service.requests)
+
+
+def test_restore_known_decision_still_observes_expired_cutoff(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    result, lines = execute(
+        monkeypatch,
+        capsys,
+        service,
+        "restore",
+        LINK_LOSS_RECEIVED="none",
+        LINK_LOSS_DECISION_ID=DECISION,
+        LINK_LOSS_RESTORE_UNTIL=(START + timedelta(seconds=10)).isoformat(),
+    )
+    assert result == 1 and lines[-2]["result"] == "timed-out"
+    assert not any(path.endswith(f"/decisions/{DECISION}") for _, path, _ in service.requests)
 
 
 def test_restore_cutoff_accounts_for_intake_request(

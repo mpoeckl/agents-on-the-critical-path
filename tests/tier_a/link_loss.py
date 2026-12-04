@@ -293,6 +293,10 @@ def run(
             previous = _switch(client, operator, decision_type, True, pause=False)
             emit("intake", changed=not previous["intake"], intake=True)
             step = "decision"
+            if received == "none" and not decision_id:
+                emit("decision", result="none")
+                emit("phase")
+                return 0
 
             def restore_decision() -> str:
                 assert restore_until is not None
@@ -302,8 +306,6 @@ def run(
                 if not candidate:
                     cases = _cases(client, approver, started_text, decision_type)
                     if not cases:
-                        if received == "none":
-                            return "none"
                         raise E2EError("proposal-pending")
                     if len(cases) != 1:
                         raise E2EError("multiple-cases")
