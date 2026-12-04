@@ -228,6 +228,17 @@ and requires snapshot isolation ([database README](../../db/README.md)).
 `verification.store_result` persists a result and `latest_result` retrieves the
 latest stored result for the Decision API and audit exports.
 
+`python -m critical_path.decision_log.verification_job` generates a digest, stores
+it in `DIGEST_STORE_DIRECTORY`, verifies all stored digests, chains and writers,
+and stores the result using `DATABASE_CONNECTION_STRING` on an autocommit
+connection. It prints one JSON line with `verification`, `passed`, `records`,
+`chains`, `digests` and `failureCodes`, and exits with status 0 only on success.
+If the database connection cannot be opened, it prints the error code
+`database-unavailable`; other failures that prevent storing a result print
+`verification-unavailable`. Neither output includes database messages or chain
+identifiers. The decision-service CronJob runs this verification hourly. Its
+persistent claim must be backed by write-once storage in an adopted deployment.
+
 `export.export_bundle(cursor, scope, as_of, signer, digest_store, verification)`
 exports one scope, identified by `caseId`, `decisionId`, `actionId` or
 `correlationId`, as of a stated time (section 6.8). Each chain in the bundle is a
