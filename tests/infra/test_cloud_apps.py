@@ -9,6 +9,7 @@ import subprocess  # noqa: S404
 from pathlib import Path
 
 import pytest
+import yaml
 from critical_path.core.provisioning import load_provisioning_spec
 
 from tests.infra.test_cloud_zone import fake_az as fake_az
@@ -231,6 +232,78 @@ def test_workers_mount_released_configuration() -> None:
     validated = template["variables"]["validatedImages"]
     assert "empty(parameters('images'))" in validated
     assert validated.count("fail(") == 4
+    collector = template["resources"]["telemetryCollector"]
+    assert collector["name"] == "[format('{0}-telemetry-collector', parameters('namePrefix'))]"
+    assert collector["condition"] == "[parameters('deployApps')]"
+    assert collector["identity"]["type"] == "UserAssigned"
+    assert "parameters('telemetryCollectorIdentity').id" in json.dumps(collector["identity"])
+    collector_properties = collector["properties"]
+    ingress = collector_properties["configuration"]["ingress"]
+    assert ingress == {"external": False, "targetPort": 4318, "transport": "http"}
+    assert collector_properties["template"]["scale"] == {"minReplicas": 1, "maxReplicas": 1}
+    collector_container = collector_properties["template"]["containers"][0]
+    assert "validatedTelemetryCollectorImage" in collector_container["image"]
+    assert collector_container["args"] == [
+        "--config=/app/config/telemetry/collector.yaml",
+        "--config=/app/config/telemetry/collector-cloud.yaml",
+    ]
+    assert collector_container["resources"] == {"cpu": "[json('0.5')]", "memory": "1Gi"}
+    assert [probe["type"] for probe in collector_container["probes"]] == [
+        "Liveness",
+        "Readiness",
+    ]
+    assert all(probe["httpGet"]["port"] == 13133 for probe in collector_container["probes"])
+    assert {mount["mountPath"] for mount in collector_container["volumeMounts"]} == {
+        "/app/config/telemetry"
+    }
+    secret_volume = collector_properties["template"]["volumes"][0]
+    assert secret_volume["storageType"] == "Secret"
+    assert {secret["path"] for secret in secret_volume["secrets"]} == {
+        "collector.yaml",
+        "collector-cloud.yaml",
+    }
+    generated_expression = template["variables"]["generatedCollectorConfig"]
+    generated_match = re.fullmatch(r"\[variables\('([^']+)'\)\]", generated_expression)
+    assert generated_match is not None
+    generated_object = template["variables"][generated_match.group(1)]
+    generated_file = ROOT / "config/telemetry/collector.yaml"
+    assert yaml.safe_load(json.dumps(generated_object)) == yaml.safe_load(
+        generated_file.read_text(encoding="utf-8")
+    )
+    generated_text = json.dumps(generated_object, separators=(",", ":"))
+    collector_secrets = {
+        secret["name"]: secret["value"]
+        for secret in collector_properties["configuration"]["secrets"]
+    }
+    assert collector_secrets["collector-generated-yaml"] == (
+        "[string(variables('generatedCollectorConfig'))]"
+    )
+    assert collector_secrets["collector-cloud-yaml"] == "[variables('cloudCollectorConfig')]"
+    expanded_resource = json.dumps(collector).replace(
+        json.dumps(collector_secrets["collector-generated-yaml"]), json.dumps(generated_text)
+    )
+    expanded_resource = expanded_resource.replace(
+        json.dumps(collector_secrets["collector-cloud-yaml"]),
+        json.dumps((ROOT / "infra/cloud-zone/collector-cloud.yaml").read_text(encoding="utf-8")),
+    )
+    assert len(expanded_resource.encode("utf-8")) < 1_048_576
+    collector_environment = {item["name"]: item["value"] for item in collector_container["env"]}
+    assert collector_environment["TELEMETRY_CLIENT_ID"] == (
+        "[parameters('telemetryCollectorIdentity').clientId]"
+    )
+    assert collector_environment["TELEMETRY_TRACES_ENDPOINT"] == (
+        "[parameters('telemetryTracesEndpoint')]"
+    )
+    assert collector_environment["TELEMETRY_LOGS_ENDPOINT"] == (
+        "[parameters('telemetryLogsEndpoint')]"
+    )
+    assert collector_environment["TELEMETRY_METRICS_ENDPOINT"] == (
+        "[parameters('telemetryMetricsEndpoint')]"
+    )
+    assert collector_environment["DEPLOYMENT_ZONE"] == "cloud"
+    assert (
+        collector_environment["DEPLOYMENT_ENVIRONMENT"] == "[parameters('deploymentEnvironment')]"
+    )
     smoke = next(
         resource
         for resource in template["resources"].values()
@@ -283,6 +356,34 @@ def test_image_digest_validation() -> None:
         )
         parameters = json.loads(json.loads(result.stdout)["parametersJson"])
         assert parameters["parameters"]["valid"]["value"] is expected
+
+
+def test_telemetry_collector_image_digest_validation() -> None:
+    """Section 13.1 deploys the collector from its pinned registry mirror."""
+    bicep = require_tool("bicep")
+    prefix = "registry.example.test/thirdparty/opentelemetry-collector-contrib@sha256:"
+    for image, expected in (
+        (prefix + "a" * 64, True),
+        (prefix + "A" * 64, True),
+        (prefix + "a" * 63, False),
+        (prefix + "g" * 64, False),
+        ("other.example.test/thirdparty/opentelemetry-collector-contrib@sha256:" + "a" * 64, False),
+        ("registry.example.test/other/collector@sha256:" + "a" * 64, False),
+    ):
+        result = subprocess.run(
+            [
+                bicep,
+                "build-params",
+                "--stdout",
+                str(ROOT / "infra/cloud-zone/images-test.bicepparam"),
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+            env=os.environ | {"TEST_TELEMETRY_COLLECTOR_IMAGE": image},
+        )
+        parameters = json.loads(json.loads(result.stdout)["parametersJson"])
+        assert parameters["parameters"]["collectorValid"]["value"] is expected
 
 
 def test_provisioning_spec_and_job(tmp_path: Path) -> None:
@@ -359,7 +460,17 @@ def _release_stub(tmp_path: Path, env: dict[str, str]) -> None:
 
 
 @pytest.mark.parametrize(
-    "output", ["serviceBusHost", "queueIds", "registryId", "registryLoginServer"]
+    "output",
+    [
+        "serviceBusHost",
+        "queueIds",
+        "registryId",
+        "registryLoginServer",
+        "telemetryDataCollectionRuleId",
+        "telemetryTracesEndpoint",
+        "telemetryLogsEndpoint",
+        "telemetryMetricsEndpoint",
+    ],
 )
 def test_missing_platform_service_outputs_refuse_deployment(
     fake_az: tuple[dict[str, str], Path], output: str
@@ -383,6 +494,16 @@ def test_unversioned_deploy_has_no_images_or_job(fake_az: tuple[dict[str, str], 
     parameters = json.loads(Path(env["AZ_PARAMETER_CAPTURE"]).read_text(encoding="utf-8"))
     assert parameters["parameters"]["images"]["value"] == {}
     assert parameters["parameters"]["deployApps"]["value"] is False
+    assert parameters["parameters"]["telemetryCollectorImage"]["value"] == (
+        "registry.example.test/thirdparty/opentelemetry-collector-contrib@"
+        "sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f"
+    )
+    assert parameters["parameters"]["telemetryDataCollectionRuleId"]["value"].endswith(
+        "/dataCollectionRules/dcr-platform"
+    )
+    assert parameters["parameters"]["telemetryTracesEndpoint"]["value"] == (
+        "https://telemetry.example.test/traces"
+    )
 
 
 def test_invalid_release_version_does_not_call_azure(

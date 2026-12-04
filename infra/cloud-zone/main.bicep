@@ -24,6 +24,11 @@ param privateDnsZoneIds object
 param logAnalyticsWorkspaceId string
 param registryId string
 param telemetryDataCollectionRuleId string
+param telemetryCollectorImage string
+param telemetryTracesEndpoint string
+param telemetryLogsEndpoint string
+param telemetryMetricsEndpoint string
+param deploymentEnvironment string
 param queueIds object
 param registryLoginServer string
 param serviceBusHost string
@@ -233,6 +238,12 @@ module apps 'modules/apps.bicep' = {
     namePrefix: namePrefix
     environmentName: appsEnvironment.outputs.appsEnvironmentName
     unitIdentities: identities.outputs.unitIdentities
+    telemetryCollectorIdentity: identities.outputs.telemetryCollectorIdentity
+    telemetryCollectorImage: telemetryCollectorImage
+    telemetryTracesEndpoint: telemetryTracesEndpoint
+    telemetryLogsEndpoint: telemetryLogsEndpoint
+    telemetryMetricsEndpoint: telemetryMetricsEndpoint
+    deploymentEnvironment: deploymentEnvironment
     sqlAdminIdentityId: data.outputs.sqlAdminIdentityId
     sqlAdminClientId: data.outputs.sqlAdminClientId
     images: images

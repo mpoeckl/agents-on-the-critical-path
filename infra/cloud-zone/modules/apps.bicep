@@ -6,6 +6,12 @@ param location string
 param namePrefix string
 param environmentName string
 param unitIdentities object
+param telemetryCollectorIdentity object
+param telemetryCollectorImage string
+param telemetryTracesEndpoint string
+param telemetryLogsEndpoint string
+param telemetryMetricsEndpoint string
+param deploymentEnvironment string
 param sqlAdminIdentityId string
 param sqlAdminClientId string
 param images object
@@ -38,8 +44,17 @@ var validatedImages = empty(images) && !deployApps ? noImages : {
   'notification-service': imageValid('notification-service', registryLoginServer, images) ? images['notification-service'] : fail('Invalid notification-service image digest.')
   'partner-exchange': imageValid('partner-exchange', registryLoginServer, images) ? images['partner-exchange'] : fail('Invalid partner-exchange image digest.')
 }
+var validatedTelemetryCollectorImage = !deployApps ? '' : imageValid(
+  'thirdparty/opentelemetry-collector-contrib',
+  registryLoginServer,
+  {
+    'thirdparty/opentelemetry-collector-contrib': telemetryCollectorImage
+  }
+) ? telemetryCollectorImage : fail('Invalid telemetry collector image digest.')
 var workflowHostIdentityId = unitIdentities['workflow-host'].id
 
+var generatedCollectorConfig = loadYamlContent('../../../config/telemetry/collector.yaml')
+var cloudCollectorConfig = loadTextContent('../collector-cloud.yaml')
 var catalogue = loadTextContent('../../../config/exchange/message-types.yaml')
 var partners = loadTextContent('../../../config/exchange/partners.yaml')
 var model = loadTextContent('../../../config/models/cloud-inner-loop.yaml')
@@ -229,6 +244,80 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [
     }
   }
 ]
+
+resource telemetryCollector 'Microsoft.App/containerApps@2025-01-01' = if (deployApps) {
+  name: '${namePrefix}-telemetry-collector'
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${telemetryCollectorIdentity.id}': {}
+    }
+  }
+  properties: {
+    managedEnvironmentId: resourceId('Microsoft.App/managedEnvironments', environmentName)
+    workloadProfileName: 'Consumption'
+    configuration: {
+      activeRevisionsMode: 'Single'
+      ingress: {
+        external: false
+        targetPort: 4318
+        transport: 'http'
+      }
+      registries: [{ server: registryLoginServer, identity: telemetryCollectorIdentity.id }]
+      secrets: [
+        #disable-next-line use-secure-value-for-secure-inputs
+        { name: 'collector-generated-yaml', value: string(generatedCollectorConfig) }
+        #disable-next-line use-secure-value-for-secure-inputs
+        { name: 'collector-cloud-yaml', value: cloudCollectorConfig }
+      ]
+    }
+    template: {
+      scale: { minReplicas: 1, maxReplicas: 1 }
+      volumes: [
+        {
+          name: 'collector-config'
+          storageType: 'Secret'
+          secrets: [
+            { secretRef: 'collector-generated-yaml', path: 'collector.yaml' }
+            { secretRef: 'collector-cloud-yaml', path: 'collector-cloud.yaml' }
+          ]
+        }
+      ]
+      containers: [
+        {
+          name: 'telemetry-collector'
+          image: validatedTelemetryCollectorImage
+          args: [
+            '--config=/app/config/telemetry/collector.yaml'
+            '--config=/app/config/telemetry/collector-cloud.yaml'
+          ]
+          resources: { cpu: json('0.5'), memory: '1Gi' }
+          volumeMounts: [{ volumeName: 'collector-config', mountPath: '/app/config/telemetry' }]
+          probes: [
+            {
+              type: 'Liveness'
+              httpGet: { path: '/', port: 13133, scheme: 'HTTP' }
+            }
+            {
+              type: 'Readiness'
+              httpGet: { path: '/', port: 13133, scheme: 'HTTP' }
+            }
+          ]
+          env: [
+            { name: 'TELEMETRY_CLIENT_ID', value: telemetryCollectorIdentity.clientId }
+            { name: 'TELEMETRY_TRACES_ENDPOINT', value: telemetryTracesEndpoint }
+            { name: 'TELEMETRY_LOGS_ENDPOINT', value: telemetryLogsEndpoint }
+            { name: 'TELEMETRY_METRICS_ENDPOINT', value: telemetryMetricsEndpoint }
+            { name: 'DEPLOYMENT_ZONE', value: 'cloud' }
+            { name: 'DEPLOYMENT_ENVIRONMENT', value: deploymentEnvironment }
+          ]
+        }
+      ]
+    }
+  }
+}
 
 resource provisioning 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
   name: '${namePrefix}-provision-cloud'
