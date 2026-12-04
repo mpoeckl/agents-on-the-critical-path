@@ -416,7 +416,7 @@ site_node_script() {
 site_node_diagnostics() {
   local vm_name="$1" directory part output
   directory="$(dirname "${BASH_SOURCE[0]}")"
-  for part in states logs; do
+  for part in states flux logs; do
     if output="$(site_node_script "$vm_name" "$directory/_site-node-$part.sh")"; then
       printf 'Node %s:\n%s\n' "$part" "$output"
     else

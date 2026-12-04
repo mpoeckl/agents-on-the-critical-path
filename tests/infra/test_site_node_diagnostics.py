@@ -16,18 +16,18 @@ args="$*"
 case "$args" in
   *"get namespaces"*)
     printf '%s' "${FAKE_NAMESPACES:-}" ;;
-  *"get ocirepositories.source.toolkit.fluxcd.io -A"*)
-    printf 'flux-system OCIRepository/platform ready=False reason=VerificationError\n'
-    printf 'decision-service OCIRepository/release-decision-service ready=True '
-    printf 'reason=Succeeded\n' ;;
-  *"get kustomizations.kustomize.toolkit.fluxcd.io -A"*)
-    printf 'decision-service Kustomization/release-decision-service-workload ready=False '
-    printf 'reason=HealthCheckFailed\n' ;;
+  *"get ocirepositories.source.toolkit.fluxcd.io -A -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/ocirepositories.json" 2>/dev/null || exit 1 ;;
+  *"get helmreleases.helm.toolkit.fluxcd.io -A -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/helmreleases.json" 2>/dev/null || exit 1 ;;
+  *"get kustomizations.kustomize.toolkit.fluxcd.io -A -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/kustomizations.json" 2>/dev/null || exit 1 ;;
   *"get pods -n decision-service -o go-template"*)
     printf 'decision-service-7c9f8d6b5d-x2k4p decision-service false 2\n' ;;
   *"get pods -n decision-service -o jsonpath"*)
     printf 'decision-service decision-service ready=false restarts=2 '
-    printf 'waiting=CrashLoopBackOff last=Error/1\n' ;;
+    printf 'waiting=CrashLoopBackOff last=Error/1 now=\n'
+    printf 'decision-service verifier ready=false restarts=0 waiting= last=/ now=Completed\n' ;;
   *"logs -n decision-service decision-service-7c9f8d6b5d-x2k4p"*"--previous"*)
     printf 'info started\nerror: database login failed\n' ;;
   *"get pods -n flux-system -o go-template"*)
@@ -112,17 +112,81 @@ def test_node_logs_print_masked_error_lines_of_failing_containers(tmp_path: Path
     assert len(output.encode()) < 4096
 
 
-def test_node_states_list_flux_objects_and_application_namespaces(tmp_path: Path) -> None:
+def test_node_states_list_application_namespaces_without_completed_jobs(tmp_path: Path) -> None:
     env = {
         **_node_environment(tmp_path),
         "FAKE_NAMESPACES": "flux-system decision-service kube-system",
     }
     output = _node_script("_site-node-states.sh", env)
-    assert "flux-system OCIRepository/platform ready=False reason=VerificationError" in output
-    assert "release-decision-service-workload ready=False reason=HealthCheckFailed" in output
-    assert "release-decision-service ready=True" not in output
     assert "decision-service decision-service ready=false restarts=2" in output
+    assert "verifier" not in output
+    assert "flux-system helm-controller ready=false restarts=3" in output
     assert len(output.encode()) < 4096
+
+
+def _flux_object(kind: str, namespace: str, name: str, ready: dict[str, str]) -> dict[str, object]:
+    return {
+        "kind": kind,
+        "metadata": {"namespace": namespace, "name": name},
+        "status": {"conditions": [{"type": "Ready", **ready}]},
+    }
+
+
+def test_node_flux_lists_objects_that_are_not_ready_with_masked_messages(tmp_path: Path) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    sources = [
+        _flux_object("OCIRepository", "flux-system", "platform", {"status": "True"}),
+        _flux_object(
+            "OCIRepository",
+            "flux-system",
+            "kyverno",
+            {"status": "False", "reason": "OCIArtifactPullFailed", "message": "pull from 10.1.2.3"},
+        ),
+    ]
+    releases = [
+        _flux_object(
+            "HelmRelease",
+            "kyverno",
+            "kyverno",
+            {
+                "status": "False",
+                "reason": "InstallFailed",
+                "message": "install failed\n\nfor 72f988bf-86f1-41af-91ab-2d7cd011db47",
+            },
+        )
+    ]
+    kustomizations = [
+        _flux_object(
+            "Kustomization",
+            "flux-system",
+            "platform-policies",
+            {"status": "False", "reason": "DependencyNotReady", "message": "waiting"},
+        )
+    ]
+    for name, items in {
+        "ocirepositories": sources,
+        "helmreleases": releases,
+        "kustomizations": kustomizations,
+    }.items():
+        (flux / f"{name}.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+    env = {**_node_environment(tmp_path), "FAKE_FLUX_DIR": str(flux)}
+    output = _node_script("_site-node-flux.sh", env)
+    lines = output.splitlines()
+    assert lines == [
+        "flux-system OCIRepository/kyverno ready=False reason=OCIArtifactPullFailed "
+        "message=pull from <ip>",
+        "kyverno HelmRelease/kyverno ready=False reason=InstallFailed "
+        "message=install failed for <id>",
+        "flux-system Kustomization/platform-policies ready=False reason=DependencyNotReady "
+        "message=waiting",
+    ]
+    assert len(output.encode()) < 4096
+
+
+def test_node_flux_reports_when_every_object_is_ready(tmp_path: Path) -> None:
+    output = _node_script("_site-node-flux.sh", _node_environment(tmp_path))
+    assert output.strip() == "every Flux object is ready"
 
 
 def test_node_logs_show_application_namespaces_before_extension_namespaces(
@@ -176,10 +240,12 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Node states:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node logs:\ncontainers not ready or restarted:\nline" in result.stdout
+    assert "Node flux:\ncontainers not ready or restarted:\nline" in result.stdout
     calls = (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert all("--command-id RunShellScript" in call for call in calls)
     assert any("_site-node-states.sh" in call for call in calls)
+    assert any("_site-node-flux.sh" in call for call in calls)
     assert any("_site-node-logs.sh" in call for call in calls)
 
 
