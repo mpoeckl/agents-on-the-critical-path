@@ -8,8 +8,8 @@ root="${FIRST_BOOT_ROOT:-}"
 source "${root}/opt/critical-path/settings"
 work="${1:?}"
 units=(decision-service workflow-host tool-gateway connector-host action-executor boundary-gateway)
-logins=("${units[@]}" evaluation-runner)
-namespaces=(flux-system kyverno "${logins[@]}" model-serving local-data tier-a-tests release-check)
+logins=("${units[@]}" evaluation-runner log-verifier)
+namespaces=(flux-system kyverno "${units[@]}" evaluation-runner model-serving local-data tier-a-tests release-check)
 
 secret_exists() {
   local namespace="$1" name="$2" found
@@ -87,6 +87,8 @@ if [ -z "$found" ]; then
     found="$(secret_exists "$unit" database)"
     [ -z "$found" ]
   done
+  found="$(secret_exists decision-service ledger-verification-database)"
+  [ -z "$found" ]
   login_args=()
   for unit in "${logins[@]}"; do
     new_password "$work/login-$unit"
@@ -113,6 +115,23 @@ PY
       --from-file="connection-string=$work/connection-string"
   fi
 done
+
+found="$(secret_exists decision-service ledger-verification-database)"
+if [ -z "$found" ]; then
+  read_secret local-data unit-logins log-verifier "$work/password"
+  python3 - "$SITE_SQL_ENDPOINT" "$work/password" "$work/connection-string" <<'PY'
+import sys
+with open(sys.argv[2], encoding="utf-8") as source:
+    password = source.read()
+with open(sys.argv[3], "w", encoding="utf-8") as target:
+    target.write(
+        f"Server={sys.argv[1]};Database=critical_path;UID=log-verifier;"
+        + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
+    )
+PY
+  k3s kubectl -n decision-service create secret generic ledger-verification-database \
+    --from-file="connection-string=$work/connection-string"
+fi
 
 found="$(secret_exists local-data sql-admin)"
 if [ -z "$found" ]; then

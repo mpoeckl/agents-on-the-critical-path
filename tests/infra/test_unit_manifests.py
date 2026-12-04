@@ -188,6 +188,60 @@ def _security(pod: dict[str, Any]) -> None:
         assert set(container["resources"]) == {"requests", "limits"}
 
 
+def test_ledger_verification_job(rendered: dict[str, list[dict[str, Any]]]) -> None:
+    resources = rendered["decision-service"]
+    claim = _object(resources, "PersistentVolumeClaim")
+    assert claim["metadata"]["name"] == "ledger-digests"
+    assert claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+    assert claim["spec"]["storageClassName"] == "${SITE_STORAGE_CLASS}"
+    assert claim["spec"]["resources"]["requests"]["storage"] == "1Gi"
+    cron = _object(resources, "CronJob")["spec"]
+    assert cron["schedule"] == "0 * * * *"
+    assert cron["concurrencyPolicy"] == "Forbid"
+    assert cron["startingDeadlineSeconds"] == 600
+    assert (cron["successfulJobsHistoryLimit"], cron["failedJobsHistoryLimit"]) == (1, 3)
+    job = cron["jobTemplate"]["spec"]
+    assert (job["backoffLimit"], job["activeDeadlineSeconds"], job["ttlSecondsAfterFinished"]) == (
+        0,
+        900,
+        3600,
+    )
+    template = job["template"]
+    assert template["metadata"]["labels"]["critical-path/unit"] == "decision-service"
+    pod = template["spec"]
+    deployment = _object(resources, "Deployment")["spec"]["template"]["spec"]
+    assert pod["serviceAccountName"] == "decision-service"
+    assert pod["nodeSelector"] == deployment["nodeSelector"]
+    _security(pod)
+    container = pod["containers"][0]
+    assert container["command"] == ["python", "-m", "critical_path.decision_log.verification_job"]
+    assert _env(container)["DIGEST_STORE_DIRECTORY"] == "/var/lib/ledger-digests"
+    assert _env(container)["DATABASE_CONNECTION_STRING"] == {
+        "secretKeyRef": {"name": "ledger-verification-database", "key": "connection-string"}
+    }
+    assert all(
+        item["image"] == "${SITE_REGISTRY}/decision-service"
+        for item in pod["initContainers"] + pod["containers"]
+    )
+    quota = next(
+        item["spec"]["hard"]
+        for item in yaml.safe_load_all(
+            (ROOT / "deploy/platform/infrastructure/quotas.yaml").read_text()
+        )
+        if item["metadata"]["namespace"] == "decision-service"
+    )
+
+    def maximum(spec: dict[str, Any], kind: str, field: str) -> float:
+        return max(
+            _quantity(item["resources"][kind][field])
+            for item in spec["initContainers"] + spec["containers"]
+        )
+
+    for kind, field in (("requests", "cpu"), ("requests", "memory"), ("limits", "memory")):
+        total = 2 * maximum(deployment, kind, field) + maximum(pod, kind, field)
+        assert total <= _quantity(quota[f"{kind}.{field}"])
+
+
 def test_units_security_and_quotas(rendered: dict[str, list[dict[str, Any]]]) -> None:
     quotas = {
         obj["metadata"]["namespace"]: obj["spec"]["hard"]
@@ -446,7 +500,7 @@ def test_cloud_database_and_provisioning(rendered: dict[str, list[dict[str, Any]
     with patch.object(Path, "read_text", return_value=cm["data"]["local.json"]):
         spec = load_provisioning_spec(Path("local.json"))
     assert spec.zone == "local" and spec.database == "critical_path" and spec.create_database
-    assert {unit.unit for unit in spec.units} == set(UNITS)
+    assert {unit.unit for unit in spec.units} == set(UNITS) | {"log-verifier"}
     login_volume = next(v for v in job_pod["volumes"] if v["name"] == "unit-logins")
     assert login_volume["secret"]["secretName"] == "unit-logins"
     assert any(

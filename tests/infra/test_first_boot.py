@@ -378,12 +378,18 @@ def test_site_secrets_create_and_resume_without_regenerating(
         "action-executor",
         "boundary-gateway",
         "evaluation-runner",
+        "log-verifier",
     }
     for unit, encoded in logins.items():
         password = base64.b64decode(encoded).decode()
         assert len(password) == 32 and password.isalnum()
         if unit != "evaluation-runner":
-            secret = json.loads((state / f"{unit}_database").read_text())["data"]
+            secret_name = (
+                "decision-service_ledger-verification-database"
+                if unit == "log-verifier"
+                else f"{unit}_database"
+            )
+            secret = json.loads((state / secret_name).read_text())["data"]
             connection = base64.b64decode(secret["connection-string"]).decode()
             assert connection == (
                 f"Server={SETTINGS['SITE_SQL_ENDPOINT']};Database=critical_path;UID={unit};"
@@ -398,7 +404,7 @@ def test_site_secrets_create_and_resume_without_regenerating(
     expected_namespaces = {
         "flux-system",
         "kyverno",
-        *logins,
+        *(unit for unit in logins if unit != "log-verifier"),
         "model-serving",
         "local-data",
         "tier-a-tests",
