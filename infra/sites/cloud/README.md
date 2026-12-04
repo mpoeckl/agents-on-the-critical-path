@@ -59,8 +59,10 @@ two:
    a. updates the stack with the shared cluster configuration and
       `releasesSuspended=true`, and waits up to 25 minutes for only the
       `platform` Flux configuration to report `Compliant`;
-   b. updates the stack with `releasesSuspended=false`, then waits up to 15
-      minutes for every Flux configuration to report `Compliant`.
+   b. updates the stack with `releasesSuspended=false`, then waits for every
+      Flux configuration to report `Compliant`, using the remainder of the
+      40-minute combined Flux wait budget after the platform wait. It gets at
+      least 15 minutes.
    The platform source creates the namespaces and admission policies that
    constrain workloads. Keeping releases suspended until the platform is
    compliant prevents workload objects being applied without those controls.
@@ -71,19 +73,14 @@ two:
    the wait ends early and the command fails. The two waits have a combined
    maximum of 40 minutes.
 
-The command has an 80-minute deployment deadline and prints each phase and its
-elapsed duration. After a failure following stack creation, it has up to 40
-additional minutes for the failure report and cleanup, within the workflow's
-120-minute limit. The expected limits are:
-
-| Phase | Expected duration |
-| --- | --- |
-| Phase one infrastructure deployment | Varies with Azure deployment time. |
-| Arc connection | Up to 30 minutes. |
-| Phase two platform deployment | Varies with Azure deployment time. |
-| Flux platform wait | Up to 25 minutes. |
-| Phase two releases deployment | Varies with Azure deployment time. |
-| Full Flux wait | Up to 15 minutes. |
+The Arc connection wait is limited to 30 minutes. The command has an
+80-minute deployment deadline and prints each phase and its elapsed duration.
+The platform Flux wait is limited to 25 minutes. The release Flux wait gets
+the remainder of the combined 40-minute Flux wait budget, less time used by
+the platform wait, and therefore always gets at least 15 minutes. After a
+failure following stack creation, the failure report and cleanup have up to
+30 additional minutes, leaving time within the workflow's 120-minute limit
+for setup and posting the result.
 
 The two stack updates and both Flux waits, when a release version is supplied,
 are reported separately as `phase two (platform)`, `Flux platform`, `phase two

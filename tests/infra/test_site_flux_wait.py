@@ -213,7 +213,7 @@ def test_failure_summary_names_kinds_and_reasons_without_messages(tmp_path: Path
     assert "registry.example.test" not in result.stdout
 
 
-def test_failure_report_and_cleanup_get_a_fresh_40_minute_deadline() -> None:
+def test_failure_report_and_cleanup_get_a_fresh_30_minute_deadline() -> None:
     script = """
 source "$1"
 SITE_CREATED=true
@@ -229,12 +229,16 @@ printf '%s\\n' "$((CP_DEADLINE - SECONDS))"
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert 2390 <= int(result.stdout.strip()) <= 2400
+    assert 1790 <= int(result.stdout.strip()) <= 1800
 
 
 def test_site_up_fails_when_the_wait_ended_on_a_verification_error() -> None:
     source = (COMMANDS / "site-up.sh").read_text(encoding="utf-8")
     assert "cp_deadline 80" in source
     assert 'cp_wait "Flux platform configuration to become Compliant" 1500' in source
-    assert 'cp_wait "Flux configurations to become Compliant" 900 site_flux_settled' in source
+    assert "release_timeout=$((2400 - duration))" in source
+    assert "(( release_timeout >= 900 )) || release_timeout=900" in source
+    assert (
+        'cp_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled'
+    ) in source
     assert 'if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then' in source

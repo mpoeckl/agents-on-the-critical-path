@@ -74,7 +74,7 @@ main() {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  local run="$1" version="${2:-}" profile="${3:-${CP_SITE_PROFILE:-lean}}" release_json="" stacks deploying issuer started duration rows=""
+  local run="$1" version="${2:-}" profile="${3:-${CP_SITE_PROFILE:-lean}}" release_json="" stacks deploying issuer started duration release_timeout rows=""
   if [ "$version" = lean ] || [ "$version" = gpu ] || [ "$version" = fidelity ]; then
     [ "$#" -eq 2 ] || { echo "A release version cannot follow a profile."; return 1; }
     profile="$version"
@@ -195,6 +195,8 @@ main() {
     fi
     duration=$((SECONDS - started))
     rows+="Flux platform"$'\t'"Compliant"$'\t'"${duration}s"$'\n'
+    release_timeout=$((2400 - duration))
+    (( release_timeout >= 900 )) || release_timeout=900
 
     SITE_PHASE="configure releases (phase two)"
     started="$SECONDS"
@@ -208,7 +210,7 @@ main() {
     SITE_FLUX_VERIFICATION_FAILED=false
     # shellcheck disable=SC2034
     SITE_VERIFICATION_SINCE=""
-    cp_wait "Flux configurations to become Compliant" 900 site_flux_settled || return 1
+    cp_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled || return 1
     if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then
       echo "A Flux source kept failing signature verification, so the wait ended early."
       return 1

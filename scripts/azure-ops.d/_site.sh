@@ -631,7 +631,7 @@ site_on_exit() {
   [ "$status" -ne 0 ] || return 0
   if [ "${SITE_CREATED:-false}" = true ]; then
     # shellcheck disable=SC2034
-    CP_DEADLINE=$((SECONDS + 2400))
+    CP_DEADLINE=$((SECONDS + 1800))
     site_report_failure || true
     site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
   fi
