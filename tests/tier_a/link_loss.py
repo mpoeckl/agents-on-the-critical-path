@@ -99,10 +99,17 @@ def _records(
     auditor: TestUserToken,
     event: str,
     since: datetime,
+    *,
+    inclusive: bool = False,
     **filters: str,
 ) -> list[dict[str, Any]]:
     records = _pages(client, auditor, "/log/records", {"eventType": event, **filters})
-    return [record for record in records if _timestamp(record.get("recordedAt")) > since]
+    result = []
+    for record in records:
+        recorded_at = _timestamp(record.get("recordedAt"))
+        if recorded_at > since or (inclusive and recorded_at == since):
+            result.append(record)
+    return result
 
 
 def _cases(
@@ -147,7 +154,19 @@ def _queue(
 def _reject(client: DecisionClient, approver: TestUserToken, decision_id: str) -> str:
     decision, headers = client.request("GET", f"/decisions/{decision_id}", approver)
     if decision.get("state") != "AwaitingDecision":
-        return "not-awaiting"
+        if decision.get("state") in {"Rejected", "Closed", "Expired", "Escalated"}:
+            return "terminal"
+        if decision.get("state") not in {
+            "Proposed",
+            "Approved",
+            "HandedOff",
+            "CommittedAsApproved",
+            "CommittedWithDeviation",
+            "Conflict",
+            "OutcomeUnknown",
+        }:
+            raise E2EError("invalid-response")
+        raise E2EError("proposal-pending")
     etag = headers.get("ETag") or headers.get("etag")
     if not isinstance(etag, str) or not etag:
         raise E2EError("etag-missing")
@@ -211,8 +230,32 @@ def run(
         if decision_type != "hello-decision":
             raise E2EError("arguments")
         started_text = values.get("LINK_LOSS_STARTED_AT", "")
-        started = _timestamp(started_text) if phase in {"received", "resume", "delivery"} else None
-        closed = _timestamp(values.get("LINK_LOSS_CLOSED_AT", "")) if phase == "resume" else None
+        started = (
+            _timestamp(started_text)
+            if phase in {"received", "resume", "delivery", "restore"}
+            else None
+        )
+        closed = (
+            _timestamp(values.get("LINK_LOSS_CLOSED_AT", ""))
+            if phase in {"resume", "delivery"}
+            else None
+        )
+        ended = _timestamp(values.get("LINK_LOSS_ENDED_AT", "")) if phase == "delivery" else None
+        if phase == "delivery":
+            assert started is not None and closed is not None and ended is not None
+            if not started <= closed < ended:
+                raise E2EError("arguments")
+        received = values.get("LINK_LOSS_RECEIVED", "")
+        restore_seconds = 0
+        restore_until: datetime | None = None
+        if phase == "restore":
+            if received not in {"none", "may"}:
+                raise E2EError("arguments")
+            raw_seconds = values.get("LINK_LOSS_RESTORE_SECONDS", "")
+            if not re.fullmatch(r"[0-9]{1,4}", raw_seconds) or int(raw_seconds) > 7200:
+                raise E2EError("arguments")
+            restore_seconds = int(raw_seconds)
+            restore_until = _timestamp(values.get("LINK_LOSS_RESTORE_UNTIL", ""))
         hold = int(values.get("LINK_LOSS_HOLD_SECONDS", "300"))
         if hold < 0:
             raise E2EError("arguments")
@@ -246,9 +289,52 @@ def run(
             previous = _switch(client, operator, decision_type, False, pause=True)
             emit("pause", **previous)
         elif phase == "restore":
+            assert restore_until is not None
             previous = _switch(client, operator, decision_type, True, pause=False)
             emit("intake", changed=not previous["intake"], intake=True)
-            outcome = _reject(client, approver, decision_id) if decision_id else "no-decision"
+            step = "decision"
+
+            def restore_decision() -> str:
+                assert restore_until is not None
+                if now() >= restore_until:
+                    raise E2EError("timeout")
+                candidate = decision_id
+                if not candidate:
+                    cases = _cases(client, approver, started_text, decision_type)
+                    if not cases:
+                        if received == "none":
+                            return "none"
+                        raise E2EError("proposal-pending")
+                    if len(cases) != 1:
+                        raise E2EError("multiple-cases")
+                    _id(cases[0].get("caseId"), "case")
+                    decisions = cases[0].get("decisions")
+                    if not isinstance(decisions, list):
+                        raise E2EError("case-response-invalid")
+                    if len(decisions) > 1:
+                        raise E2EError("decision-count")
+                    if not decisions:
+                        raise E2EError("proposal-pending")
+                    candidate = _id(decisions[0], "dec")
+                return _reject(client, approver, candidate)
+
+            try:
+                remaining = (restore_until - now()).total_seconds()
+                if remaining <= 0:
+                    raise E2EError("timeout")
+                outcome = _wait(
+                    restore_decision,
+                    duration=min(restore_seconds, int(remaining)),
+                    sleep=sleep,
+                    clock=clock,
+                    pending=("proposal-pending", "not-found"),
+                )
+            except E2EError as error:
+                if error.code == "timeout":
+                    emit("decision", code="timeout", result="timed-out")
+                    emit("phase", code="timeout")
+                    return 1
+                raise
             emit("decision", result=outcome)
         elif phase == "received":
             assert started is not None
@@ -337,7 +423,7 @@ def run(
                 raise E2EError("queue-before-fault")
             target = queued_at + timedelta(seconds=hold)
             while True:
-                sent = _records(client, auditor, "exchange.sent", closed)
+                sent = _records(client, auditor, "exchange.sent", closed, inclusive=True)
                 if sent:
                     emit(step, code="delivered-during-fault", count=len(sent))
                     emit("phase", code="delivered-during-fault")
@@ -348,14 +434,20 @@ def run(
                 sleep(min(30, remaining))
             emit("hold", seconds=max(0, int((now() - queued_at).total_seconds())), count=0)
         elif phase == "delivery":
-            assert started is not None
+            assert started is not None and closed is not None and ended is not None
 
             def find_delivery() -> tuple[dict[str, Any], dict[str, Any]]:
+                sent = _records(client, auditor, "exchange.sent", closed, inclusive=True)
+                if any(_timestamp(record.get("recordedAt")) < ended for record in sent):
+                    raise E2EError("delivered-during-fault")
                 queued = _queue(client, auditor, decision_id, started)
                 correlation = _id(queued.get("correlationId"), "cor")
-                found = _records(
-                    client, auditor, "exchange.sent", started, correlationId=correlation
-                )
+                found = [
+                    record
+                    for record in sent
+                    if record.get("correlationId") == correlation
+                    and _timestamp(record.get("recordedAt")) >= ended
+                ]
                 if not found:
                     raise E2EError("not-found")
                 return queued, found[0]
@@ -368,6 +460,9 @@ def run(
                 raise
             sleep(60)
             sent = _records(client, auditor, "exchange.sent", started)
+            fault_sent = _records(client, auditor, "exchange.sent", closed, inclusive=True)
+            if any(_timestamp(record.get("recordedAt")) < ended for record in fault_sent):
+                raise E2EError("delivered-during-fault")
             ids = [_id(record.get("messageId"), "msg") for record in sent]
             duplicates = sum(count - 1 for count in Counter(ids).values() if count > 1)
             if duplicates:

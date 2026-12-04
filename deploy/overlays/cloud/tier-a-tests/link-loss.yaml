@@ -45,6 +45,14 @@ spec:
               value: ""
             - name: LINK_LOSS_CLOSED_AT
               value: ""
+            - name: LINK_LOSS_ENDED_AT
+              value: ""
+            - name: LINK_LOSS_RECEIVED
+              value: ""
+            - name: LINK_LOSS_RESTORE_SECONDS
+              value: ""
+            - name: LINK_LOSS_RESTORE_UNTIL
+              value: ""
             - name: LINK_LOSS_DECISION_TYPE
               value: hello-decision
             - name: LINK_LOSS_DECISION_ID

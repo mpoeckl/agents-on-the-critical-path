@@ -109,6 +109,10 @@ def execute(
         "SITE_TEST_RUN": "t123abc",
         "LINK_LOSS_STARTED_AT": START.isoformat(),
         "LINK_LOSS_CLOSED_AT": (START + timedelta(seconds=5)).isoformat(),
+        "LINK_LOSS_ENDED_AT": (START + timedelta(seconds=310)).isoformat(),
+        "LINK_LOSS_RECEIVED": "may",
+        "LINK_LOSS_RESTORE_SECONDS": "30",
+        "LINK_LOSS_RESTORE_UNTIL": (START + timedelta(seconds=3600)).isoformat(),
         "LINK_LOSS_DECISION_ID": DECISION if phase == "delivery" else "",
         "LINK_LOSS_HOLD_SECONDS": "300",
         "DECISION_SERVICE_URL": "https://decision.test/api/v1",
@@ -211,35 +215,241 @@ def test_delivery_and_duplicates(monkeypatch: pytest.MonkeyPatch, capsys: Any) -
     assert result == 1 and lines[-1]["code"] == "duplicate-delivery"
 
 
+@pytest.mark.parametrize(
+    ("sent_at", "expected"),
+    [
+        (4, "passed"),
+        (5, "delivered-during-fault"),
+        (309, "delivered-during-fault"),
+        (310, "passed"),
+    ],
+)
+def test_delivery_fault_interval_edges(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, sent_at: int, expected: str
+) -> None:
+    service = Service()
+    early = service.record("exchange.sent", sent_at)
+    early["messageId"] = "msg-1123456789ABCDEFGHJKMNPQRS"
+    early["correlationId"] = "cor-1123456789ABCDEFGHJKMNPQRS"
+    service.sent = [early, service.record("exchange.sent", 320)]
+    result, lines = execute(monkeypatch, capsys, service, "delivery")
+    assert result == (0 if expected == "passed" else 1)
+    assert lines[-1].get("code", "passed") == expected
+
+
+def test_delivery_requires_notification_after_fault(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    service.sent = [service.record("exchange.sent", 4)]
+    result, lines = execute(monkeypatch, capsys, service, "delivery")
+    assert result == 1 and lines[-1]["code"] == "no-delivery"
+
+
+def test_delivery_accepts_notification_at_fault_end(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    service.sent = [service.record("exchange.sent", 310)]
+    result, lines = execute(monkeypatch, capsys, service, "delivery")
+    assert result == 0 and lines[0]["messageId"] == MESSAGE
+
+
+def test_delivery_checks_fault_again_after_confirmation(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    class DelayedRecord(Service):
+        def __init__(self) -> None:
+            super().__init__()
+            self.sent = [self.record("exchange.sent", 320)]
+            self.sent_queries = 0
+
+        def __call__(self, request: Any, **kwargs: Any) -> FakeResponse:
+            if parse_qs(urlsplit(request.full_url).query).get("eventType") == ["exchange.sent"]:
+                self.sent_queries += 1
+                if self.sent_queries == 2:
+                    self.sent.append(self.record("exchange.sent", 5))
+            return super().__call__(request, **kwargs)
+
+    result, lines = execute(monkeypatch, capsys, DelayedRecord(), "delivery")
+    assert result == 1 and lines[-1]["code"] == "delivered-during-fault"
+
+
 @pytest.mark.parametrize("intake", [True, False])
-@pytest.mark.parametrize("decision_state", ["AwaitingDecision", "Closed", None])
+@pytest.mark.parametrize(
+    "decision_state", ["AwaitingDecision", "Closed", "Rejected", "Expired", "Escalated"]
+)
 def test_restore(
-    monkeypatch: pytest.MonkeyPatch, capsys: Any, intake: bool, decision_state: str | None
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, intake: bool, decision_state: str
 ) -> None:
     service = Service()
     service.switches["intake"] = intake
-    service.state = decision_state or "Closed"
+    service.state = decision_state
     result, lines = execute(
         monkeypatch,
         capsys,
         service,
         "restore",
-        LINK_LOSS_DECISION_ID=DECISION if decision_state else "",
+        LINK_LOSS_DECISION_ID=DECISION,
     )
     assert result == 0 and service.switches["intake"]
     assert lines[0]["changed"] is not intake
     assert lines[1]["result"] == (
-        "rejected"
-        if decision_state == "AwaitingDecision"
-        else "not-awaiting"
-        if decision_state
-        else "no-decision"
+        "rejected" if decision_state == "AwaitingDecision" else "terminal"
     )
     assert len(service.rejections) == int(decision_state == "AwaitingDecision")
     if service.rejections:
         body, headers = service.rejections[0]
         assert body["outcome"] == "rejected" and body["version"] == 1
         assert headers["If-match"] and headers["Idempotency-key"]
+
+
+def test_restore_discovers_delayed_case_and_decision(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    class DelayedDecision(Service):
+        def __init__(self) -> None:
+            super().__init__()
+            self.polls = 0
+
+        def __call__(self, request: Any, **kwargs: Any) -> FakeResponse:
+            if urlsplit(request.full_url).path.endswith("/cases"):
+                self.polls += 1
+                if self.polls == 1:
+                    self.cases = []
+                elif self.polls == 2:
+                    self.cases = [
+                        {"caseId": CASE, "decisionType": "hello-decision@1", "decisions": []}
+                    ]
+                else:
+                    self.cases[0]["decisions"] = [DECISION]
+            return super().__call__(request, **kwargs)
+
+    service = DelayedDecision()
+    result, lines = execute(monkeypatch, capsys, service, "restore")
+    assert result == 0 and lines[1]["result"] == "rejected"
+    assert service.polls == 3 and len(service.rejections) == 1
+
+
+def test_restore_discovers_terminal_decision(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    service = Service()
+    service.state = "Escalated"
+    result, lines = execute(monkeypatch, capsys, service, "restore")
+    assert result == 0 and lines[1]["result"] == "terminal" and not service.rejections
+
+
+def test_restore_waits_for_existing_decision_to_become_awaiting(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    class DelayedState(Service):
+        def __init__(self) -> None:
+            super().__init__()
+            self.polls = 0
+
+        def __call__(self, request: Any, **kwargs: Any) -> FakeResponse:
+            if urlsplit(request.full_url).path.endswith(f"/decisions/{DECISION}"):
+                self.polls += 1
+                self.state = "Proposed" if self.polls == 1 else "AwaitingDecision"
+            return super().__call__(request, **kwargs)
+
+    service = DelayedState()
+    result, lines = execute(monkeypatch, capsys, service, "restore", LINK_LOSS_DECISION_ID=DECISION)
+    assert result == 0 and lines[1]["result"] == "rejected" and service.polls == 2
+
+
+def test_restore_none_only_when_no_message_received(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    service.cases = []
+    result, lines = execute(monkeypatch, capsys, service, "restore", LINK_LOSS_RECEIVED="none")
+    assert result == 0 and lines[1]["result"] == "none"
+    result, lines = execute(monkeypatch, capsys, service, "restore", LINK_LOSS_RECEIVED="may")
+    assert result == 1 and lines[-2]["result"] == "timed-out" and lines[-1]["code"] == "timeout"
+    service.cases = [{"caseId": CASE, "decisionType": "hello-decision@1", "decisions": []}]
+    result, lines = execute(monkeypatch, capsys, service, "restore", LINK_LOSS_RECEIVED="none")
+    assert result == 1 and lines[-2]["result"] == "timed-out"
+
+
+def test_restore_cutoff_bounds_wait_after_admission_delay(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    service.cases = []
+    result, lines = execute(
+        monkeypatch,
+        capsys,
+        service,
+        "restore",
+        LINK_LOSS_RESTORE_SECONDS="7200",
+        LINK_LOSS_RESTORE_UNTIL=(START + timedelta(seconds=15)).isoformat(),
+    )
+    assert result == 1 and lines[-2]["result"] == "timed-out"
+    assert len([path for _, path, _ in service.requests if path.endswith("/cases")]) == 1
+
+
+def test_restore_expired_cutoff_still_restores_intake(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    service.switches["intake"] = False
+    result, lines = execute(
+        monkeypatch,
+        capsys,
+        service,
+        "restore",
+        LINK_LOSS_RECEIVED="none",
+        LINK_LOSS_RESTORE_UNTIL=(START + timedelta(seconds=10)).isoformat(),
+    )
+    assert result == 1 and service.switches["intake"]
+    assert lines[-2]["result"] == "timed-out" and lines[-1]["code"] == "timeout"
+    assert not any(path.endswith("/cases") for _, path, _ in service.requests)
+
+
+def test_restore_cutoff_accounts_for_intake_request(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    clock = FakeClock()
+    service = Service()
+    monkeypatch.setattr("ssl.create_default_context", lambda **_kwargs: object())
+
+    def delayed_open(request: Any, **kwargs: Any) -> FakeResponse:
+        if urlsplit(request.full_url).path.endswith("/decision-types/hello-decision"):
+            clock.sleep(20)
+        return service(request, **kwargs)
+
+    result = link_loss.run(
+        "restore",
+        {
+            "SITE_TEST_RUN": "t123abc",
+            "LINK_LOSS_STARTED_AT": START.isoformat(),
+            "LINK_LOSS_RECEIVED": "may",
+            "LINK_LOSS_RESTORE_SECONDS": "7200",
+            "LINK_LOSS_RESTORE_UNTIL": (START + timedelta(seconds=15)).isoformat(),
+            "DECISION_SERVICE_URL": "https://decision.test/api/v1",
+            "TIER_A_CA_FILE": "test-ca",
+        },
+        opener=delayed_open,
+        sleep=clock.sleep,
+        clock=clock.now,
+        now=lambda: START + timedelta(seconds=clock.now()),
+        token_minter=lambda _key, **kwargs: kwargs["roles"][0],
+    )
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert result == 1 and lines[-2]["result"] == "timed-out"
+    assert not any(path.endswith("/cases") for _, path, _ in service.requests)
+
+
+@pytest.mark.parametrize("seconds", ["", "-1", "7201", "secret-content"])
+def test_restore_rejects_invalid_wait(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, seconds: str
+) -> None:
+    result, lines = execute(
+        monkeypatch, capsys, Service(), "restore", LINK_LOSS_RESTORE_SECONDS=seconds
+    )
+    assert result == 1 and lines[-1]["code"] == "arguments"
+    if seconds:
+        assert seconds not in json.dumps(lines)
 
 
 def test_error_content_not_printed(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
