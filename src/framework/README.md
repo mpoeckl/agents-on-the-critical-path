@@ -53,6 +53,14 @@ receive from `forward/traces-export`, `forward/logs-export` and
 `receivers.otlp.protocols.http.tls`. It must not redefine any other generated
 component. `check_zone_file` checks this contract.
 
+Run `python -m critical_path.telemetry.canary` to probe both the service filter
+and collector. The probe requires `DEPLOYMENT_ENVIRONMENT` to be exactly
+`tier-a` or `inner-loop`; it accepts `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`TELEMETRY_ALLOWLIST_PATH`, `DEPLOYMENT_ZONE`, and optional canary token and run
+identifiers through `CANARY_TOKEN`, `CANARY_LIBRARY_RUN_ID` and
+`CANARY_RAW_RUN_ID`. The token is printed to standard output and error for
+console collection checks. It is generated when `CANARY_TOKEN` is not supplied.
+
 ## Configuration
 
 `critical_path.core.configuration` loads configuration YAML with strict parsing
