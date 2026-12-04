@@ -8,6 +8,7 @@ set -u
 k3s kubectl get ocirepositories.source.toolkit.fluxcd.io -A -o json 2>/dev/null |
   python3 -c '
 import base64
+import ipaddress
 import json
 import re
 import subprocess
@@ -53,6 +54,18 @@ def curl(config, url, *options):
     return run(["curl", "--silent", "--max-time", "15", "--config", "-", *options, url], config)
 
 
+def address_class(text):
+    try:
+        return "private" if ipaddress.ip_address(text.strip()).is_private else "public"
+    except ValueError:
+        return "unknown"
+
+
+def answer(text):
+    body, _, tail = (text or "").rpartition("\n")
+    return body, tail
+
+
 def registry_state(host, repository, digest, auth):
     try:
         user = base64.b64decode(auth, validate=True).decode()
@@ -61,10 +74,20 @@ def registry_state(host, repository, digest, auth):
     token_url = "https://{0}/oauth2/token?service={0}&scope=repository:{1}:pull".format(
         host, repository
     )
+    body, tail = answer(
+        curl(
+            "user = " + quoted(user) + "\n",
+            token_url,
+            "--write-out",
+            "\\n%{http_code} %{remote_ip}",
+        )
+    )
+    code, _, address = tail.partition(" ")
+    state = "registry address {} token={}".format(address_class(address), code or "000")
     try:
-        token = json.loads(curl("user = " + quoted(user) + "\n", token_url) or "")["access_token"]
+        token = json.loads(body)["access_token"]
     except (ValueError, KeyError, TypeError):
-        return "registry token unavailable"
+        return state
     bearer = "header = " + quoted("Authorization: Bearer " + token) + "\n"
     manifest = "header = " + quoted(
         "Accept: application/vnd.oci.image.manifest.v1+json, "
@@ -72,22 +95,41 @@ def registry_state(host, repository, digest, auth):
     ) + "\n"
     index = "header = " + quoted("Accept: application/vnd.oci.image.index.v1+json") + "\n"
     base = "https://{}/v2/{}".format(host, repository)
-    classic = curl(
-        bearer + manifest,
-        "{}/manifests/sha256-{}.sig".format(base, digest.split(":", 1)[1]),
-        "--head", "--output", "/dev/null", "--write-out", "%{http_code}",
+    body, classic = answer(
+        curl(
+            bearer + manifest,
+            "{}/manifests/sha256-{}.sig".format(base, digest.split(":", 1)[1]),
+            "--write-out",
+            "\\n%{http_code}",
+        )
     )
-    answer = curl(
-        bearer + index, "{}/referrers/{}".format(base, digest), "--write-out", "\\n%{http_code}"
+    payload = "none"
+    if classic == "200":
+        try:
+            layer = json.loads(body)["layers"][0]["digest"]
+            payload = curl(
+                bearer,
+                "{}/blobs/{}".format(base, layer),
+                "--location",
+                "--output",
+                "/dev/null",
+                "--write-out",
+                "%{http_code}",
+            ) or "000"
+        except (ValueError, KeyError, IndexError, TypeError):
+            payload = "unreadable"
+    body, code = answer(
+        curl(bearer + index, "{}/referrers/{}".format(base, digest), "--write-out", "\\n%{http_code}")
     )
-    body, _, code = (answer or "").rpartition("\n")
     try:
         manifests = json.loads(body)["manifests"] if code == "200" else None
         types = sorted({str(item.get("artifactType") or "none") for item in manifests})
         referrers = "referrers={} types={}".format(len(manifests), ",".join(types)[:160])
     except (ValueError, KeyError, AttributeError, TypeError):
-        referrers = "referrers={}".format(code or "unavailable")
-    return "classic signature={} {}".format(classic or "unavailable", referrers)
+        referrers = "referrers={}".format(code or "000")
+    return "{} classic signature={} payload={} {}".format(
+        state, classic or "000", payload, referrers
+    )
 
 
 try:
