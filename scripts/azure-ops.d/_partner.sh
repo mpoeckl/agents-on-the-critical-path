@@ -294,7 +294,7 @@ cp_partner_screening_checks() {
         "$response" 2>/dev/null || printf 'unavailable')"
     fi
     injected_detail="status HTTP $code, $value, $responder"
-    # The held status and both screening audit records commit in one transaction.
+    # A held status commits with a screening record; a detected attack also records injection.
     if [ "$value" = held ]; then held=true; break; fi
     if [ "$value" = accepted ] || [ "$value" = rejected ]; then break; fi
     remaining=$((deadline - SECONDS))
