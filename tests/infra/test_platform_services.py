@@ -351,6 +351,9 @@ case "$1 $2 $3" in
   "acr token credential")
     printf '{"passwords":[{"name":"password1","value":"%s"}]}\\n' "$AZ_GENERATED_PASSWORD"
     ;;
+  "acr token show")
+    printf '{"name":"site-pull","credentials":{"passwords":%s}}\\n' "$AZ_TOKEN_PASSWORDS"
+    ;;
   "rest "*)
     path="${body#@}"
     printf '%s\\n' "$(stat -c '%a' "$path")" > "$AZ_FILE_MODE"
@@ -407,6 +410,7 @@ print(json.dumps({"parametersJson": json.dumps(parameters)}))
         "AZ_SECRET_STATE": "",
         "AZ_SECRET_EXPIRY": "",
         "AZ_GENERATED_PASSWORD": PASSWORD,
+        "AZ_TOKEN_PASSWORDS": '[{"name":"password1","expiry":"2027-01-02T00:00:00Z"}]',
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "AZURE_CLIENT_ID": "pipeline-client-id",
@@ -418,17 +422,20 @@ print(json.dumps({"parametersJson": json.dumps(parameters)}))
 
 
 @pytest.mark.parametrize(
-    ("secret_state", "expiry_offset", "expected_status", "generate"),
+    ("secret_state", "expiry_offset", "token_passwords", "expected_status", "generate"),
     [
-        ("missing", 0, "created", True),
-        ("exists", 5 * 24 * 60 * 60, "renewed", True),
-        ("exists", 15 * 24 * 60 * 60, "current", False),
+        ("missing", 0, "[]", "created", True),
+        ("exists", 5 * 24 * 60 * 60, None, "renewed", True),
+        ("exists", 15 * 24 * 60 * 60, None, "current", False),
+        ("exists", 15 * 24 * 60 * 60, "[]", "regenerated", True),
+        ("exists", 15 * 24 * 60 * 60, "null", "regenerated", True),
     ],
 )
 def test_platform_up_manages_pull_token_password_safely(
     tmp_path: Path,
     secret_state: str,
     expiry_offset: int,
+    token_passwords: str | None,
     expected_status: str,
     generate: bool,
 ) -> None:
@@ -440,6 +447,8 @@ def test_platform_up_manages_pull_token_password_safely(
             "AZ_SECRET_EXPIRY": str(expiry) if secret_state != "missing" else "",
         }
     )
+    if token_passwords is not None:
+        env["AZ_TOKEN_PASSWORDS"] = token_passwords
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/azure-ops.d/platform-up.sh")],
         capture_output=True,

@@ -79,12 +79,21 @@ ensure_pull_token_password() {
   local outputs="$1" registry_login_server key_vault_id token_name secret_resource_id
   local secret_details secret_exists current_expiry now_epoch renewal_threshold
   local secret_state expiry_epoch expiry_date credentials_file password_file body_file
+  local token_details token_passwords
   registry_login_server="$(jq -er '.registryLoginServer.value | strings' <<<"$outputs")"
   key_vault_id="$(jq -er '.keyVaultId.value | strings' <<<"$outputs")"
   token_name="$(jq -er '.pullTokenName.value | strings' <<<"$outputs")"
   secret_resource_id="${key_vault_id}/secrets/registry-pull-password"
   now_epoch="$(date -u +%s)"
   renewal_threshold=$((now_epoch + 10 * 24 * 60 * 60))
+
+  # Every stack update deploys the token again, and Azure Container Registry removes the
+  # passwords of a token that is deployed again, so the stored password may no longer exist.
+  token_details="$(az acr token show --name "$token_name" \
+    --registry "${registry_login_server%%.*}" --resource-group "$RG_PLATFORM" \
+    --output json --only-show-errors)" || cp_fail "Could not read the site pull token."
+  token_passwords="$(jq -r '[.credentials.passwords[]? | select(.name == "password1")] | length' \
+    <<<"$token_details")" || cp_fail "Could not read the site pull token."
 
   if secret_details="$(az resource show --ids "$secret_resource_id" \
     --api-version 2023-07-01 --query '{name:name,expiry:properties.attributes.exp}' \
@@ -99,14 +108,16 @@ ensure_pull_token_password() {
   fi
 
   if [ -n "$secret_exists" ] && [[ "$current_expiry" =~ ^[0-9]+$ ]] &&
-    (( current_expiry > renewal_threshold )); then
+    (( current_expiry > renewal_threshold )) && [ "$token_passwords" = 1 ]; then
     secret_state="current"
     expiry_epoch="$current_expiry"
   else
-    if [ -n "$secret_exists" ]; then
-      secret_state="renewed"
-    else
+    if [ -z "$secret_exists" ]; then
       secret_state="created"
+    elif [ "$token_passwords" != 1 ]; then
+      secret_state="regenerated"
+    else
+      secret_state="renewed"
     fi
     expiry_epoch="$(date -u -d '+30 days' +%s)"
     expiry_date="$(date -u -d "@$expiry_epoch" '+%Y-%m-%dT%H:%M:%SZ')"
