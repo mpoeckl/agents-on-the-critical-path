@@ -9,7 +9,7 @@ source_json="$(k3s kubectl get ocirepository release-release-check -n release-ch
 kustomization_json="$(k3s kubectl get kustomization release-release-check-workload -n release-check -o json 2>/dev/null || printf '{}')"
 marker_json="$(k3s kubectl get configmap release-marker -n release-check -o json 2>/dev/null || printf '{}')"
 pod_json="$(k3s kubectl get pod admission-probe -n release-check -o json 2>/dev/null || printf '{}')"
-policy_json="$(k3s kubectl get clusterpolicy restrict-unit-images -o json 2>/dev/null || printf '{}')"
+policy_json="$(k3s kubectl get validatingpolicies.policies.kyverno.io restrict-unit-images -o json 2>/dev/null || printf '{}')"
 
 python3 - "$source_json" "$kustomization_json" "$marker_json" "$pod_json" "$policy_json" <<'PY'
 import json
@@ -27,15 +27,19 @@ verified_condition = next(
 )
 message = ready.get("message")
 message = message.lower() if isinstance(message, str) else ""
-if "admission webhook" in message and "restrict-unit-images" in message:
+if "admission webhook" in message and "policy restrict-unit-images failed" in message:
     reason = "admission-refused"
-elif "forbidden" in message and "clusterpolicies" in message:
+elif "forbidden" in message and "validatingpolicies" in message:
     reason = "forbidden"
 else:
     reason = "other"
 
 metadata = pod.get("metadata") or {}
 policy_metadata = policy.get("metadata") or {}
+actions = (policy.get("spec") or {}).get("validationActions")
+policy_action = ",".join(actions) if isinstance(actions, list) and all(
+    isinstance(action, str) for action in actions
+) else None
 result = {
     "marker": (marker.get("data") or {}).get("version"),
     "applied": (kustomization.get("status") or {}).get("lastAppliedRevision"),
@@ -43,7 +47,7 @@ result = {
     "reason": reason,
     "verified": verified_condition.get("status"),
     "podExists": metadata.get("name") == "admission-probe",
-    "policyAction": (policy.get("spec") or {}).get("validationFailureAction"),
+    "policyAction": policy_action,
     "policyGeneration": policy_metadata.get("generation"),
 }
 print(json.dumps(result, separators=(",", ":")))

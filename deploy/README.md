@@ -70,7 +70,11 @@ Flux to replace the completed job when its immutable pod template changes; an
 unchanged job is not guaranteed to run again. The release build must arrange
 for a template change when provisioning needs to run again. The SQL
 configuration forces TLS 1.2 and encryption. SQL Server certificate renewal
-may require a SQL pod restart.
+may require a SQL pod restart. The SQL Server container drops every capability
+except `NET_BIND_SERVICE`: the `sqlservr` binary carries that file capability
+and cannot start without it
+([mssql-docker issue 769](https://github.com/microsoft/mssql-docker/issues/769));
+the restricted Pod Security Standard permits exactly this addition.
 The cloud `local-data-external` overlay contains only the provisioning job and
 its configuration, without the SQL Server container. Fidelity selects it for
 the external SQL Server.

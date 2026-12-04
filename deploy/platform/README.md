@@ -128,33 +128,46 @@ secret for its CA `local-ca` issuer.
 
 ## Admission
 
-The four Kyverno `ClusterPolicy` resources implement section 9.7 of the
-security architecture. `verify-release-images` requires a cosign signature and
-digest for images in the site registry. `restrict-unit-images` also requires
+The four Kyverno CEL policies implement section 9.7 of the security
+architecture. The `ImageValidatingPolicy` `verify-release-images` requires a
+cosign signature and digest for images in the site registry. The
+`ValidatingPolicy` `restrict-unit-images` also requires
 each image repository to match the namespace's `critical-path/unit` label or
 the comma-separated `critical-path/images` annotation. The cloud `local-data`
 and `model-serving` namespaces declare their approved SQL Server and model
 server repositories in that annotation, mirrored like every third-party image
 under `thirdparty/`; `local-data` also admits the `decision-service` image,
 which runs its database provisioning job (every service image carries the
-migrations). `restrict-pod-privileges` requires
+migrations). The `ValidatingPolicy` `restrict-pod-privileges` requires
 `automountServiceAccountToken: false` and refuses privileged containers, host
-namespaces and `hostPath` volumes. `protect-platform-objects` refuses changes
+namespaces and `hostPath` volumes. The `ValidatingPolicy`
+`protect-platform-objects` refuses changes
 to roles, role bindings, network policies, quotas and limit ranges by workload
 identities.
 
-The `release-trust-root` Secret is generated without a name suffix from
-`policies/admission/release-public-key.pem`. The checked-in key is a test
-placeholder with no matching release signing key. The platform artefact build
-replaces it with the environment's release public key before rendering, so the
-trust root is included in the signed platform source. Policy webhook failures
-are set to `Fail` for application namespaces.
+The `release-trust-root` ConfigMap is generated without a name suffix from
+`policies/admission/release-public-key.pem`, and kustomize renders its key into
+the image policy. The checked-in key is a test placeholder with no matching
+release signing key. The platform artefact build replaces it with the
+environment's release public key before rendering, so the trust root is
+included in the signed platform source without a runtime read. The image
+policy uses the `registry-pull` Secret in the `kyverno` namespace. Cloud first
+boot creates it; on Azure Local the operator must provide it there.
+Policy webhook failures are set to `Fail` for application namespaces. The
+image verification webhook timeout is 30 seconds to allow two registry reads
+for an image and its signature.
+
+The three pod policies also generate rules for the pod templates of
+Deployments, DaemonSets, ReplicaSets, StatefulSets, Jobs and CronJobs. The
+pod policies also match updates to the ephemeral containers subresource.
+The protected-object policy applies only to its listed resources, not pod
+controllers.
 
 The release image policy verifies signatures made with a static public key.
-Its `rekor.ignoreTlog` and `ctlog.ignoreSCT` settings allow signatures that
+Its `ctlog.insecureIgnoreTlog` and `ctlog.insecureIgnoreSCT` settings allow signatures that
 were not uploaded to public transparency logs. These Kyverno settings are
 documented in its
-[Sigstore image verification reference](https://kyverno.io/docs/policy-types/cluster-policy/verify-images/sigstore/).
+[ImageValidatingPolicy reference](https://kyverno.io/docs/policy-types/image-validating-policy/).
 The static-key Flux verification of the platform and workload OCI sources does
 not use Rekor or CT logs; see the
 [Flux OCIRepository verification reference](https://fluxcd.io/flux/components/source/ocirepositories/#verification).

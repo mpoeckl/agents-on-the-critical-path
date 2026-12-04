@@ -80,7 +80,7 @@ admission_wait_policy_refusal() {
     if admission_probe; then
       if jq -e --arg marker "$ADMISSION_MARKER" \
         --argjson generation "$ADMISSION_POLICY_GENERATION" '
-        .marker != $marker or .podExists or .policyAction != "Enforce" or
+        .marker != $marker or .podExists or .policyAction != "Deny" or
         .policyGeneration != $generation
       ' <<<"$ADMISSION_PROBE" >/dev/null; then
         echo "The admission policy probe changed protected state."
@@ -112,7 +112,7 @@ admission_wait_restored() {
       jq -e --arg marker "$ADMISSION_MARKER" \
         --argjson generation "$ADMISSION_POLICY_GENERATION" '
         .marker == $marker and .ready == "True" and .verified == "True" and
-        .podExists == false and .policyAction == "Enforce" and
+        .podExists == false and .policyAction == "Deny" and
         .policyGeneration == $generation
       ' <<<"$ADMISSION_PROBE" >/dev/null; then
       return 0
@@ -224,7 +224,7 @@ main() {
     echo "The admission policy state is unavailable."
     return 1
   }
-  jq -e '.policyAction == "Enforce"' <<<"$ADMISSION_PROBE" >/dev/null || {
+  jq -e '.policyAction == "Deny"' <<<"$ADMISSION_PROBE" >/dev/null || {
     echo "The admission policy is not enforcing."
     return 1
   }

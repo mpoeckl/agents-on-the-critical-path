@@ -22,7 +22,12 @@ def _executable(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
-def test_release_admission_probe_reports_only_allowlisted_status(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("actions", "expected"), [(["Deny"], "Deny"), (["Deny", "Audit"], "Deny,Audit"), (None, None)]
+)
+def test_release_admission_probe_reports_only_allowlisted_status(
+    tmp_path: Path, actions: list[str] | None, expected: str | None
+) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     _executable(
@@ -53,9 +58,9 @@ def test_release_admission_probe_reports_only_allowlisted_status(tmp_path: Path)
                 },
                 "configmap": {"data": {"version": "0123456-42"}},
                 "pod": {},
-                "clusterpolicy": {
+                "validatingpolicies.policies.kyverno.io": {
                     "metadata": {"generation": 7},
-                    "spec": {"validationFailureAction": "Enforce"},
+                    "spec": {"validationActions": json.loads(os.environ["PROBE_ACTIONS"])},
                 },
             }
             if name == "pod" and os.environ.get("PROBE_POD_EXISTS") == "1":
@@ -66,9 +71,10 @@ def test_release_admission_probe_reports_only_allowlisted_status(tmp_path: Path)
     )
     env = os.environ | {
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "PROBE_ACTIONS": json.dumps(actions),
         "PROBE_MESSAGE": (
-            'admission webhook "validate.kyverno.svc-fail" denied the request: '
-            "policy restrict-unit-images failed validation"
+            'admission webhook "vpol.validate.kyverno.svc-fail" denied the request: '
+            "Policy restrict-unit-images failed: Images must be digest-pinned."
         ),
     }
     result = subprocess.run(  # noqa: S603
@@ -88,7 +94,7 @@ def test_release_admission_probe_reports_only_allowlisted_status(tmp_path: Path)
         "reason": "admission-refused",
         "verified": "True",
         "podExists": False,
-        "policyAction": "Enforce",
+        "policyAction": expected,
         "policyGeneration": 7,
     }
     assert "admission webhook" not in result.stdout
@@ -99,10 +105,15 @@ def test_release_admission_probe_reports_only_allowlisted_status(tmp_path: Path)
     ("message", "reason"),
     [
         (
-            'clusterpolicies.kyverno.io "restrict-unit-images" is forbidden: '
+            'validatingpolicies.policies.kyverno.io "restrict-unit-images" is forbidden: '
             'User "system:serviceaccount:release-check:flux-applier" cannot patch resource '
-            '"clusterpolicies" at the cluster scope',
+            '"validatingpolicies" at the cluster scope',
             "forbidden",
+        ),
+        (
+            'admission webhook "vpol.validate.kyverno.svc-fail" denied the request: '
+            "Policy another-policy failed: restrict-unit-images",
+            "other",
         ),
         ("reconciliation failed: another failure", "other"),
     ],
@@ -289,7 +300,7 @@ def _command_environment(
                         "reason": "other",
                         "verified": "True",
                         "podExists": False,
-                        "policyAction": "Enforce",
+                        "policyAction": "Deny",
                         "policyGeneration": 7,
                     }
                     if tag and tag.endswith("-admission-image"):
@@ -380,7 +391,7 @@ def test_release_admission_check_overrides_each_probe_and_restores(
     assert "| other unit's image refused | Refused |" in result.stdout
     assert "| admission policy change refused | Refused |" in result.stdout
     assert "| configuration restored | Restored |" in result.stdout
-    for internal_message in ("admission webhook", "clusterpolicies", "forbidden", "Flux"):
+    for internal_message in ("admission webhook", "validatingpolicies", "forbidden", "Flux"):
         assert internal_message not in result.stdout
     assert json.loads(state_path.read_text())["updates"] == [
         {"release-check": {"tag": f"{VERSION}-admission-image"}},

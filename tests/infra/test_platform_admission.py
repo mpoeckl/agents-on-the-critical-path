@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import base64
 import re
+import shutil
 import subprocess  # noqa: S404
 from pathlib import Path
 from typing import Any
@@ -80,71 +80,152 @@ def by_kind(resources: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
 
 
 def test_four_admission_policies_match_every_application_namespace(
-    cloud: list[dict[str, Any]],
+    cloud: list[dict[str, Any]], azure_local: list[dict[str, Any]]
 ) -> None:
-    namespaces = [
-        resource
-        for resource in by_kind(cloud, "Namespace")
-        if "critical-path/unit" in resource["metadata"].get("labels", {})
-    ]
-    policies = {policy["metadata"]["name"]: policy for policy in by_kind(cloud, "ClusterPolicy")}
-    assert set(policies) == {
-        "verify-release-images",
-        "restrict-unit-images",
-        "restrict-pod-privileges",
-        "protect-platform-objects",
-    }
-
-    for policy in policies.values():
-        assert policy["spec"]["validationFailureAction"] == "Enforce"
-        assert policy["spec"]["webhookConfiguration"]["failurePolicy"] == "Fail"
-        selectors = [
-            entry["resources"]["namespaceSelector"]
-            for rule in policy["spec"]["rules"]
-            for entry in rule["match"]["any"]
+    for resources in (cloud, azure_local):
+        namespaces = [
+            resource
+            for resource in by_kind(resources, "Namespace")
+            if "critical-path/unit" in resource["metadata"].get("labels", {})
         ]
-        assert selectors
-        for namespace in namespaces:
-            labels = namespace["metadata"]["labels"]
-            assert any(
-                selector["matchLabels"]["app.kubernetes.io/part-of"] == "critical-path"
-                and "critical-path/unit" in labels
-                and all(
-                    labels.get(expression["key"]) is not None
-                    for expression in selector.get("matchExpressions", [])
-                    if expression["operator"] == "Exists"
+        policies = {
+            policy["metadata"]["name"]: policy
+            for policy in resources
+            if policy["apiVersion"] == "policies.kyverno.io/v1"
+        }
+        assert {name: policy["kind"] for name, policy in policies.items()} == {
+            "verify-release-images": "ImageValidatingPolicy",
+            "restrict-unit-images": "ValidatingPolicy",
+            "restrict-pod-privileges": "ValidatingPolicy",
+            "protect-platform-objects": "ValidatingPolicy",
+        }
+        assert not any(
+            resource["apiVersion"].split("/", 1)[0] == "kyverno.io" for resource in resources
+        )
+        for policy in policies.values():
+            spec = policy["spec"]
+            assert spec["validationActions"] == ["Deny"]
+            assert spec["failurePolicy"] == "Fail"
+            assert spec["evaluation"]["background"]["enabled"] is False
+            selector = spec["matchConstraints"]["namespaceSelector"]
+            assert selector == {
+                "matchLabels": {"app.kubernetes.io/part-of": "critical-path"},
+                "matchExpressions": [{"key": "critical-path/unit", "operator": "Exists"}],
+            }
+            for namespace in namespaces:
+                assert namespace["metadata"]["labels"]["app.kubernetes.io/part-of"] == (
+                    "critical-path"
                 )
-                for selector in selectors
-            )
+            if policy["metadata"]["name"] != "protect-platform-objects":
+                assert spec["autogen"]["podControllers"]["controllers"] == [
+                    "deployments",
+                    "daemonsets",
+                    "replicasets",
+                    "statefulsets",
+                    "jobs",
+                    "cronjobs",
+                ]
+                assert spec["matchConstraints"]["resourceRules"] == [
+                    {
+                        "apiGroups": [""],
+                        "apiVersions": ["v1"],
+                        "operations": ["CREATE", "UPDATE"],
+                        "resources": ["pods", "pods/ephemeralcontainers"],
+                    }
+                ]
 
 
-def test_release_trust_root_is_generated_and_used(cloud: list[dict[str, Any]]) -> None:
-    secret = next(
-        secret
-        for secret in by_kind(cloud, "Secret")
-        if secret["metadata"]["name"] == "release-trust-root"
-    )
-    assert secret["metadata"]["namespace"] == "kyverno"
-    public_key = base64.b64decode(secret["data"]["cosign.pub"])
-    assert public_key == (PLATFORM / "policies/admission/release-public-key.pem").read_bytes()
+def test_release_trust_root_is_generated_and_used(
+    cloud: list[dict[str, Any]], azure_local: list[dict[str, Any]]
+) -> None:
+    public_key = (PLATFORM / "policies/admission/release-public-key.pem").read_text()
+    for resources in (cloud, azure_local):
+        configmap = next(
+            item
+            for item in by_kind(resources, "ConfigMap")
+            if item["metadata"]["name"] == "release-trust-root"
+        )
+        assert configmap["metadata"]["namespace"] == "kyverno"
+        assert configmap["data"]["cosign.pub"] == public_key
+        spec = by_kind(resources, "ImageValidatingPolicy")[0]["spec"]
+        assert spec["matchImageReferences"] == [{"glob": "${SITE_REGISTRY}/*"}]
+        assert spec["validationConfigurations"] == {
+            "required": True,
+            "verifyDigest": True,
+            "mutateDigest": False,
+        }
+        assert spec["credentials"] == {"secrets": ["registry-pull"]}
+        assert spec["webhookConfiguration"] == {"timeoutSeconds": 30}
+        assert spec["attestors"] == [
+            {
+                "name": "release",
+                "cosign": {
+                    "key": {"data": public_key},
+                    "ctlog": {"insecureIgnoreTlog": True, "insecureIgnoreSCT": True},
+                },
+            }
+        ]
+        assert spec["variables"] == [
+            {
+                "name": "allImages",
+                "expression": (
+                    "images.?containers.orValue([]) + images.?initContainers.orValue([]) + "
+                    "images.?ephemeralContainers.orValue([])"
+                ),
+            }
+        ]
+        assert spec["validations"][0]["expression"] == (
+            "variables.allImages.map(image, "
+            "verifyImageSignatures(image, [attestors.release])).all(e, e > 0)"
+        )
 
-    policy = next(
-        policy
-        for policy in by_kind(cloud, "ClusterPolicy")
-        if policy["metadata"]["name"] == "verify-release-images"
+
+@pytest.mark.parametrize("group", ["containers", "initContainers", "ephemeralContainers"])
+@pytest.mark.parametrize("verified", [True, False])
+def test_image_policy_evaluates_each_container_group(
+    cloud: list[dict[str, Any]], tmp_path: Path, group: str, verified: bool
+) -> None:
+    kyverno = shutil.which("kyverno")
+    if not kyverno:
+        pytest.skip("Kyverno CLI is required to evaluate CEL")
+    policy = yaml.safe_load(yaml.safe_dump(by_kind(cloud, "ImageValidatingPolicy")[0]))
+    spec = policy["spec"]
+    spec["matchConstraints"].pop("namespaceSelector")
+    spec["matchImageReferences"] = [{"glob": "example.com/*"}]
+    spec["validationConfigurations"] = {
+        "required": False,
+        "verifyDigest": False,
+        "mutateDigest": False,
+    }
+    spec.pop("credentials")
+    spec["validations"][0]["expression"] = spec["validations"][0]["expression"].replace(
+        "verifyImageSignatures(image, [attestors.release])",
+        '(image.endsWith("/signed") ? 1 : 0)',
     )
-    verification = policy["spec"]["rules"][0]["verifyImages"][0]
-    assert verification["imageReferences"] == ["${SITE_REGISTRY}/*"]
-    assert verification["required"] is True
-    assert verification["verifyDigest"] is True
-    assert verification["imageRegistryCredentials"] == {"secrets": ["registry-pull"]}
-    assert (
-        verification["attestors"][0]["entries"][0]["keys"]["publicKeys"]
-        == "k8s://kyverno/release-trust-root"
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": "sample", "namespace": "test"},
+        "spec": {"containers": [{"name": "app", "image": "example.com/signed"}]},
+    }
+    image = {"name": "test", "image": f"example.com/{'signed' if verified else 'unverified'}"}
+    if group == "containers":
+        pod["spec"]["containers"] = [image]
+    else:
+        pod["spec"][group] = [image]
+    policy_path, pod_path = tmp_path / "policy.yaml", tmp_path / "pod.yaml"
+    policy_path.write_text(yaml.safe_dump(policy), encoding="utf-8")
+    pod_path.write_text(yaml.safe_dump(pod), encoding="utf-8")
+    result = subprocess.run(  # noqa: S603
+        [kyverno, "apply", str(policy_path), "--resource", str(pod_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
-    entry = verification["attestors"][0]["entries"][0]
-    assert entry["keys"]["rekor"] == {"ignoreTlog": True}
-    assert entry["keys"]["ctlog"] == {"ignoreSCT": True}
+    assert f"pass: {int(verified)}, fail: {int(not verified)}, warn: 0, error: 0, skip: 0" in (
+        result.stdout
+    ), result.stdout + result.stderr
 
 
 def test_third_party_charts_and_images_are_digest_pinned_in_bom(
@@ -287,19 +368,26 @@ def test_ingress_network_policy_allows_only_required_flows(
 
 
 def test_platform_object_policy_allows_cluster_flux_applier(
-    cloud: list[dict[str, Any]],
+    cloud: list[dict[str, Any]], azure_local: list[dict[str, Any]]
 ) -> None:
-    policy = next(
-        policy
-        for policy in by_kind(cloud, "ClusterPolicy")
-        if policy["metadata"]["name"] == "protect-platform-objects"
-    )
-    conditions = policy["spec"]["rules"][0]["validate"]["deny"]["conditions"]["all"]
-    assert conditions[0] == {
-        "key": "{{ request.userInfo.username }}",
-        "operator": "NotEquals",
-        "value": "system:serviceaccount:flux-system:flux-applier",
-    }
+    for resources in (cloud, azure_local):
+        policy = next(
+            policy
+            for policy in by_kind(resources, "ValidatingPolicy")
+            if policy["metadata"]["name"] == "protect-platform-objects"
+        )
+        rules = policy["spec"]["matchConstraints"]["resourceRules"]
+        assert {rule["apiGroups"][0]: set(rule["resources"]) for rule in rules} == {
+            "rbac.authorization.k8s.io": {"roles", "rolebindings"},
+            "networking.k8s.io": {"networkpolicies"},
+            "": {"resourcequotas", "limitranges"},
+        }
+        assert all(rule["apiVersions"] == ["v1"] for rule in rules)
+        assert all(rule["operations"] == ["CREATE", "UPDATE", "DELETE"] for rule in rules)
+        assert policy["spec"]["validations"][0]["expression"] == (
+            "request.userInfo.username == 'system:serviceaccount:flux-system:flux-applier' || "
+            "'system:serviceaccounts:kube-system' in request.userInfo.groups"
+        )
 
 
 def test_only_site_contract_variables_are_used() -> None:
@@ -318,7 +406,7 @@ def test_both_site_infrastructure_roots_render(
 ) -> None:
     for resources in (cloud, azure_local):
         assert by_kind(resources, "Gateway")
-        assert by_kind(resources, "ClusterPolicy")
+        assert by_kind(resources, "ValidatingPolicy")
         assert any(
             resource["kind"] == "Namespace" and resource["metadata"]["name"] == "istio-ingress"
             for resource in resources
