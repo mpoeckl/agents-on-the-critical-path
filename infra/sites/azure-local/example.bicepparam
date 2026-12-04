@@ -108,6 +108,7 @@ param releasePublicKey = '''
 MCowBQYDK2VwAyEA89djeA09jFDN5Gii95fIJlHuMDZnOsBG0T/usZX/FRo=
 -----END PUBLIC KEY-----
 '''
+param releasesSuspended = false
 param applicationNamespaces = [
   'decision-service'
   'workflow-host'

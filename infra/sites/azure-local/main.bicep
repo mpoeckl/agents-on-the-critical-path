@@ -74,6 +74,8 @@ param platformArtefact artefactReference
 param releaseArtefact artefactReference
 param platformPublicKey string
 param releasePublicKey string
+@description('Suspend reconciliation of workload release configurations.')
+param releasesSuspended bool = false
 param applicationNamespaces array
 param containerLogNamespaces array
 param logAnalyticsWorkspaceId string
@@ -399,6 +401,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = {
     releaseArtefact: releaseArtefact
     platformPublicKey: platformPublicKey
     releasePublicKey: releasePublicKey
+    releasesSuspended: releasesSuspended
     applicationNamespaces: applicationNamespaces
     containerLogNamespaces: containerLogNamespaces
     logAnalyticsWorkspaceId: logAnalyticsWorkspaceId

@@ -112,6 +112,7 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "gatewayTenantId",
         "oidcIssuerUrl",
         "configureCluster",
+        "releasesSuspended",
         "release",
         "extraNamespaceVariables",
         "fluxExtensionVersion",
@@ -120,6 +121,7 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "tags",
     }
     assert expected_parameters <= set(template["parameters"])
+    assert template["parameters"]["releasesSuspended"]["defaultValue"] is False
     assert template["parameters"]["customData"]["type"] == "securestring"
     assert template["parameters"]["vpnSharedKey"]["type"] == "securestring"
     assert template["parameters"]["sqlAdminPassword"]["type"] == "securestring"
@@ -246,6 +248,30 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     assert "modelServingNamespace: 'model-serving'" in main
     assert "https://model-reasoning.model-serving.svc.cluster.local:8443/v1" in main
     assert "https://model-embedding.model-serving.svc.cluster.local:8443/v1" in main
+
+
+@pytest.mark.parametrize(
+    ("parameter_file", "suspended"),
+    [
+        ("test.bicepparam", "true"),
+        ("gpu.bicepparam", "true"),
+        ("fidelity.bicepparam", "true"),
+    ],
+)
+def test_cloud_site_profiles_pass_release_suspension(
+    bicep: str, parameter_file: str, suspended: str
+) -> None:
+    result = json.loads(
+        build(
+            bicep,
+            "build-params",
+            str(CLOUD / parameter_file),
+            "--stdout",
+            env=os.environ | {"CP_RELEASES_SUSPENDED": suspended},
+        )
+    )
+    parameters = json.loads(result["parametersJson"])["parameters"]
+    assert parameters["releasesSuspended"]["value"] is True
 
 
 def test_node_template_renders_server_and_agent_settings(bicep: str) -> None:
