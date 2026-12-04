@@ -221,4 +221,3 @@ print(json.dumps({
 }, separators=(",", ":")))
 PY
 result_emitted=true
-[ "$status_code" = 200 ]
