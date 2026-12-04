@@ -539,6 +539,16 @@ cluster:
     validatedIn:
       - tier-a
 thirdParty:
+  # Support end: https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2025
+  - name: SQL Server
+    version: 2025-CU1-ubuntu-22.04
+    source: mcr.microsoft.com/mssql/server:2025-CU1-ubuntu-22.04
+    mirror: thirdparty/mssql-server
+    digest: sha256:a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228
+    supportEnd: 2036-01-07
+    owner: Microsoft
+    validatedIn:
+      - tier-a
   # Support end: https://github.com/open-telemetry/opentelemetry-collector/blob/v0.166.0/VERSIONING.md
   - name: OpenTelemetry Collector Contrib
     version: 0.166.0
@@ -549,16 +559,6 @@ thirdParty:
     owner: OpenTelemetry project
     validatedIn:
       - tier-0
-      - tier-a
-  # Support end: https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2025
-  - name: SQL Server
-    version: 2025-CU1-ubuntu-22.04
-    source: mcr.microsoft.com/mssql/server:2025-CU1-ubuntu-22.04
-    mirror: thirdparty/mssql-server
-    digest: sha256:a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228
-    supportEnd: 2036-01-07
-    owner: Microsoft
-    validatedIn:
       - tier-a
   # Support end: https://www.debian.org/releases/bookworm/
   - name: Python 3.12 slim base image on Debian 12
