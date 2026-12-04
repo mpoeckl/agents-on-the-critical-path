@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess  # noqa: S404
 from pathlib import Path
 from typing import Any
@@ -116,7 +117,14 @@ def test_four_admission_policies_match_every_application_namespace(
                     "critical-path"
                 )
             if policy["metadata"]["name"] != "protect-platform-objects":
-                assert spec["autogen"]["podControllers"]["enabled"] is True
+                assert spec["autogen"]["podControllers"]["controllers"] == [
+                    "deployments",
+                    "daemonsets",
+                    "replicasets",
+                    "statefulsets",
+                    "jobs",
+                    "cronjobs",
+                ]
                 assert spec["matchConstraints"]["resourceRules"] == [
                     {
                         "apiGroups": [""],
@@ -157,12 +165,67 @@ def test_release_trust_root_is_generated_and_used(
                 },
             }
         ]
-        expression = spec["validations"][0]["expression"]
-        for group in ("containers", "initContainers", "ephemeralContainers"):
-            assert (
-                f"images.{group}.map(image, verifyImageSignatures(image, "
-                "[attestors.release])).all(e, e > 0)" in expression
-            )
+        assert spec["variables"] == [
+            {
+                "name": "allImages",
+                "expression": (
+                    "images.?containers.orValue([]) + images.?initContainers.orValue([]) + "
+                    "images.?ephemeralContainers.orValue([])"
+                ),
+            }
+        ]
+        assert spec["validations"][0]["expression"] == (
+            "variables.allImages.map(image, "
+            "verifyImageSignatures(image, [attestors.release])).all(e, e > 0)"
+        )
+
+
+@pytest.mark.parametrize("group", ["containers", "initContainers", "ephemeralContainers"])
+@pytest.mark.parametrize("verified", [True, False])
+def test_image_policy_evaluates_each_container_group(
+    cloud: list[dict[str, Any]], tmp_path: Path, group: str, verified: bool
+) -> None:
+    kyverno = shutil.which("kyverno")
+    if not kyverno:
+        pytest.skip("Kyverno CLI is required to evaluate CEL")
+    policy = yaml.safe_load(yaml.safe_dump(by_kind(cloud, "ImageValidatingPolicy")[0]))
+    spec = policy["spec"]
+    spec["matchConstraints"].pop("namespaceSelector")
+    spec["matchImageReferences"] = [{"glob": "example.com/*"}]
+    spec["validationConfigurations"] = {
+        "required": False,
+        "verifyDigest": False,
+        "mutateDigest": False,
+    }
+    spec.pop("credentials")
+    spec["validations"][0]["expression"] = spec["validations"][0]["expression"].replace(
+        "verifyImageSignatures(image, [attestors.release])",
+        '(image.endsWith("/signed") ? 1 : 0)',
+    )
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": "sample", "namespace": "test"},
+        "spec": {"containers": [{"name": "app", "image": "example.com/signed"}]},
+    }
+    image = {"name": "test", "image": f"example.com/{'signed' if verified else 'unverified'}"}
+    if group == "containers":
+        pod["spec"]["containers"] = [image]
+    else:
+        pod["spec"][group] = [image]
+    policy_path, pod_path = tmp_path / "policy.yaml", tmp_path / "pod.yaml"
+    policy_path.write_text(yaml.safe_dump(policy), encoding="utf-8")
+    pod_path.write_text(yaml.safe_dump(pod), encoding="utf-8")
+    result = subprocess.run(  # noqa: S603
+        [kyverno, "apply", str(policy_path), "--resource", str(pod_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert f"pass: {int(verified)}, fail: {int(not verified)}, warn: 0, error: 0, skip: 0" in (
+        result.stdout
+    ), result.stdout + result.stderr
 
 
 def test_third_party_charts_and_images_are_digest_pinned_in_bom(
