@@ -53,11 +53,16 @@ exceptions:
 Expired or malformed exceptions do not suppress a finding. Do not add a sample
 exception to the file.
 
-Cosign 3 is pinned to classic signatures and attestations by passing
-`--use-signing-config=false --new-bundle-format=false --tlog-upload=false`.
-The first two flags are deprecated and will be removed in cosign 4. Keep
-cosign on 3.x until both Kyverno image verification and Flux `OCIRepository`
-verification accept key-signed bundles.
+Cosign 3 signs and attests images with classic signatures by passing
+`--use-signing-config=false --new-bundle-format=false --tlog-upload=false`,
+because Kyverno verifies the images at admission. The platform, release,
+invalid and admission probe artefacts receive two signatures with the same
+key, both without a transparency log entry: a classic signature and a Sigstore
+bundle (`--use-signing-config=false --tlog-upload=false`). The Flux version of
+the cluster extension reported no matching signature for an artefact that
+carried only a classic signature. The first two flags are deprecated and will
+be removed in cosign 4. Keep cosign on 3.x until Kyverno image verification
+accepts key-signed bundles.
 
 The command publishes the full `releases/summary:<version>` and prints only a
 compact receipt as its final line: version, commit, image digests by

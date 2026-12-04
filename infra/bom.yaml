@@ -549,6 +549,17 @@ thirdParty:
     owner: Microsoft
     validatedIn:
       - tier-a
+  # Support end: https://github.com/open-telemetry/opentelemetry-collector/blob/v0.166.0/VERSIONING.md
+  - name: OpenTelemetry Collector Contrib
+    version: 0.166.0
+    source: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.166.0
+    mirror: thirdparty/opentelemetry-collector-contrib
+    digest: sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    supportEnd: unknown
+    owner: OpenTelemetry project
+    validatedIn:
+      - tier-0
+      - tier-a
   # Support end: https://www.debian.org/releases/bookworm/
   - name: Python 3.12 slim base image on Debian 12
     version: 3.12-slim-bookworm

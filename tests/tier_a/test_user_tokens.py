@@ -1,0 +1,84 @@
+"""Test Tier A test identity tokens under section 12.5."""
+
+import json
+from pathlib import Path
+from uuid import UUID
+
+import jwt
+import pytest
+from critical_path.security.user_tokens import (
+    FileJwksKeySource,
+    UserTokenClaims,
+    UserTokenValidator,
+)
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from tests.tier_a.user_tokens import AUDIENCE, ISSUER, mint_user_token, new_subject
+
+
+def test_minted_token_validates_with_scope(tmp_path: Path) -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    (tmp_path / "private.pem").write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    (tmp_path / "kid").write_text("site-key")
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    jwk.update({"kid": "site-key", "use": "sig", "alg": "RS256"})
+    (tmp_path / "jwks.json").write_text(json.dumps({"keys": [jwk]}))
+    subject = new_subject()
+    assert str(UUID(subject)) == subject
+    assert subject != new_subject()
+    token = mint_user_token(
+        tmp_path,
+        subject=subject,
+        roles=["HelloApprover"],
+        unit="unit-a",
+        clearance="DC1",
+        restrictions=["restricted"],
+    )
+    validator = UserTokenValidator(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        key_source=FileJwksKeySource(tmp_path / "jwks.json"),
+        claims=UserTokenClaims(
+            scope_attributes={
+                "unit": "unit",
+                "clearance": "clearance",
+                "restrictions": "restrictions",
+            }
+        ),
+    )
+    identity = validator.validate(token)
+    assert identity.object_id == subject
+    assert identity.app_roles == {"HelloApprover"}
+    assert identity.scope_attributes == {
+        "unit": "unit-a",
+        "clearance": "DC1",
+        "restrictions": ("restricted",),
+    }
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"lifetime_seconds": 301}, {"lifetime_seconds": 0}, {"roles": []}, {"clearance": "DC5"}],
+)
+def test_invalid_token_settings_are_refused(tmp_path: Path, overrides: dict[str, object]) -> None:
+    options = {"subject": "person", "roles": ["HelloApprover"], "unit": "a", "clearance": "DC1"}
+    options.update(overrides)
+    with pytest.raises(ValueError):
+        mint_user_token(tmp_path, **options)  # type: ignore[arg-type]
+
+
+def test_missing_key_fails_without_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(OSError):
+        mint_user_token(
+            tmp_path, subject="person", roles=["HelloApprover"], unit="a", clearance="DC1"
+        )
+    assert capsys.readouterr() == ("", "")

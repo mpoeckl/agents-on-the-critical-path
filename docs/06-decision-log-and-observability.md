@@ -151,7 +151,8 @@ All services emit OpenTelemetry traces, metrics and logs with correlation identi
   - each attribute value must match the type and format allowed for its name;
   - HTTP and database instrumentation records route templates and operation names, never paths with values, query strings, headers or statement text;
   - exceptions export only their error class name;
-  - baggage is not propagated, and resource attributes come from deployment configuration.
+  - baggage is not propagated, and resource attributes come from deployment configuration;
+  - where the collector cannot filter the attributes of individual span links, it removes every link of a span and counts the span as a violation; the span itself is exported without its links.
 
   Identifiers received from clients or partners are used only if they match the format of generated identifiers; otherwise the service generates its own. Anything outside the allowlist is dropped and counted.
 - **Agent framework.** Agent Framework and OpenTelemetry instrumentations can record prompts and completions when sensitive-data capture is enabled. Sensitive-data capture must stay disabled in every environment that processes real data.

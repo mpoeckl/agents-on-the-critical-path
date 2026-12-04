@@ -590,6 +590,39 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     )
 
 
+def test_cluster_artefacts_carry_a_classic_signature_and_a_bundle(
+    release_environment: dict[str, Any],
+) -> None:
+    result = _run_build(release_environment)
+    assert result.returncode == 0, result.stderr + result.stdout
+    summary = json.loads((release_environment["capture"] / "summary.json").read_text())
+    signatures = [
+        call["args"]
+        for call in _calls(release_environment)
+        if call["tool"] == "cosign" and call["args"][0] == "sign"
+    ]
+    # The fake registry answers one digest for every artefact, so the calls are counted by
+    # key and repository: the platform artefact, the release, the two admission probes and
+    # the invalid copy each carry one classic signature and one bundle.
+    expected = {
+        ("platform-signing", "/releases/platform@sha256:"): 1,
+        ("release-signing", "/releases/local-zone@sha256:"): 3,
+        ("invalid-key", "/releases/local-zone@sha256:"): 1,
+    }
+    for (key, repository), count in expected.items():
+        calls = [
+            args
+            for args in signatures
+            if key in args[args.index("--key") + 1] and repository in args[-1]
+        ]
+        classic = [args for args in calls if "--new-bundle-format=false" in args]
+        assert (len(classic), len(calls)) == (count, 2 * count), (key, repository)
+        assert all("--use-signing-config=false" in args for args in calls)
+        assert all("--tlog-upload=false" in args for args in calls)
+    for image_ref in summary["images"].values():
+        assert all("--new-bundle-format=false" in args for args in signatures if image_ref in args)
+
+
 def test_release_renders_namespaces_digest_pins_and_job_annotation(
     release_environment: dict[str, Any],
 ) -> None:

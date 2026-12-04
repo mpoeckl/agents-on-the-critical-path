@@ -1,0 +1,37 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+processors:
+  batch:
+    timeout: 200ms
+
+exporters:
+  file/traces:
+    path: /output/traces.json
+    format: json
+    flush_interval: 100ms
+  file/logs:
+    path: /output/logs.json
+    format: json
+    flush_interval: 100ms
+  file/metrics:
+    path: /output/metrics.json
+    format: json
+    flush_interval: 100ms
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces/export:
+      receivers: [forward/traces-export]
+      processors: [batch]
+      exporters: [file/traces]
+    logs/export:
+      receivers: [forward/logs-export]
+      processors: [batch]
+      exporters: [file/logs]
+    metrics/export:
+      receivers: [forward/metrics-export]
+      processors: [batch]
+      exporters: [file/metrics]

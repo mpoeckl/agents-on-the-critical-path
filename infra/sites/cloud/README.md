@@ -55,19 +55,24 @@ The command deploys in two phases:
    identity credential. Without a release version this is the final phase.
    With a version, the command obtains the signed platform and workload
    artefact summary from `cp_release_summary`, enables the shared cluster
-   configuration, and waits up to 25 minutes for every Flux configuration to
+   configuration, and waits up to 40 minutes for every Flux configuration to
    report `Compliant`.
 
-The command has a 55-minute deadline and prints each phase and duration. If a
+The command has a 70-minute deadline and prints each phase and duration. If a
 phase fails after stack creation, it reports the phase, stack and connection
 states, and the last content-free `first-boot:` lines from the node serial log.
-When the cluster is connected, it also runs two fixed scripts on the node through
-Run Command (`_site-node-states.sh` and `_site-node-logs.sh`): the Flux sources
-and kustomizations that are not ready with their reason codes, the containers
-of every namespace that are not ready or have restarted, the reasons of the
-Warning events, and the last error lines of failing containers, those of the
-platform and application namespaces first, with identifiers, addresses and
-tokens masked. It then attempts the
+When the cluster is connected, it also runs four fixed scripts on the node
+through Run Command (`_site-node-states.sh`, `_site-node-flux.sh`,
+`_site-node-verify.sh` and `_site-node-logs.sh`): the containers of every
+namespace that are not ready or have restarted and the reasons of the Warning
+events; the Flux sources, Helm releases and kustomizations that are not ready,
+with their reasons and shortened Ready messages; for the Flux sources that
+failed signature verification, the source-controller version, the format of
+each verification key, and whether the registry holds a classic cosign
+signature and Sigstore bundles for the verified digest, read with the site's
+pull credentials; and the last error lines of failing containers, those of the
+platform and application namespaces first. Identifiers, addresses and tokens
+are masked, and keys and credentials are never printed. It then attempts the
 same cleanup as `site-down`. The extension operations of the shared cluster
 configuration can take more than the deadline before Azure reports a failure.
 

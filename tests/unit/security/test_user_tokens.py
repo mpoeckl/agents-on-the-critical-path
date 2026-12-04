@@ -1,5 +1,9 @@
+import base64
+import hashlib
+import hmac
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -7,10 +11,12 @@ import jwt
 import pytest
 from critical_path.core.errors import ContentFreeError
 from critical_path.security.user_tokens import (
+    FileJwksKeySource,
     TenantJwksKeySource,
     UserTokenClaims,
     UserTokenValidator,
 )
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 ISSUER = "https://login.example.test/tenant/v2.0"
@@ -147,3 +153,96 @@ def test_wrong_signature_and_unknown_key_are_refused(key_pair: tuple[Any, Any]) 
             audience=AUDIENCE,
             key_source=StaticKeySource({}),
         ).validate(make_token(private_key))
+
+
+def test_file_keys_refresh_and_fail_closed(tmp_path: Path, key_pair: tuple[Any, Any]) -> None:
+    private_key, public_key = key_pair
+    path = tmp_path / "jwks.json"
+    source = FileJwksKeySource(path, refresh_seconds=0.01)
+    token_validator = UserTokenValidator(issuer=ISSUER, audience=AUDIENCE, key_source=source)
+    token = make_token(private_key)
+    with pytest.raises(ContentFreeError, match="authentication-failed"):
+        token_validator.validate(token)
+
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(public_key))
+    jwk.update({"kid": KEY_ID, "use": "sig", "alg": "RS256"})
+    path.write_text(json.dumps({"keys": [jwk]}))
+    assert token_validator.validate(token).object_id == "object-123"
+    assert source.get_key("unknown") is None
+
+    for data in (
+        "not json",
+        "[" * 2000 + "]" * 2000,
+        json.dumps({"keys": [{**jwk, "kty": "oct"}]}),
+    ):
+        path.write_text(data)
+        with pytest.raises(ContentFreeError, match="authentication-failed"):
+            token_validator.validate(token)
+
+    path.write_text(json.dumps({"keys": [jwk]}))
+    public_der = public_key.public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+
+    def encode_part(value: bytes) -> bytes:
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+    header = encode_part(json.dumps({"alg": "HS256", "kid": KEY_ID}).encode())
+    payload = encode_part(
+        json.dumps(
+            {"iss": ISSUER, "aud": AUDIENCE, "oid": "object-123", "exp": 9999999999, "nbf": 0}
+        ).encode()
+    )
+    message = header + b"." + payload
+    forged = (
+        message + b"." + encode_part(hmac.digest(public_der, message, hashlib.sha256))
+    ).decode()
+    with pytest.raises(ContentFreeError, match="authentication-failed"):
+        token_validator.validate(forged)
+    path.unlink()
+    assert source.get_key(KEY_ID) is None
+
+
+def test_file_unknown_key_refresh_interval(
+    tmp_path: Path, key_pair: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, public_key = key_pair
+    path = tmp_path / "jwks.json"
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(public_key))
+    jwk["kid"] = KEY_ID
+    path.write_text(json.dumps({"keys": [jwk]}))
+    clock = 100.0
+    monkeypatch.setattr("critical_path.security.user_tokens.time.monotonic", lambda: clock)
+    original = Path.read_text
+    reads = 0
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal reads
+        reads += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    source = FileJwksKeySource(path, refresh_seconds=10)
+    assert source.get_key(KEY_ID) is not None
+    assert source.get_key("unknown") is None
+    assert reads == 1
+    clock += 10
+    assert source.get_key("unknown") is None
+    assert reads == 2
+
+
+@pytest.mark.parametrize("changes", [{"use": "enc"}, {"alg": "HS256"}, {"kid": ""}, {"n": None}])
+def test_file_rejects_unsuitable_keys(
+    tmp_path: Path, key_pair: tuple[Any, Any], changes: dict[str, Any]
+) -> None:
+    private_key, public_key = key_pair
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(public_key))
+    jwk.update({"kid": KEY_ID, **changes})
+    path = tmp_path / "jwks.json"
+    path.write_text(json.dumps({"keys": [jwk]}))
+    source = FileJwksKeySource(path)
+    assert source.get_key(KEY_ID) is None
+    with pytest.raises(ContentFreeError, match="authentication-failed"):
+        UserTokenValidator(issuer=ISSUER, audience=AUDIENCE, key_source=source).validate(
+            make_token(private_key)
+        )
