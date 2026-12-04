@@ -158,6 +158,11 @@ cp_partner_auth_header() {
   chmod 600 "$header_file"
 }
 
+cp_partner_sample() {
+  local file="$1"
+  jq -cn '{type:"sample-report",references:["test-reference"],text:"Please update the sample record."}' >"$file"
+}
+
 cp_partner_record() {
   local name="$1" status="$2" expected="$3"
   if [ "$status" = "$expected" ]; then
