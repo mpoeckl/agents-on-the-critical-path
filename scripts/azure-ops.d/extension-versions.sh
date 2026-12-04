@@ -53,7 +53,7 @@ type_versions='
   | [$name, .version, (if .types == "" then "unknown" else .types end), $api] | @tsv'
 
 type_rows() {
-  local name="$1" api query response found="" error="" answered=false error_file
+  local name="$1" api query response found="" answered=false error_file errors=""
   error_file="$(mktemp)"
   for api in "${extension_types_apis[@]}"; do
     query="api-version=${api}"
@@ -66,7 +66,8 @@ type_rows() {
         <<<"$response" 2>/dev/null)" || found=""
       [ -z "$found" ] || break
     else
-      error="$(head -c 300 "$error_file" | tr '\n\t|' '   ')"
+      errors+="$(printf '%s\terror\t%s\t%s' "$name" \
+        "$(head -c 400 "$error_file" | tr '\n\t|' '   ')" "$api")"$'\n'
     fi
   done
   rm -f "$error_file"
@@ -75,8 +76,16 @@ type_rows() {
   elif [ "$answered" = true ]; then
     printf '%s\tnot found\tnone\tnone\n' "$name"
   else
-    printf '%s\terror\t%s\tnone\n' "$name" "${error:-no answer}"
+    printf '%s' "$errors"
   fi
+}
+
+# The extension type resource types of the provider and their API versions, to choose an
+# API version when a listing fails.
+provider_rows() {
+  az provider show --namespace Microsoft.KubernetesConfiguration --only-show-errors \
+    --query "resourceTypes[?contains(resourceType, 'xtensionType')].[resourceType, join(', ', apiVersions)]" \
+    -o tsv 2>&1 | tr '|' ' ' || true
 }
 
 main() {
@@ -110,6 +119,8 @@ main() {
     [ "${#cli_names[@]}" -eq 0 ] || printf '\n'
     printf '%s' "$rows" |
       cp_table "Cluster extension type" "Version on the stable train" "Cluster types" "API version"
+    printf '\n'
+    provider_rows | cp_table "Resource type of the provider" "API versions"
   fi
 }
 

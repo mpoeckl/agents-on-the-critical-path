@@ -130,6 +130,7 @@ case "$1" in
       *) echo "ERROR: (InvalidResourceType) The resource type could not be found." >&2; exit 1 ;;
     esac
     ;;
+  provider) printf 'locations/extensionTypes\\t2024-11-01-preview, 2023-05-01-preview\\n' ;;
   *) printf '%s\\n' "$AZ_INDEX" ;;
 esac
 """,
@@ -178,6 +179,9 @@ def test_lists_cluster_extension_type_versions_in_the_region(tmp_path: Path) -> 
     provider = "/subscriptions/{subscriptionId}/providers/Microsoft.KubernetesConfiguration/"
     assert provider in arguments
     assert "microsoft.flux/versions?api-version=2023-05-01-preview" not in arguments
+    provider_row = "| locations/extensionTypes | 2024-11-01-preview, 2023-05-01-preview |"
+    assert provider_row in result.stdout
+    assert "provider show --namespace Microsoft.KubernetesConfiguration" in arguments
 
 
 def test_falls_back_to_older_answers_and_reports_errors(tmp_path: Path) -> None:
@@ -191,7 +195,9 @@ def test_falls_back_to_older_answers_and_reports_errors(tmp_path: Path) -> None:
     assert result.stdout.index(newest) < result.stdout.index(older)
     assert "3.1.40" not in result.stdout
     error = "ERROR: (InvalidResourceType) The resource type could not be found."
-    assert f"| microsoft.unknown | error | {error}" in result.stdout
+    for api in ("2024-11-01-preview", "2023-05-01-preview", "2022-01-15-preview"):
+        row = f"| microsoft.unknown | error | {error}  | {api} |"
+        assert row in result.stdout
     arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
     assert "microsoft.legacy/versions?api-version=2022-01-15-preview -o json" in arguments
 
