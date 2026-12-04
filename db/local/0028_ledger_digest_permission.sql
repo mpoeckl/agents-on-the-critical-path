@@ -1,0 +1,2 @@
+GRANT GENERATE LEDGER DIGEST TO [log-verifier];
+GO
