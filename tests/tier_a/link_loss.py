@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -30,7 +31,7 @@ from .e2e import (
 from .user_tokens import mint_user_token
 
 ID = re.compile(r"^(?:case|dec|msg|cor)-[0-9A-HJKMNP-TV-Z]{26}$")
-PHASES = {"pause", "received", "resume", "delivery", "restore"}
+PHASES = {"pause", "idle", "received", "resume", "delivery", "restore"}
 SWITCHES = ("agentStep", "r3", "intake", "suspended")
 SAFE_ERRORS = {
     "arguments",
@@ -40,6 +41,10 @@ SAFE_ERRORS = {
     "timestamp-invalid",
     "invalid-response",
     "intake-already-off",
+    "site-not-idle",
+    "unexpected-traffic",
+    "ambiguous",
+    "correlation-mismatch",
     "case-opened-while-paused",
     "no-received",
     "no-case",
@@ -113,12 +118,61 @@ def _records(
 
 
 def _cases(
-    client: DecisionClient, token: TestUserToken, started: str, decision_type: str
+    client: DecisionClient,
+    token: TestUserToken,
+    started: str,
+    decision_type: str,
+    *,
+    open_only: bool = False,
 ) -> list[dict[str, Any]]:
-    cases = _pages(client, token, "/cases", {"from": started, "decisionType": decision_type + "@1"})
+    filters = {"decisionType": decision_type + "@1"}
+    filters.update({"state": "Open"} if open_only else {"from": started})
+    cases = _pages(client, token, "/cases", filters)
     if any(item.get("decisionType") != decision_type + "@1" for item in cases):
         raise E2EError("case-response-invalid")
+    if open_only and any(item.get("state") != "Open" for item in cases):
+        raise E2EError("case-response-invalid")
     return cases
+
+
+def _receipt(
+    client: DecisionClient, auditor: TestUserToken, started: datetime, *, ambiguous: bool = False
+) -> dict[str, Any] | None:
+    records = _records(client, auditor, "exchange.received", started, inclusive=True)
+    if len(records) > 1:
+        raise E2EError("ambiguous" if ambiguous else "unexpected-traffic")
+    if not records:
+        return None
+    _id(records[0].get("messageId"), "msg")
+    _id(records[0].get("correlationId"), "cor")
+    return records[0]
+
+
+def _matching_case(
+    client: DecisionClient, token: TestUserToken, started: str, decision_type: str, correlation: str
+) -> dict[str, Any] | None:
+    cases = _cases(client, token, started, decision_type)
+    for case in cases:
+        _id(case.get("correlationId"), "cor")
+    matches = [case for case in cases if case["correlationId"] == correlation]
+    if len(matches) > 1:
+        raise E2EError("multiple-cases")
+    return matches[0] if matches else None
+
+
+def _case_decision(case: dict[str, Any], expected: str = "") -> tuple[str, str]:
+    case_id = _id(case.get("caseId"), "case")
+    decisions = case.get("decisions")
+    if not isinstance(decisions, list):
+        raise E2EError("case-response-invalid")
+    if len(decisions) > 1:
+        raise E2EError("decision-count")
+    if not decisions:
+        raise E2EError("proposal-pending")
+    candidate = _id(decisions[0], "dec")
+    if expected and expected != candidate:
+        raise E2EError("correlation-mismatch")
+    return case_id, candidate
 
 
 def _switch(
@@ -232,7 +286,7 @@ def run(
         started_text = values.get("LINK_LOSS_STARTED_AT", "")
         started = (
             _timestamp(started_text)
-            if phase in {"received", "resume", "delivery", "restore"}
+            if phase in {"idle", "received", "resume", "delivery", "restore"}
             else None
         )
         closed = (
@@ -266,6 +320,9 @@ def run(
         decision_id = values.get("LINK_LOSS_DECISION_ID", "")
         if phase == "delivery" or decision_id:
             _id(decision_id, "dec")
+        correlation = values.get("LINK_LOSS_CORRELATION_ID", "")
+        if phase == "resume" or correlation:
+            _id(correlation, "cor")
         client = DecisionClient(
             values.get("DECISION_SERVICE_URL", ""),
             values.get("TIER_A_CA_FILE", ""),
@@ -288,50 +345,62 @@ def run(
         if phase == "pause":
             previous = _switch(client, operator, decision_type, False, pause=True)
             emit("pause", **previous)
+        elif phase == "idle":
+            assert started is not None
+            if _cases(client, approver, started_text, decision_type, open_only=True) or _records(
+                client, auditor, "exchange.received", started, inclusive=True
+            ):
+                raise E2EError("site-not-idle")
+            emit("idle")
         elif phase == "restore":
-            assert restore_until is not None
+            assert restore_until is not None and started is not None
             previous = _switch(client, operator, decision_type, True, pause=False)
             emit("intake", changed=not previous["intake"], intake=True)
             step = "decision"
-            if received == "none" and not decision_id:
+            if received == "none" and not decision_id and not correlation:
                 emit("decision", result="none")
                 emit("phase")
                 return 0
+            unknown_receipt = not correlation
 
             def restore_decision() -> str:
                 assert restore_until is not None
+                nonlocal correlation
+                receipt = _receipt(client, auditor, started, ambiguous=unknown_receipt)
+                if receipt:
+                    found_correlation = _id(receipt.get("correlationId"), "cor")
+                    if correlation and correlation != found_correlation:
+                        raise E2EError("correlation-mismatch")
+                    correlation = found_correlation
+                elif not correlation and now() >= restore_until:
+                    return "none"
                 if now() >= restore_until:
                     raise E2EError("timeout")
-                candidate = decision_id
-                if not candidate:
-                    cases = _cases(client, approver, started_text, decision_type)
-                    if not cases:
-                        raise E2EError("proposal-pending")
-                    if len(cases) != 1:
-                        raise E2EError("multiple-cases")
-                    _id(cases[0].get("caseId"), "case")
-                    decisions = cases[0].get("decisions")
-                    if not isinstance(decisions, list):
-                        raise E2EError("case-response-invalid")
-                    if len(decisions) > 1:
-                        raise E2EError("decision-count")
-                    if not decisions:
-                        raise E2EError("proposal-pending")
-                    candidate = _id(decisions[0], "dec")
+                if not receipt or not correlation:
+                    raise E2EError("proposal-pending")
+                case = _matching_case(client, approver, started_text, decision_type, correlation)
+                if case is None:
+                    raise E2EError("proposal-pending")
+                _, candidate = _case_decision(case, decision_id)
+                receipt = _receipt(client, auditor, started, ambiguous=unknown_receipt)
+                if not receipt or receipt["correlationId"] != correlation:
+                    raise E2EError("correlation-mismatch")
                 return _reject(client, approver, candidate)
 
             try:
                 remaining = (restore_until - now()).total_seconds()
-                if remaining <= 0:
-                    raise E2EError("timeout")
                 outcome = _wait(
                     restore_decision,
-                    duration=min(restore_seconds, int(remaining)),
+                    duration=max(0, min(restore_seconds, math.ceil(remaining))),
                     sleep=sleep,
                     clock=clock,
                     pending=("proposal-pending", "not-found"),
                 )
             except E2EError as error:
+                if error.code == "ambiguous":
+                    emit("decision", code="ambiguous", result="ambiguous")
+                    emit("phase", code="ambiguous")
+                    return 1
                 if error.code == "timeout":
                     emit("decision", code="timeout", result="timed-out")
                     emit("phase", code="timeout")
@@ -341,14 +410,17 @@ def run(
         elif phase == "received":
             assert started is not None
 
-            def find_received() -> list[dict[str, Any]]:
+            def find_received() -> dict[str, Any]:
                 if _cases(client, approver, started_text, decision_type):
                     raise E2EError("case-opened-while-paused")
-                found = _records(client, auditor, "exchange.received", started)
-                if not found:
+                found = _receipt(client, auditor, started)
+                if found is None:
                     raise E2EError("not-found")
                 if _cases(client, approver, started_text, decision_type):
                     raise E2EError("case-opened-while-paused")
+                found = _receipt(client, auditor, started)
+                if found is None:
+                    raise E2EError("not-found")
                 return found
 
             try:
@@ -358,7 +430,10 @@ def run(
                     raise E2EError("no-received") from None
                 raise
             emit(
-                "received", count=len(received), messageId=_id(received[0].get("messageId"), "msg")
+                "received",
+                count=1,
+                messageId=received["messageId"],
+                correlationId=received["correlationId"],
             )
         elif phase == "resume":
             assert started is not None and closed is not None
@@ -368,20 +443,15 @@ def run(
             announced: set[str] = set()
 
             def find_proposal() -> tuple[str, str]:
-                cases = _cases(client, approver, started_text, decision_type)
-                if not cases:
+                receipt = _receipt(client, auditor, started)
+                if receipt is None:
+                    raise E2EError("not-found")
+                if receipt["correlationId"] != correlation:
+                    raise E2EError("correlation-mismatch")
+                case = _matching_case(client, approver, started_text, decision_type, correlation)
+                if case is None:
                     raise E2EError("no-case")
-                if len(cases) != 1:
-                    raise E2EError("multiple-cases")
-                case_id = _id(cases[0].get("caseId"), "case")
-                decisions = cases[0].get("decisions")
-                if not isinstance(decisions, list):
-                    raise E2EError("case-response-invalid")
-                if len(decisions) > 1:
-                    raise E2EError("decision-count")
-                if not decisions:
-                    raise E2EError("proposal-pending")
-                candidate = _id(decisions[0], "dec")
+                case_id, candidate = _case_decision(case)
                 if candidate not in announced:
                     emit("decision", caseId=case_id, decisionId=candidate)
                     announced.add(candidate)
@@ -406,13 +476,22 @@ def run(
                 if error.code == "timeout":
                     raise E2EError("no-case") from None
                 raise
+
+            def find_queue() -> dict[str, Any]:
+                receipt = _receipt(client, auditor, started)
+                if receipt is None or receipt["correlationId"] != correlation:
+                    raise E2EError("correlation-mismatch")
+                return _queue(client, auditor, decision_id, started)
+
             queued = _wait(
-                lambda: _queue(client, auditor, decision_id, started),
+                find_queue,
                 duration=max(0, int(deadline - clock())),
                 sleep=sleep,
                 clock=clock,
             )
             queued_at = _timestamp(queued.get("recordedAt"))
+            if queued["correlationId"] != correlation:
+                raise E2EError("correlation-mismatch")
             emit(
                 "proposal",
                 caseId=case_id,
@@ -425,6 +504,9 @@ def run(
                 raise E2EError("queue-before-fault")
             target = queued_at + timedelta(seconds=hold)
             while True:
+                receipt = _receipt(client, auditor, started)
+                if receipt is None or receipt["correlationId"] != correlation:
+                    raise E2EError("correlation-mismatch")
                 sent = _records(client, auditor, "exchange.sent", closed, inclusive=True)
                 if sent:
                     emit(step, code="delivered-during-fault", count=len(sent))
@@ -439,15 +521,20 @@ def run(
             assert started is not None and closed is not None and ended is not None
 
             def find_delivery() -> tuple[dict[str, Any], dict[str, Any]]:
+                receipt = _receipt(client, auditor, started)
+                if correlation and (receipt is None or receipt["correlationId"] != correlation):
+                    raise E2EError("correlation-mismatch")
                 sent = _records(client, auditor, "exchange.sent", closed, inclusive=True)
                 if any(_timestamp(record.get("recordedAt")) < ended for record in sent):
                     raise E2EError("delivered-during-fault")
                 queued = _queue(client, auditor, decision_id, started)
-                correlation = _id(queued.get("correlationId"), "cor")
+                queued_correlation = _id(queued.get("correlationId"), "cor")
+                if correlation and queued_correlation != correlation:
+                    raise E2EError("correlation-mismatch")
                 found = [
                     record
                     for record in sent
-                    if record.get("correlationId") == correlation
+                    if record.get("correlationId") == queued_correlation
                     and _timestamp(record.get("recordedAt")) >= ended
                 ]
                 if not found:
@@ -461,6 +548,9 @@ def run(
                     raise E2EError("no-delivery") from None
                 raise
             sleep(60)
+            receipt = _receipt(client, auditor, started)
+            if correlation and (receipt is None or receipt["correlationId"] != correlation):
+                raise E2EError("correlation-mismatch")
             sent = _records(client, auditor, "exchange.sent", started)
             fault_sent = _records(client, auditor, "exchange.sent", closed, inclusive=True)
             if any(_timestamp(record.get("recordedAt")) < ended for record in fault_sent):

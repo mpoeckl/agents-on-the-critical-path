@@ -17,6 +17,8 @@ CASE = "case-0123456789ABCDEFGHJKMNPQRS"
 DECISION = "dec-0123456789ABCDEFGHJKMNPQRS"
 MESSAGE = "msg-0123456789ABCDEFGHJKMNPQRS"
 CORRELATION = "cor-0123456789ABCDEFGHJKMNPQRS"
+OTHER_CORRELATION = "cor-1123456789ABCDEFGHJKMNPQRS"
+OTHER_DECISION = "dec-1123456789ABCDEFGHJKMNPQRS"
 START = datetime(2026, 1, 1, tzinfo=UTC)
 MARKER = "sensitive-content-token"
 
@@ -24,7 +26,15 @@ MARKER = "sensitive-content-token"
 class Service:
     def __init__(self) -> None:
         self.switches = {"agentStep": True, "r3": False, "intake": True, "suspended": False}
-        self.cases = [{"caseId": CASE, "decisionType": "hello-decision@1", "decisions": [DECISION]}]
+        self.cases = [
+            {
+                "caseId": CASE,
+                "decisionType": "hello-decision@1",
+                "correlationId": CORRELATION,
+                "state": "Open",
+                "decisions": [DECISION],
+            }
+        ]
         self.state = "AwaitingDecision"
         self.received = [self.record("exchange.received", 1)]
         self.queued = [self.record("decision.queued", 10)]
@@ -64,7 +74,10 @@ class Service:
             return FakeResponse(200, {})
         if path.endswith("/cases"):
             assert role == "HelloApprover"
-            return self.page(self.cases, query)
+            cases = self.cases
+            if "state" in query:
+                cases = [case for case in cases if case.get("state") == query["state"][0]]
+            return self.page(cases, query)
         if path.endswith("/log/records"):
             assert role == "Auditor"
             event = query["eventType"][0]
@@ -114,6 +127,7 @@ def execute(
         "LINK_LOSS_RESTORE_SECONDS": "30",
         "LINK_LOSS_RESTORE_UNTIL": (START + timedelta(seconds=3600)).isoformat(),
         "LINK_LOSS_DECISION_ID": DECISION if phase == "delivery" else "",
+        "LINK_LOSS_CORRELATION_ID": CORRELATION if phase == "resume" else "",
         "LINK_LOSS_HOLD_SECONDS": "300",
         "DECISION_SERVICE_URL": "https://decision.test/api/v1",
         "TIER_A_CA_FILE": "test-ca",
@@ -153,12 +167,168 @@ def test_received_cases_and_timeout(monkeypatch: pytest.MonkeyPatch, capsys: Any
     service.received.insert(0, service.record("exchange.received", -1))
     result, lines = execute(monkeypatch, capsys, service, "received")
     assert result == 0 and lines[0]["messageId"] == MESSAGE and lines[0]["count"] == 1
+    assert lines[0]["correlationId"] == CORRELATION
     service.received = []
     result, lines = execute(monkeypatch, capsys, service, "received")
     assert result == 1 and lines[-1]["code"] == "no-received"
     service.cases = [{"decisionType": "hello-decision@1"}]
     result, lines = execute(monkeypatch, capsys, service, "received")
     assert result == 1 and lines[-1]["code"] == "case-opened-while-paused"
+
+
+def test_idle_checks_all_open_cases_and_receipts_since_start(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    service.received = []
+    result, lines = execute(monkeypatch, capsys, service, "idle")
+    assert result == 1 and lines[-1]["code"] == "site-not-idle"
+    query = next(q for _, path, q in service.requests if path.endswith("/cases"))
+    assert query == {"decisionType": ["hello-decision@1"], "state": ["Open"]}
+    service.cases[0]["state"] = "Closed"
+    result, _ = execute(monkeypatch, capsys, service, "idle")
+    assert result == 0
+    service.received = [service.record("exchange.received", 0)]
+    result, lines = execute(monkeypatch, capsys, service, "idle")
+    assert result == 1 and lines[-1]["code"] == "site-not-idle"
+
+
+@pytest.mark.parametrize("phase", ["received", "resume", "restore"])
+def test_multiple_receipts_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, phase: str
+) -> None:
+    service = Service()
+    if phase == "received":
+        service.cases = []
+    service.received.append(service.record("exchange.received", 2))
+    result, lines = execute(monkeypatch, capsys, service, phase)
+    assert result == 1
+    assert lines[-1]["code"] == ("ambiguous" if phase == "restore" else "unexpected-traffic")
+    if phase == "restore":
+        assert lines[-2]["result"] == "ambiguous"
+    assert not service.rejections
+
+
+@pytest.mark.parametrize("phase", ["resume", "restore"])
+def test_only_correlated_case_is_selected(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, phase: str
+) -> None:
+    service = Service()
+    other = {**service.cases[0], "correlationId": OTHER_CORRELATION, "decisions": [OTHER_DECISION]}
+    service.cases.insert(0, other)
+    result, _ = execute(monkeypatch, capsys, service, phase)
+    assert result == 0
+    if phase == "restore":
+        assert len(service.rejections) == 1
+    assert not any(OTHER_DECISION in path for _, path, _ in service.requests)
+
+
+def test_restore_never_trusts_foreign_decision(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    result, lines = execute(
+        monkeypatch, capsys, service, "restore", LINK_LOSS_DECISION_ID=OTHER_DECISION
+    )
+    assert result == 1 and lines[-1]["code"] == "correlation-mismatch"
+    assert not service.rejections
+
+
+@pytest.mark.parametrize("phase", ["resume", "restore"])
+def test_known_correlation_must_match_receipt(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, phase: str
+) -> None:
+    service = Service()
+    result, lines = execute(
+        monkeypatch, capsys, service, phase, LINK_LOSS_CORRELATION_ID=OTHER_CORRELATION
+    )
+    assert result == 1 and lines[-1]["code"] == "correlation-mismatch"
+    assert not service.rejections
+
+
+def test_unknown_receipt_poll_until_cutoff_and_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    service.received = []
+    result, lines = execute(
+        monkeypatch,
+        capsys,
+        service,
+        "restore",
+        LINK_LOSS_RESTORE_UNTIL=(START + timedelta(seconds=30)).isoformat(),
+    )
+    assert result == 0 and lines[-2]["result"] == "none"
+    polls = [q for _, path, q in service.requests if path.endswith("/log/records")]
+    assert len(polls) >= 3 and not service.rejections
+
+
+def test_unknown_receipt_detects_later_duplicate_before_reject(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    class DelayedTraffic(Service):
+        def __call__(self, request: Any, **kwargs: Any) -> FakeResponse:
+            if urlsplit(request.full_url).path.endswith("/cases"):
+                self.received.append(self.record("exchange.received", 2))
+            return super().__call__(request, **kwargs)
+
+    service = DelayedTraffic()
+    result, lines = execute(monkeypatch, capsys, service, "restore")
+    assert result == 1 and lines[-2]["result"] == "ambiguous"
+    assert not service.rejections
+
+
+def test_unknown_receipt_arrives_late_and_case_follows(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    class DelayedReceipt(Service):
+        def __init__(self) -> None:
+            super().__init__()
+            self.received = []
+            self.polls = 0
+
+        def __call__(self, request: Any, **kwargs: Any) -> FakeResponse:
+            query = parse_qs(urlsplit(request.full_url).query)
+            if query.get("eventType") == ["exchange.received"]:
+                self.polls += 1
+                if self.polls == 2:
+                    self.received = [self.record("exchange.received", 1)]
+            return super().__call__(request, **kwargs)
+
+    service = DelayedReceipt()
+    result, lines = execute(monkeypatch, capsys, service, "restore")
+    assert result == 0 and lines[-2]["result"] == "rejected"
+    assert service.polls >= 3 and len(service.rejections) == 1
+
+
+def test_restore_duplicate_matching_cases_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    service.cases.append(service.cases[0].copy())
+    result, lines = execute(monkeypatch, capsys, service, "restore")
+    assert result == 1 and lines[-1]["code"] == "multiple-cases"
+    assert not service.rejections
+
+
+def test_resume_detects_new_traffic_while_holding(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    class DelayedTraffic(Service):
+        def __init__(self) -> None:
+            super().__init__()
+            self.injected = False
+
+        def __call__(self, request: Any, **kwargs: Any) -> FakeResponse:
+            query = parse_qs(urlsplit(request.full_url).query)
+            if query.get("eventType") == ["exchange.sent"] and not self.injected:
+                self.received.append(self.record("exchange.received", 2))
+                self.injected = True
+            return super().__call__(request, **kwargs)
+
+    service = DelayedTraffic()
+    result, lines = execute(monkeypatch, capsys, service, "resume")
+    assert result == 1 and lines[-1]["code"] == "unexpected-traffic"
 
 
 def test_resume_hold_and_fault(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
@@ -179,12 +349,27 @@ def test_resume_hold_and_fault(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> 
     [
         ([], "AwaitingDecision", "no-case"),
         (
-            [{"caseId": CASE, "decisionType": "hello-decision@1", "decisions": [DECISION]}] * 2,
+            [
+                {
+                    "caseId": CASE,
+                    "decisionType": "hello-decision@1",
+                    "correlationId": CORRELATION,
+                    "decisions": [DECISION],
+                }
+            ]
+            * 2,
             "AwaitingDecision",
             "multiple-cases",
         ),
         (
-            [{"caseId": CASE, "decisionType": "hello-decision@1", "decisions": [DECISION]}],
+            [
+                {
+                    "caseId": CASE,
+                    "decisionType": "hello-decision@1",
+                    "correlationId": CORRELATION,
+                    "decisions": [DECISION],
+                }
+            ],
             "Escalated",
             "terminal-state",
         ),
@@ -213,6 +398,22 @@ def test_delivery_and_duplicates(monkeypatch: pytest.MonkeyPatch, capsys: Any) -
     service.sent.append(service.record("exchange.sent", 321))
     result, lines = execute(monkeypatch, capsys, service, "delivery")
     assert result == 1 and lines[-1]["code"] == "duplicate-delivery"
+
+
+def test_delivery_verifies_known_correlation_and_traffic(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    service = Service()
+    service.sent = [service.record("exchange.sent", 320)]
+    result, lines = execute(
+        monkeypatch, capsys, service, "delivery", LINK_LOSS_CORRELATION_ID=OTHER_CORRELATION
+    )
+    assert result == 1 and lines[-1]["code"] == "correlation-mismatch"
+    service.received.append(service.record("exchange.received", 2))
+    result, lines = execute(
+        monkeypatch, capsys, service, "delivery", LINK_LOSS_CORRELATION_ID=CORRELATION
+    )
+    assert result == 1 and lines[-1]["code"] == "unexpected-traffic"
 
 
 @pytest.mark.parametrize(
@@ -319,7 +520,12 @@ def test_restore_discovers_delayed_case_and_decision(
                     self.cases = []
                 elif self.polls == 2:
                     self.cases = [
-                        {"caseId": CASE, "decisionType": "hello-decision@1", "decisions": []}
+                        {
+                            "caseId": CASE,
+                            "decisionType": "hello-decision@1",
+                            "correlationId": CORRELATION,
+                            "decisions": [],
+                        }
                     ]
                 else:
                     self.cases[0]["decisions"] = [DECISION]
@@ -497,6 +703,7 @@ def test_hold_polls_and_renews_auditor(monkeypatch: pytest.MonkeyPatch, capsys: 
         "SITE_TEST_RUN": "t123abc",
         "LINK_LOSS_STARTED_AT": START.isoformat(),
         "LINK_LOSS_CLOSED_AT": (START + timedelta(seconds=5)).isoformat(),
+        "LINK_LOSS_CORRELATION_ID": CORRELATION,
         "DECISION_SERVICE_URL": "https://decision.test/api/v1",
         "TIER_A_CA_FILE": "test-ca",
     }
@@ -584,6 +791,7 @@ def test_sent_appearing_during_hold_is_detected(
                 "SITE_TEST_RUN": "t123abc",
                 "LINK_LOSS_STARTED_AT": START.isoformat(),
                 "LINK_LOSS_CLOSED_AT": (START + timedelta(seconds=5)).isoformat(),
+                "LINK_LOSS_CORRELATION_ID": CORRELATION,
                 "DECISION_SERVICE_URL": "https://decision.test/api/v1",
                 "TIER_A_CA_FILE": "test-ca",
             },
