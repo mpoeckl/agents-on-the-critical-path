@@ -791,8 +791,10 @@ esac
     bicep = tmp_path / "bicep"
     bicep.write_text(
         """#!/usr/bin/env bash
-printf 'build-params:%s:%s:' "${CP_CONFIGURE_CLUSTER:-}" "${CP_OIDC_ISSUER_URL:-}" >> "$AZ_LOG"
-printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$AZ_LOG"
+    printf 'build-params:%s:%s:%s:' \\
+      "${CP_CONFIGURE_CLUSTER:-}" "${CP_OIDC_ISSUER_URL:-}" \\
+      "${CP_RELEASES_SUSPENDED:-}" >> "$AZ_LOG"
+    printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$AZ_LOG"
 case "$2" in
   *fidelity.bicepparam) params='{"profile":"fidelity"}' ;;
   *gpu.bicepparam) params='{"profile":"gpu"}' ;;
@@ -924,8 +926,8 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     assert next(i for i, line in enumerate(lines) if line.startswith("stack group list")) < next(
         i for i, line in enumerate(lines) if line.startswith("stack group show")
     )
-    assert lines.index("build-params:false::{}") < lines.index(
-        "build-params:false:https://issuer.test:{}"
+    assert lines.index("build-params:false::false:{}") < lines.index(
+        "build-params:false:https://issuer.test:false:{}"
     )
     renderer_output = Path(env["CP_FIRST_BOOT_RENDERER"]).with_name("renderer.env")
     rendered = renderer_output.read_text(encoding="utf-8").splitlines()
@@ -1018,8 +1020,106 @@ def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
     env.pop("AZ_CREATE_FAIL")
     with_release = run_command(UP, env, RUN, "abcdef0-1")
     assert with_release.returncode == 0, with_release.stdout + with_release.stderr
-    assert "build-params:true:https://issuer.test:" in log.read_text(encoding="utf-8")
+    release_parameters = [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.startswith("build-params:true:")
+    ]
+    assert len(release_parameters) == 2
+    assert ":true:" in release_parameters[0]
+    assert ":false:" in release_parameters[1]
     assert "| Flux | Compliant |" in with_release.stdout
+
+
+def test_site_up_orders_suspended_platform_and_resumed_release_updates(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = fake_az
+    env["AZ_PLATFORM_STATE"] = "succeeded"
+    env["AZ_CLOUD_STATE"] = "succeeded"
+    release_stub = tmp_path / "release-summary.sh"
+    release_stub.write_text(
+        """cp_release_summary() {
+  printf '%s\\n' '{"platformRepository":"oci://registry/releases/platform","releaseRepository":"oci://registry/releases/local-zone","platformArtefact":{"tag":"v1"},"releaseArtefact":{"tag":"v1"},"platformPublicKey":"platform-key","releasePublicKey":"release-key"}'
+}
+""",
+        encoding="utf-8",
+    )
+    env["BASH_ENV"] = str(release_stub)
+
+    result = run_command(UP, env, RUN, "abcdef0-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    events = [
+        "parameters"
+        if line.startswith("build-params:")
+        else "stack"
+        if line.startswith("stack group create")
+        else "flux"
+        if line.startswith("k8s-configuration flux list")
+        else None
+        for line in lines
+    ]
+    assert [event for event in events if event is not None] == [
+        "parameters",
+        "stack",
+        "parameters",
+        "stack",
+        "flux",
+        "parameters",
+        "stack",
+        "flux",
+    ]
+    parameters = [line for line in lines if line.startswith("build-params:")]
+    assert parameters[1].startswith("build-params:true:https://issuer.test:true:")
+    assert parameters[2].startswith("build-params:true:https://issuer.test:false:")
+    for phase in ("phase two (platform)", "Flux platform", "phase two (releases)", "Flux"):
+        assert f"| {phase} |" in result.stdout
+
+
+def test_site_up_does_not_resume_releases_when_platform_wait_fails(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = fake_az
+    env["AZ_PLATFORM_STATE"] = "succeeded"
+    env["AZ_CLOUD_STATE"] = "succeeded"
+    env["AZ_FLUX_CONFIGURATIONS"] = json.dumps(
+        [
+            {
+                "name": "platform",
+                "complianceState": "Non-Compliant",
+                "statuses": [
+                    {
+                        "kind": "OCIRepository",
+                        "statusConditions": [{"reason": "VerificationError"}],
+                    }
+                ],
+            }
+        ]
+    )
+    env["SITE_VERIFICATION_GRACE"] = "0"
+    release_stub = tmp_path / "release-summary.sh"
+    release_stub.write_text(
+        """cp_release_summary() {
+  printf '%s\\n' '{"platformRepository":"oci://registry/releases/platform","releaseRepository":"oci://registry/releases/local-zone","platformArtefact":{"tag":"v1"},"releaseArtefact":{"tag":"v1"},"platformPublicKey":"platform-key","releasePublicKey":"release-key"}'
+}
+""",
+        encoding="utf-8",
+    )
+    env["BASH_ENV"] = str(release_stub)
+
+    result = run_command(UP, env, RUN, "abcdef0-1")
+    assert result.returncode == 1
+    assert "Failed phase: wait for Flux platform compliance" in result.stdout
+    assert "wait ended early" in result.stdout
+    release_parameters = [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.startswith("build-params:true:")
+    ]
+    assert len(release_parameters) == 1
+    assert ":true:" in release_parameters[0]
 
 
 def test_site_down_orders_configuration_cluster_and_stack_cleanup(

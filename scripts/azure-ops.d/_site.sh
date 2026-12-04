@@ -223,14 +223,21 @@ site_load_stack_settings() {
 site_build_parameters() {
   local configure="$1" issuer="$2" release_json="$3" path="$4"
   local parameter_file="${5:-infra/sites/cloud/test.bicepparam}"
+  local releases_suspended="${6:-false}"
   local profile credentials sql_file vpn_file
   CP_CONFIGURE_CLUSTER="$configure"
   CP_OIDC_ISSUER_URL="$issuer"
   CP_RELEASE_JSON="$release_json"
+  case "$releases_suspended" in
+    true|false) ;;
+    *) echo "Release suspension must be true or false."; return 1 ;;
+  esac
+  CP_RELEASES_SUSPENDED="$releases_suspended"
   if [ -z "${CP_RELEASE_ARTEFACT_OVERRIDES:-}" ]; then
     CP_RELEASE_ARTEFACT_OVERRIDES='{}'
   fi
-  export CP_CONFIGURE_CLUSTER CP_OIDC_ISSUER_URL CP_RELEASE_JSON CP_RELEASE_ARTEFACT_OVERRIDES
+  export CP_CONFIGURE_CLUSTER CP_OIDC_ISSUER_URL CP_RELEASE_JSON CP_RELEASES_SUSPENDED
+  export CP_RELEASE_ARTEFACT_OVERRIDES
   if ! bicep build-params "$parameter_file" --stdout |
     jq -er '.parametersJson | select(type == "string" and length > 0)' >"$path"; then
     echo "Unable to compile the cloud-site parameter file."
@@ -348,14 +355,15 @@ site_has_flux_configuration() {
 }
 
 site_stack_up() {
-  local configure="$1" issuer="$2" release_json="$3"
+  local configure="$1" issuer="$2" release_json="$3" releases_suspended="${4:-false}"
   local parameter_file
   case "$CP_SITE_PROFILE" in
     fidelity) parameter_file="infra/sites/cloud/fidelity.bicepparam" ;;
     gpu) parameter_file="infra/sites/cloud/gpu.bicepparam" ;;
     *) parameter_file="infra/sites/cloud/test.bicepparam" ;;
   esac
-  site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" "$parameter_file" || return 1
+  site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" \
+    "$parameter_file" "$releases_suspended" || return 1
   cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" \
     none
 }
@@ -396,6 +404,30 @@ site_flux_settled() {
   fi
   if jq -e '[.[] | .statuses[]? | .statusConditions[]? | select(.reason == "VerificationError")]
     | length > 0' <<<"$configurations" >/dev/null; then
+    SITE_VERIFICATION_SINCE="${SITE_VERIFICATION_SINCE:-$SECONDS}"
+    if (( SECONDS - SITE_VERIFICATION_SINCE >= ${SITE_VERIFICATION_GRACE:-600} )); then
+      # shellcheck disable=SC2034
+      SITE_FLUX_VERIFICATION_FAILED=true
+      return 0
+    fi
+  else
+    SITE_VERIFICATION_SINCE=""
+  fi
+  return 1
+}
+
+# Ends the platform Flux wait: only the cluster-scoped platform configuration must be Compliant.
+site_flux_platform_settled() {
+  local configurations
+  configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
+  if jq -e '[.[] | select(.name == "platform")] |
+    length == 1 and .[0].complianceState == "Compliant"' <<<"$configurations" >/dev/null; then
+    return 0
+  fi
+  if jq -e '[.[] | select(.name == "platform") | .statuses[]? |
+    .statusConditions[]? | select(.reason == "VerificationError")] | length > 0' \
+    <<<"$configurations" >/dev/null; then
     SITE_VERIFICATION_SINCE="${SITE_VERIFICATION_SINCE:-$SECONDS}"
     if (( SECONDS - SITE_VERIFICATION_SINCE >= ${SITE_VERIFICATION_GRACE:-600} )); then
       # shellcheck disable=SC2034
@@ -598,6 +630,8 @@ site_on_exit() {
   local status="$1"
   [ "$status" -ne 0 ] || return 0
   if [ "${SITE_CREATED:-false}" = true ]; then
+    # shellcheck disable=SC2034
+    CP_DEADLINE=$((SECONDS + 2400))
     site_report_failure || true
     site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
   fi
