@@ -198,6 +198,46 @@ def test_tier_a_e2e_and_committer_templates_mount_test_signing_keys(kustomize: s
     assert pod["containers"][0]["resources"]["limits"]
 
 
+def test_link_loss_template_is_suspended_and_uses_optional_test_keys(kustomize: str) -> None:
+    resources = _render(kustomize, OVERLAY)
+    job = next(item for item in resources if item["metadata"]["name"] == "tier-a-link-loss")
+    assert job["kind"] == "CronJob"
+    assert job["spec"]["suspend"] is True
+    assert job["spec"]["concurrencyPolicy"] == "Forbid"
+    spec = job["spec"]["jobTemplate"]["spec"]
+    assert spec["backoffLimit"] == 0
+    assert spec["activeDeadlineSeconds"] == 4500
+    assert spec["ttlSecondsAfterFinished"] == 3600
+    pod = spec["template"]["spec"]
+    assert pod["restartPolicy"] == "Never"
+    assert pod["serviceAccountName"] == "tier-a-tests"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    container = pod["containers"][0]
+    assert container["image"] == "${SITE_REGISTRY}/tier-a-tests"
+    assert container["command"] == ["python", "-m", "tier_a.link_loss"]
+    assert container["resources"]["requests"]
+    assert container["resources"]["limits"]
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    env = {item["name"]: item.get("value") for item in container["env"]}
+    assert {
+        "SITE_TEST_RUN": "",
+        "LINK_LOSS_STARTED_AT": "",
+        "LINK_LOSS_CLOSED_AT": "",
+        "LINK_LOSS_DECISION_TYPE": "hello-decision",
+        "LINK_LOSS_DECISION_ID": "",
+        "LINK_LOSS_HOLD_SECONDS": "300",
+        "LINK_LOSS_UNIT": "sample",
+        "LINK_LOSS_CLEARANCE": "DC2",
+    }.items() <= env.items()
+    secret = next(item for item in pod["volumes"] if item["name"] == "user-token-signing")
+    assert secret["secret"]["secretName"] == "tier-a-user-token-signing"
+    assert secret["secret"]["optional"] is True
+    mount = next(item for item in container["volumeMounts"] if item["name"] == "user-token-signing")
+    assert mount["readOnly"] is True
+    assert mount["mountPath"] == env["TIER_A_USER_TOKEN_KEY_DIR"]
+
+
 def test_tier_a_service_token_identities_have_no_permissions() -> None:
     test_account = "system:serviceaccount:tier-a-tests:tier-a-tests"
     for service, (audience_name, accounts_name) in SERVICE_TOKEN_SERVICES.items():

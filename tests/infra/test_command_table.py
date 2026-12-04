@@ -68,3 +68,15 @@ def test_command_table_lists_builtin_help_commands() -> None:
     documented = {usage for usage, _ in command_rows()}
     for usage in re.findall(r"`(/azure [^`]+)`", builtin_help):
         assert usage in documented
+
+
+def test_link_loss_command_table_entry() -> None:
+    rows = command_rows()
+    commands = [command for _, command in rows]
+    index = commands.index("link-loss-check")
+    assert rows[index][0] == "/azure link-loss-check <run>"
+    assert commands[index - 1] < commands[index] < commands[index + 1]
+    lines = README.read_text(encoding="utf-8").splitlines()
+    line = next(line for line in lines if line.startswith("| `/azure link-loss-check "))
+    columns = [column.strip() for column in re.split(r"(?<!\\)\|", line.strip("|"))]
+    assert columns[2:] == ["Yes", "120"]

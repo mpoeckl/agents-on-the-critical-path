@@ -38,6 +38,7 @@ leaves behind.
 | `/azure extension-versions <extension> [<extension> ...] \| --site <run>` | Lists published Azure CLI extension versions and package digests for the bill of materials; a name with dots, such as `microsoft.flux`, is a cluster extension type, listed with its versions on the stable release train in the region; `--site <run>` lists the extensions installed on the site's connected cluster with their pinned and installed versions. | No | |
 | `/azure file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
 | `/azure image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
+| `/azure link-loss-check <run>` | Verifies that delivery stops during an exchange link fault and resumes afterwards. | Yes | 120 |
 | `/azure mirror-images` | Imports pinned site images and charts into the private platform registry. | Yes | 90 |
 | `/azure partner-path-logs [<hours>]` | Lists the partner path records of Application Gateway, its firewall and API Management from the platform workspace, without content, by default of the last two hours. | No | 10 |
 | `/azure platform-down` | Removes the platform layer after dependent stacks have been removed. | Yes | |

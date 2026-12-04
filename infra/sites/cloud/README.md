@@ -116,6 +116,19 @@ removes the Job, test identities and namespace configuration on completion,
 failure or signal. It reports only step outcomes, elapsed time and opaque
 identifiers.
 
+`/azure link-loss-check <run>` pauses intake for `hello-decision` before
+submitting a partner message, so the received candidate waits in the inbox.
+It narrows and denies the exchange connection with the kill switch, confirms
+the block, and restarts the boundary gateway container in place to close its
+existing connections without creating a new pod. It resumes intake and checks
+that a proposal is queued while no delivery occurs. A final blocked probe marks
+the end of the fault before the rule is restored. The command checks audit
+records for sends throughout the fault interval, then checks for a notification
+send after the fault and for repeated message IDs. These records do not prove
+receiver-side deduplication. On completion, failure or signal, it restores the
+rule and intake switch, removes or reports an open decision, and cleans up the
+test resources.
+
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
 configurations cleanly. It then deletes the run-tagged Arc-connected cluster,
@@ -298,7 +311,8 @@ within the site CIDR, denies inbound traffic from the internet and other
 peered virtual networks. Lean and GPU send outbound traffic through the NAT gateway.
 The outbound `kill-switch` rule has priority 100 and allows traffic to
 `privateEndpointPrefix`. The link-failure verification can change this rule's
-access to `Deny` to block new exchange connections.
+access to `Deny` to block new exchange connections. `/azure link-loss-check`
+narrows the rule to the exchange's private endpoint while the switch is on.
 The server receives the fifth address of the node subnet as a static private
 IP; agents use it to reach the K3s API and depend on the server deployment.
 
