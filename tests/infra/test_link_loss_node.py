@@ -274,6 +274,21 @@ def test_status_preserves_restore_result(node: dict[str, str], outcome: str) -> 
     assert result["lines"] == [line]
 
 
+def test_status_preserves_restore_timeout(node: dict[str, str]) -> None:
+    line = {
+        "run": RUN,
+        "phase": "restore",
+        "step": "decision",
+        "outcome": "failed",
+        "code": "timeout",
+        "result": "timed-out",
+    }
+    node["LOGS"] = json.dumps(line)
+    completed, result = invoke(node, "status", RUN, "restore")
+    assert completed.returncode == 0
+    assert result["lines"] == [line]
+
+
 def test_status_filters_content_and_retains_early_decision(node: dict[str, str]) -> None:
     base = {"run": RUN, "phase": "resume", "outcome": "passed"}
     decision = base | {"step": "decision", "caseId": CASE, "decisionId": DECISION}

@@ -118,6 +118,10 @@ def valid_line(value, run, phase):
         allowed = {"code"}
         if (phase, value["step"]) in {("resume", "hold"), ("delivery", "delivery")}:
             allowed |= {"count", "duplicates"}
+        if (phase, value["step"]) == ("restore", "decision"):
+            allowed |= {"result"}
+            if "result" in value and value["result"] != "timed-out":
+                return False
         return "code" in extras and extras <= allowed
     return extras == fields.get((phase, value["step"]), set()) and value["step"] not in {
         "resume", "restore",
