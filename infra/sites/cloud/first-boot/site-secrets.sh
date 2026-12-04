@@ -131,7 +131,8 @@ for unit in "${units[@]}"; do
   found="$(secret_exists "$unit" database)"
   if [ -z "$found" ]; then
     read_secret local-data unit-logins "$unit" "$work/password"
-    python3 - "$SITE_SQL_ENDPOINT" "$unit" "$work/password" "$work/connection-string" <<'PY'
+    # The login name differs from the unit's database role, which already holds the unit name.
+    python3 - "$SITE_SQL_ENDPOINT" "$unit-login" "$work/password" "$work/connection-string" <<'PY'
 import sys
 with open(sys.argv[3], encoding="utf-8") as source:
     password = source.read()
@@ -155,7 +156,7 @@ with open(sys.argv[2], encoding="utf-8") as source:
     password = source.read()
 with open(sys.argv[3], "w", encoding="utf-8") as target:
     target.write(
-        f"Server={sys.argv[1]};Database=critical_path;UID=log-verifier;"
+        f"Server={sys.argv[1]};Database=critical_path;UID=log-verifier-login;"
         + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
     )
 PY
