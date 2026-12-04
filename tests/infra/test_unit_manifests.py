@@ -189,6 +189,7 @@ def _security(pod: dict[str, Any]) -> None:
         assert context["allowPrivilegeEscalation"] is False
         assert context["readOnlyRootFilesystem"] is True
         assert context["capabilities"]["drop"] == ["ALL"]
+        assert set(context["capabilities"].get("add", [])) <= {"NET_BIND_SERVICE"}
         assert not context.get("privileged", False)
         assert set(container["resources"]) == {"requests", "limits"}
 
@@ -462,6 +463,12 @@ def test_cloud_database_and_provisioning(rendered: dict[str, list[dict[str, Any]
     assert job["spec"]["backoffLimit"] == 6 and job["spec"]["activeDeadlineSeconds"] == 1800
     assert job["metadata"]["annotations"]["kustomize.toolkit.fluxcd.io/force"] == "enabled"
     sql_container = sql_pod["containers"][0]
+    assert sql_container["securityContext"]["capabilities"] == {
+        "drop": ["ALL"],
+        "add": ["NET_BIND_SERVICE"],
+    }
+    for container in job_pod["initContainers"] + job_pod["containers"]:
+        assert "add" not in container["securityContext"]["capabilities"]
     assert sql_container["image"] == (
         "${SITE_REGISTRY}/thirdparty/mssql-server@sha256:"
         "a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228"
