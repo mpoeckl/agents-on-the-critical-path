@@ -55,9 +55,10 @@ contract to the 29 current substitution names listed above, plus `SITE_QUOTE`. T
 ## Cluster module
 
 The site adapter invokes `main.bicep` at resource-group scope. All parameters
-are required except `policyExcludedNamespaces`, whose default is
-`kube-system`, `gatekeeper-system`, `azure-arc`,
-`azure-extensions-usage-system` and `flux-system`.
+are required except `releasesSuspended`, which defaults to `false`, and
+`policyExcludedNamespaces`, whose default is `kube-system`,
+`gatekeeper-system`, `azure-arc`, `azure-extensions-usage-system` and
+`flux-system`.
 
 | Parameter | Purpose |
 | --- | --- |
@@ -65,6 +66,7 @@ are required except `policyExcludedNamespaces`, whose default is
 | `platformRepository`, `releaseRepository` | OCI repositories in the form `oci://<registry>/releases/platform` and `oci://<registry>/releases/local-zone`. |
 | `platformArtefact`, `releaseArtefact` | Signed artefact tag and optional digest. |
 | `platformPublicKey`, `releasePublicKey` | Public cosign PEM keys. Each is used only for its corresponding artefact. |
+| `releasesSuspended` | Defaults to `false`. When `true`, suspends reconciliation of every namespace-scoped release configuration. It never suspends the cluster-scoped `platform` configuration. |
 | `applicationNamespaces` | Must include `decision-service`, `workflow-host`, `tool-gateway`, `connector-host`, `action-executor`, `boundary-gateway` and `evaluation-runner`. The cloud site also includes `model-serving`, `local-data` and `release-check`. |
 | `extraNamespaceVariables` | Optional post-build variables keyed by on-demand namespace releases. The cloud site supplies `tier-a-tests` only while `/azure tier-a-test` runs; the default is empty. |
 | `containerLogNamespaces` | Namespaces whose `ContainerLogV2` records are collected. An empty list collects no container logs. |
@@ -103,6 +105,17 @@ The Flux extension keeps each key of `verificationConfig` in a Kubernetes
 secret and expects it base64-encoded. The module takes the keys in PEM form
 and encodes them; the site commands decode them when they read a release
 configuration back.
+
+For a first deployment, the operator pipeline first deploys this module with
+`releasesSuspended` set to `true`. It waits until the `platform` configuration
+is `Compliant`, then updates the module with `releasesSuspended` set to
+`false` and waits until every configuration is `Compliant`. This prevents
+workload objects from being applied before the platform has created the
+namespaces, network policies, quotas and admission policies that constrain
+them. Microsoft's [Flux configuration resource reference](https://learn.microsoft.com/en-us/azure/templates/microsoft.kubernetesconfiguration/fluxconfigurations)
+defines `suspend` as suspending reconciliation of the configuration's sources
+and kustomizations. A suspended release therefore does not reconcile its
+source or apply its workload objects.
 
 This separation preserves the release authority boundary in
 [section 9.7](../../docs/09-security.md#97-supply-chain). Only the platform
