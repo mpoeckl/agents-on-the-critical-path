@@ -64,6 +64,17 @@ case "$args" in
     printf 'kube-system azure-policy ready=false restarts=7 waiting=CrashLoopBackOff last=Error/2\n'
     ;;
   *"get pods -n"*"-o jsonpath"*) ;;
+  *"get pods -A --field-selector=status.phase=Pending"*)
+    printf 'model-serving model-fetch-x2k4p Unschedulable\n'
+    printf 'model-serving model-reasoning-7c9f8d6b5d-x2k4p \n' ;;
+  *"describe nodes"*)
+    printf 'Allocated resources:\n'
+    printf '  (Total limits may be over 100 percent, i.e., overcommitted.)\n'
+    printf '  Resource           Requests      Limits\n'
+    printf '  --------           --------      ------\n'
+    printf '  cpu                7350m (91%%)   12 (150%%)\n'
+    printf '  memory             20Gi (65%%)    24Gi (78%%)\n'
+    printf 'Events:              <none>\n' ;;
   *"get jobs -A"*)
     printf 'model-serving model-fetch active=1 succeeded= failed=2 reason=\n'
     printf 'local-data provision-local active= succeeded= failed=7 reason=BackoffLimitExceeded\n'
@@ -147,6 +158,10 @@ def test_node_states_list_init_containers_unfinished_jobs_and_new_events(tmp_pat
     assert "local-data provision-local active= failed=7 reason=BackoffLimitExceeded" in output
     assert "ledger-verification" not in output
     assert "1 model-serving Job/model-fetch FailedCreate" in output
+    assert "model-serving model-fetch-x2k4p Unschedulable" in output
+    assert "model-reasoning" not in output
+    assert " cpu 7350m (91%) 12 (150%)" in output
+    assert " memory 20Gi (65%) 24Gi (78%)" in output
     assert "HealthCheckFailed" not in output
     assert "FailedGetResourceMetric" not in output
     assert len(output.encode()) < 4096

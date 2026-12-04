@@ -69,9 +69,10 @@ compliant, without condition messages), and the last content-free
 `first-boot:` lines from the node serial log. When the cluster is connected, it also runs four fixed scripts on the
 node through Run Command (`_site-node-states.sh`, `_site-node-flux.sh`,
 `_site-node-verify.sh` and `_site-node-logs.sh`): the init containers and
-containers of every namespace that are not ready or have restarted, the jobs
-that have not succeeded, and the reasons of the Warning events other than those
-the Flux lines already show; the Flux sources, Helm releases and kustomizations that are not ready,
+containers of every namespace that are not ready or have restarted, the pods
+that cannot be scheduled, the requests and limits allocated on the nodes, the
+jobs that have not succeeded, and the reasons of the Warning events other than
+those the Flux lines already show; the Flux sources, Helm releases and kustomizations that are not ready,
 with their reasons and shortened Ready messages, those that failed for their own
 reason before those that wait for a dependency or a health check; for the Flux sources that
 failed signature verification, the source-controller version, the format of
