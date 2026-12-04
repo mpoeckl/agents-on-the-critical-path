@@ -1,9 +1,11 @@
 """Microsoft Entra access-token validation from sections 9.2 and 10.1."""
 
+import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
 from typing import Any, Protocol
@@ -22,6 +24,64 @@ class SigningKeySource(Protocol):
 
     def get_key(self, key_id: str) -> PyJWK | str | bytes | None:
         """Return a signing key without exposing token content."""
+
+
+class FileJwksKeySource:
+    """Read test issuer signing keys from a local JWKS under section 12.5."""
+
+    def __init__(self, path: Path, *, refresh_seconds: float = 10) -> None:
+        """Configure the local key source and unknown-key refresh interval."""
+        if refresh_seconds <= 0:
+            raise ValueError("Key refresh duration must be positive")
+        self._path = path
+        self._refresh_seconds = refresh_seconds
+        self._keys: dict[str, PyJWK] = {}
+        self._last_refresh: float | None = None
+        self._file_state: tuple[int, int, int] | None = None
+        self._lock = Lock()
+
+    def get_key(self, key_id: str) -> PyJWK | None:
+        """Return a trusted RSA signing key, refreshing changed or unknown keys."""
+        with self._lock:
+            try:
+                stat = self._path.stat()
+                state = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            except OSError:
+                self._keys = {}
+                self._file_state = None
+                self._last_refresh = time.monotonic()
+                return None
+            now = time.monotonic()
+            if (
+                self._last_refresh is None
+                or state != self._file_state
+                or (key_id not in self._keys and now - self._last_refresh >= self._refresh_seconds)
+            ):
+                self._refresh(state, now)
+            return self._keys.get(key_id)
+
+    def _refresh(self, state: tuple[int, int, int], now: float) -> None:
+        keys: dict[str, PyJWK] = {}
+        try:
+            payload = json.loads(self._path.read_text(encoding="utf-8"))
+            entries = payload.get("keys") if isinstance(payload, dict) else None
+            if not isinstance(entries, list):
+                raise ValueError
+            for entry in entries:
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("kty") == "RSA"
+                    and isinstance(entry.get("kid"), str)
+                    and entry["kid"]
+                    and entry.get("use", "sig") == "sig"
+                    and entry.get("alg", "RS256") == "RS256"
+                ):
+                    keys[entry["kid"]] = PyJWK.from_dict(entry, algorithm="RS256")
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError, jwt.PyJWTError):
+            keys = {}
+        self._keys = keys
+        self._file_state = state
+        self._last_refresh = now
 
 
 class TenantJwksKeySource:
