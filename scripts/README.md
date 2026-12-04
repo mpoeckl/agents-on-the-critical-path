@@ -50,7 +50,7 @@ leaves behind.
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
 | `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
 | `/azure site-isolation-check <run>` | Checks that the cloud site's network security group drops connections from the cloud zone. | Yes | 15 |
-| `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 70 |
+| `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 80 |
 | `/azure site-whatif <lean\|fidelity\|gpu>` | Summarises cloud-site changes without deploying them. | No | 55 |
 | `/azure soft-deleted [purge]` | Lists matching soft-deleted resources, or purges them when requested and permitted. | Yes | 30 |
 | `/azure status` | Lists test environment stacks, runs, machines, gateways, unmanaged and soft-deleted resources. | No | |

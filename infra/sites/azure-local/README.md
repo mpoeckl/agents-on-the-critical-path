@@ -151,6 +151,14 @@ and lints the adapter on each pull request. Nested Azure Local validates its
 deployment in Tier B; no Azure Local deployment runs in pull request checks
 ([ADR-0016](../../../docs/adr/ADR-0016-site-adapters.md)).
 
+At first deployment, the operator pipeline sets `releasesSuspended` to `true`
+for the shared cluster configuration deployment. It waits until the `platform`
+Flux configuration is `Compliant`, then deploys the same parameter file with
+`releasesSuspended` set to `false` and waits for all configurations to become
+`Compliant`. This gate ensures that platform namespaces, network policies,
+quotas and admission policies exist before any workload release can apply
+objects.
+
 ---
 
 Reviewed and curated with the help of AI.

@@ -27,6 +27,15 @@ SITE_FLUX_VERIFICATION_FAILED=false
 if site_flux_settled; then status=0; else status=$?; fi
 printf '%s %s %s\\n' "$status" "$SITE_FLUX_VERIFICATION_FAILED" "${SITE_VERIFICATION_SINCE:-none}"
 """
+PLATFORM_SCRIPT = """
+source "$1"
+RG_SITE=rg-test
+CP_NAME_PREFIX=cp
+CP_RUN_ID=r1a2b3c
+SITE_FLUX_VERIFICATION_FAILED=false
+if site_flux_platform_settled; then status=0; else status=$?; fi
+printf '%s %s %s\\n' "$status" "$SITE_FLUX_VERIFICATION_FAILED" "${SITE_VERIFICATION_SINCE:-none}"
+"""
 
 
 def _configuration(
@@ -35,22 +44,29 @@ def _configuration(
     *,
     kind: str = "OCIRepository",
     condition: str = "Ready",
+    name: str = "platform",
 ) -> dict[str, object]:
     statuses: list[dict[str, object]] = []
     if reason is not None:
         statuses.append(
             {
                 "kind": kind,
-                "name": "platform",
+                "name": name,
                 "namespace": "flux-system",
                 "complianceState": state,
                 "statusConditions": [{"type": condition, "status": "False", "reason": reason}],
             }
         )
-    return {"name": "platform", "complianceState": state, "statuses": statuses}
+    return {"name": name, "complianceState": state, "statuses": statuses}
 
 
-def _settle(tmp_path: Path, configurations: list[dict[str, object]], grace: str) -> list[str]:
+def _settle(
+    tmp_path: Path,
+    configurations: list[dict[str, object]],
+    grace: str,
+    *,
+    platform_only: bool = False,
+) -> list[str]:
     az = tmp_path / "az"
     az.write_text(FAKE_AZ, encoding="utf-8")
     az.chmod(0o755)
@@ -61,7 +77,13 @@ def _settle(tmp_path: Path, configurations: list[dict[str, object]], grace: str)
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
     result = subprocess.run(
-        ["bash", "-c", SCRIPT, "bash", str(COMMANDS / "_site.sh")],
+        [
+            "bash",
+            "-c",
+            PLATFORM_SCRIPT if platform_only else SCRIPT,
+            "bash",
+            str(COMMANDS / "_site.sh"),
+        ],
         capture_output=True,
         check=False,
         text=True,
@@ -75,6 +97,29 @@ def _settle(tmp_path: Path, configurations: list[dict[str, object]], grace: str)
 def test_wait_ends_when_every_configuration_is_compliant(tmp_path: Path) -> None:
     configurations = [_configuration("Compliant"), _configuration("Compliant")]
     assert _settle(tmp_path, configurations, "600") == ["0", "false", "none"]
+
+
+def test_platform_wait_ignores_release_compliance_and_verification_errors(
+    tmp_path: Path,
+) -> None:
+    configurations = [
+        _configuration("Compliant"),
+        _configuration("Non-Compliant", "VerificationError", name="release-decision-service"),
+    ]
+    assert _settle(tmp_path, configurations, "0", platform_only=True) == [
+        "0",
+        "false",
+        "none",
+    ]
+
+
+def test_platform_wait_ends_early_after_a_lasting_verification_error(
+    tmp_path: Path,
+) -> None:
+    configurations = [_configuration("Non-Compliant", "VerificationError")]
+    status, failed, since = _settle(tmp_path, configurations, "0", platform_only=True)
+    assert (status, failed) == ("0", "true")
+    assert since.isdigit()
 
 
 @pytest.mark.parametrize("reason", [None, "ArtifactFailed"])
@@ -168,7 +213,32 @@ def test_failure_summary_names_kinds_and_reasons_without_messages(tmp_path: Path
     assert "registry.example.test" not in result.stdout
 
 
+def test_failure_report_and_cleanup_get_a_fresh_30_minute_deadline() -> None:
+    script = """
+source "$1"
+SITE_CREATED=true
+site_report_failure() { :; }
+site_remove_run() { :; }
+site_on_exit 1
+printf '%s\\n' "$((CP_DEADLINE - SECONDS))"
+"""
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", str(COMMANDS / "_site.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert 1790 <= int(result.stdout.strip()) <= 1800
+
+
 def test_site_up_fails_when_the_wait_ended_on_a_verification_error() -> None:
     source = (COMMANDS / "site-up.sh").read_text(encoding="utf-8")
-    assert 'cp_wait "Flux configurations to become Compliant" 2400 site_flux_settled' in source
+    assert "cp_deadline 80" in source
+    assert 'cp_wait "Flux platform configuration to become Compliant" 1500' in source
+    assert "release_timeout=$((2400 - duration))" in source
+    assert "(( release_timeout >= 900 )) || release_timeout=900" in source
+    assert (
+        'cp_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled'
+    ) in source
     assert 'if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then' in source

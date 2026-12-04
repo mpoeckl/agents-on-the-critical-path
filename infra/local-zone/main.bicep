@@ -16,6 +16,8 @@ param releaseArtefact artefactReference
 param platformPublicKey string
 @description('Cosign public key for workload releases.')
 param releasePublicKey string
+@description('Suspend reconciliation of workload release configurations.')
+param releasesSuspended bool = false
 @description('Application namespaces that receive workload releases.')
 param applicationNamespaces array
 @description('Additional post-build variables keyed by on-demand namespace releases.')
@@ -110,6 +112,7 @@ module fluxConfigurations './modules/flux-configurations.bicep' = {
     releaseArtefact: checkedReleaseArtefact
     platformPublicKey: platformPublicKey
     releasePublicKey: releasePublicKey
+    releasesSuspended: releasesSuspended
     applicationNamespaces: checkedApplicationNamespaces
     extraNamespaceVariables: extraNamespaceVariables
     releaseArtefactOverrides: checkedReleaseArtefactOverrides

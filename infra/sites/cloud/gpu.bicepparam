@@ -49,6 +49,7 @@ param gatewayClientId = readEnvironmentVariable('CP_GATEWAY_CLIENT_ID', '')
 param gatewayTenantId = readEnvironmentVariable('CP_GATEWAY_TENANT_ID', '')
 param oidcIssuerUrl = readEnvironmentVariable('CP_OIDC_ISSUER_URL', '')
 param configureCluster = bool(readEnvironmentVariable('CP_CONFIGURE_CLUSTER', 'false'))
+param releasesSuspended = bool(readEnvironmentVariable('CP_RELEASES_SUSPENDED', 'false'))
 param release = json(readEnvironmentVariable('CP_RELEASE_JSON', '{}'))
 param extraNamespaceVariables = {}
 param releaseArtefactOverrides = json(readEnvironmentVariable('CP_RELEASE_ARTEFACT_OVERRIDES', '{}'))

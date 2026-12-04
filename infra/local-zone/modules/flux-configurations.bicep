@@ -16,6 +16,8 @@ param releaseArtefact artefactReference
 param platformPublicKey string
 @description('Cosign public key for workload releases.')
 param releasePublicKey string
+@description('Suspend reconciliation of workload release configurations.')
+param releasesSuspended bool = false
 @description('Application namespaces that receive workload releases.')
 param applicationNamespaces array
 @description('Additional post-build variables keyed by on-demand namespace releases.')
@@ -103,6 +105,7 @@ resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
       platform
     ]
     properties: {
+      suspend: releasesSuspended
       scope: 'namespace'
       namespace: namespace
       sourceKind: 'OCIRepository'

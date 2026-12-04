@@ -229,6 +229,11 @@ def test_contract_and_example_variables(
     assert "controlPlaneIp" in site["apiServerPrefix"] and "/32" in site["apiServerPrefix"]
     assert "sqlHostName" in site["sqlEndpoint"] and ",1433" in site["sqlEndpoint"]
     assert _module_params(template, "clusterConfiguration")["site"] == "[variables('site')]"
+    assert (
+        _module_params(template, "clusterConfiguration")["releasesSuspended"]
+        == "[parameters('releasesSuspended')]"
+    )
+    assert example.get("releasesSuspended", False) is False
     assert set(template["outputs"]) == {
         "clusterResourceId",
         "extensionNames",
