@@ -83,6 +83,10 @@ spec:
               value: ""
             - name: TIER_A_E2E_RECORD_ID
               value: ""
+            - name: TIER_A_E2E_UNIT
+              value: sample
+            - name: TIER_A_E2E_CLEARANCE
+              value: DC2
             - name: TIER_A_E2E_SCRATCH
               value: /tmp
             - name: TIER_A_USER_TOKEN_KEY_DIR

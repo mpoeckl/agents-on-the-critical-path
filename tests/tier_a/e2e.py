@@ -372,9 +372,11 @@ def run(
             client, requester_token, started_at=started_at, sleep=sleep, clock=clock
         )
         record("proposal", decisionId=decision_id)
-        unit = case.get("organisationalUnit")
-        if not isinstance(unit, str) or not unit:
-            raise E2EError("case-unit-unavailable")
+        # The sample record is seeded in unit `sample` at DC1 in migration 0005.
+        unit = values.get("TIER_A_E2E_UNIT", "sample")
+        clearance = values.get("TIER_A_E2E_CLEARANCE", "DC2")
+        if not unit or clearance not in {"DC1", "DC2", "DC3", "DC4"}:
+            raise E2EError("approver-scope-invalid")
         initial, _ = client.request("GET", f"/decisions/{decision_id}", requester_token)
         version, _ = client.request(
             "GET",
@@ -383,10 +385,12 @@ def run(
         )
         label = version.get("label")
         data_class = label.get("dataClass") if isinstance(label, dict) else None
-        clearances = {"DC1": 1, "DC2": 2, "DC3": 3, "DC4": 4}
-        if data_class not in clearances:
-            raise E2EError("label-invalid")
-        clearance = f"DC{max(1, clearances[data_class])}"
+        clearance_rank = {"DC1": 1, "DC2": 2, "DC3": 3, "DC4": 4}
+        if (
+            data_class not in clearance_rank
+            or clearance_rank[clearance] < clearance_rank[data_class]
+        ):
+            raise E2EError("approver-scope-insufficient")
         approver_file = _token_file(
             scratch, key_dir, role="HelloApprover", unit=unit, clearance=clearance
         )

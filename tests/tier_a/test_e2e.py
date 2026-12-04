@@ -70,7 +70,6 @@ class FakeService:
                     "caseId": f"{CASE_ID}-{index}",
                     "decisionType": "hello-decision@1",
                     "decisions": [DECISION_ID],
-                    "organisationalUnit": "unit-7",
                 }
                 for index in range(self.case_count)
             ]
@@ -163,6 +162,8 @@ def _environment(tmp_path: Path) -> dict[str, str]:
         "SITE_TEST_RUN": RUN_ID,
         "TIER_A_E2E_STARTED_AT": "2026-01-01T00:00:00Z",
         "TIER_A_E2E_RECORD_ID": "sample-record:R-17",
+        "TIER_A_E2E_UNIT": "sample",
+        "TIER_A_E2E_CLEARANCE": "DC2",
         "TIER_A_USER_TOKEN_KEY_DIR": str(key_dir),
         "TIER_A_REQUESTER_TOKEN_FILE": str(requester),
         "TIER_A_E2E_SCRATCH": str(tmp_path),
@@ -231,6 +232,23 @@ def test_stale_if_match_is_re_read_once(tmp_path: Path, capsys: pytest.CaptureFi
     assert failed == 0
     assert fake.stale_sent
     assert results[-1]["step"] == "ledger"
+
+
+def test_approver_uses_configured_scope_defaults(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeService()
+    environment = _environment(tmp_path)
+    environment.pop("TIER_A_E2E_UNIT")
+    environment.pop("TIER_A_E2E_CLEARANCE")
+    clock = FakeClock()
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(e2e.ssl, "create_default_context", lambda **_kwargs: object())
+        results, failed = e2e.run(environment, opener=fake, sleep=clock.sleep, clock=clock.now)
+    assert failed == 0
+    assert results[-1]["step"] == "ledger"
+    assert fake.approval_body is not None
+    assert all("unit-7" not in token for token in fake.tokens)
 
 
 @pytest.mark.parametrize(
