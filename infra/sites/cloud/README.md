@@ -71,7 +71,8 @@ node through Run Command (`_site-node-states.sh`, `_site-node-flux.sh`,
 `_site-node-verify.sh` and `_site-node-logs.sh`): the containers of every
 namespace that are not ready or have restarted and the reasons of the Warning
 events; the Flux sources, Helm releases and kustomizations that are not ready,
-with their reasons and shortened Ready messages; for the Flux sources that
+with their reasons and shortened Ready messages, those that failed for their own
+reason before those that wait for a dependency or a health check; for the Flux sources that
 failed signature verification, the source-controller version, the format of
 each verification key, and, read from the node with the site's pull
 credentials, whether the registry address is private, whether a registry token

@@ -2,8 +2,9 @@
 # Runs on a site node through Run Command when a site deployment fails. Prints the Flux
 # sources, Helm releases and kustomizations that are not ready, one line each, with the
 # reason and the shortened Ready message, with identifiers, addresses, tokens and long
-# encoded values masked. Run Command returns at most 4,096 bytes of output, so the list
-# is limited.
+# encoded values masked. Objects that failed for their own reason come before those that
+# wait for a dependency or a health check. Run Command returns at most 4,096 bytes of
+# output, so the lines and the list are limited.
 set -u
 for kind in ocirepositories.source.toolkit.fluxcd.io helmreleases.helm.toolkit.fluxcd.io \
   kustomizations.kustomize.toolkit.fluxcd.io; do
@@ -35,7 +36,8 @@ for document in sys.stdin.read().split("\n---\n"):
         items.extend(json.loads(document).get("items", []))
     except ValueError:
         continue
-shown = 0
+WAITING = {"DependencyNotReady", "HealthCheckFailed", "Progressing"}
+lines = []
 for item in items:
     conditions = item.get("status", {}).get("conditions", [])
     ready = next((c for c in conditions if c.get("type") == "Ready"), {})
@@ -50,10 +52,13 @@ for item in items:
         ready.get("reason", ""),
         mask(ready.get("message", "")),
     )
-    print(line[:260])
-    shown += 1
-    if shown == 14:
-        break
-if shown == 0:
+    lines.append((ready.get("reason", "") in WAITING, line[:600]))
+if not lines:
     print("every Flux object is ready")
+size = 0
+for _, line in sorted(lines, key=lambda entry: entry[0])[:14]:
+    size += len(line.encode()) + 1
+    if size > 3900:
+        break
+    print(line)
 '

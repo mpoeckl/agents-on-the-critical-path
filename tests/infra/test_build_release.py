@@ -646,6 +646,7 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     marker = yaml.safe_load((release / "release-check/resources.yaml").read_text())
     assert marker["kind"] == "ConfigMap"
     assert marker["metadata"]["name"] == "release-marker"
+    assert marker["metadata"]["namespace"] == "release-check"
     assert marker["data"]["version"] == VERSION
     tier_a = list(
         yaml.safe_load_all((release / "tier-a-tests/resources.yaml").read_text(encoding="utf-8"))

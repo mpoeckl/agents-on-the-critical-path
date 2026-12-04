@@ -224,7 +224,9 @@ must add a narrowly scoped egress rule for its address range.
 
 The cloud release includes a `release-check` namespace with one ConfigMap,
 `release-marker`. Its `data.version` is set to the release version during the
-build. The build also publishes a copy of the complete release under
+build. Like every release overlay, it sets its namespace: the Flux extension
+applies a release as the `flux-applier` service account of the namespace, which
+has no rights in other namespaces. The build also publishes a copy of the complete release under
 `<version>-invalid`, changes only the marker to that value, and signs the copy
 with a temporary key that is discarded on the build machine.
 
