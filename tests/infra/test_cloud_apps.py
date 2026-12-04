@@ -224,7 +224,16 @@ def test_workers_mount_released_configuration() -> None:
     container = app["properties"]["template"]["containers"][0]
     assert "validatedImages" in container["image"]
     assert "Authentication=ActiveDirectoryMSI" in container["env"]
-    assert "OTEL_SDK_DISABLED" in container["env"]
+    worker_environment = json.dumps(container["env"])
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" in worker_environment
+    assert "DEPLOYMENT_ZONE" in worker_environment
+    assert "DEPLOYMENT_ENVIRONMENT" in worker_environment
+    assert "OTEL_SDK_DISABLED" not in worker_environment
+    assert "telemetryCollectorEndpoint" in worker_environment
+    assert "ENABLE_SENSITIVE_DATA" not in worker_environment
+    assert "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT" not in worker_environment
+    assert "internal." in template["variables"]["telemetryCollectorEndpoint"]
+    assert "https://" in template["variables"]["telemetryCollectorEndpoint"]
     environment = container["env"] + json.dumps(
         [worker["extraEnvironment"] for worker in workers.values()]
     )
@@ -312,6 +321,8 @@ def test_workers_mount_released_configuration() -> None:
     assert smoke["name"] == "[format('{0}-model-smoke', parameters('namePrefix'))]"
     assert smoke["condition"] == "[not(empty(parameters('images')))]"
     smoke_container = smoke["properties"]["template"]["containers"][0]
+    smoke_environment = {item["name"]: item["value"] for item in smoke_container["env"]}
+    assert smoke_environment["OTEL_SDK_DISABLED"] == "true"
     assert smoke_container["command"] == [
         "python",
         "-m",
@@ -433,6 +444,7 @@ def test_provisioning_spec_and_job(tmp_path: Path) -> None:
     container = job["properties"]["template"]["containers"][0]
     assert "critical_path.core.provisioning" in container["command"]
     assert "/app/config/provisioning/cloud.json" in container["command"]
+    assert {item["name"]: item["value"] for item in container["env"]}["OTEL_SDK_DISABLED"] == "true"
 
 
 def _run_up(env: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:

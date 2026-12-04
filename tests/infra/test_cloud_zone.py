@@ -122,6 +122,12 @@ def test_container_apps_subnet_admits_api_management_at_the_edge_proxy(bicep: st
 
 def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
     template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    parameters = json.loads(
+        json.loads(build(bicep, "build-params", "--stdout", str(CLOUD / "test.bicepparam")))[
+            "parametersJson"
+        ]
+    )["parameters"]
+    assert parameters["deploymentEnvironment"]["value"] == "tier-a"
     expected_parameters = {
         "location",
         "namePrefix",

@@ -5,6 +5,7 @@ import { imageValid, provisioningSpec } from '../functions.bicep'
 param location string
 param namePrefix string
 param environmentName string
+param environmentDefaultDomain string
 param unitIdentities object
 param telemetryCollectorIdentity object
 param telemetryCollectorImage string
@@ -52,6 +53,7 @@ var validatedTelemetryCollectorImage = !deployApps ? '' : imageValid(
   }
 ) ? telemetryCollectorImage : fail('Invalid telemetry collector image digest.')
 var workflowHostIdentityId = unitIdentities['workflow-host'].id
+var telemetryCollectorEndpoint = 'https://${namePrefix}-telemetry-collector.internal.${environmentDefaultDomain}'
 
 var generatedCollectorConfig = loadYamlContent('../../../config/telemetry/collector.yaml')
 var cloudCollectorConfig = loadTextContent('../collector-cloud.yaml')
@@ -234,7 +236,9 @@ resource apps 'Microsoft.App/containerApps@2025-01-01' = [
                   value: 'Server=tcp:${sqlServerFqdn},1433;Database=${sqlDatabaseName};Encrypt=yes;Authentication=ActiveDirectoryMSI;UID=${unitIdentities[worker.name].clientId}'
                 }
                 { name: 'CONFIG_DIRECTORY', value: '/app/config' }
-                { name: 'OTEL_SDK_DISABLED', value: 'true' }
+                { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', value: telemetryCollectorEndpoint }
+                { name: 'DEPLOYMENT_ZONE', value: 'cloud' }
+                { name: 'DEPLOYMENT_ENVIRONMENT', value: deploymentEnvironment }
               ],
               worker.extraEnvironment
             )

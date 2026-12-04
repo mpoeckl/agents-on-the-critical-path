@@ -237,6 +237,7 @@ module apps 'modules/apps.bicep' = {
     location: location
     namePrefix: namePrefix
     environmentName: appsEnvironment.outputs.appsEnvironmentName
+    environmentDefaultDomain: appsEnvironment.outputs.appsEnvironmentDefaultDomain
     unitIdentities: identities.outputs.unitIdentities
     telemetryCollectorIdentity: identities.outputs.telemetryCollectorIdentity
     telemetryCollectorImage: telemetryCollectorImage
