@@ -28,18 +28,32 @@ SOURCES = sorted(
 )
 VARIABLE = re.compile(r"\$\{(SITE_[A-Z0-9_]+)\}")
 # Fields that must become numbers after substitution; every other field that holds a site
-# value must stay a string, whatever the value.
+# value must stay a string.
 NUMERIC = {"${SITE_EGRESS_PROXY_PORT}"}
 DISABLED = "kustomize.toolkit.fluxcd.io/substitute"
+# Site values that YAML can read as a boolean, a number or empty, with such a value each; the
+# manifests write them between two SITE_QUOTE variables. Other site values always read as
+# strings.
+SPECIAL = {
+    "SITE_NODE_POOL_LABELS_SYSTEM_VALUE": "true",
+    "SITE_NODE_POOL_LABELS_APP_VALUE": "true",
+    "SITE_NODE_POOL_LABELS_GPU_VALUE": "1",
+    "SITE_EGRESS_PROXY": "",
+    "SITE_EGRESS_NO_PROXY": "",
+}
 
 
 def _value(name: str) -> str:
-    """Return a value that YAML would read as a boolean or a number unless it is quoted."""
+    """Return the value that Flux would substitute for a site variable in this test."""
+    if name == "SITE_QUOTE":
+        return '"'
+    if name in SPECIAL:
+        return SPECIAL[name]
     if name.endswith("_KEY"):
         return "critical-path/" + name.lower().replace("_", "-")
     if name == "SITE_EGRESS_PROXY_PORT":
         return "3128"
-    return "true"
+    return "example"
 
 
 def _documents(kustomize: str, source: str) -> list[str]:
@@ -85,7 +99,7 @@ def kustomize() -> str:
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_site_values_keep_their_types_after_substitution(kustomize: str, source: str) -> None:
-    """Flux substitutes the rendered YAML text, so a site value must sit in a quoted string."""
+    """Flux substitutes the rendered YAML text, which Kustomize writes without quotes."""
     problems: list[str] = []
     for text in _documents(kustomize, source):
         original = yaml.safe_load(text)

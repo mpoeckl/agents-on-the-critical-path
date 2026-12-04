@@ -21,6 +21,11 @@ LOCAL_DATA = ROOT / "deploy/overlays/cloud/local-data"
 SCRIPT = ROOT / "scripts/tier-a/sample_commit.sh"
 
 
+def _quoted(name: str) -> str:
+    """Return a site value written between two ``SITE_QUOTE`` variables."""
+    return "${SITE_QUOTE}${" + name + "}${SITE_QUOTE}"
+
+
 def _render(kustomize: str, path: Path) -> list[dict[str, Any]]:
     output = subprocess.run(  # noqa: S603
         [kustomize, "build", "--load-restrictor", "LoadRestrictionsNone", str(path)],
@@ -125,7 +130,7 @@ def test_committer_provisioning_is_single_unit_and_fits_local_data_quota(
     _security(pod)
     assert pod["serviceAccountName"] == "provisioning"
     assert pod["nodeSelector"] == {
-        "${SITE_NODE_POOL_LABELS_SYSTEM_KEY}": "${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}"
+        "${SITE_NODE_POOL_LABELS_SYSTEM_KEY}": _quoted("SITE_NODE_POOL_LABELS_SYSTEM_VALUE")
     }
     assert {container["image"] for container in pod["initContainers"] + pod["containers"]} == {
         "${SITE_REGISTRY}/decision-service"

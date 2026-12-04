@@ -105,8 +105,9 @@ type siteContract = {
 }
 
 @export()
-@description('Maps site contract values to Flux post-build substitution variables.')
+@description('Maps site contract values to Flux post-build substitution variables. SITE_QUOTE is a double quote, which manifests put around a value that YAML could otherwise read as a boolean, a number or empty.')
 func siteVariables(site siteContract) object => {
+  SITE_QUOTE: '"'
   SITE_NODE_POOL_LABELS_SYSTEM_KEY: site.nodePoolLabels.system.key
   SITE_NODE_POOL_LABELS_SYSTEM_VALUE: site.nodePoolLabels.system.value
   SITE_NODE_POOL_LABELS_APP_KEY: site.nodePoolLabels.app.key

@@ -13,12 +13,17 @@ deployment by itself. The site adapters deploy it as a module.
 `artefactReference` and `siteContract`, plus `siteVariables`. Every string is
 non-empty unless the contract explicitly allows an empty value. The site
 adapter supplies the contract values; manifests receive them only through
-Flux post-build substitution and must use them inside quoted YAML strings,
-for example `"${SITE_STORAGE_CLASS}"`, because Flux substitutes the rendered
-YAML text and an unquoted value such as `true` or a number would change its
-type ([post-build variable substitution](https://fluxcd.io/flux/components/kustomize/kustomizations/#post-build-variable-substitution)).
-The proxy port of the egress network policies is the only unquoted value,
-because it must be a number. Shared overlays contain no site details.
+Flux post-build substitution. Flux substitutes the YAML text that Kustomize
+renders, and Kustomize does not keep quotes around a value, so a value that
+YAML reads as a boolean, a number or empty would change its type. Manifests
+therefore write such values with the `SITE_QUOTE` variable, a double quote, on
+both sides, for example
+`${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_APP_VALUE}${SITE_QUOTE}`,
+as the [Flux documentation](https://fluxcd.io/flux/components/kustomize/kustomizations/#post-build-variable-substitution)
+describes. This applies to the node pool label values and to the proxy URL and
+bypass list, which are empty without a proxy; the other values always read as
+strings, and the proxy port of the egress network policies must stay a number.
+Shared overlays contain no site details.
 
 | Contract field | Meaning | Flux variable |
 | --- | --- | --- |
@@ -44,7 +49,7 @@ because it must be a number. Shared overlays contain no site details.
 proxy mode, URL, address range and bypass list. `artefactReference` contains a non-empty tag
 and an optional `sha256:` digest with 64 hexadecimal characters. When a digest
 is present it takes precedence over the tag. `siteVariables` maps the site
-contract to the 29 current substitution names listed above. The
+contract to the 29 current substitution names listed above, plus `SITE_QUOTE`. The
 `clusterResourceId` is intentionally omitted.
 
 ## Cluster module

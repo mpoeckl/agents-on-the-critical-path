@@ -24,7 +24,7 @@ spec:
       imagePullSecrets:
       - name: registry-pull
       nodeSelector:
-        ${SITE_NODE_POOL_LABELS_APP_KEY}: "${SITE_NODE_POOL_LABELS_APP_VALUE}"
+        ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_APP_VALUE}${SITE_QUOTE}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -86,21 +86,21 @@ spec:
         - name: CONFIG_DIRECTORY
           value: /app/config
         - name: SERVICEBUS_NAMESPACE
-          value: "${SITE_EXCHANGE_NAMESPACE}"
+          value: ${SITE_EXCHANGE_NAMESPACE}
         - name: EXCHANGE_CREDENTIAL
-          value: "${SITE_IDENTITY_MODE}"
+          value: ${SITE_IDENTITY_MODE}
         - name: EXCHANGE_TENANT_ID
-          value: "${SITE_GATEWAY_TENANT_ID}"
+          value: ${SITE_GATEWAY_TENANT_ID}
         - name: EXCHANGE_CLIENT_ID
-          value: "${SITE_GATEWAY_CLIENT_ID}"
+          value: ${SITE_GATEWAY_CLIENT_ID}
         - name: EXCHANGE_CERTIFICATE_PATH
           value: /var/run/secrets/exchange/certificate.pem
         - name: AZURE_FEDERATED_TOKEN_FILE
           value: /var/run/secrets/tokens/azure/token
         - name: HTTPS_PROXY
-          value: "${SITE_EGRESS_PROXY}"
+          value: ${SITE_QUOTE}${SITE_EGRESS_PROXY}${SITE_QUOTE}
         - name: NO_PROXY
-          value: "${SITE_EGRESS_NO_PROXY}"
+          value: ${SITE_QUOTE}${SITE_EGRESS_NO_PROXY}${SITE_QUOTE}
         resources:
           requests:
             cpu: 100m

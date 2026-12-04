@@ -6,4 +6,4 @@ metadata:
 spec:
   values:
     service:
-      loadBalancerClass: "${SITE_LOAD_BALANCER_CLASS}"
+      loadBalancerClass: ${SITE_LOAD_BALANCER_CLASS}

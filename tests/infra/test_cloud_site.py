@@ -22,6 +22,7 @@ DOWN = ROOT / "scripts/azure-ops.d/site-down.sh"
 SWEEP = ROOT / "scripts/azure-ops.d/sweep.sh"
 RUN = "r1a2b3c"
 SITE_VARIABLES = {
+    "SITE_QUOTE",
     "SITE_NODE_POOL_LABELS_SYSTEM_KEY",
     "SITE_NODE_POOL_LABELS_SYSTEM_VALUE",
     "SITE_NODE_POOL_LABELS_APP_KEY",
