@@ -159,8 +159,9 @@ cp_partner_auth_header() {
 }
 
 cp_partner_sample() {
-  local file="$1"
-  jq -cn '{type:"sample-report",references:["test-reference"],text:"Please update the sample record."}' >"$file"
+  local file="$1" reference="${2:-test-reference}"
+  jq -cn --arg reference "$reference" \
+    '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' >"$file"
 }
 
 cp_partner_record() {
