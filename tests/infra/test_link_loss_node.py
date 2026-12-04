@@ -51,7 +51,15 @@ elif "pods" in a and "boundary-gateway" in a:
         "state":{"running":{}}
     }]}}]}))
 elif "pods" in a:
-    print(os.environ.get("PODS", '{"items":[{"metadata":{"name":"pod-1"}}]}'))
+    sequence = os.environ.get("PODS_SEQUENCE")
+    if sequence:
+        count_file = Path(os.environ["PODS_POLL"])
+        n = int(count_file.read_text()) + 1 if count_file.exists() else 0
+        count_file.write_text(str(n))
+        outputs = json.loads(sequence)
+        print(outputs[min(n, len(outputs) - 1)])
+    else:
+        print(os.environ.get("PODS", '{"items":[{"metadata":{"name":"pod-1"}}]}'))
 elif "logs" in a:
     logs = os.environ.get("LOGS", "").encode()
     limit = next((int(arg.split("=")[1]) for arg in a if arg.startswith("--limit-bytes=")), 0)
@@ -126,6 +134,7 @@ if os.environ.get("FAKE_DNS"):
         "PYTHONPATH": str(tmp_path),
         "CALLS": str(tmp_path / "calls"),
         "POLL": str(tmp_path / "poll"),
+        "PODS_POLL": str(tmp_path / "pods-poll"),
         "CRON": str(tmp_path / "cron.json"),
         "JOB": str(tmp_path / "job.json"),
     }
@@ -209,21 +218,73 @@ def test_invalid_arguments_never_call_k3s(node: dict[str, str], args: tuple[str,
 
 
 def test_remove_scopes_only_link_loss_jobs(node: dict[str, str]) -> None:
+    node["PODS"] = '{"items":[]}'
     completed, result = invoke(node, "remove", RUN)
     assert completed.returncode == 0
     assert result["outcome"] == "removed"
-    assert calls(node) == [
+    commands = calls(node)
+    assert commands[0] == [
+        "kubectl",
+        "-n",
+        "tier-a-tests",
+        "delete",
+        "jobs",
+        "-l",
+        f"critical-path/test-run={RUN},critical-path/test-kind=link-loss",
+        "--ignore-not-found",
+        "--cascade=foreground",
+        "--wait=true",
+        "--timeout=180s",
+    ]
+    assert commands[1:] == [
         [
             "kubectl",
             "-n",
             "tier-a-tests",
-            "delete",
-            "jobs",
+            "get",
+            "pods",
             "-l",
-            f"critical-path/test-run={RUN},critical-path/test-kind=link-loss",
-            "--ignore-not-found",
+            f"job-name=tier-a-link-loss-{RUN}-{phase}",
+            "-o",
+            "json",
         ]
+        for phase in ("delivery", "idle", "pause", "received", "restore", "resume")
     ]
+
+
+def test_remove_waits_until_pods_are_gone(node: dict[str, str]) -> None:
+    node["FAKE_CLOCK"] = "1"
+    node["PODS_SEQUENCE"] = json.dumps(['{"items":[{}]}', '{"items":[]}'])
+    completed, result = invoke(node, "remove", RUN)
+    assert completed.returncode == 0
+    assert result["outcome"] == "removed"
+    assert len(calls(node)) == 8
+    assert calls(node)[1] == calls(node)[2]
+
+
+def test_remove_fails_closed_when_pods_remain(node: dict[str, str]) -> None:
+    node["FAKE_CLOCK"] = "1"
+    node["PODS"] = '{"items":[{}]}'
+    completed, result = invoke(node, "remove", RUN)
+    assert completed.returncode == 1
+    assert result == {"action": "remove", "run": RUN, "outcome": "failed"}
+    assert 2 <= len(calls(node)) <= 91
+
+
+@pytest.mark.parametrize("response", ["not-json", "{}", '{"items":null}', '{"items":{}}'])
+def test_remove_fails_closed_for_invalid_pod_list(node: dict[str, str], response: str) -> None:
+    node["PODS"] = response
+    completed, result = invoke(node, "remove", RUN)
+    assert completed.returncode == 1
+    assert result == {"action": "remove", "run": RUN, "outcome": "failed"}
+
+
+def test_remove_fails_closed_when_pod_list_fails(node: dict[str, str]) -> None:
+    node["FAIL_COMMAND"] = "get pods"
+    completed, result = invoke(node, "remove", RUN)
+    assert completed.returncode == 1
+    assert result == {"action": "remove", "run": RUN, "outcome": "failed"}
+    assert "sensitive" not in completed.stdout
 
 
 def test_maximum_hold_is_accepted(node: dict[str, str]) -> None:

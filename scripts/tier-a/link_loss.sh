@@ -273,6 +273,33 @@ def status(run, phase):
     print(json.dumps(output, separators=(",", ":"), sort_keys=True))
 
 
+def remove(run):
+    deadline = time.monotonic() + 180
+    command("kubectl", "-n", "tier-a-tests", "delete", "jobs", "-l",
+            f"critical-path/test-run={run},critical-path/test-kind=link-loss",
+            "--ignore-not-found", "--cascade=foreground", "--wait=true", "--timeout=180s",
+            timeout=max(0.001, deadline - time.monotonic()))
+    while True:
+        for phase in sorted(PHASES):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Failure()
+            data = kjson("-n", "tier-a-tests", "get", "pods", "-l",
+                         f"job-name={job_name(run, phase)}", "-o", "json",
+                         timeout=min(45, remaining))
+            if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+                raise Failure()
+            if data["items"]:
+                break
+        else:
+            result("remove", run, "removed")
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Failure()
+        time.sleep(min(2, remaining))
+
+
 def gateway(timeout=45):
     data = kjson("-n", "boundary-gateway", "get", "pods", "-l",
                  "app.kubernetes.io/name=boundary-gateway", "-o", "json", timeout=timeout)
@@ -353,10 +380,7 @@ def main(args):
         elif action == "status" and len(args) == 3 and args[2] in PHASES:
             status(run, args[2])
         elif action == "remove" and len(args) == 2:
-            command("kubectl", "-n", "tier-a-tests", "delete", "jobs", "-l",
-                    f"critical-path/test-run={run},critical-path/test-kind=link-loss",
-                    "--ignore-not-found")
-            result(action, run, "removed")
+            remove(run)
         elif action == "close-connections" and len(args) == 2:
             close_connections(run)
         elif action == "probe" and len(args) == 4:
