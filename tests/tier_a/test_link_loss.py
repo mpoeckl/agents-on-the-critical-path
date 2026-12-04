@@ -246,7 +246,7 @@ def test_known_correlation_must_match_receipt(
     assert not service.rejections
 
 
-def test_unknown_receipt_poll_until_cutoff_and_none(
+def test_unknown_receipt_poll_until_cutoff_and_timeout(
     monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
     service = Service()
@@ -258,9 +258,9 @@ def test_unknown_receipt_poll_until_cutoff_and_none(
         "restore",
         LINK_LOSS_RESTORE_BUDGET="20",
     )
-    assert result == 0 and lines[-2]["result"] == "none"
+    assert result == 1 and lines[-2]["result"] == "timed-out"
     polls = [q for _, path, q in service.requests if path.endswith("/log/records")]
-    assert len(polls) >= 3 and not service.rejections
+    assert len(polls) == 2 and not service.rejections
 
 
 def test_unknown_receipt_detects_later_duplicate_before_reject(
@@ -656,6 +656,78 @@ def test_restore_cutoff_accounts_for_intake_request(
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert result == 1 and lines[-2]["result"] == "timed-out"
     assert not any(path.endswith("/cases") for _, path, _ in service.requests)
+
+
+@pytest.mark.parametrize("delayed_path", ["/cases", f"/decisions/{DECISION}", "/versions/1"])
+def test_restore_does_not_start_requests_after_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, delayed_path: str
+) -> None:
+    clock = FakeClock()
+    service = Service()
+    monkeypatch.setattr("ssl.create_default_context", lambda **_kwargs: object())
+
+    def delayed_open(request: Any, **kwargs: Any) -> FakeResponse:
+        response = service(request, **kwargs)
+        if urlsplit(request.full_url).path.endswith(delayed_path):
+            clock.sleep(15)
+        return response
+
+    result = link_loss.run(
+        "restore",
+        {
+            "SITE_TEST_RUN": "t123abc",
+            "LINK_LOSS_STARTED_AT": START.isoformat(),
+            "LINK_LOSS_RECEIVED": "may",
+            "LINK_LOSS_RESTORE_SECONDS": "30",
+            "LINK_LOSS_RESTORE_BUDGET": "15",
+            "DECISION_SERVICE_URL": "https://decision.test/api/v1",
+            "TIER_A_CA_FILE": "test-ca",
+        },
+        opener=delayed_open,
+        sleep=clock.sleep,
+        clock=clock.now,
+        token_minter=lambda _key, **kwargs: kwargs["roles"][0],
+    )
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert result == 1 and lines[-2]["result"] == "timed-out"
+    assert service.requests[-1][1].endswith(delayed_path)
+    assert not service.rejections
+
+
+def test_restore_does_not_fetch_next_page_after_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    clock = FakeClock()
+    service = Service()
+    service.received.append(service.record("exchange.received", 2))
+    monkeypatch.setattr("ssl.create_default_context", lambda **_kwargs: object())
+
+    def delayed_open(request: Any, **kwargs: Any) -> FakeResponse:
+        response = service(request, **kwargs)
+        if urlsplit(request.full_url).path.endswith("/log/records"):
+            clock.sleep(15)
+        return response
+
+    result = link_loss.run(
+        "restore",
+        {
+            "SITE_TEST_RUN": "t123abc",
+            "LINK_LOSS_STARTED_AT": START.isoformat(),
+            "LINK_LOSS_RECEIVED": "may",
+            "LINK_LOSS_RESTORE_SECONDS": "30",
+            "LINK_LOSS_RESTORE_BUDGET": "15",
+            "DECISION_SERVICE_URL": "https://decision.test/api/v1",
+            "TIER_A_CA_FILE": "test-ca",
+        },
+        opener=delayed_open,
+        sleep=clock.sleep,
+        clock=clock.now,
+        token_minter=lambda _key, **kwargs: kwargs["roles"][0],
+    )
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert result == 1 and lines[-2]["result"] == "timed-out"
+    assert len([path for _, path, _ in service.requests if path.endswith("/log/records")]) == 1
+    assert not service.rejections
 
 
 @pytest.mark.parametrize("seconds", ["", "-1", "7201", "secret-content"])

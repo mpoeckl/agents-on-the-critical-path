@@ -21,13 +21,18 @@ NSG=""
 SERVICE_BUS_IP=""
 ROLE_ASSIGNMENT_IDS=()
 KEYS_STARTED=false
+COMMITTER_STARTED=false
 TOOLS_STARTED=false
 CONFIGURATION_STARTED=false
 CLEANUP_PARAMETERS=""
 SITE_RELEASE_JSON=""
 NODE_TIMEOUT=1200
 RESULT_LINES=""
-PHASE_STATE=""
+PARTNER_PRINCIPAL=""
+KEY_VAULT_ID=""
+PARTNER_GATEWAY=""
+PARTITION=""
+APPLICATION=""
 
 node_script() {
   local response
@@ -47,9 +52,72 @@ node_tool() {
   node_script "set -euo pipefail; $REMOTE_DIR/$tool$arguments"
 }
 
+probe() {
+  local script encoded output
+  encoded="$(base64 -w0 "$SCRIPT_ROOT/scripts/tier-a/link_loss.sh")"
+  printf -v script 'printf %%s %q | base64 -d | bash -s -- probe %q %q %q' \
+    "$encoded" "$RUN_ID" "$CP_SERVICE_BUS_HOST" "$SERVICE_BUS_IP"
+  output="$(node_script "$script")" || return 1
+  jq -e --arg run "$RUN_ID" '.action == "probe" and .run == $run and .outcome == "ok" and
+    .dns == "match" and (.ports["5671"] == "open" or .ports["5671"] == "blocked") and
+    (.time | type == "string" and length > 0)' <<<"$output" >/dev/null || return 1
+  printf '%s\n' "$output"
+}
+
+wait_probe() {
+  local wanted="$1" deadline=$((SECONDS + 180)) remaining output
+  while (( SECONDS < deadline )); do
+    remaining=$((deadline - SECONDS))
+    NODE_TIMEOUT=$((remaining < 60 ? remaining : 60))
+    output="$(probe)" || return 1
+    if jq -e --arg wanted "$wanted" '.ports["5671"] == $wanted' <<<"$output" >/dev/null; then
+      printf '%s\n' "$output"
+      return 0
+    fi
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    sleep "$((remaining < 5 ? remaining : 5))"
+  done
+  return 1
+}
+
+check_cloud_images() {
+  local version expected unit revision current
+  version="$(node_script \
+    "k3s kubectl -n release-check get configmap release-marker -o 'jsonpath={.data.version}'")" ||
+    return 1
+  [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || return 1
+  expected="$(cp_release_images "$version")" || return 1
+  for unit in workflow-host exchange-relay notification-service partner-exchange; do
+    revision="$(az containerapp show --name "cp-$unit" --resource-group "$RG_CLOUD" \
+      --query properties.latestRevisionName -o tsv --only-show-errors 2>/dev/null)" || return 1
+    [[ -n "$revision" && "$revision" != None ]] || return 1
+    current="$(az containerapp revision show --name "cp-$unit" --resource-group "$RG_CLOUD" \
+      --revision "$revision" -o json --only-show-errors 2>/dev/null)" || return 1
+    jq -e --arg unit "$unit" --argjson expected "$expected" '
+      [.properties.template.containers[]? | select(.name == $unit) | .image] as $images |
+      ($images | length == 1) and $images[0] == $expected[$unit]' <<<"$current" >/dev/null ||
+      return 1
+  done
+}
+
+partner_preflight() {
+  local name
+  name="$(site_required_output "$SITE_STACK" "$RG_SITE" bootstrapIdentityName)" || return 1
+  PARTNER_PRINCIPAL="$(az identity show --resource-group "$RG_SITE" --name "$name" \
+    --query principalId -o tsv --only-show-errors 2>/dev/null)" || return 1
+  [[ "$PARTNER_PRINCIPAL" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+  KEY_VAULT_ID="$(site_required_output cp-platform "$RG_PLATFORM" keyVaultId)" || return 1
+  PARTNER_GATEWAY="$(site_required_output cp-cloud "$RG_CLOUD" partnerGatewayHost)" || return 1
+  cp_partner_directory || return 1
+  PARTITION="${CP_PARTNER_PARTITIONS[0]}"
+  APPLICATION="${CP_PARTNER_APPLICATIONS[0]}"
+  [[ "$PARTITION" =~ ^[A-Za-z0-9_-]{1,64}$ && "$APPLICATION" =~ ^[0-9a-fA-F-]{36}$ ]]
+}
+
 install_tools() {
   local script="set -euo pipefail; install -d -m 700 $REMOTE_DIR" path encoded
-  for path in link_loss.sh user_token_keys.sh partner_message.sh; do
+  for path in link_loss.sh user_token_keys.sh sample_commit.sh partner_message.sh; do
     encoded="$(base64 -w0 "$SCRIPT_ROOT/scripts/tier-a/$path")"
     script+="; printf %s '$encoded' | base64 -d > $REMOTE_DIR/$path; chmod 700 $REMOTE_DIR/$path"
   done
@@ -63,16 +131,28 @@ rule_read() {
 }
 
 rule_set() {
-  local access="$1" destination="$2"
-  timeout 300 az network nsg rule update --resource-group "$RG_SITE" --nsg-name "$NSG" \
-    --name kill-switch --access "$access" --destination-address-prefixes "$destination" \
-    -o none --only-show-errors >/dev/null 2>&1 || return 1
-  local rule
-  rule="$(timeout 300 az network nsg rule show --resource-group "$RG_SITE" \
-    --nsg-name "$NSG" --name kill-switch -o json --only-show-errors 2>/dev/null)" || return 1
-  jq -e --arg access "$access" --arg destination "$destination" \
-    '.access == $access and .destinationAddressPrefix == $destination and
-     ((.destinationAddressPrefixes // []) | length == 0)' <<<"$rule" >/dev/null
+  local access="$1" destination="$2" deadline=$((SECONDS + 300)) remaining rule attempt=0
+  while (( SECONDS < deadline && attempt < 3 )); do
+    attempt=$((attempt + 1))
+    remaining=$((deadline - SECONDS))
+    timeout "$remaining" az network nsg rule update --resource-group "$RG_SITE" --nsg-name "$NSG" \
+      --name kill-switch --access "$access" --destination-address-prefixes "$destination" \
+      -o none --only-show-errors >/dev/null 2>&1 || true
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    rule="$(timeout "$remaining" az network nsg rule show --resource-group "$RG_SITE" \
+      --nsg-name "$NSG" --name kill-switch -o json --only-show-errors 2>/dev/null)" || rule='{}'
+    if jq -e --arg access "$access" --arg destination "$destination" \
+      '.access == $access and .destinationAddressPrefix == $destination and
+       ((.destinationAddressPrefixes // []) | length == 0) and
+       .provisioningState == "Succeeded"' <<<"$rule" >/dev/null; then
+      return 0
+    fi
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    sleep "$((remaining < 5 ? remaining : 5))"
+  done
+  return 1
 }
 
 find_endpoint() {
@@ -97,15 +177,21 @@ sys.exit(not (address.version == 4 and network.version == 4 and address in netwo
 }
 
 phase_start() {
-  local phase="$1" budget="${2:-0}"
-  node_tool link_loss.sh start "$RUN_ID" "$phase" "$STARTED_AT" "$CLOSED_AT" \
+  local phase="$1" budget="${2:-0}" result
+  result="$(node_tool link_loss.sh start "$RUN_ID" "$phase" "$STARTED_AT" "$CLOSED_AT" \
     hello-decision "$DECISION_ID" 300 sample DC2 "$ENDED_AT" "$RECEIVED" 480 \
-    "$budget" "$CORRELATION_ID" >/dev/null
+    "$budget" "$CORRELATION_ID")" || return 1
+  jq -e --arg run "$RUN_ID" --arg phase "$phase" \
+    '.action == "start" and .run == $run and .phase == $phase and .outcome == "started"' \
+    <<<"$result" >/dev/null
 }
 
 phase_wait() {
-  local phase="$1" limit="$2" started=$SECONDS result state line
+  local phase="$1" limit="$2" started=$SECONDS result state line remaining
+  local previous_timeout="$NODE_TIMEOUT"
   while (( SECONDS - started < limit )); do
+    remaining=$((limit - (SECONDS - started)))
+    NODE_TIMEOUT=$((remaining < previous_timeout ? remaining : previous_timeout))
     result="$(node_tool link_loss.sh status "$RUN_ID" "$phase")" || return 1
     jq -e --arg run "$RUN_ID" --arg phase "$phase" \
       '.action == "status" and .run == $run and .phase == $phase and .outcome == "ok" and
@@ -130,23 +216,27 @@ phase_wait() {
       return 0
     fi
     [ "$state" != failed ] && [ "$state" != missing ] || return 1
-    sleep 10
+    remaining=$((limit - (SECONDS - started)))
+    (( remaining > 0 )) || break
+    sleep "$((remaining < 10 ? remaining : 10))"
   done
   echo "$phase: timed out" >&2
   return 1
 }
 
 remove_roles() {
-  local id failed=0
+  local id failed=0 deadline=$((SECONDS + 120)) remaining
   for id in "${ROLE_ASSIGNMENT_IDS[@]}"; do
-    timeout 120 az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 ||
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || return 1
+    timeout "$remaining" az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 ||
       failed=1
   done
   return "$failed"
 }
 
 cleanup() {
-  local status=$? stop
+  local status=$? stop remaining restore_budget
   trap - EXIT HUP INT TERM
   set +e
   if [ "$FAULT_STARTED" = true ]; then
@@ -157,12 +247,24 @@ cleanup() {
       FAULT_STARTED=false
     fi
   fi
+  if [ "$TOOLS_STARTED" = true ]; then
+    NODE_TIMEOUT=180
+    if ! node_tool link_loss.sh remove "$RUN_ID" >/dev/null; then
+      echo "Failed to stop link-loss jobs; manual recovery is required." >&2
+      status=1
+    fi
+  fi
   if [ "$PAUSE_STARTED" = true ]; then
     stop=$((SECONDS + 480))
-    NODE_TIMEOUT=120
-    if phase_start restore 420; then
-      NODE_TIMEOUT=90
-      phase_wait restore "$((stop - SECONDS))" || status=1
+    NODE_TIMEOUT=60
+    restore_budget=300
+    if phase_start restore "$restore_budget"; then
+      remaining=$((stop - SECONDS))
+      NODE_TIMEOUT=60
+      if ! phase_wait restore "$remaining"; then
+        echo "Intake or decision restoration is unconfirmed; manual recovery is required." >&2
+        status=1
+      fi
     else
       echo "Failed to start intake restoration; manual recovery is required." >&2
       status=1
@@ -171,6 +273,9 @@ cleanup() {
   if [ "$TOOLS_STARTED" = true ]; then
     NODE_TIMEOUT=180
     node_tool link_loss.sh remove "$RUN_ID" >/dev/null || status=1
+    if [ "$COMMITTER_STARTED" = true ]; then
+      node_tool sample_commit.sh remove "$RUN_ID" >/dev/null || status=1
+    fi
     if [ "$KEYS_STARTED" = true ]; then
       node_tool user_token_keys.sh remove >/dev/null || status=1
     fi
@@ -189,11 +294,39 @@ cleanup() {
 }
 
 prepare_cleanup_parameters() {
+  local subscription tenant renderer
+  # The test parameter file describes the lean profile; refuse other site shapes.
+  [ "$(site_required_output "$SITE_STACK" "$RG_SITE" serverAddress)" = 10.44.0.4 ] || return 1
+  cp_stack_output "$SITE_STACK" "$RG_SITE" agentNodeNames |
+    jq -e 'type == "array" and length == 0' >/dev/null || return 1
+  [ "$CP_IDENTITY_MODE" = workload-identity ] || return 1
+  renderer="${CP_FIRST_BOOT_RENDERER:-infra/sites/cloud/first-boot/render.sh}"
+  [ -x "$renderer" ] || return 1
+  subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
+  tenant="$(az account show --query tenantId -o tsv --only-show-errors)" || return 1
+  CP_CUSTOM_DATA="$(env -i "PATH=$PATH" \
+    "SITE_RUN=$CP_RUN_ID" "SITE_CLUSTER_NAME=$(site_cluster_name)" \
+    "SITE_RESOURCE_GROUP=$RG_SITE" "SITE_LOCATION=$CP_LOCATION" \
+    "SITE_SUBSCRIPTION_ID=$subscription" "SITE_TENANT_ID=$tenant" \
+    "SITE_REGISTRY=$CP_REGISTRY_LOGIN_SERVER" "SITE_REGISTRY_TOKEN=$CP_PULL_TOKEN_NAME" \
+    "SITE_KEY_VAULT_NAME=$CP_KEY_VAULT_NAME" "SITE_REGISTRY_SECRET=registry-pull-password" \
+    "SITE_IDENTITY_MODE=$CP_IDENTITY_MODE" "SITE_EXCHANGE_CERTIFICATE_SECRET=" \
+    "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" \
+    "SITE_NODE_ROLE=server" "SITE_SERVER_ADDRESS=10.44.0.4" \
+    "SITE_NODE_SUBNET_PREFIX=10.44.0.0/24" "SITE_NODE_COUNT=1" \
+    "SITE_NODE_POOL_LABELS=critical-path/system=true,critical-path/app=true" \
+    "SITE_NODE_POOL_TAINTS=" "SITE_JOIN_SECRET=site-${CP_RUN_ID}-join" \
+    "SITE_EGRESS_PROXY=" "SITE_EGRESS_NO_PROXY=" \
+    "SITE_SQL_ENDPOINT=sql.local-data.svc.cluster.local,1433" "SITE_SQL_ADMIN_SECRET=" \
+    "SITE_EXCHANGE_NAMESPACE=$CP_SERVICE_BUS_HOST" \
+    "SITE_PRIVATE_ENDPOINT_PREFIX=$CP_PRIVATE_ENDPOINT_PREFIX" \
+    "SITE_GATEWAY_CLIENT_ID=" "SITE_GATEWAY_TENANT_ID=" "$renderer")" || return 1
+  [ -n "$CP_CUSTOM_DATA" ] || return 1
   CP_EXTRA_NAMESPACE_VARIABLES='{}'
   CP_CONFIGURE_CLUSTER=true
   CP_RELEASE_JSON="$SITE_RELEASE_JSON"
-  CP_RELEASE_ARTEFACT_OVERRIDES="${CP_RELEASE_ARTEFACT_OVERRIDES:-{}}"
-  export CP_EXTRA_NAMESPACE_VARIABLES CP_CONFIGURE_CLUSTER CP_RELEASE_JSON CP_RELEASE_ARTEFACT_OVERRIDES
+  CP_RELEASE_ARTEFACT_OVERRIDES="${CP_RELEASE_ARTEFACT_OVERRIDES:-\{\}}"
+  export CP_EXTRA_NAMESPACE_VARIABLES CP_CONFIGURE_CLUSTER CP_RELEASE_JSON CP_RELEASE_ARTEFACT_OVERRIDES CP_CUSTOM_DATA
   CLEANUP_PARAMETERS="$(bicep build-params infra/sites/cloud/test.bicepparam --stdout |
     jq -er '.parametersJson | select(type == "string" and length > 0)')" || return 1
   CLEANUP_PARAMETERS="$(jq -c --arg vault "$CP_KEY_VAULT_ID" --arg run "$CP_RUN_ID" '
@@ -207,34 +340,22 @@ prepare_cleanup_parameters() {
 }
 
 partner_submit() {
-  local principal vault gateway partition application secret assignment body response status started
-  principal="$(site_required_output "$SITE_STACK" "$RG_SITE" bootstrapPrincipalId)" || return 1
-  vault="$(site_required_output cp-platform "$RG_PLATFORM" keyVaultId)" || return 1
-  gateway="$(site_required_output cp-cloud "$RG_CLOUD" partnerGatewayHost)" || return 1
-  cp_partner_directory || return 1
-  partition="${CP_PARTNER_PARTITIONS[0]}"
-  application="${CP_PARTNER_APPLICATIONS[0]}"
-  for secret in partner-test-issuer "partner-test-client-${partition}" partner-gateway-tls; do
-    assignment="$(az role assignment create --assignee-object-id "$principal" \
+  local secret assignment body response
+  for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
+    assignment="$(az role assignment create --assignee-object-id "$PARTNER_PRINCIPAL" \
       --assignee-principal-type ServicePrincipal --role "Key Vault Secrets User" \
-      --scope "$vault/secrets/$secret" -o json --only-show-errors 2>/dev/null)" || return 1
+      --scope "$KEY_VAULT_ID/secrets/$secret" -o json --only-show-errors 2>/dev/null)" || return 1
     ROLE_ASSIGNMENT_IDS+=("$(jq -er '.id | strings | select(length > 0)' <<<"$assignment")")
   done
-  body="$(jq -cn '{type:"sample-report",references:["sample-record:R-17"],text:"Please update the sample record."}' | base64 -w0)"
-  started=$SECONDS
+  body="$(jq -cn --arg reference "$RECORD_ID" \
+    '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' | base64 -w0)"
   RECEIVED=may
-  while (( SECONDS - started < 600 )); do
-    response="$(node_tool partner_message.sh "${vault##*/}" "$gateway" "$partition" \
-      "$application" "$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE" "$body")" || response='{}'
-    status="$(jq -r '.httpStatus // 0' <<<"$response" 2>/dev/null || printf 0)"
-    if [ "$status" = 202 ]; then
-      remove_roles || return 1
-      ROLE_ASSIGNMENT_IDS=()
-      return 0
-    fi
-    sleep 15
-  done
-  return 1
+  response="$(node_tool partner_message.sh "${KEY_VAULT_ID##*/}" "$PARTNER_GATEWAY" "$PARTITION" \
+    "$APPLICATION" "$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE" "$body")" || return 1
+  jq -e '.httpStatus == 202 and (.messageId | type == "string") and
+    (.status | type == "string")' <<<"$response" >/dev/null || return 1
+  remove_roles || return 1
+  ROLE_ASSIGNMENT_IDS=()
 }
 
 main() {
@@ -250,10 +371,10 @@ main() {
   export CP_RUN_ID
   SITE_STACK="cp-site-$1"
   [ "$(cp_stack_state "$SITE_STACK" "$RG_SITE")" = succeeded ] || return 1
-  [ "$(cp_stack_state cp-cloud "$RG_CLOUD")" = succeeded ] || return 1
-  [ "$(cp_stack_state cp-platform "$RG_PLATFORM")" = succeeded ] || return 1
   cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied |
     jq -e '. == true or . == "true"' >/dev/null || return 1
+  [ "$(cp_stack_state cp-cloud "$RG_CLOUD")" = succeeded ] || return 1
+  [ "$(cp_stack_state cp-platform "$RG_PLATFORM")" = succeeded ] || return 1
   site_load_stack_settings
   site_load_platform_values
   SITE_RELEASE_JSON="$(site_read_release)"
@@ -263,13 +384,20 @@ main() {
   REMOTE_DIR="/root/tier-a-link-loss-$RUN_ID"
   NSG="nsg-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-nodes"
   find_endpoint
-  local rule
+  local rule probe closed result
+  cp_stack_output "$SITE_STACK" "$RG_SITE" siteContract |
+    jq -e --arg host "$CP_SERVICE_BUS_HOST" '.exchangeNamespace == $host' >/dev/null || return 1
+  partner_preflight
+  check_cloud_images
   rule="$(rule_read)"
   RULE_ORIGINAL="$(jq -er '.destinationAddressPrefix | strings | select(length > 0)' <<<"$rule")"
   jq -e --arg prefix "$CP_PRIVATE_ENDPOINT_PREFIX" \
     '.access == "Allow" and .direction == "Outbound" and .priority == 100 and
+     .provisioningState == "Succeeded" and
      .destinationAddressPrefix == $prefix and ((.destinationAddressPrefixes // []) | length == 0)' \
     <<<"$rule" >/dev/null || return 1
+  NODE_TIMEOUT=180
+  probe="$(wait_probe open)" || return 1
   trap cleanup EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -281,33 +409,40 @@ main() {
   install_tools
   KEYS_STARTED=true
   node_tool user_token_keys.sh create >/dev/null
-  STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  phase_start idle
-  phase_wait idle 300
+  COMMITTER_STARTED=true
+  result="$(node_tool sample_commit.sh login "$RUN_ID")"
+  jq -e '.action == "login" and .job == "complete"' <<<"$result" >/dev/null
+  result="$(node_tool sample_commit.sh prepare "$RUN_ID")"
+  jq -e '.action == "prepare" and .job == "complete" and
+    (.result.outcome == "prepared" or .result.outcome == "unchanged")' <<<"$result" >/dev/null
+  RECORD_ID=sample-record:R-17
+  probe="$(wait_probe open)"
+  STARTED_AT="$(jq -er '.time' <<<"$probe")"
   PAUSE_STARTED=true
   phase_start pause
   phase_wait pause 300
+  phase_start idle
+  phase_wait idle 300
   partner_submit
   phase_start received
   phase_wait received 1020
   [ -n "$CORRELATION_ID" ] || return 1
   FAULT_STARTED=true
   rule_set Deny "$SERVICE_BUS_IP/32"
-  local closed probe
+  probe="$(wait_probe blocked)"
   closed="$(node_tool link_loss.sh close-connections "$RUN_ID")"
-  CLOSED_AT="$(jq -er 'select(.outcome == "closed") | .closedAt | strings' <<<"$closed")"
-  probe="$(node_tool link_loss.sh probe "$RUN_ID" "$CP_SERVICE_BUS_HOST" "$SERVICE_BUS_IP")"
-  jq -e '.outcome == "ok" and .dns == "match" and .ports["5671"] == "blocked"' \
-    <<<"$probe" >/dev/null
+  CLOSED_AT="$(jq -er --arg run "$RUN_ID" 'select(.action == "close-connections" and
+    .run == $run and .outcome == "closed" and .state == "running" and .after > .before) |
+    .closedAt | strings' <<<"$closed")"
+  probe="$(wait_probe blocked)"
   phase_start resume
   phase_wait resume 2400
   [ -n "$DECISION_ID" ] || return 1
+  probe="$(wait_probe blocked)"
+  ENDED_AT="$(jq -er '.time' <<<"$probe")"
   rule_set Allow "$RULE_ORIGINAL"
   FAULT_STARTED=false
-  ENDED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  probe="$(node_tool link_loss.sh probe "$RUN_ID" "$CP_SERVICE_BUS_HOST" "$SERVICE_BUS_IP")"
-  jq -e '.outcome == "ok" and .dns == "match" and .ports["5671"] == "open"' \
-    <<<"$probe" >/dev/null
+  probe="$(wait_probe open)"
   phase_start delivery
   phase_wait delivery 1080
 }

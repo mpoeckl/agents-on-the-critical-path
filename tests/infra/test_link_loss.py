@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -24,7 +26,9 @@ def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
         """#!/usr/bin/env python3
 import json
 import os
+import shlex
 import sys
+import time
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -63,6 +67,8 @@ elif args[:3] == ["network", "nic", "show"]:
     addresses = json.loads(os.environ.get("AZ_ADDRESSES", '["10.40.3.4"]'))
     print(json.dumps({"ipConfigurations": [{"privateIPAddress": a} for a in addresses]}))
 elif args[:4] == ["network", "nsg", "rule", "update"]:
+    if os.environ.get("AZ_FAIL_RESTORE") == "true" and option("--access") == "Allow":
+        raise SystemExit(1)
     Path(os.environ["AZ_RULE"]).write_text(json.dumps({
         "access": option("--access"),
         "destinationAddressPrefix": option("--destination-address-prefixes"),
@@ -71,13 +77,52 @@ elif args[:4] == ["network", "nsg", "rule", "update"]:
     }))
 elif args[:4] == ["network", "nsg", "rule", "show"]:
     print(Path(os.environ["AZ_RULE"]).read_text())
+elif args[:3] == ["role", "assignment", "delete"]:
+    pass
+elif args[:3] == ["role", "assignment", "list"]:
+    print("[]")
+elif args[:3] == ["stack", "group", "create"]:
+    pass
 elif args[:3] == ["vm", "run-command", "invoke"]:
     if os.environ.get("AZ_RUN_FAIL") == "true":
         raise SystemExit(1)
+    output = os.environ.get("AZ_RUN_OUTPUT", "not-json")
+    if os.environ.get("AZ_AUTO_NODE") == "true":
+        script = option("--scripts")
+        if os.environ.get("AZ_BLOCK_PROBE") and "link_loss.sh probe" in script:
+            Path(os.environ["AZ_BLOCK_PROBE"]).write_text("started")
+            while not Path(os.environ["AZ_RELEASE_PROBE"]).exists():
+                time.sleep(0.05)
+        words = shlex.split(script)
+        tool_index = next((i for i, word in enumerate(words) if word.endswith(".sh")), None)
+        if tool_index is None:
+            output = '{"installed":true}'
+        else:
+            tool = words[tool_index].rsplit("/", 1)[-1]
+            command = words[tool_index + 1:]
+            action = command[0] if command else ""
+            run = command[1] if len(command) > 1 else ""
+            phase = command[2] if len(command) > 2 else ""
+            response = {"action": action, "run": run}
+            if tool == "link_loss.sh" and action == "start":
+                response.update(outcome="started", phase=phase)
+            elif tool == "link_loss.sh" and action == "status":
+                line = {"run": run, "phase": phase, "step": "phase", "outcome": "passed"}
+                lines = [line]
+                if phase == "restore":
+                    lines.insert(0, {"run": run, "phase": phase, "step": "decision",
+                                     "outcome": "passed", "result": "none"})
+                response.update(outcome="ok", phase=phase, state="succeeded", lines=lines)
+            elif tool == "link_loss.sh" and action == "remove":
+                response.update(outcome="removed")
+            elif tool == "user_token_keys.sh":
+                response = {"action": action, "result": "removed"}
+            else:
+                response = {"result": "removed"}
+            output = json.dumps(response)
     print(json.dumps({"value": [{
         "code": "ProvisioningState/succeeded",
-        "message": "[stdout]\\n" + os.environ.get("AZ_RUN_OUTPUT", "not-json") +
-                   "\\n[stderr]\\n",
+        "message": "[stdout]\\n" + output + "\\n[stderr]\\n",
     }]}))
 else:
     raise SystemExit(2)
@@ -117,7 +162,7 @@ def _calls(log: Path) -> list[list[str]]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
-def _function(environment: dict[str, str], commands: str) -> subprocess.CompletedProcess[str]:
+def _source() -> str:
     source = COMMAND.read_text(encoding="utf-8")
     for name in ("_site.sh", "_partner.sh"):
         source = source.replace(
@@ -129,8 +174,12 @@ def _function(environment: dict[str, str], commands: str) -> subprocess.Complete
         f'SCRIPT_ROOT="{ROOT}"',
     )
     source = source.rsplit('main "$@" 2>&1 | cp_sanitise', 1)[0]
+    return source
+
+
+def _function(environment: dict[str, str], commands: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", "-c", source + "\n" + commands],
+        ["bash", "-c", _source() + "\n" + commands],
         capture_output=True,
         check=False,
         text=True,
@@ -225,3 +274,156 @@ def test_unknown_phase_start_is_not_repeated(
     assert result.returncode != 0
     calls = [call for call in _calls(log) if call[:3] == ["vm", "run-command", "invoke"]]
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("restore_failure", [False, True])
+def test_cleanup_restores_rule_first_and_continues_after_failure(
+    fake_az: tuple[dict[str, str], Path], restore_failure: bool
+) -> None:
+    environment, log = fake_az
+    environment["AZ_AUTO_NODE"] = "true"
+    if restore_failure:
+        environment["AZ_FAIL_RESTORE"] = "true"
+    result = _function(
+        environment,
+        """
+cp_init
+CP_RUN_ID=r123abc
+CP_GENERATION=g123abc
+CP_CREATED_AT=2026-12-04T00:00:00Z
+SITE_STACK=cp-site-r123abc
+RUN_ID=t123abc
+REMOTE_DIR=/node
+NSG=test
+RULE_ORIGINAL=10.40.3.0/24
+STARTED_AT=2026-12-04T00:00:00Z
+FAULT_STARTED=true
+PAUSE_STARTED=true
+TOOLS_STARTED=true
+KEYS_STARTED=true
+CONFIGURATION_STARTED=true
+CLEANUP_PARAMETERS='{}'
+ROLE_ASSIGNMENT_IDS=(role-one)
+trap cleanup EXIT
+exit 1
+""",
+    )
+    assert result.returncode != 0
+    calls = _calls(log)
+    restore_rule = next(
+        i
+        for i, call in enumerate(calls)
+        if call[:4] == ["network", "nsg", "rule", "update"]
+        and call[call.index("--access") + 1] == "Allow"
+    )
+    node_calls = [
+        (i, call[call.index("--scripts") + 1])
+        for i, call in enumerate(calls)
+        if call[:3] == ["vm", "run-command", "invoke"]
+    ]
+    assert node_calls and restore_rule < node_calls[0][0]
+    assert any("link_loss.sh start" in script and "restore" in script for _, script in node_calls)
+    assert any("link_loss.sh remove" in script for _, script in node_calls)
+    assert any("user_token_keys.sh remove" in script for _, script in node_calls)
+    assert any(call[:3] == ["role", "assignment", "delete"] for call in calls)
+    assert any(call[:3] == ["stack", "group", "create"] for call in calls)
+
+
+def test_signal_restores_rule_and_intake(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    environment, log = fake_az
+    environment["AZ_AUTO_NODE"] = "true"
+    result = _function(
+        environment,
+        """
+cp_init
+CP_RUN_ID=r123abc
+RUN_ID=t123abc
+REMOTE_DIR=/node
+NSG=test
+RULE_ORIGINAL=10.40.3.0/24
+STARTED_AT=2026-12-04T00:00:00Z
+FAULT_STARTED=true
+PAUSE_STARTED=true
+TOOLS_STARTED=true
+trap cleanup EXIT
+trap 'exit 143' TERM
+kill -TERM "$$"
+exit 0
+""",
+    )
+    assert result.returncode == 143
+    calls = _calls(log)
+    assert any(
+        call[:4] == ["network", "nsg", "rule", "update"]
+        and call[call.index("--access") + 1] == "Allow"
+        for call in calls
+    )
+
+
+def test_external_signal_interrupts_blocked_run_command_and_starts_cleanup(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, log = fake_az
+    started = tmp_path / "probe-started"
+    release = tmp_path / "release-probe"
+    environment.update(
+        AZ_AUTO_NODE="true", AZ_BLOCK_PROBE=str(started), AZ_RELEASE_PROBE=str(release)
+    )
+    commands = """
+cp_init
+CP_RUN_ID=r123abc
+RUN_ID=t123abc
+REMOTE_DIR=/node
+NSG=test
+RULE_ORIGINAL=10.40.3.0/24
+STARTED_AT=2026-12-04T00:00:00Z
+FAULT_STARTED=true
+PAUSE_STARTED=true
+TOOLS_STARTED=true
+trap cleanup EXIT
+trap 'exit 143' TERM
+node_tool link_loss.sh probe "$RUN_ID" example.servicebus.windows.net 10.40.3.4
+"""
+    process = subprocess.Popen(
+        ["bash", "-c", _source() + "\n" + commands],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=environment,
+        cwd=ROOT,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started.exists(), "fake Azure probe did not start"
+        process.send_signal(signal.SIGTERM)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if any(call[:4] == ["network", "nsg", "rule", "update"] for call in _calls(log)):
+                break
+            time.sleep(0.02)
+        else:
+            pytest.fail("cleanup did not start while the Azure call was blocked")
+    finally:
+        release.touch()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+    assert process.returncode == 143
+    calls = _calls(log)
+    assert any(
+        call[:3] == ["vm", "run-command", "invoke"]
+        and "link_loss.sh start" in call[call.index("--scripts") + 1]
+        and "restore" in call[call.index("--scripts") + 1]
+        for call in calls
+    )
+    assert any(
+        call[:3] == ["vm", "run-command", "invoke"]
+        and "link_loss.sh start" in call[call.index("--scripts") + 1]
+        and "restore" in call[call.index("--scripts") + 1]
+        for call in calls
+    )

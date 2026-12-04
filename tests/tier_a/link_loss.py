@@ -366,6 +366,14 @@ def run(
                 emit("phase")
                 return 0
             unknown_receipt = not correlation
+            restore_opener = client.opener
+
+            def open_before_cutoff(request: Any, **kwargs: Any) -> Any:
+                if clock() >= restore_until:
+                    raise E2EError("timeout")
+                return restore_opener(request, **kwargs)
+
+            client.opener = open_before_cutoff
 
             def restore_decision() -> str:
                 nonlocal correlation
