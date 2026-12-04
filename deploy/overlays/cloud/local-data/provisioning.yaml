@@ -74,6 +74,15 @@ data:
             "login": "evaluation-runner",
             "passwordFile": "/var/run/secrets/unit-logins/evaluation-runner"
           }
+        },
+        {
+          "unit": "log-verifier",
+          "writesAudit": false,
+          "principal": {
+            "type": "sql-login",
+            "login": "log-verifier",
+            "passwordFile": "/var/run/secrets/unit-logins/log-verifier"
+          }
         }
       ]
     }

@@ -137,7 +137,9 @@ cp_stack_up() {
     # The CLI takes the excluded actions as one value separated by spaces.
     args+=(--deny-settings-excluded-actions "${excluded[*]}")
   fi
-  args+=(--tags "${tags[@]}" --yes --only-show-errors)
+  # The stack JSON is not printed: callers read outputs with cp_stack_output, and the
+  # result comment has a size limit that the failure diagnostics need.
+  args+=(--tags "${tags[@]}" --yes --only-show-errors --output none)
   args+=("${overrides[@]}")
   az "${args[@]}"
 }

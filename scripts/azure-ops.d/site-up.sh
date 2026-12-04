@@ -189,7 +189,12 @@ main() {
     # shellcheck disable=SC2034
     SITE_PHASE="wait for Flux compliance"
     started="$SECONDS"
-    cp_wait "Flux configurations to become Compliant" 2400 site_flux_compliant || return 1
+    SITE_FLUX_VERIFICATION_FAILED=false
+    cp_wait "Flux configurations to become Compliant" 2400 site_flux_settled || return 1
+    if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then
+      echo "A Flux source kept failing signature verification, so the wait ended early."
+      return 1
+    fi
     duration=$((SECONDS - started))
     rows+="Flux"$'\t'"Compliant"$'\t'"${duration}s"$'\n'
   fi

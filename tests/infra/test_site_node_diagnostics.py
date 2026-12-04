@@ -217,11 +217,13 @@ cat >> "$CURL_CONFIG_LOG"
 url="${!#}"
 case "$url" in
   *"/oauth2/token?"*)
-    printf '{"access_token": "eyJregistrytoken.payload.signature"}' ;;
+    printf '{"access_token": "eyJregistrytoken.payload.signature"}\n200 10.1.2.3' ;;
   *"/releases/platform/manifests/sha256-"*".sig")
-    printf '200' ;;
+    printf '{"layers": [{"digest": "sha256:%064d"}]}\n200' 0 ;;
   *"/manifests/sha256-"*".sig")
-    printf '404' ;;
+    printf '{"errors": []}\n404' ;;
+  *"/releases/platform/blobs/sha256:"*)
+    printf '200' ;;
   *"/releases/platform/referrers/sha256:"*)
     printf '{"manifests": [{"artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"}]}'
     printf '\n200' ;;
@@ -303,15 +305,18 @@ def test_node_verify_reports_key_formats_and_registry_signatures(tmp_path: Path)
         "source-controller v1.7.3",
         "verification key cosign.pub base64-encoded-pem in 1 source(s)",
         "verification key cosign.pub pem in 2 source(s)",
-        "releases/local-zone@sha256:bbbbbbbbbbbb classic signature=404 referrers=0 types=",
-        "releases/platform@sha256:aaaaaaaaaaaa classic signature=200 referrers=1 "
+        "releases/local-zone@sha256:bbbbbbbbbbbb registry address private token=200 "
+        "classic signature=404 payload=none referrers=0 types=",
+        "releases/platform@sha256:aaaaaaaaaaaa registry address private token=200 "
+        "classic signature=200 payload=200 referrers=1 "
         "types=application/vnd.dev.sigstore.bundle.v0.3+json",
     ]
     arguments = (tmp_path / "curl.log").read_text(encoding="utf-8")
     assert arguments.count("/oauth2/token?") == 2
     assert "pull-password" not in arguments and "eyJregistrytoken" not in arguments
     assert "pull-password" in (tmp_path / "curl-config.log").read_text(encoding="utf-8")
-    for value in ("pull-password", "eyJregistrytoken", "MFkwEwYH"):
+    assert "--location" in arguments
+    for value in ("pull-password", "eyJregistrytoken", "MFkwEwYH", "10.1.2.3"):
         assert value not in output
     assert len(output.encode()) < 4096
 
