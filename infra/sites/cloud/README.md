@@ -57,14 +57,16 @@ The command deploys in two phases:
    artefact summary from `cp_release_summary`, enables the shared cluster
    configuration, and waits up to 40 minutes for every Flux configuration to
    report `Compliant`. A source that keeps failing signature verification
-   cannot recover without a new release or key, so when a Flux OCI source has
-   reported `VerificationError` for 10 minutes, the wait ends early and the
-   command fails.
+   cannot recover without a new release, key or registry credential, so when
+   an object of a Flux configuration has reported `VerificationError` for 10
+   minutes, the wait ends early and the command fails.
 
 The command has a 70-minute deadline and prints each phase and duration. If a
 phase fails after stack creation, it reports the phase, stack and connection
-states, and the last content-free `first-boot:` lines from the node serial
-log. When the cluster is connected, it also runs four fixed scripts on the
+states, each Flux configuration as Azure reports it (compliance state, number
+of reported objects, and the kind and Ready reason of each object that is not
+compliant, without condition messages), and the last content-free
+`first-boot:` lines from the node serial log. When the cluster is connected, it also runs four fixed scripts on the
 node through Run Command (`_site-node-states.sh`, `_site-node-flux.sh`,
 `_site-node-verify.sh` and `_site-node-logs.sh`): the containers of every
 namespace that are not ready or have restarted and the reasons of the Warning

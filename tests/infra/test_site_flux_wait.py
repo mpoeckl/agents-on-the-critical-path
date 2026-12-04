@@ -29,16 +29,22 @@ printf '%s %s %s\\n' "$status" "$SITE_FLUX_VERIFICATION_FAILED" "${SITE_VERIFICA
 """
 
 
-def _configuration(state: str, reason: str | None = None) -> dict[str, object]:
+def _configuration(
+    state: str,
+    reason: str | None = None,
+    *,
+    kind: str = "OCIRepository",
+    condition: str = "Ready",
+) -> dict[str, object]:
     statuses: list[dict[str, object]] = []
     if reason is not None:
         statuses.append(
             {
-                "kind": "OCIRepository",
+                "kind": kind,
                 "name": "platform",
                 "namespace": "flux-system",
                 "complianceState": state,
-                "statusConditions": [{"type": "Ready", "status": "False", "reason": reason}],
+                "statusConditions": [{"type": condition, "status": "False", "reason": reason}],
             }
         )
     return {"name": "platform", "complianceState": state, "statuses": statuses}
@@ -91,6 +97,75 @@ def test_wait_ends_early_after_a_lasting_verification_error(tmp_path: Path) -> N
     status, failed, since = _settle(tmp_path, configurations, "0")
     assert (status, failed) == ("0", "true")
     assert since.isdigit()
+
+
+@pytest.mark.parametrize(
+    ("kind", "condition"), [("OCIRepository", "SourceVerified"), ("OciRepository", "Ready")]
+)
+def test_wait_ends_early_on_a_verification_error_of_any_reported_condition(
+    tmp_path: Path, kind: str, condition: str
+) -> None:
+    configurations = [
+        _configuration("Non-Compliant", "VerificationError", kind=kind, condition=condition)
+    ]
+    status, failed, _since = _settle(tmp_path, configurations, "0")
+    assert (status, failed) == ("0", "true")
+
+
+def test_failure_summary_names_kinds_and_reasons_without_messages(tmp_path: Path) -> None:
+    configurations = [
+        {
+            "name": "platform",
+            "complianceState": "Compliant",
+            "statuses": [
+                {"kind": "OCIRepository", "complianceState": "Compliant"},
+                {"kind": "Kustomization", "complianceState": "Compliant"},
+            ],
+        },
+        {
+            "name": "release-decision-service",
+            "complianceState": "Non-Compliant",
+            "statuses": [
+                {
+                    "kind": "OCIRepository",
+                    "complianceState": "Non-Compliant",
+                    "statusConditions": [
+                        {
+                            "type": "Ready",
+                            "status": "False",
+                            "reason": "VerificationError",
+                            "message": "no matching signatures for registry.example.test",
+                        }
+                    ],
+                },
+                {
+                    "kind": "Kustomization",
+                    "complianceState": "Non-Compliant",
+                    "statusConditions": [{"type": "Ready", "reason": "ArtifactFailed"}],
+                },
+                {"kind": "Kustomization", "complianceState": "Pending"},
+            ],
+        },
+        {"name": "release-tool-gateway", "complianceState": "Pending"},
+    ]
+    script = 'source "$1"\nsite_flux_summary <<<"$FAKE_FLUX"\n'
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", str(COMMANDS / "_site.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env={**os.environ, "FAKE_FLUX": json.dumps(configurations)},
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Flux platform: Compliant (2 objects)",
+        "Flux release-decision-service: Non-Compliant (3 objects; not compliant: "
+        "Kustomization ArtifactFailed, Kustomization without Ready reason, "
+        "OCIRepository VerificationError)",
+        "Flux release-tool-gateway: Pending (0 objects)",
+    ]
+    assert "registry.example.test" not in result.stdout
 
 
 def test_site_up_fails_when_the_wait_ended_on_a_verification_error() -> None:

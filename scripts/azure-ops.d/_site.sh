@@ -383,8 +383,9 @@ site_flux_compliant() {
 }
 
 # Ends the Flux wait of site-up: succeeds when every Flux configuration is Compliant. A source
-# that keeps failing signature verification does not recover without a new release or key, so
-# after SITE_VERIFICATION_GRACE seconds (600 by default) of such errors the wait also ends, with
+# that keeps failing signature verification does not recover without a new release, key or
+# registry credential, so after SITE_VERIFICATION_GRACE seconds (600 by default) in which a
+# reported object condition carries the reason VerificationError the wait also ends, with
 # SITE_FLUX_VERIFICATION_FAILED set to true.
 site_flux_settled() {
   local configurations
@@ -393,9 +394,8 @@ site_flux_settled() {
   if jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null; then
     return 0
   fi
-  if jq -e '[.[] | .statuses[]? | select(.kind == "OCIRepository") | .statusConditions[]?
-    | select(.type == "Ready" and .reason == "VerificationError")] | length > 0' \
-    <<<"$configurations" >/dev/null; then
+  if jq -e '[.[] | .statuses[]? | .statusConditions[]? | select(.reason == "VerificationError")]
+    | length > 0' <<<"$configurations" >/dev/null; then
     SITE_VERIFICATION_SINCE="${SITE_VERIFICATION_SINCE:-$SECONDS}"
     if (( SECONDS - SITE_VERIFICATION_SINCE >= ${SITE_VERIFICATION_GRACE:-600} )); then
       # shellcheck disable=SC2034
@@ -408,8 +408,34 @@ site_flux_settled() {
   return 1
 }
 
+# Prints one line per Flux configuration as Azure reports it: the compliance state, the number of
+# reported objects and, for objects that are not compliant, their kind and the reason of their
+# Ready condition. Condition messages are left out, because they can carry addresses.
+site_flux_summary() {
+  local name state objects pending
+  jq -r '.[] | [
+      .name,
+      (.complianceState // "unknown"),
+      ((.statuses // []) | length | tostring),
+      ([(.statuses // [])[] | select(.complianceState != "Compliant")
+        | (.kind // "unknown") + " "
+          + (first(.statusConditions[]? | select(.type == "Ready") | .reason)
+            // "without Ready reason")]
+        | unique | join(", "))
+    ] | @tsv' |
+    while IFS=$'\t' read -r name state objects pending; do
+      [ -n "$name" ] || continue
+      if [ -n "$pending" ]; then
+        printf 'Flux %s: %s (%s objects; not compliant: %s)\n' \
+          "$name" "$state" "$objects" "$pending"
+      else
+        printf 'Flux %s: %s (%s objects)\n' "$name" "$state" "$objects"
+      fi
+    done
+}
+
 site_report_failure() {
-  local stack_state cluster_state vm_name serial flux name state
+  local stack_state cluster_state vm_name serial flux
   echo "Failed phase: ${SITE_PHASE:-unknown}"
   stack_state="$(cp_stack_state "$SITE_STACK" "$RG_SITE" 2>/dev/null || echo unknown)"
   cluster_state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
@@ -417,10 +443,7 @@ site_report_failure() {
   printf 'Site stack state: %s\nConnected cluster state: %s\n' "$stack_state" "$cluster_state"
   flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors 2>/dev/null || echo '[]')"
-  jq -r '.[] | [.name, (.complianceState // "unknown")] | @tsv' <<<"$flux" |
-    while IFS=$'\t' read -r name state; do
-      [ -z "$name" ] || printf 'Flux %s: %s\n' "$name" "$state"
-    done
+  site_flux_summary <<<"$flux" || true
   vm_name="$(site_node_name)"
   serial="$(az vm boot-diagnostics get-boot-log --resource-group "$RG_SITE" --name "$vm_name" \
     --only-show-errors 2>/dev/null || true)"
