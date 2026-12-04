@@ -570,6 +570,13 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     )
     platform = release_environment["capture"] / "platform"
     assert (platform / "policies/admission/release-public-key.pem").read_text() == PUBLIC_KEY
+    platform_policies = yaml.safe_load_all((platform / "policies/resources.yaml").read_text())
+    image_policy = next(
+        document
+        for document in platform_policies
+        if document and document["kind"] == "ImageValidatingPolicy"
+    )
+    assert image_policy["spec"]["attestors"][0]["cosign"]["key"]["data"] == PUBLIC_KEY
     for mode in ("direct", "proxy"):
         directory = platform / "egress" / mode
         result = subprocess.run(  # noqa: S603
