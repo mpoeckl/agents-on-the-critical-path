@@ -36,6 +36,7 @@ Each cloud unit has a separate user-assigned managed identity. Role assignments 
 | `exchange-relay` | AcrPull on the registry; Service Bus Data Receiver on each `l2c-` queue and Data Sender on each `c2l-` queue |
 | `partner-exchange` | AcrPull on the registry only |
 | `notification-service` | AcrPull on the registry only |
+| `telemetry-collector` | AcrPull on the platform registry; Monitoring Metrics Publisher on the platform data collection rule only |
 | Application Gateway | Key Vault Secrets User on the `partner-gateway-tls` secret only |
 | SQL administrator | AcrPull on the registry for the provisioning job; Entra SQL administrator for the cloud database |
 
@@ -49,7 +50,7 @@ With release images, the stack deploys `workflow-host`, `exchange-relay` and `no
 
 The worker images contain contracts and migrations. Repository configuration is loaded at deployment into Container Apps secrets and mounted read-only as files below `/app/config`: `workflow-host` receives the message catalogue, the cloud model role files, the chat profiles, the cloud intake agent and its prompt; `exchange-relay` receives the catalogue; `notification-service` reads no configuration files. Nested folders have separate volumes. The workflow host receives `MODEL_ENVIRONMENT=tier-a`, `MODEL_ENDPOINT_EXTRACTION=<OpenAI endpoint>/openai/v1` and its identity's `MODEL_CLIENT_ID`. `partner-exchange` is deployed with its partner token settings and partner directory file.
 
-Every worker receives `CONFIG_DIRECTORY=/app/config`, `OTEL_SDK_DISABLED=true` and a `DATABASE_CONNECTION_STRING` with `Server=tcp:<SQL FQDN>,1433`, `Database`, `Encrypt=yes`, `Authentication=ActiveDirectoryMSI` and `UID=<managed identity client ID>`. There is no password. These keywords and the use of `UID` to select a user-assigned identity follow the [mssql-python Entra authentication documentation](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/entra-authentication).
+Every worker receives `CONFIG_DIRECTORY=/app/config`, `OTEL_EXPORTER_OTLP_ENDPOINT=https://<name prefix>-telemetry-collector.internal.<default domain>`, `DEPLOYMENT_ZONE=cloud`, `DEPLOYMENT_ENVIRONMENT=tier-a` and a `DATABASE_CONNECTION_STRING` with `Server=tcp:<SQL FQDN>,1433`, `Database`, `Encrypt=yes`, `Authentication=ActiveDirectoryMSI` and `UID=<managed identity client ID>`. There is no password. These keywords and the use of `UID` to select a user-assigned identity follow the [mssql-python Entra authentication documentation](https://learn.microsoft.com/en-us/sql/connect/python/mssql-python/entra-authentication). Sensitive data capture remains off. The workers do not set `ENABLE_SENSITIVE_DATA` or `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`.
 
 | Worker | Additional settings |
 | --- | --- |
@@ -57,7 +58,11 @@ Every worker receives `CONFIG_DIRECTORY=/app/config`, `OTEL_SDK_DISABLED=true` a
 | `exchange-relay` | `SERVICEBUS_NAMESPACE`, `EXCHANGE_CLIENT_ID` |
 | `notification-service` | `NOTIFICATION_LINK_BASE`, `NOTIFICATION_CHANNEL=log` |
 
-Telemetry export is disabled until the cloud collector and its allowlist verification are in place. Console output is not collected. The test notification link uses the reserved domain `https://decisions.example.org` and is not followed. Azure OpenAI uses the workflow-host managed identity and its Cognitive Services OpenAI User role.
+The `<name prefix>-telemetry-collector` Container App runs one replica with 0.5 CPU and 1 GiB of memory. Its ingress is internal to the Container Apps environment on port 4318. Its image uses the pinned digest for `thirdparty/opentelemetry-collector-contrib` from the bill of materials. A secret volume mounts the generated `config/telemetry/collector.yaml` and `infra/cloud-zone/collector-cloud.yaml` as files under `/app/config/telemetry`.
+
+The collector identity has AcrPull on the platform registry and Monitoring Metrics Publisher on the platform data collection rule only. The `azure_auth` extension authenticates with that managed identity and the `https://monitor.azure.com/.default` scope. The zone file sends traces, logs and metrics to the platform outputs `telemetryTracesEndpoint`, `telemetryLogsEndpoint` and `telemetryMetricsEndpoint`. The generated collector configuration applies the telemetry allowlist before export. The endpoints reach Application Insights and Log Analytics through the Azure Monitor private link scope. Services use no monitoring connection string.
+
+Provisioning and model smoke jobs keep `OTEL_SDK_DISABLED=true`. They run during deployment, and provisioning runs before the collector is ready. Console output is not collected. The test notification link uses the reserved domain `https://decisions.example.org` and is not followed. Azure OpenAI uses the workflow-host managed identity and its Cognitive Services OpenAI User role.
 
 ## Database provisioning
 
