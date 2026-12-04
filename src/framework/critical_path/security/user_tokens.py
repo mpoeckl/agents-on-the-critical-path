@@ -84,6 +84,7 @@ class FileJwksKeySource:
             TypeError,
             KeyError,
             OverflowError,
+            RecursionError,
             jwt.PyJWTError,
         ):
             keys = {}

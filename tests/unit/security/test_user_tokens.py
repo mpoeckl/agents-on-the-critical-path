@@ -170,7 +170,11 @@ def test_file_keys_refresh_and_fail_closed(tmp_path: Path, key_pair: tuple[Any, 
     assert token_validator.validate(token).object_id == "object-123"
     assert source.get_key("unknown") is None
 
-    for data in ("not json", json.dumps({"keys": [{**jwk, "kty": "oct"}]})):
+    for data in (
+        "not json",
+        "[" * 2000 + "]" * 2000,
+        json.dumps({"keys": [{**jwk, "kty": "oct"}]}),
+    ):
         path.write_text(data)
         with pytest.raises(ContentFreeError, match="authentication-failed"):
             token_validator.validate(token)
