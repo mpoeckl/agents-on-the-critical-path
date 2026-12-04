@@ -7,11 +7,12 @@ import pytest
 import yaml  # type: ignore[import-untyped]
 
 from tests.infra.tools import require_tool
+from tests.tier_a.user_tokens import AUDIENCE, ISSUER
 
 ROOT = Path(__file__).resolve().parents[2]
 SETTINGS = {
-    "USER_TOKEN_ISSUER": "urn:critical-path:tier-a:test-users",
-    "USER_TOKEN_AUDIENCE": "urn:critical-path:tier-a:decision-api",
+    "USER_TOKEN_ISSUER": ISSUER,
+    "USER_TOKEN_AUDIENCE": AUDIENCE,
     "USER_TOKEN_JWKS_FILE": "/var/run/secrets/user-token-keys/jwks.json",
     "USER_UNIT_CLAIM": "unit",
     "USER_CLEARANCE_CLAIM": "clearance",
