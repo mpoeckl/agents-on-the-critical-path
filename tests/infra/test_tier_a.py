@@ -159,6 +159,40 @@ def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
     assert settings["TIER_A_SERVICE_TOKEN_DIR"] == "/var/run/secrets/tokens"  # noqa: S105
 
 
+def test_tier_a_e2e_and_committer_templates_mount_test_signing_keys(kustomize: str) -> None:
+    resources = _render(kustomize, OVERLAY)
+    jobs = {item["metadata"]["name"]: item for item in resources}
+    commit_pod = jobs["sample-commit"]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    commit_init = next(
+        item for item in commit_pod["initContainers"] if item["name"] == "committer-token"
+    )
+    assert commit_init["args"] == [
+        "--role",
+        "HelloCommitter",
+        "--unit",
+        "sample",
+        "--clearance",
+        "DC1",
+        "--out",
+        "/var/run/secrets/tokens/committer/token",
+    ]
+    commit_secret = next(
+        item for item in commit_pod["volumes"] if item["name"] == "user-token-signing"
+    )
+    assert commit_secret["secret"]["secretName"] == "tier-a-user-token-signing"
+    assert commit_secret["secret"]["optional"] is True
+
+    e2e = jobs["tier-a-e2e"]
+    assert e2e["spec"]["suspend"] is True
+    pod = e2e["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["containers"][0]["command"] == ["python", "-m", "tier_a.e2e"]
+    token_secret = next(item for item in pod["volumes"] if item["name"] == "user-token-signing")
+    assert token_secret["secret"]["secretName"] == "tier-a-user-token-signing"
+    assert token_secret["secret"]["optional"] is True
+    assert pod["containers"][0]["resources"]["limits"]
+
+
 def test_tier_a_service_token_identities_have_no_permissions() -> None:
     test_account = "system:serviceaccount:tier-a-tests:tier-a-tests"
     for service, (audience_name, accounts_name) in SERVICE_TOKEN_SERVICES.items():

@@ -1,0 +1,144 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tier-a-e2e
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 4500
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: tier-a-e2e
+            app.kubernetes.io/part-of: critical-path
+            critical-path/unit: tier-a-tests
+        spec:
+          restartPolicy: Never
+          serviceAccountName: tier-a-tests
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          imagePullSecrets:
+          - name: registry-pull
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+          - name: requester-token
+            image: ${SITE_REGISTRY}/tier-a-tests
+            command:
+            - python
+            - -m
+            - tier_a.user_tokens
+            args:
+            - --role
+            - Auditor
+            - --unit
+            - sample
+            - --clearance
+            - DC4
+            - --out
+            - /var/run/secrets/tokens/requester/token
+            env:
+            - name: TIER_A_USER_TOKEN_KEY_DIR
+              value: /var/run/secrets/tier-a-user-token-signing
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: requester-token
+              mountPath: /var/run/secrets/tokens/requester
+            - name: user-token-signing
+              mountPath: /var/run/secrets/tier-a-user-token-signing
+              readOnly: true
+          containers:
+          - name: e2e
+            image: ${SITE_REGISTRY}/tier-a-tests
+            command:
+            - python
+            - -m
+            - tier_a.e2e
+            env:
+            - name: SITE_TEST_RUN
+              value: ""
+            - name: TIER_A_E2E_STARTED_AT
+              value: ""
+            - name: TIER_A_E2E_RECORD_ID
+              value: ""
+            - name: TIER_A_E2E_SCRATCH
+              value: /tmp
+            - name: TIER_A_USER_TOKEN_KEY_DIR
+              value: /var/run/secrets/tier-a-user-token-signing
+            - name: TIER_A_REQUESTER_TOKEN_FILE
+              value: /var/run/secrets/tokens/requester/token
+            - name: DECISION_SERVICE_URL
+              value: https://decision-service.decision-service.svc:8443/api/v1
+            - name: TIER_A_CA_FILE
+              value: /var/run/decision-trust/ca.crt
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: "1"
+                memory: 1Gi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: requester-token
+              mountPath: /var/run/secrets/tokens/requester
+              readOnly: true
+            - name: user-token-signing
+              mountPath: /var/run/secrets/tier-a-user-token-signing
+              readOnly: true
+            - name: decision-trust
+              mountPath: /var/run/decision-trust
+              readOnly: true
+            - name: scratch
+              mountPath: /tmp
+          volumes:
+          - name: requester-token
+            emptyDir: {}
+          - name: user-token-signing
+            secret:
+              secretName: tier-a-user-token-signing
+              optional: true
+              defaultMode: 288
+              items:
+              - key: private.pem
+                path: private.pem
+              - key: kid
+                path: kid
+          - name: decision-trust
+            secret:
+              secretName: tier-a-tests-ca
+              defaultMode: 288
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - name: scratch
+            emptyDir: {}
