@@ -539,6 +539,17 @@ cluster:
     validatedIn:
       - tier-a
 thirdParty:
+  # Support end: https://github.com/open-telemetry/opentelemetry-collector/blob/v0.166.0/VERSIONING.md
+  - name: OpenTelemetry Collector Contrib
+    version: 0.166.0
+    source: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.166.0
+    mirror: thirdparty/opentelemetry-collector-contrib
+    digest: sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    supportEnd: unknown
+    owner: OpenTelemetry project
+    validatedIn:
+      - tier-0
+      - tier-a
   # Support end: https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2025
   - name: SQL Server
     version: 2025-CU1-ubuntu-22.04
