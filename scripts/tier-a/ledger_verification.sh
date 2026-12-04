@@ -10,6 +10,52 @@ if [[ $# != 1 || ! "$1" =~ ^[a-z0-9]{1,20}$ ]]; then
   exit 1
 fi
 
+deadline=$((SECONDS + 300))
+while :; do
+  remaining=$((deadline - SECONDS))
+  if (( remaining <= 0 )); then
+    printf '%s\n' '{"job":"busy","result":null}'
+    exit 1
+  fi
+  (( remaining > 5 )) && remaining=5
+  jobs="$(timeout "${remaining}s" k3s kubectl -n decision-service get jobs -o json \
+    2>/dev/null)" || {
+    if (( SECONDS >= deadline )); then
+      printf '%s\n' '{"job":"busy","result":null}'
+    else
+      printf '%s\n' '{"job":"failed","result":null}'
+    fi
+    exit 1
+  }
+  active="$(python3 -c '
+import json, sys
+try:
+    jobs = json.load(sys.stdin)["items"]
+    if not isinstance(jobs, list):
+        raise ValueError
+    active = any(
+        any(owner.get("kind") == "CronJob" and owner.get("name") == "ledger-verification"
+            for owner in job["metadata"].get("ownerReferences", []))
+        and not any(condition.get("type") in ("Complete", "Failed")
+                    and condition.get("status") == "True"
+                    for condition in job.get("status", {}).get("conditions", []))
+        for job in jobs
+    )
+    print("yes" if active else "no")
+except (ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(1)
+' <<<"$jobs" 2>/dev/null)" || {
+    printf '%s\n' '{"job":"failed","result":null}'
+    exit 1
+  }
+  [[ "$active" == no ]] && break
+  remaining=$((deadline - SECONDS))
+  if (( remaining > 0 )); then
+    (( remaining > 5 )) && remaining=5
+    sleep "$remaining"
+  fi
+done
+
 name="ledger-verification-$1"
 owner="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 template="$(timeout 30s k3s kubectl -n decision-service create job "$name" \
@@ -43,6 +89,7 @@ if ! timeout 30s k3s kubectl -n decision-service create -f - \
   exit 1
 fi
 
+SECONDS=0
 state=timeout
 for ((attempt=0; attempt<120 && SECONDS<600; attempt++)); do
   remaining=$((600 - SECONDS))

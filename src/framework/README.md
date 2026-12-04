@@ -243,6 +243,8 @@ If the database connection cannot be opened, it prints the error code
 `verification-unavailable`. Neither output includes database messages or chain
 identifiers. The decision-service CronJob runs this verification hourly. Its
 persistent claim must be backed by write-once storage in an adopted deployment.
+All runs share the claim: the CronJob forbids concurrent scheduled runs, and the
+on-demand run waits up to 300 seconds for an active CronJob job before starting.
 
 `export.export_bundle(cursor, scope, as_of, signer, digest_store, verification)`
 exports one scope, identified by `caseId`, `decisionId`, `actionId` or

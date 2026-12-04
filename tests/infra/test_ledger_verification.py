@@ -23,6 +23,7 @@ def test_job_result_and_cleanup(
         """#!/usr/bin/env bash
 echo "$*" >>"$FAKE_CALLS"
 case " $* " in
+  *" get jobs "*) echo '{"items":[]}' ;;
   *" create job "*) echo '{"metadata":{"name":"ledger-verification-test1"}}' ;;
   *" create -f "*) cat >"$FAKE_JOB"; echo "created message" ;;
   *"verification-owner"*) python3 -c \\
@@ -78,6 +79,7 @@ def test_create_failure_cleans_up_only_owned_job(tmp_path: Path, owned: bool) ->
         """#!/usr/bin/env bash
 echo "$*" >>"$FAKE_CALLS"
 case " $* " in
+  *" get jobs "*) echo '{"items":[]}' ;;
   *" create job "*) echo '{"metadata":{"name":"ledger-verification-test1"}}' ;;
   *" create -f "*) cat >"$FAKE_JOB"; exit 1 ;;
   *"verification-owner"*)
@@ -111,6 +113,58 @@ esac
     assert result.stdout == '{"job":"failed","result":null}\n'
     assert result.stderr == ""
     assert ("delete job ledger-verification-test1" in calls.read_text()) is owned
+
+
+@pytest.mark.parametrize("stays_active", [True, False])
+def test_waits_for_scheduled_job(tmp_path: Path, stays_active: bool) -> None:
+    fake = tmp_path / "k3s"
+    fake.write_text(
+        """#!/usr/bin/env bash
+echo "$*" >>"$FAKE_CALLS"
+case " $* " in
+  *" get jobs "*)
+    if [[ "$FAKE_ACTIVE" == 1 || ! -f "$FAKE_SEEN" ]]; then
+      touch "$FAKE_SEEN"
+      echo '{"items":[{"metadata":{"ownerReferences":[{"kind":"CronJob",
+        "name":"ledger-verification"}]},"status":{"active":1}}]}'
+    else
+      echo '{"items":[{"metadata":{"ownerReferences":[{"kind":"CronJob",
+        "name":"ledger-verification"}]},"status":{"conditions":[
+        {"type":"Complete","status":"True"}]}}]}'
+    fi ;;
+  *" create job "*) exit 1 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    bash_env = tmp_path / "bash-env"
+    bash_env.write_text(
+        "sleep() { SECONDS=300; }\n" if stays_active else "sleep() { :; }\n",
+        encoding="utf-8",
+    )
+    calls = tmp_path / "calls"
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(SCRIPT), "test1"],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "BASH_ENV": str(bash_env),
+            "FAKE_CALLS": str(calls),
+            "FAKE_SEEN": str(tmp_path / "seen"),
+            "FAKE_ACTIVE": "1" if stays_active else "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    expected = "busy" if stays_active else "failed"
+    assert result.stdout == f'{{"job":"{expected}","result":null}}\n'
+    assert result.stderr == ""
+    recorded = calls.read_text()
+    assert ("create job " in recorded) is not stays_active
+    assert recorded.count("get jobs ") == (1 if stays_active else 2)
 
 
 @pytest.mark.parametrize("name", ["UPPER", "bad-name", "", "a" * 21])
