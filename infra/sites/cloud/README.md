@@ -62,10 +62,12 @@ The command has a 55-minute deadline and prints each phase and duration. If a
 phase fails after stack creation, it reports the phase, stack and connection
 states, and the last content-free `first-boot:` lines from the node serial log.
 When the cluster is connected, it also runs two fixed scripts on the node through
-Run Command (`_site-node-states.sh` and `_site-node-logs.sh`): the containers of
-the system and extension namespaces that are not ready or have restarted, the
-reasons of their Warning events, and the last error lines of failing extension
-containers with identifiers, addresses and tokens masked. It then attempts the
+Run Command (`_site-node-states.sh` and `_site-node-logs.sh`): the Flux sources
+and kustomizations that are not ready with their reason codes, the containers
+of every namespace that are not ready or have restarted, the reasons of the
+Warning events, and the last error lines of failing containers, those of the
+platform and application namespaces first, with identifiers, addresses and
+tokens masked. It then attempts the
 same cleanup as `site-down`. The extension operations of the shared cluster
 configuration can take more than the deadline before Azure reports a failure.
 
