@@ -98,7 +98,9 @@ def test_four_admission_policies_match_every_application_namespace(
             "restrict-pod-privileges": "ValidatingPolicy",
             "protect-platform-objects": "ValidatingPolicy",
         }
-        assert not any(resource["apiVersion"].startswith("kyverno.io/") for resource in resources)
+        assert not any(
+            resource["apiVersion"].split("/", 1)[0] == "kyverno.io" for resource in resources
+        )
         for policy in policies.values():
             spec = policy["spec"]
             assert spec["validationActions"] == ["Deny"]
