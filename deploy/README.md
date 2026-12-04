@@ -263,8 +263,8 @@ reporting results.
 
 ## Inner loop
 
-`inner-loop/compose.yaml` runs SQL Server 2025 and the Service Bus emulator for
-Tier 0. Both bind to localhost; the emulator uses the SQL Server container as
+`inner-loop/compose.yaml` runs SQL Server 2025, the Service Bus emulator and a
+telemetry collector for Tier 0. All bind to localhost; the emulator uses the SQL Server container as
 its backend. `servicebus-config.json` configures `l2c-inner-loop-check` for
 basic checks, `l2c-partner-request` and `c2l-partner-report` with sessions for
 ordered partner messages, and `l2c-notification-request` and
@@ -278,7 +278,10 @@ has one namespace and no Microsoft Entra ID, so it cannot verify the per-queue
 sender and receiver rights. Those rights are tested on the test site.
 
 Run `bash scripts/inner-loop.sh up` to create the ignored `.env` file and wait
-for both services. The generated SQL password is retained there between runs;
+for all services. The collector writes filtered JSON to the ignored
+`inner-loop/collector-output/` bind mount, which is writable by its non-root
+identity. This local directory must contain only synthetic telemetry.
+The generated SQL password is retained there between runs;
 keep the file private. `bash scripts/inner-loop.sh down` removes the containers
 and volumes, but retains `.env`. The emulator connection string is the static
 development-only value from the [emulator guide](https://learn.microsoft.com/en-us/azure/service-bus-messaging/test-locally-with-service-bus-emulator).

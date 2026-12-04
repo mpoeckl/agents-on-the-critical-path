@@ -1,4 +1,18 @@
 services:
+  collector:
+    image: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    command: ["--config=/etc/otelcol/collector.yaml", "--config=/etc/otelcol/zone.yaml"]
+    environment:
+      DEPLOYMENT_ZONE: local
+      DEPLOYMENT_ENVIRONMENT: inner-loop
+    ports:
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:13133:13133"
+    volumes:
+      - ../../config/telemetry/collector.yaml:/etc/otelcol/collector.yaml:ro
+      - ./collector.yaml:/etc/otelcol/zone.yaml:ro
+      - ./collector-output:/output
+
   sql:
     image: mcr.microsoft.com/mssql/server:2025-CU1-ubuntu-22.04
     environment:

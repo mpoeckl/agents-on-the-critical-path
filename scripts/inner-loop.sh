@@ -18,6 +18,8 @@ ensure_settings() {
 case "${1:-}" in
   up)
     ensure_settings
+    mkdir -p "$directory/collector-output"
+    chmod 0777 "$directory/collector-output"
     if ! "${compose[@]}" up -d; then
       echo "Inner-loop containers could not start or SQL Server did not become ready." >&2
       exit 1
@@ -26,7 +28,8 @@ case "${1:-}" in
       sql_id="$("${compose[@]}" ps -q sql)"
       if [ -n "$sql_id" ] &&
         [ "$(docker inspect --format '{{.State.Health.Status}}' "$sql_id")" = healthy ] &&
-        curl --fail --silent --max-time 2 http://127.0.0.1:5300/health > /dev/null; then
+        curl --fail --silent --max-time 2 http://127.0.0.1:5300/health > /dev/null &&
+        curl --fail --silent --max-time 2 http://127.0.0.1:13133/ > /dev/null; then
         echo "Inner loop is ready."
         exit 0
       fi
