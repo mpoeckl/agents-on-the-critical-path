@@ -23,7 +23,11 @@ def test_job_result_and_cleanup(
         """#!/usr/bin/env bash
 echo "$*" >>"$FAKE_CALLS"
 case " $* " in
-  *" create job "*) echo "created message" ;;
+  *" create job "*) echo '{"metadata":{"name":"ledger-verification-test1"}}' ;;
+  *" create -f "*) cat >"$FAKE_JOB"; echo "created message" ;;
+  *"verification-owner"*) python3 -c \\
+    'import json,sys; print(json.load(sys.stdin)["metadata"]["labels"][sys.argv[1]])' \\
+    critical-path/verification-owner <"$FAKE_JOB" ;;
   *" get job "*) echo "$FAKE_CONDITION" ;;
   *" logs "*) printf '%s%s\\n' '{"verification":"ledger","passed":true,' \
     '"records":1,"chains":1,"digests":1,"failureCodes":[]}' ;;
@@ -44,6 +48,7 @@ esac
             "BASH_ENV": str(bash_env),
             "FAKE_CALLS": str(calls),
             "FAKE_CONDITION": condition,
+            "FAKE_JOB": str(tmp_path / "job"),
         },
         capture_output=True,
         text=True,
@@ -64,6 +69,48 @@ esac
         },
     }
     assert "delete job ledger-verification-test1" in calls.read_text()
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_create_failure_cleans_up_only_owned_job(tmp_path: Path, owned: bool) -> None:
+    fake = tmp_path / "k3s"
+    fake.write_text(
+        """#!/usr/bin/env bash
+echo "$*" >>"$FAKE_CALLS"
+case " $* " in
+  *" create job "*) echo '{"metadata":{"name":"ledger-verification-test1"}}' ;;
+  *" create -f "*) cat >"$FAKE_JOB"; exit 1 ;;
+  *"verification-owner"*)
+    if [[ "$FAKE_OWNED" == 1 ]]; then
+      python3 -c \\
+        'import json,sys; print(json.load(sys.stdin)["metadata"]["labels"][sys.argv[1]])' \\
+        critical-path/verification-owner <"$FAKE_JOB"
+    else
+      echo other
+    fi ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    calls = tmp_path / "calls"
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(SCRIPT), "test1"],
+        env=os.environ
+        | {
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "FAKE_CALLS": str(calls),
+            "FAKE_JOB": str(tmp_path / "job"),
+            "FAKE_OWNED": "1" if owned else "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert result.stdout == '{"job":"failed","result":null}\n'
+    assert result.stderr == ""
+    assert ("delete job ledger-verification-test1" in calls.read_text()) is owned
 
 
 @pytest.mark.parametrize("name", ["UPPER", "bad-name", "", "a" * 21])

@@ -11,17 +11,37 @@ if [[ $# != 1 || ! "$1" =~ ^[a-z0-9]{1,20}$ ]]; then
 fi
 
 name="ledger-verification-$1"
-if ! timeout 30s k3s kubectl -n decision-service create job "$name" \
-  --from=cronjob/ledger-verification >/dev/null 2>&1; then
+owner="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+template="$(timeout 30s k3s kubectl -n decision-service create job "$name" \
+  --from=cronjob/ledger-verification --dry-run=client -o json 2>/dev/null)" || {
   printf '%s\n' '{"job":"failed","result":null}'
   exit 1
-fi
+}
+manifest="$(python3 -c '
+import json, sys
+job = json.load(sys.stdin)
+job["metadata"].setdefault("labels", {})["critical-path/verification-owner"] = sys.argv[1]
+json.dump(job, sys.stdout)
+' "$owner" <<<"$template" 2>/dev/null)" || {
+  printf '%s\n' '{"job":"failed","result":null}'
+  exit 1
+}
 cleanup() {
-  timeout 30s k3s kubectl -n decision-service delete job "$name" --ignore-not-found \
-    --wait=false >/dev/null 2>&1 || true
+  local actual
+  actual="$(timeout 30s k3s kubectl -n decision-service get job "$name" \
+    -o 'jsonpath={.metadata.labels.critical-path/verification-owner}' 2>/dev/null || true)"
+  if [[ "$actual" == "$owner" ]]; then
+    timeout 30s k3s kubectl -n decision-service delete job "$name" --ignore-not-found \
+      --wait=false >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
+if ! timeout 30s k3s kubectl -n decision-service create -f - \
+  >/dev/null 2>&1 <<<"$manifest"; then
+  printf '%s\n' '{"job":"failed","result":null}'
+  exit 1
+fi
 
 state=timeout
 for ((attempt=0; attempt<120 && SECONDS<600; attempt++)); do
@@ -64,7 +84,10 @@ try:
         if (
             set(value) == {"verification", "passed", "records", "chains", "digests", "failureCodes"}
             and isinstance(value["passed"], bool)
-            and all(type(value[key]) is int and value[key] >= 0 for key in ("records", "chains", "digests"))
+            and all(
+                type(value[key]) is int and value[key] >= 0
+                for key in ("records", "chains", "digests")
+            )
             and isinstance(value["failureCodes"], list)
             and all(isinstance(code, str) and code in codes for code in value["failureCodes"])
         ) or (
