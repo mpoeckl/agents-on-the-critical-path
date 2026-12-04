@@ -8,6 +8,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/_platform.sh"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PATH="$root/.tools/bin:$PATH"
 export PATH
+# The storage type of the build machine's OS disk in infra/platform/modules/build-machine.bicep.
+BUILD_DISK_TYPE=Premium_LRS
 
 build_parameters() {
   local generation="$1" destination="$2" bicep_bin="${CP_BICEP_BIN:-bicep}"
@@ -151,6 +153,36 @@ ensure_pull_token_password() {
   pull_token_status_row="$(printf '%s\t%s (%s)' registry-pull-password "$secret_state" "$expiry_date")"
 }
 
+# The OS disk of the deallocated build machine can be changed to another storage type outside
+# the stack, for example by cost automation of the subscription. Azure refuses a stack update
+# that would change the type back through the virtual machine, so the disk gets the type of the
+# template first. The machine must be deallocated for this change.
+restore_build_disk() {
+  local parameters_file="$1" name_prefix machine_name disk_id sku remaining
+  build_disk_status_row="$(printf 'build machine disk\t%s' unchanged)"
+  name_prefix="$(jq -er '.parameters.namePrefix.value | strings | select(length > 0)' \
+    "$parameters_file")" || cp_fail "The platform name prefix is missing from the parameters."
+  machine_name="vm-${name_prefix}-build"
+  disk_id="$(az vm show --resource-group "$RG_PLATFORM" --name "$machine_name" \
+    --query storageProfile.osDisk.managedDisk.id -o tsv --only-show-errors 2>/dev/null)" ||
+    return 0
+  [[ "$disk_id" =~ ^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Compute/disks/[^/]+$ ]] ||
+    return 0
+  sku="$(az disk show --ids "$disk_id" --query sku.name -o tsv --only-show-errors)" ||
+    cp_fail "Could not read the build machine disk."
+  [[ "$sku" =~ ^[A-Za-z]+_[A-Z]+$ ]] || cp_fail "The build machine disk type is unavailable."
+  [ "$sku" != "$BUILD_DISK_TYPE" ] || return 0
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || cp_fail "The build machine disk update exceeded its deadline."
+  timeout "$remaining" az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine_name" \
+    --output none --only-show-errors || cp_fail "Could not deallocate the build machine."
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || cp_fail "The build machine disk update exceeded its deadline."
+  timeout "$remaining" az disk update --ids "$disk_id" --sku "$BUILD_DISK_TYPE" \
+    --output none --only-show-errors || cp_fail "Could not restore the build machine disk type."
+  build_disk_status_row="$(printf 'build machine disk\trestored from %s' "$sku")"
+}
+
 deallocate_build_machine() {
   local outputs="$1" machine_name power_state remaining
   machine_name="$(jq -er '.buildMachineName.value | strings | select(length > 0)' <<<"$outputs")" ||
@@ -192,6 +224,7 @@ main() {
   new_temporary_file
   parameters_file="$new_temporary_file_path"
   build_parameters "$generation" "$parameters_file"
+  restore_build_disk "$parameters_file"
   update_stack "$parameters_file" "$generation" >/dev/null
 
   outputs="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
@@ -200,6 +233,7 @@ main() {
   cp_stack_output cp-platform "$RG_PLATFORM" suffix >/dev/null
   output_names="$(jq -r 'keys[]' <<<"$outputs")"
   rows="$(sed -E 's/$/\tlisted/' <<<"$output_names")"
+  rows+=$'\n'"$build_disk_status_row"
   rows+=$'\n'"$build_machine_status_row"
   ensure_pull_token_password "$outputs"
   rows+=$'\n'"$pull_token_status_row"
