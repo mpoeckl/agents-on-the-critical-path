@@ -12,7 +12,7 @@ spec:
         app.kubernetes.io/name: tier-a-tests
         app.kubernetes.io/part-of: critical-path
         critical-path/unit: tier-a-tests
-        critical-path/test-run: "${SITE_TEST_RUN}"
+        critical-path/test-run: ${SITE_TEST_RUN}
     spec:
       restartPolicy: Never
       serviceAccountName: tier-a-tests
@@ -36,23 +36,23 @@ spec:
         - tier_a
         env:
         - name: SITE_TEST_RUN
-          value: "${SITE_TEST_RUN}"
+          value: ${SITE_TEST_RUN}
         - name: SITE_PRIVATE_ENDPOINT_PREFIX
-          value: "${SITE_PRIVATE_ENDPOINT_PREFIX}"
+          value: ${SITE_PRIVATE_ENDPOINT_PREFIX}
         - name: SITE_EXCHANGE_NAMESPACE
-          value: "${SITE_EXCHANGE_NAMESPACE}"
+          value: ${SITE_EXCHANGE_NAMESPACE}
         - name: SITE_REGISTRY
-          value: "${SITE_REGISTRY}"
+          value: ${SITE_REGISTRY}
         - name: SITE_REGISTRY_DATA_HOST
-          value: "${SITE_REGISTRY_DATA_HOST}"
+          value: ${SITE_REGISTRY_DATA_HOST}
         - name: SITE_MODEL_ENDPOINTS_REASONING
-          value: "${SITE_MODEL_ENDPOINTS_REASONING}"
+          value: ${SITE_MODEL_ENDPOINTS_REASONING}
         - name: SITE_MODEL_ENDPOINTS_EMBEDDING
-          value: "${SITE_MODEL_ENDPOINTS_EMBEDDING}"
+          value: ${SITE_MODEL_ENDPOINTS_EMBEDDING}
         - name: MODEL_ENDPOINT_REASONING
-          value: "${SITE_MODEL_ENDPOINTS_REASONING}"
+          value: ${SITE_MODEL_ENDPOINTS_REASONING}
         - name: MODEL_ENDPOINT_EMBEDDING
-          value: "${SITE_MODEL_ENDPOINTS_EMBEDDING}"
+          value: ${SITE_MODEL_ENDPOINTS_EMBEDDING}
         - name: MODEL_ENVIRONMENT
           value: tier-a
         - name: MODEL_TOKEN_FILE

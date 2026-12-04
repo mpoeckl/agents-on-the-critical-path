@@ -24,7 +24,7 @@ spec:
       imagePullSecrets:
       - name: registry-pull
       nodeSelector:
-        ${SITE_NODE_POOL_LABELS_APP_KEY}: "${SITE_NODE_POOL_LABELS_APP_VALUE}"
+        ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_APP_VALUE}${SITE_QUOTE}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -108,7 +108,7 @@ spec:
         - name: MODEL_CA_FILE
           value: /var/run/trust/ca-bundle.pem
         - name: MODEL_ENDPOINT_REASONING
-          value: "${SITE_MODEL_ENDPOINTS_REASONING}"
+          value: ${SITE_MODEL_ENDPOINTS_REASONING}
         - name: MODEL_ENVIRONMENT
           value: inner-loop
         resources:
