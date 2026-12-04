@@ -10,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NODE_SCRIPT = ROOT / "scripts/tier-a/tier_a_e2e.sh"
 AZURE_SCRIPT = ROOT / "scripts/azure-ops.d/tier-a-e2e.sh"
+PARTNER_SCRIPT = ROOT / "scripts/azure-ops.d/_partner.sh"
+ZONE_SCRIPT = ROOT / "scripts/azure-ops.d/cloud-zone-up.sh"
 RUN = "t1a2b3c"
 DECISION = "dec-0123456789ABCDEFGHJKMNPQRS"
 HANDOFF = "ho-0123456789ABCDEFGHJKMNPQRS"
@@ -202,11 +204,76 @@ else:
 
 def test_azure_runner_scopes_partner_access_and_bounds_protocol_waits() -> None:
     source = AZURE_SCRIPT.read_text(encoding="utf-8")
+    partner = PARTNER_SCRIPT.read_text(encoding="utf-8")
+    zone = ZONE_SCRIPT.read_text(encoding="utf-8")
     assert 'partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls' in source
     assert '--scope "${key_vault_id}/secrets/${secret}"' in source
+    assert 'PARTITION="${CP_PARTNER_PARTITIONS[0]}"' in source
+    assert 'APPLICATION="${CP_PARTNER_APPLICATIONS[0]}"' in source
+    assert "awk -v partition=" not in source
+    assert "partner-017" not in source
+    assert '"$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE"' in source
+    assert partner.count("CP_PARTNER_TOKEN_ISSUER='https://test-issuer.example.org/partners'") == 1
+    assert (
+        partner.count("CP_PARTNER_TOKEN_AUDIENCE='api://agents-on-the-critical-path/partner'") == 1
+    )
+    assert "CP_PARTNER_TOKEN_ISSUER" in zone
+    assert "CP_PARTNER_TOKEN_AUDIENCE" in zone
+    assert "test-issuer.example.org/partners" not in zone
+    assert "api://agents-on-the-critical-path/partner" not in zone
     assert "SECONDS - proposal_started >= 1800" in source
     assert "SECONDS - handoff_started >= 300" in source
     assert "SECONDS - closure_started >= 1200" in source
     assert "SECONDS - ledger_started_at >= 900" in source
     assert "remove_role_assignments" in source
+    assert "print_step_table" in source
+    assert '"Duration (minutes)"' in source
+    for step in (
+        "Tier A checks",
+        "test keys",
+        "committer login",
+        "sample record prepared",
+        "partner message submitted",
+        "proposal on site",
+        "approved",
+        "handed off",
+        "committed",
+        "closed and reconciled",
+        "ledger verification run",
+        "latest verification read",
+    ):
+        assert f'"{step}"' in source
     assert "2>&1 | cp_sanitise" in source
+
+
+def test_role_assignment_removal_attempts_all_and_retains_failures(tmp_path: Path) -> None:
+    source = AZURE_SCRIPT.read_text(encoding="utf-8")
+    function = source.split("remove_role_assignments() {", 1)[1].split("\n}", 1)[0]
+    script = f"""
+ROLE_ASSIGNMENT_IDS=(first failed third)
+az() {{
+  printf '%s\\n' "$5" >>"$CALLS"
+  [ "$5" != failed ]
+}}
+remove_role_assignments() {{
+{function}
+}}
+if remove_role_assignments; then exit 9; else status=$?; fi
+printf 'status=%s retained=%s\\n' "$status" "${{ROLE_ASSIGNMENT_IDS[*]}}"
+"""
+    environment = os.environ | {"CALLS": str(tmp_path / "deletions")}
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    assert result.returncode == 0
+    assert (tmp_path / "deletions").read_text().splitlines() == ["first", "failed", "third"]
+    assert result.stdout == "status=1 retained=failed\n"
+    assert "Failed to remove 1 temporary role assignment(s)." in result.stderr
+    assert "failed" not in result.stderr.replace(
+        "Failed to remove 1 temporary role assignment(s).", ""
+    )

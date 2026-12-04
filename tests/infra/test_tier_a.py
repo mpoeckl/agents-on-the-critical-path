@@ -187,6 +187,11 @@ def test_tier_a_e2e_and_committer_templates_mount_test_signing_keys(kustomize: s
     pod = e2e["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     assert pod["automountServiceAccountToken"] is False
     assert pod["containers"][0]["command"] == ["python", "-m", "tier_a.e2e"]
+    assert "initContainers" not in pod
+    assert "TIER_A_REQUESTER_TOKEN_FILE" not in {
+        item["name"] for item in pod["containers"][0]["env"]
+    }
+    assert not any(item["name"] == "requester-token" for item in pod["volumes"])
     token_secret = next(item for item in pod["volumes"] if item["name"] == "user-token-signing")
     assert token_secret["secret"]["secretName"] == "tier-a-user-token-signing"
     assert token_secret["secret"]["optional"] is True

@@ -31,44 +31,6 @@ spec:
             fsGroup: 10001
             seccompProfile:
               type: RuntimeDefault
-          initContainers:
-          - name: requester-token
-            image: ${SITE_REGISTRY}/tier-a-tests
-            command:
-            - python
-            - -m
-            - tier_a.user_tokens
-            args:
-            - --role
-            - Auditor
-            - --unit
-            - sample
-            - --clearance
-            - DC4
-            - --out
-            - /var/run/secrets/tokens/requester/token
-            env:
-            - name: TIER_A_USER_TOKEN_KEY_DIR
-              value: /var/run/secrets/tier-a-user-token-signing
-            resources:
-              requests:
-                cpu: 100m
-                memory: 128Mi
-              limits:
-                cpu: 500m
-                memory: 512Mi
-            securityContext:
-              allowPrivilegeEscalation: false
-              readOnlyRootFilesystem: true
-              capabilities:
-                drop:
-                - ALL
-            volumeMounts:
-            - name: requester-token
-              mountPath: /var/run/secrets/tokens/requester
-            - name: user-token-signing
-              mountPath: /var/run/secrets/tier-a-user-token-signing
-              readOnly: true
           containers:
           - name: e2e
             image: ${SITE_REGISTRY}/tier-a-tests
@@ -87,12 +49,8 @@ spec:
               value: sample
             - name: TIER_A_E2E_CLEARANCE
               value: DC2
-            - name: TIER_A_E2E_SCRATCH
-              value: /tmp
             - name: TIER_A_USER_TOKEN_KEY_DIR
               value: /var/run/secrets/tier-a-user-token-signing
-            - name: TIER_A_REQUESTER_TOKEN_FILE
-              value: /var/run/secrets/tokens/requester/token
             - name: DECISION_SERVICE_URL
               value: https://decision-service.decision-service.svc:8443/api/v1
             - name: TIER_A_CA_FILE
@@ -113,20 +71,13 @@ spec:
                 drop:
                 - ALL
             volumeMounts:
-            - name: requester-token
-              mountPath: /var/run/secrets/tokens/requester
-              readOnly: true
             - name: user-token-signing
               mountPath: /var/run/secrets/tier-a-user-token-signing
               readOnly: true
             - name: decision-trust
               mountPath: /var/run/decision-trust
               readOnly: true
-            - name: scratch
-              mountPath: /tmp
           volumes:
-          - name: requester-token
-            emptyDir: {}
           - name: user-token-signing
             secret:
               secretName: tier-a-user-token-signing
@@ -144,5 +95,3 @@ spec:
               items:
               - key: ca.crt
                 path: ca.crt
-          - name: scratch
-            emptyDir: {}

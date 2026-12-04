@@ -15,6 +15,9 @@ E2E_JOB_STARTED=false
 COMMITTER_STARTED=false
 TOKEN_KEYS_STARTED=false
 ROLE_ASSIGNMENT_IDS=()
+CURRENT_STEP=""
+CURRENT_STEP_STARTED=0
+STEP_TABLE_PRINTED=false
 
 new_run_id() {
   printf 't%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
@@ -100,11 +103,19 @@ check_cloud_images() {
 }
 
 remove_role_assignments() {
-  local id
+  local id failed=0
+  local -a retained=()
   for id in "${ROLE_ASSIGNMENT_IDS[@]}"; do
-    az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 || return 1
+    if ! az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1; then
+      retained+=("$id")
+      failed=$((failed + 1))
+    fi
   done
-  ROLE_ASSIGNMENT_IDS=()
+  ROLE_ASSIGNMENT_IDS=("${retained[@]}")
+  if [ "$failed" -gt 0 ]; then
+    printf 'Failed to remove %s temporary role assignment(s).\n' "$failed" >&2
+    return 1
+  fi
 }
 
 grant_partner_secret_access() {
@@ -136,6 +147,9 @@ cleanup() {
   local status=$?
   trap - EXIT HUP INT TERM
   set +e
+  if [ -n "$CURRENT_STEP" ] && [ -n "$TEMP_DIR" ]; then
+    record_step "$CURRENT_STEP" failed "$((SECONDS - CURRENT_STEP_STARTED))"
+  fi
   remove_role_assignments || status=1
   if [ -n "$REMOTE_DIR" ]; then
     [ "$E2E_JOB_STARTED" != true ] ||
@@ -148,18 +162,37 @@ cleanup() {
       >/dev/null 2>&1 || status=1
   fi
   remove_site_configuration || status=1
+  print_step_table
+  [ -z "$RUN_ID" ] || echo "Run: $RUN_ID"
   [ -z "$TEMP_DIR" ] || rm -rf -- "$TEMP_DIR"
   exit "$status"
 }
 
+begin_step() {
+  CURRENT_STEP="$1"
+  CURRENT_STEP_STARTED=$SECONDS
+}
+
 record_step() {
-  local name="$1" outcome="$2" elapsed="$3"
-  printf '%s\t%s\t%ss\n' "$name" "$outcome" "$elapsed" >>"$TEMP_DIR/steps.tsv"
+  local name="$1" outcome="$2" elapsed="$3" minutes
+  minutes="$(awk -v seconds="$elapsed" 'BEGIN { printf "%.2f", seconds / 60 }')"
+  printf '%s\t%s\t%sm\n' "$name" "$outcome" "$minutes" >>"$TEMP_DIR/steps.tsv"
+  if [ "$CURRENT_STEP" = "$name" ]; then CURRENT_STEP=""; fi
+}
+
+print_step_table() {
+  [ "$STEP_TABLE_PRINTED" = false ] || return 0
+  STEP_TABLE_PRINTED=true
+  local rows=""
+  [ ! -f "$TEMP_DIR/steps.tsv" ] || rows="$(cat "$TEMP_DIR/steps.tsv")"
+  printf '%s' "$rows" |
+    cp_table "Step" "Outcome" "Duration (minutes)"
 }
 
 partner_submission() {
-  local vault_name gateway body response status elapsed start
+  local vault_name gateway body response status start
   vault_name="${KEY_VAULT_ID##*/}"
+  begin_step "partner message submitted"
   gateway="$(cp_stack_output cp-cloud "$RG_CLOUD" partnerGatewayHost | jq -er 'strings')" || return 1
   body="$(jq -cn --arg reference "$RECORD_ID" \
     '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' |
@@ -167,19 +200,17 @@ partner_submission() {
   start=$SECONDS
   while (( SECONDS - start < 600 )); do
     response="$(run_node_tool partner_message.sh "$vault_name" "$gateway" "$PARTITION" \
-      "$APPLICATION" "$PARTNER_ISSUER" "$PARTNER_AUDIENCE" "$body")" || response='{}'
+      "$APPLICATION" "$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE" "$body")" || response='{}'
     status="$(jq -r '.httpStatus // 0' <<<"$response" 2>/dev/null || printf '0')"
     if [ "$status" = 202 ]; then
       jq -e '(.messageId | type == "string") and (.status | type == "string")' \
         <<<"$response" >/dev/null || return 1
-      elapsed=$((SECONDS - start))
-      record_step "partner-message" passed "$elapsed"
+      record_step "partner message submitted" passed "$((SECONDS - CURRENT_STEP_STARTED))"
       return 0
     fi
     sleep 15
   done
-  elapsed=$((SECONDS - start))
-  record_step "partner-message" failed "$elapsed"
+  record_step "partner message submitted" failed "$((SECONDS - CURRENT_STEP_STARTED))"
   return 1
 }
 
@@ -189,6 +220,7 @@ run_flow() {
   local approved_seen=false proposal_started handoff_started closure_started ledger_started_at
   started_at="$FLOW_STARTED_AT"
   proposal_started=$SECONDS
+  begin_step "proposal on site"
   E2E_JOB_STARTED=true
   run_node_tool tier_a_e2e.sh start "$RUN_ID" "$started_at" "$RECORD_ID" >/dev/null ||
     return 1
@@ -202,7 +234,7 @@ run_flow() {
       outcome="$(jq -r '.outcome // empty' <<<"$line")"
       [ -n "$step" ] || continue
       if [ "$outcome" = failed ]; then
-        record_step "$step" failed "$((SECONDS - loop_start))"
+        record_step "$CURRENT_STEP" failed "$((SECONDS - CURRENT_STEP_STARTED))"
         return 1
       fi
       case "$step" in
@@ -210,14 +242,16 @@ run_flow() {
           if [ "$proposal_seen" = false ]; then
             proposal_seen=true
             decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
-            record_step proposal passed "$((SECONDS - loop_start))"
+            record_step "proposal on site" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+            begin_step "approved"
           fi
           ;;
         approved)
           if [ "$approved_seen" = false ]; then
             approved_seen=true
             handoff_started=$SECONDS
-            record_step approved passed "$((SECONDS - loop_start))"
+            record_step "approved" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+            begin_step "handed off"
           fi
           [ -n "$decision_id" ] || decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
           ;;
@@ -226,18 +260,21 @@ run_flow() {
             handoff_seen=true
             decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
             handoff_id="$(jq -er '.handoffId' <<<"$line")" || return 1
-            record_step handed-off passed "$((SECONDS - loop_start))"
+            record_step "handed off" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+            begin_step "committed"
             closure_started=$SECONDS
             local commit_started=$SECONDS
             run_node_tool sample_commit.sh commit "$RUN_ID" "$decision_id" "$handoff_id" ||
               return 1
-            record_step sample-commit passed "$((SECONDS - commit_started))"
+            record_step "committed" passed "$((SECONDS - commit_started))"
+            begin_step "closed and reconciled"
           fi
           ;;
         closed)
           if [ "$closed_seen" = false ]; then
             closed_seen=true
-            record_step closed passed "$((SECONDS - loop_start))"
+            record_step "closed and reconciled" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+            begin_step "ledger verification run"
             ledger_started_at=$SECONDS
             local ledger_result
             NODE_TIMEOUT=900
@@ -252,12 +289,13 @@ run_flow() {
             jq -e '.job == "complete" and .result.passed == true' \
               <<<"$ledger_result" >/dev/null || return 1
             ledger_started=true
-            record_step ledger-verification passed "$((SECONDS - ledger_started_at))"
+            record_step "ledger verification run" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+            begin_step "latest verification read"
           fi
           ;;
         ledger)
           if [ "$ledger_started" = true ]; then
-            record_step ledger passed "$((SECONDS - loop_start))"
+            record_step "latest verification read" passed "$((SECONDS - CURRENT_STEP_STARTED))"
             return 0
           fi
           ;;
@@ -267,27 +305,27 @@ run_flow() {
       esac
     done <<<"$logs"
     if [ "$proposal_seen" = false ] && (( SECONDS - proposal_started >= 1800 )); then
-      record_step proposal failed "$((SECONDS - proposal_started))"
+      record_step "proposal on site" failed "$((SECONDS - proposal_started))"
       return 1
     fi
     if [ "$approved_seen" = true ] && [ "$handoff_seen" = false ] &&
       (( SECONDS - handoff_started >= 300 )); then
-      record_step handed-off failed "$((SECONDS - handoff_started))"
+      record_step "handed off" failed "$((SECONDS - handoff_started))"
       return 1
     fi
     if [ "$handoff_seen" = true ] && [ "$closed_seen" = false ] &&
       (( SECONDS - closure_started >= 1200 )); then
-      record_step closed failed "$((SECONDS - closure_started))"
+      record_step "closed and reconciled" failed "$((SECONDS - closure_started))"
       return 1
     fi
     if [ "$closed_seen" = true ] && [ "$ledger_started" = false ] &&
       (( SECONDS - ledger_started_at >= 900 )); then
-      record_step ledger failed "$((SECONDS - ledger_started_at))"
+      record_step "ledger verification run" failed "$((SECONDS - ledger_started_at))"
       return 1
     fi
     sleep 10
   done
-  record_step flow failed "$((SECONDS - loop_start))"
+  record_step "$CURRENT_STEP" failed "$((SECONDS - CURRENT_STEP_STARTED))"
   return 1
 }
 
@@ -300,8 +338,6 @@ main() {
     echo "Invalid site run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  cp_init || return 1
-  cp_deadline 120 || return 1
   SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   SITE_STACK="cp-site-$1"
   CP_RUN_ID="$1"
@@ -312,6 +348,8 @@ main() {
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  cp_init || return 1
+  cp_deadline 120 || return 1
 
   local state configured principal cloud_state
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
@@ -340,30 +378,32 @@ main() {
   principal="$(cp_stack_output "$SITE_STACK" "$RG_SITE" bootstrapPrincipalId | jq -er 'strings')" ||
     return 1
   [[ "$principal" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-  PARTITION="partner-017"
-  APPLICATION="$(awk -v partition="$PARTITION" '
-    $1 == "-" && $2 == "partition:" { current=$3 }
-    $1 == "-" && $2 ~ /^[0-9a-fA-F-]{36}$/ && current == partition { print $2; exit }
-  ' "$SCRIPT_ROOT/config/exchange/partners.yaml")"
-  [[ "$APPLICATION" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-  PARTNER_ISSUER='https://test-issuer.example.org/partners'
-  PARTNER_AUDIENCE='api://agents-on-the-critical-path/partner'
-  export PARTITION APPLICATION PARTNER_ISSUER PARTNER_AUDIENCE KEY_VAULT_ID
+  cp_partner_directory || return 1
+  PARTITION="${CP_PARTNER_PARTITIONS[0]}"
+  APPLICATION="${CP_PARTNER_APPLICATIONS[0]}"
+  [[ -n "$PARTITION" && "$APPLICATION" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+  export PARTITION APPLICATION KEY_VAULT_ID
 
+  SITE_CONFIGURATION_STARTED=true
+  begin_step "Tier A checks"
+  local smoke_started=$SECONDS
+  TIER_A_TEST_KEEP_CONFIGURATION=true TIER_A_TEST_RUN="$RUN_ID" \
+    bash "$SCRIPT_ROOT/scripts/azure-ops.d/tier-a-test.sh" "$1"
+  record_step "Tier A checks" passed "$((SECONDS - smoke_started))"
+
+  begin_step "test keys"
   install_node_tools
   TOKEN_KEYS_STARTED=true
   COMMITTER_STARTED=true
   run_node_tool user_token_keys.sh create >/dev/null
+  record_step "test keys" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+  begin_step "committer login"
   local committer_started=$SECONDS
   run_node_tool sample_commit.sh login "$RUN_ID" >/dev/null
+  record_step "committer login" passed "$((SECONDS - committer_started))"
+  begin_step "sample record prepared"
   run_node_tool sample_commit.sh prepare "$RUN_ID" >/dev/null
-  record_step committer-prepared passed "$((SECONDS - committer_started))"
-
-  SITE_CONFIGURATION_STARTED=true
-  local smoke_started=$SECONDS
-  TIER_A_TEST_KEEP_CONFIGURATION=true TIER_A_TEST_RUN="$RUN_ID" \
-    bash "$SCRIPT_ROOT/scripts/azure-ops.d/tier-a-test.sh" "$1"
-  record_step tier-a-checks passed "$((SECONDS - smoke_started))"
+  record_step "sample record prepared" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
   FLOW_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   grant_partner_secret_access "$principal" "$KEY_VAULT_ID"
@@ -375,8 +415,6 @@ main() {
   remove_role_assignments || return 1
 
   run_flow || return 1
-  printf '%s' "$(cat "$TEMP_DIR/steps.tsv")" | cp_table "Step" "Outcome" "Elapsed"
-  echo "Run: $RUN_ID"
   remove_site_configuration
 }
 
@@ -384,7 +422,5 @@ SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RECORD_ID="sample-record:R-17"
 PARTITION=""
 APPLICATION=""
-PARTNER_ISSUER=""
-PARTNER_AUDIENCE=""
 KEY_VAULT_ID=""
 main "$@" 2>&1 | cp_sanitise

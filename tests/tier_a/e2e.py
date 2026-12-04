@@ -6,7 +6,6 @@ import json
 import os
 import re
 import ssl
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -17,11 +16,12 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
-from .user_tokens import write_user_token
+from .user_tokens import mint_user_token, new_subject
 
 UrlOpen = Callable[..., Any]
 Sleep = Callable[[float], None]
 Clock = Callable[[], float]
+TokenMinter = Callable[..., str]
 DECISION_ID = re.compile(r"^dec-[0-9A-HJKMNP-TV-Z]{26}$")
 HANDOFF_ID = re.compile(r"^ho-[0-9A-HJKMNP-TV-Z]{26}$")
 
@@ -29,6 +29,41 @@ HANDOFF_ID = re.compile(r"^ho-[0-9A-HJKMNP-TV-Z]{26}$")
 class E2EError(Exception):
     def __init__(self, code: str) -> None:
         self.code = code
+
+
+class TestUserToken:
+    def __init__(
+        self,
+        key_dir: Path,
+        *,
+        role: str,
+        unit: str,
+        clearance: str,
+        clock: Clock,
+        minter: TokenMinter,
+    ) -> None:
+        self.key_dir = key_dir
+        self.role = role
+        self.unit = unit
+        self.clearance = clearance
+        self.clock = clock
+        self.minter = minter
+        self.subject = new_subject()
+        self.issued_at: float | None = None
+        self.value = ""
+
+    def current(self) -> str:
+        now = self.clock()
+        if self.issued_at is None or now - self.issued_at >= 240:
+            self.value = self.minter(
+                self.key_dir,
+                subject=self.subject,
+                roles=[self.role],
+                unit=self.unit,
+                clearance=self.clearance,
+            )
+            self.issued_at = now
+        return self.value
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -97,12 +132,15 @@ class DecisionClient:
         self,
         method: str,
         path: str,
-        token: str,
+        token: TestUserToken,
         *,
         body: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> tuple[dict[str, Any], Mapping[str, str]]:
-        request_headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
+        request_headers = {
+            "Authorization": "Bearer " + token.current(),
+            "Accept": "application/json",
+        }
         request_headers.update(headers or {})
         data = None
         if body is not None:
@@ -159,29 +197,6 @@ def _emit(
     print(json.dumps(result, separators=(",", ":"), sort_keys=True))
 
 
-def _token_file(directory: Path, key_dir: Path, *, role: str, unit: str, clearance: str) -> str:
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = directory / f"{role.lower()}-{uuid4().hex}"
-    write_user_token(
-        role=role,
-        unit=unit,
-        clearance=clearance,
-        output=path,
-        key_dir=key_dir,
-    )
-    return str(path)
-
-
-def _read_token(path: str) -> str:
-    try:
-        token = Path(path).read_text(encoding="ascii").strip()
-    except OSError:
-        raise E2EError("token-unavailable") from None
-    if not token:
-        raise E2EError("token-unavailable")
-    return token
-
-
 def _wait(
     action: Callable[[], Any],
     *,
@@ -205,7 +220,7 @@ def _wait(
 
 def _case(
     client: DecisionClient,
-    token: str,
+    token: TestUserToken,
     *,
     started_at: str,
     sleep: Sleep,
@@ -223,18 +238,31 @@ def _case(
         if not isinstance(item, dict) or item.get("decisionType") != "hello-decision@1":
             raise E2EError("case-response-invalid")
         decisions = item.get("decisions")
-        if not isinstance(decisions, list) or len(decisions) != 1:
+        if not isinstance(decisions, list):
+            raise E2EError("case-response-invalid")
+        if len(decisions) > 1:
             raise E2EError("decision-count")
+        if not decisions:
+            raise E2EError("proposal-pending")
         decision_id = decisions[0]
         if not isinstance(decision_id, str) or not DECISION_ID.fullmatch(decision_id):
             raise E2EError("case-response-invalid")
         decision, _ = client.request("GET", f"/decisions/{decision_id}", token)
-        if decision.get("state") != "AwaitingDecision":
-            raise E2EError("decision-state")
+        state = decision.get("state")
+        if state != "AwaitingDecision":
+            if state in {"Rejected", "Closed", "Expired", "Escalated"}:
+                raise E2EError("terminal-state")
+            raise E2EError("proposal-pending")
         return item, decision_id
 
     try:
-        return _wait(find_case, duration=1800, sleep=sleep, clock=clock, pending=("no-case",))
+        return _wait(
+            find_case,
+            duration=1800,
+            sleep=sleep,
+            clock=clock,
+            pending=("no-case", "proposal-pending", "not-found"),
+        )
     except E2EError as error:
         if error.code == "timeout":
             raise E2EError("no-case") from None
@@ -244,7 +272,7 @@ def _case(
 def _approval_details(
     client: DecisionClient,
     decision_id: str,
-    token: str,
+    token: TestUserToken,
 ) -> tuple[dict[str, Any], str, int]:
     decision, headers = client.request("GET", f"/decisions/{decision_id}", token)
     if decision.get("state") != "AwaitingDecision":
@@ -297,7 +325,7 @@ def _approval_details(
 def _approve(
     client: DecisionClient,
     decision_id: str,
-    token: str,
+    token: TestUserToken,
 ) -> None:
     for attempt in range(2):
         body, etag, _version = _approval_details(client, decision_id, token)
@@ -323,6 +351,7 @@ def run(
     opener: UrlOpen | None = None,
     sleep: Sleep = time.sleep,
     clock: Clock = time.monotonic,
+    token_minter: TokenMinter = mint_user_token,
 ) -> tuple[list[dict[str, str | None]], int]:
     """Run proposal, approval, hand-off, reconciliation and verification under section 15.7."""
     values = os.environ if environment is None else environment
@@ -351,7 +380,6 @@ def run(
         record("proposal", "arguments")
         _emit(run_id, "summary", code="arguments")
         return results, 1
-    temporary: tempfile.TemporaryDirectory[str] | None = None
     try:
         _timestamp(started_at)
         client = DecisionClient(
@@ -359,29 +387,29 @@ def run(
             values.get("TIER_A_CA_FILE", ""),
             _open_without_redirects if opener is None else opener,
         )
-        requester_token = _read_token(values.get("TIER_A_REQUESTER_TOKEN_FILE", ""))
         key_dir = Path(
             values.get("TIER_A_USER_TOKEN_KEY_DIR", "/var/run/secrets/tier-a-user-token-signing")
         )
-        temporary = tempfile.TemporaryDirectory(
-            prefix="tier-a-e2e-", dir=values.get("TIER_A_E2E_SCRATCH") or None
-        )
-        scratch = Path(temporary.name)
-
-        case, decision_id = _case(
-            client, requester_token, started_at=started_at, sleep=sleep, clock=clock
-        )
-        record("proposal", decisionId=decision_id)
-        # The sample record is seeded in unit `sample` at DC1 in migration 0005.
+        # The prepared sample record is in `sample` at DC1; DC2 meets the decision mapping.
         unit = values.get("TIER_A_E2E_UNIT", "sample")
         clearance = values.get("TIER_A_E2E_CLEARANCE", "DC2")
         if not unit or clearance not in {"DC1", "DC2", "DC3", "DC4"}:
             raise E2EError("approver-scope-invalid")
-        initial, _ = client.request("GET", f"/decisions/{decision_id}", requester_token)
+        approver = TestUserToken(
+            key_dir,
+            role="HelloApprover",
+            unit=unit,
+            clearance=clearance,
+            clock=clock,
+            minter=token_minter,
+        )
+        case, decision_id = _case(client, approver, started_at=started_at, sleep=sleep, clock=clock)
+        record("proposal", decisionId=decision_id)
+        initial, _ = client.request("GET", f"/decisions/{decision_id}", approver)
         version, _ = client.request(
             "GET",
             f"/decisions/{decision_id}/versions/{initial.get('currentVersion')}",
-            requester_token,
+            approver,
         )
         label = version.get("label")
         data_class = label.get("dataClass") if isinstance(label, dict) else None
@@ -391,18 +419,14 @@ def run(
             or clearance_rank[clearance] < clearance_rank[data_class]
         ):
             raise E2EError("approver-scope-insufficient")
-        approver_file = _token_file(
-            scratch, key_dir, role="HelloApprover", unit=unit, clearance=clearance
-        )
-        approver_token = _read_token(approver_file)
-        _approve(client, decision_id, approver_token)
+        _approve(client, decision_id, approver)
         record("approved", decisionId=decision_id)
 
         def find_handoff() -> dict[str, Any]:
-            decision, _ = client.request("GET", f"/decisions/{decision_id}", approver_token)
+            decision, _ = client.request("GET", f"/decisions/{decision_id}", approver)
             if decision.get("state") != "HandedOff":
                 raise E2EError("not-found")
-            handoff, _ = client.request("GET", f"/decisions/{decision_id}/handoff", approver_token)
+            handoff, _ = client.request("GET", f"/decisions/{decision_id}/handoff", approver)
             handoff_id = handoff.get("handoffId")
             if not isinstance(handoff_id, str) or not HANDOFF_ID.fullmatch(handoff_id):
                 raise E2EError("handoff-invalid")
@@ -418,11 +442,11 @@ def run(
         record("handed-off", decisionId=decision_id, handoffId=handoff_id)
 
         def find_closure() -> dict[str, Any]:
-            decision, _ = client.request("GET", f"/decisions/{decision_id}", approver_token)
+            decision, _ = client.request("GET", f"/decisions/{decision_id}", approver)
             if decision.get("state") != "Closed":
                 raise E2EError("not-found")
             reconciliation, _ = client.request(
-                "GET", f"/decisions/{decision_id}/reconciliation", approver_token
+                "GET", f"/decisions/{decision_id}/reconciliation", approver
             )
             if reconciliation.get("outcome") != "committed-as-approved":
                 raise E2EError("reconciliation-outcome")
@@ -431,11 +455,17 @@ def run(
         _wait(find_closure, duration=1200, sleep=sleep, clock=clock)
         closed_at = datetime.now(UTC)
         record("closed", decisionId=decision_id, handoffId=handoff_id)
-        auditor_file = _token_file(scratch, key_dir, role="Auditor", unit=unit, clearance="DC4")
-        auditor_token = _read_token(auditor_file)
+        auditor = TestUserToken(
+            key_dir,
+            role="Auditor",
+            unit=unit,
+            clearance="DC1",
+            clock=clock,
+            minter=token_minter,
+        )
 
         def verify_ledger() -> dict[str, Any]:
-            verification, _ = client.request("GET", "/log/verifications/latest", auditor_token)
+            verification, _ = client.request("GET", "/log/verifications/latest", auditor)
             verified_at = _timestamp(verification.get("verifiedAt"))
             if verified_at <= closed_at:
                 raise E2EError("verification-stale")
@@ -454,8 +484,6 @@ def run(
             step = steps[len(results)] if len(results) < len(steps) else "ledger"
             record(step, "invalid-response")
 
-    if temporary is not None:
-        temporary.cleanup()
     failed = sum(result["outcome"] == "failed" for result in results)
     _emit(
         run_id,

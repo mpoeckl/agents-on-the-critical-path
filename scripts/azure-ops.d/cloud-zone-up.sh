@@ -188,8 +188,6 @@ main() {
   chmod 700 "$CP_PARTNER_TEMP_DIR"
   trap 'rm -f "$parameters_file"; rm -rf "$CP_PARTNER_TEMP_DIR"' EXIT
   CP_LOCATION="$AZURE_LOCATION"
-  CP_PARTNER_TOKEN_ISSUER='https://test-issuer.example.org/partners'
-  CP_PARTNER_TOKEN_AUDIENCE='api://agents-on-the-critical-path/partner'
   export CP_LOCATION CP_PARTNER_TOKEN_ISSUER CP_PARTNER_TOKEN_AUDIENCE
   cp_partner_generate "$CP_PARTNER_TEMP_DIR" || return 1
   export CP_PARTNER_GATEWAY_DNS_LABEL CP_PARTNER_GATEWAY_CERTIFICATE CP_PARTNER_CLIENT_CA

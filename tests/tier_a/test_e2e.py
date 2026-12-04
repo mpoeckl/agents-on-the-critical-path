@@ -47,6 +47,10 @@ class FakeService:
         handoff: bool = True,
         outcome: str = "committed-as-approved",
         verification: str = "passed",
+        case_after: float = 0,
+        decision_after: float = 0,
+        awaiting_after: float = 0,
+        closing_delay: float = 0,
     ) -> None:
         self.case_count = case_count
         self.stale = stale
@@ -54,32 +58,47 @@ class FakeService:
         self.handoff = handoff
         self.outcome = outcome
         self.verification = verification
+        self.case_after = case_after
+        self.decision_after = decision_after
+        self.awaiting_after = awaiting_after
+        self.closing_delay = closing_delay
         self.stale_sent = False
         self.approved = False
         self.handoff_seen = False
+        self.close_at: float | None = None
         self.approval_body: dict[str, Any] | None = None
         self.tokens: list[str] = []
+        self.requests: list[tuple[str, str, float]] = []
+        self.clock: FakeClock | None = None
+        self.issued_tokens: dict[str, tuple[float, str, str]] = {}
 
     def __call__(self, request: Any, **_kwargs: Any) -> FakeResponse:
-        self.tokens.append(request.get_header("Authorization") or "")
+        authorization = request.get_header("Authorization") or ""
+        token = authorization.removeprefix("Bearer ")
+        self.tokens.append(authorization)
         path = urlsplit(request.full_url).path
         method = request.get_method()
+        now = self.clock.now() if self.clock else 0
+        self.requests.append((path, token, now))
         if method == "GET" and path.endswith("/cases"):
+            if now < self.case_after:
+                return FakeResponse(200, {"items": []})
             cases = [
                 {
                     "caseId": f"{CASE_ID}-{index}",
                     "decisionType": "hello-decision@1",
-                    "decisions": [DECISION_ID],
+                    "decisions": ([DECISION_ID] if now >= self.decision_after else []),
                 }
                 for index in range(self.case_count)
             ]
             return FakeResponse(200, {"items": cases})
         if method == "GET" and path.endswith(f"/decisions/{DECISION_ID}"):
             if not self.approved:
-                state = "AwaitingDecision"
-            elif not self.handoff_seen:
-                state = "HandedOff" if self.handoff else "Approved"
-                self.handoff_seen = True
+                state = "AwaitingDecision" if now >= self.awaiting_after else "Proposed"
+            elif not self.handoff:
+                state = "Approved"
+            elif not self.handoff_seen or self.close_at is None or now < self.close_at:
+                state = "HandedOff"
             else:
                 state = "Closed"
             return FakeResponse(
@@ -117,10 +136,14 @@ class FakeService:
             if self.reject:
                 return FakeResponse(422, {"code": "approval-refused"})
             self.approved = True
+            self.close_at = None
             return FakeResponse(200, {"decisionId": DECISION_ID})
         if method == "GET" and path.endswith("/handoff"):
             if not self.handoff:
                 return FakeResponse(404, {"code": "not-found"})
+            if not self.handoff_seen:
+                self.handoff_seen = True
+                self.close_at = now + self.closing_delay
             return FakeResponse(
                 200,
                 {
@@ -154,8 +177,6 @@ def _environment(tmp_path: Path) -> dict[str, str]:
         )
     )
     (key_dir / "kid").write_text("site-key")
-    requester = tmp_path / "requester"
-    requester.write_text("test-requester-token")
     ca = tmp_path / "ca.crt"
     ca.write_text("test-ca")
     return {
@@ -165,8 +186,6 @@ def _environment(tmp_path: Path) -> dict[str, str]:
         "TIER_A_E2E_UNIT": "sample",
         "TIER_A_E2E_CLEARANCE": "DC2",
         "TIER_A_USER_TOKEN_KEY_DIR": str(key_dir),
-        "TIER_A_REQUESTER_TOKEN_FILE": str(requester),
-        "TIER_A_E2E_SCRATCH": str(tmp_path),
         "DECISION_SERVICE_URL": "https://decision-service.test/api/v1",
         "TIER_A_CA_FILE": str(ca),
     }
@@ -189,6 +208,15 @@ def _run(
     capsys: pytest.CaptureFixture[str],
 ) -> tuple[list[dict[str, str | None]], int, str]:
     clock = FakeClock()
+    fake.clock = clock
+
+    def mint_token(
+        _key_dir: Path, *, subject: str, roles: list[str], unit: str, clearance: str
+    ) -> str:
+        token = f"token-{len(fake.issued_tokens) + 1}"
+        fake.issued_tokens[token] = (clock.now(), subject, roles[0])
+        return token
+
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(e2e.ssl, "create_default_context", lambda **_kwargs: object())
         results, failed = e2e.run(
@@ -196,6 +224,7 @@ def _run(
             opener=fake,
             sleep=clock.sleep,
             clock=clock.now,
+            token_minter=mint_token,
         )
     return results, failed, capsys.readouterr().out
 
@@ -217,12 +246,30 @@ def test_happy_path_approves_and_prints_only_content_free_lines(
     assert fake.approval_body is not None
     assert fake.approval_body["selectedOption"] == "OPT-1"
     assert fake.approval_body["acknowledgements"] == ["ack-warning"]
-    assert "test-requester-token" not in output
     assert MARKER not in output
     assert "sha256:" not in output
     assert all(json.loads(line) for line in output.splitlines())
-    assert not list(tmp_path.glob("tier-a-e2e-*"))
     assert all(token not in output for token in fake.tokens)
+    assert {role for _issued, _subject, role in fake.issued_tokens.values()} == {
+        "HelloApprover",
+        "Auditor",
+    }
+    assert (
+        len(
+            {
+                subject
+                for _issued, subject, role in fake.issued_tokens.values()
+                if role == "HelloApprover"
+            }
+        )
+        == 1
+    )
+    assert all(now - fake.issued_tokens[token][0] <= 240 for _path, token, now in fake.requests)
+    assert all(
+        fake.issued_tokens[token][2]
+        == ("Auditor" if path.endswith("/log/verifications/latest") else "HelloApprover")
+        for path, token, _now in fake.requests
+    )
 
 
 def test_stale_if_match_is_re_read_once(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -242,13 +289,52 @@ def test_approver_uses_configured_scope_defaults(
     environment.pop("TIER_A_E2E_UNIT")
     environment.pop("TIER_A_E2E_CLEARANCE")
     clock = FakeClock()
+    fake.clock = clock
+    tokens: list[tuple[str, str, str]] = []
+
+    def mint_token(
+        _key_dir: Path, *, subject: str, roles: list[str], unit: str, clearance: str
+    ) -> str:
+        tokens.append((roles[0], unit, clearance))
+        return f"token-{len(tokens)}"
+
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(e2e.ssl, "create_default_context", lambda **_kwargs: object())
-        results, failed = e2e.run(environment, opener=fake, sleep=clock.sleep, clock=clock.now)
+        results, failed = e2e.run(
+            environment,
+            opener=fake,
+            sleep=clock.sleep,
+            clock=clock.now,
+            token_minter=mint_token,
+        )
     assert failed == 0
     assert results[-1]["step"] == "ledger"
     assert fake.approval_body is not None
-    assert all("unit-7" not in token for token in fake.tokens)
+    assert ("HelloApprover", "sample", "DC2") in tokens
+    assert ("Auditor", "sample", "DC1") in tokens
+
+
+def test_waits_for_case_and_closing_with_fresh_tokens(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeService(case_after=1200, decision_after=1200, closing_delay=600)
+    results, failed, _ = _run(tmp_path, fake, capsys)
+
+    assert failed == 0
+    assert results[-1]["step"] == "ledger"
+    assert max(now - fake.issued_tokens[token][0] for _, token, now in fake.requests) <= 240
+
+
+def test_waits_while_case_has_no_decision_or_is_proposed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeService(decision_after=20, awaiting_after=40)
+    results, failed, _ = _run(tmp_path, fake, capsys)
+
+    assert failed == 0
+    assert results[0]["step"] == "proposal"
+    assert any(not item[2] for item in fake.requests if item[0].endswith("/cases"))
+    assert fake.clock is not None and fake.clock.now() >= 40
 
 
 @pytest.mark.parametrize(

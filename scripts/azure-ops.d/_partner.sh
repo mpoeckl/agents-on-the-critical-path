@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Partner-path test credentials and checks for cloud-zone-up.
 
+CP_PARTNER_TOKEN_ISSUER='https://test-issuer.example.org/partners'
+CP_PARTNER_TOKEN_AUDIENCE='api://agents-on-the-critical-path/partner'
+
 cp_partner_b64url() {
   base64 -w0 | tr '+/' '-_' | tr -d '=[:space:]'
 }
