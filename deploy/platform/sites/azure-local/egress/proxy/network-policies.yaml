@@ -10,7 +10,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_EGRESS_PROXY_PREFIX}
+            cidr: "${SITE_EGRESS_PROXY_PREFIX}"
       ports:
         - protocol: TCP
           port: ${SITE_EGRESS_PROXY_PORT}
