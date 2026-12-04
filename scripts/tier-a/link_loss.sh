@@ -315,7 +315,7 @@ def probe(run, host, address):
         raise ValueError()
     try:
         resolved = {item[4][0] for item in socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)}
-        match = "match" if address in resolved else "mismatch"
+        match = "match" if resolved == {address} else "mismatch"
     except socket.gaierror:
         match = "unresolved"
     try:

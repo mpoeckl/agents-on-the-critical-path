@@ -104,7 +104,8 @@ if os.environ.get("FAKE_DNS"):
     def resolve(*args):
         if os.environ["FAKE_DNS"] == "unresolved":
             raise socket.gaierror()
-        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (os.environ["FAKE_DNS"], 0))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (address, 0))
+                for address in os.environ["FAKE_DNS"].split(",")]
     socket.getaddrinfo = resolve
     def connect(*args, **kwargs):
         if os.environ.get("FAKE_PORT") == "blocked":
@@ -427,6 +428,7 @@ def test_close_failures_do_not_report_success(node: dict[str, str], failure: str
     [
         ("10.0.0.1", "open", "match"),
         ("10.0.0.2", "blocked", "mismatch"),
+        ("10.0.0.1,10.0.0.2", "open", "mismatch"),
         ("unresolved", "blocked", "unresolved"),
     ],
 )
