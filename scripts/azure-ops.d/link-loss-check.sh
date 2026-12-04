@@ -29,6 +29,8 @@ SITE_RELEASE_JSON=""
 NODE_TIMEOUT=1200
 NODE_PID=""
 NODE_OUTPUT=""
+CALL_OUTPUT=""
+CALL_RELEASE=false
 PROBE_OUTPUT=""
 FLOW_DEADLINE=0
 CLEANUP_MODE=false
@@ -38,26 +40,71 @@ PARTNER_GATEWAY=""
 PARTITION=""
 APPLICATION=""
 
-node_script() {
-  local response="" line="" read_status=0 fd pid result remaining
-  if [ "$CLEANUP_MODE" = false ] && (( FLOW_DEADLINE > 0 )); then
-    remaining=$((FLOW_DEADLINE - SECONDS - 1))
-    (( remaining > 0 )) || return 1
-    (( NODE_TIMEOUT <= remaining )) || NODE_TIMEOUT=$remaining
+az() {
+  timeout -k 1 "${CP_AZ_TIMEOUT:-1200}" az "$@"
+}
+export -f az
+
+signal_tree() {
+  local pid="$1" signal="$2" child
+  for child in $(ps -o pid= --ppid "$pid"); do
+    signal_tree "$child" "$signal"
+  done
+  kill "-$signal" "$pid" 2>/dev/null || true
+}
+
+signal_leaves() {
+  local pid="$1" child children
+  children="$(ps -o pid= --ppid "$pid")"
+  if [ -z "$children" ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+  else
+    for child in $children; do signal_leaves "$child"; done
   fi
-  coproc NODE_COMMAND {
-    exec timeout -k 1 "$NODE_TIMEOUT" az vm run-command invoke --resource-group "$RG_SITE" \
-      --name "$(site_node_name)" --command-id RunShellScript --scripts "$1" \
-      --output json --only-show-errors 2>/dev/null
-  }
-  pid=$NODE_COMMAND_PID
+}
+
+stop_call() {
+  local child deadline
+  [ -n "$NODE_PID" ] || return 0
+  # Interrupt the active operation first so the release reader can deallocate its VM.
+  for child in $(ps -o pid= --ppid "$NODE_PID"); do
+    if [ "$CALL_RELEASE" = true ]; then signal_leaves "$child"; else signal_tree "$child" TERM; fi
+  done
+  if [ "$CALL_RELEASE" = true ]; then
+    deadline=$((SECONDS + 600))
+    if (( ${CP_DEADLINE:-0} > 0 && deadline > CP_DEADLINE - 120 )); then
+      deadline=$((CP_DEADLINE - 120))
+    fi
+    while kill -0 "$NODE_PID" 2>/dev/null && (( SECONDS < deadline )); do sleep 1; done
+  fi
+  signal_tree "$NODE_PID" KILL
+  wait "$NODE_PID" 2>/dev/null || true
+  NODE_PID=""
+  CALL_RELEASE=false
+}
+
+bounded_call() {
+  local limit="$1" response="" line="" read_status=0 fd pid deadline result
+  shift
+  deadline=$((SECONDS + limit))
+  if [ "$CLEANUP_MODE" = false ] && (( FLOW_DEADLINE > 0 && deadline > FLOW_DEADLINE )); then
+    deadline=$FLOW_DEADLINE
+  fi
+  (( deadline > SECONDS )) || return 124
+  set -m
+  coproc BOUNDED_COMMAND { CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT; "$@"; }
+  pid=$BOUNDED_COMMAND_PID
   NODE_PID=$pid
-  fd=${NODE_COMMAND[0]}
+  fd=${BOUNDED_COMMAND[0]}
+  set +m
   while true; do
     line=""
     IFS= read -r -t 1 line <&"$fd" || read_status=$?
     response+="$line"
-    (( ${#response} <= 131072 )) || { kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; wait "$pid" || true; NODE_PID=""; return 1; }
+    if (( ${#response} > 131072 || SECONDS >= deadline )); then
+      stop_call
+      return 124
+    fi
     if [ "$read_status" -eq 0 ]; then
       response+=$'\n'
     elif [ "$read_status" -gt 128 ]; then
@@ -67,12 +114,27 @@ node_script() {
       break
     fi
   done
-  if ! wait "$pid"; then NODE_PID=""; return 1; fi
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( SECONDS >= deadline )); then stop_call; return 124; fi
+    sleep 1
+  done
+  result=0
+  wait "$pid" || result=$?
   NODE_PID=""
+  CALL_RELEASE=false
+  (( result == 0 )) || return "$result"
+  CALL_OUTPUT="${response%$'\n'}"
+}
+
+node_script() {
+  local result
+  bounded_call "$NODE_TIMEOUT" az vm run-command invoke --resource-group "$RG_SITE" \
+    --name "$(site_node_name)" --command-id RunShellScript --scripts "$1" \
+    --output json --only-show-errors 2>/dev/null || return 1
   result="$(jq -er '.value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
     capture("(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' \
-    <<<"$response")" || return 1
+    <<<"$CALL_OUTPUT")" || return 1
   NODE_OUTPUT="$result"
   printf '%s\n' "$result"
 }
@@ -110,7 +172,8 @@ wait_probe() {
     fi
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || break
-    sleep "$((remaining < 15 ? remaining : 15))"
+    local delay=$((remaining < 15 ? remaining : 15))
+    bounded_call "$((delay + 1))" sleep "$delay" || return 1
   done
   return 1
 }
@@ -122,13 +185,17 @@ check_cloud_images() {
     return 1
   version="$NODE_OUTPUT"
   [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || return 1
-  expected="$(cp_release_images "$version")" || return 1
+  CALL_RELEASE=true
+  bounded_call 1200 cp_release_images "$version" || return 1
+  expected="$CALL_OUTPUT"
   for unit in workflow-host exchange-relay notification-service partner-exchange; do
-    revision="$(az containerapp show --name "cp-$unit" --resource-group "$RG_CLOUD" \
-      --query properties.latestRevisionName -o tsv --only-show-errors 2>/dev/null)" || return 1
+    bounded_call 1200 az containerapp show --name "cp-$unit" --resource-group "$RG_CLOUD" \
+      --query properties.latestRevisionName -o tsv --only-show-errors 2>/dev/null || return 1
+    revision="$CALL_OUTPUT"
     [[ -n "$revision" && "$revision" != None ]] || return 1
-    current="$(az containerapp revision show --name "cp-$unit" --resource-group "$RG_CLOUD" \
-      --revision "$revision" -o json --only-show-errors 2>/dev/null)" || return 1
+    bounded_call 1200 az containerapp revision show --name "cp-$unit" --resource-group "$RG_CLOUD" \
+      --revision "$revision" -o json --only-show-errors 2>/dev/null || return 1
+    current="$CALL_OUTPUT"
     jq -e --arg unit "$unit" --argjson expected "$expected" '
       [.properties.template.containers[]? | select(.name == $unit) | .image] as $images |
       ($images | length == 1) and $images[0] == $expected[$unit]' <<<"$current" >/dev/null ||
@@ -138,12 +205,16 @@ check_cloud_images() {
 
 partner_preflight() {
   local name
-  name="$(site_required_output "$SITE_STACK" "$RG_SITE" bootstrapIdentityName)" || return 1
-  PARTNER_PRINCIPAL="$(az identity show --resource-group "$RG_SITE" --name "$name" \
-    --query principalId -o tsv --only-show-errors 2>/dev/null)" || return 1
+  bounded_call 1200 site_required_output "$SITE_STACK" "$RG_SITE" bootstrapIdentityName || return 1
+  name="$CALL_OUTPUT"
+  bounded_call 1200 az identity show --resource-group "$RG_SITE" --name "$name" \
+    --query principalId -o tsv --only-show-errors 2>/dev/null || return 1
+  PARTNER_PRINCIPAL="$CALL_OUTPUT"
   [[ "$PARTNER_PRINCIPAL" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-  KEY_VAULT_ID="$(site_required_output cp-platform "$RG_PLATFORM" keyVaultId)" || return 1
-  PARTNER_GATEWAY="$(site_required_output cp-cloud "$RG_CLOUD" partnerGatewayHost)" || return 1
+  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" keyVaultId || return 1
+  KEY_VAULT_ID="$CALL_OUTPUT"
+  bounded_call 1200 site_required_output cp-cloud "$RG_CLOUD" partnerGatewayHost || return 1
+  PARTNER_GATEWAY="$CALL_OUTPUT"
   cp_partner_directory || return 1
   PARTITION="${CP_PARTNER_PARTITIONS[0]}"
   APPLICATION="${CP_PARTNER_APPLICATIONS[0]}"
@@ -160,50 +231,57 @@ install_tools() {
   node_script "$script" >/dev/null
 }
 
-rule_read() {
-  az network nsg rule show --resource-group "$RG_SITE" --nsg-name "$NSG" \
-    --name kill-switch -o json --only-show-errors 2>/dev/null
-}
-
 rule_set() {
   local access="$1" destination="$2" budget="${3:-300}"
   local deadline=$((SECONDS + budget)) remaining rule attempt=0
   while (( SECONDS < deadline && attempt < 3 )); do
     attempt=$((attempt + 1))
     remaining=$((deadline - SECONDS))
-    timeout -k 1 "$remaining" az network nsg rule update --resource-group "$RG_SITE" --nsg-name "$NSG" \
+    bounded_call "$remaining" az network nsg rule update --resource-group "$RG_SITE" --nsg-name "$NSG" \
       --name kill-switch --access "$access" --destination-address-prefixes "$destination" \
       -o none --only-show-errors >/dev/null 2>&1 || true
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || break
-    rule="$(timeout -k 1 "$remaining" az network nsg rule show --resource-group "$RG_SITE" \
-      --nsg-name "$NSG" --name kill-switch -o json --only-show-errors 2>/dev/null)" || rule='{}'
+    if bounded_call "$remaining" az network nsg rule show --resource-group "$RG_SITE" \
+      --nsg-name "$NSG" --name kill-switch -o json --only-show-errors 2>/dev/null; then
+      rule="$CALL_OUTPUT"
+    else
+      rule='{}'
+    fi
     if jq -e --arg access "$access" --arg destination "$destination" \
-      '.access == $access and .destinationAddressPrefix == $destination and
-       ((.destinationAddressPrefixes // []) | length == 0) and
+      '.access == $access and
+       ((.destinationAddressPrefix // "") == "" or .destinationAddressPrefix == $destination) and
+       ((.destinationAddressPrefixes // []) == [] or .destinationAddressPrefixes == [$destination]) and
+       (.destinationAddressPrefix == $destination or .destinationAddressPrefixes == [$destination]) and
        .provisioningState == "Succeeded"' <<<"$rule" >/dev/null; then
       return 0
     fi
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || break
-    sleep "$((remaining < 5 ? remaining : 5))"
+    local delay=$((remaining < 5 ? remaining : 5))
+    bounded_call "$((delay + 1))" sleep "$delay" || return 1
   done
   return 1
 }
 
 find_endpoint() {
   local namespace endpoints nic address prefix
-  namespace="$(site_required_output cp-platform "$RG_PLATFORM" serviceBusNamespaceId)" || return 1
-  CP_SERVICE_BUS_HOST="$(site_required_output cp-platform "$RG_PLATFORM" serviceBusHost)" || return 1
-  prefix="$(site_required_output cp-platform "$RG_PLATFORM" privateEndpointPrefix)" || return 1
-  endpoints="$(az network private-endpoint list --resource-group "$RG_PLATFORM" \
-    -o json --only-show-errors 2>/dev/null)" || return 1
+  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" serviceBusNamespaceId || return 1
+  namespace="$CALL_OUTPUT"
+  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" serviceBusHost || return 1
+  CP_SERVICE_BUS_HOST="$CALL_OUTPUT"
+  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" privateEndpointPrefix || return 1
+  prefix="$CALL_OUTPUT"
+  bounded_call 1200 az network private-endpoint list --resource-group "$RG_PLATFORM" \
+    -o json --only-show-errors 2>/dev/null || return 1
+  endpoints="$CALL_OUTPUT"
   nic="$(jq -er --arg ns "$namespace" '
     [.[] | select(any((.privateLinkServiceConnections // [])[];
       (.privateLinkServiceId | ascii_downcase) == ($ns | ascii_downcase))) |
       .networkInterfaces[]?.id] | select(length == 1) | .[0] | strings' <<<"$endpoints")" || return 1
-  address="$(az network nic show --ids "$nic" -o json --only-show-errors 2>/dev/null |
-    jq -er '[.ipConfigurations[]?.privateIPAddress] | select(length == 1) | .[0] | strings')" || return 1
+  bounded_call 1200 az network nic show --ids "$nic" -o json --only-show-errors 2>/dev/null || return 1
+  address="$(jq -er '[.ipConfigurations[]?.privateIPAddress] | select(length == 1) | .[0] | strings' \
+    <<<"$CALL_OUTPUT")" || return 1
   python3 -c 'import ipaddress,sys
 address=ipaddress.ip_address(sys.argv[1])
 network=ipaddress.ip_network(sys.argv[2], strict=False)
@@ -255,19 +333,23 @@ phase_wait() {
     [ "$state" != failed ] && [ "$state" != missing ] || return 1
     remaining=$((limit - (SECONDS - started)))
     (( remaining > 0 )) || break
-    sleep "$((remaining < 10 ? remaining : 10))"
+    local delay=$((remaining < 10 ? remaining : 10))
+    bounded_call "$((delay + 1))" sleep "$delay" || return 1
   done
   echo "$phase: timed out" >&2
   return 1
 }
 
 remove_roles() {
-  local id failed=0 deadline=$((SECONDS + ${1:-120})) remaining
+  local id failed=0 deadline=$((SECONDS + ${1:-120})) remaining count=${#ROLE_ASSIGNMENT_IDS[@]} budget
   for id in "${ROLE_ASSIGNMENT_IDS[@]}"; do
     remaining=$((deadline - SECONDS))
-    (( remaining > 0 )) || return 1
-    timeout -k 1 "$remaining" az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 ||
+    if (( remaining <= 0 )); then failed=1; continue; fi
+    budget=$((remaining / count))
+    (( budget > 0 )) || budget=1
+    bounded_call "$budget" az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 ||
       failed=1
+    count=$((count - 1))
   done
   return "$failed"
 }
@@ -280,16 +362,12 @@ cleanup_budget() {
 }
 
 cleanup() {
-  local status=$? stop remaining restore_budget start_budget quiescent=true
+  local status=$? original_status=$? stop remaining restore_budget start_budget quiescent=true
   trap - EXIT HUP INT TERM
   set +e
   CLEANUP_MODE=true
   if (( ${CP_DEADLINE:-0} == 0 )); then CP_DEADLINE=$((SECONDS + 1200)); fi
-  if [ -n "$NODE_PID" ]; then
-    kill -KILL -- "-$NODE_PID" 2>/dev/null || kill -KILL "$NODE_PID" 2>/dev/null
-    wait "$NODE_PID" 2>/dev/null
-    NODE_PID=""
-  fi
+  stop_call
   if [ "$FAULT_STARTED" = true ]; then
     if ! cleanup_budget 300 80 || ! rule_set Allow "$RULE_ORIGINAL" "$CLEANUP_BUDGET"; then
       echo "Failed to restore the kill-switch rule; manual restoration is required." >&2
@@ -357,13 +435,14 @@ cleanup() {
       ! jq -e '.removed == true' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
   fi
   if [ "$CONFIGURATION_STARTED" = true ] && [ -n "$CLEANUP_PARAMETERS" ]; then
-    if ! cleanup_budget 240 0 || ! timeout -k 1 "$CLEANUP_BUDGET" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
+    if ! cleanup_budget 240 0 || ! bounded_call "$CLEANUP_BUDGET" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
       --template-file infra/sites/cloud/main.bicep --parameters "$CLEANUP_PARAMETERS" \
       --action-on-unmanage deleteAll --deny-settings-mode none \
       --tags project=agents-on-the-critical-path layer=site "generation=$CP_GENERATION" \
       "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none; then status=1; fi
   fi
   [ -z "$RUN_ID" ] || echo "Run: $RUN_ID"
+  if (( original_status >= 128 )); then status=$original_status; fi
   exit "$status"
 }
 
@@ -418,10 +497,11 @@ partner_submit() {
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
     assignment_name="$(python3 -c 'from uuid import uuid4; print(uuid4())')" || return 1
     ROLE_ASSIGNMENT_IDS+=("$KEY_VAULT_ID/secrets/$secret/providers/Microsoft.Authorization/roleAssignments/$assignment_name")
-    assignment="$(az role assignment create --assignee-object-id "$PARTNER_PRINCIPAL" \
+    bounded_call 1200 az role assignment create --assignee-object-id "$PARTNER_PRINCIPAL" \
       --assignee-principal-type ServicePrincipal --role "Key Vault Secrets User" \
       --name "$assignment_name" \
-      --scope "$KEY_VAULT_ID/secrets/$secret" -o json --only-show-errors 2>/dev/null)" || return 1
+      --scope "$KEY_VAULT_ID/secrets/$secret" -o json --only-show-errors 2>/dev/null || return 1
+    assignment="$CALL_OUTPUT"
     jq -e --arg id "${ROLE_ASSIGNMENT_IDS[-1]}" \
       '(.id | ascii_downcase) == ($id | ascii_downcase)' <<<"$assignment" >/dev/null || return 1
   done
@@ -438,6 +518,57 @@ partner_submit() {
   ROLE_ASSIGNMENT_IDS=()
 }
 
+read_settings() {
+  site_load_stack_settings || return 1
+  site_load_platform_values || return 1
+  jq -cn \
+    --arg mode "$CP_IDENTITY_MODE" --arg issuer "${CP_OIDC_ISSUER_URL:-}" \
+    --arg created "${CP_CREATED_AT:-}" --arg cluster "$CP_SITE_CLUSTER_NAME" \
+    --arg node "$CP_SITE_NODE_NAME" --arg prefix "$CP_PRIVATE_ENDPOINT_PREFIX" \
+    --arg vault_id "$CP_KEY_VAULT_ID" --arg vault_name "$CP_KEY_VAULT_NAME" \
+    --arg registry "$CP_REGISTRY_LOGIN_SERVER" --arg token "$CP_PULL_TOKEN_NAME" \
+    --arg bus "$CP_SERVICE_BUS_HOST" --arg platform_vnet "$CP_PLATFORM_VNET_ID" \
+    --arg cloud_vnet "$CP_CLOUD_VNET_ID" --arg resolver "$CP_RESOLVER_INBOUND_IP" \
+    --arg workspace "$CP_LOG_ANALYTICS_WORKSPACE_ID" --argjson queues "$CP_QUEUE_IDS" \
+    --arg registry_id "$CP_REGISTRY_ID" --arg registry_data "$CP_REGISTRY_DATA_HOST" \
+    '{mode:$mode,issuer:$issuer,created:$created,cluster:$cluster,node:$node,
+      prefix:$prefix,vault_id:$vault_id,vault_name:$vault_name,registry:$registry,token:$token,bus:$bus,
+      platform_vnet:$platform_vnet,cloud_vnet:$cloud_vnet,resolver:$resolver,workspace:$workspace,
+      queues:$queues,registry_id:$registry_id,registry_data:$registry_data}'
+}
+
+read_cleanup_parameters() {
+  prepare_cleanup_parameters || return 1
+  printf '%s\n' "$CLEANUP_PARAMETERS"
+}
+
+load_settings() {
+  bounded_call 1200 read_settings || return 1
+  local settings="$CALL_OUTPUT"
+  CP_IDENTITY_MODE="$(jq -er '.mode' <<<"$settings")"
+  CP_OIDC_ISSUER_URL="$(jq -r '.issuer' <<<"$settings")"
+  CP_CREATED_AT="$(jq -r '.created' <<<"$settings")"
+  CP_SITE_CLUSTER_NAME="$(jq -er '.cluster' <<<"$settings")"
+  CP_SITE_NODE_NAME="$(jq -er '.node' <<<"$settings")"
+  CP_PRIVATE_ENDPOINT_PREFIX="$(jq -er '.prefix' <<<"$settings")"
+  CP_KEY_VAULT_ID="$(jq -er '.vault_id' <<<"$settings")"
+  CP_KEY_VAULT_NAME="$(jq -er '.vault_name' <<<"$settings")"
+  CP_REGISTRY_LOGIN_SERVER="$(jq -er '.registry' <<<"$settings")"
+  CP_PULL_TOKEN_NAME="$(jq -er '.token' <<<"$settings")"
+  CP_SERVICE_BUS_HOST="$(jq -er '.bus' <<<"$settings")"
+  CP_PLATFORM_VNET_ID="$(jq -er '.platform_vnet' <<<"$settings")"
+  CP_CLOUD_VNET_ID="$(jq -er '.cloud_vnet' <<<"$settings")"
+  CP_RESOLVER_INBOUND_IP="$(jq -er '.resolver' <<<"$settings")"
+  CP_LOG_ANALYTICS_WORKSPACE_ID="$(jq -er '.workspace' <<<"$settings")"
+  CP_QUEUE_IDS="$(jq -ec '.queues' <<<"$settings")"
+  CP_REGISTRY_ID="$(jq -er '.registry_id' <<<"$settings")"
+  CP_REGISTRY_DATA_HOST="$(jq -er '.registry_data' <<<"$settings")"
+  export CP_IDENTITY_MODE CP_OIDC_ISSUER_URL CP_CREATED_AT CP_SITE_CLUSTER_NAME CP_SITE_NODE_NAME
+  export CP_PRIVATE_ENDPOINT_PREFIX CP_KEY_VAULT_ID CP_KEY_VAULT_NAME CP_REGISTRY_LOGIN_SERVER
+  export CP_PULL_TOKEN_NAME CP_SERVICE_BUS_HOST CP_PLATFORM_VNET_ID CP_CLOUD_VNET_ID
+  export CP_RESOLVER_INBOUND_IP CP_LOG_ANALYTICS_WORKSPACE_ID CP_QUEUE_IDS CP_REGISTRY_ID CP_REGISTRY_DATA_HOST
+}
+
 main() {
   echo "Link-loss check is incomplete and is disabled pending validation." >&2
   return 1
@@ -448,44 +579,53 @@ main() {
   cp_init
   cp_deadline 120
   FLOW_DEADLINE=$((CP_DEADLINE - 1200))
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   CP_RUN_ID="$1"
   export CP_RUN_ID
   SITE_STACK="cp-site-$1"
-  [ "$(cp_stack_state "$SITE_STACK" "$RG_SITE")" = succeeded ] || return 1
-  cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied |
-    jq -e '. == true or . == "true"' >/dev/null || return 1
-  [ "$(cp_stack_state cp-cloud "$RG_CLOUD")" = succeeded ] || return 1
-  [ "$(cp_stack_state cp-platform "$RG_PLATFORM")" = succeeded ] || return 1
-  site_load_stack_settings
-  site_load_platform_values
-  SITE_RELEASE_JSON="$(site_read_release)"
-  CP_GENERATION="$(cp_generation "$SITE_STACK" "$RG_SITE")"
-  prepare_cleanup_parameters
+  bounded_call 1200 cp_stack_state "$SITE_STACK" "$RG_SITE" || return 1
+  [ "$CALL_OUTPUT" = succeeded ] || return 1
+  bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied || return 1
+  jq -e '. == true or . == "true"' <<<"$CALL_OUTPUT" >/dev/null || return 1
+  bounded_call 1200 cp_stack_state cp-cloud "$RG_CLOUD" || return 1
+  [ "$CALL_OUTPUT" = succeeded ] || return 1
+  bounded_call 1200 cp_stack_state cp-platform "$RG_PLATFORM" || return 1
+  [ "$CALL_OUTPUT" = succeeded ] || return 1
+  load_settings || return 1
+  bounded_call 1200 site_read_release || return 1
+  SITE_RELEASE_JSON="$CALL_OUTPUT"
+  bounded_call 1200 cp_generation "$SITE_STACK" "$RG_SITE" || return 1
+  CP_GENERATION="$CALL_OUTPUT"
+  bounded_call 1200 read_cleanup_parameters || return 1
+  CLEANUP_PARAMETERS="$CALL_OUTPUT"
   RUN_ID="t$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   REMOTE_DIR="/root/tier-a-link-loss-$RUN_ID"
   NSG="nsg-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-nodes"
   find_endpoint
   local rule closed result
-  cp_stack_output "$SITE_STACK" "$RG_SITE" siteContract |
-    jq -e --arg host "$CP_SERVICE_BUS_HOST" '.exchangeNamespace == $host' >/dev/null || return 1
+  bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" siteContract || return 1
+  jq -e --arg host "$CP_SERVICE_BUS_HOST" '.exchangeNamespace == $host' <<<"$CALL_OUTPUT" >/dev/null || return 1
   partner_preflight
   check_cloud_images
-  rule="$(rule_read)"
-  RULE_ORIGINAL="$(jq -er '.destinationAddressPrefix | strings | select(length > 0)' <<<"$rule")"
+  bounded_call 1200 az network nsg rule show --resource-group "$RG_SITE" --nsg-name "$NSG" \
+    --name kill-switch -o json --only-show-errors 2>/dev/null || return 1
+  rule="$CALL_OUTPUT"
+  RULE_ORIGINAL="$CP_PRIVATE_ENDPOINT_PREFIX"
   jq -e --arg prefix "$CP_PRIVATE_ENDPOINT_PREFIX" \
     '.access == "Allow" and .direction == "Outbound" and .priority == 100 and
      .provisioningState == "Succeeded" and
-     .destinationAddressPrefix == $prefix and ((.destinationAddressPrefixes // []) | length == 0)' \
+     ((.destinationAddressPrefix // "") == "" or .destinationAddressPrefix == $prefix) and
+     ((.destinationAddressPrefixes // []) == [] or .destinationAddressPrefixes == [$prefix]) and
+     (.destinationAddressPrefix == $prefix or .destinationAddressPrefixes == [$prefix])' \
     <<<"$rule" >/dev/null || return 1
   NODE_TIMEOUT=180
   wait_probe open || return 1
-  trap cleanup EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
   CONFIGURATION_STARTED=true
   TIER_A_TEST_KEEP_CONFIGURATION=true TIER_A_TEST_RUN="$RUN_ID" \
-    bash "$SCRIPT_ROOT/scripts/azure-ops.d/tier-a-test.sh" "$1"
+    bounded_call 1800 bash "$SCRIPT_ROOT/scripts/azure-ops.d/tier-a-test.sh" "$1"
   TOOLS_STARTED=true
   install_tools
   KEYS_STARTED=true

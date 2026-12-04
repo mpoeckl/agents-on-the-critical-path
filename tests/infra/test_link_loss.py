@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -38,6 +39,32 @@ with Path(os.environ["AZ_LOG"]).open("a", encoding="utf-8") as output:
 
 def option(name):
     return args[args.index(name) + 1] if name in args else ""
+
+if os.environ.get("AZ_RELEASE_TEST"):
+    if args[:3] == ["stack", "group", "show"] and option("--query") == "outputs":
+        print(json.dumps({
+            "registryLoginServer": {"value": "example.azurecr.io"},
+            "buildIdentityClientId": {"value": "00000000-0000-0000-0000-000000000001"},
+            "buildMachineName": {"value": "build-vm"},
+        }))
+        raise SystemExit(0)
+    if args[:2] == ["vm", "get-instance-view"]:
+        print("PowerState/deallocated")
+        raise SystemExit(0)
+    if args[:2] in (["vm", "start"], ["vm", "deallocate"]):
+        raise SystemExit(0)
+    if args[:3] == ["vm", "run-command", "invoke"]:
+        Path(os.environ["RELEASE_STARTED"]).write_text("started")
+        while True:
+            time.sleep(0.05)
+
+if os.environ.get("AZ_BLOCK_LIST") and (
+    args[:3] == ["network", "private-endpoint", "list"] or
+    args[:3] == ["stack", "group", "show"]
+):
+    Path(os.environ["AZ_BLOCK_LIST"]).write_text("started")
+    while True:
+        time.sleep(0.05)
 
 if args[:3] == ["stack", "group", "show"]:
     name = option("--name")
@@ -637,3 +664,447 @@ exit 0
     ):
         assert any(line.startswith(step) and int(line.split(":")[1]) > 0 for line in lines)
     assert sum(line.startswith("link_loss.sh:") for line in lines) == 2
+
+
+_CLEANUP_CONFIRMATION_SCRIPT = """
+cp_init
+CP_RUN_ID=r123abc
+CP_GENERATION=g123abc
+CP_CREATED_AT=2026-12-04T00:00:00Z
+SITE_STACK=cp-site-r123abc
+RUN_ID=t123abc
+REMOTE_DIR=/node
+NSG=test
+RULE_ORIGINAL=10.40.3.0/24
+STARTED_AT=2026-12-04T00:00:00Z
+FAULT_STARTED=true
+PAUSE_STARTED=true
+TOOLS_STARTED=true
+COMMITTER_STARTED=true
+KEYS_STARTED=true
+CONFIGURATION_STARTED=true
+CLEANUP_PARAMETERS='{}'
+ROLE_ASSIGNMENT_IDS=(role-one)
+LINK_REMOVE_COUNT=0
+rule_set() { echo 'attempt:rule' >&2; [[ "$FAILURE" != rule ]]; }
+node_tool() {
+  echo "attempt:$1:$2" >&2
+  case "$1:$2" in
+    link_loss.sh:remove)
+      LINK_REMOVE_COUNT=$((LINK_REMOVE_COUNT + 1))
+      NODE_OUTPUT='{"action":"remove","run":"t123abc","outcome":"removed"}'
+      case "$FAILURE" in
+        link-missing) NODE_OUTPUT='{}' ;;
+        link-final-missing) if (( LINK_REMOVE_COUNT == 2 )); then NODE_OUTPUT='{}'; fi ;;
+        link-action) NODE_OUTPUT='{"action":"status","run":"t123abc","outcome":"removed"}' ;;
+        link-run) NODE_OUTPUT='{"action":"remove","run":"other","outcome":"removed"}' ;;
+        link-outcome) NODE_OUTPUT='{"action":"remove","run":"t123abc","outcome":"failed"}' ;;
+      esac ;;
+    link_loss.sh:start)
+      NODE_OUTPUT='{"action":"start","run":"t123abc","phase":"restore","outcome":"started"}' ;;
+    link_loss.sh:status)
+      NODE_OUTPUT="$RESTORE_RESPONSE" ;;
+    sample_commit.sh:remove)
+      NODE_OUTPUT='{"action":"remove","job":"removed"}'
+      case "$FAILURE" in
+        commit-missing) NODE_OUTPUT='{}' ;;
+        commit-action) NODE_OUTPUT='{"action":"start","job":"removed"}' ;;
+        commit-job) NODE_OUTPUT='{"action":"remove","job":"running"}' ;;
+      esac ;;
+    user_token_keys.sh:remove)
+      NODE_OUTPUT='{"keys":"removed","restarted":true,"ready":true}'
+      case "$FAILURE" in
+        keys-missing) NODE_OUTPUT='{}' ;;
+        keys-result) NODE_OUTPUT='{"keys":"present","restarted":true,"ready":true}' ;;
+        keys-restarted) NODE_OUTPUT='{"keys":"removed","restarted":false,"ready":true}' ;;
+        keys-ready) NODE_OUTPUT='{"keys":"removed","restarted":true,"ready":false}' ;;
+      esac ;;
+  esac
+}
+remove_roles() { echo 'attempt:roles' >&2; [[ "$FAILURE" != roles ]]; }
+node_script() {
+  echo 'attempt:directory' >&2
+  NODE_OUTPUT='{"removed":true}'
+  case "$FAILURE" in
+    directory-missing) NODE_OUTPUT='{}' ;;
+    directory-wrong) NODE_OUTPUT='{"removed":false}' ;;
+  esac
+}
+timeout() { echo 'attempt:configuration' >&2; [[ "$FAILURE" != configuration ]]; }
+trap cleanup EXIT
+exit 0
+"""
+
+_RESTORE_LINES = [
+    {
+        "run": "t123abc",
+        "phase": "restore",
+        "step": "intake",
+        "outcome": "passed",
+        "intake": True,
+        "changed": True,
+    },
+    {
+        "run": "t123abc",
+        "phase": "restore",
+        "step": "decision",
+        "outcome": "passed",
+        "result": "none",
+    },
+    {"run": "t123abc", "phase": "restore", "step": "phase", "outcome": "passed"},
+]
+
+
+def _restore_response(lines: list[dict[str, object]]) -> str:
+    return json.dumps(
+        {
+            "action": "status",
+            "run": "t123abc",
+            "phase": "restore",
+            "outcome": "ok",
+            "state": "succeeded",
+            "lines": lines,
+        }
+    )
+
+
+def _assert_cleanup_row(output: str, step: str, outcome: str) -> None:
+    assert any(
+        re.fullmatch(
+            rf"\s*(?:\|\s*)?{re.escape(step)}\s+(?:\|\s*)?"
+            rf"{re.escape(outcome)}\s*(?:\|)?\s*",
+            line,
+            re.IGNORECASE,
+        )
+        for line in output.splitlines()
+    ), output
+
+
+def test_cleanup_accepts_confirmed_results() -> None:
+    environment = os.environ | {
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "FAILURE": "none",
+        "RESTORE_RESPONSE": _restore_response(_RESTORE_LINES),
+    }
+    result = _function(environment, _CLEANUP_CONFIRMATION_SCRIPT)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        "{}",
+        '{"access":"Deny","destinationAddressPrefix":"10.40.3.0/24",'
+        '"destinationAddressPrefixes":[],"provisioningState":"Succeeded"}',
+        '{"access":"Allow","destinationAddressPrefix":"10.40.3.1/32",'
+        '"destinationAddressPrefixes":[],"provisioningState":"Succeeded"}',
+        '{"access":"Allow","destinationAddressPrefix":"10.40.3.0/24",'
+        '"destinationAddressPrefixes":[],"provisioningState":"Updating"}',
+    ],
+)
+def test_rule_restoration_rejects_unconfirmed_readback(response: str) -> None:
+    environment = os.environ | {
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "RULE_RESPONSE": response,
+    }
+    result = _function(
+        environment,
+        """
+cp_init
+NSG=test
+exec 3>&2
+timeout() {
+  shift 3
+  echo "attempt:$*" >&3
+  if [[ "$*" == *'nsg rule show'* ]]; then printf '%s\\n' "$RULE_RESPONSE"; fi
+}
+sleep() { :; }
+if rule_set Allow 10.40.3.0/24 30; then exit 9; fi
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "nsg rule update" in result.stderr
+    assert "nsg rule show" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("failure", "step", "outcome"),
+    [
+        ("rule", "kill-switch rule", "not restored"),
+        ("link-missing", "link-loss jobs", "not removed"),
+        ("link-final-missing", "link-loss jobs", "not removed"),
+        ("link-action", "link-loss jobs", "not removed"),
+        ("link-run", "link-loss jobs", "not removed"),
+        ("link-outcome", "link-loss jobs", "not removed"),
+        ("roles", "role assignments", "not removed"),
+        ("commit-missing", "sample committer", "not removed"),
+        ("commit-action", "sample committer", "not removed"),
+        ("commit-job", "sample committer", "not removed"),
+        ("keys-missing", "user token keys", "not removed"),
+        ("keys-result", "user token keys", "not removed"),
+        ("keys-restarted", "user token keys", "not removed"),
+        ("keys-ready", "user token keys", "not removed"),
+        ("directory-missing", "node tools", "not removed"),
+        ("directory-wrong", "node tools", "not removed"),
+        ("configuration", "site configuration", "not restored"),
+    ],
+)
+def test_cleanup_reports_unconfirmed_steps_and_continues(
+    failure: str, step: str, outcome: str
+) -> None:
+    environment = os.environ | {
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "FAILURE": failure,
+        "RESTORE_RESPONSE": _restore_response(_RESTORE_LINES),
+    }
+    result = _function(environment, _CLEANUP_CONFIRMATION_SCRIPT)
+    assert result.returncode != 0
+    _assert_cleanup_row(result.stdout + result.stderr, step, outcome)
+    for attempt in (
+        "rule",
+        "link_loss.sh:remove",
+        "link_loss.sh:start",
+        "link_loss.sh:status",
+        "roles",
+        "sample_commit.sh:remove",
+        "user_token_keys.sh:remove",
+        "directory",
+        "configuration",
+    ):
+        assert f"attempt:{attempt}" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [],
+        _RESTORE_LINES[1:],
+        [_RESTORE_LINES[0], _RESTORE_LINES[2]],
+        _RESTORE_LINES[:2],
+        [{**_RESTORE_LINES[0], "intake": False}, *_RESTORE_LINES[1:]],
+        [_RESTORE_LINES[0], {**_RESTORE_LINES[1], "result": "timed-out"}, _RESTORE_LINES[2]],
+        [{**_RESTORE_LINES[0], "run": "other"}, *_RESTORE_LINES[1:]],
+        [_RESTORE_LINES[0], {**_RESTORE_LINES[1], "phase": "resume"}, _RESTORE_LINES[2]],
+        [*_RESTORE_LINES, _RESTORE_LINES[0]],
+    ],
+)
+def test_cleanup_rejects_missing_or_wrong_restore_lines(
+    lines: list[dict[str, object]],
+) -> None:
+    environment = os.environ | {
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "FAILURE": "restore",
+        "RESTORE_RESPONSE": _restore_response(lines),
+    }
+    result = _function(environment, _CLEANUP_CONFIRMATION_SCRIPT)
+    assert result.returncode != 0
+    _assert_cleanup_row(result.stdout + result.stderr, "intake", "not restored")
+    for attempt in (
+        "roles",
+        "sample_commit.sh:remove",
+        "user_token_keys.sh:remove",
+        "directory",
+        "configuration",
+    ):
+        assert f"attempt:{attempt}" in result.stderr
+
+
+@pytest.mark.parametrize("readback", ["missing", "present", "invalid"])
+def test_role_deletion_requires_empty_readback_and_continues(readback: str) -> None:
+    environment = os.environ | {
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "READBACK": readback,
+    }
+    result = _function(
+        environment,
+        """
+cp_init
+ROLE_ASSIGNMENT_IDS=(role-one role-two)
+exec 3>&2
+timeout() {
+  shift 3
+  echo "attempt:$*" >&3
+  case "$*" in
+    *'assignment list'*)
+      case "$READBACK" in
+        missing) return 1 ;;
+        present) echo '[{"id":"role-one"}]' ;;
+        invalid) echo 'not-json' ;;
+      esac ;;
+  esac
+}
+if remove_roles 120; then exit 9; fi
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "assignment delete" in result.stderr
+    assert "role-one" in result.stderr and "role-two" in result.stderr
+    assert result.stderr.count("assignment list") >= 2
+
+
+def test_role_deletion_accepts_empty_readbacks() -> None:
+    environment = os.environ | {
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+    }
+    result = _function(
+        environment,
+        """
+cp_init
+ROLE_ASSIGNMENT_IDS=(role-one role-two)
+exec 3>&2
+timeout() {
+  shift 3
+  echo "attempt:$*" >&3
+  if [[ "$*" == *'assignment list'* ]]; then echo '[]'; fi
+}
+remove_roles 120
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.count("assignment delete") == 2
+    assert result.stderr.count("assignment list") == 2
+
+
+def test_role_deletion_timeout_cannot_starve_later_roles() -> None:
+    environment = os.environ | {
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+    }
+    result = _function(
+        environment,
+        """
+cp_init
+ROLE_ASSIGNMENT_IDS=(role-one role-two role-three)
+exec 3>&2
+timeout() {
+  local budget="$3"
+  shift 3
+  echo "attempt:$*:budget=$budget" >&3
+  if [[ "$*" == *'assignment delete'* ]]; then
+    SECONDS=$((SECONDS + budget))
+    return 124
+  fi
+  echo '[]'
+}
+if remove_roles 120; then exit 9; fi
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    for role in ("role-one", "role-two", "role-three"):
+        assert f"--ids {role}" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "az network private-endpoint list",
+        "bash -c 'az network private-endpoint list'",
+        'cp_stack_output cp-platform "$RG_PLATFORM" example',
+    ],
+)
+def test_flow_call_is_interruptible(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path, command: str
+) -> None:
+    environment, _ = fake_az
+    started = tmp_path / "call-started"
+    environment["AZ_BLOCK_LIST"] = str(started)
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            _source()
+            + f"""
+cp_init
+CP_DEADLINE=$((SECONDS + 60))
+FLOW_DEADLINE=$((SECONDS + 50))
+trap cleanup EXIT
+trap 'exit 143' TERM
+bounded_call 40 {command}
+""",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=environment,
+        cwd=ROOT,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started.exists()
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=5)
+        assert process.returncode == 143
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_flow_deadline_interrupts_non_node_azure(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, _ = fake_az
+    environment["AZ_BLOCK_LIST"] = str(tmp_path / "call-started")
+    started = time.monotonic()
+    result = _function(
+        environment,
+        """
+cp_init
+CP_DEADLINE=$((SECONDS + 20))
+FLOW_DEADLINE=$((SECONDS + 2))
+bounded_call 40 az network private-endpoint list
+""",
+    )
+    assert result.returncode != 0
+    assert time.monotonic() - started < 6
+
+
+def test_interrupted_release_helper_runs_its_cleanup(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, _ = fake_az
+    started = tmp_path / "release-started"
+    environment.update(RELEASE_STARTED=str(started), AZ_RELEASE_TEST="true")
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            _source()
+            + """
+cp_init
+CP_DEADLINE=$((SECONDS + 300))
+FLOW_DEADLINE=$((SECONDS + 50))
+trap cleanup EXIT
+trap 'exit 143' TERM
+CALL_RELEASE=true
+bounded_call 40 cp_release_images abcdef0-1
+""",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=environment,
+        cwd=ROOT,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started.exists()
+        process.send_signal(signal.SIGTERM)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"release cleanup timed out: {_calls(fake_az[1])}")
+        assert process.returncode == 143
+        assert any(call[:2] == ["vm", "deallocate"] for call in _calls(fake_az[1]))
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
