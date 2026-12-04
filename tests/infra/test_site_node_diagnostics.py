@@ -31,6 +31,8 @@ case "$args" in
   *"get pods -n decision-service -o go-template"*)
     printf 'decision-service-7c9f8d6b5d-x2k4p decision-service false 2\n' ;;
   *"get pods -n decision-service -o jsonpath"*)
+    printf 'decision-service init:migrate ready=false restarts=4 '
+    printf 'waiting=CrashLoopBackOff last=Error/1 now=\n'
     printf 'decision-service decision-service ready=false restarts=2 '
     printf 'waiting=CrashLoopBackOff last=Error/1 now=\n'
     printf 'decision-service verifier ready=false restarts=0 waiting= last=/ now=Completed\n' ;;
@@ -62,10 +64,17 @@ case "$args" in
     printf 'kube-system azure-policy ready=false restarts=7 waiting=CrashLoopBackOff last=Error/2\n'
     ;;
   *"get pods -n"*"-o jsonpath"*) ;;
+  *"get jobs -A"*)
+    printf 'model-serving model-fetch active=1 succeeded= failed=2 reason=\n'
+    printf 'local-data provision-local active= succeeded= failed=7 reason=BackoffLimitExceeded\n'
+    printf 'decision-service ledger-verification-29412345 active= succeeded=1 failed= reason=\n' ;;
   *"get events -A"*)
     printf 'flux-system Pod/fluxconfig-agent-6d58ddd4fb-9dkms Unhealthy\n'
     printf 'flux-system Pod/fluxconfig-agent-6d58ddd4fb-9dkms Unhealthy\n'
     printf 'kube-system Pod/azure-policy-8548f64675-4kw4k BackOff\n'
+    printf 'decision-service Kustomization/release-decision-service-workload HealthCheckFailed\n'
+    printf 'istio-ingress HorizontalPodAutoscaler/istio-ingressgateway FailedGetResourceMetric\n'
+    printf 'model-serving Job/model-fetch FailedCreate\n'
     printf 'default Pod/other-pod Unhealthy\n' ;;
 esac
 """
@@ -127,6 +136,19 @@ def test_node_states_list_application_namespaces_without_completed_jobs(tmp_path
     assert "decision-service decision-service ready=false restarts=2" in output
     assert "verifier" not in output
     assert "flux-system helm-controller ready=false restarts=3" in output
+    assert len(output.encode()) < 4096
+
+
+def test_node_states_list_init_containers_unfinished_jobs_and_new_events(tmp_path: Path) -> None:
+    env = {**_node_environment(tmp_path), "FAKE_NAMESPACES": "decision-service"}
+    output = _node_script("_site-node-states.sh", env)
+    assert "decision-service init:migrate ready=false restarts=4 waiting=CrashLoopBackOff" in output
+    assert "model-serving model-fetch active=1 failed=2 reason=" in output
+    assert "local-data provision-local active= failed=7 reason=BackoffLimitExceeded" in output
+    assert "ledger-verification" not in output
+    assert "1 model-serving Job/model-fetch FailedCreate" in output
+    assert "HealthCheckFailed" not in output
+    assert "FailedGetResourceMetric" not in output
     assert len(output.encode()) < 4096
 
 
