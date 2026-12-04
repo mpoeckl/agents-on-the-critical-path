@@ -95,7 +95,7 @@ main() {
   export CP_NAME_PREFIX
   export CP_EXTRA_NAMESPACE_VARIABLES
   site_install_extensions || return 1
-  cp_deadline 55 || return 1
+  cp_deadline 70 || return 1
   SITE_STACK="cp-site-$run"
   CP_RUN_ID="$run"
   CP_SITE_PROFILE="$profile"
@@ -189,7 +189,7 @@ main() {
     # shellcheck disable=SC2034
     SITE_PHASE="wait for Flux compliance"
     started="$SECONDS"
-    cp_wait "Flux configurations to become Compliant" 1500 site_flux_compliant || return 1
+    cp_wait "Flux configurations to become Compliant" 2400 site_flux_compliant || return 1
     duration=$((SECONDS - started))
     rows+="Flux"$'\t'"Compliant"$'\t'"${duration}s"$'\n'
   fi

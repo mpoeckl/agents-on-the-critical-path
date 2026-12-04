@@ -55,10 +55,10 @@ The command deploys in two phases:
    identity credential. Without a release version this is the final phase.
    With a version, the command obtains the signed platform and workload
    artefact summary from `cp_release_summary`, enables the shared cluster
-   configuration, and waits up to 25 minutes for every Flux configuration to
+   configuration, and waits up to 40 minutes for every Flux configuration to
    report `Compliant`.
 
-The command has a 55-minute deadline and prints each phase and duration. If a
+The command has a 70-minute deadline and prints each phase and duration. If a
 phase fails after stack creation, it reports the phase, stack and connection
 states, and the last content-free `first-boot:` lines from the node serial log.
 When the cluster is connected, it also runs three fixed scripts on the node
