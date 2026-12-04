@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from critical_path.telemetry.collector import check_zone_file
 
 from tests.infra.tools import require_tool
 
@@ -41,6 +42,34 @@ EXCLUDED_ACTIONS = {
     "Microsoft.Network/publicIPAddresses/join/action",
     "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action",
 }
+
+
+def test_cloud_collector_zone_configuration() -> None:
+    """Section 6.7 limits the cloud collector zone file to authenticated exports."""
+    zone = yaml.safe_load((CLOUD / "collector-cloud.yaml").read_text(encoding="utf-8"))
+    assert check_zone_file(zone) == []
+    assert zone["extensions"]["health_check"]["endpoint"] == "0.0.0.0:13133"
+    assert zone["extensions"]["azure_auth"]["managed_identity"]["client_id"] == (
+        "${env:TELEMETRY_CLIENT_ID}"
+    )
+    assert zone["extensions"]["azure_auth"]["scopes"] == ["https://monitor.azure.com/.default"]
+    exporter = zone["exporters"]["otlphttp/azuremonitor"]
+    assert exporter["traces_endpoint"] == "${env:TELEMETRY_TRACES_ENDPOINT}"
+    assert exporter["logs_endpoint"] == "${env:TELEMETRY_LOGS_ENDPOINT}"
+    assert exporter["metrics_endpoint"] == "${env:TELEMETRY_METRICS_ENDPOINT}"
+    assert exporter["auth"]["authenticator"] == "azure_auth"
+    assert exporter["sending_queue"]["enabled"] is True
+    assert "storage" not in exporter["sending_queue"]
+    assert exporter["retry_on_failure"]["enabled"] is True
+    assert zone["service"]["pipelines"]["metrics/export"]["processors"] == [
+        "cumulativetodelta",
+        "batch",
+    ]
+    assert not re.search(
+        r'"(?:connection_string|instrumentation_key)"\s*:',
+        json.dumps(zone),
+        re.IGNORECASE,
+    )
 
 
 @pytest.fixture(scope="module")
