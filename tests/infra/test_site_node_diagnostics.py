@@ -29,7 +29,20 @@ case "$args" in
     set -- $args
     cat "${FAKE_FLUX_DIR:-/nonexistent}/secret-$6-$4.json" 2>/dev/null || exit 1 ;;
   *"get pods -n decision-service -o go-template"*)
-    printf 'decision-service-7c9f8d6b5d-x2k4p decision-service false 2\n' ;;
+    printf 'decision-service-7c9f8d6b5d-x2k4p decision-service false 2\n'
+    printf 'ledger-verification-29412345-q7k2m ledger-verification false 0 Job\n' ;;
+  *"get pods -n model-serving -l job-name=model-fetch "*)
+    printf 'model-fetch-a1b2c Failed\nmodel-fetch-x2k4p Running\n' ;;
+  *"get pods -n local-data -l job-name=provision-local "*)
+    printf 'provision-local-d4e5f Failed\n' ;;
+  *"get pods -n tier-a-tests -l job-name="*) ;;
+  *"logs -n model-serving model-fetch-x2k4p"*)
+    printf 'model-fetch: qwen2.5-1.5b-instruct config.json downloaded\n\n'
+    printf 'model-fetch: qwen2.5-1.5b-instruct model.safetensors 512 MiB\n' ;;
+  *"logs -n local-data provision-local-d4e5f"*)
+    printf 'failed:provisioning step=migrations error=ProgrammingError sql=102 from 10.42.0.9\n' ;;
+  *"logs -n decision-service ledger-verification-29412345-q7k2m"*)
+    printf 'error: ledger verification output that the job section shows instead\n' ;;
   *"get pods -n decision-service -o jsonpath"*)
     printf 'decision-service init:migrate ready=false restarts=4 '
     printf 'waiting=CrashLoopBackOff last=Error/1 now=\n'
@@ -60,6 +73,11 @@ case "$args" in
     printf 'flux-system helm-controller ready=false restarts=3 '
     printf 'waiting=CrashLoopBackOff last=Error/1\n'
     printf 'flux-system source-controller ready=true restarts=0 waiting= last=/\n' ;;
+  *"get pods -n local-data -o jsonpath"*)
+    for attempt in 1 2 3; do
+      printf 'local-data provision-local ready=false restarts=0 waiting= last=/ now=Error\n'
+    done
+    printf 'local-data sql ready=true restarts=1 waiting= last=Error/126 now=\n' ;;
   *"get pods -n kube-system -o jsonpath"*)
     printf 'kube-system azure-policy ready=false restarts=7 waiting=CrashLoopBackOff last=Error/2\n'
     ;;
@@ -78,7 +96,11 @@ case "$args" in
   *"get jobs -A"*)
     printf 'model-serving model-fetch active=1 succeeded= failed=2 reason=\n'
     printf 'local-data provision-local active= succeeded= failed=7 reason=BackoffLimitExceeded\n'
-    printf 'decision-service ledger-verification-29412345 active= succeeded=1 failed= reason=\n' ;;
+    printf 'decision-service ledger-verification-29412345 active= succeeded=1 failed= reason=\n'
+    printf 'tier-a-tests tier-a-e2e-29412346 active= succeeded= failed=1 reason=DeadlineExceeded\n' ;;
+  *"get events -A --field-selector type=Warning,reason=FailedScheduling"*)
+    printf 'model-serving model-fetch-x2k4p 0/1 nodes are available: 1 Insufficient cpu.\n'
+    printf 'model-serving model-fetch-x2k4p 0/1 nodes are available: 1 Insufficient cpu.\n' ;;
   *"get events -A"*)
     printf 'flux-system Pod/fluxconfig-agent-6d58ddd4fb-9dkms Unhealthy\n'
     printf 'flux-system Pod/fluxconfig-agent-6d58ddd4fb-9dkms Unhealthy\n'
@@ -134,7 +156,7 @@ def test_node_logs_print_masked_error_lines_of_failing_containers(tmp_path: Path
     assert "dial tcp <ip>:443: i/o timeout" in output
     assert "fluxconfig-controller" not in output
     assert "coredns" not in output
-    assert output.count("fatal: unable to start") == 3
+    assert output.count("fatal: unable to start") == 2
     assert len(output.encode()) < 4096
 
 
@@ -457,3 +479,38 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
 def test_failure_report_runs_node_diagnostics_only_for_a_connected_cluster() -> None:
     source = (COMMANDS / "_site.sh").read_text(encoding="utf-8")
     assert '[ "$cluster_state" != Connected ] || site_node_diagnostics "$vm_name"' in source
+
+
+def test_node_logs_show_the_newest_pod_of_each_unfinished_job_first(tmp_path: Path) -> None:
+    env = _node_environment(tmp_path)
+    env["FAKE_NAMESPACES"] = "decision-service flux-system"
+    output = _node_script("_site-node-logs.sh", env)
+    assert output.index("jobs not succeeded") < output.index("containers (namespace")
+    assert "model-serving model-fetch (Running):" in output
+    assert "  model-fetch: qwen2.5-1.5b-instruct model.safetensors 512 MiB" in output
+    assert "local-data provision-local (Failed):" in output
+    assert (
+        "  failed:provisioning step=migrations error=ProgrammingError sql=102 from <ip>" in output
+    )
+    assert "10.42.0.9" not in output
+    assert "tier-a-tests tier-a-e2e-29412346 (no pod)" in output
+    assert "ledger-verification" not in output
+    assert "decision-service decision-service:" in output
+    assert len(output.encode()) < 4096
+
+
+def test_node_states_show_scheduling_messages_and_count_repeated_containers(
+    tmp_path: Path,
+) -> None:
+    env = _node_environment(tmp_path)
+    env["FAKE_NAMESPACES"] = "local-data model-serving"
+    output = _node_script("_site-node-states.sh", env)
+    assert (
+        "3x local-data provision-local ready=false restarts=0 waiting= last=/ now=Error" in output
+    )
+    assert output.count("local-data provision-local ready=false") == 1
+    assert "local-data sql ready=true restarts=1" in output
+    assert "scheduling failures (namespace, pod, message):" in output
+    assert "model-serving model-fetch-x2k4p 0/1 nodes are available: 1 Insufficient cpu." in output
+    assert output.count("Insufficient cpu") == 1
+    assert len(output.encode()) < 4096
