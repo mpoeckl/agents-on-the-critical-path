@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+action="${1:-invalid}"
+run="${2:-}"
+decision_id="${3:-}"
+handoff_id="${4:-}"
+
+usage_error=0
+case "$action" in
+  login|prepare|remove)
+    [ "$#" -eq 2 ] || usage_error=1
+    ;;
+  commit)
+    [ "$#" -eq 4 ] || usage_error=1
+    ;;
+  *)
+    usage_error=1
+    ;;
+esac
+[[ "$run" =~ ^t[0-9a-f]{6}$ ]] || usage_error=1
+if [ "$action" = commit ]; then
+  [[ "$decision_id" =~ ^dec-[0-9A-HJKMNP-TV-Z]{26}$ ]] || usage_error=1
+  [[ "$handoff_id" =~ ^ho-[0-9A-HJKMNP-TV-Z]{26}$ ]] || usage_error=1
+fi
+
+emit_result() {
+  python3 - "$action" "$job_state" "$runner_line" <<'PY'
+import json
+import sys
+
+try:
+    result = json.loads(sys.argv[3]) if sys.argv[3] else None
+except ValueError:
+    result = None
+print(json.dumps({"action": sys.argv[1], "job": sys.argv[2], "result": result}, separators=(",", ":")))
+PY
+}
+
+if [ "$usage_error" -ne 0 ]; then
+  job_state=failed
+  runner_line=""
+  emit_result
+  exit 2
+fi
+
+export HOME=/root
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+work=""
+created_jobs=()
+cleanup_login_secrets=0
+job_state=failed
+runner_line=""
+
+finish() {
+  local exit_code=$?
+  trap - EXIT
+  set +e
+  for job in "${created_jobs[@]}"; do
+    namespace=tier-a-tests
+    [ "$job" != "tier-a-committer-provisioning-${run}" ] || namespace=local-data
+    k3s kubectl -n "$namespace" delete job "$job" --ignore-not-found >/dev/null 2>&1
+  done
+  if [ "$cleanup_login_secrets" -eq 1 ]; then
+    k3s kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
+      >/dev/null 2>&1
+    k3s kubectl -n tier-a-tests delete secret tier-a-sample-committer --ignore-not-found \
+      >/dev/null 2>&1
+  fi
+  [ -z "$work" ] || rm -rf "$work"
+  emit_result
+  exit "$exit_code"
+}
+trap finish EXIT
+work="$(mktemp -d)"
+
+new_password() {
+  python3 - "$1" 2>/dev/null <<'PY'
+import string
+import sys
+
+alphabet = string.ascii_letters + string.digits
+with open("/dev/urandom", "rb") as random:
+    while True:
+        chars = []
+        while len(chars) < 32:
+            for byte in random.read(64):
+                if byte < 248 and len(chars) < 32:
+                    chars.append(alphabet[byte % 62])
+        if any(c.islower() for c in chars) and any(c.isupper() for c in chars) and any(
+            c.isdigit() for c in chars
+        ):
+            break
+with open(sys.argv[1], "w", encoding="ascii") as target:
+    target.write("".join(chars))
+PY
+}
+
+replace_secret() {
+  local namespace="$1"
+  local file_key=password
+  k3s kubectl -n "$namespace" create secret generic tier-a-sample-committer \
+    --from-file="$file_key=$work/password" --dry-run=client -o yaml 2>/dev/null |
+    k3s kubectl -n "$namespace" apply -f - >/dev/null 2>&1
+  k3s kubectl -n "$namespace" label secret tier-a-sample-committer \
+    critical-path/test-only=true --overwrite >/dev/null 2>&1
+}
+
+if [ "$action" = remove ]; then
+  k3s kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
+    >/dev/null 2>&1
+  k3s kubectl -n tier-a-tests delete secret tier-a-sample-committer --ignore-not-found \
+    >/dev/null 2>&1
+  for job in \
+    "tier-a-committer-provisioning-${run}" \
+    "sample-commit-${run}-prepare" \
+    "sample-commit-${run}-commit"; do
+    namespace=tier-a-tests
+    [ "$job" != "tier-a-committer-provisioning-${run}" ] || namespace=local-data
+    k3s kubectl -n "$namespace" delete job "$job" --ignore-not-found >/dev/null 2>&1
+  done
+  job_state=removed
+  exit 0
+fi
+
+if [ "$action" = login ]; then
+  cleanup_login_secrets=1
+  new_password "$work/password"
+  replace_secret local-data
+  replace_secret tier-a-tests
+  job_name="tier-a-committer-provisioning-${run}"
+  created_jobs+=("$job_name")
+  k3s kubectl -n local-data create job --from=cronjob/tier-a-committer-provisioning \
+    "$job_name" >/dev/null 2>&1
+  k3s kubectl -n local-data wait --for=condition=complete "job/$job_name" \
+    --timeout=600s >/dev/null 2>&1
+  k3s kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
+    >/dev/null 2>&1
+  cleanup_login_secrets=0
+  job_state=complete
+  exit 0
+fi
+
+job_name="sample-commit-${run}-${action}"
+created_jobs+=("$job_name")
+k3s kubectl -n tier-a-tests get cronjob sample-commit -o json \
+  >"$work/cronjob.json" 2>/dev/null
+python3 - "$work/cronjob.json" "$work/job.json" "$job_name" "$action" "$run" \
+  "$decision_id" "$handoff_id" 2>/dev/null <<'PY'
+import json
+import sys
+
+source, target, job_name, mode, run, decision_id, handoff_id = sys.argv[1:]
+with open(source, encoding="utf-8") as file:
+    cronjob = json.load(file)
+job_template = cronjob["spec"]["jobTemplate"]
+job = {
+    "apiVersion": "batch/v1",
+    "kind": "Job",
+    "metadata": {
+        "name": job_name,
+        "namespace": "tier-a-tests",
+        "labels": {"critical-path/test-run": run},
+    },
+    "spec": job_template["spec"],
+}
+pod = job["spec"]["template"]
+pod.setdefault("metadata", {}).setdefault("labels", {})["critical-path/test-run"] = run
+container = next(
+    item for item in pod["spec"]["containers"] if item["name"] == "sample-commit"
+)
+container["args"] = [mode]
+environment = {item["name"]: item for item in container["env"]}
+environment["SAMPLE_COMMIT_RUN"]["value"] = run
+environment["SAMPLE_COMMIT_DECISION_ID"]["value"] = decision_id
+environment["SAMPLE_COMMIT_HANDOFF_ID"]["value"] = handoff_id
+with open(target, "w", encoding="utf-8") as file:
+    json.dump(job, file, separators=(",", ":"))
+PY
+k3s kubectl -n tier-a-tests create -f "$work/job.json" >/dev/null 2>&1
+
+wait_status=0
+k3s kubectl -n tier-a-tests wait --for=condition=complete "job/$job_name" \
+  --timeout=300s >/dev/null 2>&1 || wait_status=$?
+pod_name="$(k3s kubectl -n tier-a-tests get pods -l "job-name=$job_name" \
+  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+if [ -n "$pod_name" ]; then
+  runner_line="$(k3s kubectl -n tier-a-tests logs "$pod_name" -c sample-commit \
+    2>/dev/null || true)"
+fi
+if [ "$wait_status" -eq 0 ]; then
+  job_state=complete
+else
+  job_state=failed
+  exit 1
+fi

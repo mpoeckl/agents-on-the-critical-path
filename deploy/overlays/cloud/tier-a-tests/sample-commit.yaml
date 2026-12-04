@@ -77,6 +77,10 @@ spec:
               value: /var/run/secrets/tokens/committer/token
             - name: SAMPLE_COMMIT_RUN
               value: ""
+            - name: SAMPLE_COMMIT_DECISION_ID
+              value: ""
+            - name: SAMPLE_COMMIT_HANDOFF_ID
+              value: ""
             - name: DECISION_SERVICE_URL
               value: https://decision-service.decision-service.svc:8443/api/v1
             - name: TIER_A_CA_FILE

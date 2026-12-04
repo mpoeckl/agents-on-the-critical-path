@@ -72,6 +72,24 @@ time within the commit transaction as the commit time. Because the role
 evidence of who committed or when; a real system of record records author and commit
 time itself. The sample uses synthetic data only.
 
+### Test-only committer on the Tier A site
+
+The cloud Tier A test site provides the SQL login `tier-a-committer` only for test
+runs. The node generates its password for the run and stores it in the
+`tier-a-sample-committer` Secret. Provisioning uses the Secret in `local-data` and
+removes that copy after creating the login; the copy in `tier-a-tests` remains until
+the run is removed. The login belongs to the `sample-committer` database role and is
+never a workload identity.
+
+The suspended `sample-commit` CronJob is used as a template for an individual Job.
+Its runner loads this document's `commit_sample_change` function and commits using
+the test login, not a workload identity. It refuses to run unless
+`DEPLOYMENT_ENVIRONMENT` is exactly `tier-a`. The `prepare` mode sets the sample
+record's `reporters` from the partner partitions and its documented `options` and
+`asOf` fields, without creating a hand-off. It leaves the record unchanged when
+those fields already match. The `commit` mode reads the approved hand-off and
+commits its changes with the hand-off ID.
+
 ---
 
 Reviewed and curated with the help of AI.

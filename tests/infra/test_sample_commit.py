@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess  # noqa: S404
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pytest
@@ -16,6 +18,7 @@ from tests.infra.tools import require_tool
 ROOT = Path(__file__).resolve().parents[2]
 TIER_A = ROOT / "deploy/overlays/cloud/tier-a-tests"
 LOCAL_DATA = ROOT / "deploy/overlays/cloud/local-data"
+SCRIPT = ROOT / "scripts/tier-a/sample_commit.sh"
 
 
 def _render(kustomize: str, path: Path) -> list[dict[str, Any]]:
@@ -198,3 +201,180 @@ def test_only_test_overlays_contain_committer_resources(
             for path in location.rglob("*")
             if path.is_file()
         )
+
+
+def _fake_k3s(directory: Path) -> tuple[Path, Path, Path]:
+    binary_directory = directory / "bin"
+    binary_directory.mkdir()
+    log = directory / "k3s.log"
+    capture = directory / "created-job.json"
+    executable = binary_directory / "k3s"
+    executable.write_text(
+        """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >>"$K3S_LOG"
+case "$*" in
+  *"get cronjob sample-commit"*)
+    cat <<'JSON'
+{"spec":{"jobTemplate":{"spec":{"backoffLimit":0,"template":{"metadata":{"labels":{}},"spec":{"containers":[{"name":"sample-commit","command":["python","-m","tier_a.sample_commit"],"env":[{"name":"SAMPLE_COMMIT_RUN","value":""},{"name":"SAMPLE_COMMIT_DECISION_ID","value":""},{"name":"SAMPLE_COMMIT_HANDOFF_ID","value":""}]}]}}}}}}
+JSON
+    ;;
+  *"get cronjob tier-a-committer-provisioning"*)
+    printf '%s\\n' '{"spec":{"jobTemplate":{"spec":{"template":{"metadata":{},"spec":{}}}}}}'
+    ;;
+  *"get pods"*)
+    printf '%s' fake-pod
+    ;;
+  *"wait --for=condition=complete"*)
+    [ "${K3S_FAIL_WAIT:-0}" != 1 ]
+    ;;
+  *"logs fake-pod"*)
+    printf '%s\\n' '{"run":"t1a2b3c","step":"sample-commit","outcome":"prepared","code":null}'
+    ;;
+  *"create secret generic"*)
+    printf '%s\\n' 'apiVersion: v1' 'kind: Secret' 'metadata:' '  name: tier-a-sample-committer'
+    ;;
+  *"create -f"*)
+    for argument in "$@"; do
+      case "$argument" in
+        *.json) cp "$argument" "$K3S_CAPTURE" ;;
+      esac
+    done
+    ;;
+esac
+"""
+    )
+    executable.chmod(0o755)
+    return binary_directory, log, capture
+
+
+def _run_script(
+    directory: Path,
+    binary_directory: Path,
+    log: Path,
+    capture: Path,
+    *arguments: str,
+    fail_wait: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    environment = {
+        **os.environ,
+        "PATH": f"{binary_directory}:{os.environ['PATH']}",
+        "K3S_LOG": str(log),
+        "K3S_CAPTURE": str(capture),
+        "K3S_FAIL_WAIT": "1" if fail_wait else "0",
+        "TMPDIR": str(directory),
+    }
+    return subprocess.run(  # noqa: S603, S607
+        ["bash", str(SCRIPT), *arguments],  # noqa: S607
+        check=False,
+        capture_output=True,
+        text=True,
+        env=environment,
+        cwd=directory,
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("commit", "wrong"),
+        ("prepare", "bad-run"),
+        ("commit", "t1a2b3c", "bad-decision", "ho-0123456789ABCDEFGHJKMNPQRS"),
+    ],
+)
+def test_sample_commit_script_rejects_bad_arguments_before_k3s(
+    arguments: tuple[str, ...],
+) -> None:
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        binary_directory, log, capture = _fake_k3s(directory)
+        result = _run_script(directory, binary_directory, log, capture, *arguments)
+        assert result.returncode != 0
+        assert len(result.stdout.splitlines()) == 1
+        assert json.loads(result.stdout)["job"] == "failed"
+        assert not log.exists()
+        assert not any(path.is_dir() for path in directory.iterdir() if path.name != "bin")
+
+
+@pytest.mark.parametrize(
+    ("action", "decision_id", "handoff_id"),
+    [
+        ("prepare", "", ""),
+        ("commit", "dec-0123456789ABCDEFGHJKMNPQRS", "ho-0123456789ABCDEFGHJKMNPQRS"),
+    ],
+)
+def test_sample_commit_script_renders_job_arguments_and_collects_result(
+    action: str, decision_id: str, handoff_id: str
+) -> None:
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        binary_directory, log, capture = _fake_k3s(directory)
+        arguments = [action, "t1a2b3c"]
+        if action == "commit":
+            arguments.extend((decision_id, handoff_id))
+        result = _run_script(directory, binary_directory, log, capture, *arguments)
+        assert result.returncode == 0
+        output = json.loads(result.stdout)
+        assert output["job"] == "complete"
+        assert output["result"]["step"] == "sample-commit"
+        assert len(result.stdout.splitlines()) == 1
+
+        job = json.loads(capture.read_text(encoding="utf-8"))
+        assert job["metadata"]["name"] == f"sample-commit-t1a2b3c-{action}"
+        assert job["spec"]["template"]["spec"]["containers"][0]["args"] == [action]
+        environment = {
+            entry["name"]: entry["value"]
+            for entry in job["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        assert environment["SAMPLE_COMMIT_RUN"] == "t1a2b3c"
+        assert environment["SAMPLE_COMMIT_DECISION_ID"] == decision_id
+        assert environment["SAMPLE_COMMIT_HANDOFF_ID"] == handoff_id
+        assert "create -f" in log.read_text(encoding="utf-8")
+
+
+def test_sample_commit_script_login_replaces_and_cleans_secrets() -> None:
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        binary_directory, log, capture = _fake_k3s(directory)
+        result = _run_script(directory, binary_directory, log, capture, "login", "t1a2b3c")
+        assert result.returncode == 0
+        assert json.loads(result.stdout)["job"] == "complete"
+        calls = log.read_text(encoding="utf-8")
+        assert calls.count("create secret generic tier-a-sample-committer") == 2
+        assert calls.count("critical-path/test-only=true") == 2
+        assert "wait --for=condition=complete job/tier-a-committer-provisioning-t1a2b3c" in calls
+        assert "delete secret tier-a-sample-committer" in calls
+        assert "password" not in result.stdout.lower()
+
+
+def test_sample_commit_script_remove_deletes_run_resources() -> None:
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        binary_directory, log, capture = _fake_k3s(directory)
+        result = _run_script(directory, binary_directory, log, capture, "remove", "t1a2b3c")
+        assert result.returncode == 0
+        assert json.loads(result.stdout)["job"] == "removed"
+        calls = log.read_text(encoding="utf-8")
+        assert "delete secret tier-a-sample-committer" in calls
+        assert "tier-a-committer-provisioning-t1a2b3c" in calls
+        assert "sample-commit-t1a2b3c-prepare" in calls
+        assert "sample-commit-t1a2b3c-commit" in calls
+
+
+def test_sample_commit_script_cleans_a_failed_job() -> None:
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        binary_directory, log, capture = _fake_k3s(directory)
+        result = _run_script(
+            directory,
+            binary_directory,
+            log,
+            capture,
+            "prepare",
+            "t1a2b3c",
+            fail_wait=True,
+        )
+        assert result.returncode != 0
+        assert json.loads(result.stdout)["job"] == "failed"
+        assert "delete job sample-commit-t1a2b3c-prepare" in log.read_text(encoding="utf-8")
+        assert not any(path.is_dir() for path in directory.iterdir() if path.name != "bin")
