@@ -356,6 +356,38 @@ def test_content_safety_sets_no_trusted_services() -> None:
     assert "bypass: 'None'" in open_ai
 
 
+def test_prompt_shields_private_identity_configuration() -> None:
+    ai = (CLOUD / "modules/ai.bicep").read_text(encoding="utf-8")
+    account = ai.split("module contentSafetyModule", 1)[1].split("\n}\n", 1)[0]
+    assert "kind: 'ContentSafety'" in account
+    assert "disableLocalAuth: true" in account
+    assert "publicNetworkAccess: 'Disabled'" in account
+    endpoint = ai.split("resource contentSafetyEndpoint", 1)[1].split("\n}\n", 1)[0]
+    assert "privateLinkServiceId: contentSafety.id" in endpoint
+    assert "id: privateEndpointSubnetId" in endpoint
+    assert "groupIds: ['account']" in endpoint
+    dns = ai.split("resource contentSafetyDnsGroup", 1)[1].split("\n}\n", 1)[0]
+    assert "parent: contentSafetyEndpoint" in dns
+    assert "privateDnsZoneIds['privatelink.cognitiveservices.azure.com']" in dns
+
+    identities = (CLOUD / "modules/identities.bicep").read_text(encoding="utf-8")
+    assert "'a97b65f3-24c7-4388-baec-2e87135dc908'" in identities
+    role = identities.split("resource workflowSafetyRole", 1)[1].split("\n}\n", 1)[0]
+    assert "if (mode == 'cloud-roles')" in role
+    assert "scope: contentSafety" in role
+    assert "roleDefinitionId: cognitiveUser" in role
+    assert "principalId: principals['workflow-host'].principalId" in role
+
+    apps = (CLOUD / "modules/apps.bicep").read_text(encoding="utf-8")
+    workflow = apps.split("name: 'workflow-host'", 1)[1].split("\n  }\n", 1)[0]
+    assert "{ name: 'SCREENING', value: 'prompt-shields' }" in workflow
+    assert "{ name: 'CONTENT_SAFETY_ENDPOINT', value: contentSafetyEndpoint }" in workflow
+    assert "{ name: 'SCREENING_CLIENT_ID', value: unitIdentities['workflow-host'].clientId }" in (
+        workflow
+    )
+    assert not re.search(r"name: '[^']*(?:SAFETY|SCREENING)[^']*KEY", apps, re.IGNORECASE)
+
+
 def test_all_external_modules_are_versioned_and_listed_in_bom() -> None:
     bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
     versions = {entry["source"] for entry in bom["cloudZone"] if entry["source"].startswith("br:")}
@@ -714,6 +746,7 @@ if authorization:
     claims = json.loads(base64.urlsafe_b64decode(payload))
     unknown_client = claims.get("azp") == "00000000-0000-4000-8000-000000000000"
 
+screening_response = False
 if "://cp-partner-exchange." in url:
     status = 200 if fail == "direct partner-exchange" else 7
 elif "azure-api.net" in url:
@@ -730,10 +763,37 @@ elif fail == "partner in body" and "partner" in body:
     status = 500
 elif fail == "partner in header" and extra_partner_header:
     status = 500
-elif fail == "partner in body status" and "/partner/v1/messages/" in url:
+elif fail == "partner in body status" and url.endswith("/msg-01ARZ3NDEKTSV4RRFFQ69G5FAV"):
     status = 500
-elif fail == "partner in header status" and "/partner/v1/messages/" in url:
+elif fail == "partner in header status" and url.endswith("/msg-01ARZ3NDEKTSV4RRFFQ69G5FAV"):
     status = 500
+elif body_argument.endswith("/screening-injected.json") and os.environ.get(
+    "CURL_SCREENING_GATEWAY_REFUSAL"
+):
+    status = 403
+    screening_response = True
+    with open(output, "w", encoding="utf-8") as response:
+        response.write("<html>Microsoft-Azure-Application-Gateway private body</html>")
+elif body_argument.endswith(("/screening-sample.json", "/screening-injected.json")):
+    status = 202
+    screening_response = True
+    message_id = "injected-message-id" if "injected" in body_argument else "benign-message-id"
+    with open(output, "w", encoding="utf-8") as response:
+        json.dump({"messageId": message_id}, response)
+elif url.endswith(("/injected-message-id", "/benign-message-id")):
+    status = 200
+    screening_response = True
+    injected = url.endswith("/injected-message-id")
+    value = os.environ.get("CURL_SCREENING_INJECTED_STATUS" if injected
+                           else "CURL_SCREENING_BENIGN_STATUS",
+                           "held" if injected else "received")
+    if injected and os.environ.get("CURL_SCREENING_FIRST_RECEIVED"):
+        with open(os.environ["CURL_ARGUMENT_CAPTURE"], encoding="utf-8") as capture:
+            count = sum("/injected-message-id" in line for line in capture)
+        if count == 1:
+            value = "received"
+    with open(output, "w", encoding="utf-8") as response:
+        json.dump({"messageId": "private-message-id", "status": value}, response)
 elif url.endswith("/partner/v1/messages"):
     status = int(
         os.environ.get(
@@ -750,7 +810,9 @@ elif url.endswith("/partner/v1/messages"):
 else:
     status = 200
 
-if output == "/dev/null":
+if screening_response:
+    pass
+elif output == "/dev/null":
     pass
 elif output and status == 202:
     pass
