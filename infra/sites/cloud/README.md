@@ -9,6 +9,13 @@ is contained in the site resource group, except the two remote VNet peerings
 and role assignments on platform resources. Those are created at their
 individual resource scopes and removed with the run.
 
+The cloud stack reads the platform output `telemetryDataCollectionEndpointId`
+as `CP_DATA_COLLECTION_ENDPOINT_ID` and passes it to the shared cluster
+configuration. The resulting Container Insights rule and configuration
+association let its agent retrieve its settings through the platform Azure
+Monitor private link scope. The optional `dataCollectionEndpointId` parameter
+defaults to empty for adapters that do not use the platform endpoint.
+
 The Bicep stack is `cp-site-<run>`. It adds the `run`, `layer`, `profile` and
 `createdAt` tags to resources that support tags. For resources that do not
 support tags, including role assignments and remote peering resources, their

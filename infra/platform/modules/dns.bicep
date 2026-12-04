@@ -19,6 +19,10 @@ var zones = [
   'privatelink.openai.azure.com'
   'privatelink.cognitiveservices.azure.com'
   'privatelink.azure-api.net'
+  'privatelink.monitor.azure.com'
+  'privatelink.oms.opinsights.azure.com'
+  'privatelink.ods.opinsights.azure.com'
+  'privatelink.agentsvc.azure-automation.net'
 ]
 
 module privateDnsZone 'br/public:avm/res/network/private-dns-zone:0.8.1' = [
@@ -50,4 +54,8 @@ output privateDnsZoneIds object = {
   'privatelink.openai.azure.com': privateDnsZone[5].outputs.resourceId
   'privatelink.cognitiveservices.azure.com': privateDnsZone[6].outputs.resourceId
   'privatelink.azure-api.net': privateDnsZone[7].outputs.resourceId
+  'privatelink.monitor.azure.com': privateDnsZone[8].outputs.resourceId
+  'privatelink.oms.opinsights.azure.com': privateDnsZone[9].outputs.resourceId
+  'privatelink.ods.opinsights.azure.com': privateDnsZone[10].outputs.resourceId
+  'privatelink.agentsvc.azure-automation.net': privateDnsZone[11].outputs.resourceId
 }

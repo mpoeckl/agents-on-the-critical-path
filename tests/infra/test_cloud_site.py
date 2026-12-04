@@ -92,6 +92,7 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "keyVaultId",
         "keyVaultName",
         "logAnalyticsWorkspaceId",
+        "dataCollectionEndpointId",
         "serviceBusHost",
         "queueIds",
         "registryId",
@@ -122,6 +123,13 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
     assert template["parameters"]["customData"]["type"] == "securestring"
     assert template["parameters"]["vpnSharedKey"]["type"] == "securestring"
     assert template["parameters"]["sqlAdminPassword"]["type"] == "securestring"
+    assert template["parameters"]["dataCollectionEndpointId"]["defaultValue"] == ""
+    assert (
+        template["resources"]["clusterConfiguration"]["properties"]["parameters"][
+            "dataCollectionEndpointId"
+        ]["value"]
+        == "[parameters('dataCollectionEndpointId')]"
+    )
     assert {"clusterName", "nodeName", "bootstrapIdentityName", "gatewayIdentityName"} <= set(
         template["outputs"]
     )
@@ -194,6 +202,10 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
         "CP_KEY_VAULT_ID": key_vault_id,
         "CP_KEY_VAULT_NAME": "kv-test",
         "CP_LOG_ANALYTICS_WORKSPACE_ID": workspace_id,
+        "CP_DATA_COLLECTION_ENDPOINT_ID": (
+            "/subscriptions/sub/resourceGroups/rg-test/"
+            "providers/Microsoft.Insights/dataCollectionEndpoints/otlp"
+        ),
         "CP_SERVICE_BUS_HOST": "sb-test.servicebus.windows.net",
         "CP_EXTRA_NAMESPACE_VARIABLES": json.dumps(
             {
@@ -221,6 +233,7 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     assert configured["nodeImage"]["value"]["publisher"] == "Canonical"
     assert configured["nodeImage"]["value"]["version"] != "latest"
     assert configured["profile"]["value"] == "lean"
+    assert configured["dataCollectionEndpointId"]["value"] == env["CP_DATA_COLLECTION_ENDPOINT_ID"]
     assert configured["extraNamespaceVariables"]["value"] == {
         "tier-a-tests": {
             "SITE_TEST_RUN": "t123abc",
@@ -690,6 +703,11 @@ case "$1 $2 $3" in
       outputs.keyVaultId.value) printf '"%s"\\n' "$AZ_KEY_VAULT_ID" ;;
       outputs.keyVaultName.value) echo '"kv-test"' ;;
       outputs.logAnalyticsWorkspaceId.value) printf '"%s"\\n' "$AZ_WORKSPACE_ID" ;;
+      outputs.telemetryDataCollectionEndpointId.value)
+        if [ "${AZ_MISSING_DATA_COLLECTION_ENDPOINT_ID:-0}" = "1" ]; then echo '{}'
+        else printf '"%s"\\n' "$AZ_DATA_COLLECTION_ENDPOINT_ID"
+        fi
+        ;;
       outputs.serviceBusHost.value) echo '"sb-test.servicebus.windows.net"' ;;
       outputs.registryDataHost.value) echo '"registry.region.data.azurecr.io"' ;;
       outputs.queueIds.value) printf '%s\\n' "$AZ_QUEUE_IDS" ;;
@@ -766,7 +784,8 @@ esac
         """#!/usr/bin/env bash
 printf 'build-params:%s:%s:' "${CP_CONFIGURE_CLUSTER:-}" "${CP_OIDC_ISSUER_URL:-}" >> "$AZ_LOG"
 printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$AZ_LOG"
-case "$2" in
+    printf 'data-collection-endpoint:%s\\n' "${CP_DATA_COLLECTION_ENDPOINT_ID:-}" >> "$AZ_LOG"
+    case "$2" in
   *fidelity.bicepparam) params='{"profile":"fidelity"}' ;;
   *gpu.bicepparam) params='{"profile":"gpu"}' ;;
   *) params='{"profile":"lean"}' ;;
@@ -804,6 +823,10 @@ printf '#cloud-config\\nwrite_files: []\\n'
         "AZ_WORKSPACE_ID": (
             "/subscriptions/sub/resourceGroups/rg-platform/"
             "providers/Microsoft.OperationalInsights/workspaces/logs"
+        ),
+        "AZ_DATA_COLLECTION_ENDPOINT_ID": (
+            "/subscriptions/sub/resourceGroups/rg-platform/"
+            "providers/Microsoft.Insights/dataCollectionEndpoints/otlp"
         ),
         "AZ_QUEUE_IDS": json.dumps(
             {
@@ -880,6 +903,17 @@ def test_site_up_requires_persistent_stacks_and_renderer(
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
+def test_site_up_requires_platform_data_collection_endpoint_output(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_MISSING_DATA_COLLECTION_ENDPOINT_ID"] = "1"
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 1
+    assert "Platform output telemetryDataCollectionEndpointId is missing." in result.stdout
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
 def test_site_up_renders_exact_settings_and_runs_both_phases(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
@@ -890,6 +924,11 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     result = run_command(UP, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
+    assert (
+        "data-collection-endpoint:"
+        "/subscriptions/sub/resourceGroups/rg-platform/providers/"
+        "Microsoft.Insights/dataCollectionEndpoints/otlp"
+    ) in lines
     creates = [line for line in lines if line.startswith("stack group create")]
     assert len(creates) == 2
     assert all("--deny-settings-mode none" in line for line in creates)

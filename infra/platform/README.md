@@ -1,6 +1,6 @@
 # Platform layer
 
-The persistent platform stack provides the shared network, private name resolution, build machine, Service Bus Premium, Container Registry Premium, Key Vault and Log Analytics workspace described in [test environment sections 12.5 and 12.6](../../docs/12-test-environment.md#125-tier-a-design). Its optional `fidelity` edge adds an Azure Firewall with an explicit proxy and the platform side of a VNet-to-VNet VPN.
+The persistent platform stack provides the shared network, private name resolution, build machine, Service Bus Premium, Container Registry Premium, Key Vault, Log Analytics workspace and Azure Monitor ingestion resources described in [test environment sections 12.5 and 12.6](../../docs/12-test-environment.md#125-tier-a-design). Its optional `fidelity` edge adds an Azure Firewall with an explicit proxy and the platform side of a VNet-to-VNet VPN.
 
 ## Modules and parameters
 
@@ -56,7 +56,7 @@ The route-based VPN gateway is active-standby, uses `VpnGw1AZ` generation 2 and 
 
 This environment runs what-if only for the edge. For indicative US list pricing, Azure Firewall Standard is about US$1.25 per deployed firewall hour plus data processing, and VpnGw1AZ is about US$0.21 per gateway hour (US$153.30 per month divided by 730 hours). Rates vary by region and agreement; verify the selected region in the [Azure Firewall pricing](https://azure.microsoft.com/en-us/pricing/details/azure-firewall/) and [VPN Gateway pricing](https://azure.microsoft.com/en-us/pricing/details/vpn-gateway/) pages before deployment. Both resources are billed while provisioned.
 
-`modules/dns.bicep` creates and links the eight shared service private DNS zones without auto-registration. Private endpoints in each layer register through private DNS zone groups. The resolver inbound endpoint has a static IP in `snet-dns-inbound`; that address is the DNS server for cloud and site networks.
+`modules/dns.bicep` creates and links twelve shared service private DNS zones without auto-registration, including the five zones required by Azure Monitor private link. Private endpoints in each layer register through private DNS zone groups. The resolver inbound endpoint has a static IP in `snet-dns-inbound`; that address is the DNS server for cloud and site networks.
 
 `modules/keyvault.bicep` deploys an Azure RBAC-enabled Key Vault with public network access disabled, deny-by-default network rules, soft delete and a private endpoint registered in `privatelink.vaultcore.azure.net`. Trusted Azure services may pass its firewall: Azure Resource Manager needs this to create the signing keys and to write the pull token secret for the pipeline, whose runner has no network path to the vault. Every caller still needs a role on the vault or the item, and the vault is not enabled for template deployments, so deployments cannot read its secrets. It creates the non-exportable `release-signing` and `platform-signing` P-256 elliptic-curve keys. The build identity alone receives `Key Vault Crypto User` on each key. Rotate by creating a new key version and publishing its public key with a new release; private key material remains in Key Vault. Each key carries a rotation policy that only notifies before an expiry and gives a rotated version an expiry of two years, because the Key Vault module refuses a key without one; nothing rotates automatically.
 
@@ -68,13 +68,19 @@ This environment runs what-if only for the edge. For indicative US list pricing,
 
 `modules/build-machine.bicep` deploys the Ubuntu build machine in the build subnet with no public address and only the build identity. The subnet denies inbound connections. SSH password authentication is disabled and the lock public key has no retained private key. Operations drive the machine through Azure Resource Manager Run Command instead of an inbound connection. The 128 GiB Premium SSD operating system disk retains the build cache across deallocation. The operations workflow serialises commands so only one build runs at a time.
 
-`modules/monitoring.bicep` deploys a Log Analytics workspace with 30-day retention and a 1 GB daily ingestion cap. Public ingestion and query access are enabled for hosted-runner test-result queries; Microsoft Entra ID controls access.
+`modules/monitoring.bicep` keeps the Log Analytics workspace at 30-day retention and a 1 GB daily ingestion cap. Public query access stays enabled for hosted-runner test-result queries; Microsoft Entra ID controls access. A workspace-based Application Insights component sets `AzureMonitorWorkspaceIngestionMode` to `NotOptedIn`, with local authentication and public ingestion disabled. Direct OTLP logs and traces go to Log Analytics, and metrics go to an Azure Monitor workspace. The data collection endpoint disables public network access.
+
+An Azure Monitor private link scope contains the Log Analytics workspace, Application Insights component and data collection endpoint. Its query and ingestion modes are both `Open`, so hosted-runner queries and agents outside the scope continue to work. One `azuremonitor` private endpoint in the platform private endpoint subnet registers the required Azure Monitor private DNS zones. The deployment dependencies remove the private endpoint and scoped-resource links, then the scope, before deleting its linked monitoring resources. `/azure platform-down` deletes the stack as usual and needs no manual disconnection.
+
+The pipeline identity receives `Monitoring Data Reader` on the platform resource group only when that assignment is missing. This built-in role grants `Microsoft.Monitor/accounts/data/metrics/read`, the data action needed by the Azure Monitor workspace Prometheus query API.
+
+The Azure Monitor workspace has consumption charges for metric samples ingested and processed by queries. At current US list rates, metric ingestion is US$0.11 per 10 million samples and query processing is US$0.001 per 10 million samples. The private endpoint is about US$0.01 per hour, plus charges for data processed. Rates depend on region and usage; use the [Azure Monitor pricing](https://azure.microsoft.com/en-us/pricing/details/monitor/) and [Private Link pricing](https://azure.microsoft.com/en-us/pricing/details/private-link/) pages for an estimate.
 
 All Azure Verified Module versions are pinned in [`bom.yaml`](../bom.yaml).
 
 ## Outputs
 
-`main.bicep` exposes the virtual network ID and name, private endpoint subnet ID and prefix, build subnet ID, resolver inbound IP, private DNS zone IDs keyed by zone name, Key Vault ID and name, Service Bus namespace ID and host, queue IDs keyed by queue name, registry ID, login server and regional data endpoint, pull token name, build identity ID, principal ID and client ID, build machine name, signing key names, Log Analytics workspace ID and customer ID, and the generation-specific suffix. It also exposes `firewallPrivateIp`, `explicitProxyUrl` and `vpnGatewayId`, which are empty when the fidelity edge is disabled. These outputs contain identifiers only. No secret values, token passwords or public key material are outputs.
+`main.bicep` exposes the virtual network ID and name, private endpoint subnet ID and prefix, build subnet ID, resolver inbound IP, private DNS zone IDs keyed by zone name, Key Vault ID and name, Service Bus namespace ID and host, queue IDs keyed by queue name, registry ID, login server and regional data endpoint, pull token name, build identity ID, principal ID and client ID, build machine name, signing key names, Log Analytics workspace ID and customer ID, and the generation-specific suffix. Telemetry outputs are `telemetryDataCollectionRuleId`, `telemetryDataCollectionEndpointId`, `telemetryLogsEndpoint`, `telemetryTracesEndpoint`, `telemetryMetricsEndpoint`, `azureMonitorWorkspaceId`, `azureMonitorWorkspaceQueryEndpoint` and `applicationInsightsId`. It also exposes `firewallPrivateIp`, `explicitProxyUrl` and `vpnGatewayId`, which are empty when the fidelity edge is disabled. These outputs contain identifiers and endpoint URLs only. No secret values, token passwords or public key material are outputs.
 
 ## Names and generation
 
@@ -84,7 +90,7 @@ The test address plan uses `10.40.0.0/22`, with `10.40.0.0/24` for private endpo
 
 ## Stack protection
 
-`/azure platform-up` creates or updates the `cp-platform` resource-group deployment stack with `denyWriteAndDelete` and `deleteAll`. Deny settings do not apply to child scopes and no principals are excluded. The pipeline identity receives `Azure Deployment Stack Owner` and `Resource Policy Contributor` on the platform resource group only when either assignment is missing. Protected platform resource properties are changed through stack updates; the excluded actions below are the narrowly documented run operations.
+`/azure platform-up` creates or updates the `cp-platform` resource-group deployment stack with `denyWriteAndDelete` and `deleteAll`. Deny settings do not apply to child scopes and no principals are excluded. The pipeline identity receives `Azure Deployment Stack Owner`, `Resource Policy Contributor` and `Monitoring Data Reader` on the platform resource group only when an assignment is missing. Protected platform resource properties are changed through stack updates; the excluded actions below are the narrowly documented run operations.
 
 | Excluded action | Reason |
 | --- | --- |

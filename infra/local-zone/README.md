@@ -47,7 +47,8 @@ contract to the 29 current substitution names listed above. The
 ## Cluster module
 
 The site adapter invokes `main.bicep` at resource-group scope. All parameters
-are required except `policyExcludedNamespaces`, whose default is
+are required except `dataCollectionEndpointId`, which defaults to empty, and
+`policyExcludedNamespaces`, whose default is
 `kube-system`, `gatekeeper-system`, `azure-arc`,
 `azure-extensions-usage-system` and `flux-system`.
 
@@ -61,6 +62,7 @@ are required except `policyExcludedNamespaces`, whose default is
 | `extraNamespaceVariables` | Optional post-build variables keyed by on-demand namespace releases. The cloud site supplies `tier-a-tests` only while `/azure tier-a-test` runs; the default is empty. |
 | `containerLogNamespaces` | Namespaces whose `ContainerLogV2` records are collected. An empty list collects no container logs. |
 | `logAnalyticsWorkspaceId` | Resource ID of the Log Analytics workspace. |
+| `dataCollectionEndpointId` | Optional resource ID of the data collection endpoint used by the cluster monitoring agent to retrieve its configuration over private link. Defaults to empty for Azure Local sites. |
 | `fluxExtensionVersion`, `policyExtensionVersion`, `monitorExtensionVersion` | Pinned extension versions. Minor auto-upgrade is disabled. An empty `monitorExtensionVersion` lets the Azure Monitor extension follow the stable release train with minor upgrades until a site reports the published version to pin with `/azure extension-versions <run>`. |
 | `tags` | Tags passed to resources that support tags. |
 | `policyExcludedNamespaces` | Optional exclusions for the approved-registry assignment. |
@@ -119,6 +121,10 @@ workspace. A DCR transformation filters only the `ContainerLogV2` stream to
 the namespaces in `containerLogNamespaces`. When the list is empty, the rule
 omits the `ContainerLogV2` stream entirely. The namespace filter is not applied
 to inventory or metrics.
+When `dataCollectionEndpointId` is set, the rule uses that endpoint and a
+`configurationAccessEndpoint` association lets the cluster monitoring agent
+retrieve its configuration through the Azure Monitor private link scope. The
+empty default leaves Azure Local site templates unchanged.
 For Tier A, the cloud site creates a namespace-scoped release for
 `tier-a-tests` only during `/azure tier-a-test`. The job writes only
 content-free result lines.

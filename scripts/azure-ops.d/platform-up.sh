@@ -174,6 +174,7 @@ main() {
   principal_id="$(pipeline_principal_id)"
   ensure_role "$principal_id" "$group_id" "Azure Deployment Stack Owner"
   ensure_role "$principal_id" "$group_id" "Resource Policy Contributor"
+  ensure_role "$principal_id" "$group_id" "Monitoring Data Reader"
 
   generation="$(cp_generation cp-platform "$RG_PLATFORM")"
   [[ "$generation" =~ ^g[0-9a-f]{6}$ ]] || cp_fail "The platform generation is invalid."

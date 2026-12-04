@@ -16,6 +16,7 @@ param privateEndpointPrefix = readEnvironmentVariable('CP_PRIVATE_ENDPOINT_PREFI
 param keyVaultId = readEnvironmentVariable('CP_KEY_VAULT_ID', '')
 param keyVaultName = readEnvironmentVariable('CP_KEY_VAULT_NAME', '')
 param logAnalyticsWorkspaceId = readEnvironmentVariable('CP_LOG_ANALYTICS_WORKSPACE_ID', '')
+param dataCollectionEndpointId = readEnvironmentVariable('CP_DATA_COLLECTION_ENDPOINT_ID', '')
 param serviceBusHost = readEnvironmentVariable('CP_SERVICE_BUS_HOST', '')
 param queueIds = json(readEnvironmentVariable('CP_QUEUE_IDS', '{}'))
 param registryId = readEnvironmentVariable('CP_REGISTRY_ID', '')
