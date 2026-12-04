@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -15,8 +16,9 @@ from critical_path.decision_log.digests import FileDigestStore, generate_digest
 from critical_path.decision_log.verification import VerificationResult, store_result, verify
 
 
-def run(cursor: Any, store: FileDigestStore, clock: Clock) -> tuple[VerificationResult, int]:
-    """Generate and verify ledger digests and persist the result for section 6.3."""
+def _verify_and_store(
+    cursor: Any, store: FileDigestStore, clock: Clock
+) -> tuple[VerificationResult, int]:
     failures: list[str] = []
     try:
         digest = generate_digest(cursor)
@@ -62,6 +64,24 @@ def run(cursor: Any, store: FileDigestStore, clock: Clock) -> tuple[Verification
     return result, digest_count
 
 
+def run(cursor: Any, store: FileDigestStore, clock: Clock) -> tuple[VerificationResult, int]:
+    """Serialise digest generation and verification across jobs for section 6.3."""
+    row = cursor.execute(
+        "DECLARE @result int; "
+        "EXEC @result = sys.sp_getapplock @Resource = N'ledger-verification', "
+        "@LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 600000; "
+        "SELECT @result"
+    ).fetchone()
+    if row is None or row[0] not in (0, 1):
+        raise RuntimeError("Ledger verification lock unavailable")
+    try:
+        return _verify_and_store(cursor, store, clock)
+    finally:
+        cursor.execute(
+            "EXEC sys.sp_releaseapplock @Resource = N'ledger-verification', @LockOwner = N'Session'"
+        )
+
+
 def main() -> int:
     """Run section 6.3 verification with content-free output."""
     try:
@@ -94,7 +114,8 @@ def main() -> int:
         )
         return 0 if result.passed else 1
     finally:
-        connection.close()
+        with suppress(Exception):
+            connection.close()
 
 
 if __name__ == "__main__":

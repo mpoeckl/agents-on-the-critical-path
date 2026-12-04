@@ -95,6 +95,36 @@ if [ -z "$found" ]; then
     login_args+=("--from-file=$unit=$work/login-$unit")
   done
   k3s kubectl -n local-data create secret generic unit-logins "${login_args[@]}"
+else
+  k3s kubectl -n local-data get secret unit-logins -o json >"$work/secret.json"
+  has_verifier="$(python3 - "$work/secret.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    data = json.load(source)["data"]
+if not isinstance(data, dict):
+    raise ValueError("invalid secret")
+print("yes" if "log-verifier" in data else "no")
+PY
+  )"
+  if [ "$has_verifier" = no ]; then
+    found="$(secret_exists decision-service ledger-verification-database)"
+    [ -z "$found" ]
+    new_password "$work/login-log-verifier"
+    python3 - "$work/login-log-verifier" "$work/login-patch.json" <<'PY'
+import base64
+import json
+import sys
+with open(sys.argv[1], "rb") as source:
+    value = base64.b64encode(source.read()).decode("ascii")
+with open(sys.argv[2], "w", encoding="utf-8") as target:
+    json.dump({"data": {"log-verifier": value}}, target)
+PY
+    k3s kubectl -n local-data patch secret unit-logins --type merge \
+      --patch-file "$work/login-patch.json"
+    rm -f "$work/login-patch.json"
+  fi
+  rm -f "$work/secret.json"
 fi
 
 for unit in "${units[@]}"; do

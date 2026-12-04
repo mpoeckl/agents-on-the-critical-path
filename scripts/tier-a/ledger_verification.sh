@@ -11,13 +11,13 @@ if [[ $# != 1 || ! "$1" =~ ^[a-z0-9]{1,20}$ ]]; then
 fi
 
 name="ledger-verification-$1"
-if ! k3s kubectl -n decision-service create job "$name" \
+if ! timeout 30s k3s kubectl -n decision-service create job "$name" \
   --from=cronjob/ledger-verification >/dev/null 2>&1; then
   printf '%s\n' '{"job":"failed","result":null}'
   exit 1
 fi
 cleanup() {
-  k3s kubectl -n decision-service delete job "$name" --ignore-not-found \
+  timeout 30s k3s kubectl -n decision-service delete job "$name" --ignore-not-found \
     --wait=false >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -44,7 +44,8 @@ for ((attempt=0; attempt<120 && SECONDS<600; attempt++)); do
   fi
 done
 
-logs="$(k3s kubectl -n decision-service logs "job/$name" -c ledger-verification 2>/dev/null || true)"
+logs="$(timeout 30s k3s kubectl -n decision-service logs "job/$name" \
+  -c ledger-verification 2>/dev/null || true)"
 python3 - "$state" "$logs" <<'PY'
 import json
 import sys

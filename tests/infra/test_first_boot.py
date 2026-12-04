@@ -332,6 +332,13 @@ else:
             assert file.stat().st_mode & 0o777 == 0o600
             data[key] = base64.b64encode(file.read_bytes()).decode()
         path.write_text(json.dumps({"data": data}))
+    elif command == "patch":
+        assert args[:2] == ["secret", "unit-logins"]
+        path = state_dir / (namespace + "_unit-logins")
+        patch = json.loads(pathlib.Path(args[args.index("--patch-file") + 1]).read_text())
+        secret = json.loads(path.read_text())
+        secret["data"].update(patch["data"])
+        path.write_text(json.dumps(secret))
     else: raise ValueError(command)
 """,
         encoding="utf-8",
@@ -352,6 +359,26 @@ def run_secrets(work: Path, env: dict[str, str]) -> subprocess.CompletedProcess[
         text=True,
         capture_output=True,
     )
+
+
+def test_site_secrets_add_verifier_to_existing_logins(
+    secret_node: tuple[Path, Path, dict[str, str]],
+) -> None:
+    _, work, env = secret_node
+    assert run_secrets(work, env).returncode == 0
+    state = Path(env["FAKE_STATE"])
+    path = state / "local-data_unit-logins"
+    secret = json.loads(path.read_text())
+    del secret["data"]["log-verifier"]
+    path.write_text(json.dumps(secret))
+    (state / "decision-service_ledger-verification-database").unlink()
+    assert run_secrets(work, env).returncode == 0
+    updated = json.loads(path.read_text())["data"]
+    assert {key: value for key, value in updated.items() if key != "log-verifier"} == secret["data"]
+    assert "log-verifier" in updated
+    assert (state / "decision-service_ledger-verification-database").exists()
+    assert run_secrets(work, env).returncode == 0
+    assert json.loads(path.read_text())["data"] == updated
 
 
 def test_site_secrets_create_and_resume_without_regenerating(
