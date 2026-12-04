@@ -41,7 +41,7 @@ def _validate_pattern(pattern: str) -> None:
         raise ValueError(f"Pattern is not compatible with Go RE2: {pattern}") from None
 
 
-def _invalid(path: str, rule: Mapping[str, Any]) -> str:
+def _invalid(path: str, rule: Mapping[str, Any], present: str) -> str:
     kind = rule["type"]
     if kind == "string":
         conditions = [f"not IsString({path})"]
@@ -58,28 +58,45 @@ def _invalid(path: str, rule: Mapping[str, Any]) -> str:
         conditions.append(f"{path} > {rule.get('maximum', 1.7976931348623157e308)}")
         if kind == "number":
             conditions.append(f"{path} != {path}")
-    return f"{path} != nil and ({' or '.join(conditions)})"
+    return f"{present} and ({' or '.join(conditions)})"
 
 
 def _mark_map(context: str, path: str, allowlist: Allowlist) -> list[str]:
     marker = f'{context}.attributes["cp.telemetry.violation"]'
     cache = f'{context}.cache["keys"]'
+    invalid_point = (
+        f'{context}.attributes["cp.telemetry.invalid_attributes"]'
+        if context == "datapoint" and path == "datapoint.attributes"
+        else None
+    )
     statements = [
         f"set({cache}, {path})",
         f"keep_keys({cache}, {_values(allowlist.attributes)})",
         f"set({marker}, true) where Len({cache}) != Len({path})",
     ]
+    if invalid_point:
+        statements.append(f"set({invalid_point}, true) where Len({cache}) != Len({path})")
     for name, rule in sorted(allowlist.attributes.items()):
         field = f"{path}[{_literal(name)}]"
-        statements.append(f"set({marker}, true) where {_invalid(field, rule)}")
+        present = f"ContainsValue(Keys({path}), {_literal(name)})"
+        invalid = _invalid(field, rule, present)
+        statements.append(f"set({marker}, true) where {invalid}")
+        if invalid_point:
+            statements.append(f"set({invalid_point}, true) where {invalid}")
     return statements
 
 
-def _clean_map(path: str, allowlist: Allowlist) -> list[str]:
-    result = [f"keep_keys({path}, {_values(allowlist.attributes)})"]
+def _clean_map(path: str, allowlist: Allowlist, *, preserve_invalid: bool = False) -> list[str]:
+    names = list(allowlist.attributes)
+    if preserve_invalid:
+        names.append("cp.telemetry.invalid_attributes")
+    result = [f"keep_keys({path}, {_values(names)})"]
     for name, rule in sorted(allowlist.attributes.items()):
         field = f"{path}[{_literal(name)}]"
-        result.append(f"delete_key({path}, {_literal(name)}) where {_invalid(field, rule)}")
+        present = f"ContainsValue(Keys({path}), {_literal(name)})"
+        result.append(
+            f"delete_key({path}, {_literal(name)}) where {_invalid(field, rule, present)}"
+        )
     return result
 
 
@@ -143,7 +160,9 @@ def render(allowlist: Allowlist) -> dict[str, Any]:
         statements += [f"set({marker}, true) where {condition}" for condition in shared + extra]
         mark[f"{signal}_statements"] = [_group(context, statements)]
 
-        cleaning = _clean_map(f"{context}.attributes", allowlist)
+        cleaning = _clean_map(
+            f"{context}.attributes", allowlist, preserve_invalid=context == "datapoint"
+        )
         cleaning += _clean_map("resource.attributes", allowlist)
         cleaning += [
             'set(instrumentation_scope.name, "critical_path")',
@@ -188,11 +207,16 @@ def render(allowlist: Allowlist) -> dict[str, Any]:
             ),
         ]
     event_mark = _mark_map("spanevent", "spanevent.attributes", allowlist)
+    event_mark += _mark_map("spanevent", "resource.attributes", allowlist)
     event_mark += [
         'set(spanevent.attributes["cp.telemetry.violation"], true) where '
         + _not_in("spanevent.name", allowlist.event_names),
         'set(spanevent.attributes["cp.telemetry.violation"], true) '
         'where spanevent.name == "exception" and Len(spanevent.attributes) != 0',
+    ]
+    event_mark += [
+        f'set(spanevent.attributes["cp.telemetry.violation"], true) where {condition}'
+        for condition in shared
     ]
     mark["trace_statements"].append(_group("spanevent", event_mark))
     event_clean = [
@@ -264,7 +288,10 @@ def render(allowlist: Allowlist) -> dict[str, Any]:
             "filter/allowlist": {
                 "error_mode": "propagate",
                 "trace_conditions": [_not_in("spanevent.name", allowlist.event_names)],
-                "metric_conditions": [_not_in("metric.name", allowlist.metric_names)],
+                "metric_conditions": [
+                    _not_in("metric.name", allowlist.metric_names),
+                    'datapoint.attributes["cp.telemetry.invalid_attributes"] == true',
+                ],
             },
             "transform/dropped": {
                 "error_mode": "propagate",

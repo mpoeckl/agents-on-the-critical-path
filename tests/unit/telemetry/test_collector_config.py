@@ -104,3 +104,5 @@ def test_zone_contract() -> None:
     zone["service"]["pipelines"]["traces/export"]["receivers"] = ["otlp"]
     zone["processors"] = {"transform/allowlist": {}}
     assert len(check_zone_file(zone)) == 2
+    actual = yaml.safe_load((ROOT / "deploy/inner-loop/collector.yaml").read_text(encoding="utf-8"))
+    assert check_zone_file(actual) == []
