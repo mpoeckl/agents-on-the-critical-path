@@ -73,6 +73,11 @@ PRIVATE_CIDRS = {
 }
 
 
+def _quoted(name: str) -> str:
+    """Return a site value written between two ``SITE_QUOTE`` variables."""
+    return "${SITE_QUOTE}${" + name + "}${SITE_QUOTE}"
+
+
 def _render(kustomize: str) -> list[dict[str, Any]]:
     result = subprocess.run(  # noqa: S603
         [kustomize, "build", "--load-restrictor", "LoadRestrictionsNone", str(OVERLAY)],
@@ -122,7 +127,7 @@ def test_gpu_overlay_keeps_cpu_workloads_and_uses_a_node_local_gpu_claim(
     pod = gpu_resources[("Deployment", "model-reasoning")]["spec"]["template"]["spec"]
     cpu_pod = cpu_resources[("Deployment", "model-reasoning")]["spec"]["template"]["spec"]
     assert pod["runtimeClassName"] == "nvidia"
-    selector = {"${SITE_NODE_POOL_LABELS_GPU_KEY}": "${SITE_NODE_POOL_LABELS_GPU_VALUE}"}
+    selector = {"${SITE_NODE_POOL_LABELS_GPU_KEY}": _quoted("SITE_NODE_POOL_LABELS_GPU_VALUE")}
     toleration = {
         "key": "nvidia.com/gpu",
         "operator": "Equal",
@@ -270,9 +275,9 @@ def test_pods_use_restricted_security_and_only_pinned_approved_images(
     assert fetch_pod["serviceAccountName"] == "default"
     assert fetch_pod["automountServiceAccountToken"] is False
     assert fetch_pod["containers"][0]["env"] == [
-        {"name": "HTTPS_PROXY", "value": "${SITE_EGRESS_PROXY}"},
-        {"name": "HTTP_PROXY", "value": "${SITE_EGRESS_PROXY}"},
-        {"name": "NO_PROXY", "value": "${SITE_EGRESS_NO_PROXY}"},
+        {"name": "HTTPS_PROXY", "value": _quoted("SITE_EGRESS_PROXY")},
+        {"name": "HTTP_PROXY", "value": _quoted("SITE_EGRESS_PROXY")},
+        {"name": "NO_PROXY", "value": _quoted("SITE_EGRESS_NO_PROXY")},
     ]
 
 
@@ -486,6 +491,7 @@ def test_pinned_model_manifest_and_disabled_substitution(rendered: list[dict[str
         "SITE_EGRESS_NO_PROXY",
         "SITE_NODE_POOL_LABELS_APP_KEY",
         "SITE_NODE_POOL_LABELS_APP_VALUE",
+        "SITE_QUOTE",
     }
 
 
