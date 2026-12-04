@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -22,6 +23,11 @@ case "$args" in
     cat "${FAKE_FLUX_DIR:-/nonexistent}/helmreleases.json" 2>/dev/null || exit 1 ;;
   *"get kustomizations.kustomize.toolkit.fluxcd.io -A -o json"*)
     cat "${FAKE_FLUX_DIR:-/nonexistent}/kustomizations.json" 2>/dev/null || exit 1 ;;
+  *"get deployment source-controller -n flux-system -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/source-controller.json" 2>/dev/null || exit 1 ;;
+  *"get secret "*" -o json"*)
+    set -- $args
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/secret-$6-$4.json" 2>/dev/null || exit 1 ;;
   *"get pods -n decision-service -o go-template"*)
     printf 'decision-service-7c9f8d6b5d-x2k4p decision-service false 2\n' ;;
   *"get pods -n decision-service -o jsonpath"*)
@@ -205,6 +211,116 @@ def test_node_logs_show_application_namespaces_before_extension_namespaces(
     assert len(output.encode()) < 4096
 
 
+FAKE_CURL = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CURL_LOG"
+cat >> "$CURL_CONFIG_LOG"
+url="${!#}"
+case "$url" in
+  *"/oauth2/token?"*)
+    printf '{"access_token": "eyJregistrytoken.payload.signature"}' ;;
+  *"/releases/platform/manifests/sha256-"*".sig")
+    printf '200' ;;
+  *"/manifests/sha256-"*".sig")
+    printf '404' ;;
+  *"/releases/platform/referrers/sha256:"*)
+    printf '{"manifests": [{"artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"}]}'
+    printf '\n200' ;;
+  *"/referrers/sha256:"*)
+    printf '{"manifests": []}\n200' ;;
+  *)
+    exit 7 ;;
+esac
+"""
+PEM = (
+    b"-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEexample\n"
+    b"-----END PUBLIC KEY-----\n"
+)
+
+
+def _encoded(value: bytes) -> str:
+    return base64.b64encode(value).decode()
+
+
+def _failed_source(namespace: str, name: str, repository: str, digit: str) -> dict[str, object]:
+    return {
+        "kind": "OCIRepository",
+        "metadata": {"namespace": namespace, "name": name},
+        "spec": {
+            "url": f"oci://registry.example/releases/{repository}",
+            "ref": {"digest": "sha256:" + digit * 64},
+            "secretRef": {"name": "registry-pull"},
+            "verify": {"provider": "cosign", "secretRef": {"name": f"{name}-cosign"}},
+        },
+        "status": {
+            "conditions": [{"type": "Ready", "status": "False", "reason": "VerificationError"}]
+        },
+    }
+
+
+def test_node_verify_reports_key_formats_and_registry_signatures(tmp_path: Path) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    sources = [
+        _failed_source("flux-system", "platform", "platform", "a"),
+        _failed_source("decision-service", "release-decision-service", "local-zone", "b"),
+        _failed_source("workflow-host", "release-workflow-host", "local-zone", "b"),
+        _flux_object("OCIRepository", "kyverno", "kyverno", {"status": "True"}),
+    ]
+    (flux / "ocirepositories.json").write_text(json.dumps({"items": sources}), encoding="utf-8")
+    controller = {
+        "spec": {
+            "template": {
+                "spec": {"containers": [{"image": "registry.example/source-controller:v1.7.3"}]}
+            }
+        }
+    }
+    (flux / "source-controller.json").write_text(json.dumps(controller), encoding="utf-8")
+    pull = {"auths": {"registry.example": {"auth": _encoded(b"site-pull:pull-password")}}}
+    keys = {
+        "flux-system-platform-cosign": _encoded(PEM),
+        "decision-service-release-decision-service-cosign": _encoded(_encoded(PEM).encode()),
+        "workflow-host-release-workflow-host-cosign": _encoded(PEM),
+    }
+    for name, value in keys.items():
+        secret = {"data": {"cosign.pub": value}}
+        (flux / f"secret-{name}.json").write_text(json.dumps(secret), encoding="utf-8")
+    for namespace in ("flux-system", "decision-service", "workflow-host"):
+        secret = {"data": {".dockerconfigjson": _encoded(json.dumps(pull).encode())}}
+        (flux / f"secret-{namespace}-registry-pull.json").write_text(
+            json.dumps(secret), encoding="utf-8"
+        )
+    curl = tmp_path / "curl"
+    curl.write_text(FAKE_CURL, encoding="utf-8")
+    curl.chmod(0o755)
+    env = {
+        **_node_environment(tmp_path),
+        "FAKE_FLUX_DIR": str(flux),
+        "CURL_LOG": str(tmp_path / "curl.log"),
+        "CURL_CONFIG_LOG": str(tmp_path / "curl-config.log"),
+    }
+    output = _node_script("_site-node-verify.sh", env)
+    assert output.splitlines() == [
+        "source-controller v1.7.3",
+        "verification key cosign.pub base64-encoded-pem in 1 source(s)",
+        "verification key cosign.pub pem in 2 source(s)",
+        "releases/local-zone@sha256:bbbbbbbbbbbb classic signature=404 referrers=0 types=",
+        "releases/platform@sha256:aaaaaaaaaaaa classic signature=200 referrers=1 "
+        "types=application/vnd.dev.sigstore.bundle.v0.3+json",
+    ]
+    arguments = (tmp_path / "curl.log").read_text(encoding="utf-8")
+    assert arguments.count("/oauth2/token?") == 2
+    assert "pull-password" not in arguments and "eyJregistrytoken" not in arguments
+    assert "pull-password" in (tmp_path / "curl-config.log").read_text(encoding="utf-8")
+    for value in ("pull-password", "eyJregistrytoken", "MFkwEwYH"):
+        assert value not in output
+    assert len(output.encode()) < 4096
+
+
+def test_node_verify_reports_when_no_source_failed_verification(tmp_path: Path) -> None:
+    output = _node_script("_site-node-verify.sh", _node_environment(tmp_path))
+    assert output.strip() == "no source failed signature verification"
+
+
 def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Path) -> None:
     message = "Enable succeeded: \n[stdout]\ncontainers not ready or restarted:\nline\n\n[stderr]\n"
     response = {"value": [{"code": "ProvisioningState/succeeded", "message": message}]}
@@ -241,11 +357,13 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
     assert "Node states:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node logs:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node flux:\ncontainers not ready or restarted:\nline" in result.stdout
+    assert "Node verify:\ncontainers not ready or restarted:\nline" in result.stdout
     calls = (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 3
+    assert len(calls) == 4
     assert all("--command-id RunShellScript" in call for call in calls)
     assert any("_site-node-states.sh" in call for call in calls)
     assert any("_site-node-flux.sh" in call for call in calls)
+    assert any("_site-node-verify.sh" in call for call in calls)
     assert any("_site-node-logs.sh" in call for call in calls)
 
 
