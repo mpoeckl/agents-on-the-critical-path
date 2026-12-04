@@ -5,6 +5,9 @@ verification reader Auditor. Each person in a run has a distinct subject, so
 the approver is never the requester.
 """
 
+import argparse
+import os
+import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -53,3 +56,65 @@ def mint_user_token(
         algorithm="RS256",
         headers={"kid": (key_dir / "kid").read_text(encoding="utf-8").strip()},
     )
+
+
+def write_user_token(
+    *,
+    role: str,
+    unit: str,
+    clearance: str,
+    output: Path,
+    key_dir: Path,
+) -> None:
+    """Write a private Tier A test token under sections 9.2 and 12.5."""
+    if role not in {"HelloApprover", "HelloCommitter", "Auditor"} or not unit:
+        raise ValueError("Invalid test user token configuration")
+    token = mint_user_token(
+        key_dir,
+        subject=new_subject(),
+        roles=[role],
+        unit=unit,
+        clearance=clearance,
+    )
+    descriptor = os.open(
+        output,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o400,
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="ascii") as stream:
+            stream.write(token)
+            stream.write("\n")
+    except Exception:
+        output.unlink(missing_ok=True)
+        raise
+
+
+def main(arguments: Sequence[str] | None = None) -> int:
+    """Mint one scoped token without exposing it under sections 9.2 and 12.5."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--role", required=True)
+    parser.add_argument("--unit", required=True)
+    parser.add_argument("--clearance", required=True)
+    parser.add_argument("--out", required=True, type=Path)
+    supplied = sys.argv[1:] if arguments is None else list(arguments)
+    options = parser.parse_args(supplied)
+    key_dir = Path(
+        os.environ.get("TIER_A_USER_TOKEN_KEY_DIR", "/var/run/secrets/tier-a-user-token-signing")
+    )
+    try:
+        write_user_token(
+            role=options.role,
+            unit=options.unit,
+            clearance=options.clearance,
+            output=options.out,
+            key_dir=key_dir,
+        )
+    except (OSError, ValueError):
+        print("Token could not be created.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

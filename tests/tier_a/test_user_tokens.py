@@ -14,7 +14,13 @@ from critical_path.security.user_tokens import (
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from tests.tier_a.user_tokens import AUDIENCE, ISSUER, mint_user_token, new_subject
+from tests.tier_a.user_tokens import (
+    AUDIENCE,
+    ISSUER,
+    main,
+    mint_user_token,
+    new_subject,
+)
 
 
 def test_minted_token_validates_with_scope(tmp_path: Path) -> None:
@@ -82,3 +88,63 @@ def test_missing_key_fails_without_output(
             tmp_path, subject="person", roles=["HelloApprover"], unit="a", clearance="DC1"
         )
     assert capsys.readouterr() == ("", "")
+
+
+def test_cli_writes_a_private_token_without_printing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    (tmp_path / "private.pem").write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    (tmp_path / "kid").write_text("site-key")
+    output = tmp_path / "token"
+    monkeypatch.setenv("TIER_A_USER_TOKEN_KEY_DIR", str(tmp_path))
+
+    assert (
+        main(
+            [
+                "--role",
+                "HelloCommitter",
+                "--unit",
+                "sample",
+                "--clearance",
+                "DC1",
+                "--out",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    assert output.stat().st_mode & 0o777 == 0o400
+    assert output.read_text(encoding="ascii").count(".") == 2
+    assert capsys.readouterr() == ("", "")
+
+
+def test_cli_refuses_existing_token_path_without_overwriting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "token").write_text("existing")
+    monkeypatch.setenv("TIER_A_USER_TOKEN_KEY_DIR", str(tmp_path))
+
+    assert (
+        main(
+            [
+                "--role",
+                "HelloCommitter",
+                "--unit",
+                "sample",
+                "--clearance",
+                "DC1",
+                "--out",
+                str(tmp_path / "token"),
+            ]
+        )
+        == 1
+    )
+    assert (tmp_path / "token").read_text() == "existing"
+    assert "existing" not in capsys.readouterr().out
