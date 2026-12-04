@@ -448,4 +448,5 @@ def test_stack_up_passes_deny_mode_and_excluded_actions(
         "Microsoft.Network/virtualNetworks/write",
         "Microsoft.Network/networkSecurityGroups/write",
     ]
+    assert args[args.index("--output", args.index("create")) + 1] == "none"
     assert "layer=platform" in args

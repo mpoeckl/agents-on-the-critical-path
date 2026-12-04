@@ -382,6 +382,32 @@ site_flux_compliant() {
   jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null
 }
 
+# Ends the Flux wait of site-up: succeeds when every Flux configuration is Compliant. A source
+# that keeps failing signature verification does not recover without a new release or key, so
+# after SITE_VERIFICATION_GRACE seconds (600 by default) of such errors the wait also ends, with
+# SITE_FLUX_VERIFICATION_FAILED set to true.
+site_flux_settled() {
+  local configurations
+  configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
+  if jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null; then
+    return 0
+  fi
+  if jq -e '[.[] | .statuses[]? | select(.kind == "OCIRepository") | .statusConditions[]?
+    | select(.type == "Ready" and .reason == "VerificationError")] | length > 0' \
+    <<<"$configurations" >/dev/null; then
+    SITE_VERIFICATION_SINCE="${SITE_VERIFICATION_SINCE:-$SECONDS}"
+    if (( SECONDS - SITE_VERIFICATION_SINCE >= ${SITE_VERIFICATION_GRACE:-600} )); then
+      # shellcheck disable=SC2034
+      SITE_FLUX_VERIFICATION_FAILED=true
+      return 0
+    fi
+  else
+    SITE_VERIFICATION_SINCE=""
+  fi
+  return 1
+}
+
 site_report_failure() {
   local stack_state cluster_state vm_name serial flux name state
   echo "Failed phase: ${SITE_PHASE:-unknown}"
