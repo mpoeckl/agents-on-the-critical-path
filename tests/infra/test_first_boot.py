@@ -419,7 +419,8 @@ def test_site_secrets_create_and_resume_without_regenerating(
             secret = json.loads((state / secret_name).read_text())["data"]
             connection = base64.b64decode(secret["connection-string"]).decode()
             assert connection == (
-                f"Server={SETTINGS['SITE_SQL_ENDPOINT']};Database=critical_path;UID={unit};"
+                f"Server={SETTINGS['SITE_SQL_ENDPOINT']};Database=critical_path;"
+                + f"UID={unit}-login;"
                 + "P"
                 + "WD="
                 + password

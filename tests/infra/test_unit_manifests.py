@@ -522,8 +522,12 @@ def test_cloud_database_and_provisioning(rendered: dict[str, list[dict[str, Any]
         for item in job_pod["containers"][0]["volumeMounts"]
     )
     migrations = "\n".join(file.read_text() for file in (ROOT / "db/local").glob("*.sql"))
+    # A database user cannot share its name with a role, and every role holds a unit name.
+    roles = set(re.findall(r"CREATE ROLE \[([^\]]+)\]", migrations))
+    assert {unit.unit for unit in spec.units} <= roles
     for unit in spec.units:
-        assert unit.principal.name == unit.unit
+        assert unit.principal.name == f"{unit.unit}-login"
+        assert unit.principal.name not in roles
         assert unit.principal.password_file == Path("/var/run/secrets/unit-logins") / unit.unit
         assert unit.writes_audit == bool(
             re.search(
