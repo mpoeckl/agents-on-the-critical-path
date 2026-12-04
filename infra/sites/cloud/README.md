@@ -118,6 +118,8 @@ identifiers.
 
 Tier A tests assume exclusive use: Azure operations run one at a time, each
 site belongs to one run, and only test commands use the partner path.
+The link-loss idle check is a sanity check scoped to the `sample` unit, which
+contains the prepared record and Tier A cases. It does not prove exclusivity.
 
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
