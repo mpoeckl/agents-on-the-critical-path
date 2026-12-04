@@ -190,6 +190,51 @@ def test_node_flux_lists_objects_that_are_not_ready_with_masked_messages(tmp_pat
     assert len(output.encode()) < 4096
 
 
+def test_node_flux_shows_own_failures_first_with_longer_messages(tmp_path: Path) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    waiting = [
+        _flux_object(
+            "Kustomization",
+            f"unit-{index}",
+            f"release-unit-{index}-workload",
+            {
+                "status": "False",
+                "reason": "HealthCheckFailed",
+                "message": "health check failed " + "stalled resources " * 40,
+            },
+        )
+        for index in range(10)
+    ]
+    failed = _flux_object(
+        "Kustomization",
+        "flux-system",
+        "platform-policies",
+        {
+            "status": "False",
+            "reason": "ReconciliationFailed",
+            "message": "dry-run failed: " + "denied by the policy webhook " * 12 + "end of message",
+        },
+    )
+    for name, items in {
+        "ocirepositories": [],
+        "helmreleases": [],
+        "kustomizations": [*waiting, failed],
+    }.items():
+        (flux / f"{name}.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+    env = {**_node_environment(tmp_path), "FAKE_FLUX_DIR": str(flux)}
+    output = _node_script("_site-node-flux.sh", env)
+    lines = output.splitlines()
+    assert lines[0].startswith(
+        "flux-system Kustomization/platform-policies ready=False reason=ReconciliationFailed"
+    )
+    assert lines[0].endswith("end of message")
+    assert len(lines[0]) > 260
+    assert all("reason=HealthCheckFailed" in line for line in lines[1:])
+    assert all(len(line) <= 600 for line in lines)
+    assert len(output.encode()) < 4096
+
+
 def test_node_flux_reports_when_every_object_is_ready(tmp_path: Path) -> None:
     output = _node_script("_site-node-flux.sh", _node_environment(tmp_path))
     assert output.strip() == "every Flux object is ready"
