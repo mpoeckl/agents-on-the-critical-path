@@ -32,6 +32,27 @@ there is no implicit authorisation for supplied routers. Register each reviewed
 route template and its HTTP span name in `config/telemetry/allowlist.yaml` when
 adding a route, or the telemetry filter replaces or drops them.
 
+## Telemetry
+
+The collector configuration is generated from the same allowlist as the service
+filter. After changing the allowlist, run:
+
+```bash
+uv run python -m critical_path.telemetry.collector --allowlist config/telemetry/allowlist.yaml --output config/telemetry/collector.yaml
+```
+
+Add `--check` to check the committed file without changing it. Patterns use a
+conservative subset of Python and Go RE2 syntax. The collector removes span links
+because its transform processor cannot filter individual links.
+
+Each zone supplies a second collector configuration. It defines only
+`service.extensions`, extensions, processors and exporters, and the
+`traces/export`, `logs/export` and `metrics/export` pipelines. These pipelines
+receive from `forward/traces-export`, `forward/logs-export` and
+`forward/metrics-export`, respectively. A zone may also configure
+`receivers.otlp.protocols.http.tls`. It must not redefine any other generated
+component. `check_zone_file` checks this contract.
+
 ## Configuration
 
 `critical_path.core.configuration` loads configuration YAML with strict parsing
