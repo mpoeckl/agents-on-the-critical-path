@@ -46,7 +46,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_SQL_SERVER_PREFIX}
+            cidr: "${SITE_SQL_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 1433
@@ -63,7 +63,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_SQL_SERVER_PREFIX}
+            cidr: "${SITE_SQL_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 1433
@@ -80,7 +80,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_SQL_SERVER_PREFIX}
+            cidr: "${SITE_SQL_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 1433
@@ -97,7 +97,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_SQL_SERVER_PREFIX}
+            cidr: "${SITE_SQL_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 1433
@@ -114,7 +114,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_SQL_SERVER_PREFIX}
+            cidr: "${SITE_SQL_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 1433
@@ -131,7 +131,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_SQL_SERVER_PREFIX}
+            cidr: "${SITE_SQL_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 1433
@@ -148,7 +148,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_SQL_SERVER_PREFIX}
+            cidr: "${SITE_SQL_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 1433
@@ -165,7 +165,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_SQL_SERVER_PREFIX}
+            cidr: "${SITE_SQL_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 1433
@@ -183,7 +183,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: ${SITE_MODEL_SERVING_NAMESPACE}
+              kubernetes.io/metadata.name: "${SITE_MODEL_SERVING_NAMESPACE}"
       ports:
         - protocol: TCP
           port: 443
@@ -201,7 +201,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: ${SITE_MODEL_SERVING_NAMESPACE}
+              kubernetes.io/metadata.name: "${SITE_MODEL_SERVING_NAMESPACE}"
       ports:
         - protocol: TCP
           port: 443
@@ -219,7 +219,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: ${SITE_MODEL_SERVING_NAMESPACE}
+              kubernetes.io/metadata.name: "${SITE_MODEL_SERVING_NAMESPACE}"
       ports:
         - protocol: TCP
           port: 443

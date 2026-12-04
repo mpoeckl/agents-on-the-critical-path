@@ -47,7 +47,7 @@ spec:
       imagePullSecrets:
       - name: registry-pull
       nodeSelector:
-        ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: ${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}
+        ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: "${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}"
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -123,7 +123,7 @@ spec:
     spec:
       accessModes:
       - ReadWriteOnce
-      storageClassName: ${SITE_STORAGE_CLASS}
+      storageClassName: "${SITE_STORAGE_CLASS}"
       resources:
         requests:
           storage: 16Gi

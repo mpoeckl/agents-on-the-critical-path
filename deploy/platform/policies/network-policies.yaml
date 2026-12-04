@@ -479,7 +479,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_API_SERVER_PREFIX}
+            cidr: "${SITE_API_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 6443
@@ -496,7 +496,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_API_SERVER_PREFIX}
+            cidr: "${SITE_API_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 6443
@@ -513,7 +513,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_API_SERVER_PREFIX}
+            cidr: "${SITE_API_SERVER_PREFIX}"
       ports:
         - protocol: TCP
           port: 6443
@@ -530,7 +530,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: ${SITE_PRIVATE_ENDPOINT_PREFIX}
+            cidr: "${SITE_PRIVATE_ENDPOINT_PREFIX}"
       ports:
         - protocol: TCP
           port: 5671
