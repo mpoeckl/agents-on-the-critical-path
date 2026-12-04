@@ -151,7 +151,10 @@ Hugging Face into the 8 GiB `model-weights` claim. Its egress is limited to
 TCP 443 on public addresses outside private, shared, link-local and Azure
 platform ranges. The standard-library fetch script honours `HTTPS_PROXY` when
 provided. It verifies each pinned weight SHA-256, records the manifest-entry
-hash, and logs only a content-free status per file. It writes a full-manifest
+hash, and logs only a content-free status per file: its progress every 256 MiB
+and, for a failure, the error class or HTTP status, written at once so that a
+running job shows them. A connection that stalls for 60 seconds fails, so that
+the job retries instead of waiting for its deadline. It writes a full-manifest
 completion marker only after every file is fetched. Before starting, each
 server's init container checks that marker, its manifest-entry hash and pinned
 weight hashes. The vLLM containers run offline after the fetch job completes.
