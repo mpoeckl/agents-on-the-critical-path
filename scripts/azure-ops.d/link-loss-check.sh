@@ -27,7 +27,11 @@ CONFIGURATION_STARTED=false
 CLEANUP_PARAMETERS=""
 SITE_RELEASE_JSON=""
 NODE_TIMEOUT=1200
-RESULT_LINES=""
+NODE_PID=""
+NODE_OUTPUT=""
+PROBE_OUTPUT=""
+FLOW_DEADLINE=0
+CLEANUP_MODE=false
 PARTNER_PRINCIPAL=""
 KEY_VAULT_ID=""
 PARTNER_GATEWAY=""
@@ -35,14 +39,42 @@ PARTITION=""
 APPLICATION=""
 
 node_script() {
-  local response
-  response="$(timeout "$NODE_TIMEOUT" az vm run-command invoke --resource-group "$RG_SITE" \
-    --name "$(site_node_name)" --command-id RunShellScript --scripts "$1" \
-    --output json --only-show-errors 2>/dev/null)" || return 1
-  jq -er '.value | select(type == "array" and length == 1) | .[0] |
+  local response="" line="" read_status=0 fd pid result remaining
+  if [ "$CLEANUP_MODE" = false ] && (( FLOW_DEADLINE > 0 )); then
+    remaining=$((FLOW_DEADLINE - SECONDS))
+    (( remaining > 0 )) || return 1
+    (( NODE_TIMEOUT <= remaining )) || NODE_TIMEOUT=$remaining
+  fi
+  coproc NODE_COMMAND {
+    exec timeout "$NODE_TIMEOUT" az vm run-command invoke --resource-group "$RG_SITE" \
+      --name "$(site_node_name)" --command-id RunShellScript --scripts "$1" \
+      --output json --only-show-errors 2>/dev/null
+  }
+  pid=$NODE_COMMAND_PID
+  NODE_PID=$pid
+  fd=${NODE_COMMAND[0]}
+  while true; do
+    line=""
+    IFS= read -r -t 1 line <&"$fd" || read_status=$?
+    response+="$line"
+    (( ${#response} <= 131072 )) || { kill "$pid" 2>/dev/null || true; wait "$pid" || true; NODE_PID=""; return 1; }
+    if [ "$read_status" -eq 0 ]; then
+      response+=$'\n'
+    elif [ "$read_status" -gt 128 ]; then
+      read_status=0
+      continue
+    else
+      break
+    fi
+  done
+  if ! wait "$pid"; then NODE_PID=""; return 1; fi
+  NODE_PID=""
+  result="$(jq -er '.value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
     capture("(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' \
-    <<<"$response"
+    <<<"$response")" || return 1
+  NODE_OUTPUT="$result"
+  printf '%s\n' "$result"
 }
 
 node_tool() {
@@ -57,35 +89,38 @@ probe() {
   encoded="$(base64 -w0 "$SCRIPT_ROOT/scripts/tier-a/link_loss.sh")"
   printf -v script 'printf %%s %q | base64 -d | bash -s -- probe %q %q %q' \
     "$encoded" "$RUN_ID" "$CP_SERVICE_BUS_HOST" "$SERVICE_BUS_IP"
-  output="$(node_script "$script")" || return 1
+  node_script "$script" >/dev/null || return 1
+  output="$NODE_OUTPUT"
   jq -e --arg run "$RUN_ID" '.action == "probe" and .run == $run and .outcome == "ok" and
     .dns == "match" and (.ports["5671"] == "open" or .ports["5671"] == "blocked") and
     (.time | type == "string" and length > 0)' <<<"$output" >/dev/null || return 1
-  printf '%s\n' "$output"
+  PROBE_OUTPUT="$output"
 }
 
 wait_probe() {
-  local wanted="$1" deadline=$((SECONDS + 180)) remaining output
+  local wanted="$1" limit="${2:-180}" remaining output
+  local deadline=$((SECONDS + limit))
   while (( SECONDS < deadline )); do
     remaining=$((deadline - SECONDS))
     NODE_TIMEOUT=$((remaining < 60 ? remaining : 60))
-    output="$(probe)" || return 1
+    probe || return 1
+    output="$PROBE_OUTPUT"
     if jq -e --arg wanted "$wanted" '.ports["5671"] == $wanted' <<<"$output" >/dev/null; then
-      printf '%s\n' "$output"
       return 0
     fi
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || break
-    sleep "$((remaining < 5 ? remaining : 5))"
+    sleep "$((remaining < 15 ? remaining : 15))"
   done
   return 1
 }
 
 check_cloud_images() {
   local version expected unit revision current
-  version="$(node_script \
-    "k3s kubectl -n release-check get configmap release-marker -o 'jsonpath={.data.version}'")" ||
+  node_script \
+    "k3s kubectl -n release-check get configmap release-marker -o 'jsonpath={.data.version}'" >/dev/null ||
     return 1
+  version="$NODE_OUTPUT"
   [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || return 1
   expected="$(cp_release_images "$version")" || return 1
   for unit in workflow-host exchange-relay notification-service partner-exchange; do
@@ -131,7 +166,8 @@ rule_read() {
 }
 
 rule_set() {
-  local access="$1" destination="$2" deadline=$((SECONDS + 300)) remaining rule attempt=0
+  local access="$1" destination="$2" budget="${3:-300}"
+  local deadline=$((SECONDS + budget)) remaining rule attempt=0
   while (( SECONDS < deadline && attempt < 3 )); do
     attempt=$((attempt + 1))
     remaining=$((deadline - SECONDS))
@@ -178,9 +214,10 @@ sys.exit(not (address.version == 4 and network.version == 4 and address in netwo
 
 phase_start() {
   local phase="$1" budget="${2:-0}" result
-  result="$(node_tool link_loss.sh start "$RUN_ID" "$phase" "$STARTED_AT" "$CLOSED_AT" \
+  node_tool link_loss.sh start "$RUN_ID" "$phase" "$STARTED_AT" "$CLOSED_AT" \
     hello-decision "$DECISION_ID" 300 sample DC2 "$ENDED_AT" "$RECEIVED" 480 \
-    "$budget" "$CORRELATION_ID")" || return 1
+    "$budget" "$CORRELATION_ID" >/dev/null || return 1
+  result="$NODE_OUTPUT"
   jq -e --arg run "$RUN_ID" --arg phase "$phase" \
     '.action == "start" and .run == $run and .phase == $phase and .outcome == "started"' \
     <<<"$result" >/dev/null
@@ -192,7 +229,8 @@ phase_wait() {
   while (( SECONDS - started < limit )); do
     remaining=$((limit - (SECONDS - started)))
     NODE_TIMEOUT=$((remaining < previous_timeout ? remaining : previous_timeout))
-    result="$(node_tool link_loss.sh status "$RUN_ID" "$phase")" || return 1
+    node_tool link_loss.sh status "$RUN_ID" "$phase" >/dev/null || return 1
+    result="$NODE_OUTPUT"
     jq -e --arg run "$RUN_ID" --arg phase "$phase" \
       '.action == "status" and .run == $run and .phase == $phase and .outcome == "ok" and
        (.lines | type == "array")' <<<"$result" >/dev/null || return 1
@@ -211,7 +249,6 @@ phase_wait() {
     if [ "$state" = succeeded ]; then
       jq -e '[.lines[] | select(.step == "phase" and .outcome == "passed")] | length == 1' \
         <<<"$result" >/dev/null || return 1
-      RESULT_LINES="$(jq -c '.lines' <<<"$result")"
       printf '%s: passed\n' "$phase"
       return 0
     fi
@@ -236,11 +273,17 @@ remove_roles() {
 }
 
 cleanup() {
-  local status=$? stop remaining restore_budget
+  local status=$? stop remaining restore_budget quiescent=true
   trap - EXIT HUP INT TERM
   set +e
+  CLEANUP_MODE=true
+  if [ -n "$NODE_PID" ]; then
+    kill "$NODE_PID" 2>/dev/null
+    wait "$NODE_PID" 2>/dev/null
+    NODE_PID=""
+  fi
   if [ "$FAULT_STARTED" = true ]; then
-    if ! rule_set Allow "$RULE_ORIGINAL"; then
+    if ! rule_set Allow "$RULE_ORIGINAL" 120; then
       echo "Failed to restore the kill-switch rule; manual restoration is required." >&2
       status=1
     else
@@ -248,19 +291,22 @@ cleanup() {
     fi
   fi
   if [ "$TOOLS_STARTED" = true ]; then
-    NODE_TIMEOUT=180
-    if ! node_tool link_loss.sh remove "$RUN_ID" >/dev/null; then
+    NODE_TIMEOUT=90
+    if ! node_tool link_loss.sh remove "$RUN_ID" >/dev/null ||
+      ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
+        .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
       echo "Failed to stop link-loss jobs; manual recovery is required." >&2
+      quiescent=false
       status=1
     fi
   fi
-  if [ "$PAUSE_STARTED" = true ]; then
-    stop=$((SECONDS + 480))
-    NODE_TIMEOUT=60
-    restore_budget=300
+  if [ "$PAUSE_STARTED" = true ] && [ "$quiescent" = true ]; then
+    stop=$((SECONDS + 300))
+    NODE_TIMEOUT=45
+    restore_budget=180
     if phase_start restore "$restore_budget"; then
       remaining=$((stop - SECONDS))
-      NODE_TIMEOUT=60
+      NODE_TIMEOUT=45
       if ! phase_wait restore "$remaining"; then
         echo "Intake or decision restoration is unconfirmed; manual recovery is required." >&2
         status=1
@@ -269,21 +315,33 @@ cleanup() {
       echo "Failed to start intake restoration; manual recovery is required." >&2
       status=1
     fi
-  fi
-  if [ "$TOOLS_STARTED" = true ]; then
-    NODE_TIMEOUT=180
-    node_tool link_loss.sh remove "$RUN_ID" >/dev/null || status=1
-    if [ "$COMMITTER_STARTED" = true ]; then
-      node_tool sample_commit.sh remove "$RUN_ID" >/dev/null || status=1
-    fi
-    if [ "$KEYS_STARTED" = true ]; then
-      node_tool user_token_keys.sh remove >/dev/null || status=1
-    fi
-    node_script "rm -rf -- '$REMOTE_DIR'; printf '{\"removed\":true}\\n'" >/dev/null || status=1
+  elif [ "$PAUSE_STARTED" = true ]; then
+    echo "Intake restoration is unsafe while jobs may still be running; manual recovery is required." >&2
+    status=1
   fi
   remove_roles || status=1
+  if [ "$TOOLS_STARTED" = true ]; then
+    NODE_TIMEOUT=60
+    if ! node_tool link_loss.sh remove "$RUN_ID" >/dev/null ||
+      ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
+        .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
+    if [ "$COMMITTER_STARTED" = true ]; then
+      NODE_TIMEOUT=60
+      if ! node_tool sample_commit.sh remove "$RUN_ID" >/dev/null ||
+        ! jq -e '.action == "remove" and .job == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
+    fi
+    if [ "$KEYS_STARTED" = true ]; then
+      NODE_TIMEOUT=60
+      if ! node_tool user_token_keys.sh remove >/dev/null ||
+        ! jq -e '.keys == "removed" and .restarted == true and .ready == true' \
+          <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
+    fi
+    NODE_TIMEOUT=60
+    if ! node_script "rm -rf -- '$REMOTE_DIR'; printf '{\"removed\":true}\\n'" >/dev/null ||
+      ! jq -e '.removed == true' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
+  fi
   if [ "$CONFIGURATION_STARTED" = true ] && [ -n "$CLEANUP_PARAMETERS" ]; then
-    timeout 480 az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
+    timeout 240 az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
       --template-file infra/sites/cloud/main.bicep --parameters "$CLEANUP_PARAMETERS" \
       --action-on-unmanage deleteAll --deny-settings-mode none \
       --tags project=agents-on-the-critical-path layer=site "generation=$CP_GENERATION" \
@@ -340,18 +398,24 @@ prepare_cleanup_parameters() {
 }
 
 partner_submit() {
-  local secret assignment body response
+  local secret assignment assignment_name body response
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
+    assignment_name="$(python3 -c 'from uuid import uuid4; print(uuid4())')" || return 1
+    ROLE_ASSIGNMENT_IDS+=("$KEY_VAULT_ID/secrets/$secret/providers/Microsoft.Authorization/roleAssignments/$assignment_name")
     assignment="$(az role assignment create --assignee-object-id "$PARTNER_PRINCIPAL" \
       --assignee-principal-type ServicePrincipal --role "Key Vault Secrets User" \
+      --name "$assignment_name" \
       --scope "$KEY_VAULT_ID/secrets/$secret" -o json --only-show-errors 2>/dev/null)" || return 1
-    ROLE_ASSIGNMENT_IDS+=("$(jq -er '.id | strings | select(length > 0)' <<<"$assignment")")
+    jq -e --arg id "${ROLE_ASSIGNMENT_IDS[-1]}" \
+      '(.id | ascii_downcase) == ($id | ascii_downcase)' <<<"$assignment" >/dev/null || return 1
   done
   body="$(jq -cn --arg reference "$RECORD_ID" \
     '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' | base64 -w0)"
   RECEIVED=may
-  response="$(node_tool partner_message.sh "${KEY_VAULT_ID##*/}" "$PARTNER_GATEWAY" "$PARTITION" \
-    "$APPLICATION" "$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE" "$body")" || return 1
+  node_tool partner_message.sh "${KEY_VAULT_ID##*/}" "$PARTNER_GATEWAY" "$PARTITION" \
+    "$APPLICATION" "$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE" "$body" >/dev/null ||
+    return 1
+  response="$NODE_OUTPUT"
   jq -e '.httpStatus == 202 and (.messageId | type == "string") and
     (.status | type == "string")' <<<"$response" >/dev/null || return 1
   remove_roles || return 1
@@ -367,6 +431,7 @@ main() {
   }
   cp_init
   cp_deadline 120
+  FLOW_DEADLINE=$((CP_DEADLINE - 1200))
   CP_RUN_ID="$1"
   export CP_RUN_ID
   SITE_STACK="cp-site-$1"
@@ -384,7 +449,7 @@ main() {
   REMOTE_DIR="/root/tier-a-link-loss-$RUN_ID"
   NSG="nsg-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-nodes"
   find_endpoint
-  local rule probe closed result
+  local rule closed result
   cp_stack_output "$SITE_STACK" "$RG_SITE" siteContract |
     jq -e --arg host "$CP_SERVICE_BUS_HOST" '.exchangeNamespace == $host' >/dev/null || return 1
   partner_preflight
@@ -397,7 +462,7 @@ main() {
      .destinationAddressPrefix == $prefix and ((.destinationAddressPrefixes // []) | length == 0)' \
     <<<"$rule" >/dev/null || return 1
   NODE_TIMEOUT=180
-  probe="$(wait_probe open)" || return 1
+  wait_probe open || return 1
   trap cleanup EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -410,14 +475,16 @@ main() {
   KEYS_STARTED=true
   node_tool user_token_keys.sh create >/dev/null
   COMMITTER_STARTED=true
-  result="$(node_tool sample_commit.sh login "$RUN_ID")"
+  node_tool sample_commit.sh login "$RUN_ID" >/dev/null
+  result="$NODE_OUTPUT"
   jq -e '.action == "login" and .job == "complete"' <<<"$result" >/dev/null
-  result="$(node_tool sample_commit.sh prepare "$RUN_ID")"
+  node_tool sample_commit.sh prepare "$RUN_ID" >/dev/null
+  result="$NODE_OUTPUT"
   jq -e '.action == "prepare" and .job == "complete" and
     (.result.outcome == "prepared" or .result.outcome == "unchanged")' <<<"$result" >/dev/null
   RECORD_ID=sample-record:R-17
-  probe="$(wait_probe open)"
-  STARTED_AT="$(jq -er '.time' <<<"$probe")"
+  wait_probe open
+  STARTED_AT="$(jq -er '.time' <<<"$PROBE_OUTPUT")"
   PAUSE_STARTED=true
   phase_start pause
   phase_wait pause 300
@@ -429,22 +496,25 @@ main() {
   [ -n "$CORRELATION_ID" ] || return 1
   FAULT_STARTED=true
   rule_set Deny "$SERVICE_BUS_IP/32"
-  probe="$(wait_probe blocked)"
-  closed="$(node_tool link_loss.sh close-connections "$RUN_ID")"
+  wait_probe blocked
+  node_tool link_loss.sh close-connections "$RUN_ID" >/dev/null
+  closed="$NODE_OUTPUT"
   CLOSED_AT="$(jq -er --arg run "$RUN_ID" 'select(.action == "close-connections" and
     .run == $run and .outcome == "closed" and .state == "running" and .after > .before) |
     .closedAt | strings' <<<"$closed")"
-  probe="$(wait_probe blocked)"
+  probe
+  jq -e '.ports["5671"] == "blocked"' <<<"$PROBE_OUTPUT" >/dev/null
   phase_start resume
   phase_wait resume 2400
   [ -n "$DECISION_ID" ] || return 1
-  probe="$(wait_probe blocked)"
-  ENDED_AT="$(jq -er '.time' <<<"$probe")"
+  probe
+  jq -e '.ports["5671"] == "blocked"' <<<"$PROBE_OUTPUT" >/dev/null
+  ENDED_AT="$(jq -er '.time' <<<"$PROBE_OUTPUT")"
   rule_set Allow "$RULE_ORIGINAL"
   FAULT_STARTED=false
-  probe="$(wait_probe open)"
+  wait_probe open 120
   phase_start delivery
   phase_wait delivery 1080
 }
 
-main "$@" 2>&1 | cp_sanitise
+main "$@"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 import time
@@ -79,6 +80,8 @@ elif args[:4] == ["network", "nsg", "rule", "show"]:
     print(Path(os.environ["AZ_RULE"]).read_text())
 elif args[:3] == ["role", "assignment", "delete"]:
     pass
+elif args[:3] == ["role", "assignment", "create"]:
+    print(json.dumps({"id": "/role/test"}))
 elif args[:3] == ["role", "assignment", "list"]:
     print("[]")
 elif args[:3] == ["stack", "group", "create"]:
@@ -173,7 +176,7 @@ def _source() -> str:
         'SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"',
         f'SCRIPT_ROOT="{ROOT}"',
     )
-    source = source.rsplit('main "$@" 2>&1 | cp_sanitise', 1)[0]
+    source = source.rsplit('\nmain "$@"', 1)[0]
     return source
 
 
@@ -276,6 +279,57 @@ def test_unknown_phase_start_is_not_repeated(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("response", ["not-json", "{}", '{"httpStatus":202}'])
+def test_unknown_partner_submission_is_not_repeated(
+    fake_az: tuple[dict[str, str], Path], response: str
+) -> None:
+    environment, log = fake_az
+    environment["AZ_RUN_OUTPUT"] = response
+    result = _function(
+        environment,
+        """
+cp_init
+CP_RUN_ID=r123abc
+RUN_ID=t123abc
+REMOTE_DIR=/node
+PARTNER_PRINCIPAL=00000000-0000-0000-0000-000000000001
+KEY_VAULT_ID=/vault/test
+PARTNER_GATEWAY=gateway.example.test
+PARTITION=sample
+APPLICATION=00000000-0000-0000-0000-000000000002
+RECORD_ID=sample-record:R-17
+if partner_submit; then exit 9; fi
+printf 'received=%s\\n' "$RECEIVED"
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "received=may\n"
+    calls = [call for call in _calls(log) if call[:3] == ["vm", "run-command", "invoke"]]
+    assert len(calls) == 1
+    assert "partner_message.sh" in calls[0][calls[0].index("--scripts") + 1]
+
+
+@pytest.mark.parametrize("dns", ["mismatch", "unresolved"])
+def test_probe_rejects_wrong_or_missing_dns(fake_az: tuple[dict[str, str], Path], dns: str) -> None:
+    environment, _ = fake_az
+    environment["AZ_RUN_OUTPUT"] = json.dumps(
+        {
+            "action": "probe",
+            "run": "t123abc",
+            "outcome": "ok",
+            "dns": dns,
+            "ports": {"5671": "open"},
+            "time": "2026-12-04T00:00:00Z",
+        }
+    )
+    result = _function(
+        environment,
+        "cp_init; CP_RUN_ID=r123abc; RUN_ID=t123abc; "
+        "CP_SERVICE_BUS_HOST=example.servicebus.windows.net; SERVICE_BUS_IP=10.40.3.4; probe",
+    )
+    assert result.returncode != 0
+
+
 @pytest.mark.parametrize("restore_failure", [False, True])
 def test_cleanup_restores_rule_first_and_continues_after_failure(
     fake_az: tuple[dict[str, str], Path], restore_failure: bool
@@ -360,6 +414,12 @@ exit 0
         and call[call.index("--access") + 1] == "Allow"
         for call in calls
     )
+    assert any(
+        call[:3] == ["vm", "run-command", "invoke"]
+        and "link_loss.sh start" in call[call.index("--scripts") + 1]
+        and "restore" in call[call.index("--scripts") + 1]
+        for call in calls
+    )
 
 
 def test_external_signal_interrupts_blocked_run_command_and_starts_cleanup(
@@ -421,9 +481,63 @@ node_tool link_loss.sh probe "$RUN_ID" example.servicebus.windows.net 10.40.3.4
         and "restore" in call[call.index("--scripts") + 1]
         for call in calls
     )
-    assert any(
-        call[:3] == ["vm", "run-command", "invoke"]
-        and "link_loss.sh start" in call[call.index("--scripts") + 1]
-        and "restore" in call[call.index("--scripts") + 1]
-        for call in calls
+
+
+def test_cleanup_uses_bounded_relative_restore_budget(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, _ = fake_az
+    environment["AZ_AUTO_NODE"] = "true"
+    environment["TIMEOUT_LOG"] = str(tmp_path / "timeouts.jsonl")
+    timeout = Path(environment["PATH"].split(":")[0]) / "timeout"
+    timeout.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+with open(os.environ["TIMEOUT_LOG"], "a", encoding="utf-8") as output:
+    output.write(json.dumps(sys.argv[1:]) + "\\n")
+os.execv("/usr/bin/timeout", ["timeout", *sys.argv[1:]])
+""",
+        encoding="utf-8",
     )
+    timeout.chmod(0o755)
+    result = _function(
+        environment,
+        """
+cp_init
+CP_RUN_ID=r123abc
+RUN_ID=t123abc
+REMOTE_DIR=/node
+NSG=test
+RULE_ORIGINAL=10.40.3.0/24
+STARTED_AT=2026-12-04T00:00:00Z
+FAULT_STARTED=true
+PAUSE_STARTED=true
+TOOLS_STARTED=true
+COMMITTER_STARTED=true
+KEYS_STARTED=true
+ROLE_ASSIGNMENT_IDS=(role-one)
+trap cleanup EXIT
+exit 1
+""",
+    )
+    assert result.returncode != 0
+    calls = [json.loads(line) for line in Path(environment["TIMEOUT_LOG"]).read_text().splitlines()]
+    rule_calls = [call for call in calls if call[1:5] == ["az", "network", "nsg", "rule"]]
+    role_calls = [call for call in calls if call[1:4] == ["az", "role", "assignment"]]
+    node_calls = [call for call in calls if call[1:4] == ["az", "vm", "run-command"]]
+    assert rule_calls and all(0 < int(call[0]) <= 300 for call in rule_calls)
+    assert role_calls and all(0 < int(call[0]) <= 120 for call in role_calls)
+    assert node_calls
+    scripts = [(call, call[call.index("--scripts") + 1]) for call in node_calls]
+    restore = [
+        script for _, script in scripts if "link_loss.sh start" in script and "restore" in script
+    ]
+    assert len(restore) == 1
+    words = shlex.split(restore[0])
+    index = next(i for i, word in enumerate(words) if word.endswith("link_loss.sh"))
+    assert 0 < int(words[index + 14]) <= 480
+    removals = [call for call, script in scripts if " remove" in script]
+    assert removals and all(0 < int(call[0]) <= 180 for call in removals)
+    assert all("date -u" not in script for _, script in scripts)
