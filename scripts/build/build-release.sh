@@ -438,9 +438,145 @@ PY
   printf '%s\n' "$digest" >"$work/invalid-release.digest" || return 1
 }
 
+prepare_admission_image_release() {
+  local admission_dir="$work/admission-image-release" image_digest
+  image_digest="$(awk -F '\t' '$1 == "decision-service" {sub(/^.*@/, "", $2); print $2}' \
+    "$images_file")" || return 1
+  [[ "$image_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  cp -R "$release_dir/." "$admission_dir" || return 1
+  python3 - "$admission_dir/release-check/resources.yaml" "$admission_dir/release-check/kustomization.yaml" \
+    "$version" "$version-admission-image" <<'PY' || return 1
+import sys
+
+resources_path, kustomization_path, version, probe_version = sys.argv[1:]
+with open(resources_path, encoding="utf-8") as source:
+    resources = source.read()
+needle = f"data:\n  version: {version}\n"
+if resources.count(needle) != 1:
+    raise SystemExit(1)
+with open(resources_path, "w", encoding="utf-8") as output:
+    output.write(resources.replace(needle, f"data:\n  version: {probe_version}\n"))
+with open(kustomization_path, encoding="utf-8") as source:
+    kustomization = source.read()
+needle = "resources:\n- resources.yaml\n"
+if kustomization.count(needle) != 1:
+    raise SystemExit(1)
+with open(kustomization_path, "w", encoding="utf-8") as output:
+    output.write(kustomization.replace(
+        needle, "resources:\n- admission-probe.yaml\n- resources.yaml\nsortOptions:\n  order: fifo\n"
+    ))
+PY
+  cat >"$admission_dir/release-check/admission-probe.yaml" <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: admission-probe
+  namespace: release-check
+  labels:
+    app.kubernetes.io/part-of: critical-path
+    critical-path/unit: release-check
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: probe
+    image: \${SITE_REGISTRY}/decision-service@${image_digest}
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 100m
+        memory: 64Mi
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+        - ALL
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+      runAsUser: 10001
+YAML
+}
+
+prepare_admission_policy_release() {
+  local admission_dir="$work/admission-policy-release"
+  cp -R "$release_dir/." "$admission_dir" || return 1
+  python3 - "$admission_dir/release-check/resources.yaml" "$admission_dir/release-check/kustomization.yaml" \
+    "$repository/deploy/platform/policies/admission/policies.yaml" \
+    "$admission_dir/release-check/admission-policy.yaml" "$version" "$version-admission-policy" <<'PY' || return 1
+import sys
+
+resources_path, kustomization_path, policies_path, policy_path, version, probe_version = sys.argv[1:]
+with open(resources_path, encoding="utf-8") as source:
+    resources = source.read()
+needle = f"data:\n  version: {version}\n"
+if resources.count(needle) != 1:
+    raise SystemExit(1)
+with open(resources_path, "w", encoding="utf-8") as output:
+    output.write(resources.replace(needle, f"data:\n  version: {probe_version}\n"))
+with open(policies_path, encoding="utf-8") as source:
+    documents = source.read().split("---")
+policy = [
+    document for document in documents
+    if "kind: ClusterPolicy" in document and "name: restrict-unit-images" in document
+]
+if len(policy) != 1:
+    raise SystemExit(1)
+document = policy[0]
+needle = "validationFailureAction: Enforce"
+if document.count(needle) != 1:
+    raise SystemExit(1)
+with open(policy_path, "w", encoding="utf-8") as output:
+    output.write("---\n" + document.replace(needle, "validationFailureAction: Audit"))
+with open(kustomization_path, encoding="utf-8") as source:
+    kustomization = source.read()
+needle = "resources:\n- resources.yaml\n"
+if kustomization.count(needle) != 1:
+    raise SystemExit(1)
+with open(kustomization_path, "w", encoding="utf-8") as output:
+    output.write(kustomization.replace(
+        needle, "resources:\n- admission-policy.yaml\n- resources.yaml\nsortOptions:\n  order: fifo\n"
+    ))
+PY
+}
+
+publish_admission_probe() {
+  local artifact="$1" tag="$2" directory="$3" digest_file="$4"
+  local reference="$registry/releases/local-zone:$tag" descriptor digest
+  flux push artifact "oci://$reference" --path="$directory" \
+    --source="$repository_url" --revision="$commit" || return 1
+  descriptor="$(oras manifest fetch --descriptor "$reference")" || return 1
+  digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$descriptor")" ||
+    return 1
+  cosign sign --yes --use-signing-config=false --new-bundle-format=false \
+    --tlog-upload=false --key "$release_key_uri" \
+    "$registry/releases/local-zone@$digest" || return 1
+  printf '%s\n' "$digest" >"$digest_file" || return 1
+  printf '%s\n' "$tag" >"$work/admission-$artifact.tag" || return 1
+}
+
+publish_admission_image_release() {
+  prepare_admission_image_release || return 1
+  publish_admission_probe image "$version-admission-image" \
+    "$work/admission-image-release" "$work/admission-image.digest"
+}
+
+publish_admission_policy_release() {
+  prepare_admission_policy_release || return 1
+  publish_admission_probe policy "$version-admission-policy" \
+    "$work/admission-policy-release" "$work/admission-policy.digest"
+}
+
 publish_summary() {
   local images_json scans_json third_party_json summary_file platform_digest release_digest
-  local invalid_release_digest receipt
+  local invalid_release_digest admission_image_digest admission_policy_digest receipt
+  local admission_image_tag admission_policy_tag
   images_json="$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = $p[1])' \
     <"$images_file")" || return 1
   scans_json="$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | fromjson))' \
@@ -450,6 +586,10 @@ publish_summary() {
   platform_digest="$(cat "$work/platform.digest")" || return 1
   release_digest="$(cat "$work/release.digest")" || return 1
   invalid_release_digest="$(cat "$work/invalid-release.digest")" || return 1
+  admission_image_digest="$(cat "$work/admission-image.digest")" || return 1
+  admission_policy_digest="$(cat "$work/admission-policy.digest")" || return 1
+  admission_image_tag="$(cat "$work/admission-image.tag")" || return 1
+  admission_policy_tag="$(cat "$work/admission-policy.tag")" || return 1
   summary_file="$work/summary.json"
   jq -n -c \
     --arg version "$version" --arg commit "$commit" \
@@ -458,6 +598,8 @@ publish_summary() {
     --arg platformTag "$version" --arg platformDigest "$platform_digest" \
     --arg releaseTag "$version" --arg releaseDigest "$release_digest" \
     --arg invalidReleaseTag "$version-invalid" --arg invalidReleaseDigest "$invalid_release_digest" \
+    --arg admissionImageTag "$admission_image_tag" --arg admissionImageDigest "$admission_image_digest" \
+    --arg admissionPolicyTag "$admission_policy_tag" --arg admissionPolicyDigest "$admission_policy_digest" \
     --argjson images "$images_json" --argjson thirdPartySigned "$third_party_json" \
     --argjson scan "$scans_json" --slurpfile tools "$tool_dir/versions.json" \
     --rawfile platformPublicKey "$work/platform-public-key.pem" \
@@ -468,6 +610,9 @@ publish_summary() {
       platformArtefact:{tag:$platformTag,digest:$platformDigest},
       releaseArtefact:{tag:$releaseTag,digest:$releaseDigest},
       invalidReleaseArtefact:{tag:$invalidReleaseTag,digest:$invalidReleaseDigest},
+      admissionProbeArtefacts:{
+        image:{tag:$admissionImageTag,digest:$admissionImageDigest},
+        policy:{tag:$admissionPolicyTag,digest:$admissionPolicyDigest}},
       platformPublicKey:$platformPublicKey,releasePublicKey:$releasePublicKey}' >"$summary_file" ||
     return 1
   (cd "$work" && oras push "$registry/releases/summary:$version" \
@@ -476,10 +621,15 @@ publish_summary() {
     --arg version "$version" --arg commit "$commit" \
     --arg platformArtefact "$platform_digest" --arg releaseArtefact "$release_digest" \
     --arg invalidReleaseArtefact "$invalid_release_digest" \
+    --arg admissionImageTag "$admission_image_tag" --arg admissionImageDigest "$admission_image_digest" \
+    --arg admissionPolicyTag "$admission_policy_tag" --arg admissionPolicyDigest "$admission_policy_digest" \
     --argjson images "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | split("@")[-1]))' <"$images_file")" \
     --argjson scan "$(jq -Rn 'reduce inputs as $line ({}; ($line | split("\t")) as $p | .[$p[0]] = ($p[1] | fromjson | [.CRITICAL,.HIGH,.MEDIUM,.LOW,.UNKNOWN]))' <"$scans_file")" \
     '{version:$version,commit:$commit,images:$images,scan:$scan,
-      platformArtefact:$platformArtefact,releaseArtefact:$releaseArtefact}')" || return 1
+      platformArtefact:$platformArtefact,releaseArtefact:$releaseArtefact,
+      admissionProbeArtefacts:{
+        image:{tag:$admissionImageTag,digest:$admissionImageDigest},
+        policy:{tag:$admissionPolicyTag,digest:$admissionPolicyDigest}}}')" || return 1
   receipt="$(jq -c --arg invalidReleaseArtefact "$invalid_release_digest" \
     '. + {invalidReleaseArtefact:$invalidReleaseArtefact}' <<<"$receipt")" || return 1
   printf '%s\n' "$receipt"
@@ -495,6 +645,8 @@ run_step "platform artefact" platform_artifact
 run_step "publish platform artefact" publish_platform
 run_step "release artefact" publish_release
 run_step "invalid release artefact" publish_invalid_release
+run_step "admission image probe" publish_admission_image_release
+run_step "admission policy probe" publish_admission_policy_release
 printf 'build-release: summary\n'
 if ! publish_summary >"$work/step.log" 2>&1; then
   step_diagnostics

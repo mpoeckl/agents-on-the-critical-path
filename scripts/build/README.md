@@ -23,6 +23,15 @@ Alongside the signed release, the build publishes an invalid copy tagged
 temporary cosign key signs only this copy; its key directory is mode 700 and
 the key never leaves the build machine's temporary directory.
 
+The build also publishes two admission probe copies, both signed with the
+release key. The `<version>-admission-image` copy adds a restricted Pod that
+uses the digest pinned `decision-service` image in the `release-check`
+namespace. The `<version>-admission-policy` copy adds `restrict-unit-images`
+with its validation action set to `Audit`. Signing these probes with the
+release key lets the test exercise admission and the workload Flux identity
+after release signature verification has succeeded. Their tags and digests are
+included in the release summary and compact receipt.
+
 The version is the first seven characters of the Git commit followed by the
 workflow run number, for example `0123abc-42`. The tool summary includes the
 Ubuntu package versions of Docker, Git and jq and the pinned versions of Azure
@@ -52,8 +61,8 @@ verification accept key-signed bundles.
 
 The command publishes the full `releases/summary:<version>` and prints only a
 compact receipt as its final line: version, commit, image digests by
-repository, per-image severity counts and the platform, release and invalid
-copy artefact digests. The hosted
+repository, per-image severity counts and the platform, release, invalid copy
+and admission probe artefact digests. The hosted
 Run Command response is limited to 4,096 bytes. `cp_release_summary` reads the
 site fields from the full summary on the build machine;
 `cp_release_images` reads the four cloud-zone image references. Both return

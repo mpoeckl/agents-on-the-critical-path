@@ -171,7 +171,13 @@ main() {
     ((.images | keys) == (.scan | keys)) and
     (.platformArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
     (.releaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
-    (.invalidReleaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$"))
+    (.invalidReleaseArtefact | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
+    (.admissionProbeArtefacts.image |
+      type == "object" and .tag == ($version + "-admission-image") and
+      (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))) and
+    (.admissionProbeArtefacts.policy |
+      type == "object" and .tag == ($version + "-admission-policy") and
+      (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$")))
   ' <<<"$summary" >/dev/null || {
     printf '%s\n' "$guest" | redacted_tail
     cp_fail "Release build returned an invalid summary."
@@ -197,7 +203,9 @@ main() {
   jq -r '
     "| platform | '"$version"' | \(.platformArtefact) |",
     "| release | '"$version"' | \(.releaseArtefact) |",
-    "| release (invalid signature) | '"$version"'-invalid | \(.invalidReleaseArtefact) |"
+    "| release (invalid signature) | '"$version"'-invalid | \(.invalidReleaseArtefact) |",
+    "| admission image probe | \(.admissionProbeArtefacts.image.tag) | \(.admissionProbeArtefacts.image.digest) |",
+    "| admission policy probe | \(.admissionProbeArtefacts.policy.tag) | \(.admissionProbeArtefacts.policy.digest) |"
   ' <<<"$summary"
 }
 

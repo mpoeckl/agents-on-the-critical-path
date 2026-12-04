@@ -32,6 +32,13 @@ namespaces continue to use the signed release digest or tag. The
 the release copy with an invalid signature, keeps the marker and applied
 revision unchanged, and restores the configuration afterwards.
 
+`/azure release-admission-check <run>` uses the same temporary override for
+the two validly signed admission probe copies. It checks that admission refuses
+the other unit's image and that the `release-check` Flux identity cannot change
+the `restrict-unit-images` policy, then restores the release configuration.
+The command records only refusal reason codes and policy state, not the
+Kubernetes or Flux messages.
+
 The command deploys in two phases:
 
 1. Write a random join token as `site-<run>-join` in the platform Key Vault

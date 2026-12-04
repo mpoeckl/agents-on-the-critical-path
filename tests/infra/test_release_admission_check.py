@@ -1,0 +1,434 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess  # noqa: S404
+import textwrap
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+PROBE = ROOT / "scripts/tier-a/release_admission_check.sh"
+COMMAND = ROOT / "scripts/azure-ops.d/release-admission-check.sh"
+VERSION = "0123456-42"
+DIGEST = "sha256:" + "a" * 64
+BASH = shutil.which("bash") or "/bin/bash"
+
+
+def _executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def test_release_admission_probe_reports_only_allowlisted_status(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _executable(
+        fake_bin / "k3s",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import sys
+
+            name = sys.argv[3]
+            values = {
+                "ocirepository": {
+                    "status": {
+                        "conditions": [{"type": "SourceVerified", "status": "True"}]
+                    }
+                },
+                "kustomization": {
+                    "status": {
+                        "lastAppliedRevision": "sha256:applied",
+                        "conditions": [{
+                            "type": "Ready",
+                            "status": "False",
+                            "message": os.environ["PROBE_MESSAGE"],
+                        }],
+                    }
+                },
+                "configmap": {"data": {"version": "0123456-42"}},
+                "pod": {},
+                "clusterpolicy": {
+                    "metadata": {"generation": 7},
+                    "spec": {"validationFailureAction": "Enforce"},
+                },
+            }
+            if name == "pod" and os.environ.get("PROBE_POD_EXISTS") == "1":
+                values[name] = {"metadata": {"name": "admission-probe"}}
+            print(json.dumps(values[name]))
+            """
+        ),
+    )
+    env = os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "PROBE_MESSAGE": (
+            'admission webhook "validate.kyverno.svc-fail" denied the request: '
+            "policy restrict-unit-images failed validation"
+        ),
+    }
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(PROBE)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+    )
+    payload = json.loads(result.stdout)
+    assert result.stderr == ""
+    assert payload == {
+        "marker": VERSION,
+        "applied": "sha256:applied",
+        "ready": "False",
+        "reason": "admission-refused",
+        "verified": "True",
+        "podExists": False,
+        "policyAction": "Enforce",
+        "policyGeneration": 7,
+    }
+    assert "admission webhook" not in result.stdout
+    assert len(result.stdout.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "reason"),
+    [
+        (
+            'clusterpolicies.kyverno.io "restrict-unit-images" is forbidden: '
+            'User "system:serviceaccount:release-check:flux-applier" cannot patch resource '
+            '"clusterpolicies" at the cluster scope',
+            "forbidden",
+        ),
+        ("reconciliation failed: another failure", "other"),
+    ],
+)
+def test_release_admission_probe_maps_refusal_reasons(
+    tmp_path: Path, message: str, reason: str
+) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    _executable(fake_bin / "k3s", "#!/usr/bin/env bash\nprintf '{}\\n'\n")
+    environment = os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "PROBE_MESSAGE": message,
+    }
+    _executable(
+        fake_bin / "k3s",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import sys
+
+            if sys.argv[3] == "kustomization":
+                print(json.dumps({"status": {"conditions": [{
+                    "type": "Ready", "status": "False",
+                    "message": os.environ["PROBE_MESSAGE"],
+                }]}}))
+            else:
+                print("{}")
+            """
+        ),
+    )
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(PROBE)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=10,
+    )
+    assert json.loads(result.stdout)["reason"] == reason
+    assert message not in result.stdout
+
+
+def _command_environment(
+    tmp_path: Path,
+    *,
+    failure_mode: str = "",
+    missing_probes: bool = False,
+) -> tuple[dict[str, str], Path]:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    state_path = tmp_path / "state.json"
+    log_path = tmp_path / "azure.jsonl"
+    summary = {
+        "version": VERSION,
+        "releaseRepository": "oci://registry.azurecr.io/releases/local-zone",
+        "admissionProbeArtefacts": None
+        if missing_probes
+        else {
+            "image": {"tag": f"{VERSION}-admission-image", "digest": DIGEST},
+            "policy": {"tag": f"{VERSION}-admission-policy", "digest": DIGEST},
+        },
+    }
+    configurations = [
+        {
+            "name": name,
+            "complianceState": "Compliant",
+            "properties": {
+                "ociRepository": {
+                    "url": "oci://registry.azurecr.io/releases/local-zone",
+                    "repositoryRef": {"digest": DIGEST},
+                    "verify": {"verificationConfig": {"cosign.pub": "public-key"}},
+                }
+            },
+        }
+        for name in ("release-workflow-host", "release-release-check")
+    ]
+    configurations.insert(
+        0,
+        {
+            "name": "platform",
+            "complianceState": "Compliant",
+            "properties": {
+                "ociRepository": {
+                    "url": "oci://registry.azurecr.io/releases/platform",
+                    "repositoryRef": {"tag": VERSION},
+                    "verify": {"verificationConfig": {"cosign.pub": "platform-key"}},
+                }
+            },
+        },
+    )
+    _executable(
+        fake_bin / "az",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            state_path = Path(os.environ["AZ_STATE"])
+            state = json.loads(state_path.read_text()) if state_path.exists() else {"updates": []}
+            with Path(os.environ["AZ_LOG"]).open("a", encoding="utf-8") as log:
+                log.write(json.dumps(args) + "\\n")
+            outputs = {
+                "clusterConfigurationApplied": True,
+                "identityMode": "workload-identity",
+                "oidcIssuerUrl": "https://issuer.example",
+                "clusterName": "arc-cp-r1a2b3c",
+                "nodeName": "vm-cp-site-r1a2b3c-0",
+                "platformVnetId": (
+                    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/"
+                    "virtualNetworks/platform"
+                ),
+                "resolverInboundIp": "10.40.1.34",
+                "privateEndpointPrefix": "10.40.2.0/24",
+                "keyVaultId": (
+                    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.KeyVault/"
+                    "vaults/kv-test"
+                ),
+                "keyVaultName": "kv-test",
+                "logAnalyticsWorkspaceId": (
+                    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.OperationalInsights/"
+                    "workspaces/logs"
+                ),
+                "serviceBusHost": "bus.example",
+                "registryDataHost": "registry-data.example",
+                "queueIds": {"l2c-test": (
+                    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ServiceBus/"
+                    "namespaces/bus/queues/l2c-test"
+                )},
+                "registryId": (
+                    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ContainerRegistry/"
+                    "registries/registry"
+                ),
+                "registryLoginServer": "registry.azurecr.io",
+                "pullTokenName": "registry-pull",
+                "buildIdentityClientId": "11111111-2222-3333-4444-555555555555",
+                "buildMachineName": "vm-build",
+                "cloudVnetId": (
+                    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/"
+                    "virtualNetworks/cloud"
+                ),
+            }
+            if args[:3] == ["stack", "group", "show"]:
+                query = args[args.index("--query") + 1]
+                if query == "provisioningState":
+                    print("Succeeded")
+                elif query == "tags.generation":
+                    print("g1")
+                elif query == "tags.createdAt":
+                    print("2026-12-01T00:00:00Z")
+                elif query == "outputs":
+                    print(json.dumps({key: {"value": value} for key, value in outputs.items()}))
+                elif query.startswith("outputs."):
+                    key = query.removeprefix("outputs.").removesuffix(".value")
+                    print(json.dumps(outputs[key]))
+            elif args[:2] == ["account", "show"]:
+                print("test-tenant" if "tenantId" in args else "test-subscription")
+            elif args[:3] == ["vm", "get-instance-view", "--resource-group"]:
+                print("PowerState/running")
+            elif args[:3] == ["k8s-configuration", "flux", "list"]:
+                configs = json.loads(os.environ["AZ_CONFIGS"])
+                overrides = state["updates"][-1] if state["updates"] else {}
+                if overrides:
+                    for item in configs:
+                        if item["name"] == "release-release-check":
+                            item["complianceState"] = "Non-compliant"
+                print(json.dumps(configs))
+            elif args[:3] == ["vm", "run-command", "invoke"]:
+                script = args[args.index("--scripts") + 1]
+                if script.endswith("release_admission_check.sh"):
+                    overrides = state["updates"][-1] if state["updates"] else {}
+                    tag = overrides.get("release-check", {}).get("tag")
+                    mode = os.environ.get("AZ_FAILURE_MODE", "")
+                    payload = {
+                        "marker": os.environ["AZ_VERSION"],
+                        "applied": "sha256:applied",
+                        "ready": "True",
+                        "reason": "other",
+                        "verified": "True",
+                        "podExists": False,
+                        "policyAction": "Enforce",
+                        "policyGeneration": 7,
+                    }
+                    if tag and tag.endswith("-admission-image"):
+                        if mode == "image-applied":
+                            payload.update(marker=tag, applied="sha256:changed", podExists=True)
+                        elif mode == "image-wrong-reason":
+                            payload.update(ready="False", reason="other")
+                        else:
+                            payload.update(ready="False", reason="admission-refused")
+                    elif tag and tag.endswith("-admission-policy"):
+                        if mode == "policy-applied":
+                            payload.update(
+                                marker=tag, applied="sha256:changed", policyAction="Audit",
+                                policyGeneration=8,
+                            )
+                        elif mode == "policy-wrong-reason":
+                            payload.update(ready="False", reason="other")
+                        else:
+                            payload.update(ready="False", reason="forbidden")
+                    stdout = json.dumps(payload, separators=(",", ":"))
+                else:
+                    stdout = json.dumps(json.loads(os.environ["AZ_SUMMARY"]), separators=(",", ":"))
+                print(json.dumps({"value": [{
+                    "code": "ProvisioningState/succeeded",
+                    "message": "Enable succeeded: \\n[stdout]\\n" + stdout + "\\n\\n[stderr]\\n",
+                }]}))
+            elif args[:3] == ["stack", "group", "create"]:
+                parameter_arg = next(arg for arg in args if arg.startswith("@"))
+                parameters = json.loads(Path(parameter_arg[1:]).read_text())
+                overrides = parameters["parameters"]["releaseArtefactOverrides"]["value"]
+                state["updates"].append(overrides)
+                state_path.write_text(json.dumps(state))
+            else:
+                raise SystemExit("unexpected fake az command: " + " ".join(args))
+            """
+        ),
+    )
+    _executable(
+        fake_bin / "bicep",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+
+            parameters = {"parameters": {"releaseArtefactOverrides": {
+                "value": json.loads(os.environ["CP_RELEASE_ARTEFACT_OVERRIDES"])
+            }}}
+            print(json.dumps({"parametersJson": json.dumps(parameters)}))
+            """
+        ),
+    )
+    renderer = tmp_path / "render.sh"
+    _executable(renderer, "#!/usr/bin/env bash\nprintf '#cloud-config\\n'\n")
+    env = os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "AZ_STATE": str(state_path),
+        "AZ_LOG": str(log_path),
+        "AZ_CONFIGS": json.dumps(configurations),
+        "AZ_SUMMARY": json.dumps(summary),
+        "AZ_VERSION": VERSION,
+        "AZ_FAILURE_MODE": failure_mode,
+        "CP_FIRST_BOOT_RENDERER": str(renderer),
+    }
+    return env, state_path
+
+
+def _run_command(environment: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), *arguments],
+        capture_output=True,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+
+
+def test_release_admission_check_overrides_each_probe_and_restores(
+    tmp_path: Path,
+) -> None:
+    environment, state_path = _command_environment(tmp_path)
+    result = _run_command(environment, "r1a2b3c")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| release applied | Applied |" in result.stdout
+    assert "| other unit's image refused | Refused |" in result.stdout
+    assert "| admission policy change refused | Refused |" in result.stdout
+    assert "| configuration restored | Restored |" in result.stdout
+    for internal_message in ("admission webhook", "clusterpolicies", "forbidden", "Flux"):
+        assert internal_message not in result.stdout
+    assert json.loads(state_path.read_text())["updates"] == [
+        {"release-check": {"tag": f"{VERSION}-admission-image"}},
+        {},
+        {"release-check": {"tag": f"{VERSION}-admission-policy"}},
+        {},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure_mode", "expected_message"),
+    [
+        ("image-applied", "probe was applied"),
+        ("policy-applied", "protected state"),
+        ("image-wrong-reason", "unexpected reason"),
+    ],
+)
+def test_release_admission_check_fails_unsafe_or_unexpected_probe(
+    tmp_path: Path, failure_mode: str, expected_message: str
+) -> None:
+    environment, state_path = _command_environment(tmp_path, failure_mode=failure_mode)
+    result = _run_command(environment, "r1a2b3c")
+    assert result.returncode == 1
+    assert expected_message in result.stdout
+    updates = json.loads(state_path.read_text())["updates"]
+    assert updates[0] == {"release-check": {"tag": f"{VERSION}-admission-image"}}
+    assert updates[1] == {}
+    if failure_mode == "policy-applied":
+        assert updates[2] == {"release-check": {"tag": f"{VERSION}-admission-policy"}}
+        assert updates[3] == {}
+    assert "| configuration restored | Restored |" in result.stdout
+
+
+def test_release_admission_check_requires_new_release_summary(
+    tmp_path: Path,
+) -> None:
+    environment, state_path = _command_environment(tmp_path, missing_probes=True)
+    result = _run_command(environment, "r1a2b3c")
+    assert result.returncode == 1
+    assert "build a new release" in result.stdout
+    assert not state_path.exists()
+
+
+def test_release_admission_check_rejects_wrong_arguments_before_azure(
+    tmp_path: Path,
+) -> None:
+    environment, _ = _command_environment(tmp_path)
+    result = _run_command(environment, "invalid")
+    assert result.returncode == 1
+    assert "Invalid site run ID" in result.stdout
+    assert not (tmp_path / "azure.jsonl").exists()
