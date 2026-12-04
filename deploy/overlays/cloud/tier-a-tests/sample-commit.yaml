@@ -32,6 +32,43 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           initContainers:
+          - name: committer-token
+            image: ${SITE_REGISTRY}/tier-a-tests
+            command:
+            - python
+            - -m
+            - tier_a.user_tokens
+            args:
+            - --role
+            - HelloCommitter
+            - --unit
+            - sample
+            - --clearance
+            - DC1
+            - --out
+            - /var/run/secrets/tokens/committer/token
+            env:
+            - name: TIER_A_USER_TOKEN_KEY_DIR
+              value: /var/run/secrets/tier-a-user-token-signing
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: committer-token
+              mountPath: /var/run/secrets/tokens/committer
+            - name: user-token-signing
+              mountPath: /var/run/secrets/tier-a-user-token-signing
+              readOnly: true
           - name: trust-bundle
             image: ${SITE_REGISTRY}/tier-a-tests
             command:
@@ -128,6 +165,16 @@ spec:
                 path: password
           - name: committer-token
             emptyDir: {}
+          - name: user-token-signing
+            secret:
+              secretName: tier-a-user-token-signing
+              optional: true
+              defaultMode: 288
+              items:
+              - key: private.pem
+                path: private.pem
+              - key: kid
+                path: kid
           - name: sql-tls
             secret:
               secretName: sql-tls

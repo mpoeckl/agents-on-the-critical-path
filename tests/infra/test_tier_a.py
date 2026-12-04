@@ -159,6 +159,45 @@ def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
     assert settings["TIER_A_SERVICE_TOKEN_DIR"] == "/var/run/secrets/tokens"  # noqa: S105
 
 
+def test_tier_a_e2e_and_committer_templates_mount_test_signing_keys(kustomize: str) -> None:
+    resources = _render(kustomize, OVERLAY)
+    jobs = {item["metadata"]["name"]: item for item in resources}
+    commit_pod = jobs["sample-commit"]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    commit_init = next(
+        item for item in commit_pod["initContainers"] if item["name"] == "committer-token"
+    )
+    assert commit_init["args"] == [
+        "--role",
+        "HelloCommitter",
+        "--unit",
+        "sample",
+        "--clearance",
+        "DC1",
+        "--out",
+        "/var/run/secrets/tokens/committer/token",
+    ]
+    commit_secret = next(
+        item for item in commit_pod["volumes"] if item["name"] == "user-token-signing"
+    )
+    assert commit_secret["secret"]["secretName"] == "tier-a-user-token-signing"
+    assert commit_secret["secret"]["optional"] is True
+
+    e2e = jobs["tier-a-e2e"]
+    assert e2e["spec"]["suspend"] is True
+    pod = e2e["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["containers"][0]["command"] == ["python", "-m", "tier_a.e2e"]
+    assert "initContainers" not in pod
+    assert "TIER_A_REQUESTER_TOKEN_FILE" not in {
+        item["name"] for item in pod["containers"][0]["env"]
+    }
+    assert not any(item["name"] == "requester-token" for item in pod["volumes"])
+    token_secret = next(item for item in pod["volumes"] if item["name"] == "user-token-signing")
+    assert token_secret["secret"]["secretName"] == "tier-a-user-token-signing"
+    assert token_secret["secret"]["optional"] is True
+    assert pod["containers"][0]["resources"]["limits"]
+
+
 def test_tier_a_service_token_identities_have_no_permissions() -> None:
     test_account = "system:serviceaccount:tier-a-tests:tier-a-tests"
     for service, (audience_name, accounts_name) in SERVICE_TOKEN_SERVICES.items():
@@ -448,6 +487,21 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
         "releasePublicKey": "release-public-key",
     }
     assert release_configurations[1] == release_configurations[0]
+
+
+def test_tier_a_test_can_retain_configuration_for_parent_flow(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    environment["TIER_A_TEST_KEEP_CONFIGURATION"] = "true"
+    environment["TIER_A_TEST_RUN"] = "t1a2b3c"
+    result = _run_command(environment, SITE_RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    assert len(configurations) == 1
+    variables = json.loads(Path(environment["BICEP_LOG"]).read_text(encoding="utf-8"))
+    assert variables["tier-a-tests"]["SITE_TEST_RUN"] == "t1a2b3c"
 
 
 def test_tier_a_test_command_has_no_direct_azure_resources_or_domain_behavior() -> None:

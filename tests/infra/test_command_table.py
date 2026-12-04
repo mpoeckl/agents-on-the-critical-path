@@ -24,7 +24,7 @@ def command_rows() -> list[tuple[str, str]]:
         columns = [column.strip() for column in re.split(r"(?<!\\)\|", line.strip("|"))]
         assert len(columns) == 4
         usage = columns[0].strip("`").replace(r"\|", "|")
-        command = re.match(r"/azure ([a-z-]+)", usage)
+        command = re.match(r"/azure ([a-z0-9-]+)", usage)
         assert command is not None, usage
         rows.append((usage, command.group(1)))
     return rows

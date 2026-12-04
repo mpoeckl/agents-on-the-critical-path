@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Partner-path test credentials and checks for cloud-zone-up.
 
+CP_PARTNER_TOKEN_ISSUER='https://test-issuer.example.org/partners'
+CP_PARTNER_TOKEN_AUDIENCE='api://agents-on-the-critical-path/partner'
+
 cp_partner_b64url() {
   base64 -w0 | tr '+/' '-_' | tr -d '=[:space:]'
 }
@@ -159,8 +162,9 @@ cp_partner_auth_header() {
 }
 
 cp_partner_sample() {
-  local file="$1"
-  jq -cn '{type:"sample-report",references:["test-reference"],text:"Please update the sample record."}' >"$file"
+  local file="$1" reference="${2:-test-reference}"
+  jq -cn --arg reference "$reference" \
+    '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' >"$file"
 }
 
 cp_partner_record() {
