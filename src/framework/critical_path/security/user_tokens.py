@@ -1,4 +1,4 @@
-"""Microsoft Entra access-token validation from sections 9.2 and 10.1."""
+"""User access-token validation from sections 9.2, 10.1 and 12.5."""
 
 import json
 import time
@@ -20,7 +20,7 @@ _AUTHENTICATION_FAILED = "authentication-failed"
 
 
 class SigningKeySource(Protocol):
-    """Provide tenant-trusted signing keys under section 9.2."""
+    """Provide trusted signing keys under sections 9.2 and 12.5."""
 
     def get_key(self, key_id: str) -> PyJWK | str | bytes | None:
         """Return a signing key without exposing token content."""

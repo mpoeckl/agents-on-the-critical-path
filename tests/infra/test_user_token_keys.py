@@ -1,5 +1,7 @@
 """Test Tier A user key deployment under section 12.5."""
 
+import base64
+import hashlib
 import json
 import os
 import subprocess  # noqa: S404
@@ -136,6 +138,11 @@ def test_node_create_and_remove(node_environment: dict[str, str], tmp_path: Path
     assert "PRIVATE KEY" not in created.stdout and '"keys": [' not in created.stdout
     jwk = json.loads((tmp_path / "jwks.json").read_text())["keys"][0]
     assert jwk["kid"] == (tmp_path / "kid").read_text()
+    canonical = json.dumps(
+        {name: jwk[name] for name in ("e", "kty", "n")}, separators=(",", ":"), sort_keys=True
+    ).encode()
+    expected_kid = base64.urlsafe_b64encode(hashlib.sha256(canonical).digest()).rstrip(b"=")
+    assert jwk["kid"] == expected_kid.decode()
     token = mint_user_token(
         tmp_path, subject="person", roles=["HelloApprover"], unit="a", clearance="DC1"
     )
