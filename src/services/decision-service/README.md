@@ -101,7 +101,11 @@ contracts (default `contracts`). `RUN_TOKEN_PRIVATE_KEY_FILE`, `RUN_TOKEN_ENVIRO
 and `RUN_TOKEN_KEY_ID` configure the local run-token signing key.
 `RUN_TOKEN_LIFETIME_SECONDS` sets the run-token lifetime from 1 to 600 seconds
 (default `600`). User token validation uses `ENTRA_TENANT_ID`, `USER_TOKEN_ISSUER` and
-`USER_TOKEN_AUDIENCE`. Internal token validation uses
+`USER_TOKEN_AUDIENCE`. On a test site with `DEPLOYMENT_ENVIRONMENT=tier-a`,
+`USER_TOKEN_JWKS_FILE` selects a local JWKS file instead of the tenant key source.
+The service refuses to start if this setting is present in any other environment
+or together with `ENTRA_TENANT_ID`. User tokens are refused while the file is
+missing. Internal token validation uses
 `SERVICE_TOKEN_AUDIENCE` and `SERVICE_ACCOUNT_UNITS`, a JSON object mapping
 fully qualified Kubernetes service-account names to deployment units.
 

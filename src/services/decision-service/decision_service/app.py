@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,6 +34,7 @@ from critical_path.security.in_cluster import create_service_token_validator
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.service_tokens import PermissionMatrix
 from critical_path.security.user_tokens import (
+    FileJwksKeySource,
     TenantJwksKeySource,
     UserTokenClaims,
     UserTokenValidator,
@@ -304,6 +305,38 @@ def _configuration_ready(app: FastAPI) -> bool:
     return valid and current == app.state.recorded_releases
 
 
+def _user_validator(environ: Mapping[str, str]) -> UserTokenValidator | None:
+    """Select one user signing key source under sections 9.2 and 12.5."""
+    file_configured = "USER_TOKEN_JWKS_FILE" in environ
+    if file_configured and (
+        environ.get("DEPLOYMENT_ENVIRONMENT") != "tier-a" or "ENTRA_TENANT_ID" in environ
+    ):
+        _LOGGER.warning("Invalid USER_TOKEN_JWKS_FILE configuration")
+        raise ValueError("Invalid USER_TOKEN_JWKS_FILE configuration")
+    issuer = environ.get("USER_TOKEN_ISSUER")
+    audience = environ.get("USER_TOKEN_AUDIENCE")
+    tenant_id = environ.get("ENTRA_TENANT_ID")
+    if not issuer or not audience or not (file_configured or tenant_id):
+        return None
+    key_source = (
+        FileJwksKeySource(Path(environ["USER_TOKEN_JWKS_FILE"]))
+        if file_configured
+        else TenantJwksKeySource(tenant_id or "")
+    )
+    return UserTokenValidator(
+        issuer=issuer,
+        audience=audience,
+        key_source=key_source,
+        claims=UserTokenClaims(
+            scope_attributes={
+                "unit": environ.get("USER_UNIT_CLAIM", "unit"),
+                "clearance": environ.get("USER_CLEARANCE_CLAIM", "clearance"),
+                "restrictions": environ.get("USER_RESTRICTIONS_CLAIM", "restrictions"),
+            }
+        ),
+    )
+
+
 def create() -> FastAPI:
     """Create routes and readiness checks while allowing a database-free startup."""
     app_configuration, _, _, workflow_definitions, agent_specifications = _configuration()
@@ -326,23 +359,7 @@ def create() -> FastAPI:
         )
     except (OSError, ValueError):
         run_keys = None
-    user_validator = None
-    issuer = os.environ.get("USER_TOKEN_ISSUER")
-    audience = os.environ.get("USER_TOKEN_AUDIENCE")
-    tenant_id = os.environ.get("ENTRA_TENANT_ID")
-    if issuer and audience and tenant_id:
-        user_validator = UserTokenValidator(
-            issuer=issuer,
-            audience=audience,
-            key_source=TenantJwksKeySource(tenant_id),
-            claims=UserTokenClaims(
-                scope_attributes={
-                    "unit": os.environ.get("USER_UNIT_CLAIM", "unit"),
-                    "clearance": os.environ.get("USER_CLEARANCE_CLAIM", "clearance"),
-                    "restrictions": os.environ.get("USER_RESTRICTIONS_CLAIM", "restrictions"),
-                }
-            ),
-        )
+    user_validator = _user_validator(os.environ)
     service_validator = None
     service_accounts = os.environ.get("SERVICE_ACCOUNT_UNITS")
     service_audience = os.environ.get("SERVICE_TOKEN_AUDIENCE")
