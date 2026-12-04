@@ -37,7 +37,7 @@ class FileJwksKeySource:
         self._refresh_seconds = refresh_seconds
         self._keys: dict[str, PyJWK] = {}
         self._last_refresh: float | None = None
-        self._file_state: tuple[int, int, int] | None = None
+        self._file_state: tuple[int, int, int, int] | None = None
         self._lock = Lock()
 
     def get_key(self, key_id: str) -> PyJWK | None:
@@ -45,7 +45,7 @@ class FileJwksKeySource:
         with self._lock:
             try:
                 stat = self._path.stat()
-                state = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                state = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
             except OSError:
                 self._keys = {}
                 self._file_state = None
@@ -60,7 +60,7 @@ class FileJwksKeySource:
                 self._refresh(state, now)
             return self._keys.get(key_id)
 
-    def _refresh(self, state: tuple[int, int, int], now: float) -> None:
+    def _refresh(self, state: tuple[int, int, int, int], now: float) -> None:
         keys: dict[str, PyJWK] = {}
         try:
             payload = json.loads(self._path.read_text(encoding="utf-8"))
@@ -77,7 +77,15 @@ class FileJwksKeySource:
                     and entry.get("alg", "RS256") == "RS256"
                 ):
                     keys[entry["kid"]] = PyJWK.from_dict(entry, algorithm="RS256")
-        except (OSError, UnicodeError, ValueError, TypeError, KeyError, jwt.PyJWTError):
+        except (
+            OSError,
+            UnicodeError,
+            ValueError,
+            TypeError,
+            KeyError,
+            OverflowError,
+            jwt.PyJWTError,
+        ):
             keys = {}
         self._keys = keys
         self._file_state = state

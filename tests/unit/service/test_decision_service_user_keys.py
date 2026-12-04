@@ -1,15 +1,21 @@
 """Test user key selection under sections 9.2 and 12.5."""
 
 import json
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+)
 from decision_service import app
 from fastapi.testclient import TestClient
+
+from tests.tier_a.user_tokens import AUDIENCE, ISSUER, mint_user_token
 
 
 @pytest.mark.parametrize("environment", [None, "development", "production", "pre-production"])
@@ -42,26 +48,21 @@ def test_file_key_authentication(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     path = tmp_path / "jwks.json"
     monkeypatch.setenv("DEPLOYMENT_ENVIRONMENT", "tier-a")
     monkeypatch.setenv("USER_TOKEN_JWKS_FILE", str(path))
-    monkeypatch.setenv("USER_TOKEN_ISSUER", "issuer")
-    monkeypatch.setenv("USER_TOKEN_AUDIENCE", "audience")
+    monkeypatch.setenv("USER_TOKEN_ISSUER", ISSUER)
+    monkeypatch.setenv("USER_TOKEN_AUDIENCE", AUDIENCE)
     monkeypatch.delenv("ENTRA_TENANT_ID", raising=False)
     monkeypatch.delenv("DATABASE_CONNECTION_STRING", raising=False)
     monkeypatch.setattr(app.mssql_python, "connect", Mock())
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    claims = {
-        "iss": "issuer",
-        "aud": "audience",
-        "oid": "person",
-        "roles": ["HelloApprover"],
-        "unit": "unit",
-        "clearance": "DC1",
-        "restrictions": [],
-        "exp": datetime.now(UTC) + timedelta(minutes=5),
-        "nbf": datetime.now(UTC),
-    }
 
     def request(signing_key: rsa.RSAPrivateKey) -> str:
-        token = jwt.encode(claims, signing_key, algorithm="RS256", headers={"kid": "test"})
+        (tmp_path / "private.pem").write_bytes(
+            signing_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+        )
+        (tmp_path / "kid").write_text("test")
+        token = mint_user_token(
+            tmp_path, subject="person", roles=["HelloApprover"], unit="unit", clearance="DC1"
+        )
         return (
             TestClient(application)
             .get("/api/v1/decision-types", headers={"Authorization": "Bearer " + token})

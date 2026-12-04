@@ -197,3 +197,48 @@ def test_file_keys_refresh_and_fail_closed(tmp_path: Path, key_pair: tuple[Any, 
         token_validator.validate(forged)
     path.unlink()
     assert source.get_key(KEY_ID) is None
+
+
+def test_file_unknown_key_refresh_interval(
+    tmp_path: Path, key_pair: tuple[Any, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, public_key = key_pair
+    path = tmp_path / "jwks.json"
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(public_key))
+    jwk["kid"] = KEY_ID
+    path.write_text(json.dumps({"keys": [jwk]}))
+    clock = 100.0
+    monkeypatch.setattr("critical_path.security.user_tokens.time.monotonic", lambda: clock)
+    original = Path.read_text
+    reads = 0
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal reads
+        reads += 1
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    source = FileJwksKeySource(path, refresh_seconds=10)
+    assert source.get_key(KEY_ID) is not None
+    assert source.get_key("unknown") is None
+    assert reads == 1
+    clock += 10
+    assert source.get_key("unknown") is None
+    assert reads == 2
+
+
+@pytest.mark.parametrize("changes", [{"use": "enc"}, {"alg": "HS256"}, {"kid": ""}, {"n": None}])
+def test_file_rejects_unsuitable_keys(
+    tmp_path: Path, key_pair: tuple[Any, Any], changes: dict[str, Any]
+) -> None:
+    private_key, public_key = key_pair
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(public_key))
+    jwk.update({"kid": KEY_ID, **changes})
+    path = tmp_path / "jwks.json"
+    path.write_text(json.dumps({"keys": [jwk]}))
+    source = FileJwksKeySource(path)
+    assert source.get_key(KEY_ID) is None
+    with pytest.raises(ContentFreeError, match="authentication-failed"):
+        UserTokenValidator(issuer=ISSUER, audience=AUDIENCE, key_source=source).validate(
+            make_token(private_key)
+        )
