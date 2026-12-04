@@ -660,8 +660,6 @@ load_settings() {
 }
 
 main() {
-  echo "Link-loss check is incomplete and is disabled pending validation." >&2
-  return 1
   [ "$#" -eq 1 ] && cp_run_id_ok "$1" || {
     echo "Usage: /azure link-loss-check <run>" >&2
     return 1
@@ -763,4 +761,5 @@ main() {
   phase_wait delivery 1080
 }
 
+exec > >(cp_sanitise | sed -u -E 's/r[0-9a-f]{6}/<run>/g') 2>&1
 main "$@"
