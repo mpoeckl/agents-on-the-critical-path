@@ -31,6 +31,7 @@ NODE_PID=""
 NODE_OUTPUT=""
 CALL_OUTPUT=""
 CALL_RELEASE=false
+CALL_TIER_A=false
 PROBE_OUTPUT=""
 FLOW_DEADLINE=0
 CLEANUP_MODE=false
@@ -39,22 +40,61 @@ KEY_VAULT_ID=""
 PARTNER_GATEWAY=""
 PARTITION=""
 APPLICATION=""
+STEP_NAMES=(
+  "Tier A checks" "test keys" "exchange reachable before" "intake paused"
+  "partner message submitted" "message received on site" "kill switch on"
+  "exchange blocked" "gateway connections closed" "proposal during the fault"
+  "no delivery during the fault" "fault ended" "kill switch off"
+  "exchange reachable after" "delivered once"
+)
+STEP_OUTCOMES=()
+STEP_DURATIONS=()
+STEP_INDEX=0
+CURRENT_STEP=""
+CURRENT_STEP_STARTED=0
+
+begin_step() {
+  CURRENT_STEP="$1"
+  CURRENT_STEP_STARTED=$SECONDS
+}
+
+record_step() {
+  local outcome="$1" minutes
+  minutes="$(awk -v seconds="$((SECONDS - CURRENT_STEP_STARTED))" \
+    'BEGIN { printf "%.2f", seconds / 60 }')"
+  STEP_OUTCOMES[STEP_INDEX]="$outcome"
+  STEP_DURATIONS[STEP_INDEX]="${minutes}m"
+  STEP_INDEX=$((STEP_INDEX + 1))
+  CURRENT_STEP=""
+}
+
+print_step_table() {
+  local index
+  for index in "${!STEP_NAMES[@]}"; do
+    printf '%s\t%s\t%s\n' "${STEP_NAMES[index]}" \
+      "${STEP_OUTCOMES[index]:-not run}" "${STEP_DURATIONS[index]:--}"
+  done | cp_table "Step" "Outcome" "Duration (minutes)"
+}
 
 az() {
   timeout -k 1 "${CP_AZ_TIMEOUT:-1200}" az "$@"
 }
 export -f az
 
-signal_tree() {
-  local pid="$1" signal="$2" child
+capture_descendants() {
+  local pid="$1" child stat IFS=$' \t\n'
   for child in $(ps -o pid= --ppid "$pid"); do
-    signal_tree "$child" "$signal"
+    capture_descendants "$child"
+    if read -r stat <"/proc/$child/stat"; then
+      stat="${stat##*) }"
+      set -- $stat
+      DESCENDANTS+=("$child:${20}")
+    fi
   done
-  kill "-$signal" "$pid" 2>/dev/null || true
 }
 
 signal_leaves() {
-  local pid="$1" child children
+  local pid="$1" child children IFS=$' \t\n'
   children="$(ps -o pid= --ppid "$pid")"
   if [ -z "$children" ]; then
     kill -TERM "$pid" 2>/dev/null || true
@@ -64,23 +104,45 @@ signal_leaves() {
 }
 
 stop_call() {
-  local child deadline
+  local child deadline entry pid started stat IFS=$' \t\n'
+  local -a DESCENDANTS=()
   [ -n "$NODE_PID" ] || return 0
-  # Interrupt the active operation first so the release reader can deallocate its VM.
-  for child in $(ps -o pid= --ppid "$NODE_PID"); do
-    if [ "$CALL_RELEASE" = true ]; then signal_leaves "$child"; else signal_tree "$child" TERM; fi
-  done
-  if [ "$CALL_RELEASE" = true ]; then
+  capture_descendants "$NODE_PID"
+  if [ "$CALL_RELEASE" = true ] || [ "$CALL_TIER_A" = true ]; then
+    # Leave the enclosing shells alive to run their EXIT cleanup.
+    for child in $(ps -o pid= --ppid "$NODE_PID"); do signal_leaves "$child"; done
+  else
+    for entry in "${DESCENDANTS[@]}"; do
+      kill -TERM "${entry%%:*}" 2>/dev/null || true
+    done
+    kill -TERM -- "-$NODE_PID" 2>/dev/null || true
+  fi
+  if [ "$CALL_RELEASE" = true ] || [ "$CALL_TIER_A" = true ]; then
     deadline=$((SECONDS + 600))
     if (( ${CP_DEADLINE:-0} > 0 && deadline > CP_DEADLINE - 120 )); then
       deadline=$((CP_DEADLINE - 120))
     fi
-    while kill -0 "$NODE_PID" 2>/dev/null && (( SECONDS < deadline )); do sleep 1; done
+    while (( SECONDS < deadline )) &&
+      ps -eo pgid=,stat= | awk -v group="$NODE_PID" \
+        '$1 == group && $2 !~ /^Z/ { found = 1 } END { exit !found }'; do
+      sleep 1
+    done
   fi
-  signal_tree "$NODE_PID" KILL
+  # The coprocess may have exited while descendants still occupy its process group.
+  kill -KILL -- "-$NODE_PID" 2>/dev/null || true
+  for entry in "${DESCENDANTS[@]}"; do
+    pid="${entry%%:*}"
+    started="${entry#*:}"
+    if read -r stat <"/proc/$pid/stat" 2>/dev/null; then
+      stat="${stat##*) }"
+      set -- $stat
+      [ "${20:-}" != "$started" ] || kill -KILL "$pid" 2>/dev/null || true
+    fi
+  done
   wait "$NODE_PID" 2>/dev/null || true
   NODE_PID=""
   CALL_RELEASE=false
+  CALL_TIER_A=false
 }
 
 bounded_call() {
@@ -122,6 +184,7 @@ bounded_call() {
   wait "$pid" || result=$?
   NODE_PID=""
   CALL_RELEASE=false
+  CALL_TIER_A=false
   (( result == 0 )) || return "$result"
   CALL_OUTPUT="${response%$'\n'}"
 }
@@ -323,6 +386,13 @@ phase_wait() {
         CORRELATION_ID="$(jq -er '.correlationId' <<<"$line")" || return 1
       fi
     done < <(jq -c '.lines[]' <<<"$result")
+    if [ "$phase" = resume ] && [ "$CURRENT_STEP" = "proposal during the fault" ] &&
+      jq -e --arg run "$RUN_ID" '
+        any(.lines[]; .run == $run and .phase == "resume" and
+          .step == "proposal" and .outcome == "passed")' <<<"$result" >/dev/null; then
+      record_step passed
+      begin_step "no delivery during the fault"
+    fi
     state="$(jq -r '.state' <<<"$result")"
     if [ "$state" = succeeded ]; then
       jq -e --arg run "$RUN_ID" --arg phase "$phase" '
@@ -339,6 +409,9 @@ phase_wait() {
           ([.lines[] | select(.step == "decision" and .outcome == "passed" and
             (.result == "none" or .result == "rejected" or .result == "terminal"))] | length == 1) and
           ([.lines[] | select(.step == "phase")] | length == 1)
+        elif $phase == "resume" then
+          ([.lines[] | select(.step == "proposal" and .outcome == "passed")] | length == 1) and
+          ([.lines[] | select(.step == "hold" and .outcome == "passed" and .count == 0)] | length == 1)
         else true end)' \
         <<<"$result" >/dev/null || return 1
       printf '%s: passed\n' "$phase"
@@ -414,6 +487,10 @@ cleanup() {
   local tools_result="not required" configuration_result="not required"
   trap - EXIT HUP INT TERM
   set +e
+  if [ -n "$CURRENT_STEP" ]; then
+    record_step failed
+    status=1
+  fi
   CLEANUP_MODE=true
   if (( ${CP_DEADLINE:-0} == 0 )); then CP_DEADLINE=$((SECONDS + 1200)); fi
   stop_call
@@ -531,6 +608,7 @@ cleanup() {
     "role assignments" "$roles_result" "sample committer" "$committer_result" \
     "user token keys" "$keys_result" "node tools" "$tools_result" \
     "site configuration" "$configuration_result" | cp_table "Cleanup" "Outcome"
+  print_step_table
   [ -z "$RUN_ID" ] || echo "Run: $RUN_ID"
   if (( original_status >= 128 )); then status=$original_status; fi
   exit "$status"
@@ -671,6 +749,7 @@ main() {
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  begin_step "Tier A checks"
   CP_RUN_ID="$1"
   export CP_RUN_ID
   SITE_STACK="cp-site-$1"
@@ -712,8 +791,11 @@ main() {
   NODE_TIMEOUT=180
   wait_probe open || return 1
   CONFIGURATION_STARTED=true
+  CALL_TIER_A=true
   TIER_A_TEST_KEEP_CONFIGURATION=true TIER_A_TEST_RUN="$RUN_ID" \
     bounded_call 1800 bash "$SCRIPT_ROOT/scripts/azure-ops.d/tier-a-test.sh" "$1"
+  record_step passed
+  begin_step "test keys"
   TOOLS_STARTED=true
   install_tools
   KEYS_STARTED=true
@@ -727,20 +809,34 @@ main() {
   jq -e '.action == "prepare" and .job == "complete" and
     (.result.outcome == "prepared" or .result.outcome == "unchanged")' <<<"$result" >/dev/null
   RECORD_ID=sample-record:R-17
+  record_step passed
+  begin_step "exchange reachable before"
   wait_probe open
   STARTED_AT="$(jq -er '.time' <<<"$PROBE_OUTPUT")"
+  record_step passed
+  begin_step "intake paused"
   PAUSE_STARTED=true
   phase_start pause
   phase_wait pause 300
   phase_start idle
   phase_wait idle 300
+  record_step passed
+  begin_step "partner message submitted"
   partner_submit
+  record_step passed
+  begin_step "message received on site"
   phase_start received
   phase_wait received 1020
   [ -n "$CORRELATION_ID" ] || return 1
+  record_step passed
+  begin_step "kill switch on"
   FAULT_STARTED=true
   rule_set Deny "$SERVICE_BUS_IP/32"
+  record_step passed
+  begin_step "exchange blocked"
   wait_probe blocked
+  record_step passed
+  begin_step "gateway connections closed"
   node_tool link_loss.sh close-connections "$RUN_ID" >/dev/null
   closed="$NODE_OUTPUT"
   CLOSED_AT="$(jq -er --arg run "$RUN_ID" 'select(.action == "close-connections" and
@@ -748,17 +844,28 @@ main() {
     .closedAt | strings' <<<"$closed")"
   probe
   jq -e '.ports["5671"] == "blocked"' <<<"$PROBE_OUTPUT" >/dev/null
+  record_step passed
+  begin_step "proposal during the fault"
   phase_start resume
   phase_wait resume 2400
   [ -n "$DECISION_ID" ] || return 1
+  record_step passed
+  begin_step "fault ended"
   probe
   jq -e '.ports["5671"] == "blocked"' <<<"$PROBE_OUTPUT" >/dev/null
   ENDED_AT="$(jq -er '.time' <<<"$PROBE_OUTPUT")"
+  record_step passed
+  begin_step "kill switch off"
   rule_set Allow "$RULE_ORIGINAL"
   FAULT_STARTED=false
+  record_step passed
+  begin_step "exchange reachable after"
   wait_probe open 120
+  record_step passed
+  begin_step "delivered once"
   phase_start delivery
   phase_wait delivery 1080
+  record_step passed
 }
 
 exec > >(cp_sanitise | sed -u -E 's/r[0-9a-f]{6}/<run>/g') 2>&1

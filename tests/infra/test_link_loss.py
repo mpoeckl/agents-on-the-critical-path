@@ -108,7 +108,8 @@ elif args[:4] == ["network", "nsg", "rule", "show"]:
 elif args[:3] == ["role", "assignment", "delete"]:
     pass
 elif args[:3] == ["role", "assignment", "create"]:
-    print(json.dumps({"id": "/role/test"}))
+    print(json.dumps({"id": option("--scope") + "/providers/Microsoft.Authorization/"
+                            "roleAssignments/" + option("--name")}))
 elif args[:3] == ["role", "assignment", "list"]:
     print("[]")
 elif args[:3] == ["stack", "group", "create"]:
@@ -205,7 +206,7 @@ def _source() -> str:
         'SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"',
         f'SCRIPT_ROOT="{ROOT}"',
     )
-    source = source.rsplit('\nmain "$@"', 1)[0]
+    source = source.rsplit("\nexec > >(", 1)[0]
     return source
 
 
@@ -229,6 +230,51 @@ def test_invalid_arguments_never_call_azure(
     result = _run(environment, *arguments)
     assert result.returncode != 0
     assert _calls(log) == []
+
+
+def test_entry_masks_output_and_preserves_signal_exit(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, _ = fake_az
+    started = tmp_path / "entry-started"
+    identifier = "12345678-1234-1234-1234-123456789abc"
+    bash_env = tmp_path / "entry-hook.sh"
+    bash_env.write_text(
+        """trap 'if [[ "$BASH_COMMAND" == "main "* ]]; then
+  printf "%s\\n" "$ENTRY_DIAGNOSTIC" >&2
+fi' DEBUG
+""",
+        encoding="utf-8",
+    )
+    environment.update(
+        AZ_BLOCK_LIST=str(started),
+        BASH_ENV=str(bash_env),
+        ENTRY_DIAGNOSTIC=f"diagnostic {identifier} {RUN}",
+    )
+    process = subprocess.Popen(
+        ["bash", str(COMMAND), RUN],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert started.exists(), "fake Azure call did not start"
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=10)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate(timeout=5)
+    output = stdout + stderr
+    assert process.returncode == 143
+    assert "diagnostic <id> <run>" in output
+    assert identifier not in output
+    assert RUN not in output
 
 
 @pytest.mark.parametrize(
@@ -1149,6 +1195,233 @@ bounded_call 40 cp_release_images abcdef0-1
             pytest.fail(f"release cleanup timed out: {_calls(fake_az[1])}")
         assert process.returncode == 143
         assert any(call[:2] == ["vm", "deallocate"] for call in _calls(fake_az[1]))
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
+_STEP_NAMES = [
+    "Tier A checks",
+    "test keys",
+    "exchange reachable before",
+    "intake paused",
+    "partner message submitted",
+    "message received on site",
+    "kill switch on",
+    "exchange blocked",
+    "gateway connections closed",
+    "proposal during the fault",
+    "no delivery during the fault",
+    "fault ended",
+    "kill switch off",
+    "exchange reachable after",
+    "delivered once",
+]
+
+
+def _step_rows(output: str) -> list[list[str]]:
+    return [
+        [part.strip() for part in line.strip("|").split("|")]
+        for line in output.splitlines()
+        if line.startswith("| ") and line.split("|")[1].strip() in _STEP_NAMES
+    ]
+
+
+@pytest.mark.parametrize("scenario", ["success", "hold-failed"])
+def test_step_table_tracks_flow_and_resume_failure(scenario: str) -> None:
+    result = _function(
+        os.environ | {"SCENARIO": scenario},
+        """
+cp_init() { RG_SITE=site; RG_CLOUD=cloud; RG_PLATFORM=platform; CP_NAME_PREFIX=cp; }
+cp_deadline() { CP_DEADLINE=$((SECONDS + 7200)); }
+cp_run_id_ok() { return 0; }
+bounded_call() {
+  case "$2" in
+    cp_stack_state) CALL_OUTPUT=succeeded ;;
+    cp_stack_output)
+      case "$5" in
+        clusterConfigurationApplied) CALL_OUTPUT=true ;;
+        siteContract) CALL_OUTPUT='{"exchangeNamespace":"bus.example"}' ;;
+      esac ;;
+    site_read_release) CALL_OUTPUT='{}' ;;
+    cp_generation) CALL_OUTPUT=g123abc ;;
+    read_cleanup_parameters) CALL_OUTPUT='{}' ;;
+    az) CALL_OUTPUT='{"access":"Allow","direction":"Outbound","priority":100,
+      "provisioningState":"Succeeded","destinationAddressPrefix":"10.40.3.0/24"}' ;;
+  esac
+}
+load_settings() { CP_PRIVATE_ENDPOINT_PREFIX=10.40.3.0/24; CP_SERVICE_BUS_HOST=bus.example; }
+find_endpoint() { SERVICE_BUS_IP=10.40.3.4; }
+partner_preflight() { :; }
+check_cloud_images() { :; }
+install_tools() { :; }
+partner_submit() { RECEIVED=may; }
+rule_set() { :; }
+wait_probe() { PROBE_OUTPUT='{"time":"2026-01-01T00:00:00Z"}'; }
+probe() { PROBE_OUTPUT='{"ports":{"5671":"blocked"},"time":"2026-01-01T00:01:00Z"}'; }
+restore_configuration() { :; }
+node_script() { NODE_OUTPUT='{"removed":true}'; }
+node_tool() {
+  local tool="$1" action="$2" phase="${4:-}" lines state=succeeded
+  case "$tool:$action" in
+    link_loss.sh:start)
+      NODE_OUTPUT="$(jq -cn --arg run "$RUN_ID" --arg phase "$phase" \
+        '{action:"start",run:$run,phase:$phase,outcome:"started"}')" ;;
+    link_loss.sh:status)
+      case "$phase" in
+        received) lines='[{"step":"received","outcome":"passed","correlationId":"c"}]' ;;
+        resume)
+          lines='[{"step":"decision","outcome":"passed","decisionId":"d"},
+            {"step":"proposal","outcome":"passed"},{"step":"hold","outcome":"passed","count":0}]'
+          if [ "$SCENARIO" = hold-failed ]; then
+            lines='[{"step":"decision","outcome":"passed","decisionId":"d"},
+              {"step":"proposal","outcome":"passed"},{"step":"hold","outcome":"failed"}]'
+            state=failed
+          fi ;;
+        restore) lines='[{"step":"intake","outcome":"passed","intake":true,"changed":true},
+          {"step":"decision","outcome":"passed","result":"none"}]' ;;
+        *) lines='[]' ;;
+      esac
+      NODE_OUTPUT="$(jq -cn --arg run "$RUN_ID" --arg phase "$phase" --arg state "$state" \
+        --argjson lines "$lines" '{action:"status",run:$run,phase:$phase,outcome:"ok",state:$state,
+        lines: (($lines + [{step:"phase",outcome:(if $state == "succeeded" then "passed"
+          else "failed" end)}]) | map(. + {run:$run,phase:$phase}))}')" ;;
+    link_loss.sh:close-connections)
+      NODE_OUTPUT="$(jq -cn --arg run "$RUN_ID" '{action:"close-connections",run:$run,
+        outcome:"closed",state:"running",before:0,after:1,closedAt:"2026-01-01T00:00:30Z"}')" ;;
+    link_loss.sh:remove)
+      NODE_OUTPUT="$(jq -cn --arg run "$RUN_ID" '{action:"remove",run:$run,outcome:"removed"}')" ;;
+    sample_commit.sh:login) NODE_OUTPUT='{"action":"login","job":"complete"}' ;;
+    sample_commit.sh:prepare) NODE_OUTPUT='{"action":"prepare","job":"complete",
+      "result":{"outcome":"prepared"}}' ;;
+    sample_commit.sh:remove) NODE_OUTPUT='{"action":"remove","job":"removed"}' ;;
+    user_token_keys.sh:remove) NODE_OUTPUT='{"keys":"removed","restarted":true,"ready":true}' ;;
+    *) NODE_OUTPUT='{}' ;;
+  esac
+}
+main r123abc
+""",
+    )
+    rows = _step_rows(result.stdout)
+    assert [row[0] for row in rows] == _STEP_NAMES
+    expected = ["passed"] * 15
+    if scenario == "hold-failed":
+        expected[10:] = ["failed"] + ["not run"] * 4
+    assert [row[1] for row in rows] == expected
+    assert all(
+        duration == "-" if outcome == "not run" else re.fullmatch(r"\d+\.\d{2}m", duration)
+        for _, outcome, duration in rows
+    )
+    assert result.returncode == (0 if scenario == "success" else 1)
+
+
+def test_step_table_records_active_step_on_signal() -> None:
+    result = _function(
+        os.environ,
+        """
+trap cleanup EXIT
+trap 'exit 143' TERM
+begin_step "Tier A checks"
+SECONDS=$((SECONDS + 60))
+kill -TERM "$$"
+""",
+    )
+    rows = _step_rows(result.stdout)
+    assert result.returncode == 143
+    assert [row[0] for row in rows] == _STEP_NAMES
+    assert rows[0] == ["Tier A checks", "failed", "1.00m"]
+    assert all(row[1:] == ["not run", "-"] for row in rows[1:])
+
+
+def test_interrupted_release_reaps_detached_descendant(tmp_path: Path) -> None:
+    marker = tmp_path / "child"
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            _source()
+            + """
+cp_release_images() {
+  bash -c 'trap "" TERM; echo "$BASHPID" >"$MARKER"; while :; do sleep 1; done' >/dev/null &
+  sleep 100
+}
+CP_DEADLINE=$((SECONDS + 122))
+trap 'stop_call; exit 143' TERM
+CALL_RELEASE=true
+bounded_call 60 cp_release_images abcdef0-1
+""",
+        ],
+        env=os.environ | {"MARKER": str(marker)},
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    child = None
+    try:
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert marker.exists()
+        child = int(marker.read_text(encoding="utf-8"))
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=8)
+        stat = Path(f"/proc/{child}/stat")
+        assert not stat.exists() or stat.read_text(encoding="utf-8").split()[2] == "Z"
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        if child is not None and Path(f"/proc/{child}").exists():
+            os.kill(child, signal.SIGKILL)
+
+
+def test_interrupted_nested_tier_a_removes_parameters(tmp_path: Path) -> None:
+    marker = tmp_path / "started"
+    fake_site = tmp_path / "site.sh"
+    fake_site.write_text(
+        """
+cp_run_id_ok() { return 0; }
+cp_init() { RG_SITE=rg-test; }
+cp_deadline() { return 0; }
+cp_sanitise() { cat; }
+cp_stack_state() { touch "$MARKER"; sleep 100 || return 1; }
+""",
+        encoding="utf-8",
+    )
+    tier = tmp_path / "tier.sh"
+    tier.write_text(
+        (ROOT / "scripts/azure-ops.d/tier-a-test.sh")
+        .read_text(encoding="utf-8")
+        .replace('source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"', f'source "{fake_site}"'),
+        encoding="utf-8",
+    )
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            _source()
+            + f"""
+CP_DEADLINE=$((SECONDS + 125))
+trap 'stop_call; exit 143' TERM
+CALL_TIER_A=true
+bounded_call 60 bash "{tier}" r123abc
+""",
+        ],
+        env=os.environ | {"MARKER": str(marker), "TMPDIR": str(tmp_path)},
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert marker.exists()
+        assert list(tmp_path.glob("tmp.*"))
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=8)
+        assert not list(tmp_path.glob("tmp.*"))
     finally:
         if process.poll() is None:
             process.kill()
