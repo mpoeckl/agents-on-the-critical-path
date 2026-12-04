@@ -133,14 +133,16 @@ def job_name(run, phase):
 
 
 def start(run, phase, settings):
-    started, closed, decision_type, decision, hold, unit, clearance, ended, received, restore = settings
-    if any(value and not timestamp(value) for value in (started, closed, ended)):
+    started, closed, decision_type, decision, hold, unit, clearance, ended, received, restore, until = settings
+    if any(value and not timestamp(value) for value in (started, closed, ended, until)):
         raise ValueError()
     if phase in {"received", "resume", "delivery", "restore"} and not started:
         raise ValueError()
     if phase in {"resume", "delivery"} and not closed:
         raise ValueError()
     if phase == "delivery" and not ended:
+        raise ValueError()
+    if phase == "restore" and not until:
         raise ValueError()
     if received not in {"none", "may"} or not re.fullmatch(r"[0-9]{1,4}", restore) or int(restore) > 7200:
         raise ValueError()
@@ -171,7 +173,7 @@ def start(run, phase, settings):
         ("SITE_TEST_RUN", "LINK_LOSS_STARTED_AT", "LINK_LOSS_CLOSED_AT",
          "LINK_LOSS_DECISION_TYPE", "LINK_LOSS_DECISION_ID", "LINK_LOSS_HOLD_SECONDS",
          "LINK_LOSS_UNIT", "LINK_LOSS_CLEARANCE", "LINK_LOSS_ENDED_AT",
-         "LINK_LOSS_RECEIVED", "LINK_LOSS_RESTORE_SECONDS"),
+         "LINK_LOSS_RECEIVED", "LINK_LOSS_RESTORE_SECONDS", "LINK_LOSS_RESTORE_UNTIL"),
         (run, *settings), strict=True,
     ))
     for key, value in values.items():
@@ -332,7 +334,7 @@ def main(args):
     try:
         if not run:
             raise ValueError()
-        if action == "start" and len(args) == 13 and args[2] in PHASES:
+        if action == "start" and len(args) == 14 and args[2] in PHASES:
             start(run, args[2], args[3:])
         elif action == "status" and len(args) == 3 and args[2] in PHASES:
             status(run, args[2])

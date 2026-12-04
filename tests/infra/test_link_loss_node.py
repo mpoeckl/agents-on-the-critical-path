@@ -70,6 +70,7 @@ elif "logs" in a:
         "LINK_LOSS_ENDED_AT",
         "LINK_LOSS_RECEIVED",
         "LINK_LOSS_RESTORE_SECONDS",
+        "LINK_LOSS_RESTORE_UNTIL",
     )
     cron = {
         "spec": {
@@ -128,7 +129,7 @@ if os.environ.get("FAKE_DNS"):
 
 def invoke(node: dict[str, str], *args: str) -> tuple[subprocess.CompletedProcess[str], dict]:
     if args and args[0] == "start" and len(args) == 10:
-        args += (TIME, "may", "600")
+        args += (TIME, "may", "600", TIME)
     completed = subprocess.run(
         ["bash", str(SCRIPT), *args],
         capture_output=True,
@@ -170,6 +171,7 @@ def test_start_clones_template_with_phase_settings_and_run_labels(node: dict[str
         "LINK_LOSS_ENDED_AT": TIME,
         "LINK_LOSS_RECEIVED": "may",
         "LINK_LOSS_RESTORE_SECONDS": "600",
+        "LINK_LOSS_RESTORE_UNTIL": TIME,
     }
 
 
@@ -253,6 +255,30 @@ def test_new_phase_settings_are_validated(
         ended,
         received,
         restore,
+        TIME,
+    )
+    assert completed.returncode == 2
+    assert result["outcome"] == "arguments"
+    assert calls(node) == []
+
+
+def test_restore_requires_cutoff(node: dict[str, str]) -> None:
+    completed, result = invoke(
+        node,
+        "start",
+        RUN,
+        "restore",
+        TIME,
+        "",
+        "hello-decision",
+        "",
+        "300",
+        "sample",
+        "DC2",
+        "",
+        "may",
+        "600",
+        "",
     )
     assert completed.returncode == 2
     assert result["outcome"] == "arguments"
