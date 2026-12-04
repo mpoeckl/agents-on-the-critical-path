@@ -372,6 +372,7 @@ esac
     bicep.write_text(
         """#!/usr/bin/env python3
 import json
+import os
 
 parameters = {
     "parameters": {
@@ -385,6 +386,8 @@ parameters = {
         }},
     }
 }
+if os.environ.get("FAKE_WITHOUT_NAME_PREFIX"):
+    del parameters["parameters"]["namePrefix"]
 print(json.dumps({"parametersJson": json.dumps(parameters)}))
 """,
         encoding="utf-8",
@@ -492,6 +495,13 @@ def test_platform_up_manages_pull_token_password_safely(
     assert {path.name for path in tmp_path.iterdir()} == expected_files
 
 
+def _current_pull_password() -> dict[str, str]:
+    return {
+        "AZ_SECRET_STATE": "exists",
+        "AZ_SECRET_EXPIRY": str(int(time.time()) + 15 * 24 * 60 * 60),
+    }
+
+
 @pytest.mark.parametrize(
     ("disk_id", "sku", "expected_row", "restored"),
     [
@@ -504,6 +514,7 @@ def test_platform_up_restores_the_build_machine_disk_type_before_the_stack_updat
     tmp_path: Path, disk_id: str | None, sku: str, expected_row: str, restored: bool
 ) -> None:
     env, az_log, _ = make_fake_tools(tmp_path)
+    env.update(_current_pull_password())
     env["AZ_BUILD_DISK_SKU"] = sku
     if disk_id is not None:
         env["AZ_BUILD_DISK_ID"] = disk_id
@@ -537,6 +548,31 @@ def test_platform_up_restores_the_build_machine_disk_type_before_the_stack_updat
         assert deallocations and deallocations[0] < updates[0]
     else:
         assert updates == []
+
+
+def test_platform_up_leaves_the_disk_to_the_stack_without_a_name_prefix(
+    tmp_path: Path,
+) -> None:
+    env, az_log, _ = make_fake_tools(tmp_path)
+    env.update(_current_pull_password())
+    env["AZ_BUILD_DISK_SKU"] = "StandardSSD_LRS"
+    env["FAKE_WITHOUT_NAME_PREFIX"] = "1"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/platform-up.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "build machine disk | not checked" in result.stdout
+    calls = [
+        call.splitlines()
+        for call in az_log.read_text(encoding="utf-8").split("---\n")
+        if call.strip()
+    ]
+    assert not any(call[:2] in (["vm", "show"], ["disk", "update"]) for call in calls)
 
 
 def test_platform_up_fails_closed_when_secret_attributes_cannot_be_read(

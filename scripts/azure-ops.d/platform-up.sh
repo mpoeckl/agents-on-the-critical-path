@@ -156,12 +156,17 @@ ensure_pull_token_password() {
 # The OS disk of the deallocated build machine can be changed to another storage type outside
 # the stack, for example by cost automation of the subscription. Azure refuses a stack update
 # that would change the type back through the virtual machine, so the disk gets the type of the
-# template first. The machine must be deallocated for this change.
+# template first. The machine must be deallocated for this change. Without a name prefix in the
+# parameters the machine name is unknown, and the check is left to the stack update.
 restore_build_disk() {
   local parameters_file="$1" name_prefix machine_name disk_id sku remaining
   build_disk_status_row="$(printf 'build machine disk\t%s' unchanged)"
-  name_prefix="$(jq -er '.parameters.namePrefix.value | strings | select(length > 0)' \
-    "$parameters_file")" || cp_fail "The platform name prefix is missing from the parameters."
+  name_prefix="$(jq -r '.parameters.namePrefix.value // empty | strings' "$parameters_file")" ||
+    cp_fail "The platform parameters could not be read."
+  if ! [[ "$name_prefix" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,30}$ ]]; then
+    build_disk_status_row="$(printf 'build machine disk\t%s' 'not checked')"
+    return 0
+  fi
   machine_name="vm-${name_prefix}-build"
   disk_id="$(az vm show --resource-group "$RG_PLATFORM" --name "$machine_name" \
     --query storageProfile.osDisk.managedDisk.id -o tsv --only-show-errors 2>/dev/null)" ||
