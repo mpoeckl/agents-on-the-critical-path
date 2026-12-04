@@ -119,13 +119,23 @@ def test_identity_roles_are_scoped_to_resources() -> None:
         for resource in resources
         if resource["type"] == "Microsoft.Authorization/roleAssignments"
     ]
-    assert len(roles) == 4
+    assert len(roles) == 5
     assert all(role["properties"]["principalType"] == "ServicePrincipal" for role in roles)
     assert all("scope" in role for role in roles)
     assert all("guid(" in role["name"] for role in roles)
+    collector_role = next(
+        role for role in roles if "telemetryDataCollectionRuleId" in json.dumps(role)
+    )
+    assert collector_role["condition"] == "[equals(parameters('mode'), 'platform-roles')]"
+    assert "Microsoft.Insights/dataCollectionRules" in collector_role["scope"]
+    assert collector_role["properties"]["principalId"] == (
+        "[parameters('telemetryCollectorPrincipalId')]"
+    )
+    assert "telemetryCollectorIdentity" in template["outputs"]
     compiled = json.dumps(template)
     for role_id in (
         "7f951dda-4ed3-4680-a7ca-43fe172d538d",
+        "3913510d-42f4-4e42-8a64-420c390055eb",
         "4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0",
         "69a216fc-b8fb-44d8-bc22-1f3c2cd27a39",
         "a97b65f3-24c7-4388-baec-2e87135dc908",

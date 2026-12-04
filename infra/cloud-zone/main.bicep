@@ -23,6 +23,7 @@ param resolverInboundIp string
 param privateDnsZoneIds object
 param logAnalyticsWorkspaceId string
 param registryId string
+param telemetryDataCollectionRuleId string
 param queueIds object
 param registryLoginServer string
 param serviceBusHost string
@@ -181,6 +182,8 @@ module identities 'modules/identities.bicep' = {
     contentSafetyAccountId: ''
     principals: {}
     sqlAdminPrincipalId: ''
+    telemetryCollectorPrincipalId: ''
+    telemetryDataCollectionRuleId: ''
   }
 }
 
@@ -198,6 +201,8 @@ module cloudRoles 'modules/identities.bicep' = {
     contentSafetyAccountId: ai.outputs.contentSafetyAccountId
     principals: identities.outputs.unitIdentities
     sqlAdminPrincipalId: ''
+    telemetryCollectorPrincipalId: ''
+    telemetryDataCollectionRuleId: ''
   }
 }
 
@@ -216,6 +221,8 @@ module platformRoles 'modules/identities.bicep' = {
     contentSafetyAccountId: ''
     principals: identities.outputs.unitIdentities
     sqlAdminPrincipalId: data.outputs.sqlAdminPrincipalId
+    telemetryCollectorPrincipalId: identities.outputs.telemetryCollectorIdentity.principalId
+    telemetryDataCollectionRuleId: telemetryDataCollectionRuleId
   }
 }
 

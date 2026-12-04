@@ -103,6 +103,7 @@ def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
         "containerAppsSubnetPrefix",
         "privateEndpointSubnetPrefix",
         "platformVnetId",
+        "telemetryDataCollectionRuleId",
         "keyVaultId",
         "resolverInboundIp",
         "privateDnsZoneIds",
