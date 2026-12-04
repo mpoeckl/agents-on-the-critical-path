@@ -34,6 +34,8 @@ param privateEndpointPrefix string
 param keyVaultId string
 param keyVaultName string
 param logAnalyticsWorkspaceId string
+@description('Optional resource ID of the data collection endpoint for cluster configuration.')
+param dataCollectionEndpointId string = ''
 param serviceBusHost string
 param queueIds object
 param registryId string
@@ -439,6 +441,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
       'tier-a-tests'
     ]
     logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    dataCollectionEndpointId: dataCollectionEndpointId
     fluxExtensionVersion: fluxExtensionVersion
     policyExtensionVersion: policyExtensionVersion
     monitorExtensionVersion: monitorExtensionVersion

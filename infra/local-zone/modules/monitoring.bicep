@@ -4,6 +4,8 @@ targetScope = 'resourceGroup'
 param clusterResourceId string
 @description('Resource ID of the Log Analytics workspace.')
 param logAnalyticsWorkspaceId string
+@description('Optional resource ID of the data collection endpoint for cluster configuration.')
+param dataCollectionEndpointId string = ''
 @description('Namespaces whose ContainerLogV2 records are collected.')
 param containerLogNamespaces array
 @description('Tags applied to monitoring resources.')
@@ -34,6 +36,7 @@ resource containerInsights 'Microsoft.Insights/dataCollectionRules@2024-03-11' =
   location: resourceGroup().location
   kind: 'Linux'
   properties: {
+    dataCollectionEndpointId: empty(dataCollectionEndpointId) ? null : dataCollectionEndpointId
     dataSources: {
       extensions: [
         {
@@ -88,5 +91,13 @@ resource association 'Microsoft.Insights/dataCollectionRuleAssociations@2024-03-
   scope: connectedCluster
   properties: {
     dataCollectionRuleId: containerInsights.id
+  }
+}
+
+resource configurationAccessEndpoint 'Microsoft.Insights/dataCollectionRuleAssociations@2024-03-11' = if (!empty(dataCollectionEndpointId)) {
+  name: 'configurationAccessEndpoint'
+  scope: connectedCluster
+  properties: {
+    dataCollectionEndpointId: dataCollectionEndpointId
   }
 }

@@ -226,6 +226,8 @@ module monitoring 'modules/monitoring.bicep' = {
   params: {
     location: location
     namePrefix: namePrefix
+    privateDnsZoneIds: dns.outputs.privateDnsZoneIds
+    privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
     suffix: suffix
     tags: tags
   }
@@ -257,6 +259,30 @@ output keyVaultId string = keyVault.outputs.keyVaultId
 
 @description('Name of the platform Key Vault.')
 output keyVaultName string = keyVault.outputs.keyVaultName
+
+@description('Resource ID of the platform telemetry data collection rule.')
+output telemetryDataCollectionRuleId string = monitoring.outputs.telemetryDataCollectionRuleId
+
+@description('Resource ID of the platform telemetry data collection endpoint.')
+output telemetryDataCollectionEndpointId string = monitoring.outputs.telemetryDataCollectionEndpointId
+
+@description('Logs endpoint for direct OTLP ingestion.')
+output telemetryLogsEndpoint string = monitoring.outputs.telemetryLogsEndpoint
+
+@description('Traces endpoint for direct OTLP ingestion.')
+output telemetryTracesEndpoint string = monitoring.outputs.telemetryTracesEndpoint
+
+@description('Metrics endpoint for direct OTLP ingestion.')
+output telemetryMetricsEndpoint string = monitoring.outputs.telemetryMetricsEndpoint
+
+@description('Resource ID of the platform Azure Monitor workspace.')
+output azureMonitorWorkspaceId string = monitoring.outputs.azureMonitorWorkspaceId
+
+@description('Prometheus query endpoint of the platform Azure Monitor workspace.')
+output azureMonitorWorkspaceQueryEndpoint string = monitoring.outputs.azureMonitorWorkspaceQueryEndpoint
+
+@description('Resource ID of the platform Application Insights component.')
+output applicationInsightsId string = monitoring.outputs.applicationInsightsId
 
 @description('Resource ID of the platform Service Bus namespace.')
 output serviceBusNamespaceId string = serviceBus.outputs.namespaceId

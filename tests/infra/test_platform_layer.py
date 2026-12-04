@@ -42,6 +42,14 @@ EXPECTED_OUTPUTS = {
     "platformSigningKeyName",
     "logAnalyticsWorkspaceId",
     "logAnalyticsCustomerId",
+    "telemetryDataCollectionRuleId",
+    "telemetryDataCollectionEndpointId",
+    "telemetryLogsEndpoint",
+    "telemetryTracesEndpoint",
+    "telemetryMetricsEndpoint",
+    "azureMonitorWorkspaceId",
+    "azureMonitorWorkspaceQueryEndpoint",
+    "applicationInsightsId",
     "suffix",
     "firewallPrivateIp",
     "explicitProxyUrl",
@@ -153,6 +161,155 @@ def test_platform_template_parameters_and_outputs() -> None:
         for name in outputs
         if name != "pullTokenName"
     )
+
+
+def test_platform_monitoring_resources_private_link_and_otlp_outputs() -> None:
+    template = build_template()
+    resources = nested_resources(template)
+    monitoring = template["resources"]["monitoring"]["properties"]["template"]
+    monitor_resources = monitoring["resources"]
+
+    def resource(resource_type: str, name: str) -> dict[str, Any]:
+        return next(
+            item for item in resources if item["type"] == resource_type and name in item["name"]
+        )
+
+    app_insights = resource("Microsoft.Insights/components", "appi-")
+    assert app_insights["apiVersion"] == "2020-02-02"
+    assert app_insights["properties"]["IngestionMode"] == "LogAnalytics"
+    assert app_insights["properties"]["AzureMonitorWorkspaceIngestionMode"] == "NotOptedIn"
+    assert app_insights["properties"]["DisableLocalAuth"] is True
+    assert app_insights["properties"]["publicNetworkAccessForIngestion"] == "Disabled"
+    assert app_insights["properties"]["publicNetworkAccessForQuery"] == "Enabled"
+    assert app_insights["properties"]["WorkspaceResourceId"]
+
+    azure_monitor_workspace = resource("Microsoft.Monitor/accounts", "amw-")
+    assert azure_monitor_workspace["apiVersion"] == "2025-10-03"
+    assert azure_monitor_workspace["properties"]["publicNetworkAccess"] == "Enabled"
+
+    endpoint = resource("Microsoft.Insights/dataCollectionEndpoints", "dce-")
+    assert endpoint["apiVersion"] == "2024-03-11"
+    assert endpoint["properties"]["networkAcls"]["publicNetworkAccess"] == "Disabled"
+    rule = resource("Microsoft.Insights/dataCollectionRules", "dcr-")
+    assert rule["apiVersion"] == "2024-03-11"
+    properties = rule["properties"]
+    assert "Microsoft.Insights/dataCollectionEndpoints" in properties["dataCollectionEndpointId"]
+    assert "dataSources" not in properties
+    assert set(properties["directDataSources"]) == {"otelLogs", "otelTraces", "otelMetrics"}
+    assert properties["destinations"]["logAnalytics"][0]["workspaceResourceId"]
+    assert properties["destinations"]["monitoringAccounts"][0]["accountResourceId"]
+    assert properties["references"]["applicationInsights"][0]["resourceId"]
+    assert {
+        tuple(flow["streams"]): flow["destinations"][0] for flow in properties["dataFlows"]
+    } == {
+        ("Custom-Metrics-Otel",): "platformAzureMonitorWorkspace",
+        (
+            "Microsoft-OTel-Logs",
+            "Microsoft-OTel-Traces-Spans",
+            "Microsoft-OTel-Traces-Events",
+            "Microsoft-OTel-Traces-Resources",
+        ): "platformLogAnalytics",
+    }
+    assert {
+        "Microsoft-OTel-Logs",
+        "Microsoft-OTel-Traces-Spans",
+        "Microsoft-OTel-Traces-Events",
+        "Microsoft-OTel-Traces-Resources",
+        "Custom-Metrics-Otel",
+    } == {
+        stream
+        for source in properties["directDataSources"].values()
+        for direct_source in source
+        for stream in direct_source["streams"]
+    }
+
+    scope = resource("Microsoft.Insights/privateLinkScopes", "ampls-")
+    assert scope["apiVersion"] == "2021-09-01"
+    assert scope["location"] == "global"
+    assert scope["properties"]["accessModeSettings"] == {
+        "ingestionAccessMode": "Open",
+        "queryAccessMode": "Open",
+    }
+    scoped_resources = [
+        item
+        for item in monitor_resources
+        if item["type"] == "Microsoft.Insights/privateLinkScopes/scopedResources"
+    ]
+    assert len(scoped_resources) == 3
+    assert {item["apiVersion"] for item in scoped_resources} == {"2021-09-01"}
+    linked_ids = [item["properties"]["linkedResourceId"] for item in scoped_resources]
+    assert any(
+        "Microsoft.Insights/dataCollectionEndpoints" in linked_id for linked_id in linked_ids
+    )
+    assert any("Microsoft.Insights/components" in linked_id for linked_id in linked_ids)
+    assert any("Microsoft.Resources/deployments" in linked_id for linked_id in linked_ids)
+    for dependency_type in (
+        "Microsoft.Insights/dataCollectionRules",
+        "Microsoft.Insights/dataCollectionEndpoints",
+        "Microsoft.Insights/components",
+        "Microsoft.Monitor/accounts",
+        "Microsoft.Resources/deployments",
+    ):
+        assert any(dependency_type in dependency for dependency in scope["dependsOn"])
+
+    private_endpoint = resource("Microsoft.Network/privateEndpoints", "pe-")
+    assert private_endpoint["apiVersion"] == "2025-01-01"
+    assert any(
+        "Microsoft.Insights/privateLinkScopes" in dependency
+        for dependency in private_endpoint["dependsOn"]
+    )
+    connection = private_endpoint["properties"]["privateLinkServiceConnections"][0]
+    assert connection["properties"]["groupIds"] == ["azuremonitor"]
+    assert (
+        "Microsoft.Insights/privateLinkScopes" in connection["properties"]["privateLinkServiceId"]
+    )
+    zone_group = resource("Microsoft.Network/privateEndpoints/privateDnsZoneGroups", "azuremonitor")
+    assert zone_group["apiVersion"] == "2025-01-01"
+    assert any(
+        "Microsoft.Network/privateEndpoints" in dependency for dependency in zone_group["dependsOn"]
+    )
+    assert zone_group["properties"]["copy"][0]["count"] == (
+        "[length(variables('azureMonitorDnsZones'))]"
+    )
+    expected_zones = {
+        "privatelink.monitor.azure.com",
+        "privatelink.oms.opinsights.azure.com",
+        "privatelink.ods.opinsights.azure.com",
+        "privatelink.agentsvc.azure-automation.net",
+        "[format('privatelink.blob.{0}', environment().suffixes.storage)]",
+    }
+    assert set(monitoring["variables"]["azureMonitorDnsZones"]) == expected_zones
+    dns = template["resources"]["dns"]["properties"]["template"]
+    zone_map = dns["outputs"]["privateDnsZoneIds"]["value"]
+    assert len(zone_map) == 12
+    assert {
+        "privatelink.monitor.azure.com",
+        "privatelink.oms.opinsights.azure.com",
+        "privatelink.ods.opinsights.azure.com",
+        "privatelink.agentsvc.azure-automation.net",
+    } <= set(zone_map)
+
+    outputs = monitoring["outputs"]
+    for key, stream in (
+        ("telemetryLogsEndpoint", "Microsoft-OTLP-Logs/otlp/v1/logs"),
+        ("telemetryTracesEndpoint", "Microsoft-OTLP-Traces/otlp/v1/traces"),
+        ("telemetryMetricsEndpoint", "Custom-Metrics-Otel/otlp/v1/metrics"),
+    ):
+        endpoint_expression = outputs[key]["value"]
+        assert stream in endpoint_expression
+        assert "dataCollectionRules" in endpoint_expression
+        assert "immutableId" in endpoint_expression
+    assert "logsIngestion.endpoint" in outputs["telemetryLogsEndpoint"]["value"]
+    assert "metricsIngestion.endpoint" in outputs["telemetryMetricsEndpoint"]["value"]
+    assert "prometheusQueryEndpoint" in outputs["azureMonitorWorkspaceQueryEndpoint"]["value"]
+
+    workspace_deployment = deployment_parameters(
+        resources, "platform-log-analytics-", required_parameter="dailyQuotaGb"
+    )
+    assert workspace_deployment["dailyQuotaGb"]["value"] == 1
+    assert workspace_deployment["dataRetention"]["value"] == 30
+    assert workspace_deployment["publicNetworkAccessForIngestion"]["value"] == "Enabled"
+    assert workspace_deployment["publicNetworkAccessForQuery"]["value"] == "Enabled"
 
 
 def test_fidelity_parameter_files_only_differ_by_edge_switch() -> None:
@@ -481,6 +638,8 @@ case "$1 $2 $3" in
   "role assignment list")
     if [[ "$query" == *"Azure Deployment Stack Owner"* ]]; then
       printf '%s\\n' "${AZ_ROLE_OWNER:-None}"
+    elif [[ "$query" == *"Monitoring Data Reader"* ]]; then
+      printf '%s\\n' "${AZ_ROLE_MONITORING:-None}"
     else
       printf '%s\\n' "${AZ_ROLE_POLICY:-None}"
     fi
@@ -648,7 +807,13 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log_path = fake_az
-    env.update({"AZ_STACK_GENERATION": "g123abc", "AZ_ROLE_OWNER": "already-assigned"})
+    env.update(
+        {
+            "AZ_STACK_GENERATION": "g123abc",
+            "AZ_ROLE_OWNER": "already-assigned",
+            "AZ_ROLE_MONITORING": "already-assigned",
+        }
+    )
     result = run_azure("platform-up", env)
     skip_if_avm_registry_blocked(result)
     assert result.returncode == 0, result.stderr
@@ -667,7 +832,9 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
     arguments = [argument for call in calls for argument in call]
     role_creates = [call for call in calls if call[:3] == ["role", "assignment", "create"]]
     assert len(role_creates) == 1
+    assert role_creates[0][role_creates[0].index("--role") + 1] == "Resource Policy Contributor"
     assert "Resource Policy Contributor" in arguments
+    assert "Monitoring Data Reader" not in [argument for call in role_creates for argument in call]
     assert "Azure Deployment Stack Owner" not in arguments
     assert "denyWriteAndDelete" in arguments
     assert "deleteAll" in arguments
@@ -697,7 +864,7 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
     assert "Microsoft.Network/virtualNetworkGateways/join/action" not in excluded
 
 
-def test_platform_up_generates_a_generation_and_grants_both_roles_when_missing(
+def test_platform_up_generates_a_generation_and_grants_all_missing_roles(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
     env, log_path = fake_az
@@ -713,7 +880,17 @@ def test_platform_up_generates_a_generation_and_grants_both_roles_when_missing(
     role_creates = [
         call for call in read_az_calls(log_path) if call[:3] == ["role", "assignment", "create"]
     ]
-    assert len(role_creates) == 2
+    assigned_roles = {call[call.index("--role") + 1] for call in role_creates if "--role" in call}
+    assert assigned_roles == {
+        "Azure Deployment Stack Owner",
+        "Resource Policy Contributor",
+        "Monitoring Data Reader",
+    }
+    assert all(
+        call[call.index("--scope") + 1] == env["AZ_GROUP_ID"]
+        for call in role_creates
+        if "--scope" in call
+    )
     assert GUID not in result.stdout.lower()
 
 

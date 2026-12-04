@@ -30,6 +30,8 @@ param localDataReleasePath string = './local-data'
 param containerLogNamespaces array
 @description('Resource ID of the Log Analytics workspace.')
 param logAnalyticsWorkspaceId string
+@description('Optional resource ID of the data collection endpoint for cluster configuration.')
+param dataCollectionEndpointId string = ''
 @description('Pinned Flux extension version.')
 param fluxExtensionVersion string
 @description('Pinned Azure Policy extension version.')
@@ -132,6 +134,7 @@ module monitoring './modules/monitoring.bicep' = {
   params: {
     clusterResourceId: site.clusterResourceId
     logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
+    dataCollectionEndpointId: dataCollectionEndpointId
     containerLogNamespaces: containerLogNamespaces
     tags: tags
   }
