@@ -3,4 +3,5 @@ kind: Kustomization
 namespace: tier-a-tests
 resources:
 - job.yaml
+- sample-commit.yaml
 - certificate.yaml

@@ -1,0 +1,156 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tier-a-committer-provisioning-spec
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  tier-a-committer.json: |
+    {
+      "zone": "local",
+      "database": "critical_path",
+      "createDatabase": false,
+      "units": [
+        {
+          "unit": "sample-committer",
+          "writesAudit": false,
+          "principal": {
+            "type": "sql-login",
+            "login": "tier-a-committer",
+            "passwordFile": "/var/run/secrets/committer/password"
+          }
+        }
+      ]
+    }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tier-a-committer-provisioning
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: tier-a-committer-provisioning
+            app.kubernetes.io/part-of: critical-path
+            critical-path/unit: local-data
+        spec:
+          restartPolicy: Never
+          serviceAccountName: provisioning
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          imagePullSecrets:
+          - name: registry-pull
+          nodeSelector:
+            ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: ${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+          - name: trust-bundle
+            image: decision-service
+            command:
+            - /bin/sh
+            - -c
+            - cat /etc/ssl/certs/ca-certificates.crt /var/run/sql-tls/ca.crt > /var/run/trust/ca-bundle.pem
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: sql-tls
+              mountPath: /var/run/sql-tls
+              readOnly: true
+            - name: trust
+              mountPath: /var/run/trust
+          containers:
+          - name: provision-committer
+            image: decision-service
+            command:
+            - python
+            - -m
+            - critical_path.core.provisioning
+            - --spec
+            - /app/provisioning/tier-a-committer.json
+            - --config
+            - /app/provisioning
+            env:
+            - name: PROVISIONING_ADMIN_CONNECTION_STRING
+              valueFrom:
+                secretKeyRef:
+                  name: sql-admin
+                  key: connection-string
+            - name: SSL_CERT_FILE
+              value: /var/run/trust/ca-bundle.pem
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: spec
+              mountPath: /app/provisioning
+              readOnly: true
+            - name: committer-password
+              mountPath: /var/run/secrets/committer
+              readOnly: true
+            - name: trust
+              mountPath: /var/run/trust
+              readOnly: true
+            - name: scratch
+              mountPath: /tmp
+          volumes:
+          - name: spec
+            configMap:
+              name: tier-a-committer-provisioning-spec
+              items:
+              - key: tier-a-committer.json
+                path: tier-a-committer.json
+          - name: committer-password
+            secret:
+              secretName: tier-a-sample-committer
+              optional: true
+              defaultMode: 288
+              items:
+              - key: password
+                path: password
+          - name: sql-tls
+            secret:
+              secretName: sql-tls
+              defaultMode: 288
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - name: trust
+            emptyDir: {}
+          - name: scratch
+            emptyDir: {}
