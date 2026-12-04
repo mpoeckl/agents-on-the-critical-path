@@ -41,12 +41,12 @@ APPLICATION=""
 node_script() {
   local response="" line="" read_status=0 fd pid result remaining
   if [ "$CLEANUP_MODE" = false ] && (( FLOW_DEADLINE > 0 )); then
-    remaining=$((FLOW_DEADLINE - SECONDS))
+    remaining=$((FLOW_DEADLINE - SECONDS - 1))
     (( remaining > 0 )) || return 1
     (( NODE_TIMEOUT <= remaining )) || NODE_TIMEOUT=$remaining
   fi
   coproc NODE_COMMAND {
-    exec timeout "$NODE_TIMEOUT" az vm run-command invoke --resource-group "$RG_SITE" \
+    exec timeout -k 1 "$NODE_TIMEOUT" az vm run-command invoke --resource-group "$RG_SITE" \
       --name "$(site_node_name)" --command-id RunShellScript --scripts "$1" \
       --output json --only-show-errors 2>/dev/null
   }
@@ -57,7 +57,7 @@ node_script() {
     line=""
     IFS= read -r -t 1 line <&"$fd" || read_status=$?
     response+="$line"
-    (( ${#response} <= 131072 )) || { kill "$pid" 2>/dev/null || true; wait "$pid" || true; NODE_PID=""; return 1; }
+    (( ${#response} <= 131072 )) || { kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; wait "$pid" || true; NODE_PID=""; return 1; }
     if [ "$read_status" -eq 0 ]; then
       response+=$'\n'
     elif [ "$read_status" -gt 128 ]; then
@@ -171,12 +171,12 @@ rule_set() {
   while (( SECONDS < deadline && attempt < 3 )); do
     attempt=$((attempt + 1))
     remaining=$((deadline - SECONDS))
-    timeout "$remaining" az network nsg rule update --resource-group "$RG_SITE" --nsg-name "$NSG" \
+    timeout -k 1 "$remaining" az network nsg rule update --resource-group "$RG_SITE" --nsg-name "$NSG" \
       --name kill-switch --access "$access" --destination-address-prefixes "$destination" \
       -o none --only-show-errors >/dev/null 2>&1 || true
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || break
-    rule="$(timeout "$remaining" az network nsg rule show --resource-group "$RG_SITE" \
+    rule="$(timeout -k 1 "$remaining" az network nsg rule show --resource-group "$RG_SITE" \
       --nsg-name "$NSG" --name kill-switch -o json --only-show-errors 2>/dev/null)" || rule='{}'
     if jq -e --arg access "$access" --arg destination "$destination" \
       '.access == $access and .destinationAddressPrefix == $destination and
@@ -262,28 +262,36 @@ phase_wait() {
 }
 
 remove_roles() {
-  local id failed=0 deadline=$((SECONDS + 120)) remaining
+  local id failed=0 deadline=$((SECONDS + ${1:-120})) remaining
   for id in "${ROLE_ASSIGNMENT_IDS[@]}"; do
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || return 1
-    timeout "$remaining" az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 ||
+    timeout -k 1 "$remaining" az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 ||
       failed=1
   done
   return "$failed"
 }
 
+cleanup_budget() {
+  local maximum="$1" reserve="$2"
+  CLEANUP_BUDGET=$((CP_DEADLINE - SECONDS - reserve - 1))
+  (( CLEANUP_BUDGET <= maximum )) || CLEANUP_BUDGET=$maximum
+  (( CLEANUP_BUDGET > 0 ))
+}
+
 cleanup() {
-  local status=$? stop remaining restore_budget quiescent=true
+  local status=$? stop remaining restore_budget start_budget quiescent=true
   trap - EXIT HUP INT TERM
   set +e
   CLEANUP_MODE=true
+  if (( ${CP_DEADLINE:-0} == 0 )); then CP_DEADLINE=$((SECONDS + 1200)); fi
   if [ -n "$NODE_PID" ]; then
-    kill "$NODE_PID" 2>/dev/null
+    kill -KILL -- "-$NODE_PID" 2>/dev/null || kill -KILL "$NODE_PID" 2>/dev/null
     wait "$NODE_PID" 2>/dev/null
     NODE_PID=""
   fi
   if [ "$FAULT_STARTED" = true ]; then
-    if ! rule_set Allow "$RULE_ORIGINAL" 120; then
+    if ! cleanup_budget 300 80 || ! rule_set Allow "$RULE_ORIGINAL" "$CLEANUP_BUDGET"; then
       echo "Failed to restore the kill-switch rule; manual restoration is required." >&2
       status=1
     else
@@ -291,8 +299,8 @@ cleanup() {
     fi
   fi
   if [ "$TOOLS_STARTED" = true ]; then
-    NODE_TIMEOUT=90
-    if ! node_tool link_loss.sh remove "$RUN_ID" >/dev/null ||
+    if ! cleanup_budget 180 70 ||
+      ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool link_loss.sh remove "$RUN_ID" >/dev/null; } ||
       ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
         .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
       echo "Failed to stop link-loss jobs; manual recovery is required." >&2
@@ -300,14 +308,19 @@ cleanup() {
       status=1
     fi
   fi
-  if [ "$PAUSE_STARTED" = true ] && [ "$quiescent" = true ]; then
-    stop=$((SECONDS + 300))
-    NODE_TIMEOUT=45
-    restore_budget=180
-    if phase_start restore "$restore_budget"; then
+  if [ "$PAUSE_STARTED" = true ]; then
+    if cleanup_budget 480 60 && (( CLEANUP_BUDGET > 2 )); then
+      stop=$((SECONDS + CLEANUP_BUDGET))
+      start_budget=$((CLEANUP_BUDGET > 46 ? 45 : CLEANUP_BUDGET - 2))
+      NODE_TIMEOUT=$start_budget
+      restore_budget=$((CLEANUP_BUDGET - start_budget - 1))
+    else
+      restore_budget=0
+    fi
+    if (( restore_budget > 0 )) && phase_start restore "$restore_budget"; then
       remaining=$((stop - SECONDS))
       NODE_TIMEOUT=45
-      if ! phase_wait restore "$remaining"; then
+      if (( remaining <= 0 )) || ! phase_wait restore "$remaining"; then
         echo "Intake or decision restoration is unconfirmed; manual recovery is required." >&2
         status=1
       fi
@@ -315,37 +328,40 @@ cleanup() {
       echo "Failed to start intake restoration; manual recovery is required." >&2
       status=1
     fi
-  elif [ "$PAUSE_STARTED" = true ]; then
-    echo "Intake restoration is unsafe while jobs may still be running; manual recovery is required." >&2
+  fi
+  if [ "$PAUSE_STARTED" = true ] && [ "$quiescent" = false ]; then
+    echo "Intake restoration remains unconfirmed because jobs may still be running; manual recovery is required." >&2
     status=1
   fi
-  remove_roles || status=1
+  if [ "${#ROLE_ASSIGNMENT_IDS[@]}" -gt 0 ]; then
+    if ! cleanup_budget 120 50 || ! remove_roles "$CLEANUP_BUDGET"; then status=1; fi
+  fi
   if [ "$TOOLS_STARTED" = true ]; then
-    NODE_TIMEOUT=60
-    if ! node_tool link_loss.sh remove "$RUN_ID" >/dev/null ||
+    if ! cleanup_budget 180 40 ||
+      ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool link_loss.sh remove "$RUN_ID" >/dev/null; } ||
       ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
         .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
     if [ "$COMMITTER_STARTED" = true ]; then
-      NODE_TIMEOUT=60
-      if ! node_tool sample_commit.sh remove "$RUN_ID" >/dev/null ||
+      if ! cleanup_budget 180 30 ||
+        ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool sample_commit.sh remove "$RUN_ID" >/dev/null; } ||
         ! jq -e '.action == "remove" and .job == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
     fi
     if [ "$KEYS_STARTED" = true ]; then
-      NODE_TIMEOUT=60
-      if ! node_tool user_token_keys.sh remove >/dev/null ||
+      if ! cleanup_budget 180 20 ||
+        ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool user_token_keys.sh remove >/dev/null; } ||
         ! jq -e '.keys == "removed" and .restarted == true and .ready == true' \
           <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
     fi
-    NODE_TIMEOUT=60
-    if ! node_script "rm -rf -- '$REMOTE_DIR'; printf '{\"removed\":true}\\n'" >/dev/null ||
+    if ! cleanup_budget 180 10 ||
+      ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_script "rm -rf -- '$REMOTE_DIR'; printf '{\"removed\":true}\\n'" >/dev/null; } ||
       ! jq -e '.removed == true' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
   fi
   if [ "$CONFIGURATION_STARTED" = true ] && [ -n "$CLEANUP_PARAMETERS" ]; then
-    timeout 240 az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
+    if ! cleanup_budget 240 0 || ! timeout -k 1 "$CLEANUP_BUDGET" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
       --template-file infra/sites/cloud/main.bicep --parameters "$CLEANUP_PARAMETERS" \
       --action-on-unmanage deleteAll --deny-settings-mode none \
       --tags project=agents-on-the-critical-path layer=site "generation=$CP_GENERATION" \
-      "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none || status=1
+      "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none; then status=1; fi
   fi
   [ -z "$RUN_ID" ] || echo "Run: $RUN_ID"
   exit "$status"

@@ -117,7 +117,7 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
                                      "outcome": "passed", "result": "none"})
                 response.update(outcome="ok", phase=phase, state="succeeded", lines=lines)
             elif tool == "link_loss.sh" and action == "remove":
-                response.update(outcome="removed")
+                response.update(outcome="failed" if os.environ.get("AZ_FAIL_REMOVE") else "removed")
             elif tool == "user_token_keys.sh":
                 response = {"action": action, "result": "removed"}
             else:
@@ -524,11 +524,12 @@ exit 1
     )
     assert result.returncode != 0
     calls = [json.loads(line) for line in Path(environment["TIMEOUT_LOG"]).read_text().splitlines()]
-    rule_calls = [call for call in calls if call[1:5] == ["az", "network", "nsg", "rule"]]
-    role_calls = [call for call in calls if call[1:4] == ["az", "role", "assignment"]]
-    node_calls = [call for call in calls if call[1:4] == ["az", "vm", "run-command"]]
-    assert rule_calls and all(0 < int(call[0]) <= 300 for call in rule_calls)
-    assert role_calls and all(0 < int(call[0]) <= 120 for call in role_calls)
+    assert all(call[:2] == ["-k", "1"] for call in calls)
+    rule_calls = [call for call in calls if call[3:7] == ["az", "network", "nsg", "rule"]]
+    role_calls = [call for call in calls if call[3:6] == ["az", "role", "assignment"]]
+    node_calls = [call for call in calls if call[3:6] == ["az", "vm", "run-command"]]
+    assert rule_calls and all(0 < int(call[2]) <= 300 for call in rule_calls)
+    assert role_calls and all(0 < int(call[2]) <= 120 for call in role_calls)
     assert node_calls
     scripts = [(call, call[call.index("--scripts") + 1]) for call in node_calls]
     restore = [
@@ -539,5 +540,100 @@ exit 1
     index = next(i for i, word in enumerate(words) if word.endswith("link_loss.sh"))
     assert 0 < int(words[index + 14]) <= 480
     removals = [call for call, script in scripts if " remove" in script]
-    assert removals and all(0 < int(call[0]) <= 180 for call in removals)
+    assert removals and all(0 < int(call[2]) <= 180 for call in removals)
     assert all("date -u" not in script for _, script in scripts)
+
+
+def test_cleanup_clips_restore_and_attempts_it_after_remove_failure(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    environment, log = fake_az
+    environment.update(AZ_AUTO_NODE="true", AZ_FAIL_REMOVE="true")
+    result = _function(
+        environment,
+        """
+cp_init
+CP_DEADLINE=$((SECONDS + 200))
+CP_RUN_ID=r123abc
+RUN_ID=t123abc
+REMOTE_DIR=/node
+STARTED_AT=2026-12-04T00:00:00Z
+PAUSE_STARTED=true
+TOOLS_STARTED=true
+trap cleanup EXIT
+exit 0
+""",
+    )
+    assert result.returncode != 0
+    assert "restoration remains unconfirmed" in result.stderr
+    scripts = [
+        call[call.index("--scripts") + 1]
+        for call in _calls(log)
+        if call[:3] == ["vm", "run-command", "invoke"]
+    ]
+    restore = [script for script in scripts if "link_loss.sh start" in script]
+    assert len(restore) == 1
+    words = shlex.split(restore[0])
+    index = next(i for i, word in enumerate(words) if word.endswith("link_loss.sh"))
+    assert 0 < int(words[index + 14]) <= 94
+
+
+def test_cleanup_reserves_attempts_after_full_step_budgets(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    environment, _ = fake_az
+    result = _function(
+        environment,
+        """
+cp_init
+CP_DEADLINE=$((SECONDS + 1200))
+RUN_ID=t123abc
+REMOTE_DIR=/node
+FAULT_STARTED=true
+PAUSE_STARTED=true
+TOOLS_STARTED=true
+COMMITTER_STARTED=true
+KEYS_STARTED=true
+CONFIGURATION_STARTED=true
+CLEANUP_PARAMETERS='{}'
+ROLE_ASSIGNMENT_IDS=(role-one)
+rule_set() { echo "rule:$3"; SECONDS=$((SECONDS + $3)); }
+node_tool() {
+  echo "$1:$NODE_TIMEOUT" >&2
+  SECONDS=$((SECONDS + NODE_TIMEOUT))
+  case "$1" in
+    link_loss.sh) NODE_OUTPUT='{"action":"remove","run":"t123abc","outcome":"removed"}' ;;
+    sample_commit.sh) NODE_OUTPUT='{"action":"remove","job":"removed"}' ;;
+    user_token_keys.sh) NODE_OUTPUT='{"keys":"removed","restarted":true,"ready":true}' ;;
+  esac
+}
+phase_start() { echo "restore:$2"; SECONDS=$((SECONDS + NODE_TIMEOUT)); }
+phase_wait() { SECONDS=$((SECONDS + $2)); }
+remove_roles() { echo "roles:$1"; SECONDS=$((SECONDS + $1)); }
+node_script() {
+  echo "directory:$NODE_TIMEOUT" >&2
+  SECONDS=$((SECONDS + NODE_TIMEOUT))
+  NODE_OUTPUT='{"removed":true}'
+}
+timeout() { echo "stack:$3"; SECONDS=$((SECONDS + $3)); }
+CP_GENERATION=g123abc
+CP_RUN_ID=r123abc
+CP_CREATED_AT=2026-12-04T00:00:00Z
+SITE_STACK=cp-site-r123abc
+trap cleanup EXIT
+exit 0
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    lines = (result.stdout + result.stderr).splitlines()
+    for step in (
+        "rule:",
+        "restore:",
+        "roles:",
+        "sample_commit.sh:",
+        "user_token_keys.sh:",
+        "directory:",
+        "stack:",
+    ):
+        assert any(line.startswith(step) and int(line.split(":")[1]) > 0 for line in lines)
+    assert sum(line.startswith("link_loss.sh:") for line in lines) == 2
