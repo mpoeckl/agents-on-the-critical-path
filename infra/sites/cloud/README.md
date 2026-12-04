@@ -103,6 +103,19 @@ The job also checks that `decision-service`, `tool-gateway` and
 audience, and with the test job's own service account for an operation outside
 the permission matrix, as required by section 9.10.
 
+`/azure tier-a-e2e <run>` first checks that the cloud-zone apps use the same
+image references as the site's pinned release, then runs the Tier A checks
+while retaining their namespace configuration for the end-to-end Job. It grants
+the site identity access to only the three partner test secrets and removes
+those role assignments immediately after submission. The runner waits up to
+30 minutes for the proposal, five minutes for the hand-off, 20 minutes for
+read-back and reconciliation, and 15 minutes for ledger verification; these
+limits follow the pipeline in section 12.5 and the verification runner's
+300-second active-job wait and 600-second verification wait. The command
+removes the Job, test identities and namespace configuration on completion,
+failure or signal. It reports only step outcomes, elapsed time and opaque
+identifiers.
+
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
 configurations cleanly. It then deletes the run-tagged Arc-connected cluster,

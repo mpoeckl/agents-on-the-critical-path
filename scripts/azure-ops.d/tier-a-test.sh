@@ -7,6 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 TIER_TEST_RUN=""
 TIER_RELEASE_JSON=""
 TIER_CONFIGURATION_UPDATE_STARTED=false
+TIER_KEEP_CONFIGURATION="${TIER_A_TEST_KEEP_CONFIGURATION:-false}"
 TIER_JOB_STATE=""
 TIER_LOG_LINES=""
 TIER_SUMMARY=""
@@ -111,7 +112,8 @@ tier_remove_configuration() {
 tier_on_exit() {
   local status=$?
   trap - EXIT
-  if [ "$TIER_CONFIGURATION_UPDATE_STARTED" = true ]; then
+  if [ "$TIER_CONFIGURATION_UPDATE_STARTED" = true ] &&
+    [ "$TIER_KEEP_CONFIGURATION" != true ]; then
     if ! tier_remove_configuration; then
       echo "The Tier A Flux configuration could not be removed."
       status=1
@@ -168,7 +170,12 @@ main() {
     return 1
   }
 
-  TIER_TEST_RUN="$(tier_new_run_id)"
+  TIER_TEST_RUN="${TIER_A_TEST_RUN:-}"
+  if [ -z "$TIER_TEST_RUN" ]; then TIER_TEST_RUN="$(tier_new_run_id)"; fi
+  [[ "$TIER_TEST_RUN" =~ ^t[0-9a-f]{6}$ ]] || {
+    echo "Invalid Tier A test run ID."
+    return 1
+  }
   CP_EXTRA_NAMESPACE_VARIABLES="$(jq -cn \
     --arg test_run "$TIER_TEST_RUN" \
     --arg registry_data "$CP_REGISTRY_DATA_HOST" \

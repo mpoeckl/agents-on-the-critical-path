@@ -56,6 +56,7 @@ leaves behind.
 | `/azure sweep [--all]` | Removes stale or abandoned cloud-site runs. | Yes | |
 | `/azure tier-a-run <version>` | Deploys, tests and removes a Tier A run in one job. | Yes | 110 |
 | `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results. | Yes | 30 |
+| `/azure tier-a-e2e <run>` | Runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. | Yes | 120 |
 | `/azure vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
 
 `soft-deleted purge` requires subscription-scope purge rights. If the pipeline
