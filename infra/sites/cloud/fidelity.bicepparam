@@ -52,7 +52,7 @@ param release = json(readEnvironmentVariable('CP_RELEASE_JSON', '{}'))
 param releaseArtefactOverrides = json(readEnvironmentVariable('CP_RELEASE_ARTEFACT_OVERRIDES', '{}'))
 param fluxExtensionVersion = '1.26.6'
 param policyExtensionVersion = '1.17.1'
-param monitorExtensionVersion = '3.1.36'
+param monitorExtensionVersion = '3.9.1'
 param tags = {
   project: 'agents-on-the-critical-path'
   layer: 'site'
