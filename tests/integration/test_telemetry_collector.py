@@ -116,6 +116,7 @@ def _payloads(token: str, run_id: str) -> dict[str, dict[str, Any]]:
         _attr("http.response.status_code", token),
         _attr("cp.cost", {"doubleValue": "NaN"}),
         _attr("cp.count", None),
+        _attr("http.url", f"https://example.invalid/{token}?query={token}"),
         _attr(token, token),
     ]
     resource = {"attributes": [_attr("service.name", "collector-test"), *attrs]}
