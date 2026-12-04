@@ -54,8 +54,9 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
       localAuthRef: 'registry-pull'
       verify: {
         provider: 'cosign'
+        // The Flux extension expects each verification key base64-encoded.
         verificationConfig: {
-          'cosign.pub': platformPublicKey
+          'cosign.pub': base64(platformPublicKey)
         }
       }
     }
@@ -121,8 +122,9 @@ resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
         localAuthRef: 'registry-pull'
         verify: {
           provider: 'cosign'
+          // The Flux extension expects each verification key base64-encoded.
           verificationConfig: {
-            'cosign.pub': releasePublicKey
+            'cosign.pub': base64(releasePublicKey)
           }
         }
       }
@@ -141,4 +143,5 @@ resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
   }
 ]
 
-output names array = concat([platform.name], map(releases, release => release.name))
+// Built from the inputs: a deployment could not evaluate the names of the resource collection.
+output names array = concat([platform.name], map(releaseNamespaces, namespace => 'release-${namespace}'))

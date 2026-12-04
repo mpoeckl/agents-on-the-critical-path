@@ -305,6 +305,13 @@ site_read_release() {
       if length == 1 then .[0] else error("release configuration missing") end;
     def properties: .properties // .;
     def repository: properties.ociRepository // error("OCI source missing");
+    # The Flux extension keeps each verification key base64-encoded; return the PEM form.
+    def pem:
+      if type == "string" and (startswith("-----BEGIN") | not) and
+        test("^[A-Za-z0-9+/]+={0,2}$")
+      then ((try @base64d catch "") as $decoded |
+        if ($decoded | startswith("-----BEGIN")) then $decoded else . end)
+      else . end;
     def artifact:
       . as $reference |
       if ($reference.digest | type == "string" and length > 0) then
@@ -319,8 +326,8 @@ site_read_release() {
       releaseRepository: $release.url,
       platformArtefact: ($platform.repositoryRef | artifact),
       releaseArtefact: ($release.repositoryRef | artifact),
-      platformPublicKey: $platform.verify.verificationConfig["cosign.pub"],
-      releasePublicKey: $release.verify.verificationConfig["cosign.pub"]
+      platformPublicKey: ($platform.verify.verificationConfig["cosign.pub"] | pem),
+      releasePublicKey: ($release.verify.verificationConfig["cosign.pub"] | pem)
     }
     | select(
         (.platformRepository | type == "string" and startswith("oci://")) and

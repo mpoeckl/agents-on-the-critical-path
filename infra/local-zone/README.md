@@ -91,6 +91,10 @@ verification failure and keeps the last applied revision.
 The configured static cosign public keys verify signatures locally and do not
 require a transparency log. Flux documents this static-key behaviour in its
 [OCIRepository verification reference](https://fluxcd.io/flux/components/source/ocirepositories/#verification).
+The Flux extension keeps each key of `verificationConfig` in a Kubernetes
+secret and expects it base64-encoded. The module takes the keys in PEM form
+and encodes them; the site commands decode them when they read a release
+configuration back.
 
 This separation preserves the release authority boundary in
 [section 9.7](../../docs/09-security.md#97-supply-chain). Only the platform

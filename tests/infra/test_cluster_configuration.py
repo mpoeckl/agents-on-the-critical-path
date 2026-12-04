@@ -266,7 +266,7 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     assert platform_properties["ociRepository"]["localAuthRef"] == "registry-pull"
     assert platform_properties["ociRepository"]["verify"] == {
         "provider": "cosign",
-        "verificationConfig": {"cosign.pub": "[parameters('platformPublicKey')]"},
+        "verificationConfig": {"cosign.pub": "[base64(parameters('platformPublicKey'))]"},
     }
     assert platform_properties["ociRepository"]["repositoryRef"] == (
         "[if(empty(variables('platformDigest')), createObject('tag', "
@@ -294,7 +294,7 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     assert release["properties"]["ociRepository"]["localAuthRef"] == "registry-pull"
     assert release["properties"]["ociRepository"]["verify"] == {
         "provider": "cosign",
-        "verificationConfig": {"cosign.pub": "[parameters('releasePublicKey')]"},
+        "verificationConfig": {"cosign.pub": "[base64(parameters('releasePublicKey'))]"},
     }
     assert release["properties"]["ociRepository"]["repositoryRef"] == (
         "[if(contains(parameters('releaseArtefactOverrides'), "
@@ -372,6 +372,23 @@ def test_policy_assignment_and_container_insights_collection(
         "Microsoft.Insights/dataCollectionRuleAssociations",
         "ContainerInsightsExtension",
     )
+
+
+def test_name_outputs_are_built_from_the_inputs(template: dict[str, Any]) -> None:
+    # A deployment could not evaluate names read from a resource collection.
+    templates = [template] + [
+        resource["properties"]["template"]
+        for resource in _resources(template)
+        if isinstance(resource.get("properties", {}).get("template"), dict)
+    ]
+    outputs = [
+        json.dumps(nested["outputs"]["names"])
+        for nested in templates
+        if "names" in nested.get("outputs", {})
+    ]
+    assert len(outputs) == 2
+    assert all("reference" not in output for output in outputs)
+    assert any("lambdaVariables('namespace')" in output for output in outputs)
 
 
 def test_outputs_contain_names_only_and_site_variables_match_example(
