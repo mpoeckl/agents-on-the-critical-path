@@ -140,6 +140,8 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
                 line = {"run": run, "phase": phase, "step": "phase", "outcome": "passed"}
                 lines = [line]
                 if phase == "restore":
+                    lines.insert(0, {"run": run, "phase": phase, "step": "intake",
+                                     "outcome": "passed", "intake": True, "changed": True})
                     lines.insert(0, {"run": run, "phase": phase, "step": "decision",
                                      "outcome": "passed", "result": "none"})
                 response.update(outcome="ok", phase=phase, state="succeeded", lines=lines)
@@ -642,7 +644,7 @@ node_script() {
   SECONDS=$((SECONDS + NODE_TIMEOUT))
   NODE_OUTPUT='{"removed":true}'
 }
-timeout() { echo "stack:$3"; SECONDS=$((SECONDS + $3)); }
+restore_configuration() { echo "stack:$1"; SECONDS=$((SECONDS + $1)); }
 CP_GENERATION=g123abc
 CP_RUN_ID=r123abc
 CP_CREATED_AT=2026-12-04T00:00:00Z
@@ -730,7 +732,7 @@ node_script() {
     directory-wrong) NODE_OUTPUT='{"removed":false}' ;;
   esac
 }
-timeout() { echo 'attempt:configuration' >&2; [[ "$FAILURE" != configuration ]]; }
+restore_configuration() { echo 'attempt:configuration' >&2; [[ "$FAILURE" != configuration ]]; }
 trap cleanup EXIT
 exit 0
 """
@@ -832,7 +834,7 @@ if rule_set Allow 10.40.3.0/24 30; then exit 9; fi
 @pytest.mark.parametrize(
     ("failure", "step", "outcome"),
     [
-        ("rule", "kill-switch rule", "not restored"),
+        ("rule", "kill switch", "not restored"),
         ("link-missing", "link-loss jobs", "not removed"),
         ("link-final-missing", "link-loss jobs", "not removed"),
         ("link-action", "link-loss jobs", "not removed"),
@@ -903,6 +905,7 @@ def test_cleanup_rejects_missing_or_wrong_restore_lines(
     result = _function(environment, _CLEANUP_CONFIRMATION_SCRIPT)
     assert result.returncode != 0
     _assert_cleanup_row(result.stdout + result.stderr, "intake", "not restored")
+    _assert_cleanup_row(result.stdout + result.stderr, "open decision", "not removed")
     for attempt in (
         "roles",
         "sample_commit.sh:remove",
@@ -998,6 +1001,48 @@ if remove_roles 120; then exit 9; fi
     assert result.returncode == 0, result.stderr
     for role in ("role-one", "role-two", "role-three"):
         assert f"--ids {role}" in result.stderr
+
+
+@pytest.mark.parametrize("failure", ["create", "state", "missing", "invalid", "present", "none"])
+def test_configuration_restoration_requires_readback(failure: str) -> None:
+    environment = os.environ | {
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "FAILURE": failure,
+    }
+    result = _function(
+        environment,
+        """
+cp_init
+CP_RUN_ID=r123abc
+CP_GENERATION=g123abc
+CP_CREATED_AT=2026-12-04T00:00:00Z
+SITE_STACK=cp-site-r123abc
+CLEANUP_PARAMETERS='{}'
+exec 3>&2
+timeout() {
+  shift 3
+  echo "attempt:$*" >&3
+  case "$*" in
+    *'stack group create'*) [[ "$FAILURE" != create ]] ;;
+    *'stack group show'*)
+      if [[ "$FAILURE" == state ]]; then echo Updating; else echo Succeeded; fi ;;
+    *'k8s-configuration flux list'*)
+      case "$FAILURE" in
+        missing) return 1 ;;
+        invalid) echo invalid ;;
+        present) echo '[{"name":"release-tier-a-tests"}]' ;;
+        *) echo '[]' ;;
+      esac ;;
+  esac
+}
+restore_configuration 120
+""",
+    )
+    assert (result.returncode == 0) == (failure == "none")
+    assert "stack group create" in result.stderr
+    if failure not in {"create", "state"}:
+        assert "k8s-configuration flux list" in result.stderr
 
 
 @pytest.mark.parametrize(

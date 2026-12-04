@@ -325,7 +325,21 @@ phase_wait() {
     done < <(jq -c '.lines[]' <<<"$result")
     state="$(jq -r '.state' <<<"$result")"
     if [ "$state" = succeeded ]; then
-      jq -e '[.lines[] | select(.step == "phase" and .outcome == "passed")] | length == 1' \
+      jq -e --arg run "$RUN_ID" --arg phase "$phase" '
+        all(.lines[]; .run == $run and .phase == $phase) and
+        ([.lines[] | select(.step == "phase" and .outcome == "passed")] | length == 1) and
+        (if $phase == "restore" then
+          (.lines | length == 3) and
+          all(.lines[]; .outcome == "passed" and
+            (.step == "intake" or .step == "decision" or .step == "phase")) and
+          ([.lines[] | select(.step == "intake")] | length == 1) and
+          ([.lines[] | select(.step == "intake" and .outcome == "passed" and
+            .intake == true and (.changed | type == "boolean"))] | length == 1) and
+          ([.lines[] | select(.step == "decision")] | length == 1) and
+          ([.lines[] | select(.step == "decision" and .outcome == "passed" and
+            (.result == "none" or .result == "rejected" or .result == "terminal"))] | length == 1) and
+          ([.lines[] | select(.step == "phase")] | length == 1)
+        else true end)' \
         <<<"$result" >/dev/null || return 1
       printf '%s: passed\n' "$phase"
       return 0
@@ -341,17 +355,48 @@ phase_wait() {
 }
 
 remove_roles() {
-  local id failed=0 deadline=$((SECONDS + ${1:-120})) remaining count=${#ROLE_ASSIGNMENT_IDS[@]} budget
+  local id scope failed=0 deadline=$((SECONDS + ${1:-120})) remaining count=${#ROLE_ASSIGNMENT_IDS[@]} budget read_budget
   for id in "${ROLE_ASSIGNMENT_IDS[@]}"; do
     remaining=$((deadline - SECONDS))
     if (( remaining <= 0 )); then failed=1; continue; fi
     budget=$((remaining / count))
     (( budget > 0 )) || budget=1
-    bounded_call "$budget" az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 ||
+    read_budget=$((budget / 2))
+    (( read_budget > 0 )) || read_budget=1
+    bounded_call "$((budget - read_budget > 0 ? budget - read_budget : 1))" \
+      az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 ||
       failed=1
+    scope="${id%/providers/Microsoft.Authorization/roleAssignments/*}"
+    if ! bounded_call "$read_budget" az role assignment list --scope "$scope" --all \
+      -o json --only-show-errors 2>/dev/null ||
+      ! jq -e --arg id "$id" 'type == "array" and
+        all(.[]; (.id | type == "string") and
+          ((.id | ascii_downcase) != ($id | ascii_downcase)))' <<<"$CALL_OUTPUT" >/dev/null; then
+      failed=1
+    fi
     count=$((count - 1))
   done
   return "$failed"
+}
+
+restore_configuration() {
+  local deadline=$((SECONDS + $1)) remaining
+  bounded_call "$1" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
+    --template-file infra/sites/cloud/main.bicep --parameters "$CLEANUP_PARAMETERS" \
+    --action-on-unmanage deleteAll --deny-settings-mode none \
+    --tags project=agents-on-the-critical-path layer=site "generation=$CP_GENERATION" \
+    "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none || return 1
+  remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || return 1
+  bounded_call "$remaining" az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
+    --query provisioningState -o tsv --only-show-errors || return 1
+  [ "${CALL_OUTPUT,,}" = succeeded ] || return 1
+  remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || return 1
+  bounded_call "$remaining" az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors || return 1
+  jq -e 'type == "array" and all(.[]; (.name | type == "string") and .name != "release-tier-a-tests")' \
+    <<<"$CALL_OUTPUT" >/dev/null
 }
 
 cleanup_budget() {
@@ -363,13 +408,19 @@ cleanup_budget() {
 
 cleanup() {
   local status=$? original_status=$? stop remaining restore_budget start_budget quiescent=true
+  local rule_result="not required" link_result="not required" intake_result="not required"
+  local decision_result="not required"
+  local roles_result="not required" committer_result="not required" keys_result="not required"
+  local tools_result="not required" configuration_result="not required"
   trap - EXIT HUP INT TERM
   set +e
   CLEANUP_MODE=true
   if (( ${CP_DEADLINE:-0} == 0 )); then CP_DEADLINE=$((SECONDS + 1200)); fi
   stop_call
   if [ "$FAULT_STARTED" = true ]; then
+    rule_result="restored"
     if ! cleanup_budget 300 80 || ! rule_set Allow "$RULE_ORIGINAL" "$CLEANUP_BUDGET"; then
+      rule_result="not restored"
       echo "Failed to restore the kill-switch rule; manual restoration is required." >&2
       status=1
     else
@@ -377,16 +428,20 @@ cleanup() {
     fi
   fi
   if [ "$TOOLS_STARTED" = true ]; then
+    link_result="removed"
     if ! cleanup_budget 180 70 ||
       ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool link_loss.sh remove "$RUN_ID" >/dev/null; } ||
       ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
         .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
       echo "Failed to stop link-loss jobs; manual recovery is required." >&2
       quiescent=false
+      link_result="not removed"
       status=1
     fi
   fi
   if [ "$PAUSE_STARTED" = true ]; then
+    intake_result="restored"
+    decision_result="not removed"
     if cleanup_budget 480 60 && (( CLEANUP_BUDGET > 2 )); then
       stop=$((SECONDS + CLEANUP_BUDGET))
       start_budget=$((CLEANUP_BUDGET > 46 ? 45 : CLEANUP_BUDGET - 2))
@@ -400,47 +455,82 @@ cleanup() {
       NODE_TIMEOUT=45
       if (( remaining <= 0 )) || ! phase_wait restore "$remaining"; then
         echo "Intake or decision restoration is unconfirmed; manual recovery is required." >&2
+        intake_result="not restored"
         status=1
+      elif jq -e '[.lines[] | select(.step == "decision" and .result == "none")] | length == 1' \
+        <<<"$NODE_OUTPUT" >/dev/null; then
+        decision_result="not required"
+      else
+        decision_result="removed"
       fi
     else
       echo "Failed to start intake restoration; manual recovery is required." >&2
+      intake_result="not restored"
+      decision_result="not removed"
       status=1
     fi
   fi
   if [ "$PAUSE_STARTED" = true ] && [ "$quiescent" = false ]; then
     echo "Intake restoration remains unconfirmed because jobs may still be running; manual recovery is required." >&2
+    intake_result="not restored"
     status=1
   fi
   if [ "${#ROLE_ASSIGNMENT_IDS[@]}" -gt 0 ]; then
-    if ! cleanup_budget 120 50 || ! remove_roles "$CLEANUP_BUDGET"; then status=1; fi
+    roles_result="removed"
+    if ! cleanup_budget 120 50 || ! remove_roles "$CLEANUP_BUDGET"; then
+      roles_result="not removed"
+      status=1
+    fi
   fi
   if [ "$TOOLS_STARTED" = true ]; then
     if ! cleanup_budget 180 40 ||
       ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool link_loss.sh remove "$RUN_ID" >/dev/null; } ||
       ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
-        .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
+        .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
+      link_result="not removed"
+      status=1
+    fi
     if [ "$COMMITTER_STARTED" = true ]; then
+      committer_result="removed"
       if ! cleanup_budget 180 30 ||
         ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool sample_commit.sh remove "$RUN_ID" >/dev/null; } ||
-        ! jq -e '.action == "remove" and .job == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
+        ! jq -e '.action == "remove" and .job == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
+        committer_result="not removed"
+        status=1
+      fi
     fi
     if [ "$KEYS_STARTED" = true ]; then
+      keys_result="removed"
       if ! cleanup_budget 180 20 ||
         ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool user_token_keys.sh remove >/dev/null; } ||
         ! jq -e '.keys == "removed" and .restarted == true and .ready == true' \
-          <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
+          <<<"$NODE_OUTPUT" >/dev/null; then
+        keys_result="not removed"
+        status=1
+      fi
     fi
+    tools_result="removed"
     if ! cleanup_budget 180 10 ||
       ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_script "rm -rf -- '$REMOTE_DIR'; printf '{\"removed\":true}\\n'" >/dev/null; } ||
-      ! jq -e '.removed == true' <<<"$NODE_OUTPUT" >/dev/null; then status=1; fi
+      ! jq -e '.removed == true' <<<"$NODE_OUTPUT" >/dev/null; then
+      tools_result="not removed"
+      status=1
+    fi
   fi
-  if [ "$CONFIGURATION_STARTED" = true ] && [ -n "$CLEANUP_PARAMETERS" ]; then
-    if ! cleanup_budget 240 0 || ! bounded_call "$CLEANUP_BUDGET" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
-      --template-file infra/sites/cloud/main.bicep --parameters "$CLEANUP_PARAMETERS" \
-      --action-on-unmanage deleteAll --deny-settings-mode none \
-      --tags project=agents-on-the-critical-path layer=site "generation=$CP_GENERATION" \
-      "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none; then status=1; fi
+  if [ "$CONFIGURATION_STARTED" = true ]; then
+    configuration_result="restored"
+    if [ -z "$CLEANUP_PARAMETERS" ] || ! cleanup_budget 240 0 ||
+      ! restore_configuration "$CLEANUP_BUDGET"; then
+      configuration_result="not restored"
+      status=1
+    fi
   fi
+  printf '%s\t%s\n' \
+    "kill switch" "$rule_result" "link-loss jobs" "$link_result" "intake" "$intake_result" \
+    "open decision" "$decision_result" \
+    "role assignments" "$roles_result" "sample committer" "$committer_result" \
+    "user token keys" "$keys_result" "node tools" "$tools_result" \
+    "site configuration" "$configuration_result" | cp_table "Cleanup" "Outcome"
   [ -z "$RUN_ID" ] || echo "Run: $RUN_ID"
   if (( original_status >= 128 )); then status=$original_status; fi
   exit "$status"
