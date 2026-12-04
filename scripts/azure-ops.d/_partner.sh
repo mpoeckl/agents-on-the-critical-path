@@ -243,9 +243,10 @@ cp_partner_partition_check() {
 
 cp_partner_screening_checks() {
   local work="$1" gateway="$2" cert="$3" key="$4" header="$5"
+  local application="$6" partner_role="$7" token="$8"
   local body="$work/screening-sample.json" injected="$work/screening-injected.json"
   local response="$work/response.body" benign_id="" injected_id="" code responder
-  local benign_detail injected_detail value="unavailable" held=false passed=false deadline remaining delay
+  local benign_detail injected_detail value="unavailable" held=false passed=false deadline remaining delay renew_at
   local arguments=(--cacert "$work/gateway.crt" --cert "$cert" --key "$key" --header "@$header")
 
   cp_partner_sample "$body"
@@ -255,6 +256,7 @@ cp_partner_screening_checks() {
     "$body" >"$injected"
 
   deadline=$((SECONDS + 300))
+  renew_at=$((SECONDS + 240))
   if (( deadline > CP_DEADLINE - 15 )); then deadline=$((CP_DEADLINE - 15)); fi
   remaining=$((deadline - SECONDS))
   benign_detail="submit 000, empty response"
@@ -283,7 +285,13 @@ cp_partner_screening_checks() {
     fi
   fi
   while [ -n "$injected_id" ] && (( SECONDS < deadline )); do
+    if (( SECONDS >= renew_at )); then
+      cp_partner_token "$application" "$partner_role" "$CP_PARTNER_KEY_FILE" "$token"
+      cp_partner_auth_header "$token" "$header"
+      renew_at=$((SECONDS + 240))
+    fi
     remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
     (( remaining <= 15 )) || remaining=15
     code="$(cp_partner_request "$response" "${arguments[@]}" --max-time "$remaining" \
       "https://$gateway/partner/v1/messages/$injected_id")"
@@ -306,7 +314,13 @@ cp_partner_screening_checks() {
   cp_partner_result 'screening holds an injected message' "$held" "$injected_detail"
 
   if [ -n "$benign_id" ] && (( SECONDS < CP_DEADLINE )); then
+    cp_partner_token "$application" "$partner_role" "$CP_PARTNER_KEY_FILE" "$token"
+    cp_partner_auth_header "$token" "$header"
     remaining=$((CP_DEADLINE - SECONDS))
+    (( remaining > 0 )) || {
+      cp_partner_result 'screening passes a benign message' false "$benign_detail"
+      return
+    }
     (( remaining <= 15 )) || remaining=15
     code="$(cp_partner_request "$response" "${arguments[@]}" --max-time "$remaining" \
       "https://$gateway/partner/v1/messages/$benign_id")"
@@ -416,7 +430,8 @@ cp_partner_checks() {
 
   cp_partner_token "$application" "$partner_role" "$CP_PARTNER_KEY_FILE" "$token"
   cp_partner_auth_header "$token" "$header"
-  cp_partner_screening_checks "$work" "$gateway" "$cert" "$key" "$header"
+  cp_partner_screening_checks "$work" "$gateway" "$cert" "$key" "$header" \
+    "$application" "$partner_role" "$token"
   rm -f "$response"
   [ "$CP_PARTNER_CHECK_FAILED" = false ]
 }

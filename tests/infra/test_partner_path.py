@@ -333,6 +333,11 @@ def test_screening_checks_fail_closed(
     _release_stub(tmp_path, env)
     with Path(env["BASH_ENV"]).open("a", encoding="utf-8") as stub:
         stub.write("sleep() { SECONDS=$((SECONDS + $1)); }\n")
+        stub.write(
+            'openssl() { command openssl "$@"; '
+            'if [[ "$*" == *"dgst -sha256 -sign"* ]]; then echo signed >>"$TOKEN_SIGNS"; fi; }\n'
+        )
+    env["TOKEN_SIGNS"] = str(tmp_path / "token-signs")
     env[setting] = value
     result = _run_up(env, "123abcd-1")
     assert result.returncode == 1
@@ -343,6 +348,8 @@ def test_screening_checks_fail_closed(
     assert "eyJ" not in result.stdout + result.stderr
     if setting in {"CURL_SCREENING_INJECTED_STATUS", "CURL_SCREENING_GATEWAY_REFUSAL"}:
         assert "screening passes a benign message\tfailed" in result.stdout
+    if setting == "CURL_SCREENING_INJECTED_STATUS":
+        assert len(Path(env["TOKEN_SIGNS"]).read_text(encoding="utf-8").splitlines()) >= 5
 
 
 @pytest.mark.parametrize(
