@@ -1,8 +1,8 @@
 """Mint Tier A test identities under sections 5.2, 5.8 and 12.5.
 
-The hello approver uses HelloApprover, the committer HelloCommitter, and the
-verification reader Auditor. Each person in a run has a distinct subject, so
-the approver is never the requester.
+The hello approver uses HelloApprover, the committer HelloCommitter, the
+verification reader Auditor, and the switch operator SecurityOperations.
+Each person in a run has a distinct subject, so the approver is never the requester.
 """
 
 import argparse
@@ -67,7 +67,7 @@ def write_user_token(
     key_dir: Path,
 ) -> None:
     """Write a private Tier A test token under sections 9.2 and 12.5."""
-    if role not in {"HelloApprover", "HelloCommitter", "Auditor"} or not unit:
+    if role not in {"HelloApprover", "HelloCommitter", "Auditor", "SecurityOperations"} or not unit:
         raise ValueError("Invalid test user token configuration")
     token = mint_user_token(
         key_dir,

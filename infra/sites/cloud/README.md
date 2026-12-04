@@ -121,6 +121,24 @@ removes the Job, test identities and namespace configuration on completion,
 failure or signal. It reports only step outcomes, elapsed time and opaque
 identifiers.
 
+`/azure link-loss-check <run>` runs the Tier A checks, prepares the site test
+helpers and signing keys, pauses intake and checks for an idle site before
+submitting a partner test message. After confirming receipt, it narrows the
+kill switch to the Service Bus private endpoint, denies connections and
+restarts the boundary gateway container in place to close established
+connections. This preserves the pod identity and avoids depending on a
+replacement pod during the fault. It probes the endpoint, resumes intake and
+checks that local work queues a message without delivery during the fault. It
+then restores the rule, probes connectivity and
+checks that delivery resumes without duplicates. Cleanup restores intake,
+resolves any remaining test decision and removes the test resources. The
+command has a 120-minute deadline and reports content-free results.
+
+Tier A tests assume exclusive use: Azure operations run one at a time, each
+site belongs to one run, and only test commands use the partner path.
+The link-loss idle check is a sanity check scoped to the `sample` unit, which
+contains the prepared record and Tier A cases. It does not prove exclusivity.
+
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
 configurations cleanly. It then deletes the run-tagged Arc-connected cluster,
@@ -302,8 +320,10 @@ The node subnet has no default outbound access. The subnet NSG permits traffic
 within the site CIDR, denies inbound traffic from the internet and other
 peered virtual networks. Lean and GPU send outbound traffic through the NAT gateway.
 The outbound `kill-switch` rule has priority 100 and allows traffic to
-`privateEndpointPrefix`. The link-failure verification can change this rule's
-access to `Deny` to block new exchange connections.
+`privateEndpointPrefix`. During `/azure link-loss-check <run>`, the command
+narrows the rule to the Service Bus private endpoint IPv4 address and sets its
+access to `Deny`, blocking new exchange connections without blocking other
+private endpoints. It restores the original allow rule after the fault.
 The server receives the fifth address of the node subnet as a static private
 IP; agents use it to reach the K3s API and depend on the server deployment.
 

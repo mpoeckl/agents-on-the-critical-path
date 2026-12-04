@@ -5,4 +5,5 @@ resources:
 - job.yaml
 - sample-commit.yaml
 - e2e.yaml
+- link-loss.yaml
 - certificate.yaml
