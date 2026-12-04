@@ -21,7 +21,7 @@ spec:
     service:
       type: LoadBalancer
       loadBalancerSourceRanges:
-        - "${SITE_OPERATOR_NETWORK_PREFIX}"
+        - ${SITE_OPERATOR_NETWORK_PREFIX}
       ports:
         - name: https
           port: 8443

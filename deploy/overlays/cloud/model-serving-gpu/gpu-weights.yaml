@@ -6,7 +6,7 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: "${SITE_STORAGE_CLASS}"
+  storageClassName: ${SITE_STORAGE_CLASS}
   resources:
     requests:
       storage: 8Gi
