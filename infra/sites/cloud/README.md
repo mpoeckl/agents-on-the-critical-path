@@ -69,8 +69,9 @@ compliant, without condition messages), and the last content-free
 `first-boot:` lines from the node serial log. When the cluster is connected, it also runs four fixed scripts on the
 node through Run Command (`_site-node-states.sh`, `_site-node-flux.sh`,
 `_site-node-verify.sh` and `_site-node-logs.sh`): the init containers and
-containers of every namespace that are not ready or have restarted, the pods
-that cannot be scheduled, the requests and limits allocated on the nodes, the
+containers of every namespace that are not ready or have restarted, repeated
+lines once with their count, the pods that cannot be scheduled and the messages
+of scheduling failures, the requests and limits allocated on the nodes, the
 jobs that have not succeeded, and the reasons of the Warning events other than
 those the Flux lines already show; the Flux sources, Helm releases and kustomizations that are not ready,
 with their reasons and shortened Ready messages, those that failed for their own
@@ -80,7 +81,8 @@ each verification key, and, read from the node with the site's pull
 credentials, whether the registry address is private, whether a registry token
 is issued, whether the registry holds a classic cosign signature for the
 verified digest and its payload can be downloaded, and the Sigstore bundles
-among the referrers of the digest; and the last error lines of failing
+among the referrers of the digest; the last lines of the newest pod of each
+job that has not succeeded; and the last error lines of the other failing
 containers, those of the platform and application namespaces first.
 Identifiers, addresses and tokens are masked, and keys and credentials are
 never printed. It then attempts the same cleanup as `site-down`. The extension

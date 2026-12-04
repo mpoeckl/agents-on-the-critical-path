@@ -584,7 +584,7 @@ def test_fetch_downloads_verifies_skips_and_rejects_changed_weights(
         state["payload"] = b"changed-model-weights"
         result = fetch()
         assert result.returncode == 1
-        assert "model-fetch: small-model model.safetensors failed" in result.stdout
+        assert "model-fetch: small-model model.safetensors failed digest" in result.stdout
         assert not destination.exists()
         assert list(destination.parent.iterdir()) == []
         assert not complete_marker.exists()

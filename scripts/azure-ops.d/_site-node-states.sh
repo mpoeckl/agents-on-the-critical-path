@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Runs on a site node through Run Command when a site deployment fails. Prints the
-# init containers and containers of every namespace that are not ready or have restarted,
-# the pods that cannot be scheduled, the requests and limits allocated on the nodes, the
-# jobs that have not succeeded, and the Warning events without messages; events that the
-# Flux and container lines already show are left out. Run Command returns at most 4,096
-# bytes of output, so every list is limited.
+# Runs on a site node through Run Command when a site deployment fails. Prints the init
+# containers and containers of every namespace that are not ready or have restarted (repeated
+# lines, such as the pods of a retried job, once with their count), the pods that cannot be
+# scheduled, the messages of scheduling failures, the requests and limits allocated on the
+# nodes, the jobs that have not succeeded, and the Warning events without messages; events
+# that the Flux and container lines already show are left out. Run Command returns at most
+# 4,096 bytes of output, so every list is limited.
 set -u
 namespaces="$(k3s kubectl get namespaces -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)"
 [ -n "$namespaces" ] ||
@@ -20,11 +21,20 @@ echo 'containers not ready or restarted:'
 for namespace in $namespaces; do
   k3s kubectl get pods -n "$namespace" -o jsonpath='{range .items[*]}{range .status.initContainerStatuses[*]}{"'"$namespace"' init:"}{.name}{" ready="}{.ready}{" restarts="}{.restartCount}{" waiting="}{.state.waiting.reason}{" last="}{.lastState.terminated.reason}{"/"}{.lastState.terminated.exitCode}{" now="}{.state.terminated.reason}{"\n"}{end}{range .status.containerStatuses[*]}{"'"$namespace"' "}{.name}{" ready="}{.ready}{" restarts="}{.restartCount}{" waiting="}{.state.waiting.reason}{" last="}{.lastState.terminated.reason}{"/"}{.lastState.terminated.exitCode}{" now="}{.state.terminated.reason}{"\n"}{end}{end}' 2>/dev/null |
     grep -Ev ' ready=true restarts=0 | now=Completed$' || true
-done | mask | head -n 24
+done | mask |
+  awk '$0 == previous { count++; next }
+    NR > 1 { print (count > 1 ? count "x " : "") previous }
+    { previous = $0; count = 1 }
+    END { if (NR > 0) print (count > 1 ? count "x " : "") previous }' |
+  head -n 24
 echo 'pods not scheduled (namespace, pod, reason):'
 k3s kubectl get pods -A --field-selector=status.phase=Pending \
   -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" "}{.status.conditions[?(@.type=="PodScheduled")].reason}{"\n"}{end}' 2>/dev/null |
   grep -E ' Unschedulable$' | mask | head -n 6
+echo 'scheduling failures (namespace, pod, message):'
+k3s kubectl get events -A --field-selector type=Warning,reason=FailedScheduling \
+  -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.involvedObject.name}{" "}{.message}{"\n"}{end}' 2>/dev/null |
+  mask | awk '!seen[$0]++' | tail -n 4
 echo 'node allocation (resource, requests, limits):'
 k3s kubectl describe nodes 2>/dev/null | sed -n '/^Allocated resources:/,/^Events:/p' |
   grep -E '^[[:space:]]+(cpu|memory)[[:space:]]' | sed -E 's/[[:space:]]+/ /g' | mask | head -n 4
@@ -35,4 +45,4 @@ echo 'warning events (count, namespace, object, reason):'
 k3s kubectl get events -A --field-selector type=Warning \
   -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.involvedObject.kind}{"/"}{.involvedObject.name}{" "}{.reason}{"\n"}{end}' 2>/dev/null |
   grep -Ev ' (HealthCheckFailed|FailedGetResourceMetric|FailedComputeMetricsReplicas)$' |
-  mask | sort | uniq -c | sort -rn | head -n 16
+  mask | sort | uniq -c | sort -rn | head -n 12
