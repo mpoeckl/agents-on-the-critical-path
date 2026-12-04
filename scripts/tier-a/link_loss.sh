@@ -93,7 +93,7 @@ def valid_line(value, run, phase):
         "messageId": lambda v: isinstance(v, str) and bool(ID.fullmatch(v)) and v.startswith("msg-"),
         "queuedAt": timestamp,
         "logRole": lambda v: v == "Auditor",
-        "result": lambda v: v in {"rejected", "not-awaiting", "no-decision"},
+        "result": lambda v: v in {"rejected", "terminal", "none", "timed-out"},
         "count": lambda v: type(v) is int and 0 <= v <= 1000000,
         "duplicates": lambda v: type(v) is int and 0 <= v <= 1000000,
         "seconds": lambda v: type(v) is int and 0 <= v <= 100000000,
@@ -129,12 +129,16 @@ def job_name(run, phase):
 
 
 def start(run, phase, settings):
-    started, closed, decision_type, decision, hold, unit, clearance = settings
-    if (started and not timestamp(started)) or (closed and not timestamp(closed)):
+    started, closed, decision_type, decision, hold, unit, clearance, ended, received, restore = settings
+    if any(value and not timestamp(value) for value in (started, closed, ended)):
         raise ValueError()
-    if phase in {"received", "resume", "delivery"} and not started:
+    if phase in {"received", "resume", "delivery", "restore"} and not started:
         raise ValueError()
-    if phase == "resume" and not closed:
+    if phase in {"resume", "delivery"} and not closed:
+        raise ValueError()
+    if phase == "delivery" and not ended:
+        raise ValueError()
+    if received not in {"none", "may"} or not re.fullmatch(r"[0-9]{1,4}", restore) or int(restore) > 7200:
         raise ValueError()
     if decision_type != "hello-decision" or (decision and not (
         ID.fullmatch(decision) and decision.startswith("dec-")
@@ -162,7 +166,8 @@ def start(run, phase, settings):
     values = dict(zip(
         ("SITE_TEST_RUN", "LINK_LOSS_STARTED_AT", "LINK_LOSS_CLOSED_AT",
          "LINK_LOSS_DECISION_TYPE", "LINK_LOSS_DECISION_ID", "LINK_LOSS_HOLD_SECONDS",
-         "LINK_LOSS_UNIT", "LINK_LOSS_CLEARANCE"),
+         "LINK_LOSS_UNIT", "LINK_LOSS_CLEARANCE", "LINK_LOSS_ENDED_AT",
+         "LINK_LOSS_RECEIVED", "LINK_LOSS_RESTORE_SECONDS"),
         (run, *settings), strict=True,
     ))
     for key, value in values.items():
@@ -323,7 +328,7 @@ def main(args):
     try:
         if not run:
             raise ValueError()
-        if action == "start" and len(args) == 10 and args[2] in PHASES:
+        if action == "start" and len(args) == 13 and args[2] in PHASES:
             start(run, args[2], args[3:])
         elif action == "status" and len(args) == 3 and args[2] in PHASES:
             status(run, args[2])

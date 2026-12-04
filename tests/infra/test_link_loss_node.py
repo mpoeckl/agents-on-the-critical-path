@@ -67,6 +67,9 @@ elif "logs" in a:
         "LINK_LOSS_HOLD_SECONDS",
         "LINK_LOSS_UNIT",
         "LINK_LOSS_CLEARANCE",
+        "LINK_LOSS_ENDED_AT",
+        "LINK_LOSS_RECEIVED",
+        "LINK_LOSS_RESTORE_SECONDS",
     )
     cron = {
         "spec": {
@@ -124,6 +127,8 @@ if os.environ.get("FAKE_DNS"):
 
 
 def invoke(node: dict[str, str], *args: str) -> tuple[subprocess.CompletedProcess[str], dict]:
+    if args and args[0] == "start" and len(args) == 10:
+        args += (TIME, "may", "600")
     completed = subprocess.run(
         ["bash", str(SCRIPT), *args],
         capture_output=True,
@@ -162,6 +167,9 @@ def test_start_clones_template_with_phase_settings_and_run_labels(node: dict[str
         "LINK_LOSS_HOLD_SECONDS": "300",
         "LINK_LOSS_UNIT": "sample",
         "LINK_LOSS_CLEARANCE": "DC2",
+        "LINK_LOSS_ENDED_AT": TIME,
+        "LINK_LOSS_RECEIVED": "may",
+        "LINK_LOSS_RESTORE_SECONDS": "600",
     }
 
 
@@ -215,6 +223,55 @@ def test_maximum_hold_is_accepted(node: dict[str, str]) -> None:
     )
     assert completed.returncode == 0
     assert result["outcome"] == "started"
+
+
+@pytest.mark.parametrize(
+    ("phase", "closed", "ended", "received", "restore"),
+    [
+        ("delivery", "", TIME, "may", "600"),
+        ("delivery", TIME, "", "may", "600"),
+        ("restore", "", "", "unknown", "600"),
+        ("restore", "", "", "may", "7201"),
+        ("restore", "", "", "may", "-1"),
+    ],
+)
+def test_new_phase_settings_are_validated(
+    node: dict[str, str], phase: str, closed: str, ended: str, received: str, restore: str
+) -> None:
+    completed, result = invoke(
+        node,
+        "start",
+        RUN,
+        phase,
+        TIME,
+        closed,
+        "hello-decision",
+        DECISION,
+        "300",
+        "sample",
+        "DC2",
+        ended,
+        received,
+        restore,
+    )
+    assert completed.returncode == 2
+    assert result["outcome"] == "arguments"
+    assert calls(node) == []
+
+
+@pytest.mark.parametrize("outcome", ["rejected", "terminal", "none", "timed-out"])
+def test_status_preserves_restore_result(node: dict[str, str], outcome: str) -> None:
+    line = {
+        "run": RUN,
+        "phase": "restore",
+        "step": "decision",
+        "outcome": "passed",
+        "result": outcome,
+    }
+    node["LOGS"] = json.dumps(line)
+    completed, result = invoke(node, "status", RUN, "restore")
+    assert completed.returncode == 0
+    assert result["lines"] == [line]
 
 
 def test_status_filters_content_and_retains_early_decision(node: dict[str, str]) -> None:
