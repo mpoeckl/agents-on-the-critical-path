@@ -590,6 +590,47 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     )
 
 
+def test_cluster_artefacts_carry_a_classic_signature_and_a_bundle(
+    release_environment: dict[str, Any],
+) -> None:
+    result = _run_build(release_environment)
+    assert result.returncode == 0, result.stderr + result.stdout
+    summary = json.loads((release_environment["capture"] / "summary.json").read_text())
+    signatures = [
+        call["args"]
+        for call in _calls(release_environment)
+        if call["tool"] == "cosign" and call["args"][0] == "sign"
+    ]
+    platform_digest = summary["platformArtefact"]["digest"]
+    release_digest = summary["releaseArtefact"]["digest"]
+    probes = summary["admissionProbeArtefacts"]
+    artefacts = [
+        ("platform-signing", f"{REGISTRY}/releases/platform@{platform_digest}"),
+        ("release-signing", f"{REGISTRY}/releases/local-zone@{release_digest}"),
+        ("release-signing", f"{REGISTRY}/releases/local-zone@{probes['image']['digest']}"),
+        ("release-signing", f"{REGISTRY}/releases/local-zone@{probes['policy']['digest']}"),
+    ]
+    for key, reference in artefacts:
+        forms = [
+            "--new-bundle-format=false" in args
+            for args in signatures
+            if args[-1] == reference and key in args[args.index("--key") + 1]
+        ]
+        assert sorted(forms) == [False, True], reference
+        assert all(
+            "--use-signing-config=false" in args and "--tlog-upload=false" in args
+            for args in signatures
+            if args[-1] == reference
+        )
+    invalid = f"{REGISTRY}/releases/local-zone@{summary['invalidReleaseArtefact']['digest']}"
+    invalid_forms = [
+        "--new-bundle-format=false" in args for args in signatures if args[-1] == invalid
+    ]
+    assert sorted(invalid_forms) == [False, True]
+    for image_ref in summary["images"].values():
+        assert all("--new-bundle-format=false" in args for args in signatures if image_ref in args)
+
+
 def test_release_renders_namespaces_digest_pins_and_job_annotation(
     release_environment: dict[str, Any],
 ) -> None:
