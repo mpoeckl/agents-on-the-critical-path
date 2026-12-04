@@ -97,7 +97,8 @@ case "$args" in
     printf 'model-serving model-fetch active=1 succeeded= failed=2 reason=\n'
     printf 'local-data provision-local active= succeeded= failed=7 reason=BackoffLimitExceeded\n'
     printf 'decision-service ledger-verification-29412345 active= succeeded=1 failed= reason=\n'
-    printf 'tier-a-tests tier-a-e2e-29412346 active= succeeded= failed=1 reason=DeadlineExceeded\n' ;;
+    printf 'tier-a-tests tier-a-e2e-29412346 active= succeeded= '
+    printf 'failed=1 reason=DeadlineExceeded\n' ;;
   *"get events -A --field-selector type=Warning,reason=FailedScheduling"*)
     printf 'model-serving model-fetch-x2k4p 0/1 nodes are available: 1 Insufficient cpu.\n'
     printf 'model-serving model-fetch-x2k4p 0/1 nodes are available: 1 Insufficient cpu.\n' ;;
