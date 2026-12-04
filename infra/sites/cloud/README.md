@@ -116,6 +116,9 @@ removes the Job, test identities and namespace configuration on completion,
 failure or signal. It reports only step outcomes, elapsed time and opaque
 identifiers.
 
+Tier A tests assume exclusive use: Azure operations run one at a time, each
+site belongs to one run, and only test commands use the partner path.
+
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
 configurations cleanly. It then deletes the run-tagged Arc-connected cluster,
