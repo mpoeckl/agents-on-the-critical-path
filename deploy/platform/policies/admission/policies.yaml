@@ -26,7 +26,7 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers]
   matchImageReferences:
     - glob: ${SITE_REGISTRY}/*
   validationConfigurations:
@@ -76,7 +76,7 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers]
   validations:
             - expression: >-
                 object.spec.containers.all(c,
@@ -134,7 +134,7 @@ spec:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
-        resources: [pods]
+        resources: [pods, pods/ephemeralcontainers]
   validations:
             - expression: >-
                 has(object.spec.automountServiceAccountToken) &&

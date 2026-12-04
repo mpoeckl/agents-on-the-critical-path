@@ -441,9 +441,9 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     assert policy_kustomization["resources"] == ["admission-policy.yaml", "resources.yaml"]
     assert policy_kustomization["sortOptions"] == {"order": "fifo"}
     policy = yaml.safe_load((admission_policy / "release-check/admission-policy.yaml").read_text())
-    assert policy["kind"] == "ClusterPolicy"
+    assert policy["kind"] == "ValidatingPolicy"
     assert policy["metadata"]["name"] == "restrict-unit-images"
-    assert policy["spec"]["validationFailureAction"] == "Audit"
+    assert policy["spec"]["validationActions"] == ["Audit"]
     source_policy = next(
         document
         for document in yaml.safe_load_all(
@@ -452,10 +452,10 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
             ).read_text()
         )
         if document
-        and document["kind"] == "ClusterPolicy"
+        and document["kind"] == "ValidatingPolicy"
         and document["metadata"]["name"] == "restrict-unit-images"
     )
-    source_policy["spec"]["validationFailureAction"] = "Audit"
+    source_policy["spec"]["validationActions"] = ["Audit"]
     assert policy == source_policy
     for tag in ("admission-image", "admission-policy"):
         artefact_name = "image" if tag == "admission-image" else "policy"

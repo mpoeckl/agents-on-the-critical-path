@@ -159,7 +159,8 @@ for an image and its signature.
 
 The three pod policies also generate rules for the pod templates of
 Deployments, DaemonSets, ReplicaSets, StatefulSets, Jobs and CronJobs. The
-protected-object policy applies only to its listed resources, not pod
+pod policies also match updates to the ephemeral containers subresource.
+The protected-object policy applies only to its listed resources, not pod
 controllers.
 
 The release image policy verifies signatures made with a static public key.
