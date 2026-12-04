@@ -125,7 +125,7 @@ def execute(
         "LINK_LOSS_ENDED_AT": (START + timedelta(seconds=310)).isoformat(),
         "LINK_LOSS_RECEIVED": "may",
         "LINK_LOSS_RESTORE_SECONDS": "30",
-        "LINK_LOSS_RESTORE_UNTIL": (START + timedelta(seconds=3600)).isoformat(),
+        "LINK_LOSS_RESTORE_BUDGET": "3600",
         "LINK_LOSS_DECISION_ID": DECISION if phase == "delivery" else "",
         "LINK_LOSS_CORRELATION_ID": CORRELATION if phase == "resume" else "",
         "LINK_LOSS_HOLD_SECONDS": "300",
@@ -256,7 +256,7 @@ def test_unknown_receipt_poll_until_cutoff_and_none(
         capsys,
         service,
         "restore",
-        LINK_LOSS_RESTORE_UNTIL=(START + timedelta(seconds=30)).isoformat(),
+        LINK_LOSS_RESTORE_BUDGET="20",
     )
     assert result == 0 and lines[-2]["result"] == "none"
     polls = [q for _, path, q in service.requests if path.endswith("/log/records")]
@@ -574,9 +574,7 @@ def test_restore_none_only_when_no_message_received(
     assert result == 1 and lines[-2]["result"] == "timed-out" and lines[-1]["code"] == "timeout"
 
 
-def test_restore_cutoff_bounds_wait_after_admission_delay(
-    monkeypatch: pytest.MonkeyPatch, capsys: Any
-) -> None:
+def test_restore_budget_bounds_wait(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
     service = Service()
     service.cases = []
     result, lines = execute(
@@ -585,7 +583,7 @@ def test_restore_cutoff_bounds_wait_after_admission_delay(
         service,
         "restore",
         LINK_LOSS_RESTORE_SECONDS="7200",
-        LINK_LOSS_RESTORE_UNTIL=(START + timedelta(seconds=15)).isoformat(),
+        LINK_LOSS_RESTORE_BUDGET="5",
     )
     assert result == 1 and lines[-2]["result"] == "timed-out"
     assert len([path for _, path, _ in service.requests if path.endswith("/cases")]) == 1
@@ -602,7 +600,7 @@ def test_restore_no_submission_ignores_expired_cutoff(
         service,
         "restore",
         LINK_LOSS_RECEIVED="none",
-        LINK_LOSS_RESTORE_UNTIL=(START + timedelta(seconds=10)).isoformat(),
+        LINK_LOSS_RESTORE_BUDGET="0",
     )
     assert result == 0 and service.switches["intake"]
     assert lines[-2]["result"] == "none" and lines[-1]["outcome"] == "passed"
@@ -620,7 +618,7 @@ def test_restore_known_decision_still_observes_expired_cutoff(
         "restore",
         LINK_LOSS_RECEIVED="none",
         LINK_LOSS_DECISION_ID=DECISION,
-        LINK_LOSS_RESTORE_UNTIL=(START + timedelta(seconds=10)).isoformat(),
+        LINK_LOSS_RESTORE_BUDGET="0",
     )
     assert result == 1 and lines[-2]["result"] == "timed-out"
     assert not any(path.endswith(f"/decisions/{DECISION}") for _, path, _ in service.requests)
@@ -645,7 +643,7 @@ def test_restore_cutoff_accounts_for_intake_request(
             "LINK_LOSS_STARTED_AT": START.isoformat(),
             "LINK_LOSS_RECEIVED": "may",
             "LINK_LOSS_RESTORE_SECONDS": "7200",
-            "LINK_LOSS_RESTORE_UNTIL": (START + timedelta(seconds=15)).isoformat(),
+            "LINK_LOSS_RESTORE_BUDGET": "15",
             "DECISION_SERVICE_URL": "https://decision.test/api/v1",
             "TIER_A_CA_FILE": "test-ca",
         },
@@ -670,6 +668,42 @@ def test_restore_rejects_invalid_wait(
     assert result == 1 and lines[-1]["code"] == "arguments"
     if seconds:
         assert seconds not in json.dumps(lines)
+
+
+@pytest.mark.parametrize("budget", ["", "-1", "7201", "secret-content", "1.5"])
+def test_restore_rejects_invalid_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any, budget: str
+) -> None:
+    result, lines = execute(
+        monkeypatch, capsys, Service(), "restore", LINK_LOSS_RESTORE_BUDGET=budget
+    )
+    assert result == 1 and lines[-1]["code"] == "arguments"
+    if budget:
+        assert budget not in json.dumps(lines)
+
+
+def test_restore_cli_passes_relative_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_run(phase: str, environment: Any = None) -> int:
+        captured.update(phase=phase, environment=environment)
+        return 0
+
+    monkeypatch.setattr(link_loss, "run", fake_run)
+    monkeypatch.setenv("LINK_LOSS_RESTORE_BUDGET", "999")
+    assert link_loss.main(["restore", "--budget", "15"]) == 0
+    assert captured["phase"] == "restore"
+    assert captured["environment"]["LINK_LOSS_RESTORE_BUDGET"] == "15"
+
+
+@pytest.mark.parametrize(
+    "args", [["restore", "--budget"], ["restore", "--until", "secret"], ["pause", "--budget", "5"]]
+)
+def test_cli_rejects_invalid_options(args: list[str], capsys: Any) -> None:
+    assert link_loss.main(args) == 1
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines[-1]["code"] == "arguments"
+    assert "secret" not in json.dumps(lines)
 
 
 def test_error_content_not_printed(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:

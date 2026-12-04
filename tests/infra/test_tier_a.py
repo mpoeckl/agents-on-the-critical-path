@@ -229,6 +229,7 @@ def test_link_loss_template_is_suspended_and_uses_optional_test_keys(kustomize: 
         "LINK_LOSS_HOLD_SECONDS": "300",
         "LINK_LOSS_UNIT": "sample",
         "LINK_LOSS_CLEARANCE": "DC2",
+        "LINK_LOSS_RESTORE_BUDGET": "",
     }.items() <= env.items()
     secret = next(item for item in pod["volumes"] if item["name"] == "user-token-signing")
     assert secret["secret"]["secretName"] == "tier-a-user-token-signing"

@@ -51,7 +51,7 @@ spec:
               value: ""
             - name: LINK_LOSS_RESTORE_SECONDS
               value: ""
-            - name: LINK_LOSS_RESTORE_UNTIL
+            - name: LINK_LOSS_RESTORE_BUDGET
               value: ""
             - name: LINK_LOSS_CORRELATION_ID
               value: ""

@@ -141,8 +141,8 @@ def job_name(run, phase):
 
 
 def start(run, phase, settings):
-    started, closed, decision_type, decision, hold, unit, clearance, ended, received, restore, until, correlation = settings
-    if any(value and not timestamp(value) for value in (started, closed, ended, until)):
+    started, closed, decision_type, decision, hold, unit, clearance, ended, received, restore, budget, correlation = settings
+    if any(value and not timestamp(value) for value in (started, closed, ended)):
         raise ValueError()
     if phase in {"idle", "received", "resume", "delivery", "restore"} and not started:
         raise ValueError()
@@ -150,7 +150,9 @@ def start(run, phase, settings):
         raise ValueError()
     if phase == "delivery" and not ended:
         raise ValueError()
-    if phase == "restore" and not until:
+    if (phase == "restore" or budget) and (
+        not re.fullmatch(r"[0-9]{1,4}", budget) or int(budget) > 7200
+    ):
         raise ValueError()
     if received not in {"none", "may"} or not re.fullmatch(r"[0-9]{1,4}", restore) or int(restore) > 7200:
         raise ValueError()
@@ -179,13 +181,13 @@ def start(run, phase, settings):
     if len(containers) != 1:
         raise Failure()
     container = containers[0]
-    container["args"] = [phase]
+    container["args"] = [phase, "--budget", budget] if phase == "restore" else [phase]
     entries = container["env"]
     values = dict(zip(
         ("SITE_TEST_RUN", "LINK_LOSS_STARTED_AT", "LINK_LOSS_CLOSED_AT",
          "LINK_LOSS_DECISION_TYPE", "LINK_LOSS_DECISION_ID", "LINK_LOSS_HOLD_SECONDS",
          "LINK_LOSS_UNIT", "LINK_LOSS_CLEARANCE", "LINK_LOSS_ENDED_AT",
-         "LINK_LOSS_RECEIVED", "LINK_LOSS_RESTORE_SECONDS", "LINK_LOSS_RESTORE_UNTIL",
+         "LINK_LOSS_RECEIVED", "LINK_LOSS_RESTORE_SECONDS", "LINK_LOSS_RESTORE_BUDGET",
          "LINK_LOSS_CORRELATION_ID"),
         (run, *settings), strict=True,
     ))

@@ -80,7 +80,7 @@ elif "logs" in a:
         "LINK_LOSS_ENDED_AT",
         "LINK_LOSS_RECEIVED",
         "LINK_LOSS_RESTORE_SECONDS",
-        "LINK_LOSS_RESTORE_UNTIL",
+        "LINK_LOSS_RESTORE_BUDGET",
         "LINK_LOSS_CORRELATION_ID",
     )
     cron = {
@@ -142,7 +142,7 @@ if os.environ.get("FAKE_DNS"):
 
 def invoke(node: dict[str, str], *args: str) -> tuple[subprocess.CompletedProcess[str], dict]:
     if args and args[0] == "start" and len(args) == 10:
-        args += (TIME, "may", "600", TIME)
+        args += (TIME, "may", "600", "600")
     if args and args[0] == "start" and len(args) == 14:
         args += (CORRELATION,)
     completed = subprocess.run(
@@ -186,7 +186,7 @@ def test_start_clones_template_with_phase_settings_and_run_labels(node: dict[str
         "LINK_LOSS_ENDED_AT": TIME,
         "LINK_LOSS_RECEIVED": "may",
         "LINK_LOSS_RESTORE_SECONDS": "600",
-        "LINK_LOSS_RESTORE_UNTIL": TIME,
+        "LINK_LOSS_RESTORE_BUDGET": "600",
         "LINK_LOSS_CORRELATION_ID": CORRELATION,
     }
 
@@ -372,11 +372,20 @@ def test_restore_accepts_unknown_correlation(node: dict[str, str]) -> None:
         "",
         "may",
         "600",
-        TIME,
+        "600",
         "",
     )
     assert completed.returncode == 0
     assert result["outcome"] == "started"
+    job = json.loads(Path(node["JOB"]).read_text())
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    assert container["args"] == ["restore", "--budget", "600"]
+    assert (
+        next(
+            item["value"] for item in container["env"] if item["name"] == "LINK_LOSS_RESTORE_BUDGET"
+        )
+        == "600"
+    )
 
 
 def test_status_preserves_received_correlation_and_filters_invalid_fields(
@@ -488,14 +497,15 @@ def test_new_phase_settings_are_validated(
         ended,
         received,
         restore,
-        TIME,
+        "600",
     )
     assert completed.returncode == 2
     assert result["outcome"] == "arguments"
     assert calls(node) == []
 
 
-def test_restore_requires_cutoff(node: dict[str, str]) -> None:
+@pytest.mark.parametrize("budget", ["", "-1", "7201", "1.5", TIME, "secret"])
+def test_restore_rejects_invalid_budget(node: dict[str, str], budget: str) -> None:
     completed, result = invoke(
         node,
         "start",
@@ -511,7 +521,7 @@ def test_restore_requires_cutoff(node: dict[str, str]) -> None:
         "",
         "may",
         "600",
-        "",
+        budget,
     )
     assert completed.returncode == 2
     assert result["outcome"] == "arguments"

@@ -259,6 +259,7 @@ def run(
     token_minter: TokenMinter = mint_user_token,
 ) -> int:
     """Run one content-free link-loss phase under sections 12.6 and 15.7."""
+    phase_started = clock() if phase == "restore" else 0.0
     values = os.environ if environment is None else environment
     raw_run = values.get("SITE_TEST_RUN", "")
     run_id = raw_run if re.fullmatch(r"t[0-9a-f]{6}", raw_run) else ""
@@ -301,7 +302,7 @@ def run(
                 raise E2EError("arguments")
         received = values.get("LINK_LOSS_RECEIVED", "")
         restore_seconds = 0
-        restore_until: datetime | None = None
+        restore_until = 0.0
         if phase == "restore":
             if received not in {"none", "may"}:
                 raise E2EError("arguments")
@@ -309,7 +310,10 @@ def run(
             if not re.fullmatch(r"[0-9]{1,4}", raw_seconds) or int(raw_seconds) > 7200:
                 raise E2EError("arguments")
             restore_seconds = int(raw_seconds)
-            restore_until = _timestamp(values.get("LINK_LOSS_RESTORE_UNTIL", ""))
+            raw_budget = values.get("LINK_LOSS_RESTORE_BUDGET", "")
+            if not re.fullmatch(r"[0-9]{1,4}", raw_budget) or int(raw_budget) > 7200:
+                raise E2EError("arguments")
+            restore_until = phase_started + int(raw_budget)
         hold = int(values.get("LINK_LOSS_HOLD_SECONDS", "300"))
         if hold < 0:
             raise E2EError("arguments")
@@ -353,7 +357,7 @@ def run(
                 raise E2EError("site-not-idle")
             emit("idle")
         elif phase == "restore":
-            assert restore_until is not None and started is not None
+            assert started is not None
             previous = _switch(client, operator, decision_type, True, pause=False)
             emit("intake", changed=not previous["intake"], intake=True)
             step = "decision"
@@ -364,7 +368,6 @@ def run(
             unknown_receipt = not correlation
 
             def restore_decision() -> str:
-                assert restore_until is not None
                 nonlocal correlation
                 receipt = _receipt(client, auditor, started, ambiguous=unknown_receipt)
                 if receipt:
@@ -372,9 +375,9 @@ def run(
                     if correlation and correlation != found_correlation:
                         raise E2EError("correlation-mismatch")
                     correlation = found_correlation
-                elif not correlation and now() >= restore_until:
+                elif not correlation and clock() >= restore_until:
                     return "none"
-                if now() >= restore_until:
+                if clock() >= restore_until:
                     raise E2EError("timeout")
                 if not receipt or not correlation:
                     raise E2EError("proposal-pending")
@@ -388,7 +391,7 @@ def run(
                 return _reject(client, approver, candidate)
 
             try:
-                remaining = (restore_until - now()).total_seconds()
+                remaining = restore_until - clock()
                 outcome = _wait(
                     restore_decision,
                     duration=max(0, min(restore_seconds, math.ceil(remaining))),
@@ -587,6 +590,8 @@ def run(
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run the selected phase without printing content, sections 12.6 and 15.7."""
     args = list(sys.argv[1:] if arguments is None else arguments)
+    if len(args) == 3 and args[:2] == ["restore", "--budget"]:
+        return run("restore", {**os.environ, "LINK_LOSS_RESTORE_BUDGET": args[2]})
     return run(args[0] if len(args) == 1 else "")
 
 
