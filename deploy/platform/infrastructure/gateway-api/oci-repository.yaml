@@ -10,3 +10,6 @@ spec:
     digest: sha256:f00526d82299597fe21e1db0b6c6032fa9740d4c4684ccd98ca72308e11fb54f
   secretRef:
     name: registry-pull
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy

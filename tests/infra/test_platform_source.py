@@ -566,6 +566,41 @@ def test_azure_local_policies_allow_only_site_sql_and_model_egress(
     assert policy_text.count("${SITE_MODEL_SERVING_NAMESPACE}") == 3
 
 
+CHART_LAYER = {
+    "mediaType": "application/vnd.cncf.helm.chart.content.v1.tar+gzip",
+    "operation": "copy",
+}
+
+
+@pytest.mark.parametrize("site", ["cloud", "azure_local"])
+def test_helm_releases_sit_next_to_their_chart_sources(
+    site: str, request: pytest.FixtureRequest
+) -> None:
+    """The Flux extension refuses references to sources in another namespace."""
+    resources: list[dict[str, Any]] = request.getfixturevalue(site)
+    sources = {source["metadata"]["name"]: source for source in by_kind(resources, "OCIRepository")}
+    releases = by_kind(resources, "HelmRelease")
+    assert releases
+    for source in sources.values():
+        assert source["metadata"]["namespace"] == "flux-system"
+        assert source["spec"]["layerSelector"] == CHART_LAYER
+    for release in releases:
+        spec = release["spec"]
+        assert release["metadata"]["namespace"] == "flux-system"
+        assert spec["releaseName"] == release["metadata"]["name"]
+        assert spec["storageNamespace"] == spec["targetNamespace"] != "flux-system"
+        assert spec["chartRef"]["kind"] == "OCIRepository"
+        assert spec["chartRef"].get("namespace", "flux-system") == "flux-system"
+        assert spec["chartRef"]["name"] in sources
+        assert all("namespace" not in dependency for dependency in spec.get("dependsOn", []))
+    assert {release["spec"]["targetNamespace"] for release in releases} == {
+        "cert-manager",
+        "istio-system",
+        "istio-ingress",
+        "kyverno",
+    }
+
+
 def test_cert_manager_images_and_bom_are_pinned(cloud: list[dict[str, Any]]) -> None:
     release = next(resource for resource in by_kind(cloud, "HelmRelease"))
     values = release["spec"]["values"]

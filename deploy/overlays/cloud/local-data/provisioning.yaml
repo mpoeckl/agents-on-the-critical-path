@@ -169,7 +169,7 @@ spec:
       imagePullSecrets:
       - name: registry-pull
       nodeSelector:
-        ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: ${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}
+        ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: "${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}"
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

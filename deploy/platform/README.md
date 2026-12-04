@@ -172,6 +172,16 @@ run the Kubernetes system controllers. Platform components with broader
 permissions stay in platform namespaces, which are excluded from the
 application policies.
 
+The same enforcement refuses a reference to a source in another namespace.
+The Helm releases of cert-manager, Kyverno, the Gateway API and Istio are
+therefore in `flux-system`, next to their chart sources, and install into
+their own namespaces through `targetNamespace`, with the release record in
+that namespace (`storageNamespace`) and a fixed `releaseName`. Each chart
+source selects the Helm chart layer of its OCI artefact (`layerSelector` with
+`operation: copy`), as the
+[Flux chart reference](https://fluxcd.io/flux/components/helm/helmreleases/#chart-reference)
+describes.
+
 ## Ingress
 
 Istio implements the Gateway API. The shared `decision-api` Gateway has one

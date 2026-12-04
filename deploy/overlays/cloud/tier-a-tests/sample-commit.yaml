@@ -105,7 +105,7 @@ spec:
             - name: DEPLOYMENT_ENVIRONMENT
               value: tier-a
             - name: SAMPLE_COMMIT_SERVER
-              value: ${SITE_SQL_ENDPOINT}
+              value: "${SITE_SQL_ENDPOINT}"
             - name: SAMPLE_COMMIT_LOGIN
               value: tier-a-committer
             - name: SAMPLE_COMMIT_PASSWORD_FILE

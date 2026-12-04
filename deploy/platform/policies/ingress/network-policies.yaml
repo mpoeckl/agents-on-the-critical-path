@@ -11,7 +11,7 @@ spec:
   ingress:
     - from:
         - ipBlock:
-            cidr: ${SITE_OPERATOR_NETWORK_PREFIX}
+            cidr: "${SITE_OPERATOR_NETWORK_PREFIX}"
       ports:
         - protocol: TCP
           port: 8443

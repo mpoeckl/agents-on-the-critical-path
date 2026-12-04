@@ -14,8 +14,11 @@ deployment by itself. The site adapters deploy it as a module.
 non-empty unless the contract explicitly allows an empty value. The site
 adapter supplies the contract values; manifests receive them only through
 Flux post-build substitution and must use them inside quoted YAML strings,
-for example `"${SITE_STORAGE_CLASS}"`. Shared overlays contain no site
-details.
+for example `"${SITE_STORAGE_CLASS}"`, because Flux substitutes the rendered
+YAML text and an unquoted value such as `true` or a number would change its
+type ([post-build variable substitution](https://fluxcd.io/flux/components/kustomize/kustomizations/#post-build-variable-substitution)).
+The proxy port of the egress network policies is the only unquoted value,
+because it must be a number. Shared overlays contain no site details.
 
 | Contract field | Meaning | Flux variable |
 | --- | --- | --- |
