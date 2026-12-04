@@ -84,6 +84,7 @@ from pathlib import Path
 
 args = sys.argv[1:]
 url = next(value for value in args if value.startswith(("http://", "https://")))
+Path(os.environ["CURL_LOG"]).open("a").write(url + "\\n")
 option = "-o" if "-o" in args else "--output"
 output = Path(args[args.index(option) + 1])
 if "169.254.169.254" in url:
@@ -98,7 +99,7 @@ elif url.endswith("/partner/v1/messages"):
     status = "202"
 else:
     payload = {"messageId": "msg-test-123", "status": "received"}
-    status = "200"
+    status = os.environ.get("PARTNER_STATUS_CODE", "200")
 output.write_text(json.dumps(payload), encoding="utf-8")
 if status:
     print(status, end="")
@@ -109,7 +110,13 @@ if status:
     return script
 
 
-def _run(tmp_path: Path, secrets: dict[str, str], body: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    tmp_path: Path,
+    secrets: dict[str, str],
+    body: str,
+    *,
+    status_code: str = "200",
+) -> subprocess.CompletedProcess[str]:
     binary = tmp_path / "bin"
     binary.mkdir()
     _fake_curl(binary)
@@ -117,6 +124,8 @@ def _run(tmp_path: Path, secrets: dict[str, str], body: str) -> subprocess.Compl
     environment = os.environ | {
         "PATH": f"{binary}:{os.environ['PATH']}",
         "PARTNER_SECRETS": json.dumps(secrets),
+        "PARTNER_STATUS_CODE": status_code,
+        "CURL_LOG": str(tmp_path / "curl.log"),
         "TMPDIR": str(tmp_path),
     }
     return subprocess.run(
@@ -185,6 +194,27 @@ def test_partner_message_refuses_bad_arguments_before_network_access(
     )
     assert result.returncode == 2
     assert json.loads(result.stdout)["status"] == "arguments"
+
+
+def test_partner_message_does_not_resubmit_when_status_readback_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    result = _run(
+        tmp_path,
+        _secret_material(),
+        json.dumps({"type": "sample-report", "references": ["sample-record:R-17"]}),
+        status_code="503",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "httpStatus": 202,
+        "messageId": "msg-test-123",
+        "status": "unavailable",
+    }
+    urls = Path(tmp_path / "curl.log").read_text(encoding="utf-8").splitlines()
+    assert sum(url.endswith("/partner/v1/messages") for url in urls) == 1
+    assert sum("/partner/v1/messages/msg-test-123" in url for url in urls) == 1
 
 
 def test_partner_sample_can_replace_reference_without_changing_default(

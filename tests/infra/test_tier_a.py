@@ -484,6 +484,21 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
     assert release_configurations[1] == release_configurations[0]
 
 
+def test_tier_a_test_can_retain_configuration_for_parent_flow(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    environment["TIER_A_TEST_KEEP_CONFIGURATION"] = "true"
+    environment["TIER_A_TEST_RUN"] = "t1a2b3c"
+    result = _run_command(environment, SITE_RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    assert len(configurations) == 1
+    variables = json.loads(Path(environment["BICEP_LOG"]).read_text(encoding="utf-8"))
+    assert variables["tier-a-tests"]["SITE_TEST_RUN"] == "t1a2b3c"
+
+
 def test_tier_a_test_command_has_no_direct_azure_resources_or_domain_behavior() -> None:
     source = COMMAND.read_text(encoding="utf-8")
     assert "az stack group create" not in source

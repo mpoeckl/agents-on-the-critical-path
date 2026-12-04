@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NODE_SCRIPT = ROOT / "scripts/tier-a/tier_a_e2e.sh"
+AZURE_SCRIPT = ROOT / "scripts/azure-ops.d/tier-a-e2e.sh"
 RUN = "t1a2b3c"
 DECISION = "dec-0123456789ABCDEFGHJKMNPQRS"
 HANDOFF = "ho-0123456789ABCDEFGHJKMNPQRS"
@@ -141,3 +142,71 @@ def test_node_runner_refuses_bad_arguments_before_kubectl(tmp_path: Path) -> Non
     assert result.returncode == 2
     assert json.loads(result.stdout)["outcome"] == "arguments"
     assert not calls.exists()
+
+
+def test_azure_runner_rejects_bad_arguments_before_azure_calls(tmp_path: Path) -> None:
+    environment = os.environ | {"PATH": os.environ["PATH"]}
+    result = subprocess.run(
+        ["bash", str(AZURE_SCRIPT), "bad"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "Invalid site run ID" in result.stdout
+
+
+def test_azure_runner_requires_a_successful_site_stack(tmp_path: Path) -> None:
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    calls = tmp_path / "az.log"
+    az = binary / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+Path(os.environ["AZ_LOG"]).open("a").write(" ".join(args) + "\\n")
+if args[:3] == ["stack", "group", "show"]:
+    print("Failed")
+else:
+    raise SystemExit(2)
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    environment = os.environ | {
+        "AZ_LOG": str(calls),
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "PATH": f"{binary}:{os.environ['PATH']}",
+    }
+    result = subprocess.run(
+        ["bash", str(AZURE_SCRIPT), "r123abc"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "site stack must have succeeded" in result.stdout
+    assert calls.read_text(encoding="utf-8").count("stack group show") == 1
+
+
+def test_azure_runner_scopes_partner_access_and_bounds_protocol_waits() -> None:
+    source = AZURE_SCRIPT.read_text(encoding="utf-8")
+    assert 'partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls' in source
+    assert '--scope "${key_vault_id}/secrets/${secret}"' in source
+    assert "SECONDS - proposal_started >= 1800" in source
+    assert "SECONDS - handoff_started >= 300" in source
+    assert "SECONDS - closure_started >= 1200" in source
+    assert "SECONDS - ledger_started_at >= 900" in source
+    assert "remove_role_assignments" in source
+    assert "2>&1 | cp_sanitise" in source
