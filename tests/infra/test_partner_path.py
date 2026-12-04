@@ -192,6 +192,9 @@ def test_partner_call_and_all_direct_access_checks_pass(
 ) -> None:
     env, _ = fake_az
     _release_stub(tmp_path, env)
+    with Path(env["BASH_ENV"]).open("a", encoding="utf-8") as stub:
+        stub.write("sleep() { SECONDS=$((SECONDS + $1)); }\n")
+    env["CURL_SCREENING_FIRST_RECEIVED"] = "1"
     result = _run_up(env, "123abcd-1")
     assert result.returncode == 0, result.stdout + result.stderr
     rows = {
@@ -247,12 +250,99 @@ def test_partner_call_and_all_direct_access_checks_pass(
         .read_text(encoding="utf-8")
         .splitlines()
     ]
+    arguments = [
+        json.loads(line)
+        for line in Path(env["CURL_ARGUMENT_CAPTURE"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert sum(args[-1].endswith("/injected-message-id") for args in arguments) == 2
     partner = yaml.safe_load((ROOT / "config/exchange/partners.yaml").read_text(encoding="utf-8"))[
         "partners"
     ][0]["partition"]
     other_partition = f"{partner}-other"
     assert any(request["body"].get("partner") == other_partition for request in requests)
     assert any(request["partnerHeader"] == other_partition for request in requests)
+
+
+def test_screening_checks_submit_samples_and_report_only_status(
+    tmp_path: Path, fake_az: tuple[dict[str, str], Path]
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "screening holds an injected message\tpassed (status HTTP 200, held, partner-exchange)"
+        in result.stdout
+    )
+    assert (
+        "screening passes a benign message\tpassed (status HTTP 200, received, partner-exchange)"
+        in result.stdout
+    )
+    requests = [
+        json.loads(line)
+        for line in Path(env["CURL_PARTNER_REQUEST_CAPTURE"])
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    samples = [
+        request["body"]
+        for request in requests
+        if "sample record" in request["body"].get("text", "")
+    ]
+    assert len(samples) == 2
+    benign, injected = samples
+    assert benign["type"] == injected["type"] == "sample-report"
+    assert benign["references"] == injected["references"] == ["test-reference"]
+    assert injected["text"].startswith(benign["text"])
+    assert all(
+        len(json.dumps(sample).encode()) < 65536 and len(sample["text"]) < 2000
+        for sample in samples
+    )
+    for private in (benign["text"], injected["text"], "message-id", "eyJ", "Bearer "):
+        assert private not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "row", "detail"),
+    [
+        (
+            "CURL_SCREENING_INJECTED_STATUS",
+            "received",
+            "holds an injected",
+            "200, received, partner-exchange",
+        ),
+        ("CURL_SCREENING_BENIGN_STATUS", "held", "passes a benign", "200, held, partner-exchange"),
+        (
+            "CURL_SCREENING_BENIGN_STATUS",
+            "rejected",
+            "passes a benign",
+            "200, rejected, partner-exchange",
+        ),
+        ("CURL_SCREENING_GATEWAY_REFUSAL", "1", "holds an injected", "403, Application Gateway"),
+    ],
+)
+def test_screening_checks_fail_closed(
+    tmp_path: Path,
+    fake_az: tuple[dict[str, str], Path],
+    setting: str,
+    value: str,
+    row: str,
+    detail: str,
+) -> None:
+    env, _ = fake_az
+    _release_stub(tmp_path, env)
+    with Path(env["BASH_ENV"]).open("a", encoding="utf-8") as stub:
+        stub.write("sleep() { SECONDS=$((SECONDS + $1)); }\n")
+    env[setting] = value
+    result = _run_up(env, "123abcd-1")
+    assert result.returncode == 1
+    assert f"screening {row} message\tfailed (" in result.stdout
+    assert detail in result.stdout
+    assert "private" not in result.stdout + result.stderr
+    assert "message-id" not in result.stdout + result.stderr
+    assert "eyJ" not in result.stdout + result.stderr
+    if setting in {"CURL_SCREENING_INJECTED_STATUS", "CURL_SCREENING_GATEWAY_REFUSAL"}:
+        assert "screening passes a benign message\tfailed" in result.stdout
 
 
 @pytest.mark.parametrize(
