@@ -225,8 +225,15 @@ JSON
   *"get pods"*)
     printf '%s' fake-pod
     ;;
-  *"wait --for=condition=complete"*)
-    [ "${K3S_FAIL_WAIT:-0}" != 1 ]
+  *"apply -f -"*)
+    cat >/dev/null
+    ;;
+  *"get job "*)
+    if [ "${K3S_FAIL_WAIT:-0}" = 1 ]; then
+      printf '%s\\n' '{"status":{"failed":1}}'
+    else
+      printf '%s\\n' '{"status":{"succeeded":1}}'
+    fi
     ;;
   *"logs fake-pod"*)
     printf '%s\\n' '{"run":"t1a2b3c","step":"sample-commit","outcome":"prepared","code":null}'
@@ -342,7 +349,7 @@ def test_sample_commit_script_login_replaces_and_cleans_secrets() -> None:
         calls = log.read_text(encoding="utf-8")
         assert calls.count("create secret generic tier-a-sample-committer") == 2
         assert calls.count("critical-path/test-only=true") == 2
-        assert "wait --for=condition=complete job/tier-a-committer-provisioning-t1a2b3c" in calls
+        assert "get job tier-a-committer-provisioning-t1a2b3c -o json" in calls
         assert "delete secret tier-a-sample-committer" in calls
         assert "password" not in result.stdout.lower()
 
@@ -375,6 +382,10 @@ def test_sample_commit_script_cleans_a_failed_job() -> None:
             fail_wait=True,
         )
         assert result.returncode != 0
-        assert json.loads(result.stdout)["job"] == "failed"
-        assert "delete job sample-commit-t1a2b3c-prepare" in log.read_text(encoding="utf-8")
+        output = json.loads(result.stdout)
+        assert output["job"] == "failed"
+        assert output["result"]["outcome"] == "prepared"
+        calls = log.read_text(encoding="utf-8")
+        assert "get job sample-commit-t1a2b3c-prepare -o json" in calls
+        assert "delete job sample-commit-t1a2b3c-prepare" in calls
         assert not any(path.is_dir() for path in directory.iterdir() if path.name != "bin")

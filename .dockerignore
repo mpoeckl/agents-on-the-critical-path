@@ -3,7 +3,17 @@
 !uv.lock
 !src/
 !src/**
+!tests/
+!tests/tier_a/
+!tests/tier_a/**
+!samples/
+!samples/hello-world/
+!samples/hello-world/commit_sample_change.py
 !config/
+!config/models/
+!config/models/**
+!config/exchange/
+!config/exchange/partners.yaml
 !config/telemetry/
 !config/telemetry/allowlist.yaml
 !contracts/

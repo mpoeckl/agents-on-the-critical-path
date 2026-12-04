@@ -97,6 +97,40 @@ with open(sys.argv[1], "w", encoding="ascii") as target:
 PY
 }
 
+wait_for_job() {
+  local namespace="$1" job="$2" timeout="$3" started="$SECONDS" status
+  while (( SECONDS - started < timeout )); do
+    status="$(
+      k3s kubectl -n "$namespace" get job "$job" -o json 2>/dev/null |
+        python3 -c '
+import json
+import sys
+try:
+    status = json.load(sys.stdin).get("status", {})
+except (ValueError, AttributeError):
+    print("pending")
+    raise SystemExit
+conditions = status.get("conditions", [])
+if status.get("succeeded", 0):
+    print("succeeded")
+elif status.get("failed", 0) or any(
+    item.get("type") == "Failed" and item.get("status") == "True"
+    for item in conditions
+):
+    print("failed")
+else:
+    print("pending")
+' || printf 'pending'
+    )"
+    case "$status" in
+      succeeded) return 0 ;;
+      failed) return 1 ;;
+      *) sleep 5 ;;
+    esac
+  done
+  return 2
+}
+
 replace_secret() {
   local namespace="$1"
   local file_key=password
@@ -133,8 +167,9 @@ if [ "$action" = login ]; then
   created_jobs+=("$job_name")
   k3s kubectl -n local-data create job --from=cronjob/tier-a-committer-provisioning \
     "$job_name" >/dev/null 2>&1
-  k3s kubectl -n local-data wait --for=condition=complete "job/$job_name" \
-    --timeout=600s >/dev/null 2>&1
+  if ! wait_for_job local-data "$job_name" 600; then
+    exit 1
+  fi
   k3s kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
     >/dev/null 2>&1
   cleanup_login_secrets=0
@@ -181,8 +216,7 @@ PY
 k3s kubectl -n tier-a-tests create -f "$work/job.json" >/dev/null 2>&1
 
 wait_status=0
-k3s kubectl -n tier-a-tests wait --for=condition=complete "job/$job_name" \
-  --timeout=300s >/dev/null 2>&1 || wait_status=$?
+wait_for_job tier-a-tests "$job_name" 300 || wait_status=$?
 pod_name="$(k3s kubectl -n tier-a-tests get pods -l "job-name=$job_name" \
   -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
 if [ -n "$pod_name" ]; then

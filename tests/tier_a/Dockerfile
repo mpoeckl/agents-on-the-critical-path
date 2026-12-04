@@ -3,9 +3,7 @@ WORKDIR /app
 RUN pip install --no-cache-dir uv==0.13.10
 COPY pyproject.toml uv.lock ./
 COPY src ./src
-RUN uv sync --locked --no-dev --no-editable --package critical-path-framework
-RUN uv pip install --python /app/.venv/bin/python --no-deps \
-    mssql-python==1.19.0 mssql-python-odbc==18.6.2.2 mssql-python-rs==0.5.0
+RUN uv sync --locked --no-dev --no-editable --package decision-service
 
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 WORKDIR /app
