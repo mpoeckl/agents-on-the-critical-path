@@ -29,12 +29,18 @@ def _verify_and_store(
             store.put(digest)
         except FileExistsError:
             try:
+                # SQL Server gives an unchanged block a new digest_time on each generation.
                 matching = [
-                    {key: value for key, value in item.items() if key != "location"}
+                    {
+                        key: value
+                        for key, value in item.items()
+                        if key not in ("location", "digest_time")
+                    }
                     for item in store.all()
                     if str(item.get("block_id")) == str(digest.get("block_id"))
                 ]
-                if matching != [digest]:
+                comparable = {key: value for key, value in digest.items() if key != "digest_time"}
+                if matching != [comparable]:
                     failures.append("ledger-digest-conflict")
             except Exception:
                 failures.append("ledger-digest-conflict")

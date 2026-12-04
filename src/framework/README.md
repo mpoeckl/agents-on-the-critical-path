@@ -233,6 +233,11 @@ it in `DIGEST_STORE_DIRECTORY`, verifies all stored digests, chains and writers,
 and stores the result using `DATABASE_CONNECTION_STRING` on an autocommit
 connection. It prints one JSON line with `verification`, `passed`, `records`,
 `chains`, `digests` and `failureCodes`, and exits with status 0 only on success.
+If a digest for the same block is already stored, the runner keeps that file when
+all fields except `digest_time` match. SQL Server returns a new `digest_time`
+even for an unchanged block, as described by the
+[digest generation procedure](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sys-sp-generate-database-ledger-digest-transact-sql?view=sql-server-ver17).
+Any other difference is reported as `ledger-digest-conflict`.
 If the database connection cannot be opened, it prints the error code
 `database-unavailable`; other failures that prevent storing a result print
 `verification-unavailable`. Neither output includes database messages or chain

@@ -49,6 +49,42 @@ def test_run_stores_digest_and_accepts_identical_duplicate(tmp_path: Path) -> No
         assert "sp_releaseapplock" in cursor.operations[-1]
 
 
+def test_run_accepts_new_digest_time_without_replacing_file(tmp_path: Path) -> None:
+    store = FileDigestStore(tmp_path)
+    original = {"block_id": 1, "hash": "abc", "digest_time": "earlier"}
+    path = Path(store.put(original))
+    contents = path.read_bytes()
+    result, count = run(Cursor({**original, "digest_time": "later"}), store, SystemClock())
+    assert result.passed
+    assert count == 1
+    assert path.read_bytes() == contents
+
+
+@pytest.mark.parametrize(
+    "field", ["hash", "last_transaction_commit_time", "database_name", "extra"]
+)
+def test_run_rejects_other_digest_changes(tmp_path: Path, field: str) -> None:
+    original = {
+        "block_id": 1,
+        "hash": "abc",
+        "last_transaction_commit_time": "earlier",
+        "database_name": "database",
+        "extra": "original",
+        "digest_time": "earlier",
+    }
+    store = FileDigestStore(tmp_path)
+    path = Path(store.put(original))
+    contents = path.read_bytes()
+    cursor = Cursor({**original, field: "changed", "digest_time": "later"})
+    result, count = run(cursor, store, SystemClock())
+    assert not result.passed
+    assert "ledger-digest-conflict" in result.failure_codes
+    assert count == 1
+    assert cursor.stored is not None
+    assert "ledger-digest-conflict" in json.loads(cursor.stored[4])
+    assert path.read_bytes() == contents
+
+
 def test_run_records_conflict_and_generation_failure(tmp_path: Path) -> None:
     store = FileDigestStore(tmp_path)
     store.put({"block_id": 1, "hash": "abc"})
