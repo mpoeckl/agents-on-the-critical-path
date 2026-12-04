@@ -94,43 +94,23 @@ capture_descendants() {
 }
 
 signal_leaves() {
-  local pid="$1" child children IFS=$' \t\n'
-  children="$(ps -o pid= --ppid "$pid")"
+  local pid="$1" child children stat IFS=$' \t\n'
+  children="$(ps -o pid= --ppid "$pid" || true)"
   if [ -z "$children" ]; then
+    if read -r stat <"/proc/$pid/stat" 2>/dev/null; then
+      stat="${stat##*) }"
+      set -- $stat
+      LEAVES+=("$pid:${20}")
+    fi
     kill -TERM "$pid" 2>/dev/null || true
   else
     for child in $children; do signal_leaves "$child"; done
   fi
 }
 
-stop_call() {
-  local child deadline entry pid started stat IFS=$' \t\n'
-  local -a DESCENDANTS=()
-  [ -n "$NODE_PID" ] || return 0
-  capture_descendants "$NODE_PID"
-  if [ "$CALL_RELEASE" = true ] || [ "$CALL_TIER_A" = true ]; then
-    # Leave the enclosing shells alive to run their EXIT cleanup.
-    for child in $(ps -o pid= --ppid "$NODE_PID"); do signal_leaves "$child"; done
-  else
-    for entry in "${DESCENDANTS[@]}"; do
-      kill -TERM "${entry%%:*}" 2>/dev/null || true
-    done
-    kill -TERM -- "-$NODE_PID" 2>/dev/null || true
-  fi
-  if [ "$CALL_RELEASE" = true ] || [ "$CALL_TIER_A" = true ]; then
-    deadline=$((SECONDS + 600))
-    if (( ${CP_DEADLINE:-0} > 0 && deadline > CP_DEADLINE - 120 )); then
-      deadline=$((CP_DEADLINE - 120))
-    fi
-    while (( SECONDS < deadline )) &&
-      ps -eo pgid=,stat= | awk -v group="$NODE_PID" \
-        '$1 == group && $2 !~ /^Z/ { found = 1 } END { exit !found }'; do
-      sleep 1
-    done
-  fi
-  # The coprocess may have exited while descendants still occupy its process group.
-  kill -KILL -- "-$NODE_PID" 2>/dev/null || true
-  for entry in "${DESCENDANTS[@]}"; do
+kill_recorded() {
+  local entry pid started stat IFS=$' \t\n'
+  for entry in "$@"; do
     pid="${entry%%:*}"
     started="${entry#*:}"
     if read -r stat <"/proc/$pid/stat" 2>/dev/null; then
@@ -139,6 +119,43 @@ stop_call() {
       [ "${20:-}" != "$started" ] || kill -KILL "$pid" 2>/dev/null || true
     fi
   done
+}
+
+stop_call() {
+  local child deadline entry IFS=$' \t\n'
+  local -a DESCENDANTS=() LEAVES=()
+  [ -n "$NODE_PID" ] || return 0
+  capture_descendants "$NODE_PID"
+  if [ "$CALL_RELEASE" = true ]; then
+    # Let the release helper unwind and deallocate a machine it started.
+    for child in $(ps -o pid= --ppid "$NODE_PID"); do signal_leaves "$child"; done
+    sleep 1
+    kill_recorded "${LEAVES[@]}"
+  else
+    for entry in "${DESCENDANTS[@]}"; do
+      kill -TERM "${entry%%:*}" 2>/dev/null || true
+    done
+    if [ "$CALL_TIER_A" != true ]; then
+      kill -TERM -- "-$NODE_PID" 2>/dev/null || true
+    fi
+  fi
+  if [ "$CALL_RELEASE" = true ] || [ "$CALL_TIER_A" = true ]; then
+    deadline=$((SECONDS + 120))
+    if (( ${CP_DEADLINE:-0} > 0 && deadline > CP_DEADLINE - 120 )); then
+      deadline=$((CP_DEADLINE - 120))
+    fi
+    if [ "$CALL_TIER_A" = true ] && (( deadline > SECONDS + 5 )); then
+      deadline=$((SECONDS + 5))
+    fi
+    # Waiting for the group would also wait for detached, uncooperative children.
+    while (( SECONDS < deadline )) && kill -0 "$NODE_PID" 2>/dev/null; do
+      sleep 0.1
+    done
+  fi
+  capture_descendants "$NODE_PID"
+  # The coprocess may have exited while descendants still occupy its process group.
+  kill -KILL -- "-$NODE_PID" 2>/dev/null || true
+  kill_recorded "${DESCENDANTS[@]}"
   wait "$NODE_PID" 2>/dev/null || true
   NODE_PID=""
   CALL_RELEASE=false
@@ -660,6 +677,88 @@ prepare_cleanup_parameters() {
     else . end' <<<"$CLEANUP_PARAMETERS")"
 }
 
+partner_vault_probe() {
+  local script
+  printf -v script 'python3 - %q %q <<'"'"'PY'"'"'\n' "${KEY_VAULT_ID##*/}" "$PARTITION"
+  script+=$(cat <<'PY'
+import http.client
+import json
+import re
+import sys
+
+result = "unavailable"
+try:
+    vault, partition = sys.argv[1:]
+    if not re.fullmatch(r"[A-Za-z0-9-]{3,24}", vault) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{1,64}", partition
+    ):
+        raise ValueError()
+    identity = http.client.HTTPConnection("169.254.169.254", timeout=10)
+    identity.request(
+        "GET",
+        "/metadata/identity/oauth2/token?api-version=2018-02-01"
+        "&resource=https%3A%2F%2Fvault.azure.net",
+        headers={"Metadata": "true"},
+    )
+    response = identity.getresponse()
+    if response.status != 200:
+        raise ValueError()
+    token = json.loads(response.read(65537))["access_token"]
+    identity.close()
+    if not isinstance(token, str) or not token or any(ord(c) < 33 or ord(c) > 126 for c in token):
+        raise ValueError()
+    result = "ready"
+    for secret in ("partner-test-issuer", f"partner-test-client-{partition}", "partner-gateway-tls"):
+        connection = http.client.HTTPSConnection(f"{vault}.vault.azure.net", timeout=10)
+        connection.request(
+            "GET", f"/secrets/{secret}?api-version=7.4",
+            headers={"Authorization": "Bearer " + token},
+        )
+        response = connection.getresponse()
+        if response.status == 403:
+            error = json.loads(response.read(65537))
+            detail = error.get("error", {})
+            result = (
+                "rbac-forbidden"
+                if detail.get("code") == "Forbidden"
+                and detail.get("innererror", {}).get("code") == "ForbiddenByRbac"
+                else "unavailable"
+            )
+        elif response.status != 200:
+            result = "unavailable"
+        connection.close()
+        if result != "ready":
+            break
+except Exception:
+    result = "unavailable"
+print(json.dumps({"status": result}, separators=(",", ":")))
+PY
+)
+  script+=$'\nPY'
+  node_script "$script" >/dev/null
+}
+
+partner_vault_preflight() {
+  local deadline=$((SECONDS + 120)) remaining status attempt=0
+  local NODE_TIMEOUT
+  while (( SECONDS < deadline && attempt < 8 )); do
+    attempt=$((attempt + 1))
+    remaining=$((deadline - SECONDS))
+    NODE_TIMEOUT=$((remaining < 45 ? remaining : 45))
+    partner_vault_probe || return 1
+    status="$(jq -er 'select(type == "object" and (keys == ["status"])) |
+      .status | select(. == "ready" or . == "rbac-forbidden" or . == "unavailable")' \
+      <<<"$NODE_OUTPUT")" || return 1
+    [ "$status" != ready ] || return 0
+    [ "$status" = rbac-forbidden ] || return 1
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 && attempt < 8 )) || break
+    local delay=$((remaining < 10 ? remaining : 10))
+    bounded_call "$((delay + 1))" sleep "$delay" || return 1
+  done
+  return 1
+}
+
 partner_submit() {
   local secret assignment assignment_name body response
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
@@ -675,6 +774,7 @@ partner_submit() {
   done
   body="$(jq -cn --arg reference "$RECORD_ID" \
     '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' | base64 -w0)"
+  partner_vault_preflight || return 1
   RECEIVED=may
   node_tool partner_message.sh "${KEY_VAULT_ID##*/}" "$PARTNER_GATEWAY" "$PARTITION" \
     "$APPLICATION" "$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE" "$body" >/dev/null ||

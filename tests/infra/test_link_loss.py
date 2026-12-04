@@ -29,6 +29,7 @@ def fake_az(tmp_path: Path) -> tuple[dict[str, str], Path]:
 import json
 import os
 import shlex
+import signal
 import sys
 import time
 from pathlib import Path
@@ -51,10 +52,14 @@ if os.environ.get("AZ_RELEASE_TEST"):
     if args[:2] == ["vm", "get-instance-view"]:
         print("PowerState/deallocated")
         raise SystemExit(0)
+    if args[:2] == ["vm", "deallocate"] and os.environ.get("AZ_FAIL_DEALLOCATE"):
+        raise SystemExit(1)
     if args[:2] in (["vm", "start"], ["vm", "deallocate"]):
         raise SystemExit(0)
     if args[:3] == ["vm", "run-command", "invoke"]:
-        Path(os.environ["RELEASE_STARTED"]).write_text("started")
+        if os.environ.get("AZ_IGNORE_TERM"):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        Path(os.environ["RELEASE_STARTED"]).write_text(str(os.getpid()))
         while True:
             time.sleep(0.05)
 
@@ -373,6 +378,7 @@ PARTNER_GATEWAY=gateway.example.test
 PARTITION=sample
 APPLICATION=00000000-0000-0000-0000-000000000002
 RECORD_ID=sample-record:R-17
+partner_vault_probe() { NODE_OUTPUT='{"status":"ready"}'; }
 if partner_submit; then exit 9; fi
 printf 'received=%s\\n' "$RECEIVED"
 """,
@@ -382,6 +388,164 @@ printf 'received=%s\\n' "$RECEIVED"
     calls = [call for call in _calls(log) if call[:3] == ["vm", "run-command", "invoke"]]
     assert len(calls) == 1
     assert "partner_message.sh" in calls[0][calls[0].index("--scripts") + 1]
+
+
+@pytest.mark.parametrize(
+    ("probes", "submission", "expected_probes", "expected_submissions", "received", "success"),
+    [
+        ([{"status": "rbac-forbidden"}, {"status": "ready"}], "accepted", 2, 1, "may", True),
+        ([{"status": "rbac-forbidden"}], "accepted", 8, 0, "none", False),
+        ([{"status": "unavailable"}], "accepted", 1, 0, "none", False),
+        ([{"status": "rbac-forbidden", "extra": 1}], "accepted", 1, 0, "none", False),
+        ([{}], "accepted", 1, 0, "none", False),
+        ([{"status": "ready"}], "timeout", 1, 1, "may", False),
+        ([{"status": "ready"}], "unknown", 1, 1, "may", False),
+        ([{"status": "ready"}], "zero", 1, 1, "may", False),
+        ([{"status": "ready"}], "error", 1, 1, "may", False),
+        ([{"status": "ready"}], "malformed-202", 1, 1, "may", False),
+    ],
+)
+def test_partner_preflight_before_single_submission(
+    fake_az: tuple[dict[str, str], Path],
+    probes: list[dict[str, object]],
+    submission: str,
+    expected_probes: int,
+    expected_submissions: int,
+    received: str,
+    success: bool,
+) -> None:
+    environment, _ = fake_az
+    environment.update(PROBE_RESPONSES=json.dumps(probes), SUBMISSION=submission)
+    result = _function(
+        environment,
+        """
+cp_init
+PARTNER_PRINCIPAL=00000000-0000-0000-0000-000000000001
+KEY_VAULT_ID=/vault/kv-test
+PARTNER_GATEWAY=gateway.example.test
+PARTITION=sample
+APPLICATION=00000000-0000-0000-0000-000000000002
+RECORD_ID=sample-record:R-17
+PROBE_COUNT=0
+SUBMIT_COUNT=0
+bounded_call() {
+  shift
+  if [ "$1" = sleep ]; then return 0; fi
+  CALL_OUTPUT="$("$@")"
+}
+partner_vault_probe() {
+  NODE_OUTPUT="$(jq -c --argjson idx "$PROBE_COUNT" '.[$idx] // .[-1]' <<<"$PROBE_RESPONSES")"
+  PROBE_COUNT=$((PROBE_COUNT + 1))
+}
+node_tool() {
+  SUBMIT_COUNT=$((SUBMIT_COUNT + 1))
+  case "$SUBMISSION" in
+    accepted) NODE_OUTPUT='{"httpStatus":202,"messageId":"msg-1","status":"received"}' ;;
+    timeout) return 1 ;;
+    unknown) NODE_OUTPUT=not-json ;;
+    zero) NODE_OUTPUT='{"httpStatus":0,"messageId":null,"status":"not-submitted"}' ;;
+    error) NODE_OUTPUT='{"httpStatus":503,"messageId":null,"status":"not-submitted"}' ;;
+    malformed-202) NODE_OUTPUT='{"httpStatus":202}' ;;
+  esac
+}
+remove_roles() { return 0; }
+outcome=failed
+if partner_submit; then outcome=passed; fi
+printf '%s %s %s %s\\n' "$PROBE_COUNT" "$SUBMIT_COUNT" "$RECEIVED" "$outcome"
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        f"{expected_probes} {expected_submissions} {received} {'passed' if success else 'failed'}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ("ready", "ready"),
+        ("rbac", "rbac-forbidden"),
+        ("other403", "unavailable"),
+        ("bad403", "unavailable"),
+        ("failure", "unavailable"),
+        ("identity403", "unavailable"),
+    ],
+)
+def test_vault_probe_is_content_free(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path, response: str, expected: str
+) -> None:
+    environment, _ = fake_az
+    (tmp_path / "sitecustomize.py").write_text(
+        """
+import http.client
+import json
+import os
+from pathlib import Path
+
+class Response:
+    def __init__(self, status, body):
+        self.status = status
+        self.body = body
+    def read(self, limit):
+        return self.body[:limit]
+
+class Connection:
+    def __init__(self, host, timeout):
+        self.host = host
+    def request(self, method, path, headers):
+        self.path = path
+        if self.host != "169.254.169.254":
+            assert headers["Authorization"] == "Bearer " + "private-token"
+            with Path(os.environ["PROBE_LOG"]).open("a") as log:
+                log.write(path + "\\n")
+    def getresponse(self):
+        mode = os.environ["PROBE_RESPONSE"]
+        if self.host == "169.254.169.254":
+            return Response(403 if mode == "identity403" else 200,
+                            b'{"access_token":"private-token"}')
+        if mode == "failure":
+            raise OSError("private-error")
+        if mode == "rbac":
+            return Response(403, json.dumps({"error": {
+                "code": "Forbidden",
+                "message": "private-diagnostic",
+                "innererror": {"code": "ForbiddenByRbac"},
+            }}).encode())
+        if mode == "other403":
+            return Response(403, b'{"error":{"code":"Forbidden",'
+                                 b'"innererror":{"code":"ForbiddenByFirewall"}}}')
+        if mode == "bad403":
+            return Response(403, b'private-malformed-error')
+        return Response(200, b'{"value":"private-secret"}')
+    def close(self):
+        pass
+
+http.client.HTTPConnection = Connection
+http.client.HTTPSConnection = Connection
+""",
+        encoding="utf-8",
+    )
+    log = tmp_path / "probe.log"
+    environment.update(PYTHONPATH=str(tmp_path), PROBE_RESPONSE=response, PROBE_LOG=str(log))
+    result = _function(
+        environment,
+        """
+KEY_VAULT_ID=/vault/kv-test
+PARTITION=sample
+node_script() { NODE_OUTPUT="$(bash -c "$1")"; }
+partner_vault_probe
+printf '%s\\n' "$NODE_OUTPUT"
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"status": expected}
+    assert "private-" not in result.stdout + result.stderr
+    if response == "ready":
+        assert log.read_text(encoding="utf-8").splitlines() == [
+            "/secrets/partner-test-issuer?api-version=7.4",
+            "/secrets/partner-test-client-sample?api-version=7.4",
+            "/secrets/partner-gateway-tls?api-version=7.4",
+        ]
 
 
 @pytest.mark.parametrize("dns", ["mismatch", "unresolved"])
@@ -1157,12 +1321,18 @@ bounded_call 40 az network private-endpoint list
     assert time.monotonic() - started < 6
 
 
+@pytest.mark.parametrize("fail_deallocate", [False, True])
+@pytest.mark.parametrize("ignore_term", [False, True])
 def test_interrupted_release_helper_runs_its_cleanup(
-    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path, fail_deallocate: bool, ignore_term: bool
 ) -> None:
     environment, _ = fake_az
     started = tmp_path / "release-started"
     environment.update(RELEASE_STARTED=str(started), AZ_RELEASE_TEST="true")
+    if fail_deallocate:
+        environment["AZ_FAIL_DEALLOCATE"] = "true"
+    if ignore_term:
+        environment["AZ_IGNORE_TERM"] = "true"
     process = subprocess.Popen(
         [
             "bash",
@@ -1195,6 +1365,7 @@ bounded_call 40 cp_release_images abcdef0-1
             pytest.fail(f"release cleanup timed out: {_calls(fake_az[1])}")
         assert process.returncode == 143
         assert any(call[:2] == ["vm", "deallocate"] for call in _calls(fake_az[1]))
+        assert not Path(f"/proc/{int(started.read_text(encoding='utf-8'))}").exists()
     finally:
         if process.poll() is None:
             process.kill()
@@ -1422,6 +1593,71 @@ bounded_call 60 bash "{tier}" r123abc
         process.send_signal(signal.SIGTERM)
         process.wait(timeout=8)
         assert not list(tmp_path.glob("tmp.*"))
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_interrupted_tier_a_wait_does_not_retry(tmp_path: Path) -> None:
+    marker = tmp_path / "wait-started"
+    parameters = tmp_path / "parameters"
+    tier_source = (ROOT / "scripts/azure-ops.d/tier-a-test.sh").read_text(encoding="utf-8")
+    tier_source = tier_source.replace(
+        'source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"',
+        f'source "{ROOT / "scripts/azure-ops.d/lib.sh"}"',
+    )
+    tier_source = (
+        tier_source.split("\nmain() {", 1)[0]
+        + """
+waiting() {
+  sleep 100 &
+  printf '%s\\n' "$!" >>"$MARKER"
+  wait "$!" || return 1
+  return 1
+}
+main() {
+  SITE_PARAMETERS="$PARAMETERS"
+  : >"$SITE_PARAMETERS"
+  trap tier_on_exit EXIT
+  CP_WAIT_INTERVAL=1
+  cp_wait test 60 waiting
+}
+main "$@" 2>&1 | cp_sanitise
+"""
+    )
+    tier = tmp_path / "tier-wait.sh"
+    tier.write_text(tier_source, encoding="utf-8")
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            _source()
+            + f"""
+CP_DEADLINE=$((SECONDS + 125))
+trap cleanup EXIT
+trap 'exit 143' TERM
+CALL_TIER_A=true
+bounded_call 60 bash "{tier}" r123abc
+""",
+        ],
+        env=os.environ | {"MARKER": str(marker), "PARAMETERS": str(parameters)},
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert marker.exists()
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=8)
+        assert process.returncode == 143
+        assert not parameters.exists()
+        pids = [int(pid) for pid in marker.read_text(encoding="utf-8").splitlines()]
+        assert len(pids) == 1
+        assert all(not Path(f"/proc/{pid}").exists() for pid in pids)
     finally:
         if process.poll() is None:
             process.kill()
