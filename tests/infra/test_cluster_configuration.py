@@ -46,6 +46,7 @@ EXPECTED_NAMESPACES = {
     "release-check",
 }
 EXPECTED_VARIABLES = {
+    "SITE_QUOTE",
     "SITE_NODE_POOL_LABELS_SYSTEM_KEY",
     "SITE_NODE_POOL_LABELS_SYSTEM_VALUE",
     "SITE_NODE_POOL_LABELS_APP_KEY",
@@ -135,6 +136,8 @@ def _one_resource(resources: list[dict[str, Any]], resource_type: str, name: str
 
 
 def _resolve_site_expression(expression: str, site: dict[str, Any]) -> Any:
+    if not expression.startswith("["):
+        return expression
     if "last(split(parameters('site').egress.proxy, ':'))" in expression:
         return (
             site["egress"]["proxy"].rsplit(":", 1)[-1] if site["egress"]["mode"] == "proxy" else ""
@@ -413,6 +416,7 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
         name: _resolve_site_expression(expression, site) for name, expression in expressions.items()
     }
     expected = {
+        "SITE_QUOTE": '"',
         "SITE_NODE_POOL_LABELS_SYSTEM_KEY": "critical-path/pool",
         "SITE_NODE_POOL_LABELS_SYSTEM_VALUE": "system",
         "SITE_NODE_POOL_LABELS_APP_KEY": "critical-path/pool",

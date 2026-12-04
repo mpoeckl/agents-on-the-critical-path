@@ -128,6 +128,11 @@ CONFIGS = {
 }
 
 
+def _quoted(name: str) -> str:
+    """Return a site value written between two ``SITE_QUOTE`` variables."""
+    return "${SITE_QUOTE}${" + name + "}${SITE_QUOTE}"
+
+
 @pytest.fixture(scope="module")
 def rendered() -> dict[str, list[dict[str, Any]]]:
     kustomize = require_tool("kustomize")
@@ -267,7 +272,7 @@ def test_units_security_and_quotas(rendered: dict[str, list[dict[str, Any]]]) ->
         pod = deployment["spec"]["template"]["spec"]
         assert deployment["spec"]["replicas"] == 1 and pod["serviceAccountName"] == unit
         assert pod["nodeSelector"] == {
-            "${SITE_NODE_POOL_LABELS_APP_KEY}": "${SITE_NODE_POOL_LABELS_APP_VALUE}"
+            "${SITE_NODE_POOL_LABELS_APP_KEY}": _quoted("SITE_NODE_POOL_LABELS_APP_VALUE")
         }
         _security(pod)
         container = pod["containers"][0]
@@ -450,7 +455,7 @@ def test_cloud_database_and_provisioning(rendered: dict[str, list[dict[str, Any]
     assert job_pod["serviceAccountName"] == "provisioning"
     for pod in (sql_pod, job_pod):
         assert pod["nodeSelector"] == {
-            "${SITE_NODE_POOL_LABELS_SYSTEM_KEY}": "${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}"
+            "${SITE_NODE_POOL_LABELS_SYSTEM_KEY}": _quoted("SITE_NODE_POOL_LABELS_SYSTEM_VALUE")
         }
     for container in job_pod["initContainers"] + job_pod["containers"]:
         assert container["image"] == "${SITE_REGISTRY}/decision-service"
