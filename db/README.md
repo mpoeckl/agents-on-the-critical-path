@@ -40,6 +40,10 @@ their columns are never dropped or changed.
 
 Create databases with `ALLOW_SNAPSHOT_ISOLATION ON`; SQL Server requires snapshot
 isolation when verifying database ledger digests.
+The `log-verifier` role may generate ledger digests and store verification results.
+Where the database exposes `GENERATE LEDGER DIGEST`, migration `0028` grants it
+to the role. SQL Server 2025 CU1 does not expose that permission; there, the
+digest procedure is executable by the public role.
 
 The local `ops` schema holds the operational store. The `decision-service` role can
 read, insert and update its tables and may delete only decision events for retention.

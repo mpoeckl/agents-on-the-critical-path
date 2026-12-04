@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: decision-service
 resources:
 - deployment.yaml
+- ledger-verification.yaml
 - service.yaml
 - certificate.yaml
 components:
