@@ -601,32 +601,24 @@ def test_cluster_artefacts_carry_a_classic_signature_and_a_bundle(
         for call in _calls(release_environment)
         if call["tool"] == "cosign" and call["args"][0] == "sign"
     ]
-    platform_digest = summary["platformArtefact"]["digest"]
-    release_digest = summary["releaseArtefact"]["digest"]
-    probes = summary["admissionProbeArtefacts"]
-    artefacts = [
-        ("platform-signing", f"{REGISTRY}/releases/platform@{platform_digest}"),
-        ("release-signing", f"{REGISTRY}/releases/local-zone@{release_digest}"),
-        ("release-signing", f"{REGISTRY}/releases/local-zone@{probes['image']['digest']}"),
-        ("release-signing", f"{REGISTRY}/releases/local-zone@{probes['policy']['digest']}"),
-    ]
-    for key, reference in artefacts:
-        forms = [
-            "--new-bundle-format=false" in args
+    # The fake registry answers one digest for every artefact, so the calls are counted by
+    # key and repository: the platform artefact, the release, the two admission probes and
+    # the invalid copy each carry one classic signature and one bundle.
+    expected = {
+        ("platform-signing", "/releases/platform@sha256:"): 1,
+        ("release-signing", "/releases/local-zone@sha256:"): 3,
+        ("invalid-key", "/releases/local-zone@sha256:"): 1,
+    }
+    for (key, repository), count in expected.items():
+        calls = [
+            args
             for args in signatures
-            if args[-1] == reference and key in args[args.index("--key") + 1]
+            if key in args[args.index("--key") + 1] and repository in args[-1]
         ]
-        assert sorted(forms) == [False, True], reference
-        assert all(
-            "--use-signing-config=false" in args and "--tlog-upload=false" in args
-            for args in signatures
-            if args[-1] == reference
-        )
-    invalid = f"{REGISTRY}/releases/local-zone@{summary['invalidReleaseArtefact']['digest']}"
-    invalid_forms = [
-        "--new-bundle-format=false" in args for args in signatures if args[-1] == invalid
-    ]
-    assert sorted(invalid_forms) == [False, True]
+        classic = [args for args in calls if "--new-bundle-format=false" in args]
+        assert (len(classic), len(calls)) == (count, 2 * count), (key, repository)
+        assert all("--use-signing-config=false" in args for args in calls)
+        assert all("--tlog-upload=false" in args for args in calls)
     for image_ref in summary["images"].values():
         assert all("--new-bundle-format=false" in args for args in signatures if image_ref in args)
 
