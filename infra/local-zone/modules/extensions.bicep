@@ -14,6 +14,13 @@ resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' ex
   name: last(split(clusterResourceId, '/'))
 }
 
+var workspaceIdSegments = split(logAnalyticsWorkspaceId, '/')
+
+resource workspace 'Microsoft.OperationalInsights/workspaces@2025-07-01' existing = {
+  name: last(workspaceIdSegments)
+  scope: resourceGroup(workspaceIdSegments[2], workspaceIdSegments[4])
+}
+
 // On an Arc-enabled cluster, the extension agents reach Azure with the extension's own
 // system-assigned identity. The Azure CLI adds it by default; a template must declare it,
 // otherwise the cluster identity operator cannot issue the extension's tokens.
@@ -63,6 +70,15 @@ resource monitor 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
     configurationSettings: {
       'amalogs.useAADAuth': 'true'
       logAnalyticsWorkspaceResourceID: logAnalyticsWorkspaceId
+    }
+    // The Container insights chart creates its agents only when the workspace ID and a key value
+    // are set. With managed identity authentication the key is not used, so the Azure CLI
+    // (k8s-extension, ContainerInsights.py) sets the placeholder '<not_used>' and the workspace
+    // ID as protected settings; the template does the same, so no workspace key reaches the
+    // cluster.
+    configurationProtectedSettings: {
+      'amalogs.secret.wsid': workspace.properties.customerId
+      'amalogs.secret.key': '<not_used>'
     }
   }
 }

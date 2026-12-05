@@ -251,10 +251,18 @@ def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
         for resource in extensions
         if resource["properties"]["extensionType"] == "microsoft.azuremonitor.containers"
     )
-    assert monitor["properties"]["configurationSettings"]["amalogs.useAADAuth"] == "true"
-    assert monitor["properties"]["configurationSettings"]["logAnalyticsWorkspaceResourceID"] == (
-        "[parameters('logAnalyticsWorkspaceId')]"
-    )
+    settings = monitor["properties"]["configurationSettings"]
+    assert settings["amalogs.useAADAuth"] == "true"
+    assert settings["logAnalyticsWorkspaceResourceID"] == "[parameters('logAnalyticsWorkspaceId')]"
+    # The chart renders its agents only when the workspace ID and a key value are set. With
+    # managed identity authentication the key is the Azure CLI's placeholder, never a workspace
+    # key, and both travel as protected settings.
+    protected = monitor["properties"]["configurationProtectedSettings"]
+    assert set(protected) == {"amalogs.secret.wsid", "amalogs.secret.key"}
+    assert "customerId" in protected["amalogs.secret.wsid"]
+    assert protected["amalogs.secret.key"] == "<not_used>"
+    assert "listKeys" not in json.dumps(monitor)
+    assert not any("secret" in key for key in settings)
 
 
 def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
