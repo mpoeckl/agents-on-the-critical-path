@@ -835,6 +835,7 @@ esac
       "${CP_CONFIGURE_CLUSTER:-}" "${CP_OIDC_ISSUER_URL:-}" \\
       "${CP_RELEASES_SUSPENDED:-}" >> "$AZ_LOG"
     printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$AZ_LOG"
+    printf 'data-collection-endpoint:%s\\n' "${CP_DATA_COLLECTION_ENDPOINT_ID:-}" >> "$AZ_LOG"
 case "$2" in
   *fidelity.bicepparam) params='{"profile":"fidelity"}' ;;
   *gpu.bicepparam) params='{"profile":"gpu"}' ;;
