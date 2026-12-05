@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,10 @@ def _environment(
     secret_exists: bool = False,
     role_assignments: list[dict[str, Any]] | None = None,
     role_list_fail: bool = False,
+    extension_delete_fail: bool = False,
+    secret_patch_fail: bool = False,
+    stack_create_fail: bool = False,
+    group_deployments: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     az = tmp_path / "az"
     az.write_text(
@@ -124,6 +129,8 @@ elif args[:3] == ["stack", "group", "create"]:
         "true" if Path(os.environ["AZ_SECRET_STATE"]).exists() else "false",
         encoding="utf-8",
     )
+    if os.environ["AZ_STACK_CREATE_FAIL"] == "true":
+        raise SystemExit(1)
 elif args[:3] == ["stack", "group", "delete"]:
     value = [r for r in resources()
              if not ((r.get("tags") or {}).get("layer") == "tier-b"
@@ -194,24 +201,36 @@ elif args[:2] == ["vm", "extension"] and args[2] == "show":
         print("Succeeded")
     else:
         print(json.dumps({"instanceView": {"statuses": [{"code": "ProvisioningState/succeeded"}]}}))
+elif args[:3] == ["vm", "extension", "delete"]:
+    if os.environ["AZ_EXTENSION_DELETE_FAIL"] == "true":
+        raise SystemExit(1)
 elif args[:2] == ["vm", "run-command"]:
     print(json.dumps({"value": [{"message": os.environ["AZ_VM_MESSAGE"]}]}))
+elif args[:3] == ["deployment", "group", "show"]:
+    deployments = json.loads(os.environ["AZ_GROUP_DEPLOYMENTS"])
+    print(json.dumps(deployments.get(option("--name"), {})))
 elif args[:1] == ["rest"]:
     if option("--method").lower() == "put":
+        body = option("--body")
+        if body.startswith("@"):
+            Path(os.environ["AZ_SECRET_BODY"]).write_text(
+                Path(body[1:]).read_text(encoding="utf-8"), encoding="utf-8"
+            )
         Path(os.environ["AZ_SECRET_STATE"]).write_text("present", encoding="utf-8")
+    elif option("--method").lower() == "patch":
+        if os.environ["AZ_SECRET_PATCH_FAIL"] == "true":
+            print("ERROR: (Forbidden) 403", file=sys.stderr)
+            raise SystemExit(3)
+        if not Path(os.environ["AZ_SECRET_STATE"]).exists():
+            print("ERROR: (NotFound) 404", file=sys.stderr)
+            raise SystemExit(3)
+        Path(os.environ["AZ_SECRET_STATE"]).write_text("disabled", encoding="utf-8")
 elif args[:3] == ["role", "assignment", "list"]:
     if os.environ["AZ_ROLE_LIST_FAIL"] == "true":
         raise SystemExit(3)
     print(os.environ["AZ_ROLE_ASSIGNMENTS"])
 elif args[:3] == ["role", "assignment", "delete"]:
     pass
-elif args[:3] == ["keyvault", "secret", "show"]:
-    if not Path(os.environ["AZ_SECRET_STATE"]).exists():
-        raise SystemExit(3)
-    print(json.dumps({"id": "secret-id"}))
-elif args[:3] == ["keyvault", "secret", "delete"]:
-    Path(os.environ["AZ_SECRET_STATE"]).unlink(missing_ok=True)
-    print("{}")
 else:
     print("{}")
 """,
@@ -243,6 +262,7 @@ else:
         "AZ_PARAMETERS_AT_STACK": str(tmp_path / "parameters-at-stack.json"),
         "AZ_STACK_REMOVED": str(tmp_path / "stack-removed"),
         "AZ_SECRET_STATE": str(secret_state),
+        "AZ_SECRET_BODY": str(tmp_path / "secret-body.json"),
         "AZ_POWER_CODE": power,
         "AZ_INSTANCE_STATE": instance_state,
         "AZ_BRIDGE_STATE": bridge_state,
@@ -259,6 +279,16 @@ else:
         "AZ_UNREGISTERED": unregistered,
         "AZ_ROLE_ASSIGNMENTS": json.dumps(role_assignments or []),
         "AZ_ROLE_LIST_FAIL": str(role_list_fail).lower(),
+        "AZ_EXTENSION_DELETE_FAIL": str(extension_delete_fail).lower(),
+        "AZ_SECRET_PATCH_FAIL": str(secret_patch_fail).lower(),
+        "AZ_STACK_CREATE_FAIL": str(stack_create_fail).lower(),
+        "AZ_GROUP_DEPLOYMENTS": json.dumps(
+            group_deployments
+            or {
+                "localcluster-validate": {"properties": {"provisioningState": "Succeeded"}},
+                "localcluster-deploy": {"properties": {"provisioningState": "Succeeded"}},
+            }
+        ),
         "AZ_VM_SIZE": "Standard_E32s_v6",
         "AZ_DELETE_FAIL_ID": "",
         "AZ_RUN": RUN,
@@ -296,8 +326,7 @@ def _has_mutation(calls: list[list[str]]) -> bool:
         call[:3] == ["stack", "group", "create"]
         or call[:3] == ["stack", "group", "delete"]
         or call[:2] == ["resource", "delete"]
-        or (call[:2] == ["rest", "--method"] and "put" in call)
-        or call[:3] == ["keyvault", "secret", "delete"]
+        or (call[:2] == ["rest", "--method"] and any(method in call for method in ("put", "patch")))
         for call in calls
     )
 
@@ -383,7 +412,25 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     assert "--deny-settings-excluded-actions" not in stack_create_call
     assert any(value.startswith("createdAt=2026-") for value in stack_create_call)
     parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
-    assert parameters["parameters"]["governanceTags"]["value"] is False
+    assert "governanceTags" not in parameters["parameters"]
+    assert not any(
+        value.startswith("CostControl=") or value.startswith("SecurityControl=")
+        for value in stack_create_call
+    )
+    extension_show = next(
+        i for i, call in enumerate(calls) if call[:3] == ["vm", "extension", "show"]
+    )
+    extension_delete = next(
+        i for i, call in enumerate(calls) if call[:3] == ["vm", "extension", "delete"]
+    )
+    assert extension_show < extension_delete
+    assert "Succeeded, removed" in result.stdout
+    password = json.loads(Path(env["AZ_SECRET_BODY"]).read_text(encoding="utf-8"))["properties"][
+        "value"
+    ]
+    assert len(password) == 48
+    assert re.fullmatch(r"[A-Za-z0-9!#*+\-_?@]{48}", password)
+    assert any(char in "!#*+-_?@" for char in password)
 
 
 @pytest.mark.parametrize(
@@ -413,15 +460,29 @@ def test_tier_b_up_requires_each_provider(tmp_path: Path, provider: str) -> None
     assert not _has_mutation(_calls(env))
 
 
-def test_tier_b_up_accepts_governed_before_or_after_region(tmp_path: Path) -> None:
-    for arguments in ("governed westeurope", "westeurope governed"):
-        case = tmp_path / arguments.replace(" ", "-")
-        case.mkdir()
-        env = _environment(case)
-        result = _run(f"tier-b-up {RUN} {arguments}", env)
-        assert result.returncode == 0, result.stdout + result.stderr
-        parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
-        assert parameters["parameters"]["governanceTags"]["value"] is True
+def test_tier_b_up_fails_if_successful_extension_cannot_be_removed(tmp_path: Path) -> None:
+    env = _environment(tmp_path, extension_delete_fail=True, stack_state="Succeeded")
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode != 0
+    assert "Tier B stack state: succeeded" in result.stdout
+    assert "Could not remove the bootstrap extension." in result.stdout
+
+
+def test_tier_b_up_failure_disables_secret_through_management_plane(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_create_fail=True)
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode != 0
+    calls = _calls(env)
+    patch_call = next(
+        call for call in calls if call[:2] == ["rest", "--method"] and "patch" in call
+    )
+    assert patch_call[patch_call.index("--url") + 1].startswith(
+        "https://management.azure.com/subscriptions/sub/resourceGroups/rg/"
+    )
+    assert Path(env["AZ_SECRET_STATE"]).read_text(encoding="utf-8") == "disabled"
+    assert (
+        "Disabled resource: Microsoft.KeyVault/vaults/secrets tierb-r1a2b3c-admin" in result.stdout
+    )
 
 
 @pytest.mark.parametrize(
@@ -495,6 +556,56 @@ def test_tier_b_up_accepts_governed_before_or_after_region(tmp_path: Path) -> No
             [],
             "PowerState/deallocated",
             "failed",
+        ),
+        (
+            "Succeeded",
+            "Succeeded",
+            "Running",
+            "Succeeded",
+            [],
+            [],
+            "PowerState/deallocating",
+            "failed",
+        ),
+        (
+            "Succeeded",
+            "Succeeded",
+            "Running",
+            "Succeeded",
+            [],
+            [],
+            "PowerState/stopped",
+            "failed",
+        ),
+        (
+            "Succeeded",
+            "Succeeded",
+            "Running",
+            "Succeeded",
+            [],
+            [],
+            "PowerState/stopping",
+            "failed",
+        ),
+        (
+            "Succeeded",
+            "Succeeded",
+            "Running",
+            "Succeeded",
+            [],
+            [],
+            "PowerState/starting",
+            "deploying",
+        ),
+        (
+            "Succeeded",
+            "Succeeded",
+            "Running",
+            "Succeeded",
+            [],
+            [],
+            "",
+            "deploying",
         ),
     ],
 )
@@ -589,6 +700,51 @@ def test_tier_b_status_logs_only_error_categories(tmp_path: Path) -> None:
         assert canary not in result.stdout
 
 
+def test_tier_b_status_allows_documented_progress_and_step_names(tmp_path: Path) -> None:
+    resources = [
+        _resource(
+            "Microsoft.AzureStackHCI/clusters",
+            "localboxcluster",
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/clusters/localboxcluster",
+            properties={"provisioningState": "Deploying"},
+        ),
+    ]
+    env = _environment(
+        tmp_path,
+        resources=resources,
+        stack_state="Succeeded",
+        vm_progress="Creating Management VM (AzLMGMT)",
+        steps=[{"name": "Create VM (AzLMGMT), 'nested':", "status": "InProgress"}],
+    )
+    result = _run(f"tier-b-status {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Creating Management VM (AzLMGMT)" in result.stdout
+    assert "Create VM (AzLMGMT), 'nested':" in result.stdout
+
+
+def test_tier_b_status_reports_localbox_resource_group_deployments(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        stack_state="Succeeded",
+        group_deployments={
+            "localcluster-validate": {
+                "properties": {
+                    "provisioningState": "Failed",
+                    "error": {"code": "ValidationDeploymentFailed", "message": "secret-canary"},
+                }
+            },
+            "localcluster-deploy": {"properties": {"provisioningState": "Running"}},
+        },
+    )
+    result = _run(f"tier-b-status {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "localcluster-validate" in result.stdout
+    assert "ValidationDeploymentFailed" in result.stdout
+    assert "localcluster-deploy" in result.stdout
+    assert "secret-canary" not in result.stdout
+    assert result.stdout.rstrip().endswith("failed")
+
+
 def _resource(
     resource_type: str,
     name: str,
@@ -623,7 +779,11 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
             "Microsoft.AzureStackHCI/virtualMachines",
             "localvm",
             "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/virtualMachines/localvm",
-            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+            properties={
+                "extendedLocation": {
+                    "name": CUSTOM_LOCATION_ID.replace("resourceGroups", "resourcegroups")
+                }
+            },
         ),
         _resource(
             "Microsoft.AzureStackHCI/galleryImages",
@@ -718,11 +878,18 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     )
     last_local_delete = max(i for i, call in enumerate(calls) if call[:2] == ["resource", "delete"])
     assert last_local_delete < stack_delete
+    role_deletes = [
+        i for i, call in enumerate(calls) if call[:3] == ["role", "assignment", "delete"]
+    ]
+    assert not role_deletes or stack_delete < min(role_deletes)
     assert resources[-1]["id"] not in removed_ids
     assert "Remaining resource" not in result.stdout
     assert (
-        "Removed resource: Microsoft.KeyVault/vaults/secrets tierb-r1a2b3c-admin" in result.stdout
+        "Disabled resource: Microsoft.KeyVault/vaults/secrets tierb-r1a2b3c-admin" in result.stdout
     )
+    assert Path(env["AZ_SECRET_STATE"]).read_text(encoding="utf-8") == "disabled"
+    assert not any(call[:3] == ["keyvault", "secret", "show"] for call in calls)
+    assert not any(call[:3] == ["keyvault", "secret", "delete"] for call in calls)
 
 
 def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: Path) -> None:
@@ -757,7 +924,7 @@ def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: 
         tmp_path,
         resources=[machine_one, machine_two],
         role_assignments=assignments,
-        stack_state="missing",
+        stack_state="Succeeded",
     )
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -773,6 +940,13 @@ def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: 
     assert removed == {assignment["id"] for assignment in assignments[:3]}
     assert any(call[:2] == ["resource", "show"] and "AzLHOST1" in call[3] for call in calls)
     assert any(call[:2] == ["resource", "show"] and "AzLHOST2" in call[3] for call in calls)
+    stack_delete = next(
+        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
+    )
+    first_role_delete = next(
+        i for i, call in enumerate(calls) if call[:3] == ["role", "assignment", "delete"]
+    )
+    assert stack_delete < first_role_delete
 
 
 def test_tier_b_down_fails_when_role_assignment_listing_fails(tmp_path: Path) -> None:
@@ -804,3 +978,18 @@ def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None
     result = _run(f"tier-b-down {RUN}", clean_env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "already removed" in result.stdout
+
+
+def test_tier_b_down_skips_roles_when_owner_setup_tags_are_missing(tmp_path: Path) -> None:
+    env = _environment(tmp_path, tags={}, stack_state="missing")
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Role cleanup skipped: the owner setup tags are missing." in result.stdout
+    assert not any(call[:3] == ["role", "assignment", "list"] for call in _calls(env))
+
+
+def test_tier_b_down_fails_if_management_plane_secret_disable_fails(tmp_path: Path) -> None:
+    env = _environment(tmp_path, secret_exists=True, secret_patch_fail=True, stack_state="missing")
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert "Could not disable the Tier B administrator secret." in result.stdout

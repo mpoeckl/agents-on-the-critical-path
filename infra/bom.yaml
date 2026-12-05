@@ -539,12 +539,6 @@ cluster:
     validatedIn:
       - tier-a
 thirdParty:
-  - name: Jumpstart LocalBox
-    version: 7d50a3e0f50800527909a725b3dcda5d1217178f
-    source: https://github.com/microsoft/azure_arc/tree/7d50a3e0f50800527909a725b3dcda5d1217178f/azure_jumpstart_localbox
-    supportEnd: unknown
-    owner: Microsoft
-    validatedIn: []
   # Support end: https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2025
   - name: SQL Server
     version: 2025-CU1-ubuntu-22.04
@@ -840,6 +834,12 @@ models:
     validatedIn:
       - tier-a
 azureLocal:
+  - name: Jumpstart LocalBox
+    version: 7d50a3e0f50800527909a725b3dcda5d1217178f
+    source: https://github.com/microsoft/azure_arc/tree/7d50a3e0f50800527909a725b3dcda5d1217178f/azure_jumpstart_localbox
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
   - name: Azure Local nested instance image
     version: '2608'
     source: https://azlocalvhds.blob.core.windows.net/images/AzLocal2608.vhdx

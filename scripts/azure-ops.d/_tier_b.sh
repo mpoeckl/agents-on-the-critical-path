@@ -154,7 +154,7 @@ import secrets
 import string
 import sys
 
-alphabet = string.ascii_letters + string.digits + "!@#%^&*()-_+?"
+alphabet = string.ascii_letters + string.digits + "!#*+-_?@"
 while True:
     value = "".join(secrets.choice(alphabet) for _ in range(48))
     if (any(char.islower() for char in value) and any(char.isupper() for char in value)
@@ -176,8 +176,25 @@ PY
   fi
 )
 
+tier_b_disable_admin_secret() {
+  local secret_name="$1" response
+  if response="$(az rest --method patch \
+    --url "https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
+    --headers Content-Type=application/json \
+    --body '{"properties":{"attributes":{"enabled":false}}}' \
+    --output none --only-show-errors 2>&1)"; then
+    :
+  elif grep -Eiq '(^|[^0-9])404([^0-9]|$)|NotFound|ResourceNotFound|SecretNotFound' <<<"$response"; then
+    :
+  else
+    echo "Could not disable the Tier B administrator secret."
+    return 1
+  fi
+  printf 'Disabled resource: Microsoft.KeyVault/vaults/secrets %s\n' "$secret_name"
+}
+
 tier_b_parameter_file() {
-  local path="$1" run="$2" instance_region="$3" vm_size="$4" secret_name="$5" governed="$6"
+  local path="$1" run="$2" instance_region="$3" vm_size="$4" secret_name="$5"
   jq -n \
     --arg run "$run" \
     --arg location "$CP_LOCATION" \
@@ -189,8 +206,7 @@ tier_b_parameter_file() {
     --arg workspace "$TIER_B_WORKSPACE_NAME" \
     --arg commit "$TIER_B_LOCALBOX_COMMIT" \
     --arg keyVaultId "$TIER_B_KEY_VAULT_ID" \
-    --arg secretName "$secret_name" \
-    --argjson governanceTags "$governed" '
+    --arg secretName "$secret_name" '
     {
       "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
       contentVersion:"1.0.0.0",
@@ -206,8 +222,7 @@ tier_b_parameter_file() {
         resolverInboundIp:{value:$resolverIp},
         logAnalyticsWorkspaceName:{value:$workspace},
         localBoxCommit:{value:$commit},
-        tags:{value:{project:"agents-on-the-critical-path"}},
-        governanceTags:{value:$governanceTags}
+        tags:{value:{project:"agents-on-the-critical-path"}}
       }
     }' >"$path"
 }
@@ -236,7 +251,7 @@ tier_b_cleanup_targets() {
   ' <<<"$resources" | head -n 1)"
   jq -r --arg run "$run" --arg custom "$custom_id" '
     def layer_ok: (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"));
-    def on_custom: ($custom != "" and (.extendedLocation.name // "") == $custom);
+    def on_custom: ($custom != "" and ((.extendedLocation.name // "") | ascii_downcase) == ($custom | ascii_downcase));
     def rank:
       (.type | ascii_downcase) as $type
       | if $type == "microsoft.hybridcontainerservice/provisionedclusters"

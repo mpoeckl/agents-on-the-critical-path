@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
 
 tier_b_safe_field() {
-  jq -Rr 'if test("^[A-Za-z0-9._ /-]{1,100}$") then . else "unknown" end'
+  jq -Rr 'if test("^[A-Za-z0-9._ /(),:\u0027-]{1,120}$") then . else "unknown" end'
 }
 
 tier_b_show_resource() {
@@ -91,7 +91,7 @@ tier_b_step_rows() {
     | ($status.steps // $status.deploymentSteps // $status.deployment_steps // [])[]
     | [ $label,
         (.name // .stepName // .step_name // "unknown"
-          | if type == "string" and test("^[A-Za-z0-9._ /-]{1,100}$") then . else "unknown" end),
+          | if type == "string" and test("^[A-Za-z0-9._ /(),:\u0027-]{1,120}$") then . else "unknown" end),
         (.status // .provisioningState // .provisioning_state // "unknown"
           | if type == "string" and test("^[A-Za-z0-9._/-]{1,80}$") then . else "unknown" end),
         (if ((.status // .provisioningState // .provisioning_state // "") | ascii_downcase)
@@ -103,6 +103,23 @@ tier_b_step_rows() {
          else "" end)]
     | @tsv
   ' <<<"$settings"
+}
+
+tier_b_group_deployment_row() {
+  local name="$1" deployment
+  deployment="$(az deployment group show --resource-group "$RG_SITE" --name "$name" \
+    -o json --only-show-errors 2>/dev/null || printf '{}')"
+  jq -r --arg name "$name" '
+    (.properties.provisioningState // "unavailable") as $state
+    | (.properties.error.code // .properties.error.details[0].code // "") as $error
+    | [
+        $name,
+        (if ($state | type) == "string" and ($state | test("^[A-Za-z0-9._/-]{1,80}$"))
+         then $state else "unknown" end),
+        (if ($error | type) == "string" and ($error | test("^[A-Za-z0-9._/-]{1,100}$"))
+         then $error else "" end)
+      ] | @tsv
+  ' <<<"$deployment"
 }
 
 main() {
@@ -140,13 +157,13 @@ main() {
   [[ "$power" =~ ^[a-zA-Z]+$ ]] || power=unknown
   group_progress="$(az group show --name "$RG_SITE" --query tags.DeploymentProgress -o tsv \
     --only-show-errors 2>/dev/null || true)"
-  if ! grep -Eq '^[A-Za-z0-9 ._/-]{1,100}$' <<<"$group_progress" ||
+  if ! grep -Eq "^[A-Za-z0-9 ._()/,:'-]{1,120}$" <<<"$group_progress" ||
     [ "$group_progress" = None ]; then
     group_progress=unknown
   fi
   progress="$(az vm show --resource-group "$RG_SITE" --name "$vm_name" \
     --query tags.DeploymentProgress -o tsv --only-show-errors 2>/dev/null || true)"
-  if ! grep -Eq '^[A-Za-z0-9 ._/-]{1,100}$' <<<"$progress" || [ "$progress" = None ]; then
+  if ! grep -Eq "^[A-Za-z0-9 ._()/,:'-]{1,120}$" <<<"$progress" || [ "$progress" = None ]; then
     progress=unknown
   fi
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
@@ -156,6 +173,12 @@ main() {
     cp_table "Stack" "Age" "Host VM" "Power state"
   printf '%s\t%s\n' "Resource group" "$group_progress" "Host VM" "$progress" |
     cp_table "DeploymentProgress location" "Value"
+
+  cp_section "LocalBox resource group deployments"
+  local group_deployment_rows
+  group_deployment_rows="$(tier_b_group_deployment_row localcluster-validate)"
+  group_deployment_rows+=$'\n'"$(tier_b_group_deployment_row localcluster-deploy)"
+  printf '%s\n' "$group_deployment_rows" | cp_table "Deployment" "State" "Error code"
 
   cp_section "Azure Arc machines"
   local machine_rows="" machine_name machine_id machine_json machine_state
@@ -251,11 +274,19 @@ main() {
   ] | any((.status // .provisioningState // "" | ascii_downcase) == "error"
       or (.status // .provisioningState // "" | ascii_downcase) == "failed")' \
     <<<"$settings_json")"
-  if [ "$power" != running ] || [ "$stack_state" = failed ] || [ -n "$failed_step" ] ||
+  local failed_group_deployment=false
+  if awk -F '\t' 'tolower($2) == "failed" || tolower($2) == "error" { found = 1 }
+    END { exit !found }' <<<"$group_deployment_rows"; then
+    failed_group_deployment=true
+  fi
+  local power_lower="${power,,}"
+  if [[ "$power_lower" =~ ^(deallocated|deallocating|stopped|stopping)$ ]] ||
+    [ "$stack_state" = failed ] || [ -n "$failed_step" ] ||
     [ "$failed_status" = true ] || [[ "${deployment_state,,}" =~ ^(error|failed)$ ]] ||
-    [[ "${validation_state,,}" =~ ^(error|failed)$ ]]; then
+    [[ "${validation_state,,}" =~ ^(error|failed)$ ]] ||
+    [[ "${instance_state,,}" =~ ^(error|failed)$ ]] || [ "$failed_group_deployment" = true ]; then
     echo "failed"
-  elif [[ "${deployment_state,,}" =~ ^(success|succeeded)$ ]] &&
+  elif [ "$power_lower" = running ] && [[ "${deployment_state,,}" =~ ^(success|succeeded)$ ]] &&
     [ "${bridge_state,,}" = running ] && [ "${custom_state,,}" = succeeded ]; then
     echo "deployed"
   else

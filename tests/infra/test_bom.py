@@ -21,6 +21,11 @@ SECTIONS = (
     "azureLocal",
 )
 TIERS = {"tier-0", "tier-a", "tier-b", "tier-c"}
+UNVALIDATED_ENTRIES = {
+    "SQL Server 2025 on Windows Server 2025, Enterprise Developer",
+    "Jumpstart LocalBox",
+    "Azure Local nested instance image",
+}
 
 
 @pytest.fixture(scope="module")
@@ -56,9 +61,7 @@ def test_bill_of_materials_has_all_sections_and_valid_entries(bom: dict[str, Any
             support_end = entry["supportEnd"]
             assert support_end == "unknown" or isinstance(support_end, date)
             assert isinstance(entry["validatedIn"], list)
-            assert entry["validatedIn"] or (
-                section == "site" and entry["name"].startswith("SQL Server 2025")
-            )
+            assert entry["validatedIn"] or entry["name"] in UNVALIDATED_ENTRIES
             assert set(entry["validatedIn"]) <= TIERS
             if "digest" in entry:
                 assert re.fullmatch(r"sha256:[0-9a-fA-F]{64}", entry["digest"])

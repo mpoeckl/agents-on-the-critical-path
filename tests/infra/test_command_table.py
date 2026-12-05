@@ -100,7 +100,7 @@ def test_tier_b_command_table_records_azure_changes_and_deadlines() -> None:
             rows = [
                 line
                 for line in lines
-                if line.startswith("| `/azure tier-b-up <run> [<instance region>] [governed]` |")
+                if line.startswith("| `/azure tier-b-up <run> [<instance region>]` |")
             ]
         assert len(rows) == 1
         columns = [column.strip() for column in rows[0].strip("|").split("|")]

@@ -11,10 +11,10 @@ the cloud site as a substitute.
 
 The subscription owner must run
 [`scripts/bootstrap-tier-b.sh`](../../scripts/bootstrap-tier-b.sh) once after
-the test subscription bootstrap. This registers `Microsoft.KubernetesRuntime`
-and writes the Azure Local resource provider and Kubernetes runtime object IDs
-to the test resource group tags. The Tier B commands require both tags and do
-not query the tenant directory.
+the test subscription bootstrap. This registers every resource provider that
+the Tier B commands check and writes the Azure Local resource provider and
+Kubernetes runtime object IDs to the test resource group tags. The Tier B
+commands require both tags and do not query the tenant directory.
 
 The host VM uses a system-assigned identity with Contributor, Azure Stack HCI
 Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets
@@ -41,20 +41,23 @@ default is `westeurope`.
 Only one Tier B run can exist in the resource group at a time because LocalBox
 uses fixed Azure Local resource names.
 
-1. `/azure tier-b-up <run> [<instance region>] [governed]` deploys the host and
-   waits for its bootstrap extension to succeed. In Microsoft internal lab
-   subscriptions, include `governed` to apply the `CostControl: Ignore` and
-   `SecurityControl: Ignore` tags to the template resources and LocalBox
-   resources that inherit them. Other subscriptions omit the word. The command
+1. `/azure tier-b-up <run> [<instance region>]` deploys the host and waits for
+   its bootstrap extension to succeed, then removes the extension. The command
    deadline is 60 minutes.
    The nested build then takes about five to six hours.
 2. `/azure tier-b-status <run>` reports the allowlisted progress and state
    fields without exposing logs or credentials. Its deadline is 15 minutes.
 3. `/azure tier-b-down <run>` removes the LocalBox resources, the host stack
-   and the temporary password secret. Its deadline is 60 minutes.
+   and role assignments for the LocalBox principals, then disables the
+   temporary password secret. Its deadline is 60 minutes.
 
 Every run must end with `/azure tier-b-down <run>`. The indicative cost is
 about USD 29 to 40 for an eight to ten hour run, for the host VM only.
+
+The host carries no governance exemption tags: with both `CostControl` and
+`SecurityControl` set to `Ignore` on the host VM, the pinned scripts write
+these tags to every Key Vault, storage account and managed disk in the resource
+group.
 
 ## Risks
 

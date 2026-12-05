@@ -33,7 +33,6 @@ param logAnalyticsWorkspaceName string
 @maxLength(40)
 param localBoxCommit string
 param tags object = {}
-param governanceTags bool = false
 
 var validRun = length(run) == 7 && startsWith(run, 'r') && empty(filter(range(1, 6), index => !contains('0123456789abcdef', substring(run, index, 1))))
 var checkedRun = validRun ? run : fail('run must match ^r[0-9a-f]{6}$')
@@ -42,10 +41,7 @@ var checkedCommit = validCommit ? toLower(localBoxCommit) : fail('localBoxCommit
 var tierTags = union(tags, {
   layer: 'tier-b'
   run: checkedRun
-}, governanceTags ? {
-  CostControl: 'Ignore'
-  SecurityControl: 'Ignore'
-} : {})
+})
 var templateBaseUrl = 'https://raw.githubusercontent.com/microsoft/azure_arc/${checkedCommit}/azure_jumpstart_localbox/'
 var roleDefinitions = {
   contributor: 'b24988ac-6180-42a0-ab88-20f7382dd24c'
@@ -211,6 +207,7 @@ resource tierBVm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
         name: 'tierb-${checkedRun}-OSDisk'
         caching: 'ReadWrite'
         createOption: 'FromImage'
+        deleteOption: 'Delete'
         diskSizeGB: 1024
         managedDisk: {
           storageAccountType: 'Premium_LRS'
@@ -223,6 +220,7 @@ resource tierBVm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
           lun: disk
           caching: 'None'
           createOption: 'Empty'
+          deleteOption: 'Delete'
           writeAcceleratorEnabled: false
           managedDisk: {
             storageAccountType: 'Premium_LRS'

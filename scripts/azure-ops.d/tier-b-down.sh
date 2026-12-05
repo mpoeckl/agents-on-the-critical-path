@@ -4,44 +4,53 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
 
-tier_b_remove_localbox_roles() {
-  local resources assignments scope provider_id machine_id principal_id assignment role failed=0
+TIER_B_ROLE_CLEANUP=false
+declare -a TIER_B_ROLE_PRINCIPALS=()
+
+tier_b_read_localbox_principals() {
+  local resources tags provider_id machine_id principal_id
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  scope="$(az group show --name "$RG_SITE" --query id -o tsv --only-show-errors)" || {
-    echo "Could not read the resource group scope for LocalBox role cleanup."
+  tags="$(az group show --name "$RG_SITE" --query tags -o json --only-show-errors)" || {
+    echo "Could not read resource group tags for LocalBox role cleanup."
     return 1
   }
-  provider_id="$(az group show --name "$RG_SITE" \
-    --query tags.cpAzureLocalProviderObjectId -o tsv --only-show-errors)" || {
-    echo "Could not read the Azure Local provider identity for role cleanup."
-    return 1
-  }
-  [[ "$provider_id" =~ ^[0-9a-fA-F-]{36}$ ]] || {
-    echo "Could not read the Azure Local provider identity for role cleanup."
-    return 1
-  }
-  local -a principals=("$provider_id")
+  provider_id="$(jq -r '.cpAzureLocalProviderObjectId // empty' <<<"$tags")"
+  if [[ ! "$provider_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    echo "Role cleanup skipped: the owner setup tags are missing."
+    return 0
+  fi
+  TIER_B_ROLE_PRINCIPALS=("$provider_id")
   while IFS=$'\t' read -r machine_id; do
     [ -n "$machine_id" ] || continue
     principal_id="$(az resource show --ids "$machine_id" --query identity.principalId \
       -o tsv --only-show-errors)" || {
-      echo "Could not read a LocalBox machine identity for role cleanup."
+      echo "Could not read a LocalBox machine identity before cleanup."
       return 1
     }
-    if [[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
-      principals+=("$principal_id")
+    if [[ "$principal_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+      TIER_B_ROLE_PRINCIPALS+=("$principal_id")
     fi
   done < <(jq -r '
     .[] | select((.type | ascii_downcase) == "microsoft.hybridcompute/machines")
     | select((.name | ascii_downcase) == "azlhost1" or (.name | ascii_downcase) == "azlhost2")
     | .id // empty
   ' <<<"$resources")
+  TIER_B_ROLE_CLEANUP=true
+}
+
+tier_b_remove_localbox_roles() {
+  [ "$TIER_B_ROLE_CLEANUP" = true ] || return 0
+  local assignments scope assignment role failed=0
+  scope="$(az group show --name "$RG_SITE" --query id -o tsv --only-show-errors)" || {
+    echo "Could not read the resource group scope for LocalBox role cleanup."
+    return 1
+  }
   assignments="$(az role assignment list --scope "$scope" -o json --only-show-errors)" || {
     echo "Could not list role assignments at the resource group scope; LocalBox cleanup is incomplete."
     return 1
   }
   local principal_json
-  principal_json="$(printf '%s\n' "${principals[@]}" | jq -Rsc 'split("\n") | map(ascii_downcase)')"
+  principal_json="$(printf '%s\n' "${TIER_B_ROLE_PRINCIPALS[@]}" | jq -Rsc 'split("\n") | map(ascii_downcase)')"
   while IFS=$'\t' read -r assignment role; do
     [ -n "$assignment" ] || continue
     if az role assignment delete --ids "$assignment" --only-show-errors >/dev/null 2>&1; then
@@ -90,17 +99,7 @@ tier_b_remove_resource() {
 }
 
 tier_b_secret_remove() {
-  local name="$1" vault_name="$2"
-  if az keyvault secret show --vault-name "$vault_name" --name "$name" \
-    --query id -o tsv --only-show-errors >/dev/null 2>&1; then
-    if az keyvault secret delete --vault-name "$vault_name" --name "$name" \
-      --only-show-errors >/dev/null 2>&1; then
-      printf 'Removed resource: Microsoft.KeyVault/vaults/secrets %s\n' "$name"
-      return 0
-    fi
-    printf 'Could not remove resource: Microsoft.KeyVault/vaults/secrets %s\n' "$name"
-    return 1
-  fi
+  tier_b_disable_admin_secret "$1"
 }
 
 main() {
@@ -118,7 +117,7 @@ main() {
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   CP_RUN_ID="$run"
   export CP_RUN_ID
-  tier_b_remove_localbox_roles || failed=1
+  tier_b_read_localbox_principals || return 1
   local -a targets=()
   targets_json="$(tier_b_cleanup_targets "$run")" || return 1
   mapfile -t targets <<<"$targets_json"
@@ -142,15 +141,19 @@ main() {
     fi
   fi
 
-  local secret_name="tierb-${run}-admin" key_vault_name=""
+  tier_b_remove_localbox_roles || failed=1
+
+  local secret_name="tierb-${run}-admin"
   local platform_state
   platform_state="$(cp_stack_state cp-platform "$RG_PLATFORM" 2>/dev/null || echo not-found)"
-  if [ "$platform_state" = succeeded ]; then
+  if [ "$platform_state" != not-found ]; then
     TIER_B_KEY_VAULT_ID="$(cp_stack_output cp-platform "$RG_PLATFORM" keyVaultId |
       jq -er 'select(type == "string" and length > 0)' 2>/dev/null || true)"
-    key_vault_name="${TIER_B_KEY_VAULT_ID##*/}"
-    if [ -n "$key_vault_name" ]; then
-      tier_b_secret_remove "$secret_name" "$key_vault_name" || failed=1
+    if [ -n "$TIER_B_KEY_VAULT_ID" ]; then
+      tier_b_secret_remove "$secret_name" || failed=1
+    else
+      echo "Could not read the platform Key Vault ID to disable the Tier B secret."
+      failed=1
     fi
   fi
 

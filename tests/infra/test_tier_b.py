@@ -71,7 +71,6 @@ def test_tier_b_parameters_outputs_and_localbox_pin(template: dict[str, Any]) ->
         "logAnalyticsWorkspaceName",
         "localBoxCommit",
         "tags",
-        "governanceTags",
     } <= set(template["parameters"])
     assert template["parameters"]["adminPassword"]["type"] == "securestring"
     assert set(template["outputs"]) == {
@@ -124,6 +123,9 @@ def test_tier_b_resources_are_tagged_and_network_is_private(template: dict[str, 
     source = (TIER_B / "main.bicep").read_text(encoding="utf-8")
     assert "layer: 'tier-b'" in source
     assert "run: checkedRun" in source
+    assert "governanceTags" not in source
+    assert "CostControl" not in source
+    assert "SecurityControl" not in source
 
 
 def test_tier_b_peerings_and_least_privilege_roles(template: dict[str, Any]) -> None:
@@ -185,11 +187,18 @@ def test_tier_b_vm_and_computer_name_fit_windows_limits(template: dict[str, Any]
     assert "name: 'tierb-${checkedRun}-DataDisk_${disk}'" in source
 
 
-def test_tier_b_governance_tags_are_optional(template: dict[str, Any]) -> None:
-    source = (TIER_B / "main.bicep").read_text(encoding="utf-8")
-    assert template["parameters"]["governanceTags"]["defaultValue"] is False
-    assert "CostControl: 'Ignore'" in source
-    assert "SecurityControl: 'Ignore'" in source
+def test_tier_b_vm_disks_are_deleted_with_the_host(template: dict[str, Any]) -> None:
+    vm = next(
+        resource
+        for resource in template["resources"]
+        if resource["type"] == "Microsoft.Compute/virtualMachines"
+    )
+    storage_profile = vm["properties"]["storageProfile"]
+    assert storage_profile["osDisk"]["deleteOption"] == "Delete"
+    disks = storage_profile["copy"]
+    data_disks = next(disk for disk in disks if disk["name"] == "dataDisks")
+    assert data_disks["count"] == "[length(range(0, 8))]"
+    assert data_disks["input"]["deleteOption"] == "Delete"
 
 
 def test_tier_b_bom_pins_the_nested_instance_image() -> None:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-up <run> [<instance region>] [governed]
+# Usage: /azure tier-b-up <run> [<instance region>]
 # Creates the nested Azure Local host and waits for its bootstrap extension.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
@@ -9,12 +9,14 @@ TIER_B_SECRET_NAME=""
 TIER_B_SECRET_ATTEMPTED=false
 
 tier_b_up_cleanup() {
+  local status=$?
+  trap - EXIT
   [ -z "$TIER_B_PARAMETERS_FILE" ] || rm -f -- "$TIER_B_PARAMETERS_FILE"
   if [ "$TIER_B_SECRET_ATTEMPTED" = true ] &&
     [ "$(cp_stack_state "$TIER_B_STACK" "$RG_SITE" 2>/dev/null || echo unknown)" = not-found ]; then
-    az keyvault secret delete --vault-name "${TIER_B_KEY_VAULT_ID##*/}" \
-      --name "$TIER_B_SECRET_NAME" --only-show-errors >/dev/null 2>&1 || true
+    tier_b_disable_admin_secret "$TIER_B_SECRET_NAME" || status=1
   fi
+  exit "$status"
 }
 
 tier_b_extension_succeeded() {
@@ -29,27 +31,17 @@ tier_b_report_stack_failure() {
 }
 
 main() {
-  [ "$#" -ge 1 ] && [ "$#" -le 3 ] || {
-    echo "Usage: /azure tier-b-up <run> [<instance region>] [governed]"
+  [ "$#" -ge 1 ] && [ "$#" -le 2 ] || {
+    echo "Usage: /azure tier-b-up <run> [<instance region>]"
     return 1
   }
   cp_run_id_ok "$1" || {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  local run="$1" instance_region=westeurope governed=false argument region_set=false
+  local run="$1" instance_region=westeurope
   shift
-  for argument in "$@"; do
-    if [ "$argument" = governed ] && [ "$governed" = false ]; then
-      governed=true
-    elif [ "$region_set" = false ]; then
-      instance_region="$argument"
-      region_set=true
-    else
-      echo "Usage: /azure tier-b-up <run> [<instance region>] [governed]"
-      return 1
-    fi
-  done
+  [ "$#" -eq 0 ] || instance_region="$1"
   tier_b_region_ok "$instance_region" || {
     echo "The instance region is not supported by LocalBox."
     return 1
@@ -80,7 +72,7 @@ main() {
   TIER_B_SECRET_NAME="$secret_name"
   trap tier_b_up_cleanup EXIT
   if ! tier_b_parameter_file "$TIER_B_PARAMETERS_FILE" "$run" "$instance_region" \
-    "$vm_size" "$secret_name" "$governed"; then
+    "$vm_size" "$secret_name"; then
     echo "Could not prepare the Tier B deployment parameters."
     return 1
   fi
@@ -107,9 +99,16 @@ main() {
     return 1
   fi
 
+  if ! az vm extension delete --resource-group "$RG_SITE" --vm-name "$(tier_b_vm_name "$run")" \
+    --name Bootstrap --only-show-errors --output none >/dev/null 2>&1; then
+    tier_b_report_stack_failure "$run"
+    echo "Could not remove the bootstrap extension."
+    return 1
+  fi
+
   local rows
   rows="$(printf '%s\t%s\t%s\t%s\t%s\n' "$TIER_B_STACK" "$(tier_b_vm_name "$run")" \
-    Succeeded "$instance_region" "$TIER_B_LOCALBOX_COMMIT")"
+    "Succeeded, removed" "$instance_region" "$TIER_B_LOCALBOX_COMMIT")"
   printf '%s\n' "$rows" | cp_table "Stack" "VM" "Bootstrap extension" "Instance region" "LocalBox commit"
   echo "The nested instance now deploys inside the VM for about five to six hours; follow it with /azure tier-b-status $run."
 }
