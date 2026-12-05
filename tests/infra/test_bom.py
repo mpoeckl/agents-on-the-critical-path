@@ -29,6 +29,9 @@ UNVALIDATED_ENTRIES = {
     "Azure Arc MetalLB extension",
     "Azure Arc networking extension",
     "WindowsAgent.SqlServer extension",
+    "aksarc Azure CLI extension",
+    "k8s-extension Azure CLI extension",
+    "connectedmachine Azure CLI extension",
 }
 
 

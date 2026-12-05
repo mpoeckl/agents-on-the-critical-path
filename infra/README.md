@@ -45,8 +45,8 @@ Use the commands in this order:
 For an on-demand Tier B verification, deploy the host with
 `/azure tier-b-up <run>`, wait for `/azure tier-b-status <run>` to report
 `deployed`, then run `/azure tier-b-site-up <run> <release version>`. That
-command stops after the platform Flux configuration is `Compliant`; the next
-verification step provisions SQL and applies the workload release. Use
+command stops after the platform Flux configuration is `Compliant`, before the
+workload releases are applied. Use
 `/azure tier-b-site-down <run>` to remove only the nested site, or finish the
 run with `/azure tier-b-down <run>` to remove the site and host.
 

@@ -146,7 +146,7 @@ main() {
   }
   tier_b_site_load_platform || return 1
   if [ "$(az keyvault show --name "$TIER_B_SITE_KEY_VAULT_NAME" --resource-group "$RG_PLATFORM" \
-    --query properties.enabledForTemplateDeployment -o tsv --only-show-errors)" != true ]; then
+    --query properties.enabledForTemplateDeployment -o json --only-show-errors)" != true ]; then
     echo "The platform vault must allow template deployment. Run /azure platform-up first."
     return 1
   fi
