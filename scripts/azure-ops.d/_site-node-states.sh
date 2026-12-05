@@ -3,8 +3,8 @@
 # containers and containers of every namespace that are not ready or have restarted (repeated
 # lines, such as the pods of a retried job, once with their count), the pods that cannot be
 # scheduled, the messages of scheduling failures, the requests and limits allocated on the
-# nodes, the jobs that have not succeeded, the pods of the monitoring agent, and the Warning
-# events without messages; events that the Flux and container lines already show are left out.
+# nodes, the jobs that have not succeeded, and the Warning events without messages; events that
+# the Flux and container lines already show are left out. The monitoring agent has its own part.
 # Run Command returns at most 4,096 bytes of output, so every list is limited.
 set -u
 namespaces="$(k3s kubectl get namespaces -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)"
@@ -41,9 +41,6 @@ k3s kubectl describe nodes 2>/dev/null | sed -n '/^Allocated resources:/,/^Event
 echo 'jobs not succeeded (namespace, job, active, failed, reason):'
 k3s kubectl get jobs -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" active="}{.status.active}{" succeeded="}{.status.succeeded}{" failed="}{.status.failed}{" reason="}{.status.conditions[?(@.type=="Failed")].reason}{"\n"}{end}' 2>/dev/null |
   grep -Ev ' succeeded=[1-9]' | sed -E 's/ succeeded=//' | mask | head -n 8
-echo 'monitoring agent pods (pod, ready, status, restarts):'
-k3s kubectl get pods -n kube-system --no-headers 2>/dev/null |
-  awk '$1 ~ /^ama-/ { print $1, $2, $3, $4 }' | mask | head -n 6
 echo 'warning events (count, namespace, object, reason):'
 k3s kubectl get events -A --field-selector type=Warning \
   -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.involvedObject.kind}{"/"}{.involvedObject.name}{" "}{.reason}{"\n"}{end}' 2>/dev/null |

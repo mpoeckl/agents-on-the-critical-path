@@ -55,10 +55,30 @@ case "$args" in
     printf 'fluxconfig-agent-6d58ddd4fb-9dkms fluxconfig-agent false 0\n'
     printf 'fluxconfig-agent-6d58ddd4fb-9dkms fluxconfig-controller true 0\n'
     printf 'helm-controller-5bb85cfdbf-svwlt manager false 3\n' ;;
-  *"get pods -n kube-system --no-headers"*)
-    printf 'ama-logs-x7k2p 3/3 Running 0\n'
-    printf 'ama-logs-rs-7c9f8d6b5d-x2k4p 1/2 CrashLoopBackOff 4\n'
-    printf 'coredns-1 1/1 Running 0\n' ;;
+  *"get daemonsets -A"*)
+    printf 'kube-system DaemonSet/ama-logs 1 0\n'
+    printf 'kube-system DaemonSet/calico-node 1 1\n' ;;
+  *"get deployments -A"*)
+    printf 'kube-system Deployment/ama-logs-rs 1 \n'
+    printf 'flux-system Deployment/source-controller 1 1\n' ;;
+  *"get pods -A --no-headers"*)
+    printf 'kube-system ama-logs-x7k2p 2/3 Running 1 5m\n'
+    printf 'kube-system ama-logs-rs-7c9f8d6b5d-x2k4p 0/1 CrashLoopBackOff 4 5m\n'
+    printf 'kube-system coredns-1 1/1 Running 0 1d\n' ;;
+  *"get secrets -A -l owner=helm"*)
+    printf 'azuremonitor-containers azuremonitor-containers superseded 1\n'
+    printf 'azuremonitor-containers azuremonitor-containers deployed 2\n'
+    printf 'flux-system flux deployed 1\n' ;;
+  *"get configmap container-azm-ms-agentconfig"*)
+    if [ -n "${FAKE_AGENT_CONFIG:-}" ]; then
+      printf 'configmap/container-azm-ms-agentconfig\n'
+    fi ;;
+  *"get nodes -o jsonpath"*)
+    printf 'linux amd64 \n' ;;
+  *"get pods -n azure-arc --no-headers"*)
+    printf 'extension-manager-7c9f8d6b5d-x2k4p 3/3 Running 0 1d\n'
+    printf 'clusteridentityoperator-79bdfd945f-pt2rv 2/2 Running 0 1d\n'
+    printf 'kube-aad-proxy-84d668c44b-j457m 2/2 Running 0 1d\n' ;;
   *"get pods -n kube-system -o go-template"*)
     printf 'azure-policy-8548f64675-4kw4k azure-policy false 7\ncoredns-1 coredns true 0\n' ;;
   *"get pods -n"*"-o go-template"*) ;;
@@ -113,6 +133,8 @@ case "$args" in
     printf 'decision-service Kustomization/release-decision-service-workload HealthCheckFailed\n'
     printf 'istio-ingress HorizontalPodAutoscaler/istio-ingressgateway FailedGetResourceMetric\n'
     printf 'model-serving Job/model-fetch FailedCreate\n'
+    printf 'kube-system DaemonSet/ama-logs FailedCreate\n'
+    printf 'kube-system DaemonSet/ama-logs FailedCreate\n'
     printf 'default Pod/other-pod Unhealthy\n' ;;
 esac
 """
@@ -149,14 +171,49 @@ def test_node_states_list_failing_containers_and_count_event_reasons(tmp_path: P
     assert len(output.encode()) < 4096
 
 
-def test_node_states_list_the_pods_of_the_monitoring_agent(tmp_path: Path) -> None:
-    output = _node_script("_site-node-states.sh", _node_environment(tmp_path))
-    section = output.split("monitoring agent pods (pod, ready, status, restarts):\n", 1)[1]
-    section = section.split("warning events", 1)[0]
-    assert "ama-logs-x7k2p 3/3 Running 0" in section
-    assert "ama-logs-rs-<pod> 1/2 CrashLoopBackOff 4" in section
-    assert "coredns" not in section
+def _section(output: str, header: str) -> str:
+    return output.split(header + "\n", 1)[1].split(":\n", 1)[0].rsplit("\n", 1)[0]
+
+
+def test_node_monitoring_lists_the_agent_in_every_namespace(tmp_path: Path) -> None:
+    output = _node_script("_site-node-monitoring.sh", _node_environment(tmp_path))
+    header = "monitoring agent workloads (namespace, kind/name, desired, ready):"
+    workloads = _section(output, header)
+    assert "kube-system DaemonSet/ama-logs 1 0" in workloads
+    assert "kube-system Deployment/ama-logs-rs 1" in workloads
+    assert "calico-node" not in workloads
+    assert "source-controller" not in workloads
+    pods = _section(output, "monitoring agent pods (namespace, pod, ready, status, restarts):")
+    assert "kube-system ama-logs-x7k2p 2/3 Running 1" in pods
+    assert "kube-system ama-logs-rs-<pod> 0/1 CrashLoopBackOff 4" in pods
+    assert "coredns" not in pods
+    releases = _section(
+        output, "monitoring extension releases (namespace, release, status, revision):"
+    )
+    latest = "azuremonitor-containers azuremonitor-containers deployed 2"
+    assert releases.splitlines()[-1] == latest
+    assert "flux" not in releases
+    assert "monitoring agent configuration map:\nabsent\n" in output
+    assert "2 kube-system DaemonSet/ama-logs FailedCreate" in output
+    nodes = _section(output, "nodes (os, architecture, type label):")
+    assert nodes.split() == ["1", "linux", "amd64"]
+    assert "model-fetch" not in output
+    arc = output.split("Arc extension agents (pod, ready, status, restarts):\n", 1)[1]
+    assert "extension-manager-<pod> 3/3 Running 0" in arc
+    assert "clusteridentityoperator-<pod> 2/2 Running 0" in arc
+    assert "kube-aad-proxy" not in arc
     assert len(output.encode()) < 4096
+
+
+def test_node_monitoring_reports_the_agent_configuration_map(tmp_path: Path) -> None:
+    env = {**_node_environment(tmp_path), "FAKE_AGENT_CONFIG": "yes"}
+    output = _node_script("_site-node-monitoring.sh", env)
+    assert "monitoring agent configuration map:\npresent\n" in output
+
+
+def test_node_states_leave_the_monitoring_agent_to_its_own_part(tmp_path: Path) -> None:
+    output = _node_script("_site-node-states.sh", _node_environment(tmp_path))
+    assert "monitoring agent" not in output
 
 
 def test_node_logs_print_masked_error_lines_of_failing_containers(tmp_path: Path) -> None:
@@ -482,13 +539,15 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
     assert "Node logs:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node flux:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node verify:\ncontainers not ready or restarted:\nline" in result.stdout
+    assert "Node monitoring:\ncontainers not ready or restarted:\nline" in result.stdout
     calls = (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 4
+    assert len(calls) == 5
     assert all("--command-id RunShellScript" in call for call in calls)
     assert any("_site-node-states.sh" in call for call in calls)
     assert any("_site-node-flux.sh" in call for call in calls)
     assert any("_site-node-verify.sh" in call for call in calls)
     assert any("_site-node-logs.sh" in call for call in calls)
+    assert any("_site-node-monitoring.sh" in call for call in calls)
 
 
 def test_failure_report_runs_node_diagnostics_only_for_a_connected_cluster() -> None:
