@@ -50,6 +50,7 @@ echo "Registering resource providers"
 # Microsoft.Web: the outbound virtual network integration of API Management Standard v2 uses a
 # subnet delegated to Microsoft.Web/serverFarms and requires the provider to be registered.
 # Microsoft.SqlVirtualMachine: SQL Server on an Azure VM of the fidelity site profile.
+# Microsoft.KubernetesRuntime: the load balancer extension of AKS on Azure Local (Tier B).
 for ns in Microsoft.ManagedIdentity Microsoft.Network Microsoft.Compute Microsoft.Storage \
   Microsoft.KeyVault Microsoft.ContainerRegistry Microsoft.ServiceBus Microsoft.Sql \
   Microsoft.SqlVirtualMachine Microsoft.App \
@@ -58,7 +59,8 @@ for ns in Microsoft.ManagedIdentity Microsoft.Network Microsoft.Compute Microsof
   Microsoft.KubernetesConfiguration Microsoft.ExtendedLocation Microsoft.HybridCompute \
   Microsoft.HybridConnectivity Microsoft.GuestConfiguration Microsoft.PolicyInsights \
   Microsoft.AzureArcData Microsoft.AzureStackHCI Microsoft.ResourceConnector \
-  Microsoft.HybridContainerService Microsoft.Attestation Microsoft.EdgeMarketplace; do
+  Microsoft.HybridContainerService Microsoft.Attestation Microsoft.EdgeMarketplace \
+  Microsoft.KubernetesRuntime; do
   az provider register --namespace "$ns" --output none
 done
 
