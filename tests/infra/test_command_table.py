@@ -84,3 +84,24 @@ def test_incident_drill_command_table_records_azure_changes_and_deadline() -> No
     assert len(rows) == 1
     columns = [column.strip() for column in rows[0].strip("|").split("|")]
     assert columns[2:] == ["Yes", "100"]
+
+
+def test_tier_b_command_table_records_azure_changes_and_deadlines() -> None:
+    expected = {
+        "down": ("Yes", "60"),
+        "status": ("No", "15"),
+        "up": ("Yes", "60"),
+    }
+    lines = README.read_text(encoding="utf-8").splitlines()
+    for action, values in expected.items():
+        usage = f"| `/azure tier-b-{action} <run>` |"
+        rows = [line for line in lines if line.startswith(usage)]
+        if action == "up":
+            rows = [
+                line
+                for line in lines
+                if line.startswith("| `/azure tier-b-up <run> [<instance region>] [governed]` |")
+            ]
+        assert len(rows) == 1
+        columns = [column.strip() for column in rows[0].strip("|").split("|")]
+        assert columns[2:] == list(values)
