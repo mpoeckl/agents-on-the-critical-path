@@ -276,7 +276,8 @@ def test_lists_the_extensions_installed_on_a_site(tmp_path: Path) -> None:
     )
     assert monitor in result.stdout
     arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
-    assert "--tag run=r0b1a2e" in arguments
+    assert "--query [?tags.run=='r0b1a2e'].id | [0]" in arguments
+    assert "--tag" not in arguments
     url = "connectedClusters/arc-cp-r0b1a2e/providers/Microsoft.KubernetesConfiguration/extensions"
     assert url in arguments
     assert "00000000-0000-0000-0000-000000000000" not in result.stdout
