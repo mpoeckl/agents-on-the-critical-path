@@ -43,7 +43,9 @@ uses fixed Azure Local resource names.
 
 1. `/azure tier-b-up <run> [<instance region>]` deploys the host and waits for
    its bootstrap extension to succeed, then removes the extension. The command
-   deadline is 60 minutes.
+   deadline is 60 minutes. The host's administrator password is a Key Vault
+   reference, so the command refuses before any change unless the platform
+   vault allows template deployment.
    The nested build then takes about five to six hours.
 2. `/azure tier-b-status <run>` reports the allowlisted progress and state
    fields without exposing logs or credentials. Its deadline is 15 minutes.
