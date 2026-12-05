@@ -792,6 +792,12 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
             properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
         ),
         _resource(
+            "Microsoft.AzureStackHCI/galleryImages",
+            f"sql-{RUN[1:]}",
+            f"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/galleryImages/sql-{RUN[1:]}",
+            tags={"layer": "tier-b-site", "run": RUN},
+        ),
+        _resource(
             "Microsoft.AzureStackHCI/logicalNetworks",
             "localnetwork",
             "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/logicalNetworks/localnetwork",
@@ -867,10 +873,12 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     removed_ids = [
         call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
     ]
-    assert removed_ids.index(resources[4]["id"]) < removed_ids.index(resources[5]["id"])
-    assert removed_ids.index(resources[0]["id"]) < removed_ids.index(resources[5]["id"])
-    assert removed_ids.index(resources[3]["id"]) < removed_ids.index(resources[5]["id"])
     assert removed_ids.index(resources[5]["id"]) < removed_ids.index(resources[6]["id"])
+    assert removed_ids.index(resources[0]["id"]) < removed_ids.index(resources[6]["id"])
+    assert removed_ids.index(resources[4]["id"]) < removed_ids.index(resources[6]["id"])
+    assert removed_ids.index(resources[2]["id"]) < removed_ids.index(resources[3]["id"])
+    assert removed_ids.index(resources[2]["id"]) < removed_ids.index(resources[3]["id"])
+    assert removed_ids.index(resources[3]["id"]) < removed_ids.index(resources[6]["id"])
     assert removed_ids.index(resources[6]["id"]) < removed_ids.index(resources[7]["id"])
     assert removed_ids.index(resources[7]["id"]) < removed_ids.index(resources[8]["id"])
     stack_delete = next(
@@ -978,6 +986,33 @@ def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None
     result = _run(f"tier-b-down {RUN}", clean_env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "already removed" in result.stdout
+
+
+def test_tier_b_down_removes_and_reports_run_gallery_image(tmp_path: Path) -> None:
+    image = _resource(
+        "Microsoft.AzureStackHCI/galleryImages",
+        f"sql-{RUN[1:]}",
+        f"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/galleryImages/sql-{RUN[1:]}",
+        tags={"layer": "tier-b-site", "run": RUN},
+    )
+    env = _environment(tmp_path, resources=[image], stack_state="missing")
+    env["AZ_DELETE_FAIL_ID"] = image["id"]
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert f"Remaining resource: {image['type']} {image['name']}" in result.stdout
+
+    retry = tmp_path / "retry"
+    retry.mkdir()
+    env = _environment(retry, resources=[image], stack_state="missing")
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _calls(env)
+    image_delete = next(
+        index
+        for index, call in enumerate(calls)
+        if call[:2] == ["resource", "delete"] and image["id"] in call
+    )
+    assert image_delete >= 0
 
 
 def test_tier_b_down_skips_roles_when_owner_setup_tags_are_missing(tmp_path: Path) -> None:

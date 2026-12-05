@@ -297,11 +297,16 @@ state_dir.mkdir(exist_ok=True)
 with (state_dir / "commands").open("a") as log:
     log.write(json.dumps(args) + "\\n")
 assert args.pop(0) == "kubectl"
-if args[:2] == ["get", "namespace"]:
-    path = state_dir / ("namespace-" + args[2])
-    if path.exists(): print("namespace/" + args[2])
+if args[:1] == ["apply"]:
+    assert args == ["apply", "-f", "-"]
+    content = sys.stdin.read()
+    with (state_dir / "applied").open("a") as output:
+        output.write(content + "\\n")
 elif args[:2] == ["create", "namespace"]:
     (state_dir / ("namespace-" + args[2])).touch()
+elif args[:1] == ["get"] and args[1:2] == ["namespace"]:
+    path = state_dir / ("namespace-" + args[2])
+    if path.exists(): print("namespace/" + args[2])
 else:
     assert args.pop(0) == "-n"
     namespace = args.pop(0)
@@ -315,7 +320,22 @@ else:
             else: print("secret/" + name)
     elif command == "create":
         assert args.pop(0) == "secret"
-        assert args.pop(0) == "generic"
+        kind = args.pop(0)
+        if kind == "tls":
+            name = args.pop(0)
+            path = state_dir / (namespace + "_" + name)
+            assert not path.exists()
+            data = {}
+            for flag in ("--cert=", "--key="):
+                filename = next(arg[len(flag):] for arg in args if arg.startswith(flag))
+                file = pathlib.Path(filename)
+                assert file.stat().st_mode & 0o777 == 0o600
+                data["tls.crt" if flag == "--cert=" else "tls.key"] = base64.b64encode(
+                    file.read_bytes()
+                ).decode()
+            path.write_text(json.dumps({"data": data}))
+            sys.exit(0)
+        assert kind == "generic"
         name = args.pop(0)
         path = state_dir / (namespace + "_" + name)
         assert not path.exists()
@@ -469,7 +489,8 @@ def test_fidelity_sql_admin_uses_run_secret(secret_node: tuple[Path, Path, dict[
 
     _, work, env = secret_node
     expected_secret = "Fidelity" + "-Admin-" + "Password-7!"
-    (work / "sql-admin-password").write_text(expected_secret, encoding="utf-8")
+    provided_password = Path(env["FIRST_BOOT_ROOT"]).parent / "provided-sql-password"
+    provided_password.write_text(expected_secret, encoding="utf-8")
     settings_path = Path(env["FIRST_BOOT_ROOT"]) / "opt/critical-path/settings"
     text = settings_path.read_text(encoding="utf-8")
     text = text.replace(SETTINGS["SITE_SQL_ENDPOINT"], "10.45.1.4,1433")
@@ -478,6 +499,7 @@ def test_fidelity_sql_admin_uses_run_secret(secret_node: tuple[Path, Path, dict[
     settings = SETTINGS | {
         "SITE_SQL_ENDPOINT": "10.45.1.4,1433",
         "SITE_SQL_ADMIN_SECRET": "site-r123abc-sql",
+        "SITE_SQL_ADMIN_PASSWORD_FILE": str(provided_password),
     }
     result = run_secrets(work, env | settings)
     assert result.returncode == 0, result.stderr
@@ -491,6 +513,78 @@ def test_fidelity_sql_admin_uses_run_secret(secret_node: tuple[Path, Path, dict[
         + expected_secret
         + ";Encrypt=yes;TrustServerCertificate=no"
     )
+
+
+def test_runner_secrets_use_cluster_connect_kubectl_and_operator_ca(
+    secret_node: tuple[Path, Path, dict[str, str]], tmp_path: Path
+) -> None:
+    import base64
+
+    root, work, env = secret_node
+    operator_ca = tmp_path / "operator-ca"
+    operator_ca.mkdir()
+    for name in ("tls.crt", "tls.key", "ca.crt"):
+        path = operator_ca / name
+        path.write_text(f"private fixture {name}", encoding="utf-8")
+        path.chmod(0o600)
+    sql_password = tmp_path / "sql-admin-password"
+    sql_password.write_text("Test-Sql-Admin-Password-7!", encoding="utf-8")
+    sql_password.chmod(0o600)
+    registry_password = tmp_path / "registry-password"
+    registry_password.write_text("registry-password-fixture", encoding="utf-8")
+    registry_password.chmod(0o600)
+    kubeconfig = tmp_path / "cluster-connect.kubeconfig"
+    kubeconfig.write_text("private kubeconfig fixture", encoding="utf-8")
+    kubectl_log = tmp_path / "kubectl-calls.jsonl"
+    kubectl = Path(env["PATH"].split(":")[0]) / "kubectl"
+    kubectl.write_text(
+        """#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+assert args[:2] == ["--kubeconfig", os.environ["EXPECTED_KUBECONFIG"]]
+with open(os.environ["KUBECTL_CALL_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+sys.exit(subprocess.run([os.environ["FAKE_K3S"], "kubectl", *args[2:]]).returncode)
+""",
+        encoding="utf-8",
+    )
+    kubectl.chmod(0o755)
+    runner_env = env | {
+        "FIRST_BOOT_ROOT": str(root / "runner"),
+        "SITE_KUBECTL": f"kubectl --kubeconfig {kubeconfig}",
+        "SITE_OPERATOR_CA_DIR": str(operator_ca),
+        "SITE_REGISTRY_PASSWORD_FILE": str(registry_password),
+        "SITE_SQL_ADMIN_PASSWORD_FILE": str(sql_password),
+        "SITE_SQL_ADMIN_SECRET": "site-r123abc-sql",
+        "SITE_REGISTRY": SETTINGS["SITE_REGISTRY"],
+        "SITE_REGISTRY_TOKEN": SETTINGS["SITE_REGISTRY_TOKEN"],
+        "SITE_SQL_ENDPOINT": "sql-r123abc.cp-tierb.internal,1433",
+        "SITE_IDENTITY_MODE": "workload-identity",
+        "EXPECTED_KUBECONFIG": str(kubeconfig),
+        "KUBECTL_CALL_LOG": str(kubectl_log),
+        "FAKE_K3S": f"{env['PATH'].split(':')[0]}/k3s",
+    }
+    result = run_secrets(work, runner_env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == result.stderr == ""
+    state = Path(env["FAKE_STATE"])
+    assert (state / "namespace-cert-manager").exists()
+    assert (state / "cert-manager_operator-ca").exists()
+    sql_tls = json.loads((state / "local-data_sql-tls").read_text())["data"]
+    assert base64.b64decode(sql_tls["ca.crt"]).decode() == "private fixture ca.crt"
+    admin = json.loads((state / "local-data_sql-admin").read_text())["data"]
+    assert base64.b64decode(admin["password"]).decode() == "Test-Sql-Admin-Password-7!"
+    commands = (state / "commands").read_text()
+    assert "private fixture" not in commands
+    assert "Test-Sql-Admin-Password-7!" not in commands
+    calls = [json.loads(line) for line in kubectl_log.read_text().splitlines()]
+    assert calls
+    assert all(call[:2] == ["--kubeconfig", str(kubeconfig)] for call in calls)
+    before_operator_ca = (state / "cert-manager_operator-ca").read_bytes()
+    before_sql_tls = (state / "local-data_sql-tls").read_bytes()
+    assert run_secrets(work, runner_env).returncode == 0
+    assert (state / "cert-manager_operator-ca").read_bytes() == before_operator_ca
+    assert (state / "local-data_sql-tls").read_bytes() == before_sql_tls
 
 
 def test_certificate_secret_is_created_only_in_certificate_mode(

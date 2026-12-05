@@ -4,22 +4,37 @@ umask 077
 exec >/dev/null 2>&1
 
 root="${FIRST_BOOT_ROOT:-}"
-# shellcheck source=/dev/null
-source "${root}/opt/critical-path/settings"
 work="${1:?}"
+if [ -f "${root}/opt/critical-path/settings" ]; then
+  # shellcheck source=/dev/null
+  source "${root}/opt/critical-path/settings"
+fi
+read -r -a kubectl_command <<<"${SITE_KUBECTL:-k3s kubectl}"
+
+site_kubectl() {
+  "${kubectl_command[@]}" "$@"
+}
+
+if [ -n "${SITE_REGISTRY_PASSWORD_FILE:-}" ]; then
+  install -m 600 "$SITE_REGISTRY_PASSWORD_FILE" "$work/registry-password"
+fi
+if [ -n "${SITE_SQL_ADMIN_PASSWORD_FILE:-}" ]; then
+  install -m 600 "$SITE_SQL_ADMIN_PASSWORD_FILE" "$work/sql-admin-password"
+fi
+
 units=(decision-service workflow-host tool-gateway connector-host action-executor boundary-gateway)
 logins=("${units[@]}" evaluation-runner log-verifier)
 namespaces=(flux-system kyverno "${units[@]}" evaluation-runner model-serving local-data tier-a-tests release-check)
 
 secret_exists() {
   local namespace="$1" name="$2" found
-  found="$(k3s kubectl -n "$namespace" get secret "$name" --ignore-not-found -o name)" || return
+  found="$(site_kubectl -n "$namespace" get secret "$name" --ignore-not-found -o name)" || return
   printf '%s' "$found"
 }
 
 read_secret() {
   local namespace="$1" name="$2" key="$3" target="$4"
-  k3s kubectl -n "$namespace" get secret "$name" -o json >"$work/secret.json"
+  site_kubectl -n "$namespace" get secret "$name" -o json >"$work/secret.json"
   python3 - "$work/secret.json" "$key" "$target" <<'PY'
 import base64
 import json
@@ -57,12 +72,32 @@ PY
 }
 
 for namespace in "${namespaces[@]}"; do
-  found="$(k3s kubectl get namespace "$namespace" --ignore-not-found -o name)"
+  found="$(site_kubectl get namespace "$namespace" --ignore-not-found -o name)"
   if [ -z "$found" ]; then
-    k3s kubectl create namespace "$namespace"
+    site_kubectl create namespace "$namespace"
   fi
 done
 
+if [ -n "${SITE_OPERATOR_CA_DIR:-}" ]; then
+  found="$(site_kubectl get namespace cert-manager --ignore-not-found -o name)"
+  if [ -z "$found" ]; then
+    site_kubectl create namespace cert-manager
+  fi
+  found="$(secret_exists cert-manager operator-ca)"
+  if [ -z "$found" ]; then
+    site_kubectl -n cert-manager create secret tls operator-ca \
+      --cert="$SITE_OPERATOR_CA_DIR/tls.crt" --key="$SITE_OPERATOR_CA_DIR/tls.key"
+  fi
+  found="$(secret_exists local-data sql-tls)"
+  if [ -z "$found" ]; then
+    site_kubectl -n local-data create secret generic sql-tls \
+      --from-file="ca.crt=$SITE_OPERATOR_CA_DIR/ca.crt"
+  fi
+fi
+
+if [ -n "${SITE_REGISTRY_PASSWORD_FILE:-}" ]; then
+  chmod 600 "$work/registry-password"
+fi
 python3 - "$SITE_REGISTRY" "$SITE_REGISTRY_TOKEN" "$work/registry-password" "$work/dockerconfig.json" <<'PY'
 import base64
 import json
@@ -75,8 +110,12 @@ with open(sys.argv[4], "w", encoding="utf-8") as target:
 PY
 for namespace in "${namespaces[@]}"; do
   found="$(secret_exists "$namespace" registry-pull)"
-  if [ -z "$found" ]; then
-    k3s kubectl -n "$namespace" create secret generic registry-pull \
+  if [ "${SITE_REFRESH_REGISTRY_PULL:-false}" = true ]; then
+    site_kubectl -n "$namespace" create secret generic registry-pull \
+      --type=kubernetes.io/dockerconfigjson --from-file=".dockerconfigjson=$work/dockerconfig.json" \
+      --dry-run=client -o yaml | site_kubectl apply -f -
+  elif [ -z "$found" ]; then
+    site_kubectl -n "$namespace" create secret generic registry-pull \
       --type=kubernetes.io/dockerconfigjson --from-file=".dockerconfigjson=$work/dockerconfig.json"
   fi
 done
@@ -94,9 +133,9 @@ if [ -z "$found" ]; then
     new_password "$work/login-$unit"
     login_args+=("--from-file=$unit=$work/login-$unit")
   done
-  k3s kubectl -n local-data create secret generic unit-logins "${login_args[@]}"
+  site_kubectl -n local-data create secret generic unit-logins "${login_args[@]}"
 else
-  k3s kubectl -n local-data get secret unit-logins -o json >"$work/secret.json"
+  site_kubectl -n local-data get secret unit-logins -o json >"$work/secret.json"
   has_verifier="$(python3 - "$work/secret.json" <<'PY'
 import json
 import sys
@@ -120,7 +159,7 @@ with open(sys.argv[1], "rb") as source:
 with open(sys.argv[2], "w", encoding="utf-8") as target:
     json.dump({"data": {"log-verifier": value}}, target)
 PY
-    k3s kubectl -n local-data patch secret unit-logins --type merge \
+    site_kubectl -n local-data patch secret unit-logins --type merge \
       --patch-file "$work/login-patch.json"
     rm -f "$work/login-patch.json"
   fi
@@ -142,7 +181,7 @@ with open(sys.argv[4], "w", encoding="utf-8") as target:
         + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
     )
 PY
-    k3s kubectl -n "$unit" create secret generic database \
+    site_kubectl -n "$unit" create secret generic database \
       --from-file="connection-string=$work/connection-string"
   fi
 done
@@ -160,15 +199,21 @@ with open(sys.argv[3], "w", encoding="utf-8") as target:
         + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
     )
 PY
-  k3s kubectl -n decision-service create secret generic ledger-verification-database \
+  site_kubectl -n decision-service create secret generic ledger-verification-database \
     --from-file="connection-string=$work/connection-string"
 fi
 
 found="$(secret_exists local-data sql-admin)"
 if [ -z "$found" ]; then
   sql_login=sa
-  if [ -n "$SITE_SQL_ADMIN_SECRET" ]; then
+  if [ -n "${SITE_SQL_ADMIN_SECRET:-}" ]; then
     sql_login=cpadmin
+    if [ -n "${SITE_SQL_ADMIN_PASSWORD_FILE:-}" ]; then
+      install -m 600 "$work/sql-admin-password" "$work/password"
+    else
+      new_password "$work/password"
+    fi
+  elif [ -n "${SITE_SQL_ADMIN_PASSWORD_FILE:-}" ]; then
     install -m 600 "$work/sql-admin-password" "$work/password"
   else
     new_password "$work/password"
@@ -183,7 +228,7 @@ with open(sys.argv[4], "w", encoding="utf-8") as target:
         + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
     )
 PY
-  k3s kubectl -n local-data create secret generic sql-admin \
+  site_kubectl -n local-data create secret generic sql-admin \
     --from-file="$work/password" --from-file="connection-string=$work/connection-string"
 fi
 
@@ -192,14 +237,14 @@ public_exists="$(secret_exists tool-gateway run-token-verification)"
 if [ -z "$private_exists" ]; then
   [ -z "$public_exists" ]
   openssl genpkey -algorithm ED25519 -out "$work/private.pem"
-  k3s kubectl -n decision-service create secret generic run-token-signing \
+  site_kubectl -n decision-service create secret generic run-token-signing \
     --from-file="private.pem=$work/private.pem"
 else
   read_secret decision-service run-token-signing private.pem "$work/private.pem"
 fi
 openssl pkey -in "$work/private.pem" -pubout -out "$work/public.pem"
 if [ -z "$public_exists" ]; then
-  k3s kubectl -n tool-gateway create secret generic run-token-verification \
+  site_kubectl -n tool-gateway create secret generic run-token-verification \
     --from-file="public.pem=$work/public.pem"
 else
   read_secret tool-gateway run-token-verification public.pem "$work/existing-public.pem"
@@ -209,7 +254,7 @@ fi
 if [ "$SITE_IDENTITY_MODE" = certificate ]; then
   found="$(secret_exists boundary-gateway exchange-certificate)"
   if [ -z "$found" ]; then
-    k3s kubectl -n boundary-gateway create secret generic exchange-certificate \
+    site_kubectl -n boundary-gateway create secret generic exchange-certificate \
       --from-file="certificate.pem=$work/certificate.pem"
   fi
 fi

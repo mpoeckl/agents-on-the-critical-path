@@ -113,10 +113,15 @@ main() {
   }
   cp_init
   cp_deadline 60
-  local run="$1" target type name id remaining removed=0 failed=0 targets_json
+  local run="$1" target type name id remaining removed=0 failed=0 targets_json site_stack stacks
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   CP_RUN_ID="$run"
   export CP_RUN_ID
+  site_stack="cp-tierb-site-${run}"
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  if jq -e --arg name "$site_stack" 'any(.[]; .name == $name)' <<<"$stacks" >/dev/null; then
+    bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-site-down.sh" "$run" || return 1
+  fi
   tier_b_read_localbox_principals || return 1
   local -a targets=()
   targets_json="$(tier_b_cleanup_targets "$run")" || return 1
