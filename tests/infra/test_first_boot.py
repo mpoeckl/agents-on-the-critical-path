@@ -745,6 +745,7 @@ else: print("suppressed-output")
         "modinfo",
         "modprobe",
         "nvidia-smi",
+        "sysctl",
     ):
         (fakebin / name).symlink_to(command)
     env = os.environ | {
@@ -785,6 +786,7 @@ def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mo
         "metadata-block",
         "tools",
         "node-config",
+        "kernel-limits",
         "registry-credential",
         "k3s",
         "calico",
@@ -816,6 +818,16 @@ def test_boot_steps_and_identity_mode(boot_node: tuple[Path, dict[str, str]], mo
     assert tags == ["project=agents-on-the-critical-path", "layer=site", "run=r123abc"]
     assert "--proxy-http" not in connect
     assert not (root / "etc/apt/apt.conf.d/90critical-path-proxy").exists()
+    limits = root / "etc/sysctl.d/90-critical-path-inotify.conf"
+    assert limits.read_text().splitlines() == [
+        "fs.inotify.max_user_instances = 8192",
+        "fs.inotify.max_user_watches = 524288",
+    ]
+    assert limits.stat().st_mode & 0o777 == 0o644
+    assert ["sysctl", "-p", str(limits)] in recorded
+    assert recorded.index(["sysctl", "-p", str(limits)]) < recorded.index(
+        ["systemctl", "start", "--no-block", "k3s.service"]
+    )
     assert not list((root / "run").glob("critical-path.*"))
 
 

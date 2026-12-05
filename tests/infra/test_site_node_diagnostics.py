@@ -65,10 +65,47 @@ case "$args" in
     printf 'kube-system ama-logs-x7k2p 2/3 Running 1 5m\n'
     printf 'kube-system ama-logs-rs-7c9f8d6b5d-x2k4p 0/1 CrashLoopBackOff 4 5m\n'
     printf 'kube-system coredns-1 1/1 Running 0 1d\n' ;;
+  *"get secrets -A -l owner=helm"*"creationTimestamp"*)
+    printf 'kube-system azuremonitor-containers 65 superseded 2026-12-05T15:20:00Z\n'
+    printf 'kube-system azuremonitor-containers 66 pending-upgrade 2026-12-05T15:25:00Z\n'
+    printf 'flux-system flux 3 deployed 2026-12-05T10:40:00Z\n' ;;
   *"get secrets -A -l owner=helm"*)
     printf 'azuremonitor-containers azuremonitor-containers superseded 1\n'
     printf 'azuremonitor-containers azuremonitor-containers deployed 2\n'
     printf 'flux-system flux deployed 1\n' ;;
+  *"get pods -n kube-system -o jsonpath"*"limits.memory"*)
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30 ama-logs 750Mi\n'
+    printf 'registry.k8s.io/coredns:1.11 coredns 170Mi\n' ;;
+  *"get pods -n kube-system --no-headers -o custom-columns"*)
+    printf 'ama-logs-xcn7n\nama-logs-rs-7c9f8d6b5d-x2k4p\ncoredns-1\n' ;;
+  *"exec -n kube-system ama-logs-xcn7n -c ama-logs"*)
+    printf 'fluent-bit.log: [error] [output:oms] token request to 10.42.0.9 failed\n'
+    printf 'fluent-bit.log: [engine] caught signal (SIGSEGV)\n' ;;
+  *"exec -n kube-system ama-logs-rs-"*)
+    printf 'mdsd.err: Failed to upload, token ******\n' ;;
+  *"get pods -n kube-system -o jsonpath"*"terminated.message"*)
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30\tama-logs\t'
+    printf 'Telegraf is not running\n'
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30\tama-logs-prometheus\t\n'
+    printf 'registry.k8s.io/coredns:1.11\tcoredns\tnot an agent\n' ;;
+  *"top node --no-headers"*)
+    printf 'node-0 7900m 98%% 21000Mi 66%%\n' ;;
+  *"top pods -A --no-headers --sort-by=cpu"*)
+    printf 'model-serving model-reasoning-7c9f8d6b5d-x2k4p 3990m 9000Mi\n'
+    printf 'kube-system ama-logs-xcn7n 120m 300Mi\n' ;;
+  *"get pods -n kube-system -o jsonpath"*".image"*)
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30 ama-logs Error 143 '
+    printf '2026-12-05T15:23:41Z\n'
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30 ama-logs-prometheus   \n'
+    printf 'registry.k8s.io/coredns:1.11 coredns Completed 0 2026-12-05T10:00:00Z\n' ;;
+  *"get events -n kube-system --field-selector type=Warning,reason=Unhealthy"*)
+    for count in 1 2; do
+      printf 'ama-logs-xcn7n Liveness probe failed: '
+      printf 'inotifyoutput.txt has been updated - config changed\n'
+    done
+    printf 'ama-logs-rs-7c9f8d6b5d-x2k4p Liveness probe failed: token '
+    printf 'eyJhbGciOiJSUzI1NiIsImtpZCI6ImFiYyJ9eyJzdWIiOiJ4In0 from 10.42.0.9\n'
+    printf 'coredns-1 Readiness probe failed: HTTP probe failed\n' ;;
   *"get configmap container-azm-ms-agentconfig"*)
     if [ -n "${FAKE_AGENT_CONFIG:-}" ]; then
       printf 'configmap/container-azm-ms-agentconfig\n'
@@ -197,6 +234,31 @@ def test_node_monitoring_lists_the_agent_in_every_namespace(tmp_path: Path) -> N
     assert "2 kube-system DaemonSet/ama-logs FailedCreate" in output
     nodes = _section(output, "nodes (os, architecture, type label):")
     assert nodes.split() == ["1", "linux", "amd64"]
+    terminations = _section(
+        output, "monitoring agent last terminations (container, reason, exit code, finished):"
+    )
+    assert terminations.splitlines() == ["ama-logs Error 143 2026-12-05T15:23:41Z"]
+    header = "monitoring agent termination messages (count, container, message):"
+    messages = _section(output, header)
+    assert messages.split() == ["1", "ama-logs", "Telegraf", "is", "not", "running"]
+    usage = _section(output, "node usage (cpu, cpu percent, memory, memory percent):")
+    assert usage.split() == ["7900m", "98%", "21000Mi", "66%"]
+    busiest = _section(output, "pods with the highest CPU use (namespace, pod, cpu, memory):")
+    assert busiest.splitlines()[0] == "model-serving model-reasoning-<pod> 3990m 9000Mi"
+    probes = _section(output, "monitoring agent probe messages (count, message):")
+    assert "2 Liveness probe failed: inotifyoutput.txt has been updated - config changed" in probes
+    assert "<value>" in probes and "<ip>" in probes
+    assert "eyJhbGci" not in probes and "10.42.0.9" not in probes
+    assert "coredns" not in probes and "Readiness" not in probes
+    releases_all = _section(
+        output, "Helm releases (namespace, release, newest revision, status, minutes since):"
+    )
+    rows = [line.split() for line in releases_all.splitlines()]
+    assert [row[:4] for row in rows] == [
+        ["flux-system", "flux", "3", "deployed"],
+        ["kube-system", "azuremonitor-containers", "66", "pending-upgrade"],
+    ]
+    assert all(row[4].isdigit() for row in rows)
     assert "model-fetch" not in output
     arc = output.split("Arc extension agents (pod, ready, status, restarts):\n", 1)[1]
     assert "extension-manager-<pod> 3/3 Running 0" in arc
@@ -209,6 +271,33 @@ def test_node_monitoring_reports_the_agent_configuration_map(tmp_path: Path) -> 
     env = {**_node_environment(tmp_path), "FAKE_AGENT_CONFIG": "yes"}
     output = _node_script("_site-node-monitoring.sh", env)
     assert "monitoring agent configuration map:\npresent\n" in output
+
+
+def test_node_agent_prints_out_of_memory_kills_limits_and_agent_log_errors(
+    tmp_path: Path,
+) -> None:
+    env = _node_environment(tmp_path)
+    dmesg = tmp_path / "dmesg"
+    dmesg.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '[ 12.5] Memory cgroup out of memory: Killed process 4242 (fluent-bit)\\n'\n"
+        "printf '[ 13.0] eth0: link up\\n'\n",
+        encoding="utf-8",
+    )
+    dmesg.chmod(0o755)
+    output = _node_script("_site-node-agent.sh", env)
+    oom = _section(output, "kernel out-of-memory messages (newest):")
+    assert oom.splitlines() == ["Memory cgroup out of memory: Killed process 4242 (fluent-bit)"]
+    limits = _section(output, "agent container memory limits (pod, container, limit):")
+    assert limits.splitlines() == ["ama-logs 750Mi"]
+    assert "agent log lines of ama-logs-<pod>:" in output
+    assert "agent log lines of ama-logs-rs-<pod>:" in output
+    assert "fluent-bit.log: [error] [output:oms] token request to <ip> failed" in output
+    assert "fluent-bit.log: [engine] caught signal (SIGSEGV)" in output
+    assert "mdsd.err: Failed to upload, token" in output
+    assert "10.42.0.9" not in output
+    assert "coredns" not in output
+    assert len(output.encode()) < 4096
 
 
 def test_node_states_leave_the_monitoring_agent_to_its_own_part(tmp_path: Path) -> None:
@@ -540,14 +629,16 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
     assert "Node flux:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node verify:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node monitoring:\ncontainers not ready or restarted:\nline" in result.stdout
+    assert "Node agent:\ncontainers not ready or restarted:\nline" in result.stdout
     calls = (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 5
+    assert len(calls) == 6
     assert all("--command-id RunShellScript" in call for call in calls)
     assert any("_site-node-states.sh" in call for call in calls)
     assert any("_site-node-flux.sh" in call for call in calls)
     assert any("_site-node-verify.sh" in call for call in calls)
     assert any("_site-node-logs.sh" in call for call in calls)
     assert any("_site-node-monitoring.sh" in call for call in calls)
+    assert any("_site-node-agent.sh" in call for call in calls)
 
 
 def test_failure_report_runs_node_diagnostics_only_for_a_connected_cluster() -> None:

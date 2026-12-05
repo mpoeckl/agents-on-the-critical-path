@@ -660,11 +660,13 @@ prepare_cleanup_parameters() {
     "SITE_PRIVATE_ENDPOINT_PREFIX=$CP_PRIVATE_ENDPOINT_PREFIX" \
     "SITE_GATEWAY_CLIENT_ID=" "SITE_GATEWAY_TENANT_ID=" "$renderer")" || return 1
   [ -n "$CP_CUSTOM_DATA" ] || return 1
+  CP_EXISTING_NODE_NAMES="$(site_existing_node_names)"
   CP_EXTRA_NAMESPACE_VARIABLES='{}'
   CP_CONFIGURE_CLUSTER=true
   CP_RELEASE_JSON="$SITE_RELEASE_JSON"
   CP_RELEASE_ARTEFACT_OVERRIDES="${CP_RELEASE_ARTEFACT_OVERRIDES:-\{\}}"
   export CP_EXTRA_NAMESPACE_VARIABLES CP_CONFIGURE_CLUSTER CP_RELEASE_JSON CP_RELEASE_ARTEFACT_OVERRIDES CP_CUSTOM_DATA
+  export CP_EXISTING_NODE_NAMES
   CLEANUP_PARAMETERS="$(bicep build-params infra/sites/cloud/test.bicepparam --stdout |
     jq -er '.parametersJson | select(type == "string" and length > 0)')" || return 1
   CLEANUP_PARAMETERS="$(jq -c --arg vault "$CP_KEY_VAULT_ID" --arg run "$CP_RUN_ID" '
