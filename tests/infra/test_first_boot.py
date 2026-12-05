@@ -323,11 +323,17 @@ else:
         kind = args.pop(0)
         if kind == "tls":
             name = args.pop(0)
+            path = state_dir / (namespace + "_" + name)
+            assert not path.exists()
+            data = {}
             for flag in ("--cert=", "--key="):
                 filename = next(arg[len(flag):] for arg in args if arg.startswith(flag))
                 file = pathlib.Path(filename)
                 assert file.stat().st_mode & 0o777 == 0o600
-            print(f"kind: Secret\\nmetadata:\\n  name: {name}")
+                data["tls.crt" if flag == "--cert=" else "tls.key"] = base64.b64encode(
+                    file.read_bytes()
+                ).decode()
+            path.write_text(json.dumps({"data": data}))
             sys.exit(0)
         assert kind == "generic"
         name = args.pop(0)
@@ -525,9 +531,25 @@ def test_runner_secrets_use_cluster_connect_kubectl_and_operator_ca(
     registry_password = tmp_path / "registry-password"
     registry_password.write_text("registry-password-fixture", encoding="utf-8")
     registry_password.chmod(0o600)
+    kubeconfig = tmp_path / "cluster-connect.kubeconfig"
+    kubeconfig.write_text("private kubeconfig fixture", encoding="utf-8")
+    kubectl_log = tmp_path / "kubectl-calls.jsonl"
+    kubectl = Path(env["PATH"].split(":")[0]) / "kubectl"
+    kubectl.write_text(
+        """#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+assert args[:2] == ["--kubeconfig", os.environ["EXPECTED_KUBECONFIG"]]
+with open(os.environ["KUBECTL_CALL_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+sys.exit(subprocess.run([os.environ["FAKE_K3S"], "kubectl", *args[2:]]).returncode)
+""",
+        encoding="utf-8",
+    )
+    kubectl.chmod(0o755)
     runner_env = env | {
         "FIRST_BOOT_ROOT": str(root / "runner"),
-        "SITE_KUBECTL": f"{env['PATH'].split(':')[0]}/k3s kubectl",
+        "SITE_KUBECTL": f"kubectl --kubeconfig {kubeconfig}",
         "SITE_OPERATOR_CA_DIR": str(operator_ca),
         "SITE_REGISTRY_PASSWORD_FILE": str(registry_password),
         "SITE_SQL_ADMIN_PASSWORD_FILE": str(sql_password),
@@ -536,14 +558,16 @@ def test_runner_secrets_use_cluster_connect_kubectl_and_operator_ca(
         "SITE_REGISTRY_TOKEN": SETTINGS["SITE_REGISTRY_TOKEN"],
         "SITE_SQL_ENDPOINT": "sql-r123abc.cp-tierb.internal,1433",
         "SITE_IDENTITY_MODE": "workload-identity",
+        "EXPECTED_KUBECONFIG": str(kubeconfig),
+        "KUBECTL_CALL_LOG": str(kubectl_log),
+        "FAKE_K3S": f"{env['PATH'].split(':')[0]}/k3s",
     }
     result = run_secrets(work, runner_env)
     assert result.returncode == 0, result.stderr
     assert result.stdout == result.stderr == ""
     state = Path(env["FAKE_STATE"])
-    applied = (state / "applied").read_text()
-    assert "operator-ca" in applied
     assert (state / "namespace-cert-manager").exists()
+    assert (state / "cert-manager_operator-ca").exists()
     sql_tls = json.loads((state / "local-data_sql-tls").read_text())["data"]
     assert base64.b64decode(sql_tls["ca.crt"]).decode() == "private fixture ca.crt"
     admin = json.loads((state / "local-data_sql-admin").read_text())["data"]
@@ -551,6 +575,14 @@ def test_runner_secrets_use_cluster_connect_kubectl_and_operator_ca(
     commands = (state / "commands").read_text()
     assert "private fixture" not in commands
     assert "Test-Sql-Admin-Password-7!" not in commands
+    calls = [json.loads(line) for line in kubectl_log.read_text().splitlines()]
+    assert calls
+    assert all(call[:2] == ["--kubeconfig", str(kubeconfig)] for call in calls)
+    before_operator_ca = (state / "cert-manager_operator-ca").read_bytes()
+    before_sql_tls = (state / "local-data_sql-tls").read_bytes()
+    assert run_secrets(work, runner_env).returncode == 0
+    assert (state / "cert-manager_operator-ca").read_bytes() == before_operator_ca
+    assert (state / "local-data_sql-tls").read_bytes() == before_sql_tls
 
 
 def test_certificate_secret_is_created_only_in_certificate_mode(

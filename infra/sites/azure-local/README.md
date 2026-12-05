@@ -170,7 +170,9 @@ deploy with `configureCluster` set to `true` and `releasesSuspended` set to
 `true`. Wait until the `platform` Flux configuration is `Compliant`, then
 apply the workload releases. This gate ensures that platform namespaces,
 network policies, quotas and admission policies exist before any workload
-release can apply objects.
+release can apply objects. After `platform` is `Compliant`, deploy the same
+parameter file again with `releasesSuspended` set to `false`, then wait until
+every Flux configuration is `Compliant`.
 
 ---
 

@@ -68,7 +68,7 @@ var roleDefinitions = {
   // Azure Arc Enabled Kubernetes Cluster User Role.
   clusterUser: '00493d72-78f6-4148-b6c5-d3ce8e4799dd'
   // Azure Arc Kubernetes Cluster Admin.
-  clusterAdmin: '06927065-6e3c-475e-b565-1dd2c3a93b60'
+  clusterAdmin: '8393591c-06b9-48a2-a542-1bd6b377f6a2'
   serviceBusSender: '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
   serviceBusReceiver: '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0'
 }
@@ -146,7 +146,7 @@ resource clusterUserRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
   properties: {
     principalId: deployer().objectId
     principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleDefinitions.clusterUser)
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '00493d72-78f6-4148-b6c5-d3ce8e4799dd')
   }
   dependsOn: [
     azureLocalSite
@@ -160,7 +160,7 @@ resource clusterAdminRole 'Microsoft.Authorization/roleAssignments@2022-04-01' =
   properties: {
     principalId: deployer().objectId
     principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleDefinitions.clusterAdmin)
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8393591c-06b9-48a2-a542-1bd6b377f6a2')
   }
   dependsOn: [
     azureLocalSite
@@ -224,7 +224,7 @@ module azureLocalSite '../sites/azure-local/main.bicep' = {
     sqlMemoryMb: 16384
     sqlLicenseType: 'PAYG'
     sqlExtensionVersion: sqlExtensionVersion
-    storageClass: 'local-path'
+    storageClass: 'default'
     loadBalancerClass: ''
     sqlHostName: sqlHostName
     modelServingNamespace: 'model-serving'
@@ -271,6 +271,8 @@ module azureLocalSite '../sites/azure-local/main.bicep' = {
       'action-executor'
       'boundary-gateway'
       'evaluation-runner'
+      'model-serving'
+      'local-data'
     ]
     containerLogNamespaces: [
       'tier-a-tests'

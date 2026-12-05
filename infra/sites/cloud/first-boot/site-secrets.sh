@@ -11,7 +11,7 @@ if [ -f "${root}/opt/critical-path/settings" ]; then
 fi
 read -r -a kubectl_command <<<"${SITE_KUBECTL:-k3s kubectl}"
 
-kubectl() {
+site_kubectl() {
   "${kubectl_command[@]}" "$@"
 }
 
@@ -28,13 +28,13 @@ namespaces=(flux-system kyverno "${units[@]}" evaluation-runner model-serving lo
 
 secret_exists() {
   local namespace="$1" name="$2" found
-  found="$(kubectl -n "$namespace" get secret "$name" --ignore-not-found -o name)" || return
+  found="$(site_kubectl -n "$namespace" get secret "$name" --ignore-not-found -o name)" || return
   printf '%s' "$found"
 }
 
 read_secret() {
   local namespace="$1" name="$2" key="$3" target="$4"
-  kubectl -n "$namespace" get secret "$name" -o json >"$work/secret.json"
+  site_kubectl -n "$namespace" get secret "$name" -o json >"$work/secret.json"
   python3 - "$work/secret.json" "$key" "$target" <<'PY'
 import base64
 import json
@@ -72,24 +72,27 @@ PY
 }
 
 for namespace in "${namespaces[@]}"; do
-  found="$(kubectl get namespace "$namespace" --ignore-not-found -o name)"
+  found="$(site_kubectl get namespace "$namespace" --ignore-not-found -o name)"
   if [ -z "$found" ]; then
-    kubectl create namespace "$namespace"
+    site_kubectl create namespace "$namespace"
   fi
 done
 
 if [ -n "${SITE_OPERATOR_CA_DIR:-}" ]; then
-  found="$(kubectl get namespace cert-manager --ignore-not-found -o name)"
+  found="$(site_kubectl get namespace cert-manager --ignore-not-found -o name)"
   if [ -z "$found" ]; then
-    kubectl create namespace cert-manager
+    site_kubectl create namespace cert-manager
   fi
-  kubectl -n cert-manager create secret tls operator-ca \
-    --cert="$SITE_OPERATOR_CA_DIR/tls.crt" --key="$SITE_OPERATOR_CA_DIR/tls.key" \
-    --dry-run=client -o yaml |
-    kubectl apply -f -
-  kubectl -n local-data create secret generic sql-tls \
-    --from-file="ca.crt=$SITE_OPERATOR_CA_DIR/ca.crt" --dry-run=client -o yaml |
-    kubectl apply -f -
+  found="$(secret_exists cert-manager operator-ca)"
+  if [ -z "$found" ]; then
+    site_kubectl -n cert-manager create secret tls operator-ca \
+      --cert="$SITE_OPERATOR_CA_DIR/tls.crt" --key="$SITE_OPERATOR_CA_DIR/tls.key"
+  fi
+  found="$(secret_exists local-data sql-tls)"
+  if [ -z "$found" ]; then
+    site_kubectl -n local-data create secret generic sql-tls \
+      --from-file="ca.crt=$SITE_OPERATOR_CA_DIR/ca.crt"
+  fi
 fi
 
 if [ -n "${SITE_REGISTRY_PASSWORD_FILE:-}" ]; then
@@ -108,7 +111,7 @@ PY
 for namespace in "${namespaces[@]}"; do
   found="$(secret_exists "$namespace" registry-pull)"
   if [ -z "$found" ]; then
-    kubectl -n "$namespace" create secret generic registry-pull \
+    site_kubectl -n "$namespace" create secret generic registry-pull \
       --type=kubernetes.io/dockerconfigjson --from-file=".dockerconfigjson=$work/dockerconfig.json"
   fi
 done
@@ -126,9 +129,9 @@ if [ -z "$found" ]; then
     new_password "$work/login-$unit"
     login_args+=("--from-file=$unit=$work/login-$unit")
   done
-  kubectl -n local-data create secret generic unit-logins "${login_args[@]}"
+  site_kubectl -n local-data create secret generic unit-logins "${login_args[@]}"
 else
-  kubectl -n local-data get secret unit-logins -o json >"$work/secret.json"
+  site_kubectl -n local-data get secret unit-logins -o json >"$work/secret.json"
   has_verifier="$(python3 - "$work/secret.json" <<'PY'
 import json
 import sys
@@ -152,7 +155,7 @@ with open(sys.argv[1], "rb") as source:
 with open(sys.argv[2], "w", encoding="utf-8") as target:
     json.dump({"data": {"log-verifier": value}}, target)
 PY
-    kubectl -n local-data patch secret unit-logins --type merge \
+    site_kubectl -n local-data patch secret unit-logins --type merge \
       --patch-file "$work/login-patch.json"
     rm -f "$work/login-patch.json"
   fi
@@ -174,7 +177,7 @@ with open(sys.argv[4], "w", encoding="utf-8") as target:
         + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
     )
 PY
-    kubectl -n "$unit" create secret generic database \
+    site_kubectl -n "$unit" create secret generic database \
       --from-file="connection-string=$work/connection-string"
   fi
 done
@@ -192,7 +195,7 @@ with open(sys.argv[3], "w", encoding="utf-8") as target:
         + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
     )
 PY
-  kubectl -n decision-service create secret generic ledger-verification-database \
+  site_kubectl -n decision-service create secret generic ledger-verification-database \
     --from-file="connection-string=$work/connection-string"
 fi
 
@@ -215,7 +218,7 @@ with open(sys.argv[4], "w", encoding="utf-8") as target:
         + "P" + "WD=" + password + ";Encrypt=yes;TrustServerCertificate=no"
     )
 PY
-  kubectl -n local-data create secret generic sql-admin \
+  site_kubectl -n local-data create secret generic sql-admin \
     --from-file="$work/password" --from-file="connection-string=$work/connection-string"
 fi
 
@@ -224,14 +227,14 @@ public_exists="$(secret_exists tool-gateway run-token-verification)"
 if [ -z "$private_exists" ]; then
   [ -z "$public_exists" ]
   openssl genpkey -algorithm ED25519 -out "$work/private.pem"
-  kubectl -n decision-service create secret generic run-token-signing \
+  site_kubectl -n decision-service create secret generic run-token-signing \
     --from-file="private.pem=$work/private.pem"
 else
   read_secret decision-service run-token-signing private.pem "$work/private.pem"
 fi
 openssl pkey -in "$work/private.pem" -pubout -out "$work/public.pem"
 if [ -z "$public_exists" ]; then
-  kubectl -n tool-gateway create secret generic run-token-verification \
+  site_kubectl -n tool-gateway create secret generic run-token-verification \
     --from-file="public.pem=$work/public.pem"
 else
   read_secret tool-gateway run-token-verification public.pem "$work/existing-public.pem"
@@ -241,7 +244,7 @@ fi
 if [ "$SITE_IDENTITY_MODE" = certificate ]; then
   found="$(secret_exists boundary-gateway exchange-certificate)"
   if [ -z "$found" ]; then
-    kubectl -n boundary-gateway create secret generic exchange-certificate \
+    site_kubectl -n boundary-gateway create secret generic exchange-certificate \
       --from-file="certificate.pem=$work/certificate.pem"
   fi
 fi

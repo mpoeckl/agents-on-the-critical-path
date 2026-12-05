@@ -62,16 +62,14 @@ def test_cluster_roles_are_limited_to_the_connected_cluster(template: dict[str, 
         if resource["type"].lower() == "microsoft.authorization/roleassignments"
     ]
     assert len(roles) == 2
-    expected = {
+    expected = [
         "00493d72-78f6-4148-b6c5-d3ce8e4799dd",
-        "06927065-6e3c-475e-b565-1dd2c3a93b60",
-    }
-    assert {
-        template["variables"]["roleDefinitions"]["clusterUser"],
-        template["variables"]["roleDefinitions"]["clusterAdmin"],
-    } == expected
-    assert "clusterUser" in roles[0]["properties"]["roleDefinitionId"]
-    assert "clusterAdmin" in roles[1]["properties"]["roleDefinitionId"]
+        "8393591c-06b9-48a2-a542-1bd6b377f6a2",
+    ]
+    assert all(
+        role_id in role["properties"]["roleDefinitionId"]
+        for role, role_id in zip(roles, expected, strict=True)
+    )
     assert all("Microsoft.Kubernetes/connectedClusters" in role["scope"] for role in roles)
     forbidden = {
         "8e3af657-a8ff-443c-a75c-2fe8c4bcb635",
@@ -116,6 +114,18 @@ def test_tier_b_adapter_uses_localbox_contract_values(template: dict[str, Any]) 
     assert values["modelServingReleasePath"] == "./model-serving"
     assert values["localDataReleasePath"] == "./local-data-external"
     assert values["releasesSuspended"] == "[parameters('releasesSuspended')]"
+    assert values["storageClass"] == "default"
+    assert values["applicationNamespaces"] == [
+        "decision-service",
+        "workflow-host",
+        "tool-gateway",
+        "connector-host",
+        "action-executor",
+        "boundary-gateway",
+        "evaluation-runner",
+        "model-serving",
+        "local-data",
+    ]
 
 
 def test_operator_identity_and_private_dns(template: dict[str, Any]) -> None:
