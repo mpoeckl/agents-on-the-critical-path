@@ -25,6 +25,8 @@ param joinSecretName string
 param adminUsername string = 'azureuser'
 @secure()
 param customData string
+@description('Names of node machines that already exist. Azure refuses to change the custom data of an existing machine, so their deployment leaves it out and they keep the document they were created with.')
+param existingNodeNames array = []
 param tags object
 
 var nodeSuffix = role == 'server' ? '0' : '${pool}-${index}'
@@ -106,7 +108,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
     osProfile: {
       computerName: 'node-${nodeSuffix}'
       adminUsername: adminUsername
-      customData: base64(nodeCustomData)
+      customData: contains(existingNodeNames, nodeName) ? null : base64(nodeCustomData)
       linuxConfiguration: {
         disablePasswordAuthentication: true
         provisionVMAgent: true

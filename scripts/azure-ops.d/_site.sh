@@ -94,6 +94,21 @@ site_load_platform_values() {
   fi
 }
 
+# Prints the names of the run's node machines that already exist, as a JSON array. Azure
+# refuses to change the custom data of an existing machine, so the node module leaves it out
+# for these machines and they keep the first-boot document they were created with. A machine
+# list that cannot be read counts as empty, which only fails when the document has changed.
+site_existing_node_names() {
+  local names
+  if names="$(az vm list --resource-group "$RG_SITE" \
+    --query "[?starts_with(name, 'vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-')].name" \
+    -o json --only-show-errors 2>/dev/null)" &&
+    jq -ce 'select(type == "array" and all(.[]; type == "string"))' <<<"$names" 2>/dev/null; then
+    return 0
+  fi
+  printf '[]\n'
+}
+
 site_render_custom_data() {
   local renderer subscription tenant exchange_secret server_address node_subnet node_count sql_endpoint sql_secret
   renderer="${CP_FIRST_BOOT_RENDERER:-infra/sites/cloud/first-boot/render.sh}"
@@ -164,7 +179,11 @@ site_render_custom_data() {
     return 1
   }
   CP_CUSTOM_DATA="$(cat "$SITE_CUSTOM_DATA")"
-  export CP_CUSTOM_DATA
+  CP_EXISTING_NODE_NAMES="$(site_existing_node_names)"
+  export CP_CUSTOM_DATA CP_EXISTING_NODE_NAMES
+  if [ "$CP_EXISTING_NODE_NAMES" != "[]" ]; then
+    echo "Existing node machines keep the first-boot document they were created with."
+  fi
 }
 
 site_prepare() {
