@@ -30,6 +30,22 @@ signature_probe() {
   SIGNATURE_PROBE="$message"
 }
 
+# Prints the compliance of every Flux configuration of the site and the state of the release
+# check source when a wait ends without the expected state: names, states, object kinds and
+# reason codes only.
+signature_report_state() {
+  local flux
+  flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors \
+    2>/dev/null || echo '[]')"
+  site_flux_summary <<<"$flux" || true
+  SIGNATURE_PROBE=""
+  signature_probe || true
+  [ -z "$SIGNATURE_PROBE" ] || jq -r '"Release check source: ready \(.ready // "unknown"), "
+    + "reason \(.reason // "unknown"), verified \(.verified // "unknown")"' \
+    <<<"$SIGNATURE_PROBE" 2>/dev/null || true
+}
+
 signature_wait_invalid() {
   local stop=$((SECONDS + 600)) remaining
   while true; do
@@ -40,6 +56,7 @@ signature_wait_invalid() {
     remaining=$((stop - SECONDS))
     (( remaining > 0 )) || {
       echo "Timed out waiting for the invalid signature to be refused."
+      signature_report_state
       return 1
     }
     (( remaining >= 30 )) || sleep "$remaining"
@@ -47,8 +64,16 @@ signature_wait_invalid() {
   done
 }
 
+# The sources and Kustomizations of the configurations reconcile at their interval of ten
+# minutes, and the Flux extension reports compliance to Azure after that, so the recovery
+# gets up to SIGNATURE_RESTORE_SECONDS (20 minutes) within the deadline of the command.
 signature_wait_restored() {
-  local stop=$((SECONDS + 600)) remaining
+  local limit="${SIGNATURE_RESTORE_SECONDS:-1200}" stop remaining
+  [[ "$limit" =~ ^[0-9]+$ ]] || limit=1200
+  remaining="$(cp_remaining)"
+  (( remaining - 60 >= limit )) || limit=$((remaining - 60))
+  (( limit > 0 )) || limit=0
+  stop=$((SECONDS + limit))
   while true; do
     if site_flux_compliant && signature_probe &&
       jq -e '.ready == "True" and .verified == "True"' <<<"$SIGNATURE_PROBE" >/dev/null; then
@@ -57,6 +82,7 @@ signature_wait_restored() {
     remaining=$((stop - SECONDS))
     (( remaining > 0 )) || {
       echo "Timed out waiting for the release configuration to recover."
+      signature_report_state
       return 1
     }
     (( remaining >= 30 )) || sleep "$remaining"

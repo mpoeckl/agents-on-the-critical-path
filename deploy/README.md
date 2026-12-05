@@ -248,8 +248,12 @@ with a temporary key that is discarded on the build machine.
 source at that copy. The check confirms the OCI source reports a signature
 verification failure, the workload's applied revision does not change and the
 marker retains the deployed release version. It then restores the original
-release configuration. This demonstrates that Flux does not apply a release
-whose signature is invalid.
+release configuration and waits up to 20 minutes, within its deadline, until
+every Flux configuration of the site is compliant again, because sources and
+Kustomizations reconcile every ten minutes. When a wait ends without the
+expected state, it prints the compliance of each Flux configuration and the
+state of the release check source, as names, states and reason codes. This
+demonstrates that Flux does not apply a release whose signature is invalid.
 
 ## Tier A test job
 
