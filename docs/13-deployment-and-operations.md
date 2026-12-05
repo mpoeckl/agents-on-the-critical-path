@@ -151,6 +151,7 @@ The behaviour under failures follows from explicit dependencies:
 | Certificate rotation of the gateway identity | Expiry approaching | Platform operations |
 | Key rotation | Key policy | Security operations |
 | GitOps drift | Flux reports drift or failed reconciliation | Platform operations |
+| Unit not ready | Readiness probe fails | Platform operations: the unit's console log names the failing checks (`Readiness failed:`) and, for configuration, the loading step and the error class (`Configuration load failed:`); correct the setting or configuration and deploy it with a new release |
 | Restore and failover tests | Schedule | Platform operations |
 | Retention job and legal holds | Schedule; request of the records manager; every database restore | Records manager |
 | Emergency stop | Security incident or AI-quality incident | Use-case owner or security operations, through the Decision API: agent step off, R3 off, intake paused or decision type suspended |
