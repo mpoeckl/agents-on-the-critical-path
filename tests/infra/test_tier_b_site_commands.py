@@ -27,6 +27,391 @@ def _environment(tmp_path: Path, az_script: str) -> dict[str, str]:
     }
 
 
+def _full_site_environment(tmp_path: Path, *, fail: str = "") -> dict[str, str]:
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    state_file = tmp_path / "site-state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "site_state": "absent",
+                "configured": False,
+                "image": False,
+                "disk": False,
+                "token": False,
+                "key_vault_values": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    kube_state = tmp_path / "kube-state.json"
+    kube_state.write_text(json.dumps({"namespaces": [], "secrets": {}, "values": []}))
+    az = fakebin / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+state_path = Path(os.environ["SITE_STATE"])
+state = json.loads(state_path.read_text())
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+def save():
+    state_path.write_text(json.dumps(state))
+def output(value):
+    print(value if isinstance(value, str) else json.dumps(value))
+def option(name, default=""):
+    return args[args.index(name) + 1] if name in args else default
+
+if args[:2] == ["extension", "show"]:
+    versions = {
+        "aksarc": "1.5.117",
+        "connectedk8s": "1.11.6",
+        "k8s-configuration": "2.3.0",
+        "k8s-extension": "1.9.5",
+        "connectedmachine": "3.1.0",
+    }
+    output(versions[option("--name")])
+elif args[:2] in (["extension", "remove"], ["extension", "add"]):
+    pass
+elif args[:3] == ["stack", "group", "show"]:
+    name = option("--name")
+    query = option("--query")
+    if name in ("cp-platform", "cp-cloud"):
+        fail_name = os.environ.get("SITE_FAIL", "")
+        status = "Failed" if fail_name == name else "Succeeded"
+    elif name == "cp-tierb-r1a2b3c":
+        status = "Succeeded"
+    elif name == "cp-tierb-site-r1a2b3c":
+        if state["site_state"] == "absent":
+            print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
+            raise SystemExit(3)
+        status = state["site_state"]
+    else:
+        print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
+        raise SystemExit(3)
+    if query == "provisioningState":
+        output(status)
+    elif query == "tags.generation":
+        output("generation-1")
+    elif query == "parameters.configureCluster.value":
+        output(str(state["configured"]).lower())
+    elif query == "parameters.sshPublicKey.value":
+        output("None")
+    elif query == "outputs":
+        output({
+            "registryLoginServer": {"value": "registry.azurecr.io"},
+            "buildIdentityClientId": {"value": "11111111-2222-4333-8444-555555555555"},
+            "buildMachineName": {"value": "buildmachine"},
+        })
+    elif query.startswith("outputs.") and query.endswith(".value"):
+        key = query[len("outputs.") : -len(".value")]
+        values = {
+            "platformVnetId": "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Network/virtualNetworks/platform",
+            "resolverInboundIp": "10.40.0.4",
+            "keyVaultId": "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.KeyVault/vaults/platform",
+            "keyVaultName": "platform-vault",
+            "logAnalyticsWorkspaceId": "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.OperationalInsights/workspaces/logs",
+            "registryLoginServer": "registry.azurecr.io",
+            "privateEndpointPrefix": "10.40.0.0/24",
+            "serviceBusHost": "bus.servicebus.windows.net",
+            "queueIds": {"sample": "/subscriptions/sub/queues/sample"},
+            "pullTokenName": "pull-token",
+            "azureLocalInstanceLocation": "westeurope",
+            "clusterConfigurationApplied": state["configured"],
+        }
+        output(values[key])
+    else:
+        output({})
+elif args[:2] == ["group", "show"]:
+    output({
+        "cpAzureLocalProviderObjectId": "11111111-2222-4333-8444-555555555555",
+        "cpKubernetesRuntimeObjectId": "66666666-7777-4888-8999-aaaaaaaaaaaa",
+    })
+elif args[:2] == ["keyvault", "show"]:
+    output("false" if os.environ.get("SITE_FAIL") == "vault" else "true")
+elif args[:2] == ["resource", "show"]:
+    if "--resource-type" in args:
+        output("/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.ExtendedLocation/customLocations/jumpstart")
+    else:
+        resource_id = option("--ids")
+        if "/galleryImages/" in resource_id:
+            if not state["image"]:
+                raise SystemExit(3)
+            if "--query" in args:
+                output("Succeeded")
+            else:
+                output({"properties": {"provisioningState": "Succeeded"}})
+        elif "virtualMachineInstances/default" in resource_id:
+            if "--query" in args:
+                output("Succeeded")
+            else:
+                output({"properties": {"status": {"powerState": "VM running"}}})
+        else:
+            raise SystemExit(3)
+elif args[:2] == ["account", "show"]:
+    output("sub")
+elif args[:2] == ["vm", "get-instance-view"]:
+    output("PowerState/running")
+elif args[:2] == ["vm", "run-command"] and args[2:3] == ["invoke"]:
+    if os.environ.get("SITE_FAIL") == "release":
+        output({"value": []})
+    else:
+        release = {
+            "platformRepository": "registry.azurecr.io/platform",
+            "releaseRepository": "registry.azurecr.io/releases",
+            "platformArtefact": {},
+            "releaseArtefact": {},
+            "platformPublicKey": "release-key",
+            "releasePublicKey": "platform-key",
+        }
+        message = "[stdout]\\n" + json.dumps(release) + "\\n\\n[stderr]\\n"
+        output({"value": [{"code": "ProvisioningState/succeeded", "message": message}]})
+elif args[:3] == ["stack", "group", "create"]:
+    parameter_arg = option("--parameters")
+    parameter_file = Path(parameter_arg.removeprefix("@"))
+    parameters = json.loads(parameter_file.read_text())
+    state["site_state"] = "Succeeded"
+    state["configured"] = parameters["parameters"]["configureCluster"]["value"]
+    save()
+elif args[:2] == ["resource", "list"]:
+    output([])
+elif args[:2] == ["rest", "--method"]:
+    url = option("--url")
+    body_file = Path(option("--body").removeprefix("@"))
+    body = json.loads(body_file.read_text())
+    if "/secrets/" in url:
+        state["key_vault_values"].append(body["properties"]["value"])
+        Path(os.environ["SECRET_VALUES"]).write_text(json.dumps(state["key_vault_values"]))
+    elif "/galleryImages/" in url:
+        state["image"] = True
+    save()
+elif args[:2] == ["acr", "token"]:
+    operation = args[2]
+    name = option("--name")
+    if operation == "show":
+        if name == "pull-token":
+            output("/subscriptions/sub/scopeMaps/pull-map")
+        elif not state["token"]:
+            raise SystemExit(1)
+        else:
+            output({})
+    elif operation == "create":
+        state["token"] = True
+        save()
+    elif operation == "credential" and args[3:4] == ["generate"]:
+        output("FAKE_REGISTRY_TOKEN_PASSWORD")
+    else:
+        raise SystemExit(90)
+elif args[:2] == ["disk", "show"]:
+    if state["disk"]:
+        output({})
+    else:
+        raise SystemExit(3)
+elif args[:2] == ["disk", "create"]:
+    state["disk"] = True
+    save()
+elif args[:2] == ["disk", "grant-access"]:
+    output("https://storage.invalid/disk.vhdx?sig=FAKE_SQL_IMAGE_SAS")
+elif args[:2] == ["disk", "revoke-access"]:
+    pass
+elif args[:2] == ["disk", "delete"]:
+    state["disk"] = False
+    save()
+elif args[:2] == ["aksarc", "get-versions"]:
+    output([{"kubernetesVersion": "1.33.5"}])
+elif args[:2] == ["k8s-extension", "extension-types"]:
+    output([{"version": "1.0.0"}])
+elif args[:3] == ["connectedmachine", "extension", "image"]:
+    output([{"version": "1.1.3518.465"}])
+elif args[:2] == ["connectedk8s", "proxy"]:
+    Path(option("--file")).write_text("apiVersion: v1\\n")
+    while True:
+        time.sleep(1)
+elif args[:2] == ["connectedk8s", "show"]:
+    query = option("--query")
+    output("issuer-url" if query == "oidcIssuerProfile.issuerUrl" else "Connected")
+elif args[:2] == ["connectedmachine", "show"]:
+    output("Connected")
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    output([{"name": "platform", "complianceState": "Compliant"}])
+elif args[:2] == ["aksarc", "show"]:
+    output("Succeeded")
+elif args[:3] == ["aksarc", "nodepool", "list"]:
+    output([])
+else:
+    print("Unexpected fake az command: " + json.dumps(args), file=sys.stderr)
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    bicep = fakebin / "bicep"
+    bicep.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+if os.environ.get("SITE_FAIL") == "bicep":
+    raise SystemExit(7)
+parameters = {"parameters": {"configureCluster": {"value": os.environ["CP_CONFIGURE_CLUSTER"] == "true"}}}
+print(json.dumps({"parametersJson": json.dumps(parameters)}))
+""",
+        encoding="utf-8",
+    )
+    bicep.chmod(0o755)
+    kubectl = fakebin / "kubectl"
+    kubectl.write_text(
+        """#!/usr/bin/env python3
+import base64
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(os.environ["KUBECTL_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+path = Path(os.environ["KUBE_STATE"])
+state = json.loads(path.read_text())
+def save():
+    path.write_text(json.dumps(state))
+def capture(value):
+    state["values"].append(value.decode("utf-8", "replace"))
+    Path(os.environ["KUBE_VALUES"]).write_text(json.dumps(state["values"]))
+namespace = args[args.index("-n") + 1] if "-n" in args else "default"
+if args[:1] == ["get"] and args[1:2] == ["namespace"]:
+    name = args[2]
+    print("namespace/" + name if name in state["namespaces"] else "")
+elif args[:1] == ["create"] and args[1:2] == ["namespace"]:
+    state["namespaces"].append(args[2])
+    save()
+elif args[:1] == ["get"] and args[1:2] == ["secret"]:
+    name = args[2]
+    secret = state["secrets"].get(namespace + "/" + name)
+    if not secret:
+        print("")
+    elif "-o" in args and args[args.index("-o") + 1] == "json":
+        print(json.dumps({"data": {key: base64.b64encode(value.encode()).decode()
+                                   for key, value in secret.items()}}))
+    elif any(value.startswith("jsonpath=") for value in args):
+        print(base64.b64encode(secret.get("tls.crt", b"").encode()).decode())
+    else:
+        print("secret/" + name)
+elif args[:1] == ["create"] and args[1:3] == ["secret", "tls"]:
+    name = args[3]
+    cert = Path(next(value.split("=", 1)[1] for value in args if value.startswith("--cert="))).read_bytes()
+    key = Path(next(value.split("=", 1)[1] for value in args if value.startswith("--key="))).read_bytes()
+    capture(cert)
+    capture(key)
+    state["secrets"][namespace + "/" + name] = {
+        "tls.crt": cert.decode("utf-8", "replace"),
+        "tls.key": key.decode("utf-8", "replace"),
+    }
+    save()
+elif args[:1] == ["create"] and args[1:3] == ["secret", "generic"]:
+    name = args[3]
+    data = {}
+    for argument in args:
+        if not argument.startswith("--from-file="):
+            continue
+        spec = argument.removeprefix("--from-file=")
+        key, separator, filename = spec.partition("=")
+        if not separator:
+            filename, key = key, Path(key).name
+        content = Path(filename).read_bytes()
+        capture(content)
+        data[key] = content.decode("utf-8", "replace")
+    if "--dry-run=client" not in args:
+        state["secrets"][namespace + "/" + name] = data
+        save()
+    else:
+        print("apiVersion: v1")
+elif args[:1] == ["apply"]:
+    pass
+elif args[:1] == ["patch"]:
+    pass
+else:
+    print("Unexpected fake kubectl command: " + json.dumps(args), file=sys.stderr)
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    kubectl.chmod(0o755)
+    openssl = fakebin / "openssl"
+    openssl.write_text(
+        """#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(__import__("os").environ["OPENSSL_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+target = Path(args[args.index("-out") + 1])
+if args[0] == "ecparam":
+    target.write_text("FAKE_OPERATOR_CA_PRIVATE_KEY")
+elif args[0] == "req":
+    target.write_text("FAKE_OPERATOR_CA_CERT")
+elif args[0] == "genpkey":
+    target.write_text("FAKE_SIGNING_PRIVATE_KEY")
+elif args[0] == "pkey":
+    target.write_text("FAKE_SIGNING_PUBLIC_KEY")
+else:
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    openssl.chmod(0o755)
+    ssh_keygen = fakebin / "ssh-keygen"
+    ssh_keygen.write_text(
+        """#!/usr/bin/env python3
+import sys
+from pathlib import Path
+target = Path(sys.argv[sys.argv.index("-f") + 1])
+target.write_text("FAKE_SSH_PRIVATE_KEY")
+target.with_suffix(".pub").write_text("ssh-ed25519 FAKE_SSH_PUBLIC_KEY")
+""",
+        encoding="utf-8",
+    )
+    ssh_keygen.chmod(0o755)
+    timeout = fakebin / "timeout"
+    timeout.write_text(
+        """#!/usr/bin/env python3
+import os
+import sys
+args = sys.argv[1:]
+if any(argument.endswith("tier-b-status.sh") for argument in args):
+    print("deployed")
+    raise SystemExit(0)
+os.execv("/usr/bin/timeout", ["timeout", *args])
+""",
+        encoding="utf-8",
+    )
+    timeout.chmod(0o755)
+    return os.environ | {
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "AZ_LOG": str(tmp_path / "az.jsonl"),
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "westeurope",
+        "SITE_STATE": str(state_file),
+        "SECRET_VALUES": str(tmp_path / "secret-values.json"),
+        "KUBE_STATE": str(kube_state),
+        "KUBE_VALUES": str(tmp_path / "kube-values.json"),
+        "KUBECTL_LOG": str(tmp_path / "kubectl.jsonl"),
+        "OPENSSL_LOG": str(tmp_path / "openssl.jsonl"),
+        "TMPDIR": str(temporary),
+        "SITE_FAIL": fail,
+        "CP_WAIT_INTERVAL": "1",
+    }
+
+
 def _site_down_environment(tmp_path: Path, resources: list[dict[str, object]]) -> dict[str, str]:
     fakebin = tmp_path / "bin"
     fakebin.mkdir()
@@ -85,10 +470,20 @@ def test_tier_b_site_up_requires_a_succeeded_host_stack(tmp_path: Path) -> None:
         """#!/usr/bin/env python3
 import sys
 args = sys.argv[1:]
-if args[:3] == ["stack", "group", "show"]:
+if args[:2] == ["extension", "show"]:
+    name = args[args.index("--name") + 1]
+    print({
+        "aksarc": "1.5.117",
+        "connectedk8s": "1.11.6",
+        "k8s-configuration": "2.3.0",
+        "k8s-extension": "1.9.5",
+        "connectedmachine": "3.1.0",
+    }[name])
+elif args[:3] == ["stack", "group", "show"]:
     print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
     raise SystemExit(3)
-raise SystemExit(90)
+else:
+    raise SystemExit(90)
 """,
     ) | {"TMPDIR": str(temp)}
     result = subprocess.run(
@@ -145,6 +540,9 @@ if args[:3] == ["stack", "group", "show"]:
 def test_tier_b_site_versions_are_read_from_the_bom(tmp_path: Path) -> None:
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
+        "tier_b_site_bom_version 'aksarc Azure CLI extension'; "
+        "tier_b_site_bom_version 'k8s-extension Azure CLI extension'; "
+        "tier_b_site_bom_version 'connectedmachine Azure CLI extension'; "
         "tier_b_site_bom_version 'AKS on Azure Local Kubernetes'; "
         "tier_b_site_bom_version 'Azure Arc networking extension'; "
         "tier_b_site_bom_version 'WindowsAgent.SqlServer extension'"
@@ -158,7 +556,14 @@ def test_tier_b_site_versions_are_read_from_the_bom(tmp_path: Path) -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["1.33.5", "1.0.0", "1.1.3518.465"]
+    assert result.stdout.splitlines() == [
+        "1.5.117",
+        "1.9.5",
+        "3.1.0",
+        "1.33.5",
+        "1.0.0",
+        "1.1.3518.465",
+    ]
 
 
 def test_pinned_extension_versions_use_documented_cli_commands(tmp_path: Path) -> None:
@@ -251,12 +656,7 @@ with open(os.environ["AZ_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
 if args[:2] == ["extension", "show"]:
     name = args[args.index("--name") + 1]
-    if name == "connectedk8s":
-        print("1.11.6")
-    elif name == "k8s-configuration":
-        print("2.3.0")
-    else:
-        raise SystemExit(1)
+    raise SystemExit(1)
 elif args[:2] == ["extension", "add"]:
     pass
 else:
@@ -278,9 +678,20 @@ else:
     assert result.returncode == 0, result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     additions = [
-        call[call.index("--name") + 1] for call in calls if call[:2] == ["extension", "add"]
+        (
+            call[call.index("--name") + 1],
+            call[call.index("--version") + 1],
+        )
+        for call in calls
+        if call[:2] == ["extension", "add"]
     ]
-    assert additions == ["k8s-extension", "connectedmachine"]
+    assert additions == [
+        ("aksarc", "1.5.117"),
+        ("connectedk8s", "1.11.6"),
+        ("k8s-configuration", "2.3.0"),
+        ("k8s-extension", "1.9.5"),
+        ("connectedmachine", "3.1.0"),
+    ]
 
 
 def test_failed_site_stack_replays_the_configured_stage(tmp_path: Path) -> None:

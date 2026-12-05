@@ -110,6 +110,7 @@ main() {
   }
   cp_init || return 1
   cp_deadline 110 || return 1
+  tier_b_site_install_extensions || return 1
   CP_RUN_ID="$1"
   CP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   export CP_RUN_ID CP_CREATED_AT
@@ -143,14 +144,18 @@ main() {
     echo "The Tier B host stack must have succeeded. Run /azure tier-b-up first."
     return 1
   }
-  tier_b_load_platform || return 1
-  tier_b_site_install_extensions || return 1
-  tier_b_prerequisite_ids || return 1
   tier_b_site_load_platform || return 1
+  if [ "$(az keyvault show --name "$TIER_B_SITE_KEY_VAULT_NAME" --resource-group "$RG_PLATFORM" \
+    --query properties.enabledForTemplateDeployment -o tsv --only-show-errors)" != true ]; then
+    echo "The platform vault must allow template deployment. Run /azure platform-up first."
+    return 1
+  fi
+  tier_b_prerequisite_ids || return 1
   region="$(cp_stack_output "$TIER_B_STACK" "$RG_SITE" azureLocalInstanceLocation |
     jq -er 'select(type == "string" and length > 0)')" || return 1
-  custom_location_id="$(az customlocation show --resource-group "$RG_SITE" --name jumpstart \
-    --query id -o tsv --only-show-errors)" || return 1
+  custom_location_id="$(az resource show --resource-group "$RG_SITE" --name jumpstart \
+    --resource-type Microsoft.ExtendedLocation/customLocations --query id -o tsv \
+    --only-show-errors)" || return 1
   [ -n "$custom_location_id" ] && [ "$custom_location_id" != None ] || {
     echo "The LocalBox custom location is unavailable."
     return 1

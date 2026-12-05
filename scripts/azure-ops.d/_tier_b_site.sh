@@ -29,8 +29,7 @@ tier_b_site_bom_version() {
   local name="$1" root version
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   version="$(awk -v wanted="$name" '
-    /^azureLocal:$/ { in_section = 1; next }
-    in_section && /^  - name: / { in_entry = substr($0, 11) == wanted; next }
+    /^  - name: / { in_entry = substr($0, 11) == wanted; next }
     in_entry && /^    version: / {
       sub(/^    version: /, "")
       gsub(/^'\''|'\''$/, "")
@@ -82,19 +81,13 @@ tier_b_site_require_deployed_host() {
   }
 }
 
-tier_b_site_ensure_cli_extension() {
-  local name="$1"
-  if az extension show --name "$name" --only-show-errors --output none >/dev/null 2>&1; then
-    return 0
-  fi
-  az extension add --name "$name" --yes --only-show-errors
-}
-
 tier_b_site_install_extensions() {
-  cp_az_extension connectedk8s "${CP_CONNECTEDK8S_EXTENSION_VERSION:-1.11.6}" &&
+  cp_az_extension aksarc "$(tier_b_site_bom_version 'aksarc Azure CLI extension')" &&
+    cp_az_extension connectedk8s "${CP_CONNECTEDK8S_EXTENSION_VERSION:-1.11.6}" &&
     cp_az_extension k8s-configuration "${CP_K8S_CONFIGURATION_EXTENSION_VERSION:-2.3.0}" &&
-    tier_b_site_ensure_cli_extension k8s-extension &&
-    tier_b_site_ensure_cli_extension connectedmachine
+    cp_az_extension k8s-extension "$(tier_b_site_bom_version 'k8s-extension Azure CLI extension')" &&
+    cp_az_extension connectedmachine \
+      "$(tier_b_site_bom_version 'connectedmachine Azure CLI extension')"
 }
 
 tier_b_site_version_values() {
@@ -177,6 +170,7 @@ tier_b_site_flux_settled() {
 }
 
 tier_b_site_stack_finished() {
+  local state
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   case "$state" in
     deploying|accepted|running|creating|updating) return 1 ;;

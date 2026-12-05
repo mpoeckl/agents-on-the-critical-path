@@ -53,9 +53,9 @@ uses fixed Azure Local resource names.
 
 After the host deployment succeeds, `/azure tier-b-site-up <run> <release
 version>` requires a deployed host, succeeded platform and cloud-zone stacks,
-and an existing release. It checks the release and the pinned Kubernetes and
-extension versions before making Azure changes. The adapter runs in resumable
-stages:
+an existing release, and a platform vault that allows template deployment. It
+checks the release and the pinned Kubernetes and extension versions before
+making Azure changes. The adapter runs in resumable stages:
 
 1. Create the logical network, connected cluster, load balancer and SQL VM
    with `configureCluster` set to `false`.
@@ -68,12 +68,11 @@ stages:
    Arc machine are ready, and the `platform` Flux configuration is
    `Compliant`.
 
-The command deliberately stops before applying the workload releases. M7-9c
-continues with SQL provisioning and the hello-world workload. The Tier B
-gateway uses workload identity because the test pipeline cannot register an
-application; the adapter enables the OIDC issuer and workload identity when
-the cluster is created. This AKS enabled by Azure Arc feature is in preview,
-so this test does not exercise the default certificate credential.
+The command deliberately stops before applying the workload releases. The
+Tier B gateway uses workload identity because the test pipeline cannot register
+an application; the adapter enables the OIDC issuer and workload identity when
+the cluster is created. This AKS enabled by Azure Arc feature is in preview, so
+this test does not exercise the default certificate credential.
 The command stops before its 120-minute workflow limit, with a 110-minute
 internal deadline, and prints a continuation command when there is not enough
 time to finish.

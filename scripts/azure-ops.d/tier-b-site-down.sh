@@ -105,15 +105,6 @@ main() {
   fi
 }
 
-tier_b_site_stack_finished() {
-  local current_state
-  current_state="$(cp_stack_state "$1" "$2")" || return 1
-  case "$current_state" in
-    deploying|accepted|running|creating|updating) return 1 ;;
-    *) return 0 ;;
-  esac
-}
-
 tier_b_site_cluster_absent() {
   ! az aksarc show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     --only-show-errors --output none >/dev/null 2>&1
