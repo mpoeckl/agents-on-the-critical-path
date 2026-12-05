@@ -502,11 +502,43 @@ site_report_state() {
   flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors 2>/dev/null || echo '[]')"
   site_flux_summary <<<"$flux" || true
+  site_monitoring_state || echo "Monitoring state: unavailable"
   vm_name="$(site_node_name)"
   serial="$(az vm boot-diagnostics get-boot-log --resource-group "$RG_SITE" --name "$vm_name" \
     --only-show-errors 2>/dev/null || true)"
   grep '^first-boot:' <<<"$serial" | tail -n 20 || true
   [ "$cluster_state" != Connected ] || site_node_diagnostics "$vm_name"
+}
+
+# Prints the Azure side of the Container insights setup of the site cluster: the provisioning
+# state and installed version of the Azure Monitor extension, the names of its configuration
+# settings, the code and level of each of its statuses, and the data collection rule associations
+# of the cluster with the name of their rule. Setting values and status messages are not printed.
+site_monitoring_state() {
+  local cluster_id extension associations
+  cluster_id="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
+    --query id -o tsv --only-show-errors 2>/dev/null)" || return 1
+  [[ "$cluster_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || return 1
+  extension="$(az rest --method get --only-show-errors \
+    --url "${cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions/azuremonitor-containers?api-version=2025-03-01" \
+    -o json 2>/dev/null || echo '{}')"
+  associations="$(az rest --method get --only-show-errors \
+    --url "${cluster_id}/providers/Microsoft.Insights/dataCollectionRuleAssociations?api-version=2024-03-11" \
+    -o json 2>/dev/null || echo '{}')"
+  {
+    jq -r '["extension", "azuremonitor-containers",
+        ((.properties.provisioningState // "absent") + ", "
+          + (.properties.currentVersion // "no installed version"))] | @tsv' <<<"$extension"
+    jq -r '["extension settings", "keys",
+        ((.properties.configurationSettings // {}) | keys | join(" ")
+          | if . == "" then "none" else . end)] | @tsv' <<<"$extension"
+    jq -r '(.properties.statuses // [])[] |
+        ["extension status", (.code // "unknown"), (.level // "unknown")] | @tsv' <<<"$extension"
+    jq -r '(.value // [])[] | ["association", (.name // "unknown"),
+        ((.properties.dataCollectionRuleId // "") | split("/") | last
+          | if . == null or . == "" then "no rule" else . end)] | @tsv' <<<"$associations"
+  } | { grep -E $'^(extension|extension settings|extension status|association)\t[A-Za-z0-9 ._:/-]{1,80}\t[A-Za-z0-9 ._,:-]{1,160}$' || true; } |
+    cp_table "Monitoring" "Item" "Value"
 }
 
 # Prints the output of a fixed diagnostic script that Run Command runs on a site node. The
@@ -523,7 +555,7 @@ site_node_script() {
 site_node_diagnostics() {
   local vm_name="$1" directory part output
   directory="$(dirname "${BASH_SOURCE[0]}")"
-  for part in states flux verify logs; do
+  for part in states flux verify logs monitoring; do
     if output="$(site_node_script "$vm_name" "$directory/_site-node-$part.sh")"; then
       printf 'Node %s:\n%s\n' "$part" "$output"
     else

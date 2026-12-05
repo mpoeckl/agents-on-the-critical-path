@@ -92,10 +92,14 @@ are reported separately as `phase two (platform)`, `Flux platform`, `phase two
 phase, stack and connection states, each Flux configuration as Azure reports
 it (compliance state, number
 of reported objects, and the kind and Ready reason of each object that is not
-compliant, without condition messages), and the last content-free
-`first-boot:` lines from the node serial log. When the cluster is connected, it also runs four fixed scripts on the
-node through Run Command (`_site-node-states.sh`, `_site-node-flux.sh`,
-`_site-node-verify.sh` and `_site-node-logs.sh`): the init containers and
+compliant, without condition messages), the Azure Monitor extension as Azure
+reports it (provisioning state, installed version, the names of its
+configuration settings and the code and level of each status, without values or
+messages) with the data collection rule associations of the cluster, and the
+last content-free `first-boot:` lines from the node serial log. When the
+cluster is connected, it also runs five fixed scripts on the node through Run
+Command (`_site-node-states.sh`, `_site-node-flux.sh`, `_site-node-verify.sh`,
+`_site-node-logs.sh` and `_site-node-monitoring.sh`): the init containers and
 containers of every namespace that are not ready or have restarted, repeated
 lines once with their count, the pods that cannot be scheduled and the messages
 of scheduling failures, the requests and limits allocated on the nodes, the
@@ -109,8 +113,14 @@ credentials, whether the registry address is private, whether a registry token
 is issued, whether the registry holds a classic cosign signature for the
 verified digest and its payload can be downloaded, and the Sigstore bundles
 among the referrers of the digest; the last lines of the newest pod of each
-job that has not succeeded; and the last error lines of the other failing
-containers, those of the platform and application namespaces first.
+job that has not succeeded; the last error lines of the other failing
+containers, those of the platform and application namespaces first; and, for
+the Container insights agent in any namespace, its daemon sets and deployments
+with desired and ready counts, its pods, the status and revision of the
+extension's Helm release, whether its configuration map exists, the Warning
+event reasons of its objects, the operating system and architecture labels of
+the nodes and the state of the Arc agents that install and authenticate
+extensions.
 Identifiers, addresses and tokens are masked, and keys and credentials are
 never printed. It then attempts the same cleanup as `site-down`. The extension
 operations of the shared cluster configuration can take more than the deadline

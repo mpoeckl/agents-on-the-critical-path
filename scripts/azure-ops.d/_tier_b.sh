@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+# Shared implementation for the nested Azure Local commands.
+# shellcheck shell=bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+# shellcheck disable=SC2034
+TIER_B_STACK=""
+# shellcheck disable=SC2034
+TIER_B_KEY_VAULT_ID=""
+# shellcheck disable=SC2034
+TIER_B_PLATFORM_VNET_ID=""
+# shellcheck disable=SC2034
+TIER_B_RESOLVER_IP=""
+# shellcheck disable=SC2034
+TIER_B_WORKSPACE_NAME=""
+TIER_B_LOCALBOX_COMMIT="7d50a3e0f50800527909a725b3dcda5d1217178f"
+# Values are consumed by Tier B command files that source this helper.
+# shellcheck disable=SC2034
+TIER_B_INSTANCE_REGIONS=(
+  australiaeast southcentralus eastus westeurope southeastasia canadacentral japaneast centralindia
+)
+TIER_B_PROVIDERS=(
+  Microsoft.HybridCompute
+  Microsoft.GuestConfiguration
+  Microsoft.HybridConnectivity
+  Microsoft.AzureStackHCI
+  Microsoft.Kubernetes
+  Microsoft.KubernetesConfiguration
+  Microsoft.ExtendedLocation
+  Microsoft.ResourceConnector
+  Microsoft.HybridContainerService
+  Microsoft.Attestation
+  Microsoft.Storage
+  Microsoft.Insights
+  Microsoft.EdgeMarketplace
+  Microsoft.KubernetesRuntime
+)
+
+tier_b_stack_name() {
+  printf 'cp-tierb-%s\n' "$1"
+}
+
+tier_b_region_ok() {
+  local region="$1" allowed
+  for allowed in "${TIER_B_INSTANCE_REGIONS[@]}"; do
+    [ "$region" != "$allowed" ] || return 0
+  done
+  return 1
+}
+
+tier_b_load_platform() {
+  local state workspace_id
+  state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
+  [ "$state" = succeeded ] || {
+    echo "The platform stack must have succeeded. Run /azure platform-up first."
+    return 1
+  }
+  TIER_B_PLATFORM_VNET_ID="$(cp_stack_output cp-platform "$RG_PLATFORM" platformVnetId |
+    jq -er 'select(type == "string" and length > 0)')" || return 1
+  TIER_B_RESOLVER_IP="$(cp_stack_output cp-platform "$RG_PLATFORM" resolverInboundIp |
+    jq -er 'select(type == "string" and length > 0)')" || return 1
+  TIER_B_KEY_VAULT_ID="$(cp_stack_output cp-platform "$RG_PLATFORM" keyVaultId |
+    jq -er 'select(type == "string" and length > 0)')" || return 1
+  workspace_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsWorkspaceId |
+    jq -er 'select(type == "string" and length > 0)')" || return 1
+  TIER_B_WORKSPACE_NAME="${workspace_id##*/}"
+}
+
+tier_b_prerequisite_ids() {
+  local tags
+  tags="$(az group show --name "$RG_SITE" --query tags -o json --only-show-errors)" || return 1
+  TIER_B_PROVIDER_OBJECT_ID="$(jq -er '.cpAzureLocalProviderObjectId |
+    select(type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))' <<<"$tags")" || {
+    echo "Run scripts/bootstrap-tier-b.sh as the subscription owner first."
+    return 1
+  }
+  jq -e '.cpKubernetesRuntimeObjectId |
+    select(type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))' \
+    <<<"$tags" >/dev/null || {
+    echo "Run scripts/bootstrap-tier-b.sh as the subscription owner first."
+    return 1
+  }
+}
+
+tier_b_require_providers() {
+  local provider state
+  for provider in "${TIER_B_PROVIDERS[@]}"; do
+    state="$(az provider show --namespace "$provider" --query registrationState -o tsv \
+      --only-show-errors 2>/dev/null || true)"
+    [ "${state,,}" = registered ] || {
+      printf 'Resource provider %s must be registered.\n' "$provider"
+      return 1
+    }
+  done
+}
+
+tier_b_require_free_quota() {
+  local region="$1" vm_size="$2" family needed usage
+  case "$vm_size" in
+    Standard_E32s_v6) family=standardESv6Family ;;
+    Standard_E32s_v5) family=standardESv5Family ;;
+    *) echo "Unsupported Tier B VM size."; return 1 ;;
+  esac
+  needed=32
+  usage="$(az vm list-usage --location "$region" -o json --only-show-errors)" || return 1
+  jq -e --arg family "${family,,}" --argjson needed "$needed" '
+    any(.[]; ((.name.value // "") | ascii_downcase) == "cores"
+      and ((.limit - .currentValue) >= $needed))
+    and any(.[]; ((.name.value // "") | ascii_downcase) == $family
+      and ((.limit - .currentValue) >= $needed))
+  ' <<<"$usage" >/dev/null || {
+    printf 'The %s VM size needs at least %s free regional and family vCPUs in %s.\n' \
+      "$vm_size" "$needed" "$region"
+    return 1
+  }
+}
+
+tier_b_require_empty_environment() {
+  local stacks resources
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  if jq -e '.[] | select(.name | startswith("cp-tierb-"))' <<<"$stacks" >/dev/null; then
+    echo "A Tier B stack already exists in the resource group. Remove it with /azure tier-b-down first."
+    return 1
+  fi
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  if jq -e '
+    .[] | select(
+      ((.tags // {}).layer // "") as $layer
+      | ($layer == "" or $layer == "tier-b")
+    )
+    | select(
+      ((.type | ascii_downcase) == "microsoft.azurestackhci/clusters"
+        and (.name | ascii_downcase) == "localboxcluster")
+      or ((.type | ascii_downcase) == "microsoft.hybridcompute/machines"
+        and ((.name | ascii_downcase) == "azlhost1" or (.name | ascii_downcase) == "azlhost2"))
+      or ((.type | ascii_downcase) == "microsoft.resourceconnector/appliances"
+        and (.name | ascii_downcase | test("^(localbox|jumpstart)")))
+      or ((.type | ascii_downcase) == "microsoft.extendedlocation/customlocations"
+        and (.name | ascii_downcase) == "jumpstart")
+    )
+  ' <<<"$resources" >/dev/null; then
+    echo "A LocalBox Azure Local resource already exists in the resource group."
+    return 1
+  fi
+}
+
+tier_b_write_admin_secret() (
+  umask 077
+  local secret_name="$1" expiry="$2" directory
+  directory="$(mktemp -d)" || return 1
+  trap 'rm -rf -- "$directory"' EXIT
+  python3 - "$directory/value" <<'PY' || return 1
+import secrets
+import string
+import sys
+
+alphabet = string.ascii_letters + string.digits + "!#*+-_?@"
+while True:
+    value = "".join(secrets.choice(alphabet) for _ in range(48))
+    if (any(char.islower() for char in value) and any(char.isupper() for char in value)
+            and any(char.isdigit() for char in value)
+            and any(not char.isalnum() for char in value)):
+        break
+with open(sys.argv[1], "w", encoding="ascii") as output:
+    output.write(value)
+PY
+  jq -n --rawfile value "$directory/value" --argjson expiry "$expiry" \
+    '{properties:{value:$value,contentType:"text/plain",attributes:{enabled:true,exp:$expiry}}}' \
+    >"$directory/body" || return 1
+  if ! az rest --method put \
+    --url "https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
+    --headers Content-Type=application/json --body "@$directory/body" \
+    --output none --only-show-errors >/dev/null 2>&1; then
+    echo "Could not write the Tier B administrator secret."
+    return 1
+  fi
+)
+
+tier_b_disable_admin_secret() {
+  local secret_name="$1" response
+  if response="$(az rest --method patch \
+    --url "https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
+    --headers Content-Type=application/json \
+    --body '{"properties":{"attributes":{"enabled":false}}}' \
+    --output none --only-show-errors 2>&1)"; then
+    :
+  elif grep -Eiq '(^|[^0-9])404([^0-9]|$)|NotFound|ResourceNotFound|SecretNotFound' <<<"$response"; then
+    :
+  else
+    echo "Could not disable the Tier B administrator secret."
+    return 1
+  fi
+  printf 'Disabled resource: Microsoft.KeyVault/vaults/secrets %s\n' "$secret_name"
+}
+
+tier_b_parameter_file() {
+  local path="$1" run="$2" instance_region="$3" vm_size="$4" secret_name="$5"
+  jq -n \
+    --arg run "$run" \
+    --arg location "$CP_LOCATION" \
+    --arg instanceRegion "$instance_region" \
+    --arg vmSize "$vm_size" \
+    --arg providerId "$TIER_B_PROVIDER_OBJECT_ID" \
+    --arg platformVnetId "$TIER_B_PLATFORM_VNET_ID" \
+    --arg resolverIp "$TIER_B_RESOLVER_IP" \
+    --arg workspace "$TIER_B_WORKSPACE_NAME" \
+    --arg commit "$TIER_B_LOCALBOX_COMMIT" \
+    --arg keyVaultId "$TIER_B_KEY_VAULT_ID" \
+    --arg secretName "$secret_name" '
+    {
+      "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+      contentVersion:"1.0.0.0",
+      parameters:{
+        run:{value:$run},
+        location:{value:$location},
+        azureLocalInstanceLocation:{value:$instanceRegion},
+        vmSize:{value:$vmSize},
+        adminUsername:{value:"cpadmin"},
+        adminPassword:{reference:{keyVault:{id:$keyVaultId},secretName:$secretName}},
+        azureLocalProviderObjectId:{value:$providerId},
+        platformVnetId:{value:$platformVnetId},
+        resolverInboundIp:{value:$resolverIp},
+        logAnalyticsWorkspaceName:{value:$workspace},
+        localBoxCommit:{value:$commit},
+        tags:{value:{project:"agents-on-the-critical-path"}}
+      }
+    }' >"$path"
+}
+
+tier_b_vm_name() {
+  printf 'tierb-%s\n' "$1"
+}
+
+tier_b_extension_state() {
+  az vm extension show --resource-group "$RG_SITE" --vm-name "$(tier_b_vm_name "$1")" \
+    --name Bootstrap --query provisioningState -o tsv --only-show-errors 2>/dev/null
+}
+
+tier_b_extension_code() {
+  az vm extension show --resource-group "$RG_SITE" --vm-name "$(tier_b_vm_name "$1")" \
+    --name Bootstrap -o json --only-show-errors 2>/dev/null |
+    jq -r '[.instanceView.statuses[]?.code // empty] | first // "unavailable"'
+}
+
+tier_b_cleanup_targets() {
+  local run="$1" resources custom_id
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  custom_id="$(jq -r '
+    .[] | select((.type | ascii_downcase) == "microsoft.extendedlocation/customlocations")
+    | select((.name | ascii_downcase) == "jumpstart") | .id
+  ' <<<"$resources" | head -n 1)"
+  jq -r --arg run "$run" --arg custom "$custom_id" '
+    def layer_ok: (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"));
+    def on_custom: ($custom != "" and ((.extendedLocation.name // "") | ascii_downcase) == ($custom | ascii_downcase));
+    def rank:
+      (.type | ascii_downcase) as $type
+      | if $type == "microsoft.hybridcontainerservice/provisionedclusters"
+          or $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 10
+        elif $type == "microsoft.kubernetes/connectedclusters" then 20
+        elif $type == "microsoft.azurestackhci/virtualmachines" then 30
+        elif $type == "microsoft.azurestackhci/galleryimages" then 40
+        elif $type == "microsoft.azurestackhci/logicalnetworks" then 50
+        elif on_custom then 55
+        elif $type == "microsoft.extendedlocation/customlocations" then 60
+        elif $type == "microsoft.resourceconnector/appliances" then 70
+        elif $type == "microsoft.azurestackhci/clusters"
+          or ($type | startswith("microsoft.azurestackhci/clusters/")) then 80
+        elif $type == "microsoft.hybridcompute/machines" then 90
+        elif $type == "microsoft.keyvault/vaults"
+          or ($type | startswith("microsoft.keyvault/vaults/")) then 100
+        elif $type == "microsoft.storage/storageaccounts" then 110
+        else 75 end;
+    [
+    .[] as $r
+    | select($r | layer_ok)
+    | select(
+        (($r.tags // {}).run == $run)
+        or (($r.type | ascii_downcase) == "microsoft.azurestackhci/clusters"
+          and ($r.name | ascii_downcase) == "localboxcluster")
+        or (($r.type | ascii_downcase) == "microsoft.hybridcompute/machines"
+          and ((["azlhost1","azlhost2"] | index($r.name | ascii_downcase)) != null))
+        or (($r.type | ascii_downcase) == "microsoft.resourceconnector/appliances"
+          and ($r.name | ascii_downcase | test("^(localbox|jumpstart)")))
+        or (($r.type | ascii_downcase) == "microsoft.extendedlocation/customlocations"
+          and ($r.name | ascii_downcase) == "jumpstart")
+        or (($r.type | ascii_downcase) == "microsoft.keyvault/vaults"
+          and ($r.name | ascii_downcase | test("^localbox-kv-[a-z0-9]{5}$")))
+        or (($r.type | ascii_downcase) == "microsoft.storage/storageaccounts"
+          and ($r.name | ascii_downcase | test("^localboxdiagsa[a-z0-9]{5}$")))
+        or (($r.type | ascii_downcase) == "microsoft.kubernetes/connectedclusters"
+          and ($r.kind // "" | ascii_downcase) == "provisionedcluster")
+        or (($r.type | ascii_downcase) == "microsoft.hybridcontainerservice/provisionedclusters"
+          and (($r.kind // "" | ascii_downcase) == "provisionedcluster" or ($r | on_custom)))
+        or ($r | on_custom)
+      )
+    | [$r, ($r | rank)]
+    ]
+    | sort_by(.[1])
+    | .[][0] | [.type, .name, .id] | @tsv
+  ' <<<"$resources"
+}

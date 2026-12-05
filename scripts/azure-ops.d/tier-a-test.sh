@@ -156,7 +156,8 @@ union isfuzzy=true
 }
 
 # Prints the state that explains a failed wait: the Tier A configuration, every Flux
-# configuration of the site, the workspace records and the node diagnostics.
+# configuration of the site, the workspace records, the Azure state of the monitoring extension
+# and the node diagnostics.
 tier_report_failure() {
   local flux
   echo "Tier A test configuration state: ${TIER_CONFIGURATION_STATE:-unknown}"
@@ -165,6 +166,7 @@ tier_report_failure() {
     2>/dev/null || echo '[]')"
   site_flux_summary <<<"$flux" || true
   tier_report_workspace || echo "Workspace records: unavailable"
+  site_monitoring_state || echo "Monitoring state: unavailable"
   site_node_diagnostics "$(site_node_name)"
 }
 

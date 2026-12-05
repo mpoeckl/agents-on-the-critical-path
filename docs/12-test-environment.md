@@ -52,6 +52,8 @@ The workload, not the platform, changes with every commit. The everyday test env
 
 The reference implementation automates Tier A with the `cloud` site adapter and deploys the `azure-local` adapter in Tier B for each of its releases. In Tier B, LocalBox or the documented virtual deployment only provides a nested Azure Local instance; the `azure-local` adapter then deploys the local zone on it, so that the code that deploys production is exercised. Tier C belongs to each adopting organisation.
 
+In the reference implementation, Tier B uses LocalBox at a pinned commit with the repository's own host template ([`infra/tier-b`](../infra/tier-b/README.md)). The host's identity receives the deployment roles that Microsoft documents for Azure Local at resource group scope instead of Owner, the host has no public address, leaves through a NAT gateway and reaches the platform through peering and its DNS resolver, and the instance registers in `westeurope`, the European region that Azure Local supports. The subscription owner runs `scripts/bootstrap-tier-b.sh` once; `/azure tier-b-up`, `/azure tier-b-status` and `/azure tier-b-down` deploy, follow and remove a run, and every run ends with its removal.
+
 ## 12.5 Tier A design
 
 ![Cloud-only test site for the local zone](images/test-environment.svg)

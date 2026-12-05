@@ -418,6 +418,23 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                 print(os.environ["AZ_RELEASE_CONFIGURATIONS"])
             elif args[:3] == ["k8s-configuration", "flux", "show"]:
                 print(json.dumps({"complianceState": os.environ.get("AZ_FLUX_STATE", "Compliant")}))
+            elif args[:3] == ["rest", "--method", "get"]:
+                url = args[args.index("--url") + 1]
+                if url.endswith("/extensions/azuremonitor-containers?api-version=2025-03-01"):
+                    print(json.dumps({"properties": {
+                        "provisioningState": "Succeeded",
+                        "currentVersion": "3.9.1",
+                        "configurationSettings": {"amalogs.useAADAuth": "true"},
+                        "statuses": [{"code": "Healthy", "level": "Information",
+                                      "message": "message-canary"}],
+                    }}))
+                else:
+                    print(json.dumps({"value": [{
+                        "name": "ContainerInsightsExtension",
+                        "properties": {"dataCollectionRuleId": (
+                            "/subscriptions/sub/resourceGroups/rg-site/providers/"
+                            "Microsoft.Insights/dataCollectionRules/container-insights")},
+                    }]}))
             elif args[:2] == ["rest", "--method"]:
                 body_path = Path(args[args.index("--body") + 1].removeprefix("@"))
                 request = json.loads(body_path.read_text(encoding="utf-8"))
@@ -623,7 +640,13 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
     assert "| Tier A test pods | this run | 1 Succeeded |" in result.stdout
     assert "| Tier A container log records | other runs | 3 |" in result.stdout
     assert "Unexpected" not in result.stdout
+    assert "| extension | azuremonitor-containers | Succeeded, 3.9.1 |" in result.stdout
+    assert "| extension settings | keys | amalogs.useAADAuth |" in result.stdout
+    assert "| extension status | Healthy | Information |" in result.stdout
+    assert "| association | ContainerInsightsExtension | container-insights |" in result.stdout
+    assert "message-canary" not in result.stdout
     assert "Node states:\nnode lines" in result.stdout
+    assert "Node monitoring:\nnode lines" in result.stdout
     assert not re.search(r"\bt[0-9a-f]{6}\b", result.stdout)
 
     calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Runs on a site node through Run Command when a site deployment or a Tier A test fails. Prints
+# the Kubernetes state of the Container insights agent in every namespace: its daemon sets and
+# deployments with desired and ready counts, its pods, the Helm release of the Azure Monitor
+# extension with status and revision (from the release labels, without reading the release),
+# whether the agent's configuration map exists, the Warning event reasons of its objects, the
+# operating system and architecture labels of the nodes that its node affinity selects on, and
+# the Arc agents that install and authenticate extensions. No log line or configuration value is
+# printed. Run Command returns at most 4,096 bytes of output, so every list is limited.
+set -u
+mask() {
+  sed -E \
+    -e 's/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/<id>/g' \
+    -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' \
+    -e 's/-[a-z0-9]{8,10}-[a-z0-9]{5}( |$)/-<pod>\1/g' |
+    cut -c1-160
+}
+echo 'monitoring agent workloads (namespace, kind/name, desired, ready):'
+{
+  k3s kubectl get daemonsets -A \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}{" DaemonSet/"}{.metadata.name}{" "}{.status.desiredNumberScheduled}{" "}{.status.numberReady}{"\n"}{end}' 2>/dev/null
+  k3s kubectl get deployments -A \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}{" Deployment/"}{.metadata.name}{" "}{.spec.replicas}{" "}{.status.readyReplicas}{"\n"}{end}' 2>/dev/null
+} | awk '$2 ~ /^(DaemonSet|Deployment)\/ama-/' | mask | head -n 8
+echo 'monitoring agent pods (namespace, pod, ready, status, restarts):'
+k3s kubectl get pods -A --no-headers 2>/dev/null |
+  awk '$2 ~ /^ama-/ { print $1, $2, $3, $4, $5 }' | mask | head -n 8
+echo 'monitoring extension releases (namespace, release, status, revision):'
+k3s kubectl get secrets -A -l owner=helm \
+  -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.labels.name}{" "}{.metadata.labels.status}{" "}{.metadata.labels.version}{"\n"}{end}' 2>/dev/null |
+  awk '$2 ~ /azuremonitor/' | mask | sort -k4,4n | tail -n 4
+echo 'monitoring agent configuration map:'
+if [ -n "$(k3s kubectl get configmap container-azm-ms-agentconfig -n kube-system \
+  --ignore-not-found -o name 2>/dev/null)" ]; then
+  echo 'present'
+else
+  echo 'absent'
+fi
+echo 'monitoring agent warning events (count, namespace, object, reason):'
+k3s kubectl get events -A --field-selector type=Warning \
+  -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.involvedObject.kind}{"/"}{.involvedObject.name}{" "}{.reason}{"\n"}{end}' 2>/dev/null |
+  awk '$2 ~ /\/(ama-|azuremonitor)/' | mask | sort | uniq -c | sort -rn | head -n 6
+echo 'nodes (os, architecture, type label):'
+k3s kubectl get nodes \
+  -o jsonpath='{range .items[*]}{.metadata.labels.kubernetes\.io/os}{" "}{.metadata.labels.kubernetes\.io/arch}{" "}{.metadata.labels.type}{"\n"}{end}' 2>/dev/null |
+  sort | uniq -c | head -n 4
+echo 'Arc extension agents (pod, ready, status, restarts):'
+k3s kubectl get pods -n azure-arc --no-headers 2>/dev/null |
+  awk '$1 ~ /^(extension-manager|clusteridentityoperator|config-agent)-/ { print $1, $2, $3, $4 }' |
+  mask | head -n 4

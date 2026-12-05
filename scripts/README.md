@@ -49,7 +49,7 @@ leaves behind.
 | `/azure registry-check` | Checks that only the build machine can reach the private registry. | Yes | 20 |
 | `/azure release-admission-check <run>` | Verifies that admission refuses another unit's image and that a workload release cannot change an admission policy, then restores the release configuration. | Yes | 70 |
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
-| `/azure site-diagnostics <run>` | Reports the stack and connection state, the compliance of every Flux configuration and the node diagnostics of an existing cloud-site run, without changing it. | No | 20 |
+| `/azure site-diagnostics <run>` | Reports the stack and connection state, the compliance of every Flux configuration, the Azure state of the monitoring extension and the node diagnostics of an existing cloud-site run, without changing it. | No | 20 |
 | `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
 | `/azure site-isolation-check <run>` | Checks that the cloud site's network security group drops connections from the cloud zone. | Yes | 15 |
 | `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 80 |
@@ -58,8 +58,11 @@ leaves behind.
 | `/azure status` | Lists test environment stacks, runs, machines, gateways, unmanaged and soft-deleted resources. | No | |
 | `/azure sweep [--all]` | Removes stale or abandoned cloud-site runs. | Yes | |
 | `/azure tier-a-run <version>` | Deploys, tests and removes a Tier A run in one job. | Yes | 110 |
-| `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results; when the job or its results do not arrive in time, prints the Flux configuration states, the Container insights records of the site in the platform workspace and the node diagnostics. | Yes | 30 |
+| `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results; when the job or its results do not arrive in time, prints the Flux configuration states, the Container insights records of the site in the platform workspace, the Azure state of the monitoring extension and the node diagnostics. | Yes | 30 |
 | `/azure tier-a-e2e <run>` | Runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. | Yes | 120 |
+| `/azure tier-b-down <run>` | Removes the LocalBox deployment resources and host stack, then disables the password secret. | Yes | 60 |
+| `/azure tier-b-status <run>` | Reports the LocalBox deployment progress and host state without exposing logs or credentials. | No | 15 |
+| `/azure tier-b-up <run> [<instance region>]` | Creates the nested Azure Local host, waits for its bootstrap extension and removes the extension. | Yes | 60 |
 | `/azure vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
 
 `soft-deleted purge` requires subscription-scope purge rights. If the pipeline
