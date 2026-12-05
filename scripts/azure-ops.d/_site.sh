@@ -467,8 +467,14 @@ site_flux_summary() {
 }
 
 site_report_failure() {
-  local stack_state cluster_state vm_name serial flux
   echo "Failed phase: ${SITE_PHASE:-unknown}"
+  site_report_state
+}
+
+# Prints the stack and connection state, the compliance of every Flux configuration, the first
+# boot lines and, for a connected cluster, the node diagnostics of a site run.
+site_report_state() {
+  local stack_state cluster_state vm_name serial flux
   stack_state="$(cp_stack_state "$SITE_STACK" "$RG_SITE" 2>/dev/null || echo unknown)"
   cluster_state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
     --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || echo unknown)"

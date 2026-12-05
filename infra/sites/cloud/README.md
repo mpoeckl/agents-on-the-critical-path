@@ -112,6 +112,10 @@ never printed. It then attempts the same cleanup as `site-down`. The extension
 operations of the shared cluster configuration can take more than the deadline
 before Azure reports a failure.
 
+`/azure site-diagnostics <run>` prints the same report for an existing run
+without changing it, for example when a check leaves a Flux configuration
+that does not recover.
+
 At deployment, the site configures the platform and application namespaces
 listed by the cloud stack. The `tier-a-tests` namespace remains in the
 platform's container-log collection scope but is deliberately excluded from
