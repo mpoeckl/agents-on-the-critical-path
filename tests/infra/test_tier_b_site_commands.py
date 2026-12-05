@@ -629,9 +629,17 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert "Stop-Service -Name 'MSSQLSERVER' -Force" in source
     assert "Start-SqlDependents $dependentServices" in source
     assert "Exception.Number -eq 18456" in source
+    assert "$builder.Pooling = $false" in source
+    assert "Pooling=False" in source
     assert "Get-NetFirewallPortFilter -Protocol TCP" in source
     assert "Where-Object { @($_.LocalPort) -contains '1433' }" in source
-    assert "-AssociatedNetFirewallPortFilter $portFilter" in source
+    assert "ForEach-Object { Get-NetFirewallRule -AssociatedNetFirewallPortFilter $_ }" in source
+    assert "Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }" in source
+    compact_source = " ".join(source.split())
+    assert "-AssociatedNetFirewallPortFilter $_ -Direction" not in compact_source
+    assert "-AssociatedNetFirewallPortFilter $_ -Action" not in compact_source
+    assert "ConvertTo-SqlFirewallAddress" in source
+    assert "catch [System.Data.SqlClient.SqlException]" not in source
     assert "Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule" not in source
     assert "New-NetFirewallRule" in source
     assert "NetworkPrefix" in source and "PodPrefix" in source
@@ -641,6 +649,9 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert "1.3.6.1.5.5.7.3.1" in source
     assert "2.5.29.17" in source
     assert "Import-PfxCertificate @importParameters" in source
+    assert "Certificate -Value $thumbprint" in source
+    assert "$script:CertificateThumbprint.ToLowerInvariant()" in source
+    assert "Remove-Item -LiteralPath $old.PSPath -DeleteKey" in source
     assert "sql-config ${Name}: ${state}" in source
     assert "******" not in source
 
@@ -795,6 +806,7 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     assert pfx_export[pfx_export.index("-CSP") + 1] == (
         "Microsoft Enhanced Cryptographic Provider v1.0"
     )
+    assert "-certfile" not in pfx_export
     assert "-LMK" in pfx_export
 
     calls_before = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]

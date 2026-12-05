@@ -70,6 +70,7 @@ function New-SqlConnection([string]$Server, [bool]$Encrypt, [bool]$TrustCertific
     $builder.Password = $SqlAdminPassword
     $builder.ApplicationName = 'CP_SQL_CONFIG_BOOTSTRAP'
     $builder.ConnectTimeout = 10
+    $builder.Pooling = $false
     $builder.Encrypt = $Encrypt
     $builder.TrustServerCertificate = $TrustCertificate
     return [System.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
@@ -77,7 +78,7 @@ function New-SqlConnection([string]$Server, [bool]$Encrypt, [bool]$TrustCertific
 
 function New-WindowsSqlConnection([string]$Server) {
     return [System.Data.SqlClient.SqlConnection]::new(
-        "Server=$Server;Integrated Security=SSPI;Initial Catalog=master;Connect Timeout=2;Encrypt=False;TrustServerCertificate=True;Application Name=CP_SQL_CONFIG_BOOTSTRAP"
+        "Server=$Server;Integrated Security=SSPI;Initial Catalog=master;Connect Timeout=2;Encrypt=False;TrustServerCertificate=True;Application Name=CP_SQL_CONFIG_BOOTSTRAP;Pooling=False"
     )
 }
 
@@ -207,16 +208,21 @@ IF IS_SRVROLEMEMBER(N'sysadmin', N'cpadmin') <> 1
         Set-ItemProperty -LiteralPath $Instance.RegistryPath -Name LoginMode -Value 2
     }
     finally {
-        if ($connection) {
-            $shutdown = $connection.CreateCommand()
-            $shutdown.CommandText = 'SHUTDOWN'
-            try {
+        $shutdown = $null
+        try {
+            if ($connection) {
+                $shutdown = $connection.CreateCommand()
+                $shutdown.CommandText = 'SHUTDOWN'
                 [void]$shutdown.ExecuteNonQuery()
             }
-            catch [System.Data.SqlClient.SqlException] {
-            }
-            finally {
+        }
+        catch {
+        }
+        finally {
+            if ($shutdown) {
                 $shutdown.Dispose()
+            }
+            if ($connection) {
                 $connection.Dispose()
             }
         }
@@ -264,19 +270,44 @@ function Set-SqlNetwork([object]$Instance) {
     return $changed
 }
 
+function ConvertTo-SqlFirewallAddress([string]$Address) {
+    if ($Address -notmatch '^(.+)/((?:\d{1,3}\.){3}\d{1,3})$') {
+        return $Address
+    }
+    $network = $Matches[1]
+    $mask = [System.Net.IPAddress]::Parse($Matches[2]).GetAddressBytes()
+    $prefix = 0
+    $zeroSeen = $false
+    foreach ($octet in $mask) {
+        for ($bit = 7; $bit -ge 0; $bit--) {
+            if (($octet -band (1 -shl $bit)) -ne 0) {
+                if ($zeroSeen) {
+                    return $Address
+                }
+                $prefix++
+            }
+            else {
+                $zeroSeen = $true
+            }
+        }
+    }
+    return "$network/$prefix"
+}
+
 function Set-SqlFirewall {
     $name = 'Critical Path SQL TCP 1433'
-    $expected = @($NetworkPrefix, $PodPrefix) | Sort-Object -Unique
+    $expected = @($NetworkPrefix, $PodPrefix) |
+        ForEach-Object { ConvertTo-SqlFirewallAddress $_ } |
+        Sort-Object -Unique
     $existing = Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
     $changed = $false
     $portFilters = Get-NetFirewallPortFilter -Protocol TCP |
         Where-Object { @($_.LocalPort) -contains '1433' }
-    foreach ($portFilter in $portFilters) {
-        foreach ($rule in Get-NetFirewallRule -AssociatedNetFirewallPortFilter $portFilter `
-            -Direction Inbound -Action Allow) {
-            if ($rule.Name -eq $name) {
-                continue
-            }
+    $allowRules = @($portFilters |
+        ForEach-Object { Get-NetFirewallRule -AssociatedNetFirewallPortFilter $_ } |
+        Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' })
+    foreach ($rule in $allowRules) {
+        if ($rule.Name -ne $name) {
             Remove-NetFirewallRule -Name $rule.Name
             $changed = $true
         }
@@ -284,7 +315,9 @@ function Set-SqlFirewall {
     if ($existing) {
         $port = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $existing
         $address = Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $existing
-        $actual = @($address.RemoteAddress | Sort-Object -Unique)
+        $actual = @($address.RemoteAddress |
+            ForEach-Object { ConvertTo-SqlFirewallAddress $_ } |
+            Sort-Object -Unique)
         if ($existing.Enabled -eq 'True' -and $existing.Direction -eq 'Inbound' `
             -and $existing.Action -eq 'Allow' -and $existing.Profile -eq 'Any' `
             -and $port.Protocol -eq 'TCP' `
@@ -405,9 +438,10 @@ function Set-SqlCertificate([object]$Instance) {
 
     $tls = Join-Path $Instance.RegistryPath 'SuperSocketNetLib'
     $changed = $false
+    $thumbprint = $script:CertificateThumbprint.ToLowerInvariant()
     if ((Get-ItemPropertyValue -LiteralPath $tls -Name Certificate `
-            -ErrorAction SilentlyContinue) -ne $script:CertificateThumbprint) {
-        Set-ItemProperty -LiteralPath $tls -Name Certificate -Value $script:CertificateThumbprint
+            -ErrorAction SilentlyContinue) -ne $thumbprint) {
+        Set-ItemProperty -LiteralPath $tls -Name Certificate -Value $thumbprint
         $changed = $true
     }
     if ((Get-ItemPropertyValue -LiteralPath $tls -Name ForceEncryption `
@@ -417,7 +451,7 @@ function Set-SqlCertificate([object]$Instance) {
     }
     foreach ($old in Get-ChildItem 'Cert:\LocalMachine\My' |
         Where-Object { $_.Subject -eq $certificate.Subject -and $_.Thumbprint -ne $certificate.Thumbprint }) {
-        Remove-Item -LiteralPath $old.PSPath
+        Remove-Item -LiteralPath $old.PSPath -DeleteKey
         $changed = $true
     }
 
@@ -433,6 +467,7 @@ function Test-SqlServer {
     $builder.Encrypt = $true
     $builder.TrustServerCertificate = $false
     $builder.ConnectTimeout = 10
+    $builder.Pooling = $false
     $builder.ApplicationName = 'CP_SQL_CONFIG_CHECK'
     $deadline = [DateTime]::UtcNow.AddMinutes(3)
     while ([DateTime]::UtcNow -lt $deadline) {

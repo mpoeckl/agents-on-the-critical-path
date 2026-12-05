@@ -408,7 +408,7 @@ EOF
     openssl rand -hex 32 >"$work/sql-server-pfx-password" 2>/dev/null &&
       chmod 600 "$work/sql-server-pfx-password" &&
       openssl pkcs12 -export -in "$work/sql-server.crt" -inkey "$work/sql-server.key" \
-        -certfile "$work/sql-server-ca.pem" -passout "file:$work/sql-server-pfx-password" \
+        -passout "file:$work/sql-server-pfx-password" \
         -CSP "Microsoft Enhanced Cryptographic Provider v1.0" -LMK \
         -out "$work/sql-server.pfx" >/dev/null 2>&1 &&
       chmod 600 "$work/sql-server.pfx" &&
