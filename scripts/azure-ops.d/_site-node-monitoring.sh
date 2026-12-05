@@ -4,8 +4,9 @@
 # deployments with desired and ready counts, its pods, the Helm release of the Azure Monitor
 # extension with status and revision (from the release labels, without reading the release),
 # whether the agent's configuration map exists, the Warning event reasons of its objects, the
-# last termination of each agent container, the messages of failed agent probes (fixed texts of
-# the agent's probe scripts, masked), the newest revision and its age of every Helm release of the
+# last termination of each agent container with its termination message, the messages of failed
+# agent probes (fixed texts of the agent's probe scripts, masked), the CPU and memory use of the
+# nodes and of the busiest pods, the newest revision and its age of every Helm release of the
 # cluster, the operating system and architecture labels of the nodes that its node
 # affinity selects on, and the Arc agents that install and authenticate extensions. No log line or
 # configuration value is printed. Run Command returns at most 4,096 bytes of output, so every list
@@ -48,6 +49,15 @@ k3s kubectl get pods -n kube-system \
   -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.image}{" "}{.name}{" "}{.lastState.terminated.reason}{" "}{.lastState.terminated.exitCode}{" "}{.lastState.terminated.finishedAt}{"\n"}{end}{end}' 2>/dev/null |
   awk '$1 ~ /containerinsights|ciprod/ && NF >= 5 { $1 = ""; sub(/^ /, ""); print }' |
   mask | head -n 6
+echo 'monitoring agent termination messages (count, container, message):'
+k3s kubectl get pods -n kube-system \
+  -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.image}{"\t"}{.name}{"\t"}{.lastState.terminated.message}{"\n"}{end}{end}' 2>/dev/null |
+  awk -F '\t' '$1 ~ /containerinsights|ciprod/ && $3 != "" { gsub(/[\r\n]+/, " ", $3); print $2, $3 }' |
+  sed -E -e 's/[A-Za-z0-9+\/=_-]{32,}/<value>/g' | mask | sort | uniq -c | head -n 4
+echo 'node usage (cpu, cpu percent, memory, memory percent):'
+k3s kubectl top node --no-headers 2>/dev/null | awk '{ print $2, $3, $4, $5 }' | head -n 3
+echo 'pods with the highest CPU use (namespace, pod, cpu, memory):'
+k3s kubectl top pods -A --no-headers --sort-by=cpu 2>/dev/null | mask | head -n 6
 echo 'monitoring agent probe messages (count, message):'
 k3s kubectl get events -n kube-system --field-selector type=Warning,reason=Unhealthy \
   -o jsonpath='{range .items[*]}{.involvedObject.name}{" "}{.message}{"\n"}{end}' 2>/dev/null |
