@@ -115,7 +115,7 @@ main() {
   instance_json="$(jq -c '
     .[] | select((.type | ascii_downcase) == "microsoft.azurestackhci/clusters")
     | select((.name | ascii_downcase) == "localboxcluster")
-  ' <<<"$resources" | head -n 1)"
+  ' <<<"$resources" | head -n 1 || true)"
   if [ -n "$instance_json" ]; then
     instance_state="$(jq -r '
       .properties.provisioningState // "unknown"
@@ -170,7 +170,7 @@ main() {
      // .properties.steps // [])[]
     | select(((.status // .provisioningState // "") | ascii_downcase) == "failed")
     | "failed"
-  ' <<<"${settings_json:-{}}" 2>/dev/null | head -n 1)"
+  ' <<<"${settings_json:-{}}" 2>/dev/null | head -n 1 || true)"
   bridge_state="$(jq -r '
     .[] | select((.type | ascii_downcase) == "microsoft.resourceconnector/appliances")
     | select(((.name | ascii_downcase | test("^(localbox|jumpstart)"))
@@ -185,6 +185,7 @@ main() {
   else
     echo "deploying"
   fi
+  return 0
 }
 
 main "$@" 2>&1 | cp_sanitise

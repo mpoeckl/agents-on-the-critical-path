@@ -74,17 +74,29 @@ if args[:3] == ["stack", "group", "show"]:
         elif query.startswith("outputs."):
             output_name = query.removeprefix("outputs.").removesuffix(".value")
             values = {
-                "platformVnetId": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/vnet-cp-platform",
+                "platformVnetId": (
+                    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/"
+                    "virtualNetworks/vnet-cp-platform"
+                ),
                 "resolverInboundIp": "10.40.0.4",
-                "keyVaultId": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv-cp-platform-a1b2c3d4",
-                "logAnalyticsWorkspaceId": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/logs-cp-platform",
+                "keyVaultId": (
+                    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.KeyVault/"
+                    "vaults/kv-cp-platform-a1b2c3d4"
+                ),
+                "logAnalyticsWorkspaceId": (
+                    "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.OperationalInsights/"
+                    "workspaces/logs-cp-platform"
+                ),
             }
             print(json.dumps(values[output_name]))
         elif query == "tags.createdAt":
             print("2026-12-05T00:00:00Z")
         else:
             print("{}")
-    elif os.environ["AZ_STACK_STATE"] != "missing":
+    elif (
+        os.environ["AZ_STACK_STATE"] != "missing"
+        and not Path(os.environ["AZ_STACK_REMOVED"]).exists()
+    ):
         if query == "provisioningState":
             print(os.environ["AZ_STACK_STATE"])
         elif query:
@@ -150,7 +162,7 @@ elif args[:2] == ["vm", "extension"] and args[2] == "show":
         print(json.dumps({"instanceView": {"statuses": [{"code": "ProvisioningState/succeeded"}]}}))
 elif args[:2] == ["vm", "run-command"]:
     print(json.dumps({"value": [{"message": os.environ["AZ_VM_MESSAGE"]}]}))
-elif args[:2] == ["rest"]:
+elif args[:1] == ["rest"]:
     if option("--method").lower() == "put":
         Path(os.environ["AZ_SECRET_STATE"]).write_text("present", encoding="utf-8")
 elif args[:2] == ["connectedmachine", "show"]:
@@ -172,10 +184,14 @@ else:
         encoding="utf-8",
     )
     az.chmod(0o755)
-    group_tags = tags or {
-        "cpAzureLocalProviderObjectId": PROVIDER_ID,
-        "cpKubernetesRuntimeObjectId": RUNTIME_ID,
-    }
+    group_tags = (
+        tags
+        if tags is not None
+        else {
+            "cpAzureLocalProviderObjectId": PROVIDER_ID,
+            "cpKubernetesRuntimeObjectId": RUNTIME_ID,
+        }
+    )
     resource_file = tmp_path / "resources.json"
     resource_file.write_text(json.dumps(resources or []), encoding="utf-8")
     secret_state = tmp_path / "secret-state"
@@ -229,6 +245,8 @@ def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 def _calls(env: dict[str, str]) -> list[list[str]]:
     path = Path(env["AZ_LOG"])
+    if not path.exists():
+        return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
@@ -249,8 +267,16 @@ def _has_mutation(calls: list[list[str]]) -> bool:
         ("tier-b-up R1a2b3c", {}, "Invalid run ID"),
         ("tier-b-up r1a2b3c badregion", {}, "not supported by LocalBox"),
         ("tier-b-up r1a2b3c", {"tags": {}}, "bootstrap-tier-b.sh"),
-        ("tier-b-up r1a2b3c", {"platform_state": "Failed"}, "platform stack must have succeeded"),
-        ("tier-b-up r1a2b3c", {"unregistered": "Microsoft.KubernetesRuntime"}, "must be registered"),
+        (
+            "tier-b-up r1a2b3c",
+            {"platform_state": "Failed"},
+            "platform stack must have succeeded",
+        ),
+        (
+            "tier-b-up r1a2b3c",
+            {"unregistered": "Microsoft.KubernetesRuntime"},
+            "must be registered",
+        ),
         ("tier-b-up r1a2b3c", {"quota_free": False}, "free vCPUs"),
         (
             "tier-b-up r1a2b3c",
@@ -264,7 +290,10 @@ def _has_mutation(calls: list[list[str]]) -> bool:
                     {
                         "type": "Microsoft.AzureStackHCI/clusters",
                         "name": "localboxcluster",
-                        "id": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/clusters/localboxcluster",
+                        "id": (
+                            "/subscriptions/sub/resourceGroups/rg/providers/"
+                            "Microsoft.AzureStackHCI/clusters/localboxcluster"
+                        ),
                     }
                 ]
             },
@@ -291,7 +320,9 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(env)
     secret_write = next(i for i, call in enumerate(calls) if call[:2] == ["rest", "--method"])
-    stack_create = next(i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "create"])
+    stack_create = next(
+        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    )
     assert secret_write < stack_create
     assert Path(env["AZ_STACK_SAW_SECRET"]).read_text(encoding="utf-8") == "true"
     assert "Bootstrap extension" in result.stdout
@@ -307,8 +338,26 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     ("instance_state", "bridge_state", "steps", "power", "summary"),
     [
         ("Deploying", "Creating", [], "PowerState/running", "deploying"),
-        ("Succeeded", "Succeeded", [{"name": "Validate", "status": "Succeeded"}], "PowerState/running", "deployed"),
-        ("Succeeded", "Succeeded", [{"name": "Deploy", "status": "Failed", "error": {"code": "StepFailed", "message": "password-canary"}}], "PowerState/running", "failed"),
+        (
+            "Succeeded",
+            "Succeeded",
+            [{"name": "Validate", "status": "Succeeded"}],
+            "PowerState/running",
+            "deployed",
+        ),
+        (
+            "Succeeded",
+            "Succeeded",
+            [
+                {
+                    "name": "Deploy",
+                    "status": "Failed",
+                    "error": {"code": "StepFailed", "message": "password-canary"},
+                }
+            ],
+            "PowerState/running",
+            "failed",
+        ),
         ("Succeeded", "Succeeded", [], "PowerState/deallocated", "failed"),
     ],
 )
@@ -324,7 +373,10 @@ def test_tier_b_status_limits_output_and_reports_summary(
         {
             "type": "Microsoft.AzureStackHCI/clusters",
             "name": "localboxcluster",
-            "id": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/clusters/localboxcluster",
+            "id": (
+                "/subscriptions/sub/resourceGroups/rg/providers/"
+                "Microsoft.AzureStackHCI/clusters/localboxcluster"
+            ),
             "properties": {"provisioningState": instance_state},
         },
         {
@@ -434,8 +486,8 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
         ),
         _resource(
             "Microsoft.Storage/storageAccounts",
-            "localboxdiagsa1b2c3",
-            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/localboxdiagsa1b2c3",
+            "localboxdiagsa1b2c",
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/localboxdiagsa1b2c",
         ),
         _resource(
             "Microsoft.Compute/virtualMachines",
@@ -460,17 +512,23 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(env)
-    removed_ids = [call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]]
+    removed_ids = [
+        call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
+    ]
     assert removed_ids.index(resources[0]["id"]) < removed_ids.index(resources[3]["id"])
     assert removed_ids.index(resources[3]["id"]) < removed_ids.index(resources[5]["id"])
     assert removed_ids.index(resources[5]["id"]) < removed_ids.index(resources[6]["id"])
     assert removed_ids.index(resources[6]["id"]) < removed_ids.index(resources[7]["id"])
-    stack_delete = next(i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"])
+    stack_delete = next(
+        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
+    )
     last_local_delete = max(i for i, call in enumerate(calls) if call[:2] == ["resource", "delete"])
     assert last_local_delete < stack_delete
     assert resources[-1]["id"] not in removed_ids
     assert "Remaining resource" not in result.stdout
-    assert "Removed resource: Microsoft.KeyVault/vaults/secrets tierb-r1a2b3c-admin" in result.stdout
+    assert (
+        "Removed resource: Microsoft.KeyVault/vaults/secrets tierb-r1a2b3c-admin" in result.stdout
+    )
 
 
 def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None:
@@ -489,7 +547,9 @@ def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None
     assert result.returncode != 0
     assert f"Remaining resource: {remaining['type']} {remaining['name']}" in result.stdout
 
-    clean_env = _environment(tmp_path / "clean", stack_state="missing")
+    clean_path = tmp_path / "clean"
+    clean_path.mkdir()
+    clean_env = _environment(clean_path, stack_state="missing")
     result = _run(f"tier-b-down {RUN}", clean_env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "already removed" in result.stdout

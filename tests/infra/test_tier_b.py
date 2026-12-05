@@ -100,14 +100,24 @@ def test_tier_b_resources_are_tagged_and_network_is_private(template: dict[str, 
             continue
         assert resource["tags"] == "[variables('tierTags')]", resource["type"]
 
-    nsg = next(resource for resource in resources if resource["type"].lower().endswith("networksecuritygroups"))
+    nsg = next(
+        resource
+        for resource in resources
+        if resource["type"].lower().endswith("networksecuritygroups")
+    )
     assert nsg["properties"]["securityRules"] == []
-    nic = next(resource for resource in resources if resource["type"].lower().endswith("networkinterfaces"))
+    nic = next(
+        resource for resource in resources if resource["type"].lower().endswith("networkinterfaces")
+    )
     ip_config = nic["properties"]["ipConfigurations"][0]["properties"]
     assert "publicIPAddress" not in ip_config
     assert "Microsoft.Network/natGateways" in {resource["type"] for resource in resources}
     assert "Microsoft.Network/publicIPAddresses" in {resource["type"] for resource in resources}
-    storage = next(resource for resource in resources if resource["type"] == "Microsoft.Storage/storageAccounts")
+    storage = next(
+        resource
+        for resource in resources
+        if resource["type"] == "Microsoft.Storage/storageAccounts"
+    )
     assert storage["properties"]["allowBlobPublicAccess"] is False
     assert storage["properties"]["minimumTlsVersion"] == "TLS1_2"
     source = (TIER_B / "main.bicep").read_text(encoding="utf-8")
@@ -124,7 +134,9 @@ def test_tier_b_peerings_and_least_privilege_roles(template: dict[str, Any]) -> 
     ]
     assert len(peerings) == 1
     assert "to-platform" in peerings[0]["name"]
-    remote = next(resource for resource in resources if resource["type"] == "Microsoft.Resources/deployments")
+    remote = next(
+        resource for resource in resources if resource["type"] == "Microsoft.Resources/deployments"
+    )
     remote_peerings = [
         resource
         for resource in remote["properties"]["template"]["resources"]
@@ -134,7 +146,7 @@ def test_tier_b_peerings_and_least_privilege_roles(template: dict[str, Any]) -> 
     assert "peer-platform-to-tierb-" in remote["properties"]["parameters"]["peeringName"]["value"]
 
     role_ids = set(re.findall(r"'([0-9a-f-]{36})'", (TIER_B / "main.bicep").read_text()))
-    assert REQUIRED_ROLE_IDS <= role_ids
+    assert role_ids >= REQUIRED_ROLE_IDS
     assert not role_ids & FORBIDDEN_ROLE_IDS
 
 

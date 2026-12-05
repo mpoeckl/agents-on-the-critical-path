@@ -4,6 +4,19 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
 
+TIER_B_PARAMETERS_FILE=""
+TIER_B_SECRET_NAME=""
+TIER_B_SECRET_ATTEMPTED=false
+
+tier_b_up_cleanup() {
+  [ -z "$TIER_B_PARAMETERS_FILE" ] || rm -f -- "$TIER_B_PARAMETERS_FILE"
+  if [ "$TIER_B_SECRET_ATTEMPTED" = true ] &&
+    [ "$(cp_stack_state "$TIER_B_STACK" "$RG_SITE" 2>/dev/null || echo unknown)" = not-found ]; then
+    az keyvault secret delete --vault-name "${TIER_B_KEY_VAULT_ID##*/}" \
+      --name "$TIER_B_SECRET_NAME" --only-show-errors >/dev/null 2>&1 || true
+  fi
+}
+
 tier_b_extension_succeeded() {
   [ "$(tier_b_extension_state "$1" 2>/dev/null || true)" = Succeeded ]
 }
@@ -47,17 +60,17 @@ main() {
   tier_b_require_empty_environment || return 1
   tier_b_require_free_quota "$CP_LOCATION" "$vm_size" || return 1
 
-  local secret_name="tierb-${run}-admin" expiry parameters_file
+  local secret_name="tierb-${run}-admin" expiry
   expiry="$(date -u -d '+2 days' +%s)" || return 1
-  tier_b_write_admin_secret "$secret_name" "$expiry" || return 1
-  parameters_file="$(mktemp)" || return 1
-  trap 'rm -f -- "$parameters_file"' EXIT
-  if ! tier_b_parameter_file "$parameters_file" "$run" "$instance_region" "$vm_size" "$secret_name"; then
-    az keyvault secret delete --vault-name "${TIER_B_KEY_VAULT_ID##*/}" --name "$secret_name" \
-      --only-show-errors >/dev/null 2>&1 || true
+  TIER_B_PARAMETERS_FILE="$(mktemp)" || return 1
+  TIER_B_SECRET_NAME="$secret_name"
+  trap tier_b_up_cleanup EXIT
+  if ! tier_b_parameter_file "$TIER_B_PARAMETERS_FILE" "$run" "$instance_region" "$vm_size" "$secret_name"; then
     echo "Could not prepare the Tier B deployment parameters."
     return 1
   fi
+  TIER_B_SECRET_ATTEMPTED=true
+  tier_b_write_admin_secret "$secret_name" "$expiry" || return 1
 
   local root excluded_actions
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -71,10 +84,9 @@ main() {
     Microsoft.Compute/virtualMachines/runCommand/action
   )
   if ! cp_stack_up "$TIER_B_STACK" "$RG_SITE" "$root/infra/tier-b/main.bicep" \
-    "$parameters_file" denyWriteAndDelete "${excluded_actions[@]}"; then
+    "$TIER_B_PARAMETERS_FILE" denyWriteAndDelete "${excluded_actions[@]}"; then
     if [ "$(cp_stack_state "$TIER_B_STACK" "$RG_SITE" 2>/dev/null || echo not-found)" = not-found ]; then
-      az keyvault secret delete --vault-name "${TIER_B_KEY_VAULT_ID##*/}" --name "$secret_name" \
-        --only-show-errors >/dev/null 2>&1 || true
+      :
     else
       tier_b_report_stack_failure "$run"
     fi

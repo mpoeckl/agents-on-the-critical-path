@@ -159,11 +159,17 @@ def test_status_outputs_tables_without_identifiers(
                 '[{"name":"cp-site-r1a2b3c","provisioningState":"Succeeded",'
                 '"resources":[{"id":"/subscriptions/' + GUID + '/managed"}],'
                 '"tags":{"run":"r1a2b3c","createdAt":"2026-12-01T00:00:00Z",'
-                '"layer":"site","generation":"g123abc"}}]'
+                '"layer":"site","generation":"g123abc"}},'
+                '{"name":"cp-tierb-r1a2b3c","provisioningState":"Succeeded",'
+                '"tags":{"run":"r1a2b3c","createdAt":"2026-12-01T00:00:00Z",'
+                '"layer":"tier-b","generation":"g456def"}}]'
             ),
             "AZ_VMS_rg_platform": '[{"name":"build-vm","powerState":"VM running"}]',
             "AZ_VMS_rg_cloud": '[{"name":"cloud-vm","powerState":"VM deallocated"}]',
-            "AZ_VMS_rg_site": '[{"name":"site-vm","powerState":"VM running"}]',
+            "AZ_VMS_rg_site": (
+                '[{"name":"site-vm","powerState":"VM running"},'
+                '{"name":"vm-cp-tierb-r1a2b3c","powerState":"VM running"}]'
+            ),
         }
     )
     env["AZ_RESOURCES"] = (
@@ -181,11 +187,14 @@ def test_status_outputs_tables_without_identifiers(
     assert "## Site runs" in result.stdout
     assert "| r1a2b3c | Succeeded |" in result.stdout
     assert "| cp-site-r1a2b3c | Succeeded | site | g123abc | r1a2b3c |" in result.stdout
+    assert "| cp-tierb-r1a2b3c | Succeeded | tier-b | g456def | r1a2b3c |" in result.stdout
     platform_row = r"\| cp-platform \| succeeded \| platform \| g351f93 \| none \| [0-9]+ \|"
     assert re.search(platform_row, result.stdout)
     assert "build-vm" in result.stdout
     assert "cloud-vm" in result.stdout
     assert "site-vm" in result.stdout
+    assert "vm-cp-tierb-r1a2b3c" in result.stdout
+    assert "VM running" in result.stdout
     assert "| none |" in result.stdout
     assert "pipeline identity (not managed by a stack)" in result.stdout
     assert "<id>" in result.stdout
