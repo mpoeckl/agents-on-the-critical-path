@@ -257,6 +257,53 @@ def test_third_party_charts_and_images_are_digest_pinned_in_bom(
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", gateway_api["digest"])
 
 
+def test_telemetry_collector_pod_matches_existing_admission_policies(
+    cloud: list[dict[str, Any]], kustomize: str
+) -> None:
+    namespace = next(
+        item
+        for item in by_kind(cloud, "Namespace")
+        if item["metadata"]["name"] == "telemetry-collector"
+    )
+    annotations = namespace["metadata"]["annotations"]
+    approved_images = {
+        image.strip() for image in annotations["critical-path/images"].split(",")
+    }
+    deployment = next(
+        item
+        for item in render(kustomize, ROOT / "deploy/overlays/cloud/telemetry-collector")
+        if item["kind"] == "Deployment"
+    )
+    pod = deployment["spec"]["template"]
+    pod_spec = pod["spec"]
+    image_policy = next(
+        item
+        for item in by_kind(cloud, "ValidatingPolicy")
+        if item["metadata"]["name"] == "restrict-unit-images"
+    )
+    privilege_policy = next(
+        item
+        for item in by_kind(cloud, "ValidatingPolicy")
+        if item["metadata"]["name"] == "restrict-pod-privileges"
+    )
+    image_expression = image_policy["spec"]["validations"][0]["expression"]
+    privilege_expression = privilege_policy["spec"]["validations"][0]["expression"]
+    assert "critical-path/images" in image_expression
+    assert "automountServiceAccountToken == false" in privilege_expression
+    assert pod_spec["automountServiceAccountToken"] is False
+    assert not any(volume.get("hostPath") for volume in pod_spec.get("volumes", []))
+    for container in pod_spec["containers"]:
+        assert not container.get("securityContext", {}).get("privileged", False)
+        image = container["image"]
+        assert image.startswith("${SITE_REGISTRY}/")
+        repository, digest = image.removeprefix("${SITE_REGISTRY}/").split("@", 1)
+        assert digest.startswith("sha256:") and len(digest) == 71
+        assert repository in approved_images
+    rejected_repository = "thirdparty/other"
+    assert rejected_repository not in approved_images
+    assert rejected_repository != namespace["metadata"]["labels"]["critical-path/unit"]
+
+
 def test_kyverno_excludes_cluster_system_namespaces(
     cloud: list[dict[str, Any]],
 ) -> None:

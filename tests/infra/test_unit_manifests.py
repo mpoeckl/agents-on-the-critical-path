@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 import yaml  # type: ignore[import-untyped]
 from critical_path.core.provisioning import load_provisioning_spec
+from critical_path.telemetry.collector import check_zone_file
 
 from tests.infra.tools import require_tool
 
@@ -260,6 +261,8 @@ def test_units_security_and_quotas(rendered: dict[str, list[dict[str, Any]]]) ->
     )
     sdk_settings = {
         "OTEL_SDK_DISABLED",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_CERTIFICATE",
         "SSL_CERT_FILE",
         "HTTPS_PROXY",
         "NO_PROXY",
@@ -303,7 +306,16 @@ def test_units_security_and_quotas(rendered: dict[str, list[dict[str, Any]]]) ->
         assert env["DATABASE_CONNECTION_STRING"] == {
             "secretKeyRef": {"name": "database", "key": "connection-string"}
         }
-        assert env["PORT"] == "8443" and env["OTEL_SDK_DISABLED"] == "true"
+        assert env["PORT"] == "8443"
+        assert "OTEL_SDK_DISABLED" not in env
+        assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == (
+            "https://telemetry-collector.telemetry-collector.svc.cluster.local:4318"
+        )
+        assert env["OTEL_EXPORTER_OTLP_CERTIFICATE"] == "/var/run/tls/ca.crt"
+        assert not {
+            "ENABLE_SENSITIVE_DATA",
+            "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+        } & set(env)
         assert env["DEPLOYMENT_ZONE"] == "local" and env["DEPLOYMENT_ENVIRONMENT"] == "tier-a"
         assert env["SSL_CERT_FILE"] == "/var/run/trust/ca-bundle.pem"
         cert = _object(resources, "Certificate")["spec"]
@@ -312,6 +324,131 @@ def test_units_security_and_quotas(rendered: dict[str, list[dict[str, Any]]]) ->
         assert cert["privateKey"] == {"algorithm": "ECDSA", "size": 256}
         assert cert["duration"] == "2160h" and cert["renewBefore"] == "720h"
         assert _object(resources, "Service")["spec"]["ports"][0]["port"] == 8443
+
+
+def test_telemetry_collector_configuration_and_workload() -> None:
+    kustomize = require_tool("kustomize")
+    component_root = ROOT / "deploy/base/config/telemetry-collector"
+    wrapper = ROOT / "deploy/overlays/cloud/telemetry-collector"
+    rendered = subprocess.run(  # noqa: S404, S603
+        [
+            kustomize,
+            "build",
+            "--load-restrictor",
+            "LoadRestrictionsNone",
+            str(wrapper),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    resources = [item for item in yaml.safe_load_all(rendered.stdout) if item]
+    config = _object(resources, "ConfigMap")
+    assert config["metadata"]["annotations"]["kustomize.toolkit.fluxcd.io/substitute"] == (
+        "disabled"
+    )
+    assert config["data"] == {
+        "collector.yaml": (ROOT / "config/telemetry/collector.yaml").read_text(),
+        "collector-local.yaml": (
+            ROOT / "deploy/base/telemetry-collector/collector-local.yaml"
+        ).read_text(),
+    }
+    zone = yaml.safe_load(config["data"]["collector-local.yaml"])
+    assert check_zone_file(zone) == []
+
+    deployment = _object(resources, "Deployment")
+    pod = deployment["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    env = _env(container)
+    assert deployment["spec"]["replicas"] == 1
+    assert deployment["spec"]["strategy"] == {"type": "Recreate"}
+    assert pod["serviceAccountName"] == "telemetry-collector"
+    _security(pod)
+    assert container["image"] == (
+        "${SITE_REGISTRY}/thirdparty/opentelemetry-collector-contrib@"
+        "sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f"
+    )
+    assert container["args"] == [
+        "--config=/etc/otelcol/collector.yaml",
+        "--config=/etc/otelcol/collector-local.yaml",
+    ]
+    assert env["DEPLOYMENT_ENVIRONMENT"] == "tier-a"
+    assert env["DEPLOYMENT_ZONE"] == "local"
+    assert env["TELEMETRY_CLIENT_ID"] == _quoted("SITE_TELEMETRY_CLIENT_ID")
+    assert env["TELEMETRY_TENANT_ID"] == "${SITE_TELEMETRY_TENANT_ID}"
+    assert env["TELEMETRY_LOGS_ENDPOINT"] == "${SITE_TELEMETRY_LOGS_ENDPOINT}"
+    assert env["TELEMETRY_TRACES_ENDPOINT"] == "${SITE_TELEMETRY_TRACES_ENDPOINT}"
+    assert env["TELEMETRY_METRICS_ENDPOINT"] == "${SITE_TELEMETRY_METRICS_ENDPOINT}"
+    assert env["HTTPS_PROXY"] == _quoted("SITE_EGRESS_PROXY")
+    assert env["NO_PROXY"] == _quoted("SITE_EGRESS_NO_PROXY")
+    assert not {
+        "ENABLE_SENSITIVE_DATA",
+        "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+    } & set(env)
+    assert container["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    assert pod["securityContext"] == {
+        "runAsNonRoot": True,
+        "runAsUser": 10001,
+        "runAsGroup": 10001,
+        "fsGroup": 10001,
+        "seccompProfile": {"type": "RuntimeDefault"},
+    }
+    assert container["livenessProbe"]["httpGet"] == {"path": "/", "port": "health"}
+    assert container["readinessProbe"]["httpGet"] == {"path": "/", "port": "health"}
+    assert {
+        source["serviceAccountToken"]["audience"]
+        for source in next(volume for volume in pod["volumes"] if volume["name"] == "token-azure")[
+            "projected"
+        ]["sources"]
+    } == {"api://AzureADTokenExchange"}
+    assert not any(
+        "storageClassName" in resource["spec"]
+        for resource in resources
+        if resource["kind"] == "PersistentVolumeClaim"
+    )
+    assert _object(resources, "Service")["spec"]["ports"] == [
+        {
+            "name": "otlp-http",
+            "port": 4318,
+            "targetPort": "otlp-http",
+            "protocol": "TCP",
+        }
+    ]
+    certificate = _object(resources, "Certificate")["spec"]
+    assert certificate["dnsNames"] == [
+        "telemetry-collector.telemetry-collector.svc",
+        "telemetry-collector.telemetry-collector.svc.cluster.local",
+    ]
+    assert component_root.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [("pre-production", "pre-production"), ("production", "production")],
+)
+def test_telemetry_collector_environment_overlays(environment: str, expected: str) -> None:
+    kustomize = require_tool("kustomize")
+    output = subprocess.run(  # noqa: S404, S603
+        [
+            kustomize,
+            "build",
+            "--load-restrictor",
+            "LoadRestrictionsNone",
+            str(ROOT / "deploy/overlays" / environment / "telemetry-collector"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    resources = [item for item in yaml.safe_load_all(output) if item]
+    deployment = _object(resources, "Deployment")
+    assert _env(deployment["spec"]["template"]["spec"]["containers"][0])[
+        "DEPLOYMENT_ENVIRONMENT"
+    ] == expected
 
 
 def test_callers_and_projected_tokens(rendered: dict[str, list[dict[str, Any]]]) -> None:

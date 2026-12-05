@@ -358,7 +358,7 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     assert set(summary["scan"]) == UNITS
     assert summary["platformPublicKey"] == PUBLIC_KEY
     assert summary["releasePublicKey"] == PUBLIC_KEY
-    assert len(summary["thirdPartySigned"]) == 4
+    assert len(summary["thirdPartySigned"]) == 5
     assert summary["scan"]["workflow-host"] == {
         "CRITICAL": 0,
         "HIGH": 120,
@@ -587,7 +587,9 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
         )
         policies = [doc for doc in yaml.safe_load_all(result.stdout) if doc]
         assert {policy["metadata"]["namespace"] for policy in policies} == (
-            {"boundary-gateway", "model-serving"} if mode == "proxy" else set()
+            {"boundary-gateway", "model-serving", "telemetry-collector"}
+            if mode == "proxy"
+            else set()
         )
     assert any(
         call["tool"] == "cosign"
@@ -712,6 +714,34 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     )
 
 
+def test_collector_third_party_image_is_signed(release_environment: dict[str, Any]) -> None:
+    result = _run_build(release_environment)
+    assert result.returncode == 0, result.stderr + result.stdout
+    release = release_environment["capture"] / "release" / "telemetry-collector"
+    resources = [
+        item
+        for item in yaml.safe_load_all((release / "resources.yaml").read_text(encoding="utf-8"))
+        if item
+    ]
+    deployment = next(item for item in resources if item["kind"] == "Deployment")
+    image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
+    expected = (
+        "${SITE_REGISTRY}/thirdparty/opentelemetry-collector-contrib@"
+        "sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f"
+    )
+    assert image == expected
+    sign_calls = [
+        call["args"][-1]
+        for call in _calls(release_environment)
+        if call["tool"] == "cosign" and call["args"][0] == "sign"
+    ]
+    signed_image = (
+        f"{REGISTRY}/thirdparty/opentelemetry-collector-contrib@"
+        f"{expected.rsplit('@', 1)[1]}"
+    )
+    assert signed_image in sign_calls
+
+
 def test_prepare_release_requires_one_unreleased_marker(
     release_environment: dict[str, Any],
 ) -> None:
@@ -776,7 +806,7 @@ def test_failed_build_step_has_no_summary_and_twelve_images_fit(
         (release_environment["capture"] / "summary.json").read_text(encoding="utf-8")
     )
     assert len(receipt["images"]) == 13
-    assert len(full_summary["thirdPartySigned"]) == 4
+    assert len(full_summary["thirdPartySigned"]) == 5
     assert all(len(line.encode()) < 3500 for line in result.stdout.splitlines())
 
 

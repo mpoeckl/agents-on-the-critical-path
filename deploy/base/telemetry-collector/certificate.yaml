@@ -1,0 +1,17 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: telemetry-collector-tls
+spec:
+  secretName: telemetry-collector-tls
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  dnsNames:
+    - telemetry-collector.telemetry-collector.svc
+    - telemetry-collector.telemetry-collector.svc.cluster.local
+  issuerRef:
+    name: local-ca
+    kind: ClusterIssuer

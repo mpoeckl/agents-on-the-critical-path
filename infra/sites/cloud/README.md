@@ -16,6 +16,13 @@ association let its agent retrieve its settings through the platform Azure
 Monitor private link scope. The optional `dataCollectionEndpointId` parameter
 defaults to empty for adapters that do not use the platform endpoint.
 
+The site stack also reads `telemetryDataCollectionRuleId`,
+`telemetryLogsEndpoint`, `telemetryTracesEndpoint` and
+`telemetryMetricsEndpoint` from `cp-platform`. `/azure site-up` requires all
+four outputs and reports that `/azure platform-up` must be run if one is
+missing. They are passed only to the `telemetry-collector` release
+configuration.
+
 The Bicep stack is `cp-site-<run>`. It adds the `run`, `layer`, `profile` and
 `createdAt` tags to resources that support tags. For resources that do not
 support tags, including role assignments and remote peering resources, their
@@ -320,12 +327,22 @@ firewall for Windows activation, updates and the SQL IaaS Agent extension.
 | `id-cp-gateway-<run>` in workload identity mode, or the supplied gateway application in certificate mode | Azure Service Bus Data Sender for each `l2c-` queue | Individual Service Bus queue |
 | Same gateway identity | Azure Service Bus Data Receiver for each `c2l-` queue | Individual Service Bus queue |
 | `id-cp-gateway-<run>` in workload identity mode | Federated identity for `system:serviceaccount:boundary-gateway:boundary-gateway`, audience `api://AzureADTokenExchange` | Gateway user-assigned identity, only after an issuer URL is supplied |
+| `id-cp-telemetry-<run>` in workload identity mode | Monitoring Metrics Publisher | Platform data collection rule only |
+| `id-cp-telemetry-<run>` in workload identity mode | Federated identity for `system:serviceaccount:telemetry-collector:telemetry-collector`, audience `api://AzureADTokenExchange` | Telemetry user-assigned identity, only after an issuer URL is supplied |
 
 The VM has only the bootstrap identity. Pods cannot use it: first boot must
 block the instance metadata endpoint. The node accepts SSH key authentication
 only, has no public IP, and uses the public key in `node-lock.pub`. Its private
 part was discarded; the key does not provide an operator login path. Key Vault
 and Service Bus assignments never apply to the vault or namespace.
+
+The `telemetry-collector` release receives
+`SITE_TELEMETRY_CLIENT_ID`, `SITE_TELEMETRY_TENANT_ID`,
+`SITE_TELEMETRY_LOGS_ENDPOINT`, `SITE_TELEMETRY_TRACES_ENDPOINT` and
+`SITE_TELEMETRY_METRICS_ENDPOINT`. The client ID is empty in certificate
+identity mode. That mode has no credential for Azure Monitor, so the
+collector cannot export telemetry; telemetry export is available only in
+workload identity mode.
 
 ## Cloud site contract
 

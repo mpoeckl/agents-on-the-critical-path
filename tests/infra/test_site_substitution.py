@@ -40,6 +40,7 @@ SPECIAL = {
     "SITE_NODE_POOL_LABELS_GPU_VALUE": "1",
     "SITE_EGRESS_PROXY": "",
     "SITE_EGRESS_NO_PROXY": "",
+    "SITE_TELEMETRY_CLIENT_ID": "",
 }
 
 
@@ -113,5 +114,6 @@ def test_site_values_keep_their_types_after_substitution(kustomize: str, source:
 
 def test_every_site_source_is_checked() -> None:
     assert "deploy/overlays/cloud/boundary-gateway" in SOURCES
+    assert "deploy/overlays/cloud/telemetry-collector" in SOURCES
     assert "deploy/overlays/production/decision-service" in SOURCES
     assert "deploy/platform/sites/cloud/egress/proxy" in SOURCES

@@ -105,14 +105,25 @@ one-hour tokens with their destination's audience; receiving services project
 an API server token and cluster CA for TokenReview and map only the documented
 callers, including the Tier A test identity. The boundary gateway projects an
 Azure token for workload identity and mounts the optional certificate for
-certificate mode. Only that gateway receives the site exchange namespace,
-identity mode, tenant and client IDs and proxy settings.
+certificate mode. The telemetry collector projects its own Azure token.
+Only the boundary gateway receives the site exchange namespace; each workload
+receives only its own identity, tenant and client IDs and proxy settings.
 
 Release configuration is generated from the existing `base/config/` components
 as content-hashed ConfigMaps, with Flux substitution disabled. Units mount
 their required files read-only, including nested prompt and model profile
-directories. the image retains telemetry configuration. Local telemetry export is disabled
-in the current overlays. User token configuration, ledger verification and
+directories. The image retains telemetry configuration. Each HTTP service
+exports only to the local `telemetry-collector` using the standard
+`OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_CERTIFICATE` settings
+documented in the
+[OpenTelemetry SDK OTLP exporter configuration](https://opentelemetry.io/docs/languages/sdk-configuration/otlp-exporter/).
+The certificate path is `/var/run/tls/ca.crt`, mounted from the service's
+cert-manager Secret. The collector applies the generated field allowlist,
+buffers exports on a persistent volume and authenticates to Azure Monitor with
+its projected workload identity token. The evaluation runner, local data
+provisioning jobs and Tier A test workloads use batch or test entrypoints and
+do not initialise the HTTP service telemetry layer, so they do not export
+signals or receive collector network access. User token configuration, ledger verification and
 audit export settings are not configured in these overlays.
 
 | Unit | Configuration folders |
@@ -124,6 +135,7 @@ audit export settings are not configured in these overlays.
 | `action-executor` | `decision-types` |
 | `boundary-gateway` | `exchange`, `release-contracts` |
 | `evaluation-runner` | `agents` and `agents/prompts`, `decision-types`, `exchange`, `models` and `models/profiles`, `rule-sets`, `tools`, `workflows` |
+| `telemetry-collector` | Generated telemetry allowlist and local exporter configuration |
 
 The model-serving overlay supplies the local Tier A vLLM endpoints. The
 model-fetch job uses the site's HTTP and HTTPS proxy and bypass list; empty

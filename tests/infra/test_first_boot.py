@@ -457,6 +457,7 @@ def test_site_secrets_create_and_resume_without_regenerating(
         "local-data",
         "tier-a-tests",
         "release-check",
+        "telemetry-collector",
     }
     for namespace in expected_namespaces:
         pull = json.loads((state / f"{namespace}_registry-pull").read_text())["data"]

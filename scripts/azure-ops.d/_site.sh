@@ -68,10 +68,41 @@ site_load_platform_values() {
       site_string_output "$data_collection_endpoint_output"
     )" || return 1
   elif [ "$SITE_PHASE" = "sweep stale runs" ]; then
-    echo "Platform output telemetryDataCollectionEndpointId is missing."
+    echo "Platform output telemetryDataCollectionEndpointId is missing. Run /azure platform-up."
     return 1
   else
     CP_DATA_COLLECTION_ENDPOINT_ID=""
+  fi
+  if [ "$SITE_PHASE" = "sweep stale runs" ]; then
+    CP_TELEMETRY_DATA_COLLECTION_RULE_ID="$(
+      site_required_output cp-platform "$RG_PLATFORM" telemetryDataCollectionRuleId
+    )" || {
+      echo "Platform output telemetryDataCollectionRuleId is missing. Run /azure platform-up."
+      return 1
+    }
+    CP_TELEMETRY_LOGS_ENDPOINT="$(
+      site_required_output cp-platform "$RG_PLATFORM" telemetryLogsEndpoint
+    )" || {
+      echo "Platform output telemetryLogsEndpoint is missing. Run /azure platform-up."
+      return 1
+    }
+    CP_TELEMETRY_TRACES_ENDPOINT="$(
+      site_required_output cp-platform "$RG_PLATFORM" telemetryTracesEndpoint
+    )" || {
+      echo "Platform output telemetryTracesEndpoint is missing. Run /azure platform-up."
+      return 1
+    }
+    CP_TELEMETRY_METRICS_ENDPOINT="$(
+      site_required_output cp-platform "$RG_PLATFORM" telemetryMetricsEndpoint
+    )" || {
+      echo "Platform output telemetryMetricsEndpoint is missing. Run /azure platform-up."
+      return 1
+    }
+  else
+    CP_TELEMETRY_DATA_COLLECTION_RULE_ID=""
+    CP_TELEMETRY_LOGS_ENDPOINT=""
+    CP_TELEMETRY_TRACES_ENDPOINT=""
+    CP_TELEMETRY_METRICS_ENDPOINT=""
   fi
   CP_SERVICE_BUS_HOST="$(site_required_output cp-platform "$RG_PLATFORM" serviceBusHost)" || return 1
   CP_REGISTRY_DATA_HOST="$(site_required_output cp-platform "$RG_PLATFORM" registryDataHost)" || return 1
@@ -87,6 +118,8 @@ site_load_platform_values() {
   export CP_PLATFORM_VNET_ID CP_RESOLVER_INBOUND_IP CP_PRIVATE_ENDPOINT_PREFIX
   export CP_KEY_VAULT_ID CP_KEY_VAULT_NAME CP_LOG_ANALYTICS_WORKSPACE_ID
   export CP_DATA_COLLECTION_ENDPOINT_ID
+  export CP_TELEMETRY_DATA_COLLECTION_RULE_ID CP_TELEMETRY_LOGS_ENDPOINT
+  export CP_TELEMETRY_TRACES_ENDPOINT CP_TELEMETRY_METRICS_ENDPOINT
   export CP_SERVICE_BUS_HOST CP_QUEUE_IDS CP_REGISTRY_ID CP_REGISTRY_LOGIN_SERVER
   export CP_REGISTRY_DATA_HOST CP_PULL_TOKEN_NAME CP_CLOUD_VNET_ID
   if [ "${SITE_WHATIF_PROFILE:-}" = fidelity ]; then
