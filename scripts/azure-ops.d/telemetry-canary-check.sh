@@ -17,6 +17,7 @@ TELEMETRY_WORKSPACE=""
 TELEMETRY_PROM_ENDPOINT=""
 TELEMETRY_ROLE_PRINCIPAL=""
 TELEMETRY_ROLE_SCOPE=""
+TELEMETRY_ROLE_STARTED=false
 TELEMETRY_NAMES="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/collector-names.json"
 TELEMETRY_ALLOWLIST="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/allowlist.yaml"
 
@@ -29,7 +30,7 @@ telemetry_add_result() {
 telemetry_on_exit() {
   local status=$? id
   trap - EXIT
-  if [ -z "$TELEMETRY_ROLE_ASSIGNMENT" ] &&
+  if [ "$TELEMETRY_ROLE_STARTED" = true ] && [ -z "$TELEMETRY_ROLE_ASSIGNMENT" ] &&
     [ -n "$TELEMETRY_ROLE_PRINCIPAL" ] && [ -n "$TELEMETRY_ROLE_SCOPE" ]; then
     while IFS= read -r id; do
       [ -n "$id" ] || continue
@@ -435,18 +436,18 @@ main() {
 
   principal="$(az account show --query user.name -o tsv --only-show-errors)" || return 1
   principal_id="$(az ad sp show --id "$principal" --query id -o tsv --only-show-errors)" || return 1
-  TELEMETRY_ROLE_PRINCIPAL="$principal_id"
   TELEMETRY_ROLE_SCOPE="$(jq -r '.' <<<"$TELEMETRY_WORKSPACE")"
   existing_assignment="$(az role assignment list --scope "$TELEMETRY_ROLE_SCOPE" \
     --assignee "$principal_id" -o json --only-show-errors 2>/dev/null |
     jq -r '.[] | select(.roleDefinitionName == "Monitoring Data Reader") | .id' | head -n 1)"
   if [ -n "$existing_assignment" ]; then
-    TELEMETRY_ROLE_PRINCIPAL=""
     TELEMETRY_ROLE_SCOPE=""
   else
     assignment="$(az role assignment create --assignee-object-id "$principal_id" \
       --assignee-principal-type ServicePrincipal --role "Monitoring Data Reader" \
       --scope "$TELEMETRY_WORKSPACE" -o json --only-show-errors)" || return 1
+    TELEMETRY_ROLE_STARTED=true
+    TELEMETRY_ROLE_PRINCIPAL="$principal_id"
     TELEMETRY_ROLE_ASSIGNMENT="$(jq -er '.id | strings | select(length > 0)' \
       <<<"$assignment")" || return 1
   fi
