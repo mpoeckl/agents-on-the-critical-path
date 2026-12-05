@@ -22,6 +22,7 @@ DOWN = ROOT / "scripts/azure-ops.d/site-down.sh"
 SWEEP = ROOT / "scripts/azure-ops.d/sweep.sh"
 RUN = "r1a2b3c"
 SITE_VARIABLES = {
+    "SITE_QUOTE",
     "SITE_NODE_POOL_LABELS_SYSTEM_KEY",
     "SITE_NODE_POOL_LABELS_SYSTEM_VALUE",
     "SITE_NODE_POOL_LABELS_APP_KEY",
@@ -112,6 +113,7 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "gatewayTenantId",
         "oidcIssuerUrl",
         "configureCluster",
+        "releasesSuspended",
         "release",
         "extraNamespaceVariables",
         "fluxExtensionVersion",
@@ -120,6 +122,7 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "tags",
     }
     assert expected_parameters <= set(template["parameters"])
+    assert template["parameters"]["releasesSuspended"]["defaultValue"] is False
     assert template["parameters"]["customData"]["type"] == "securestring"
     assert template["parameters"]["vpnSharedKey"]["type"] == "securestring"
     assert template["parameters"]["sqlAdminPassword"]["type"] == "securestring"
@@ -260,6 +263,30 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     assert "https://model-embedding.model-serving.svc.cluster.local:8443/v1" in main
 
 
+@pytest.mark.parametrize(
+    ("parameter_file", "suspended"),
+    [
+        ("test.bicepparam", "true"),
+        ("gpu.bicepparam", "true"),
+        ("fidelity.bicepparam", "true"),
+    ],
+)
+def test_cloud_site_profiles_pass_release_suspension(
+    bicep: str, parameter_file: str, suspended: str
+) -> None:
+    result = json.loads(
+        build(
+            bicep,
+            "build-params",
+            str(CLOUD / parameter_file),
+            "--stdout",
+            env=os.environ | {"CP_RELEASES_SUSPENDED": suspended},
+        )
+    )
+    parameters = json.loads(result["parametersJson"])["parameters"]
+    assert parameters["releasesSuspended"]["value"] is True
+
+
 def test_node_template_renders_server_and_agent_settings(bicep: str) -> None:
     template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "modules/node.bicep")))
     assert template["parameters"]["customData"]["type"] == "securestring"
@@ -271,7 +298,13 @@ def test_node_template_renders_server_and_agent_settings(bicep: str) -> None:
     assert "parameters('role')" in template["variables"]["nodeSuffix"]
     assert "parameters('pool')" in template["variables"]["nodeSuffix"]
     assert "parameters('index')" in template["variables"]["nodeSuffix"]
-    assert vm["properties"]["osProfile"]["customData"] == "[base64(variables('nodeCustomData'))]"
+    # An existing machine keeps the custom data it was created with; Azure refuses a change.
+    assert template["parameters"]["existingNodeNames"]["type"] == "array"
+    assert template["parameters"]["existingNodeNames"]["defaultValue"] == []
+    assert vm["properties"]["osProfile"]["customData"] == (
+        "[if(contains(parameters('existingNodeNames'), variables('nodeName')), null(), "
+        "base64(variables('nodeCustomData')))]"
+    )
     assert vm["properties"]["securityProfile"]["securityType"] == "TrustedLaunch"
     assert vm["properties"]["diagnosticsProfile"]["bootDiagnostics"]["enabled"] is True
     assert {item["marker"] for item in template["variables"]["settings"]} == set(
@@ -718,9 +751,21 @@ case "$1 $2 $3" in
       outputs.suffix.value) echo '"abcd1234"' ;;
       outputs.pullTokenName.value) echo '"registry-pull"' ;;
       outputs.cloudVnetId.value) printf '"%s"\\n' "$AZ_CLOUD_VNET_ID" ;;
-      outputs.clusterConfigurationApplied.value) echo "${AZ_SITE_CONFIGURED:-false}" ;;
-      outputs.identityMode.value) printf '"%s"\\n' "${AZ_SITE_IDENTITY_MODE:-workload-identity}" ;;
-      outputs.oidcIssuerUrl.value) echo '"${AZ_SITE_ISSUER:-https://issuer.test}"' ;;
+      outputs.clusterConfigurationApplied.value)
+        [ -n "${AZ_SITE_NO_OUTPUTS:-}" ] || echo "${AZ_SITE_CONFIGURED:-false}"
+        ;;
+      outputs.identityMode.value)
+        [ -n "${AZ_SITE_NO_OUTPUTS:-}" ] ||
+          printf '"%s"\\n' "${AZ_SITE_IDENTITY_MODE:-workload-identity}"
+        ;;
+      outputs.oidcIssuerUrl.value)
+        [ -n "${AZ_SITE_NO_OUTPUTS:-}" ] || echo '"${AZ_SITE_ISSUER:-https://issuer.test}"'
+        ;;
+      parameters.configureCluster.value) echo "${AZ_SITE_CONFIGURED:-false}" ;;
+      parameters.identityMode.value)
+        printf '"%s"\\n' "${AZ_SITE_IDENTITY_MODE:-workload-identity}"
+        ;;
+      parameters.oidcIssuerUrl.value) echo '"https://issuer-parameter.test"' ;;
       outputs.clusterName.value)
         printf '"arc-%s-%s"\\n' "${CP_NAME_PREFIX:-cp}" "${AZ_RUN:-r1a2b3c}"
         ;;
@@ -766,6 +811,7 @@ case "$1 $2 $3" in
     printf '%s\\n' "$AZ_FLUX_CONFIGURATIONS"
     ;;
   "vm boot-diagnostics get-boot-log") echo 'first-boot: ready' ;;
+  "vm list "*) printf '%s\\n' "${AZ_EXISTING_VMS:-[]}" ;;
   resource\\ list\\ *)
     if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
       echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
@@ -782,10 +828,14 @@ esac
     bicep = tmp_path / "bicep"
     bicep.write_text(
         """#!/usr/bin/env bash
-printf 'build-params:%s:%s:' "${CP_CONFIGURE_CLUSTER:-}" "${CP_OIDC_ISSUER_URL:-}" >> "$AZ_LOG"
-printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$AZ_LOG"
-    printf 'data-collection-endpoint:%s\\n' "${CP_DATA_COLLECTION_ENDPOINT_ID:-}" >> "$AZ_LOG"
-    case "$2" in
+    if [ -n "${AZ_EXISTING_NODES_COPY:-}" ]; then
+      printf '%s' "${CP_EXISTING_NODE_NAMES:-}" > "$AZ_EXISTING_NODES_COPY"
+    fi
+    printf 'build-params:%s:%s:%s:' \\
+      "${CP_CONFIGURE_CLUSTER:-}" "${CP_OIDC_ISSUER_URL:-}" \\
+      "${CP_RELEASES_SUSPENDED:-}" >> "$AZ_LOG"
+    printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$AZ_LOG"
+case "$2" in
   *fidelity.bicepparam) params='{"profile":"fidelity"}' ;;
   *gpu.bicepparam) params='{"profile":"gpu"}' ;;
   *) params='{"profile":"lean"}' ;;
@@ -936,8 +986,8 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     assert next(i for i, line in enumerate(lines) if line.startswith("stack group list")) < next(
         i for i, line in enumerate(lines) if line.startswith("stack group show")
     )
-    assert lines.index("build-params:false::{}") < lines.index(
-        "build-params:false:https://issuer.test:{}"
+    assert lines.index("build-params:false::false:{}") < lines.index(
+        "build-params:false:https://issuer.test:false:{}"
     )
     renderer_output = Path(env["CP_FIRST_BOOT_RENDERER"]).with_name("renderer.env")
     rendered = renderer_output.read_text(encoding="utf-8").splitlines()
@@ -999,6 +1049,61 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, re.IGNORECASE)
 
 
+def test_existing_nodes_keep_their_custom_data() -> None:
+    main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    assert "param existingNodeNames array = []" in main
+    assert main.count("    existingNodeNames: existingNodeNames\n") == 2
+    for name in ("test", "gpu", "fidelity"):
+        parameters = (CLOUD / f"{name}.bicepparam").read_text(encoding="utf-8")
+        assert (
+            "param existingNodeNames = "
+            "json(readEnvironmentVariable('CP_EXISTING_NODE_NAMES', '[]'))"
+        ) in parameters
+    link_loss = (ROOT / "scripts/azure-ops.d/link-loss-check.sh").read_text(encoding="utf-8")
+    assert 'CP_EXISTING_NODE_NAMES="$(site_existing_node_names)"' in link_loss
+
+
+def test_site_up_passes_custom_data_for_new_nodes(
+    fake_az: tuple[dict[str, str], Path],
+    tmp_path: Path,
+) -> None:
+    env, log = fake_az
+    copy = tmp_path / "existing-nodes"
+    env["AZ_EXISTING_NODES_COPY"] = str(copy)
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(copy.read_text(encoding="utf-8")) == []
+    assert "keep the first-boot document" not in result.stdout
+    assert (
+        f"vm list --resource-group rg-site --query [?starts_with(name, 'vm-cp-site-{RUN}-')].name"
+        in log.read_text(encoding="utf-8")
+    )
+
+
+def test_site_up_leaves_out_custom_data_for_existing_nodes(
+    fake_az: tuple[dict[str, str], Path],
+    tmp_path: Path,
+) -> None:
+    env, _ = fake_az
+    copy = tmp_path / "existing-nodes"
+    env["AZ_EXISTING_NODES_COPY"] = str(copy)
+    # Azure refuses to change the custom data of an existing machine, so a later deployment
+    # of the run leaves it out and the machine keeps the document it was created with.
+    env["AZ_EXISTING_VMS"] = json.dumps([f"vm-cp-site-{RUN}-0"])
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(copy.read_text(encoding="utf-8")) == [f"vm-cp-site-{RUN}-0"]
+    assert "Existing node machines keep the first-boot document they were created with." in (
+        result.stdout
+    )
+
+    # A machine list that cannot be read counts as empty.
+    env["AZ_EXISTING_VMS"] = "{}"
+    unreadable = run_command(UP, env, RUN)
+    assert unreadable.returncode == 0, unreadable.stdout + unreadable.stderr
+    assert json.loads(copy.read_text(encoding="utf-8")) == []
+
+
 def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
     fake_az: tuple[dict[str, str], Path],
     tmp_path: Path,
@@ -1030,8 +1135,106 @@ def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
     env.pop("AZ_CREATE_FAIL")
     with_release = run_command(UP, env, RUN, "abcdef0-1")
     assert with_release.returncode == 0, with_release.stdout + with_release.stderr
-    assert "build-params:true:https://issuer.test:" in log.read_text(encoding="utf-8")
+    release_parameters = [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.startswith("build-params:true:")
+    ]
+    assert len(release_parameters) == 2
+    assert ":true:" in release_parameters[0]
+    assert ":false:" in release_parameters[1]
     assert "| Flux | Compliant |" in with_release.stdout
+
+
+def test_site_up_orders_suspended_platform_and_resumed_release_updates(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = fake_az
+    env["AZ_PLATFORM_STATE"] = "succeeded"
+    env["AZ_CLOUD_STATE"] = "succeeded"
+    release_stub = tmp_path / "release-summary.sh"
+    release_stub.write_text(
+        """cp_release_summary() {
+  printf '%s\\n' '{"platformRepository":"oci://registry/releases/platform","releaseRepository":"oci://registry/releases/local-zone","platformArtefact":{"tag":"v1"},"releaseArtefact":{"tag":"v1"},"platformPublicKey":"platform-key","releasePublicKey":"release-key"}'
+}
+""",
+        encoding="utf-8",
+    )
+    env["BASH_ENV"] = str(release_stub)
+
+    result = run_command(UP, env, RUN, "abcdef0-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    events = [
+        "parameters"
+        if line.startswith("build-params:")
+        else "stack"
+        if line.startswith("stack group create")
+        else "flux"
+        if line.startswith("k8s-configuration flux list")
+        else None
+        for line in lines
+    ]
+    assert [event for event in events if event is not None] == [
+        "parameters",
+        "stack",
+        "parameters",
+        "stack",
+        "flux",
+        "parameters",
+        "stack",
+        "flux",
+    ]
+    parameters = [line for line in lines if line.startswith("build-params:")]
+    assert parameters[1].startswith("build-params:true:https://issuer.test:true:")
+    assert parameters[2].startswith("build-params:true:https://issuer.test:false:")
+    for phase in ("phase two (platform)", "Flux platform", "phase two (releases)", "Flux"):
+        assert f"| {phase} |" in result.stdout
+
+
+def test_site_up_does_not_resume_releases_when_platform_wait_fails(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, log = fake_az
+    env["AZ_PLATFORM_STATE"] = "succeeded"
+    env["AZ_CLOUD_STATE"] = "succeeded"
+    env["AZ_FLUX_CONFIGURATIONS"] = json.dumps(
+        [
+            {
+                "name": "platform",
+                "complianceState": "Non-Compliant",
+                "statuses": [
+                    {
+                        "kind": "OCIRepository",
+                        "statusConditions": [{"reason": "VerificationError"}],
+                    }
+                ],
+            }
+        ]
+    )
+    env["SITE_VERIFICATION_GRACE"] = "0"
+    release_stub = tmp_path / "release-summary.sh"
+    release_stub.write_text(
+        """cp_release_summary() {
+  printf '%s\\n' '{"platformRepository":"oci://registry/releases/platform","releaseRepository":"oci://registry/releases/local-zone","platformArtefact":{"tag":"v1"},"releaseArtefact":{"tag":"v1"},"platformPublicKey":"platform-key","releasePublicKey":"release-key"}'
+}
+""",
+        encoding="utf-8",
+    )
+    env["BASH_ENV"] = str(release_stub)
+
+    result = run_command(UP, env, RUN, "abcdef0-1")
+    assert result.returncode == 1
+    assert "Failed phase: wait for Flux platform compliance" in result.stdout
+    assert "wait ended early" in result.stdout
+    release_parameters = [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.startswith("build-params:true:")
+    ]
+    assert len(release_parameters) == 1
+    assert ":true:" in release_parameters[0]
 
 
 def test_site_down_orders_configuration_cluster_and_stack_cleanup(
@@ -1053,6 +1256,48 @@ def test_site_down_orders_configuration_cluster_and_stack_cleanup(
         index for index, line in enumerate(commands) if line.startswith("stack group delete")
     )
     assert update < cluster_delete < stack_delete
+
+
+def test_site_down_reads_a_failed_stack_from_its_parameters(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    # A failed deployment leaves the stack without outputs; the parameters of that deployment
+    # still hold the identity mode, the issuer and whether the configuration was applied.
+    env["AZ_SITE_NO_OUTPUTS"] = "1"
+    env["AZ_SITE_STATE"] = "Failed"
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8").splitlines()
+    assert any("--query parameters.identityMode.value" in line for line in commands)
+    assert "build-params:false:https://issuer-parameter.test:false:{}" in commands
+    update = next(
+        index for index, line in enumerate(commands) if line.startswith("stack group create")
+    )
+    cluster_delete = next(
+        index for index, line in enumerate(commands) if line.startswith("resource delete --ids")
+    )
+    stack_delete = next(
+        index for index, line in enumerate(commands) if line.startswith("stack group delete")
+    )
+    assert update < cluster_delete < stack_delete
+
+
+def test_site_down_continues_when_the_configuration_update_fails(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    env["AZ_CREATE_FAIL"] = "1"
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "The cluster configuration could not be removed first" in result.stdout
+    commands = log.read_text(encoding="utf-8")
+    assert "resource delete --ids" in commands
+    assert "stack group delete" in commands
 
 
 def test_site_down_fails_when_a_tagged_resource_remains(
