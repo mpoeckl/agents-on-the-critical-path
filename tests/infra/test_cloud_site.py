@@ -285,7 +285,13 @@ def test_node_template_renders_server_and_agent_settings(bicep: str) -> None:
     assert "parameters('role')" in template["variables"]["nodeSuffix"]
     assert "parameters('pool')" in template["variables"]["nodeSuffix"]
     assert "parameters('index')" in template["variables"]["nodeSuffix"]
-    assert vm["properties"]["osProfile"]["customData"] == "[base64(variables('nodeCustomData'))]"
+    # An existing machine keeps the custom data it was created with; Azure refuses a change.
+    assert template["parameters"]["existingNodeNames"]["type"] == "array"
+    assert template["parameters"]["existingNodeNames"]["defaultValue"] == []
+    assert vm["properties"]["osProfile"]["customData"] == (
+        "[if(contains(parameters('existingNodeNames'), variables('nodeName')), null(), "
+        "base64(variables('nodeCustomData')))]"
+    )
     assert vm["properties"]["securityProfile"]["securityType"] == "TrustedLaunch"
     assert vm["properties"]["diagnosticsProfile"]["bootDiagnostics"]["enabled"] is True
     assert {item["marker"] for item in template["variables"]["settings"]} == set(
@@ -775,6 +781,7 @@ case "$1 $2 $3" in
     printf '%s\\n' "$AZ_FLUX_CONFIGURATIONS"
     ;;
   "vm boot-diagnostics get-boot-log") echo 'first-boot: ready' ;;
+  "vm list "*) printf '%s\\n' "${AZ_EXISTING_VMS:-[]}" ;;
   resource\\ list\\ *)
     if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
       echo "ERROR: you cannot use '--tag' with '--resource-group'" >&2
@@ -791,6 +798,9 @@ esac
     bicep = tmp_path / "bicep"
     bicep.write_text(
         """#!/usr/bin/env bash
+    if [ -n "${AZ_EXISTING_NODES_COPY:-}" ]; then
+      printf '%s' "${CP_EXISTING_NODE_NAMES:-}" > "$AZ_EXISTING_NODES_COPY"
+    fi
     printf 'build-params:%s:%s:%s:' \\
       "${CP_CONFIGURE_CLUSTER:-}" "${CP_OIDC_ISSUER_URL:-}" \\
       "${CP_RELEASES_SUSPENDED:-}" >> "$AZ_LOG"
@@ -987,6 +997,61 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
     assert "| phase one (infrastructure) | Succeeded |" in result.stdout
     assert "| Arc connection | Connected |" in result.stdout
     assert not re.search(r"\b[0-9a-f]{8}-[0-9a-f-]{27}\b", result.stdout, re.IGNORECASE)
+
+
+def test_existing_nodes_keep_their_custom_data() -> None:
+    main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    assert "param existingNodeNames array = []" in main
+    assert main.count("    existingNodeNames: existingNodeNames\n") == 2
+    for name in ("test", "gpu", "fidelity"):
+        parameters = (CLOUD / f"{name}.bicepparam").read_text(encoding="utf-8")
+        assert (
+            "param existingNodeNames = "
+            "json(readEnvironmentVariable('CP_EXISTING_NODE_NAMES', '[]'))"
+        ) in parameters
+    link_loss = (ROOT / "scripts/azure-ops.d/link-loss-check.sh").read_text(encoding="utf-8")
+    assert 'CP_EXISTING_NODE_NAMES="$(site_existing_node_names)"' in link_loss
+
+
+def test_site_up_passes_custom_data_for_new_nodes(
+    fake_az: tuple[dict[str, str], Path],
+    tmp_path: Path,
+) -> None:
+    env, log = fake_az
+    copy = tmp_path / "existing-nodes"
+    env["AZ_EXISTING_NODES_COPY"] = str(copy)
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(copy.read_text(encoding="utf-8")) == []
+    assert "keep the first-boot document" not in result.stdout
+    assert (
+        f"vm list --resource-group rg-site --query [?starts_with(name, 'vm-cp-site-{RUN}-')].name"
+        in log.read_text(encoding="utf-8")
+    )
+
+
+def test_site_up_leaves_out_custom_data_for_existing_nodes(
+    fake_az: tuple[dict[str, str], Path],
+    tmp_path: Path,
+) -> None:
+    env, _ = fake_az
+    copy = tmp_path / "existing-nodes"
+    env["AZ_EXISTING_NODES_COPY"] = str(copy)
+    # Azure refuses to change the custom data of an existing machine, so a later deployment
+    # of the run leaves it out and the machine keeps the document it was created with.
+    env["AZ_EXISTING_VMS"] = json.dumps([f"vm-cp-site-{RUN}-0"])
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(copy.read_text(encoding="utf-8")) == [f"vm-cp-site-{RUN}-0"]
+    assert "Existing node machines keep the first-boot document they were created with." in (
+        result.stdout
+    )
+
+    # A machine list that cannot be read counts as empty.
+    env["AZ_EXISTING_VMS"] = "{}"
+    unreadable = run_command(UP, env, RUN)
+    assert unreadable.returncode == 0, unreadable.stdout + unreadable.stderr
+    assert json.loads(copy.read_text(encoding="utf-8")) == []
 
 
 def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
