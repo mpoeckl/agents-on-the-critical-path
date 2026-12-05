@@ -29,6 +29,53 @@ platform_output() {
   jq -cer 'if type == "string" then select(length > 0) elif type == "object" then select(length > 0) | tojson else empty end' <<<"$value"
 }
 
+telemetry_collector_image() {
+  python3 - infra/bom.yaml "$CP_REGISTRY_LOGIN_SERVER" <<'PY'
+import re
+import sys
+
+try:
+    path, registry = sys.argv[1:]
+    if not re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]+)?", registry):
+        raise ValueError()
+    lines = open(path, encoding="utf-8").read().splitlines()
+    start = lines.index("thirdParty:") + 1
+    entries = []
+    entry = None
+    for line in lines[start:]:
+        if line.lstrip().startswith("#"):
+            continue
+        if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*:", line):
+            break
+        if line.startswith("  - name: "):
+            entry = {"name": line[10:]}
+            entries.append(entry)
+        elif re.fullmatch(r"      - tier-[0abc]", line):
+            continue
+        else:
+            match = re.fullmatch(r"    ([A-Za-z]+): ?(.*)", line)
+            if not match or entry is None or match[1] in entry:
+                raise ValueError()
+            entry[match[1]] = match[2]
+    matches = [
+        entry
+        for entry in entries
+        if entry.get("mirror") == "thirdparty/opentelemetry-collector-contrib"
+    ]
+    if len(matches) != 1:
+        raise ValueError()
+    mirror, digest = matches[0]["mirror"], matches[0]["digest"]
+    if not re.fullmatch(r"thirdparty/[a-z0-9][a-z0-9._/-]*", mirror):
+        raise ValueError()
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError()
+    print(f"{registry}/{mirror}@{digest}")
+except (OSError, ValueError, KeyError):
+    print("Invalid telemetry collector bill of materials entry.", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
 deploy_stack() {
   local parameters_file="$1"
   bicep build-params infra/cloud-zone/test.bicepparam --stdout |
@@ -126,13 +173,21 @@ main() {
     echo "Platform output logAnalyticsWorkspaceId is empty."
     return 1
   }
-  CP_SERVICE_BUS_HOST="$(platform_output serviceBusHost)" &&
-    CP_QUEUE_IDS="$(platform_output queueIds)" &&
-    CP_REGISTRY_ID="$(platform_output registryId)" &&
-    CP_REGISTRY_LOGIN_SERVER="$(platform_output registryLoginServer)" || {
+  if ! CP_SERVICE_BUS_HOST="$(platform_output serviceBusHost)" ||
+    ! CP_QUEUE_IDS="$(platform_output queueIds)" ||
+    ! CP_REGISTRY_ID="$(platform_output registryId)" ||
+    ! CP_REGISTRY_LOGIN_SERVER="$(platform_output registryLoginServer)"; then
     echo "The platform Service Bus and registry outputs are missing. Run /azure platform-up first."
     return 1
-  }
+  fi
+  if ! CP_TELEMETRY_DATA_COLLECTION_RULE_ID="$(platform_output telemetryDataCollectionRuleId)" ||
+    ! CP_TELEMETRY_TRACES_ENDPOINT="$(platform_output telemetryTracesEndpoint)" ||
+    ! CP_TELEMETRY_LOGS_ENDPOINT="$(platform_output telemetryLogsEndpoint)" ||
+    ! CP_TELEMETRY_METRICS_ENDPOINT="$(platform_output telemetryMetricsEndpoint)"; then
+    echo "The platform telemetry outputs are missing. Run /azure platform-up first."
+    return 1
+  fi
+  CP_TELEMETRY_COLLECTOR_IMAGE="$(telemetry_collector_image)" || return 1
   jq -e 'type == "object" and length > 0 and all(.[]; type == "string" and length > 0)' \
     <<<"$CP_QUEUE_IDS" >/dev/null || {
     echo "The platform queue outputs are invalid. Run /azure platform-up first."
@@ -140,6 +195,8 @@ main() {
   }
   CP_QUEUE_IDS="$(jq -c . <<<"$CP_QUEUE_IDS")"
   export CP_SERVICE_BUS_HOST CP_QUEUE_IDS CP_REGISTRY_ID CP_REGISTRY_LOGIN_SERVER
+  export CP_TELEMETRY_DATA_COLLECTION_RULE_ID CP_TELEMETRY_COLLECTOR_IMAGE
+  export CP_TELEMETRY_TRACES_ENDPOINT CP_TELEMETRY_LOGS_ENDPOINT CP_TELEMETRY_METRICS_ENDPOINT
   export CP_PLATFORM_VNET_ID CP_RESOLVER_INBOUND_IP CP_PRIVATE_DNS_ZONE_IDS
   export CP_LOG_ANALYTICS_WORKSPACE_ID
   zones="$(jq -er 'select(type == "object")' <<<"$CP_PRIVATE_DNS_ZONE_IDS")" || {
