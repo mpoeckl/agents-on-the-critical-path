@@ -434,8 +434,16 @@ def test_model_settings_are_substituted_from_the_site_contract(
     gateway = _object(rendered["tool-gateway"], "Deployment")
     workflow_env = _env(workflow["spec"]["template"]["spec"]["containers"][0])
     gateway_env = _env(gateway["spec"]["template"]["spec"]["containers"][0])
-    assert workflow_env["MODEL_ENDPOINT_REASONING"] == "${SITE_MODEL_ENDPOINTS_REASONING}"
-    assert gateway_env["MODEL_ENDPOINT_EMBEDDING"] == "${SITE_MODEL_ENDPOINTS_EMBEDDING}"
+    for env in (workflow_env, gateway_env):
+        assert env["MODEL_ENDPOINT_REASONING"] == "${SITE_MODEL_ENDPOINTS_REASONING}"
+        assert env["MODEL_ENDPOINT_EMBEDDING"] == "${SITE_MODEL_ENDPOINTS_EMBEDDING}"
+    # Both units load every role of the environment's role file, which fails when the endpoint
+    # setting of any role is missing, not only that of the role the unit calls.
+    for environment in ("tier-a", "pre-production", "production"):
+        roles = (ROOT / f"config/models/local-{environment}.yaml").read_text(encoding="utf-8")
+        settings = set(re.findall(r"\$\{(MODEL_ENDPOINT_[A-Z]+)\}", roles))
+        assert settings
+        assert settings <= set(workflow_env) and settings <= set(gateway_env)
     assert (
         workflow_env["MODEL_CA_FILE"]
         == gateway_env["MODEL_CA_FILE"]

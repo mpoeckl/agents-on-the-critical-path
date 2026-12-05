@@ -101,8 +101,12 @@ spec:
           value: /var/run/secrets/tokens/model-serving/token
         - name: MODEL_CA_FILE
           value: /var/run/trust/ca-bundle.pem
+        # The model role file of the environment names the endpoint setting of every role, and
+        # the unit loads all roles, so it receives every endpoint, not only the one it calls.
         - name: MODEL_ENDPOINT_EMBEDDING
           value: ${SITE_MODEL_ENDPOINTS_EMBEDDING}
+        - name: MODEL_ENDPOINT_REASONING
+          value: ${SITE_MODEL_ENDPOINTS_REASONING}
         - name: SERVICE_TOKEN_AUDIENCE
           value: tool-gateway
         - name: SERVICE_ACCOUNT_UNITS
