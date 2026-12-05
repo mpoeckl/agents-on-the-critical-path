@@ -72,6 +72,8 @@ param nodeImage {
 @secure()
 @description('Cloud-init document used for the node first boot.')
 param customData string
+@description('Names of node machines that already exist; they keep the custom data they were created with.')
+param existingNodeNames array = []
 @allowed([
   'workload-identity'
   'certificate'
@@ -268,6 +270,7 @@ module node 'modules/node.bicep' = {
     egressNoProxy: checkedProfile == 'fidelity' ? join(siteEgress.noProxy, ',') : ''
     joinSecretName: joinSecretName
     customData: customData
+    existingNodeNames: existingNodeNames
     tags: siteTags
   }
   dependsOn: [
@@ -297,6 +300,7 @@ module agentNodes 'modules/node.bicep' = [for spec in agentNodeSpecs: {
     egressNoProxy: checkedProfile == 'fidelity' ? join(siteEgress.noProxy, ',') : ''
     joinSecretName: joinSecretName
     customData: customData
+    existingNodeNames: existingNodeNames
     tags: siteTags
   }
   dependsOn: [

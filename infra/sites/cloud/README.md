@@ -426,9 +426,14 @@ The registry token value is its Key Vault secret name, not a credential. The
 rendered cloud-init document is passed as a secure Bicep parameter and is not
 an output.
 
-The renderer is deterministic for the same settings. The cluster-configuration
-removal update reruns it and relies on identical custom data so that Azure does
-not attempt to change the existing VM's immutable `customData`.
+The renderer is deterministic for the same settings. Azure refuses to change
+the custom data of an existing virtual machine, and the first-boot scripts may
+change between two deployments of the same run. Every command that deploys the
+site stack therefore lists the node machines of the run that already exist and
+passes their names as `existingNodeNames`; the node module leaves the custom
+data out for these machines, so they keep the document they were created with.
+A change to first boot reaches only machines created afterwards, which in
+practice means a new run.
 
 Run `/azure site-isolation-check <run>` after the site stack succeeds. It checks
 that peering with the cloud test network is connected before the probe job checks

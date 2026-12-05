@@ -43,6 +43,7 @@ param nodeImage = {
   version: '24.04.202611301'
 }
 param customData = readEnvironmentVariable('CP_CUSTOM_DATA', '')
+param existingNodeNames = json(readEnvironmentVariable('CP_EXISTING_NODE_NAMES', '[]'))
 param identityMode = readEnvironmentVariable('CP_IDENTITY_MODE', 'workload-identity')
 param gatewayPrincipalId = readEnvironmentVariable('CP_GATEWAY_PRINCIPAL_ID', '')
 param gatewayClientId = readEnvironmentVariable('CP_GATEWAY_CLIENT_ID', '')
