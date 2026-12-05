@@ -60,6 +60,9 @@ leaves behind.
 | `/azure tier-a-run <version>` | Deploys, tests and removes a Tier A run in one job. | Yes | 110 |
 | `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results. | Yes | 30 |
 | `/azure tier-a-e2e <run>` | Runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. | Yes | 120 |
+| `/azure tier-b-down <run>` | Removes the LocalBox deployment resources, host stack and temporary password secret. | Yes | 60 |
+| `/azure tier-b-status <run>` | Reports the LocalBox deployment progress and host state without exposing logs or credentials. | No | 15 |
+| `/azure tier-b-up <run> [<instance region>]` | Creates the nested Azure Local host and waits for its bootstrap extension. | Yes | 60 |
 | `/azure vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
 
 `soft-deleted purge` requires subscription-scope purge rights. If the pipeline
