@@ -116,8 +116,12 @@ def test_network_and_cluster(template: dict[str, Any]) -> None:
     assert network["ipPools"][0]["end"] == "[parameters('ipPoolEnd')]"
     cluster = _module_params(template, "cluster")
     assert cluster["aadProfile"]["enableAzureRBAC"] is True
-    assert cluster["oidcIssuerProfile"]["enabled"] is False
-    assert cluster["securityProfile"]["workloadIdentity"]["enabled"] is False
+    expected_workload_identity = "[equals(parameters('identityMode'), 'workload-identity')]"
+    assert cluster["oidcIssuerProfile"]["enabled"] == expected_workload_identity
+    assert (
+        cluster["securityProfile"]["workloadIdentity"]["enabled"]
+        == expected_workload_identity
+    )
     assert cluster["linuxProfile"]["ssh"]["publicKeys"][0]["keyData"] == (
         "[parameters('sshPublicKey')]"
     )
@@ -141,6 +145,22 @@ def test_network_and_cluster(template: dict[str, Any]) -> None:
         item["type"].lower() == "microsoft.hybridcontainerservice/provisionedclusterinstances"
         for item in resources
     )
+
+
+def test_staged_configuration_and_identity_defaults(template: dict[str, Any]) -> None:
+    parameters = template["parameters"]
+    assert parameters["identityMode"]["defaultValue"] == "certificate"
+    assert parameters["identityMode"]["allowedValues"] == ["certificate", "workload-identity"]
+    assert parameters["configureCluster"]["defaultValue"] is True
+    assert parameters["modelServingReleasePath"]["defaultValue"] == "./model-serving"
+    assert parameters["localDataReleasePath"]["defaultValue"] == "./local-data"
+    assert template["resources"]["clusterConfiguration"]["condition"] == (
+        "[parameters('configureCluster')]"
+    )
+    configuration = _module_params(template, "clusterConfiguration")
+    assert configuration["modelServingReleasePath"] == "[parameters('modelServingReleasePath')]"
+    assert configuration["localDataReleasePath"] == "[parameters('localDataReleasePath')]"
+    assert template["variables"]["site"]["identityMode"] == "[parameters('identityMode')]"
 
 
 def test_networking_and_sql(template: dict[str, Any]) -> None:
@@ -224,7 +244,7 @@ def test_contract_and_example_variables(
     bicep: str, template: dict[str, Any], example: dict[str, Any]
 ) -> None:
     site = template["variables"]["site"]
-    assert site["identityMode"] == "certificate"
+    assert site["identityMode"] == "[parameters('identityMode')]"
     assert site["gatewayClass"] == "istio"
     assert "controlPlaneIp" in site["apiServerPrefix"] and "/32" in site["apiServerPrefix"]
     assert "sqlHostName" in site["sqlEndpoint"] and ",1433" in site["sqlEndpoint"]
@@ -259,7 +279,7 @@ def test_contract_and_example_variables(
             )
         },
         "gatewayClass": "istio",
-        "identityMode": "certificate",
+        "identityMode": example["identityMode"],
         "sqlEndpoint": f"{example['sqlHostName']},1433",
         "sqlServerPrefix": f"{example['sqlIpAddress']}/32",
         "sqlAuthentication": "sql-login",

@@ -60,8 +60,20 @@ Platform operations provide Foundry Local, or the vLLM fallback, separately.
 The adapter supplies their HTTPS endpoints but does not deploy model serving:
 the operator selects and provisions the models and GPUs for the site.
 The GPU node size is a parameter and can be a general-purpose size for tests.
-Workload identity and the OIDC issuer are disabled at creation; the boundary
-gateway uses its certificate credential ([ADR-0013](../../../docs/adr/ADR-0013-local-workload-identity.md)).
+The default `identityMode` is `certificate`. Set it to `workload-identity`
+when the environment cannot register an application. This enables the OIDC
+issuer and workload identity at cluster creation. Workload identity for AKS
+enabled by Azure Arc is a preview feature and cannot be enabled on an existing
+cluster ([ADR-0013](../../../docs/adr/ADR-0013-local-workload-identity.md)).
+
+## Parameters
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `identityMode` | `certificate` | Gateway credential mode. `workload-identity` enables the cluster OIDC issuer and workload identity at creation. |
+| `configureCluster` | `true` | Creates the shared cluster configuration module. Set to `false` to stage infrastructure before operator secrets are installed. |
+| `modelServingReleasePath` | `./model-serving` | Release path passed to the shared cluster configuration. |
+| `localDataReleasePath` | `./local-data` | Release path passed to the shared cluster configuration. |
 
 ## Site contract
 
@@ -84,7 +96,7 @@ gateway uses its certificate credential ([ADR-0013](../../../docs/adr/ADR-0013-l
 | `apiServerPrefix` | Control plane IP parameter with `/32`. |
 | `operatorNetworkPrefix` | Parameter for the operator network. |
 | `exchangeNamespace` | Parameter for the Service Bus host name. |
-| `identityMode` | Fixed to `certificate`. |
+| `identityMode` | Parameter `identityMode`. |
 | `gatewayTenantId`, `gatewayClientId` | Parameters for the gateway application. |
 
 The shared module also receives the signed platform and release repositories,
@@ -151,13 +163,14 @@ and lints the adapter on each pull request. Nested Azure Local validates its
 deployment in Tier B; no Azure Local deployment runs in pull request checks
 ([ADR-0016](../../../docs/adr/ADR-0016-site-adapters.md)).
 
-At first deployment, the operator pipeline sets `releasesSuspended` to `true`
-for the shared cluster configuration deployment. It waits until the `platform`
-Flux configuration is `Compliant`, then deploys the same parameter file with
-`releasesSuspended` set to `false` and waits for all configurations to become
-`Compliant`. This gate ensures that platform namespaces, network policies,
-quotas and admission policies exist before any workload release can apply
-objects.
+The recommended first deployment is staged. First deploy with
+`configureCluster` set to `false` to create the logical network, cluster, load
+balancer and SQL VM. Install the operator-provided Kubernetes secrets, then
+deploy with `configureCluster` set to `true` and `releasesSuspended` set to
+`true`. Wait until the `platform` Flux configuration is `Compliant`, then
+apply the workload releases. This gate ensures that platform namespaces,
+network policies, quotas and admission policies exist before any workload
+release can apply objects.
 
 ---
 
