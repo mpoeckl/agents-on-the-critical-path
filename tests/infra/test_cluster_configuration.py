@@ -193,6 +193,7 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
         "releaseArtefactOverrides",
         "modelServingReleasePath",
         "localDataReleasePath",
+        "dataCollectionEndpointId",
         "releasesSuspended",
     }
     assert parameters["releasesSuspended"]["defaultValue"] is False

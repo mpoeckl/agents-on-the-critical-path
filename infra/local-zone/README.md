@@ -55,10 +55,10 @@ contract to the 29 current substitution names listed above, plus `SITE_QUOTE`. T
 ## Cluster module
 
 The site adapter invokes `main.bicep` at resource-group scope. All parameters
-are required except `releasesSuspended`, which defaults to `false`, and
-`policyExcludedNamespaces`, whose default is `kube-system`,
-`gatekeeper-system`, `azure-arc`, `azure-extensions-usage-system` and
-`flux-system`.
+are required except `dataCollectionEndpointId`, which defaults to empty,
+`releasesSuspended`, which defaults to `false`, and `policyExcludedNamespaces`,
+whose default is `kube-system`, `gatekeeper-system`, `azure-arc`,
+`azure-extensions-usage-system` and `flux-system`.
 
 | Parameter | Purpose |
 | --- | --- |
