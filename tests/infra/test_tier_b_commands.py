@@ -157,9 +157,10 @@ elif args[:3] == ["vm", "list-usage", "--location"]:
         family = "standardESv5Family"
     family_limit = 64 if os.environ["AZ_QUOTA_FREE"] == "true" else 16
     cores_limit = 64 if os.environ["AZ_QUOTA_TOTAL_FREE"] == "true" else 16
+    # The Azure CLI reports usage values as strings.
     print(json.dumps([
-        {"name": {"value": family}, "currentValue": 0, "limit": family_limit},
-        {"name": {"value": "cores"}, "currentValue": 0, "limit": cores_limit},
+        {"name": {"value": family}, "currentValue": "12", "limit": str(family_limit + 12)},
+        {"name": {"value": "cores"}, "currentValue": "12", "limit": str(cores_limit + 12)},
     ]))
 elif args[:2] == ["resource", "list"]:
     print(json.dumps([{key: value for key, value in resource.items() if key != "properties"}
