@@ -118,9 +118,10 @@ containers, those of the platform and application namespaces first; and, for
 the Container insights agent in any namespace, its daemon sets and deployments
 with desired and ready counts, its pods, the status and revision of the
 extension's Helm release, whether its configuration map exists, the Warning
-event reasons of its objects, the last termination of each agent container, the
-messages of its failed probes (masked), the newest revision and its age of every
-Helm release of the cluster, the operating system and architecture labels of
+event reasons of its objects, the last termination of each agent container with
+its termination message, the messages of its failed probes (masked), the CPU
+and memory use of the nodes and of the busiest pods, the newest revision and its
+age of every Helm release of the cluster, the operating system and architecture labels of
 the nodes and the state of the Arc agents that install and authenticate
 extensions.
 Identifiers, addresses and tokens are masked, and keys and credentials are

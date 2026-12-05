@@ -73,6 +73,16 @@ case "$args" in
     printf 'azuremonitor-containers azuremonitor-containers superseded 1\n'
     printf 'azuremonitor-containers azuremonitor-containers deployed 2\n'
     printf 'flux-system flux deployed 1\n' ;;
+  *"get pods -n kube-system -o jsonpath"*"terminated.message"*)
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30\tama-logs\t'
+    printf 'Telegraf is not running\n'
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30\tama-logs-prometheus\t\n'
+    printf 'registry.k8s.io/coredns:1.11\tcoredns\tnot an agent\n' ;;
+  *"top node --no-headers"*)
+    printf 'node-0 7900m 98%% 21000Mi 66%%\n' ;;
+  *"top pods -A --no-headers --sort-by=cpu"*)
+    printf 'model-serving model-reasoning-7c9f8d6b5d-x2k4p 3990m 9000Mi\n'
+    printf 'kube-system ama-logs-xcn7n 120m 300Mi\n' ;;
   *"get pods -n kube-system -o jsonpath"*".image"*)
     printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30 ama-logs Error 143 '
     printf '2026-12-05T15:23:41Z\n'
@@ -218,6 +228,13 @@ def test_node_monitoring_lists_the_agent_in_every_namespace(tmp_path: Path) -> N
         output, "monitoring agent last terminations (container, reason, exit code, finished):"
     )
     assert terminations.splitlines() == ["ama-logs Error 143 2026-12-05T15:23:41Z"]
+    header = "monitoring agent termination messages (count, container, message):"
+    messages = _section(output, header)
+    assert messages.split() == ["1", "ama-logs", "Telegraf", "is", "not", "running"]
+    usage = _section(output, "node usage (cpu, cpu percent, memory, memory percent):")
+    assert usage.split() == ["7900m", "98%", "21000Mi", "66%"]
+    busiest = _section(output, "pods with the highest CPU use (namespace, pod, cpu, memory):")
+    assert busiest.splitlines()[0] == "model-serving model-reasoning-<pod> 3990m 9000Mi"
     probes = _section(output, "monitoring agent probe messages (count, message):")
     assert "2 Liveness probe failed: inotifyoutput.txt has been updated - config changed" in probes
     assert "<value>" in probes and "<ip>" in probes
