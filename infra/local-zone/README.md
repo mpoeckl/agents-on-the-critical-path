@@ -13,9 +13,17 @@ deployment by itself. The site adapters deploy it as a module.
 `artefactReference` and `siteContract`, plus `siteVariables`. Every string is
 non-empty unless the contract explicitly allows an empty value. The site
 adapter supplies the contract values; manifests receive them only through
-Flux post-build substitution and must use them inside quoted YAML strings,
-for example `"${SITE_STORAGE_CLASS}"`. Shared overlays contain no site
-details.
+Flux post-build substitution. Flux substitutes the YAML text that Kustomize
+renders, and Kustomize does not keep quotes around a value, so a value that
+YAML reads as a boolean, a number or empty would change its type. Manifests
+therefore write such values with the `SITE_QUOTE` variable, a double quote, on
+both sides, for example
+`${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_APP_VALUE}${SITE_QUOTE}`,
+as the [Flux documentation](https://fluxcd.io/flux/components/kustomize/kustomizations/#post-build-variable-substitution)
+describes. This applies to the node pool label values and to the proxy URL and
+bypass list, which are empty without a proxy; the other values always read as
+strings, and the proxy port of the egress network policies must stay a number.
+Shared overlays contain no site details.
 
 | Contract field | Meaning | Flux variable |
 | --- | --- | --- |
@@ -41,16 +49,16 @@ details.
 proxy mode, URL, address range and bypass list. `artefactReference` contains a non-empty tag
 and an optional `sha256:` digest with 64 hexadecimal characters. When a digest
 is present it takes precedence over the tag. `siteVariables` maps the site
-contract to the 29 current substitution names listed above. The
+contract to the 29 current substitution names listed above, plus `SITE_QUOTE`. The
 `clusterResourceId` is intentionally omitted.
 
 ## Cluster module
 
 The site adapter invokes `main.bicep` at resource-group scope. All parameters
-are required except `dataCollectionEndpointId`, which defaults to empty, and
-`policyExcludedNamespaces`, whose default is
-`kube-system`, `gatekeeper-system`, `azure-arc`,
-`azure-extensions-usage-system` and `flux-system`.
+are required except `releasesSuspended`, which defaults to `false`, and
+`policyExcludedNamespaces`, whose default is `kube-system`,
+`gatekeeper-system`, `azure-arc`, `azure-extensions-usage-system` and
+`flux-system`.
 
 | Parameter | Purpose |
 | --- | --- |
@@ -58,6 +66,7 @@ are required except `dataCollectionEndpointId`, which defaults to empty, and
 | `platformRepository`, `releaseRepository` | OCI repositories in the form `oci://<registry>/releases/platform` and `oci://<registry>/releases/local-zone`. |
 | `platformArtefact`, `releaseArtefact` | Signed artefact tag and optional digest. |
 | `platformPublicKey`, `releasePublicKey` | Public cosign PEM keys. Each is used only for its corresponding artefact. |
+| `releasesSuspended` | Defaults to `false`. When `true`, suspends reconciliation of every namespace-scoped release configuration. It never suspends the cluster-scoped `platform` configuration. |
 | `applicationNamespaces` | Must include `decision-service`, `workflow-host`, `tool-gateway`, `connector-host`, `action-executor`, `boundary-gateway` and `evaluation-runner`. The cloud site also includes `model-serving`, `local-data` and `release-check`. |
 | `extraNamespaceVariables` | Optional post-build variables keyed by on-demand namespace releases. The cloud site supplies `tier-a-tests` only while `/azure tier-a-test` runs; the default is empty. |
 | `containerLogNamespaces` | Namespaces whose `ContainerLogV2` records are collected. An empty list collects no container logs. |
@@ -71,6 +80,15 @@ Each extension has a system-assigned identity. On an Arc-enabled cluster, the
 extension agents reach Azure only with this identity, for example the Flux
 configuration agent and the Azure Policy and Azure Monitor agents. The Azure CLI
 adds it by default; the template declares it.
+
+The Azure Monitor extension authenticates its agents with this identity
+(`amalogs.useAADAuth`). Its Container insights chart nevertheless creates the
+agents only when the workspace ID and a key value are set. With managed identity
+authentication the key is not used, so the template passes the workspace ID and
+the placeholder `<not_used>` as protected settings, as the Azure CLI does when it
+installs the extension; no workspace key reaches the cluster. Without these
+settings the extension reports success, but no agent runs and the workspace
+receives no Container insights records.
 
 The outputs are only the names of the extensions and Flux configurations.
 Public keys in `example.bicepparam` are test-only placeholders; no matching
@@ -95,8 +113,23 @@ require a transparency log. Flux documents this static-key behaviour in its
 [OCIRepository verification reference](https://fluxcd.io/flux/components/source/ocirepositories/#verification).
 The Flux extension keeps each key of `verificationConfig` in a Kubernetes
 secret and expects it base64-encoded. The module takes the keys in PEM form
-and encodes them; the site commands decode them when they read a release
-configuration back.
+and encodes them. A key read back from a configuration is not in the form that
+was deployed, and written back it cannot be read by Flux, which then refuses
+every release of that source. The site commands that deploy the site stack
+again therefore take the keys from the release of the stack's last deployment,
+which comes from the build's release summary, and decode the keys of the
+configurations only when the stack holds none.
+
+For a first deployment, the operator pipeline first deploys this module with
+`releasesSuspended` set to `true`. It waits until the `platform` configuration
+is `Compliant`, then updates the module with `releasesSuspended` set to
+`false` and waits until every configuration is `Compliant`. This prevents
+workload objects from being applied before the platform has created the
+namespaces, network policies, quotas and admission policies that constrain
+them. Microsoft's [Flux configuration resource reference](https://learn.microsoft.com/en-us/azure/templates/microsoft.kubernetesconfiguration/fluxconfigurations)
+defines `suspend` as suspending reconciliation of the configuration's sources
+and kustomizations. A suspended release therefore does not reconcile its
+source or apply its workload objects.
 
 This separation preserves the release authority boundary in
 [section 9.7](../../docs/09-security.md#97-supply-chain). Only the platform

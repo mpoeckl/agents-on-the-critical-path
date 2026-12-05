@@ -20,6 +20,7 @@ EXPECTED_PARAMETERS = {
     "releaseArtefact",
     "platformPublicKey",
     "releasePublicKey",
+    "releasesSuspended",
     "applicationNamespaces",
     "extraNamespaceVariables",
     "releaseArtefactOverrides",
@@ -47,6 +48,7 @@ EXPECTED_NAMESPACES = {
     "release-check",
 }
 EXPECTED_VARIABLES = {
+    "SITE_QUOTE",
     "SITE_NODE_POOL_LABELS_SYSTEM_KEY",
     "SITE_NODE_POOL_LABELS_SYSTEM_VALUE",
     "SITE_NODE_POOL_LABELS_APP_KEY",
@@ -136,6 +138,8 @@ def _one_resource(resources: list[dict[str, Any]], resource_type: str, name: str
 
 
 def _resolve_site_expression(expression: str, site: dict[str, Any]) -> Any:
+    if not expression.startswith("["):
+        return expression
     if "last(split(parameters('site').egress.proxy, ':'))" in expression:
         return (
             site["egress"]["proxy"].rsplit(":", 1)[-1] if site["egress"]["mode"] == "proxy" else ""
@@ -189,8 +193,9 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
         "releaseArtefactOverrides",
         "modelServingReleasePath",
         "localDataReleasePath",
-        "dataCollectionEndpointId",
+        "releasesSuspended",
     }
+    assert parameters["releasesSuspended"]["defaultValue"] is False
     assert parameters["policyExcludedNamespaces"]["defaultValue"] == EXPECTED_POLICY_EXCLUSIONS
     assert parameters["extraNamespaceVariables"]["defaultValue"] == {}
     assert parameters["releaseArtefactOverrides"]["defaultValue"] == {}
@@ -248,10 +253,18 @@ def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
         for resource in extensions
         if resource["properties"]["extensionType"] == "microsoft.azuremonitor.containers"
     )
-    assert monitor["properties"]["configurationSettings"]["amalogs.useAADAuth"] == "true"
-    assert monitor["properties"]["configurationSettings"]["logAnalyticsWorkspaceResourceID"] == (
-        "[parameters('logAnalyticsWorkspaceId')]"
-    )
+    settings = monitor["properties"]["configurationSettings"]
+    assert settings["amalogs.useAADAuth"] == "true"
+    assert settings["logAnalyticsWorkspaceResourceID"] == "[parameters('logAnalyticsWorkspaceId')]"
+    # The chart renders its agents only when the workspace ID and a key value are set. With
+    # managed identity authentication the key is the Azure CLI's placeholder, never a workspace
+    # key, and both travel as protected settings.
+    protected = monitor["properties"]["configurationProtectedSettings"]
+    assert set(protected) == {"amalogs.secret.wsid", "amalogs.secret.key"}
+    assert "customerId" in protected["amalogs.secret.wsid"]
+    assert protected["amalogs.secret.key"] == "<not_used>"
+    assert "listKeys" not in json.dumps(monitor)
+    assert not any("secret" in key for key in settings)
 
 
 def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
@@ -265,6 +278,7 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     platform_properties = platform["properties"]
     assert platform_properties["scope"] == "cluster"
     assert platform_properties["namespace"] == "flux-system"
+    assert "suspend" not in platform_properties
     assert platform_properties["sourceKind"] == "OCIRepository"
     assert platform_properties["ociRepository"]["localAuthRef"] == "registry-pull"
     assert platform_properties["ociRepository"]["verify"] == {
@@ -293,6 +307,7 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     )
     assert release["copy"]["count"] == "[length(variables('releaseNamespaces'))]"
     assert release["properties"]["scope"] == "namespace"
+    assert release["properties"]["suspend"] == "[parameters('releasesSuspended')]"
     assert release["properties"]["namespace"] == ("[variables('releaseNamespaces')[copyIndex()]]")
     assert release["properties"]["ociRepository"]["localAuthRef"] == "registry-pull"
     assert release["properties"]["ociRepository"]["verify"] == {
@@ -432,6 +447,7 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
         name: _resolve_site_expression(expression, site) for name, expression in expressions.items()
     }
     expected = {
+        "SITE_QUOTE": '"',
         "SITE_NODE_POOL_LABELS_SYSTEM_KEY": "critical-path/pool",
         "SITE_NODE_POOL_LABELS_SYSTEM_VALUE": "system",
         "SITE_NODE_POOL_LABELS_APP_KEY": "critical-path/pool",
