@@ -48,6 +48,7 @@ leaves behind.
 | `/azure registry-check` | Checks that only the build machine can reach the private registry. | Yes | 20 |
 | `/azure release-admission-check <run>` | Verifies that admission refuses another unit's image and that a workload release cannot change an admission policy, then restores the release configuration. | Yes | 50 |
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
+| `/azure site-diagnostics <run>` | Reports the stack and connection state, the compliance of every Flux configuration and the node diagnostics of an existing cloud-site run, without changing it. | No | 20 |
 | `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
 | `/azure site-isolation-check <run>` | Checks that the cloud site's network security group drops connections from the cloud zone. | Yes | 15 |
 | `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 80 |
