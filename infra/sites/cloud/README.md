@@ -202,10 +202,14 @@ contains the prepared record and Tier A cases. It does not prove exclusivity.
 
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
-configurations cleanly. It then deletes the run-tagged Arc-connected cluster,
-deletes the stack with `deleteAll`, and checks all three resource groups for
-resources tagged with the run ID. A remaining resource is listed by name and
-type and makes the command fail. The command has a 25-minute deadline.
+configurations cleanly; if that update fails, the removal continues. It then
+deletes the run-tagged Arc-connected cluster, deletes the stack with
+`deleteAll`, and checks all three resource groups for resources tagged with the
+run ID. A remaining resource is listed by name and type and makes the command
+fail. The command has a 25-minute deadline. A failed deployment leaves the
+stack without outputs, so `site-down` and `sweep` then read the identity mode,
+the OIDC issuer and whether the cluster configuration was applied from the
+parameters of that deployment.
 
 `/azure sweep` removes runs whose `createdAt` tag is older than 24 hours, or
 whose stack has remained in `deploying` for more than 130 minutes. It waits for

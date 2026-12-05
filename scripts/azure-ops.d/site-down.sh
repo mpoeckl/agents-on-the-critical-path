@@ -28,8 +28,7 @@ main() {
   trap site_remove_temp_files EXIT
   site_load_stack_settings || return 1
   local configured
-  configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied 2>/dev/null || echo false)"
-  configured="$(site_json_value "$configured" 2>/dev/null || echo false)"
+  configured="$(site_stack_configured)"
   if [ "$configured" = "true" ]; then
     site_prepare "$1" || return 1
   fi

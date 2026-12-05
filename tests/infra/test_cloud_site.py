@@ -733,9 +733,21 @@ case "$1 $2 $3" in
       outputs.suffix.value) echo '"abcd1234"' ;;
       outputs.pullTokenName.value) echo '"registry-pull"' ;;
       outputs.cloudVnetId.value) printf '"%s"\\n' "$AZ_CLOUD_VNET_ID" ;;
-      outputs.clusterConfigurationApplied.value) echo "${AZ_SITE_CONFIGURED:-false}" ;;
-      outputs.identityMode.value) printf '"%s"\\n' "${AZ_SITE_IDENTITY_MODE:-workload-identity}" ;;
-      outputs.oidcIssuerUrl.value) echo '"${AZ_SITE_ISSUER:-https://issuer.test}"' ;;
+      outputs.clusterConfigurationApplied.value)
+        [ -n "${AZ_SITE_NO_OUTPUTS:-}" ] || echo "${AZ_SITE_CONFIGURED:-false}"
+        ;;
+      outputs.identityMode.value)
+        [ -n "${AZ_SITE_NO_OUTPUTS:-}" ] ||
+          printf '"%s"\\n' "${AZ_SITE_IDENTITY_MODE:-workload-identity}"
+        ;;
+      outputs.oidcIssuerUrl.value)
+        [ -n "${AZ_SITE_NO_OUTPUTS:-}" ] || echo '"${AZ_SITE_ISSUER:-https://issuer.test}"'
+        ;;
+      parameters.configureCluster.value) echo "${AZ_SITE_CONFIGURED:-false}" ;;
+      parameters.identityMode.value)
+        printf '"%s"\\n' "${AZ_SITE_IDENTITY_MODE:-workload-identity}"
+        ;;
+      parameters.oidcIssuerUrl.value) echo '"https://issuer-parameter.test"' ;;
       outputs.clusterName.value)
         printf '"arc-%s-%s"\\n' "${CP_NAME_PREFIX:-cp}" "${AZ_RUN:-r1a2b3c}"
         ;;
@@ -1206,6 +1218,48 @@ def test_site_down_orders_configuration_cluster_and_stack_cleanup(
         index for index, line in enumerate(commands) if line.startswith("stack group delete")
     )
     assert update < cluster_delete < stack_delete
+
+
+def test_site_down_reads_a_failed_stack_from_its_parameters(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    # A failed deployment leaves the stack without outputs; the parameters of that deployment
+    # still hold the identity mode, the issuer and whether the configuration was applied.
+    env["AZ_SITE_NO_OUTPUTS"] = "1"
+    env["AZ_SITE_STATE"] = "Failed"
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8").splitlines()
+    assert any("--query parameters.identityMode.value" in line for line in commands)
+    assert "build-params:false:https://issuer-parameter.test:false:{}" in commands
+    update = next(
+        index for index, line in enumerate(commands) if line.startswith("stack group create")
+    )
+    cluster_delete = next(
+        index for index, line in enumerate(commands) if line.startswith("resource delete --ids")
+    )
+    stack_delete = next(
+        index for index, line in enumerate(commands) if line.startswith("stack group delete")
+    )
+    assert update < cluster_delete < stack_delete
+
+
+def test_site_down_continues_when_the_configuration_update_fails(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    env["AZ_CREATE_FAIL"] = "1"
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "The cluster configuration could not be removed first" in result.stdout
+    commands = log.read_text(encoding="utf-8")
+    assert "resource delete --ids" in commands
+    assert "stack group delete" in commands
 
 
 def test_site_down_fails_when_a_tagged_resource_remains(
