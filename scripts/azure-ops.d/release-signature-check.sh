@@ -25,7 +25,9 @@ signature_probe() {
       (.applied == null or (.applied | type == "string")) and
       (.ready == null or (.ready | type == "string")) and
       (.reason == null or (.reason | type == "string")) and
-      (.verified == null or (.verified | type == "string")))
+      (.verified == null or (.verified | type == "string")) and
+      (.failure == null or .failure == "no-matching-signatures" or .failure == "key-invalid" or
+        .failure == "other"))
   ' <<<"$message" >/dev/null || return 1
   SIGNATURE_PROBE="$message"
 }
@@ -46,12 +48,22 @@ signature_report_state() {
     <<<"$SIGNATURE_PROBE" 2>/dev/null || true
 }
 
+# The invalid copy counts as refused only when Flux found no matching signature; a key that
+# the source cannot read would refuse every release and proves nothing about the signature.
 signature_wait_invalid() {
   local stop=$((SECONDS + 600)) remaining
   while true; do
-    if signature_probe &&
-      jq -e '(.ready != "True") and (.verified == "False")' <<<"$SIGNATURE_PROBE" >/dev/null; then
-      return 0
+    if signature_probe; then
+      if jq -e '(.ready != "True") and (.verified == "False") and
+        (.failure == "no-matching-signatures")' <<<"$SIGNATURE_PROBE" >/dev/null; then
+        return 0
+      fi
+      if jq -e '.verified == "False" and .failure == "key-invalid"' \
+        <<<"$SIGNATURE_PROBE" >/dev/null; then
+        echo "The release check source could not read its verification key."
+        signature_report_state
+        return 1
+      fi
     fi
     remaining=$((stop - SECONDS))
     (( remaining > 0 )) || {
