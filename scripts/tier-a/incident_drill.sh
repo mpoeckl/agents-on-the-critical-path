@@ -15,8 +15,8 @@ from datetime import datetime
 PHASES = {"record", "contain", "preserve", "reinstate", "close"}
 STEPS = {
     "record": {"record", "phase"},
-    "contain": {"contain", "phase"},
-    "preserve": {"preserve", "phase"},
+    "contain": {"switch-values", "contain", "phase"},
+    "preserve": {"hold", "preserve", "phase"},
     "reinstate": {"gate", "reinstate", "phase"},
     "close": {"hold", "switches", "decision", "phase"},
 }
@@ -150,6 +150,8 @@ def valid_line(value, run, phase):
             "holdId": lambda v: valid_id(v, "lh"),
             "caseId": lambda v: valid_id(v, "case"),
             "legalHoldRecord": lambda v: type(v) is bool,
+            "legalHoldRecordId": lambda v: isinstance(v, str) and v.startswith("ar-")
+            and len(v) <= 128,
             "releaseRecordIds": lambda v: isinstance(v, list) and all(
                 isinstance(item, str) and item.startswith("ar-") and len(item) <= 128 for item in v
             ),
@@ -171,9 +173,12 @@ def valid_line(value, run, phase):
             "recordId": lambda v: isinstance(v, str) and v.startswith("ar-") and len(v) <= 128,
         },
         "hold": {
-            "result": lambda v: v in {"released", "none", "failed"},
+            "result": lambda v: v in {"set", "released", "none", "failed"},
+            "holdId": lambda v: valid_id(v, "lh"),
+            "caseId": lambda v: valid_id(v, "case"),
             "recordId": lambda v: isinstance(v, str) and v.startswith("ar-") and len(v) <= 128,
         },
+        "switch-values": {**{key: lambda v: type(v) is bool for key in SWITCHES}},
         "switches": {"result": lambda v: v in {"restored", "unchanged", "failed"}},
         "decision": {"result": lambda v: v in {"rejected", "terminal", "none", "timed-out"}},
         "phase": {},
@@ -193,11 +198,18 @@ def valid_line(value, run, phase):
             "record": {"severity", "owner", "decisionType", "caseId", "decisionId",
                        "proposalVersion", "versions"},
             "contain": set(SWITCHES) | {"recordId"},
+            "switch-values": set(SWITCHES),
             "preserve": {"holdId", "caseId", "legalHoldRecord", "releaseRecordIds",
-                         "releaseRecordCount"},
+                         "legalHoldRecordId", "releaseRecordCount"},
             "gate": {"passed", "measures"},
             "reinstate": {"agentStep", "recordId"},
-            "hold": {"result"},
+            "hold": (
+                {"result", "holdId", "caseId"}
+                if value.get("result") == "set"
+                else {"result", "recordId"}
+                if value.get("result") == "released"
+                else {"result"}
+            ),
             "switches": {"result"},
             "decision": {"result"},
             "phase": set(),
@@ -226,9 +238,11 @@ def validate_settings(run, phase, settings):
         raise ValueError()
     if any(value not in {"", "true", "false"} for value in switches):
         raise ValueError()
-    if phase in {"preserve", "reinstate", "close"} and (
+    if phase in {"preserve", "reinstate"} and (
         not case_id or not decision_id or any(not value for value in switches)
     ):
+        raise ValueError()
+    if phase == "close" and hold_id and not case_id:
         raise ValueError()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", unit):
         raise ValueError()

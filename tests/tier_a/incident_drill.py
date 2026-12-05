@@ -452,6 +452,7 @@ def run(
             original = _switches(current)
             if not original["agentStep"]:
                 raise E2EError("agent-step-already-off")
+            emit("switch-values", **original)
             requested = {**original, "agentStep": False}
             client.request(
                 "PUT", f"/decision-types/{decision_type}/switches", owner, body=requested
@@ -472,7 +473,10 @@ def run(
                 headers={"Idempotency-Key": f"tier-a-incident-drill-{run_id}"},
             )
             hold_id = _id(response.get("holdId"), HOLD_ID, "hold-response-invalid")
-            _legal_hold_record(client, records_manager, started, "legal-hold.set", case_id, hold_id)
+            emit("hold", holdId=hold_id, caseId=case_id, result="set")
+            hold_record = _legal_hold_record(
+                client, records_manager, started, "legal-hold.set", case_id, hold_id
+            )
             _version, versions = _proposal_versions(client, auditor, decision_id)
             record_ids = _release_records(client, auditor, versions)
             emit(
@@ -480,6 +484,7 @@ def run(
                 holdId=hold_id,
                 caseId=case_id,
                 legalHoldRecord=True,
+                legalHoldRecordId=hold_record["recordId"],
                 releaseRecordIds=record_ids,
                 releaseRecordCount=len(record_ids),
             )

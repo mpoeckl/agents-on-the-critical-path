@@ -309,7 +309,8 @@ def test_contain_turns_off_agent_step_and_requires_readback_and_record(
 ) -> None:
     service = Service()
     result, lines, _ = execute(monkeypatch, capsys, service, "contain")
-    assert result == 0 and lines[0]["recordId"]
+    assert result == 0 and lines[0]["step"] == "switch-values"
+    assert lines[1]["recordId"]
     assert service.switches == {
         "agentStep": False,
         "r3": False,
@@ -334,9 +335,10 @@ def test_preserve_sets_hold_and_checks_releases(
 ) -> None:
     service = Service()
     result, lines, _ = execute(monkeypatch, capsys, service, "preserve")
-    assert result == 0 and lines[0]["holdId"] == HOLD
-    assert lines[0]["releaseRecordCount"] == 3
-    assert lines[0]["legalHoldRecord"] is True
+    assert result == 0 and lines[0]["step"] == "hold" and lines[0]["holdId"] == HOLD
+    assert lines[1]["releaseRecordCount"] == 3
+    assert lines[1]["legalHoldRecord"] is True
+    assert lines[1]["legalHoldRecordId"] == "ar-hold-set"
     assert {role for _, _, _, role, _ in service.requests} == {
         "RecordsManager",
         "Auditor",
