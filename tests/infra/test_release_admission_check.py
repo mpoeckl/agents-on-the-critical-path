@@ -164,6 +164,7 @@ def _command_environment(
     *,
     failure_mode: str = "",
     missing_probes: bool = False,
+    never_recovers: bool = False,
 ) -> tuple[dict[str, str], Path]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -282,7 +283,8 @@ def _command_environment(
             elif args[:3] == ["k8s-configuration", "flux", "list"]:
                 configs = json.loads(os.environ["AZ_CONFIGS"])
                 overrides = state["updates"][-1] if state["updates"] else {}
-                if overrides:
+                stuck = len(state["updates"]) >= 2 and os.environ["AZ_NEVER_RECOVERS"] == "1"
+                if overrides or stuck:
                     for item in configs:
                         if item["name"] == "release-release-check":
                             item["complianceState"] = "Non-compliant"
@@ -365,6 +367,7 @@ def _command_environment(
         "AZ_SUMMARY": json.dumps(summary),
         "AZ_VERSION": VERSION,
         "AZ_FAILURE_MODE": failure_mode,
+        "AZ_NEVER_RECOVERS": "1" if never_recovers else "0",
         "CP_FIRST_BOOT_RENDERER": str(renderer),
     }
     return env, state_path
@@ -423,6 +426,29 @@ def test_release_admission_check_fails_unsafe_or_unexpected_probe(
         assert updates[2] == {"release-check": {"tag": f"{VERSION}-admission-policy"}}
         assert updates[3] == {}
     assert "| configuration restored | Restored |" in result.stdout
+
+
+def test_release_admission_check_reports_flux_state_when_recovery_times_out(
+    tmp_path: Path,
+) -> None:
+    environment, state_path = _command_environment(tmp_path, never_recovers=True)
+    environment["ADMISSION_RESTORE_SECONDS"] = "0"
+    result = _run_command(environment, "r1a2b3c")
+    assert result.returncode == 1
+    assert "Timed out waiting for the release configuration to recover." in result.stdout
+    assert "Flux platform: Compliant (0 objects)" in result.stdout
+    assert "Flux release-release-check: Non-compliant (0 objects)" in result.stdout
+    source_state = (
+        "Release check source: ready True, reason other, verified True, probe pod false, "
+        "admission policy Deny"
+    )
+    assert source_state in result.stdout
+    assert "| other unit's image refused | Refused |" in result.stdout
+    assert "| configuration restored | Timed out or failed |" in result.stdout
+    assert json.loads(state_path.read_text())["updates"] == [
+        {"release-check": {"tag": f"{VERSION}-admission-image"}},
+        {},
+    ]
 
 
 def test_release_admission_check_requires_new_release_summary(

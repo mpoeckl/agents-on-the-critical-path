@@ -38,6 +38,7 @@ leaves behind.
 | `/azure extension-versions <extension> [<extension> ...] \| --site <run>` | Lists published Azure CLI extension versions and package digests for the bill of materials; a name with dots, such as `microsoft.flux`, is a cluster extension type, listed with its versions on the stable release train in the region; `--site <run>` lists the extensions installed on the site's connected cluster with their pinned and installed versions. | No | |
 | `/azure file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
 | `/azure image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
+| `/azure incident-drill <run>` | Records a synthetic near miss, contains the agent step, preserves the case, gates reinstatement and cleans up the test run. | Yes | 100 |
 | `/azure link-loss-check <run>` | Verifies that local work continues during exchange link loss and delivery resumes without duplicates after restoration. | Yes | 120 |
 | `/azure mirror-images` | Imports pinned site images and charts into the private platform registry. | Yes | 90 |
 | `/azure partner-path-logs [<hours>]` | Lists the partner path records of Application Gateway, its firewall and API Management from the platform workspace, without content, by default of the last two hours. | No | 10 |
@@ -46,7 +47,7 @@ leaves behind.
 | `/azure platform-whatif [fidelity]` | Previews platform changes and removes its temporary what-if stack. | Yes | |
 | `/azure providers` | Lists registration state for resource providers used by test deployments. | No | |
 | `/azure registry-check` | Checks that only the build machine can reach the private registry. | Yes | 20 |
-| `/azure release-admission-check <run>` | Verifies that admission refuses another unit's image and that a workload release cannot change an admission policy, then restores the release configuration. | Yes | 50 |
+| `/azure release-admission-check <run>` | Verifies that admission refuses another unit's image and that a workload release cannot change an admission policy, then restores the release configuration. | Yes | 70 |
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
 | `/azure site-diagnostics <run>` | Reports the stack and connection state, the compliance of every Flux configuration and the node diagnostics of an existing cloud-site run, without changing it. | No | 20 |
 | `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |

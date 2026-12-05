@@ -103,6 +103,8 @@ An AI-quality incident is a wrong or harmful proposal that reached a person, a r
 | Correct | Root cause; the case and its twins join the evaluation set as failure cases |
 | Reinstate | Switches go back on only after a corrected release passes the evaluation gate |
 
+The reference implementation has no incident store. Its incident drill on the Tier A test site ([section 15.7](15-implementation-plan.md#157-basic-tests), `/azure incident-drill`) runs the steps Record, Contain, Preserve and Reinstate through the decision API and the evaluation gate on a synthetic near miss; Assess duties and Correct are discussed at the tabletop, and the output of the command is the record of the drill. An adopter records real incidents in its own incident process.
+
 ## 14.7 Governance
 
 | Role | Responsibility |

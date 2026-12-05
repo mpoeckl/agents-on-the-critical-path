@@ -37,7 +37,11 @@ the two validly signed admission probe copies. It checks that admission refuses
 the other unit's image and that the `release-check` Flux identity cannot change
 the `restrict-unit-images` policy, then restores the release configuration.
 The command records only refusal reason codes and policy state, not the
-Kubernetes or Flux messages.
+Kubernetes or Flux messages. After each probe it waits up to 20 minutes, within
+its deadline of 70 minutes, until every Flux configuration of the site is
+compliant again; a wait that ends without the expected state prints the
+compliance of each Flux configuration and the state of the release check
+source, as names, states and reason codes.
 
 The command deploys the site in phase one and configures the cluster in phase
 two:
@@ -160,6 +164,20 @@ then restores the rule, probes connectivity and
 checks that delivery resumes without duplicates. Cleanup restores intake,
 resolves any remaining test decision and removes the test resources. The
 command has a 120-minute deadline and reports content-free results.
+
+`/azure incident-drill <run>` records a synthetic near miss with the
+use-case owner and severity, turns off the agent step, and places the case
+under a legal hold. The use-case owner operates the decision switches, the
+records manager sets and releases the hold, and an auditor reads the proposal
+and audit records. At the tabletop, participants assess notification duties
+and discuss root cause and correction. The command runs the evaluation gate
+before restoring the agent step, then rejects the test decision and restores
+the prior switches. The reference implementation has no incident store, so
+the command output is the record of the tabletop; adopters keep real incidents
+in their own incident process. Cleanup releases the hold, restores the
+switches, removes the test jobs and keys, removes temporary role assignments
+and restores the Tier A configuration. The command has a 100-minute deadline
+and reports content-free results.
 
 Tier A tests assume exclusive use: Azure operations run one at a time, each
 site belongs to one run, and only test commands use the partner path.
