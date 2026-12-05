@@ -104,16 +104,22 @@ tier_b_require_free_quota() {
   esac
   needed=32
   usage="$(az vm list-usage --location "$region" -o json --only-show-errors)" || return 1
+  # The Azure CLI reports the usage values as strings; tonumber also accepts numbers.
+  local status=0
   jq -e --arg family "${family,,}" --argjson needed "$needed" '
-    any(.[]; ((.name.value // "") | ascii_downcase) == "cores"
-      and ((.limit - .currentValue) >= $needed))
-    and any(.[]; ((.name.value // "") | ascii_downcase) == $family
-      and ((.limit - .currentValue) >= $needed))
-  ' <<<"$usage" >/dev/null || {
+    def free: ((.limit | tonumber) - (.currentValue | tonumber));
+    any(.[]; ((.name.value // "") | ascii_downcase) == "cores" and (free >= $needed))
+    and any(.[]; ((.name.value // "") | ascii_downcase) == $family and (free >= $needed))
+  ' <<<"$usage" >/dev/null 2>&1 || status=$?
+  if [ "$status" -gt 1 ]; then
+    printf 'The vCPU usage of %s could not be read.\n' "$region"
+    return 1
+  fi
+  if [ "$status" -ne 0 ]; then
     printf 'The %s VM size needs at least %s free regional and family vCPUs in %s.\n' \
       "$vm_size" "$needed" "$region"
     return 1
-  }
+  fi
 }
 
 tier_b_require_empty_environment() {
