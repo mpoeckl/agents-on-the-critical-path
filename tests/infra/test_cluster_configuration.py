@@ -28,6 +28,7 @@ EXPECTED_PARAMETERS = {
     "localDataReleasePath",
     "containerLogNamespaces",
     "logAnalyticsWorkspaceId",
+    "dataCollectionEndpointId",
     "fluxExtensionVersion",
     "policyExtensionVersion",
     "monitorExtensionVersion",
@@ -192,6 +193,7 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
         "releaseArtefactOverrides",
         "modelServingReleasePath",
         "localDataReleasePath",
+        "dataCollectionEndpointId",
         "releasesSuspended",
     }
     assert parameters["releasesSuspended"]["defaultValue"] is False
@@ -200,6 +202,7 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
     assert parameters["releaseArtefactOverrides"]["defaultValue"] == {}
     assert parameters["modelServingReleasePath"]["defaultValue"] == "./model-serving"
     assert parameters["localDataReleasePath"]["defaultValue"] == "./local-data"
+    assert parameters["dataCollectionEndpointId"]["defaultValue"] == ""
 
     missing = template["variables"]["checkedApplicationNamespaces"]
     assert "decision-service" in str(template["variables"]["requiredApplicationNamespaces"])
@@ -387,6 +390,22 @@ def test_policy_assignment_and_container_insights_collection(
         resources,
         "Microsoft.Insights/dataCollectionRuleAssociations",
         "ContainerInsightsExtension",
+    )
+    configuration_endpoint = _one_resource(
+        resources,
+        "Microsoft.Insights/dataCollectionRuleAssociations",
+        "configurationAccessEndpoint",
+    )
+    assert configuration_endpoint["condition"] == (
+        "[not(empty(parameters('dataCollectionEndpointId')))]"
+    )
+    assert configuration_endpoint["properties"]["dataCollectionEndpointId"] == (
+        "[parameters('dataCollectionEndpointId')]"
+    )
+    endpoint_properties = rule["properties"]["dataCollectionEndpointId"]
+    assert endpoint_properties == (
+        "[if(empty(parameters('dataCollectionEndpointId')), null(), "
+        "parameters('dataCollectionEndpointId'))]"
     )
 
 
