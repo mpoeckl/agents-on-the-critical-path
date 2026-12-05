@@ -16,6 +16,8 @@ param openAiAccountId string
 param contentSafetyAccountId string
 param principals object
 param sqlAdminPrincipalId string
+param telemetryCollectorPrincipalId string
+param telemetryDataCollectionRuleId string
 
 var units = [
   'workflow-host'
@@ -24,7 +26,18 @@ var units = [
   'notification-service'
 ]
 
+resource telemetryCollectorMetricsRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (mode == 'platform-roles') {
+  scope: telemetryDataCollectionRule
+  name: guid(telemetryDataCollectionRule.id, telemetryCollectorPrincipalId, monitoringMetricsPublisher)
+  properties: {
+    roleDefinitionId: monitoringMetricsPublisher
+    principalId: telemetryCollectorPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 var acrPull = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')
+var monitoringMetricsPublisher = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')
 var receiver = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0')
 var sender = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39')
 var cognitiveUser = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'a97b65f3-24c7-4388-baec-2e87135dc908')
@@ -42,8 +55,22 @@ module identities 'br:mcr.microsoft.com/bicep/avm/res/managed-identity/user-assi
   }
 ]
 
+module telemetryCollectorIdentity 'br:mcr.microsoft.com/bicep/avm/res/managed-identity/user-assigned-identity:0.6.0' = if (mode == 'identities') {
+  name: 'identity-telemetry-collector'
+  params: {
+    name: 'id-${namePrefix}-telemetry-collector-${suffix}'
+    location: location
+    tags: tags
+    enableTelemetry: false
+  }
+}
+
 resource openAi 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
   name: last(split(openAiAccountId, '/'))
+}
+
+resource telemetryDataCollectionRule 'Microsoft.Insights/dataCollectionRules@2024-03-11' existing = {
+  name: last(split(telemetryDataCollectionRuleId, '/'))
 }
 
 resource contentSafety 'Microsoft.CognitiveServices/accounts@2025-06-01' existing = {
@@ -79,6 +106,7 @@ var registryPrincipals = mode == 'platform-roles' ? [
   principals['exchange-relay'].principalId
   principals['partner-exchange'].principalId
   principals['notification-service'].principalId
+  telemetryCollectorPrincipalId
   sqlAdminPrincipalId
 ] : []
 
@@ -139,4 +167,11 @@ output unitIdentities object = mode == 'identities' ? {
     principalId: identities[3]!.outputs.principalId
     id: identities[3]!.outputs.resourceId
   }
+} : {}
+
+output telemetryCollectorIdentity object = mode == 'identities' ? {
+  name: telemetryCollectorIdentity!.outputs.name
+  clientId: telemetryCollectorIdentity!.outputs.clientId
+  principalId: telemetryCollectorIdentity!.outputs.principalId
+  id: telemetryCollectorIdentity!.outputs.resourceId
 } : {}

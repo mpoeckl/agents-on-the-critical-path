@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from critical_path.telemetry.collector import check_zone_file
 
 from tests.infra.tools import require_tool
 
@@ -41,6 +42,34 @@ EXCLUDED_ACTIONS = {
     "Microsoft.Network/publicIPAddresses/join/action",
     "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/join/action",
 }
+
+
+def test_cloud_collector_zone_configuration() -> None:
+    """Section 6.7 limits the cloud collector zone file to authenticated exports."""
+    zone = yaml.safe_load((CLOUD / "collector-cloud.yaml").read_text(encoding="utf-8"))
+    assert check_zone_file(zone) == []
+    assert zone["extensions"]["health_check"]["endpoint"] == "0.0.0.0:13133"
+    assert zone["extensions"]["azure_auth"]["managed_identity"]["client_id"] == (
+        "${env:TELEMETRY_CLIENT_ID}"
+    )
+    assert zone["extensions"]["azure_auth"]["scopes"] == ["https://monitor.azure.com/.default"]
+    exporter = zone["exporters"]["otlphttp/azuremonitor"]
+    assert exporter["traces_endpoint"] == "${env:TELEMETRY_TRACES_ENDPOINT}"
+    assert exporter["logs_endpoint"] == "${env:TELEMETRY_LOGS_ENDPOINT}"
+    assert exporter["metrics_endpoint"] == "${env:TELEMETRY_METRICS_ENDPOINT}"
+    assert exporter["auth"]["authenticator"] == "azure_auth"
+    assert exporter["sending_queue"]["enabled"] is True
+    assert "storage" not in exporter["sending_queue"]
+    assert exporter["retry_on_failure"]["enabled"] is True
+    assert zone["service"]["pipelines"]["metrics/export"]["processors"] == [
+        "cumulativetodelta",
+        "batch",
+    ]
+    assert not re.search(
+        r'"(?:connection_string|instrumentation_key)"\s*:',
+        json.dumps(zone),
+        re.IGNORECASE,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -93,6 +122,12 @@ def test_container_apps_subnet_admits_api_management_at_the_edge_proxy(bicep: st
 
 def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
     template = json.loads(build(bicep, "build", "--stdout", str(CLOUD / "main.bicep")))
+    parameters = json.loads(
+        json.loads(build(bicep, "build-params", "--stdout", str(CLOUD / "test.bicepparam")))[
+            "parametersJson"
+        ]
+    )["parameters"]
+    assert parameters["deploymentEnvironment"]["value"] == "tier-a"
     expected_parameters = {
         "location",
         "namePrefix",
@@ -103,6 +138,12 @@ def test_template_declares_required_parameters_and_outputs(bicep: str) -> None:
         "containerAppsSubnetPrefix",
         "privateEndpointSubnetPrefix",
         "platformVnetId",
+        "telemetryDataCollectionRuleId",
+        "telemetryCollectorImage",
+        "telemetryTracesEndpoint",
+        "telemetryLogsEndpoint",
+        "telemetryMetricsEndpoint",
+        "deploymentEnvironment",
         "keyVaultId",
         "resolverInboundIp",
         "privateDnsZoneIds",
@@ -479,6 +520,16 @@ printf 'CP_LOG_ANALYTICS_WORKSPACE_ID=%s\\n' "${CP_LOG_ANALYTICS_WORKSPACE_ID:-}
 printf 'CP_DEPLOY_APPS=%s\\n' "${CP_DEPLOY_APPS:-}" >> "$AZ_LOG"
 printf 'CP_CLOUD_IMAGES=%s\\n' "${CP_CLOUD_IMAGES:-}" >> "$AZ_LOG"
 printf 'CP_KEY_VAULT_ID=%s\\n' "${CP_KEY_VAULT_ID:-}" >> "$AZ_LOG"
+printf 'CP_TELEMETRY_DATA_COLLECTION_RULE_ID=%s\\n' \\
+  "${CP_TELEMETRY_DATA_COLLECTION_RULE_ID:-}" >> "$AZ_LOG"
+printf 'CP_TELEMETRY_COLLECTOR_IMAGE=%s\\n' \\
+  "${CP_TELEMETRY_COLLECTOR_IMAGE:-}" >> "$AZ_LOG"
+printf 'CP_TELEMETRY_TRACES_ENDPOINT=%s\\n' \\
+  "${CP_TELEMETRY_TRACES_ENDPOINT:-}" >> "$AZ_LOG"
+printf 'CP_TELEMETRY_LOGS_ENDPOINT=%s\\n' \\
+  "${CP_TELEMETRY_LOGS_ENDPOINT:-}" >> "$AZ_LOG"
+printf 'CP_TELEMETRY_METRICS_ENDPOINT=%s\\n' \\
+  "${CP_TELEMETRY_METRICS_ENDPOINT:-}" >> "$AZ_LOG"
         query=""
 name=""
 for ((index = 1; index <= $#; index++)); do
@@ -525,6 +576,17 @@ case "$1 $2 $3" in
     elif [ "$query" = "outputs.registryId.value" ]; then printf '%s\\n' '"<registry>"'
     elif [ "$query" = "outputs.registryLoginServer.value" ]; then
       printf '%s\\n' '"registry.example.test"'
+    elif [ "$query" = "outputs.telemetryDataCollectionRuleId.value" ]; then
+      data_collection_rule_id='"/subscriptions/test/'
+      data_collection_rule_id+='resourceGroups/rg-platform/'
+      data_collection_rule_id+='providers/Microsoft.Insights/dataCollectionRules/dcr-platform"'
+      printf '%s\\n' "$data_collection_rule_id"
+    elif [ "$query" = "outputs.telemetryTracesEndpoint.value" ]; then
+      printf '%s\\n' '"https://telemetry.example.test/traces"'
+    elif [ "$query" = "outputs.telemetryLogsEndpoint.value" ]; then
+      printf '%s\\n' '"https://telemetry.example.test/logs"'
+    elif [ "$query" = "outputs.telemetryMetricsEndpoint.value" ]; then
+      printf '%s\\n' '"https://telemetry.example.test/metrics"'
     elif [ "$query" = "outputs.apiManagementName.value" ]; then
       if [ -n "${AZ_EXISTING_APIM:-}" ] || [ -f "$AZ_STACK_UPDATES" ]; then
         printf '%s\\n' '"apim-cp-test"'
@@ -664,6 +726,12 @@ values = {
     "queueIds": json.loads(os.environ["CP_QUEUE_IDS"]),
     "registryId": os.environ["CP_REGISTRY_ID"],
     "registryLoginServer": os.environ["CP_REGISTRY_LOGIN_SERVER"],
+    "telemetryDataCollectionRuleId": os.environ["CP_TELEMETRY_DATA_COLLECTION_RULE_ID"],
+    "telemetryCollectorImage": os.environ["CP_TELEMETRY_COLLECTOR_IMAGE"],
+    "telemetryTracesEndpoint": os.environ["CP_TELEMETRY_TRACES_ENDPOINT"],
+    "telemetryLogsEndpoint": os.environ["CP_TELEMETRY_LOGS_ENDPOINT"],
+    "telemetryMetricsEndpoint": os.environ["CP_TELEMETRY_METRICS_ENDPOINT"],
+    "deploymentEnvironment": "tier-a",
     "images": json.loads(os.environ["CP_CLOUD_IMAGES"]),
     "deployApps": json.loads(os.environ["CP_DEPLOY_APPS"]),
     "keyVaultId": os.environ["CP_KEY_VAULT_ID"],

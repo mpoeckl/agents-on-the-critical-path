@@ -1,0 +1,41 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  azure_auth:
+    managed_identity:
+      client_id: ${env:TELEMETRY_CLIENT_ID}
+    scopes:
+      - https://monitor.azure.com/.default
+
+processors:
+  batch:
+    timeout: 200ms
+  cumulativetodelta: {}
+
+exporters:
+  otlphttp/azuremonitor:
+    traces_endpoint: ${env:TELEMETRY_TRACES_ENDPOINT}
+    logs_endpoint: ${env:TELEMETRY_LOGS_ENDPOINT}
+    metrics_endpoint: ${env:TELEMETRY_METRICS_ENDPOINT}
+    auth:
+      authenticator: azure_auth
+    sending_queue:
+      enabled: true
+    retry_on_failure:
+      enabled: true
+
+service:
+  extensions: [health_check, azure_auth]
+  pipelines:
+    traces/export:
+      receivers: [forward/traces-export]
+      processors: [batch]
+      exporters: [otlphttp/azuremonitor]
+    logs/export:
+      receivers: [forward/logs-export]
+      processors: [batch]
+      exporters: [otlphttp/azuremonitor]
+    metrics/export:
+      receivers: [forward/metrics-export]
+      processors: [cumulativetodelta, batch]
+      exporters: [otlphttp/azuremonitor]
