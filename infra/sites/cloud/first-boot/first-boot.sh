@@ -250,6 +250,18 @@ PY
 chmod 600 "${root}/etc/rancher/k3s/config.yaml"
 ok
 
+start kernel-limits
+# The agents of the cluster, its extensions and the workloads of a site node together hold more
+# inotify instances than the distribution's default of 128 per user; Fluent Bit of the
+# Container insights agent then fails with "Too many open files" and no container logs leave the
+# node. The limits apply before K3s starts and after every restart of the node.
+install -d -m 755 "${root}/etc/sysctl.d"
+printf '%s\n' 'fs.inotify.max_user_instances = 8192' 'fs.inotify.max_user_watches = 524288' \
+  >"${root}/etc/sysctl.d/90-critical-path-inotify.conf"
+chmod 644 "${root}/etc/sysctl.d/90-critical-path-inotify.conf"
+sysctl -p "${root}/etc/sysctl.d/90-critical-path-inotify.conf"
+ok
+
 start registry-credential
 vault_secret "$SITE_REGISTRY_SECRET" "$work/registry-password"
 install -d -m 700 "${root}/etc/rancher/k3s"
