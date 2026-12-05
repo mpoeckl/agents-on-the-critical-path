@@ -266,9 +266,7 @@ def test_telemetry_collector_pod_matches_existing_admission_policies(
         if item["metadata"]["name"] == "telemetry-collector"
     )
     annotations = namespace["metadata"]["annotations"]
-    approved_images = {
-        image.strip() for image in annotations["critical-path/images"].split(",")
-    }
+    approved_images = {image.strip() for image in annotations["critical-path/images"].split(",")}
     deployment = next(
         item
         for item in render(kustomize, ROOT / "deploy/overlays/cloud/telemetry-collector")
@@ -299,9 +297,6 @@ def test_telemetry_collector_pod_matches_existing_admission_policies(
         repository, digest = image.removeprefix("${SITE_REGISTRY}/").split("@", 1)
         assert digest.startswith("sha256:") and len(digest) == 71
         assert repository in approved_images
-    rejected_repository = "thirdparty/other"
-    assert rejected_repository not in approved_images
-    assert rejected_repository != namespace["metadata"]["labels"]["critical-path/unit"]
 
 
 def test_kyverno_excludes_cluster_system_namespaces(

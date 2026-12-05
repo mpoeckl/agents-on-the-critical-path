@@ -42,6 +42,19 @@ site_required_output() {
   fi
 }
 
+site_telemetry_output() {
+  local output="$1" value
+  value="$(cp_stack_output cp-platform "$RG_PLATFORM" "$output" 2>/dev/null || true)"
+  if jq -e 'select(type == "string" and length > 0)' <<<"$value" >/dev/null; then
+    site_string_output "$value"
+  elif [ "$SITE_PHASE" = "sweep stale runs" ]; then
+    echo "Platform output $output is missing. Run /azure platform-up." >&2
+    return 1
+  else
+    printf ''
+  fi
+}
+
 site_load_platform_values() {
   local stack group state data_collection_endpoint_output
   for stack_group in "cp-platform:$RG_PLATFORM" "cp-cloud:$RG_CLOUD"; do
@@ -73,37 +86,12 @@ site_load_platform_values() {
   else
     CP_DATA_COLLECTION_ENDPOINT_ID=""
   fi
-  if [ "$SITE_PHASE" = "sweep stale runs" ]; then
-    CP_TELEMETRY_DATA_COLLECTION_RULE_ID="$(
-      site_required_output cp-platform "$RG_PLATFORM" telemetryDataCollectionRuleId
-    )" || {
-      echo "Platform output telemetryDataCollectionRuleId is missing. Run /azure platform-up."
-      return 1
-    }
-    CP_TELEMETRY_LOGS_ENDPOINT="$(
-      site_required_output cp-platform "$RG_PLATFORM" telemetryLogsEndpoint
-    )" || {
-      echo "Platform output telemetryLogsEndpoint is missing. Run /azure platform-up."
-      return 1
-    }
-    CP_TELEMETRY_TRACES_ENDPOINT="$(
-      site_required_output cp-platform "$RG_PLATFORM" telemetryTracesEndpoint
-    )" || {
-      echo "Platform output telemetryTracesEndpoint is missing. Run /azure platform-up."
-      return 1
-    }
-    CP_TELEMETRY_METRICS_ENDPOINT="$(
-      site_required_output cp-platform "$RG_PLATFORM" telemetryMetricsEndpoint
-    )" || {
-      echo "Platform output telemetryMetricsEndpoint is missing. Run /azure platform-up."
-      return 1
-    }
-  else
-    CP_TELEMETRY_DATA_COLLECTION_RULE_ID=""
-    CP_TELEMETRY_LOGS_ENDPOINT=""
-    CP_TELEMETRY_TRACES_ENDPOINT=""
-    CP_TELEMETRY_METRICS_ENDPOINT=""
-  fi
+  CP_TELEMETRY_DATA_COLLECTION_RULE_ID="$(
+    site_telemetry_output telemetryDataCollectionRuleId
+  )" || return 1
+  CP_TELEMETRY_LOGS_ENDPOINT="$(site_telemetry_output telemetryLogsEndpoint)" || return 1
+  CP_TELEMETRY_TRACES_ENDPOINT="$(site_telemetry_output telemetryTracesEndpoint)" || return 1
+  CP_TELEMETRY_METRICS_ENDPOINT="$(site_telemetry_output telemetryMetricsEndpoint)" || return 1
   CP_SERVICE_BUS_HOST="$(site_required_output cp-platform "$RG_PLATFORM" serviceBusHost)" || return 1
   CP_REGISTRY_DATA_HOST="$(site_required_output cp-platform "$RG_PLATFORM" registryDataHost)" || return 1
   CP_QUEUE_IDS="$(site_required_output cp-platform "$RG_PLATFORM" queueIds)" || return 1

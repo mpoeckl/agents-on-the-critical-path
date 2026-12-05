@@ -185,7 +185,11 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
     assert main.count("'telemetry-collector': {") == 1
     cluster_parameters = template["resources"]["clusterConfiguration"]["properties"]["parameters"]
     assert "telemetry-collector" not in cluster_parameters["applicationNamespaces"]["value"]
-    assert "union(" in cluster_parameters["extraNamespaceVariables"]["value"]
+    telemetry_variables = cluster_parameters["extraNamespaceVariables"]["value"]
+    assert "parameters('identityMode')" in telemetry_variables
+    assert "'workload-identity'" in telemetry_variables
+    assert "createObject('telemetry-collector'" in telemetry_variables
+    assert "createObject()))" in telemetry_variables
     assert "TrustedLaunch" in sources
     assert "secureBootEnabled: true" in sources
     assert "vTpmEnabled: true" in sources
@@ -279,9 +283,10 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     assert configured["nodeImage"]["value"]["version"] != "latest"
     assert configured["profile"]["value"] == "lean"
     assert configured["dataCollectionEndpointId"]["value"] == env["CP_DATA_COLLECTION_ENDPOINT_ID"]
-    assert configured["telemetryDataCollectionRuleId"]["value"] == env[
-        "CP_TELEMETRY_DATA_COLLECTION_RULE_ID"
-    ]
+    assert (
+        configured["telemetryDataCollectionRuleId"]["value"]
+        == env["CP_TELEMETRY_DATA_COLLECTION_RULE_ID"]
+    )
     assert configured["telemetryLogsEndpoint"]["value"] == env["CP_TELEMETRY_LOGS_ENDPOINT"]
     assert configured["telemetryTracesEndpoint"]["value"] == env["CP_TELEMETRY_TRACES_ENDPOINT"]
     assert configured["telemetryMetricsEndpoint"]["value"] == env["CP_TELEMETRY_METRICS_ENDPOINT"]
@@ -618,8 +623,13 @@ def test_fidelity_egress_contract_is_shared_and_validated(bicep: str) -> None:
         "169.254.169.254",
         "directEgressNoProxy",
         "sqlAddress",
+        "telemetryLogsEndpoint",
+        "telemetryMetricsEndpoint",
     ):
         assert value in egress
+    assert "union(" in egress
+    assert "filter(" in egress
+    assert "map(" in egress
     assert "validProxy" in main["variables"]["checkedProfile"]
     assert "platformVpnGatewayId" in main["variables"]["checkedProfile"]
     assert "siteEgress" in json.dumps(main["resources"]["clusterConfiguration"])
@@ -1060,7 +1070,9 @@ def test_site_up_requires_each_telemetry_platform_output(
     env[environment] = "1"
     result = run_command(UP, env, RUN)
     assert result.returncode == 1
-    assert f"Platform output {output} is missing. Run /azure platform-up." in result.stdout
+    assert f"Platform output {output} is missing. Run /azure platform-up." in (
+        result.stdout + result.stderr
+    )
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
@@ -1363,7 +1375,31 @@ def test_site_down_orders_configuration_cluster_and_stack_cleanup(
         index for index, line in enumerate(commands) if line.startswith("stack group delete")
     )
     assert update < cluster_delete < stack_delete
-    assert "telemetry-platform-values::::" in commands
+    assert (
+        "telemetry-platform-values:"
+        "/subscriptions/sub/resourceGroups/rg-platform/providers/"
+        "Microsoft.Insights/dataCollectionRules/telemetry:"
+        "https://logs.monitor.azure.com:https://traces.monitor.azure.com:"
+        "https://metrics.monitor.azure.com"
+    ) in commands
+
+
+def test_site_down_allows_absent_telemetry_outputs(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    for output in (
+        "AZ_MISSING_TELEMETRY_DATA_COLLECTION_RULE_ID",
+        "AZ_MISSING_TELEMETRY_LOGS_ENDPOINT",
+        "AZ_MISSING_TELEMETRY_TRACES_ENDPOINT",
+        "AZ_MISSING_TELEMETRY_METRICS_ENDPOINT",
+    ):
+        env[output] = "1"
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "telemetry-platform-values::::" in log.read_text(encoding="utf-8")
 
 
 def test_site_down_reads_a_failed_stack_from_its_parameters(

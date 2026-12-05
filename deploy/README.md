@@ -106,8 +106,9 @@ an API server token and cluster CA for TokenReview and map only the documented
 callers, including the Tier A test identity. The boundary gateway projects an
 Azure token for workload identity and mounts the optional certificate for
 certificate mode. The telemetry collector projects its own Azure token.
-Only the boundary gateway receives the site exchange namespace; each workload
-receives only its own identity, tenant and client IDs and proxy settings.
+Only the boundary gateway receives the site exchange namespace and identity
+mode. The boundary gateway and telemetry collector each receive the tenant ID,
+their own client ID and the proxy settings.
 
 Release configuration is generated from the existing `base/config/` components
 as content-hashed ConfigMaps, with Flux substitution disabled. Units mount
@@ -123,8 +124,10 @@ buffers exports on a persistent volume and authenticates to Azure Monitor with
 its projected workload identity token. The evaluation runner, local data
 provisioning jobs and Tier A test workloads use batch or test entrypoints and
 do not initialise the HTTP service telemetry layer, so they do not export
-signals or receive collector network access. User token configuration, ledger verification and
-audit export settings are not configured in these overlays.
+signals and receive no collector network access. A site in certificate
+identity mode does not deploy the collector; unit export attempts fail and
+are dropped. User token configuration, ledger verification and audit export
+settings are not configured in these overlays.
 
 | Unit | Configuration folders |
 | --- | --- |

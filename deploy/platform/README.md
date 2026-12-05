@@ -66,7 +66,7 @@ ingress rules.
 | `tool-gateway` | `connector-host`, `decision-service`, `model-serving` | 8443 | `tool-gateway` |
 | `decision-service` | `connector-host`, `tool-gateway` | 8443 | `decision-service` |
 | `evaluation-runner` | `tool-gateway`, `decision-service`, `model-serving` | 8443 | `evaluation-runner` |
-| Each of the seven shared units | `telemetry-collector` | 4318 | OpenTelemetry export |
+| Six HTTP service units | `telemetry-collector` | 4318 | OpenTelemetry export |
 | Critical Path application namespaces | `telemetry-collector` | 4318 | OTLP receiver ingress |
 | `telemetry-collector` | `${SITE_PRIVATE_ENDPOINT_PREFIX}` and public addresses outside private IPv4 ranges | 443 | Azure Monitor and Microsoft Entra ID |
 | Each of the seven shared units with a database login | `local-data` (cloud site) | 1433 | Respective unit |

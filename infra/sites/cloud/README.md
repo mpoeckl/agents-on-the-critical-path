@@ -341,8 +341,8 @@ The `telemetry-collector` release receives
 `SITE_TELEMETRY_LOGS_ENDPOINT`, `SITE_TELEMETRY_TRACES_ENDPOINT` and
 `SITE_TELEMETRY_METRICS_ENDPOINT`. The client ID is empty in certificate
 identity mode. That mode has no credential for Azure Monitor, so the
-collector cannot export telemetry; telemetry export is available only in
-workload identity mode.
+collector is not deployed. Unit export attempts fail and are dropped;
+telemetry export is available only in workload identity mode.
 
 ## Cloud site contract
 

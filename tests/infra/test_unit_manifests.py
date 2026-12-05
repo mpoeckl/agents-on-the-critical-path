@@ -446,9 +446,10 @@ def test_telemetry_collector_environment_overlays(environment: str, expected: st
     ).stdout
     resources = [item for item in yaml.safe_load_all(output) if item]
     deployment = _object(resources, "Deployment")
-    assert _env(deployment["spec"]["template"]["spec"]["containers"][0])[
-        "DEPLOYMENT_ENVIRONMENT"
-    ] == expected
+    assert (
+        _env(deployment["spec"]["template"]["spec"]["containers"][0])["DEPLOYMENT_ENVIRONMENT"]
+        == expected
+    )
 
 
 def test_callers_and_projected_tokens(rendered: dict[str, list[dict[str, Any]]]) -> None:

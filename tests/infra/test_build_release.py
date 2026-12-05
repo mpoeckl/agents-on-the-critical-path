@@ -736,8 +736,7 @@ def test_collector_third_party_image_is_signed(release_environment: dict[str, An
         if call["tool"] == "cosign" and call["args"][0] == "sign"
     ]
     signed_image = (
-        f"{REGISTRY}/thirdparty/opentelemetry-collector-contrib@"
-        f"{expected.rsplit('@', 1)[1]}"
+        f"{REGISTRY}/thirdparty/opentelemetry-collector-contrib@{expected.rsplit('@', 1)[1]}"
     )
     assert signed_image in sign_calls
 

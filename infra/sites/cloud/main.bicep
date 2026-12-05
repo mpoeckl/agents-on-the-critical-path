@@ -141,7 +141,7 @@ var effectiveGatewayClientId = identityMode == 'workload-identity'
 var effectiveGatewayTenantId = identityMode == 'workload-identity'
   ? tenant().tenantId
   : gatewayTenantId
-var telemetryNamespaceVariables = {
+var telemetryNamespaceVariables = identityMode == 'workload-identity' ? {
   'telemetry-collector': {
     SITE_TELEMETRY_CLIENT_ID: identities.outputs.telemetryClientId
     SITE_TELEMETRY_TENANT_ID: effectiveGatewayTenantId
@@ -149,7 +149,7 @@ var telemetryNamespaceVariables = {
     SITE_TELEMETRY_TRACES_ENDPOINT: telemetryTracesEndpoint
     SITE_TELEMETRY_METRICS_ENDPOINT: telemetryMetricsEndpoint
   }
-}
+} : {}
 var siteResourceId = resourceId('Microsoft.Kubernetes/connectedClusters', clusterName)
 var directEgressNoProxy = [
   '10.42.0.0/16'
@@ -163,13 +163,16 @@ var directEgressNoProxy = [
 var sqlAddress = profile == 'fidelity' ? cidrHost(sqlSubnetPrefix, 3) : ''
 var fidelityNoProxy = concat(directEgressNoProxy, profile == 'fidelity' ? [
   sqlAddress
-] : [], [
+] : [], union([
   registryLoginServer
   registryDataHost
   serviceBusHost
   '${keyVaultName}${environment().suffixes.keyvaultDns}'
   '169.254.169.254'
-])
+], map(filter([
+  telemetryLogsEndpoint
+  telemetryMetricsEndpoint
+], endpoint => !empty(endpoint)), endpoint => split(split(endpoint, '://')[1], '/')[0])))
 var validNoProxy = empty(filter(fidelityNoProxy, value => empty(value) || !empty(filter(range(0, length(value)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-/:', substring(value, index, 1))))))
 var checkedNoProxy = validNoProxy ? fidelityNoProxy : fail('fidelity bypass entries must contain only host, port or CIDR characters')
 var siteEgress = {
@@ -275,9 +278,6 @@ module telemetryRole 'modules/telemetry-role.bicep' = if (identityMode == 'workl
     principalId: identities.outputs.telemetryPrincipalId
     run: checkedRun
   }
-  dependsOn: [
-    identities
-  ]
 }
 
 module node 'modules/node.bicep' = {

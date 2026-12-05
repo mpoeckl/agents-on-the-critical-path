@@ -21,6 +21,7 @@ BASE_UNITS = {
     "boundary-gateway",
     "evaluation-runner",
 }
+SERVICE_UNITS = BASE_UNITS - {"evaluation-runner"}
 CLOUD_UNITS = {"local-data", "model-serving", "tier-a-tests", "release-check"}
 DB_UNITS = BASE_UNITS
 EXPECTED_FLOWS = {
@@ -36,7 +37,7 @@ EXPECTED_FLOWS = {
     ("evaluation-runner", "tool-gateway", 8443),
     ("evaluation-runner", "decision-service", 8443),
     ("evaluation-runner", "model-serving", 8443),
-    *((unit, "telemetry-collector", 4318) for unit in BASE_UNITS),
+    *((unit, "telemetry-collector", 4318) for unit in SERVICE_UNITS),
     *((unit, "local-data", 1433) for unit in DB_UNITS),
     ("local-data", "local-data", 1433),
     *(("tier-a-tests", unit, 8443) for unit in BASE_UNITS | {"model-serving"}),
@@ -368,7 +369,7 @@ def _network_flows(policies: list[dict[str, Any]], direction: str) -> set[tuple[
 def test_cross_namespace_flows_match_the_permission_matrix(cloud: list[dict[str, Any]]) -> None:
     policies = by_kind(cloud, "NetworkPolicy")
     assert _network_flows(policies, "egress") == EXPECTED_FLOWS
-    telemetry_flows = {(unit, "telemetry-collector", 4318) for unit in BASE_UNITS}
+    telemetry_flows = {(unit, "telemetry-collector", 4318) for unit in SERVICE_UNITS}
     assert _network_flows(policies, "ingress") == EXPECTED_FLOWS - telemetry_flows
     telemetry_ingress = next(
         policy
