@@ -72,7 +72,18 @@ if args[:3] == ["stack", "group", "show"]:
 elif args[:2] == ["extension", "add"] or args[:2] == ["extension", "show"]:
     print("{}")
 elif args[:2] == ["connectedk8s", "show"]:
-    print(os.environ["AZ_CLUSTER"])
+    if args[args.index("--query") + 1] == "id" and os.environ.get("AZ_CLUSTER_ID"):
+        print(os.environ["AZ_CLUSTER_ID"])
+    else:
+        print(os.environ["AZ_CLUSTER"])
+elif args[:3] == ["rest", "--method", "get"]:
+    url = args[args.index("--url") + 1]
+    if "/extensions/azuremonitor-containers?" in url:
+        print(os.environ.get("AZ_MONITOR_EXTENSION", "{}"))
+    elif "/dataCollectionRuleAssociations?" in url:
+        print(os.environ.get("AZ_ASSOCIATIONS", "{}"))
+    else:
+        print("{}")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     print(os.environ["AZ_CONFIGURATIONS"])
 elif args[:3] == ["vm", "boot-diagnostics", "get-boot-log"]:
@@ -123,6 +134,65 @@ def test_reports_flux_compliance_without_messages(tmp_path: Path) -> None:
         line.startswith(("stack group create", "stack group delete", "vm run-command"))
         for line in arguments.splitlines()
     )
+
+
+def test_reports_the_monitoring_extension_without_values_or_messages(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    env["AZ_CLUSTER_ID"] = (
+        "/subscriptions/sub/resourceGroups/rg/providers/"
+        "Microsoft.Kubernetes/connectedClusters/arc-cp-r0b1a2e"
+    )
+    env["AZ_MONITOR_EXTENSION"] = json.dumps(
+        {
+            "properties": {
+                "provisioningState": "Succeeded",
+                "currentVersion": "3.9.1",
+                "configurationSettings": {
+                    "amalogs.useAADAuth": "true",
+                    "logAnalyticsWorkspaceResourceID": "/subscriptions/value-canary",
+                },
+                "statuses": [
+                    {"code": "InstallationFailed", "level": "Error", "message": "secret-canary"}
+                ],
+            }
+        }
+    )
+    env["AZ_ASSOCIATIONS"] = json.dumps(
+        {
+            "value": [
+                {
+                    "name": "ContainerInsightsExtension",
+                    "properties": {
+                        "dataCollectionRuleId": (
+                            "/subscriptions/sub/resourceGroups/rg/providers/"
+                            "Microsoft.Insights/dataCollectionRules/container-insights"
+                        )
+                    },
+                }
+            ]
+        }
+    )
+    result = _run("/azure site-diagnostics r0b1a2e", env)
+    output = result.stdout
+    assert "| extension | azuremonitor-containers | Succeeded, 3.9.1 |" in output, output
+    keys = "amalogs.useAADAuth logAnalyticsWorkspaceResourceID"
+    assert f"| extension settings | keys | {keys} |" in output
+    assert "| extension status | InstallationFailed | Error |" in output
+    assert "| association | ContainerInsightsExtension | container-insights |" in output
+    assert "secret-canary" not in output
+    assert "value-canary" not in output
+    arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
+    requests = [line for line in arguments if line.startswith("rest ")]
+    assert len(requests) == 2
+    assert all(line.startswith("rest --method get ") for line in requests)
+
+
+def test_reports_unavailable_monitoring_state_without_a_cluster_id(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    result = _run("/azure site-diagnostics r0b1a2e", env)
+    assert "Monitoring state: unavailable" in result.stdout
+    arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
+    assert "rest --method" not in arguments
 
 
 def test_refuses_a_missing_site(tmp_path: Path) -> None:
