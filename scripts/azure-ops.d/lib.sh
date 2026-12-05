@@ -110,6 +110,7 @@ cp_stack_up() {
     cp-cloud) layer=cloud-zone ;;
     cp-site-r[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) layer=site ;;
     cp-tierb-r[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) layer=tier-b ;;
+    cp-tierb-site-r[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) layer=tier-b-site ;;
     *)
       echo "Unsupported deployment stack name." >&2
       return 1

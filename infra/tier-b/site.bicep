@@ -282,3 +282,6 @@ module azureLocalSite '../sites/azure-local/main.bicep' = {
   }
   dependsOn: [sqlDnsRecord]
 }
+
+output clusterName string = clusterName
+output clusterConfigurationApplied bool = configureCluster && !empty(oidcIssuerUrl)
