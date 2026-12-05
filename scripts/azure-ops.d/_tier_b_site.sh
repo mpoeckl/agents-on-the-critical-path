@@ -8,6 +8,10 @@ TIER_B_SITE_STACK=""
 TIER_B_SITE_CLUSTER=""
 TIER_B_SITE_IMAGE=""
 TIER_B_SITE_TOKEN=""
+TIER_B_SITE_FAILED_STEP="preconditions"
+# shellcheck disable=SC2034
+TIER_B_SITE_CONTINUATION=false
+TIER_B_SITE_ROWS=""
 
 tier_b_site_stack_name() {
   printf 'cp-tierb-site-%s\n' "$1"
@@ -19,6 +23,26 @@ tier_b_site_cluster_name() {
 
 tier_b_site_image_name() {
   printf 'sql-%s\n' "${1#r}"
+}
+
+tier_b_site_bom_version() {
+  local name="$1" root version
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  version="$(awk -v wanted="$name" '
+    /^azureLocal:$/ { in_section = 1; next }
+    in_section && /^  - name: / { in_entry = substr($0, 11) == wanted; next }
+    in_entry && /^    version: / {
+      sub(/^    version: /, "")
+      gsub(/^'\''|'\''$/, "")
+      print
+      exit
+    }
+  ' "$root/infra/bom.yaml")"
+  [ -n "$version" ] || {
+    printf 'The bill of materials has no version for %s.\n' "$name"
+    return 1
+  }
+  printf '%s\n' "$version"
 }
 
 tier_b_site_load_platform() {
@@ -39,6 +63,92 @@ tier_b_site_load_platform() {
   # shellcheck disable=SC2034
   TIER_B_SITE_KEY_VAULT_NAME="$(cp_stack_output cp-platform "$RG_PLATFORM" keyVaultName |
     jq -er 'select(type == "string" and length > 0)')" || return 1
+}
+
+tier_b_site_require_deployed_host() {
+  local summary result remaining status_script
+  status_script="$(dirname "${BASH_SOURCE[0]}")/tier-b-status.sh"
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || return 1
+  if ! summary="$(timeout "$remaining" bash "$status_script" "$CP_RUN_ID" 2>/dev/null)"; then
+    echo "The Tier B run must report deployed; its status summary is unavailable."
+    return 1
+  fi
+  result="$(tail -n 1 <<<"$summary")"
+  [ "$result" = deployed ] || {
+    [[ "$result" =~ ^(deployed|deploying|failed)$ ]] || result=unknown
+    printf 'The Tier B run must report deployed; current status: %s\n' "$result"
+    return 1
+  }
+}
+
+tier_b_site_require_running_build_machine() {
+  local machine power
+  machine="$(cp_stack_output cp-platform "$RG_PLATFORM" buildMachineName |
+    jq -er 'select(type == "string" and length > 0)')" || return 1
+  power="$(az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
+    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
+    -o tsv --only-show-errors 2>/dev/null)" || {
+    echo "The release build machine state is unavailable."
+    return 1
+  }
+  [ "$power" = PowerState/running ] || {
+    echo "The release build machine must be running to check the release without changing resources."
+    return 1
+  }
+}
+
+tier_b_site_version_values() {
+  jq -r '
+    [.. | strings | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+([.-][A-Za-z0-9.-]+)?$"))]
+    | unique | .[]
+  '
+}
+
+tier_b_site_require_version() {
+  local component="$1" expected="$2" response="$3" available
+  available="$(tier_b_site_version_values <<<"$response")"
+  if ! grep -Fxq -- "$expected" <<<"$available"; then
+    printf 'Pinned %s version %s is unavailable. Available versions:\n' "$component" "$expected"
+    if [ -n "$available" ]; then
+      printf '%s\n' "$available"
+    else
+      echo "none reported"
+    fi
+    return 1
+  fi
+}
+
+tier_b_site_check_versions() {
+  local region="$1" custom_location="$2" subscription="$3"
+  local kubernetes arc_networking sql_extension
+  local kubernetes_versions arc_versions sql_versions
+  kubernetes="$(tier_b_site_bom_version 'AKS on Azure Local Kubernetes')" || return 1
+  arc_networking="$(tier_b_site_bom_version 'Azure Arc networking extension')" || return 1
+  sql_extension="$(tier_b_site_bom_version 'WindowsAgent.SqlServer extension')" || return 1
+
+  if ! kubernetes_versions="$(az aksarc get-versions --custom-location "$custom_location" \
+    --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)"; then
+    echo "Could not read the Kubernetes versions offered by the custom location."
+    return 1
+  fi
+  tier_b_site_require_version "Kubernetes" "$kubernetes" "$kubernetes_versions" || return 1
+
+  if ! arc_versions="$(az rest --method get \
+    --url "https://management.azure.com/subscriptions/${subscription}/providers/Microsoft.KubernetesConfiguration/locations/${region}/extensionTypes/microsoft.arcnetworking/versions?api-version=2024-11-01-preview&clusterType=connectedCluster" \
+    --only-show-errors 2>&1)"; then
+    echo "Could not read the published Azure Arc networking extension versions."
+    return 1
+  fi
+  tier_b_site_require_version "microsoft.arcnetworking" "$arc_networking" "$arc_versions" || return 1
+
+  if ! sql_versions="$(az rest --method get \
+    --url "https://management.azure.com/subscriptions/${subscription}/providers/Microsoft.HybridCompute/locations/${region}/publishers/Microsoft.AzureData/extensionTypes/WindowsAgent.SqlServer/versions?api-version=2026-09-01" \
+    --only-show-errors 2>&1)"; then
+    echo "Could not read the published WindowsAgent.SqlServer extension versions."
+    return 1
+  fi
+  tier_b_site_require_version "WindowsAgent.SqlServer" "$sql_extension" "$sql_versions"
 }
 
 tier_b_site_cluster_connected() {
@@ -64,6 +174,130 @@ tier_b_site_flux_settled() {
     <<<"$configurations" >/dev/null
 }
 
+tier_b_site_stack_finished() {
+  state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
+  case "$state" in
+    deploying|accepted|running|creating|updating) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+tier_b_site_stack_succeeded() {
+  [ "$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" = succeeded ]
+}
+
+tier_b_site_sql_vm_running() {
+  local vm response
+  vm="$(az resource show --ids "$TIER_B_SITE_SQL_VM_ID" --api-version 2024-01-01 \
+    -o json --only-show-errors 2>/dev/null)" || return 1
+  response="$(jq -r '
+    .properties.status.powerState // .properties.powerState // .properties.powerStateDisplayStatus
+      // .properties.status // empty
+  ' <<<"$vm")"
+  [[ "${response,,}" = *running* ]]
+}
+
+tier_b_site_sql_arc_connected() {
+  [ "$(az connectedmachine show --name "$TIER_B_SITE_SQL_VM_NAME" --resource-group "$RG_SITE" \
+    --query status -o tsv --only-show-errors 2>/dev/null || true)" = Connected ]
+}
+
+tier_b_site_sql_ready() {
+  tier_b_site_sql_vm_running && tier_b_site_sql_arc_connected
+}
+
+tier_b_site_record_step() {
+  local name="$1" state="$2" started="$3" elapsed
+  elapsed=$((SECONDS - started))
+  TIER_B_SITE_ROWS+="${name}"$'\t'"${state}"$'\t'"${elapsed}s"$'\n'
+}
+
+tier_b_site_continue() {
+  TIER_B_SITE_ROWS+="${TIER_B_SITE_FAILED_STEP}"$'\t'"In progress"$'\t'"ongoing"$'\n'
+  if [ -n "$TIER_B_SITE_ROWS" ]; then
+    printf '%s\n' "$TIER_B_SITE_ROWS" | cp_table "Step" "State" "Duration"
+  fi
+  printf 'Continue with /azure tier-b-site-up %s %s\n' "$1" "$2"
+  # shellcheck disable=SC2034
+  TIER_B_SITE_CONTINUATION=true
+}
+
+tier_b_site_wait_stack() {
+  local version="$1" remaining
+  remaining="$(cp_remaining)"
+  if (( remaining <= 1 )); then
+    tier_b_site_continue "$CP_RUN_ID" "$version"
+    return 0
+  fi
+  if ! cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished; then
+    return 1
+  fi
+  tier_b_site_stack_succeeded || {
+    echo "Tier B site stack deployment did not succeed."
+    return 1
+  }
+}
+
+tier_b_site_apply_stack() {
+  local version="$1" root="$2" parameters="$3" remaining
+  TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
+  CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
+    "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
+  remaining="$(cp_remaining)"
+  if (( remaining <= 1 )); then
+    tier_b_site_continue "$CP_RUN_ID" "$version"
+    return 0
+  fi
+  if cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished; then
+    if ! tier_b_site_stack_succeeded; then
+      echo "Tier B site stack deployment did not succeed."
+      return 1
+    fi
+  else
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$version"
+      return 0
+    fi
+    return 1
+  fi
+}
+
+tier_b_site_report_failure() {
+  local stack_state connection flux rows cluster node_pools sql_vm sql_arc
+  [ -n "${CP_RUN_ID:-}" ] || return 0
+  echo "Failed step: ${TIER_B_SITE_FAILED_STEP:-unknown}"
+  stack_state="$(cp_stack_state "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
+    "$RG_SITE" 2>/dev/null || echo unavailable)"
+  connection="$(az connectedk8s show --name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
+    --resource-group "$RG_SITE" --query connectivityStatus -o tsv \
+    --only-show-errors 2>/dev/null || echo unavailable)"
+  flux="$(az k8s-configuration flux list --cluster-name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+    --only-show-errors 2>/dev/null || echo '[]')"
+  rows="$(jq -r '.[] | [.name, (.complianceState // "unknown")] | @tsv' \
+    <<<"$flux" 2>/dev/null || true)"
+  printf 'Stack state: %s\nCluster connectivity: %s\n' "$stack_state" "$connection"
+  printf '%s\n' "$rows" | cp_table "Flux configuration" "Compliance"
+  cluster="$(az aksarc show --name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
+    --resource-group "$RG_SITE" --query provisioningState -o tsv \
+    --only-show-errors 2>/dev/null || echo unavailable)"
+  node_pools="$(az aksarc nodepool list --cluster-name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
+    --resource-group "$RG_SITE" -o json --only-show-errors 2>/dev/null |
+    jq -r '.[] | [(.name // "unknown"), (.provisioningState // "unknown")] | @tsv' 2>/dev/null ||
+    true)"
+  sql_vm="$(az resource show --ids "${TIER_B_SITE_SQL_VM_ID:-}" --api-version 2024-01-01 \
+    --query properties.provisioningState -o tsv --only-show-errors 2>/dev/null || echo unavailable)"
+  sql_arc="$(az connectedmachine show --name "${TIER_B_SITE_SQL_VM_NAME:-}" \
+    --resource-group "$RG_SITE" --query status -o tsv --only-show-errors 2>/dev/null ||
+    echo unavailable)"
+  printf '%s\t%s\n' "Cluster" "$cluster" |
+    cp_table "Resource" "Provisioning state"
+  printf '%s\n' "$node_pools" | cp_table "Node pool" "Provisioning state"
+  printf '%s\t%s\n' "SQL VM" "$sql_vm" "SQL Arc machine" "$sql_arc" |
+    cp_table "Resource" "State"
+}
+
 tier_b_site_prepare_acr_token() {
   local registry scope_map scope_map_name
   registry="${TIER_B_SITE_REGISTRY_LOGIN_SERVER%%.*}"
@@ -80,13 +314,40 @@ tier_b_site_prepare_acr_token() {
 }
 
 tier_b_site_create_sql_image() {
-  local region="$1" custom_location="$2" disk_name disk_exists sas_file response
+  local region="$1" custom_location="$2" disk_name disk_exists sas_file body_file
+  local subscription image_id image_state remaining
   TIER_B_SITE_IMAGE="$(tier_b_site_image_name "$CP_RUN_ID")"
-  if az stack-hci-vm image show --resource-group "$RG_SITE" --name "$TIER_B_SITE_IMAGE" \
-    --only-show-errors --output none >/dev/null 2>&1; then
-    return 0
-  fi
   disk_name="sqlimg${CP_RUN_ID#r}"
+  subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
+  image_id="/subscriptions/${subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.AzureStackHCI/galleryImages/${TIER_B_SITE_IMAGE}"
+  if az resource show --ids "$image_id" --api-version 2024-01-01 -o json \
+    --only-show-errors >/dev/null 2>&1; then
+    image_state="$(az resource show --ids "$image_id" --api-version 2024-01-01 \
+      --query properties.provisioningState -o tsv --only-show-errors 2>/dev/null || echo unknown)"
+    case "${image_state,,}" in
+      succeeded)
+        tier_b_site_cleanup_import_disk "$disk_name"
+        return
+        ;;
+      accepted|creating|updating|running)
+        remaining="$(cp_remaining)"
+        (( remaining > 1 )) || return 2
+        if ! cp_wait "SQL gallery image import" "$remaining" tier_b_site_image_succeeded "$image_id"; then
+          return 2
+        fi
+        tier_b_site_cleanup_import_disk "$disk_name"
+        return
+        ;;
+      failed|canceled|cancelled)
+        az resource delete --ids "$image_id" --api-version 2024-01-01 \
+          --only-show-errors --output none >/dev/null || return 1
+        ;;
+      *)
+        echo "SQL gallery image state is unavailable."
+        return 1
+        ;;
+    esac
+  fi
   disk_exists=false
   if az disk show --resource-group "$RG_SITE" --name "$disk_name" \
     --only-show-errors --output none >/dev/null 2>&1; then
@@ -97,28 +358,55 @@ tier_b_site_create_sql_image() {
       --image-reference "MicrosoftSQLServer:sql2025-ws2025:entdev-gen2:17.0.251204" \
       --os-type Windows --hyper-v-generation V2 --only-show-errors --output none >/dev/null
   fi
-  sas_file="$(mktemp)"
-  chmod 600 "$sas_file"
+  sas_file="$TIER_B_SITE_TEMP_DIR/sql-image-sas"
+  body_file="$TIER_B_SITE_TEMP_DIR/sql-image-request.json"
+  (umask 077; : >"$sas_file"; : >"$body_file")
+  chmod 600 "$sas_file" "$body_file"
   if ! az disk grant-access --resource-group "$RG_SITE" --name "$disk_name" \
     --duration-in-seconds 86400 --query accessSas -o tsv --only-show-errors >"$sas_file"; then
-    rm -f "$sas_file"
     return 1
   fi
-  response="$(cat "$sas_file")"
-  if [ -z "$response" ] || [ "$response" = None ]; then
-    rm -f "$sas_file"
+  if [ ! -s "$sas_file" ] || grep -qx None "$sas_file"; then
     return 1
   fi
-  az stack-hci-vm image create --subscription "$(az account show --query id -o tsv --only-show-errors)" \
-    --resource-group "$RG_SITE" --custom-location "$custom_location" --location "$region" \
-    --name "$TIER_B_SITE_IMAGE" --os-type Windows --image-path "$response" \
-    --only-show-errors --output none >/dev/null
-  unset response
-  az disk revoke-access --resource-group "$RG_SITE" --name "$disk_name" \
-    --only-show-errors --output none >/dev/null 2>&1 || true
-  az disk delete --resource-group "$RG_SITE" --name "$disk_name" --yes \
-    --only-show-errors --output none >/dev/null
-  rm -f "$sas_file"
+  jq -n --arg location "$region" --arg customLocation "$custom_location" \
+    --arg run "$CP_RUN_ID" --rawfile imagePath "$sas_file" '
+      {location:$location,
+       tags:{project:"agents-on-the-critical-path",layer:"tier-b-site",run:$run},
+       extendedLocation:{type:"CustomLocation",name:$customLocation},
+       properties:{imagePath:($imagePath | rtrimstr("\n")),osType:"Windows",hyperVGeneration:"V2"}}
+    ' >"$body_file" || return 1
+  az rest --method put --url "https://management.azure.com${image_id}?api-version=2024-01-01" \
+    --headers Content-Type=application/json --body "@$body_file" \
+    --only-show-errors --output none >"$TIER_B_SITE_TEMP_DIR/image-import.log" \
+    2>&1 || {
+      echo "SQL gallery image import could not be started."
+      return 1
+    }
+  remaining="$(cp_remaining)"
+  (( remaining > 1 )) || return 2
+  if ! cp_wait "SQL gallery image import" "$remaining" tier_b_site_image_succeeded "$image_id"; then
+    remaining="$(cp_remaining)"
+    (( remaining <= 1 )) && return 2
+    return 1
+  fi
+  tier_b_site_cleanup_import_disk "$disk_name"
+}
+
+tier_b_site_image_succeeded() {
+  [ "$(az resource show --ids "$1" --api-version 2024-01-01 \
+    --query properties.provisioningState -o tsv --only-show-errors 2>/dev/null || true)" = Succeeded ]
+}
+
+tier_b_site_cleanup_import_disk() {
+  local disk_name="$1"
+  if az disk show --resource-group "$RG_SITE" --name "$disk_name" \
+    --only-show-errors --output none >/dev/null 2>&1; then
+    az disk revoke-access --resource-group "$RG_SITE" --name "$disk_name" \
+      --only-show-errors --output none >/dev/null 2>&1 || true
+    az disk delete --resource-group "$RG_SITE" --name "$disk_name" --yes \
+      --only-show-errors --output none >/dev/null || return 1
+  fi
 }
 
 tier_b_site_start_proxy() {

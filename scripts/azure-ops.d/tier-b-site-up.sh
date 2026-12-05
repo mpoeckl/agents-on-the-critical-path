@@ -6,18 +6,18 @@ source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
 
 TIER_B_SITE_TEMP_DIR=""
 TIER_B_SITE_PROXY_PID=""
-# shellcheck disable=SC2034
 TIER_B_SITE_KEY_VAULT_NAME=""
+TIER_B_SITE_SQL_VM_NAME=""
+TIER_B_SITE_SQL_VM_ID=""
 
 tier_b_site_cleanup() {
-  local status=$?
-  trap - EXIT
+  local status="$1"
   if [ -n "$TIER_B_SITE_PROXY_PID" ]; then
     kill "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
     wait "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
   fi
   [ -z "$TIER_B_SITE_TEMP_DIR" ] || rm -rf -- "$TIER_B_SITE_TEMP_DIR"
-  exit "$status"
+  return "$status"
 }
 
 tier_b_site_compile_parameters() {
@@ -34,22 +34,27 @@ tier_b_site_credentials() {
   local registry token_password_file
   registry="${TIER_B_SITE_REGISTRY_LOGIN_SERVER%%.*}"
   token_password_file="$TIER_B_SITE_TEMP_DIR/registry-password"
+  (umask 077; : >"$token_password_file")
   chmod 600 "$token_password_file"
-  az acr token credential generate --name "$TIER_B_SITE_TOKEN" --registry "$registry" \
+  if ! az acr token credential generate --name "$TIER_B_SITE_TOKEN" --registry "$registry" \
+    --expiration-in-days 3 \
     --resource-group "$RG_PLATFORM" --query "credentials.passwords[0].value" -o tsv \
-    --only-show-errors >"$token_password_file"
+    --only-show-errors >"$token_password_file" 2>"$TIER_B_SITE_TEMP_DIR/acr-token.log"; then
+    echo "Could not generate the registry pull credential."
+    return 1
+  fi
   [ -s "$token_password_file" ]
 }
 
 tier_b_site_write_password() {
   local secret_name="tierb-${CP_RUN_ID}-sql" expiry
-  expiry="$(date -u -d '+30 days' +%s)" || return 1
-  tier_b_write_admin_secret "$secret_name" "$expiry" "$TIER_B_SITE_TEMP_DIR/sql-admin-password"
+  expiry="$(date -u -d '+2 days' +%s)" || return 1
+  tier_b_write_admin_secret "$secret_name" "$expiry"
 }
 
 tier_b_site_stage_secrets() {
   local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig" proxy_log="$TIER_B_SITE_TEMP_DIR/proxy.log"
-  local operator_dir="$TIER_B_SITE_TEMP_DIR/operator-ca" sql_password
+  local operator_dir="$TIER_B_SITE_TEMP_DIR/operator-ca"
   mkdir -m 700 "$operator_dir"
   tier_b_site_start_proxy "$kubeconfig" "$proxy_log"
   cp_wait "cluster-connect proxy" 120 tier_b_site_proxy_ready "$kubeconfig" || return 1
@@ -66,18 +71,12 @@ tier_b_site_stage_secrets() {
     chmod 600 "$operator_dir/ca.crt"
   else
     KUBECONFIG="$kubeconfig" kubectl -n cert-manager get secret operator-ca \
-      -o jsonpath='{.data.ca\.crt}' |
+      -o jsonpath='{.data.tls\.crt}' |
       python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read(), validate=True))' \
         >"$operator_dir/ca.crt"
     chmod 600 "$operator_dir/ca.crt"
   fi
 
-  sql_password=""
-  if ! KUBECONFIG="$kubeconfig" kubectl -n local-data get secret sql-admin \
-    --ignore-not-found -o name | grep -q '^secret/sql-admin$'; then
-    tier_b_site_write_password || return 1
-    sql_password="$TIER_B_SITE_TEMP_DIR/sql-admin-password"
-  fi
   tier_b_site_credentials || return 1
 
   local site_secrets
@@ -87,7 +86,6 @@ tier_b_site_stage_secrets() {
     "SITE_KUBECTL=kubectl --kubeconfig $kubeconfig" \
     "SITE_OPERATOR_CA_DIR=$operator_dir" \
     "SITE_REGISTRY_PASSWORD_FILE=$TIER_B_SITE_TEMP_DIR/registry-password" \
-    "SITE_SQL_ADMIN_PASSWORD_FILE=$sql_password" \
     "SITE_SQL_ADMIN_SECRET=tierb-${CP_RUN_ID}-sql" \
     "SITE_REFRESH_REGISTRY_PULL=true" \
     "SITE_REGISTRY=$TIER_B_SITE_REGISTRY_LOGIN_SERVER" \
@@ -110,8 +108,8 @@ main() {
     echo "Invalid release version; expected a commit hash and build number."
     return 1
   }
-  cp_init
-  cp_deadline 110
+  cp_init || return 1
+  cp_deadline 110 || return 1
   CP_RUN_ID="$1"
   CP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   export CP_RUN_ID CP_CREATED_AT
@@ -119,12 +117,27 @@ main() {
   TIER_B_SITE_STACK="$(tier_b_site_stack_name "$CP_RUN_ID")"
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$CP_RUN_ID")"
   TIER_B_SITE_IMAGE="$(tier_b_site_image_name "$CP_RUN_ID")"
+  TIER_B_SITE_SQL_VM_NAME="sql-tb${CP_RUN_ID#r}"
   TIER_B_SITE_TEMP_DIR="$(mktemp -d)"
   chmod 700 "$TIER_B_SITE_TEMP_DIR"
   mkdir -m 700 "$TIER_B_SITE_TEMP_DIR/work"
-  trap tier_b_site_cleanup EXIT
 
-  local state root release_json custom_location_id region sql_image_id parameters
+  local state root release_json custom_location_id region sql_image_id parameters subscription
+  local site_state configured issuer remaining started existing_ssh
+  TIER_B_SITE_FAILED_STEP="Tier B run status"
+  tier_b_site_require_deployed_host || return 1
+  TIER_B_SITE_FAILED_STEP="platform and cloud-zone stacks"
+  state="$(cp_stack_state cp-platform "$RG_PLATFORM")" || return 1
+  [ "$state" = succeeded ] || {
+    echo "The platform stack must have succeeded. Run /azure platform-up first."
+    return 1
+  }
+  state="$(cp_stack_state cp-cloud "$RG_CLOUD")" || return 1
+  [ "$state" = succeeded ] || {
+    echo "The cloud-zone stack must have succeeded. Run /azure cloud-zone-up first."
+    return 1
+  }
+  TIER_B_STACK="$(tier_b_stack_name "$CP_RUN_ID")"
   state="$(cp_stack_state "$TIER_B_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || {
     echo "The Tier B host stack must have succeeded. Run /azure tier-b-up first."
@@ -137,9 +150,20 @@ main() {
     jq -er 'select(type == "string" and length > 0)')" || return 1
   custom_location_id="$(az customlocation show --resource-group "$RG_SITE" --name jumpstart \
     --query id -o tsv --only-show-errors)" || return 1
-  [ -n "$custom_location_id" ] && [ "$custom_location_id" != None ] || return 1
+  [ -n "$custom_location_id" ] && [ "$custom_location_id" != None ] || {
+    echo "The LocalBox custom location is unavailable."
+    return 1
+  }
+  subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
+  # shellcheck disable=SC2034
+  TIER_B_SITE_SQL_VM_ID="/subscriptions/${subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.HybridCompute/machines/${TIER_B_SITE_SQL_VM_NAME}/providers/Microsoft.AzureStackHCI/virtualMachineInstances/default"
 
-  release_json="$(cp_release_summary "$2")" || return 1
+  TIER_B_SITE_FAILED_STEP="release version"
+  tier_b_site_require_running_build_machine || return 1
+  release_json="$(cp_release_summary "$2")" || {
+    echo "The requested release is unavailable."
+    return 1
+  }
   jq -e 'type == "object" and (.platformRepository | type == "string" and length > 0) and
     (.releaseRepository | type == "string" and length > 0) and
     (.platformArtefact | type == "object") and (.releaseArtefact | type == "object") and
@@ -150,37 +174,71 @@ main() {
   }
   CP_RELEASE_JSON="$release_json"
   export CP_RELEASE_JSON
-  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  TIER_B_SITE_FAILED_STEP="pinned versions"
+  tier_b_site_check_versions "$region" "$custom_location_id" "$subscription" || return 1
+  CP_AZURE_LOCAL_KUBERNETES_VERSION="$(tier_b_site_bom_version \
+    'AKS on Azure Local Kubernetes')" || return 1
+  CP_ARC_NETWORKING_EXTENSION_VERSION="$(tier_b_site_bom_version \
+    'Azure Arc networking extension')" || return 1
+  CP_SQL_EXTENSION_VERSION="$(tier_b_site_bom_version \
+    'WindowsAgent.SqlServer extension')" || return 1
+  export CP_AZURE_LOCAL_KUBERNETES_VERSION CP_ARC_NETWORKING_EXTENSION_VERSION
+  export CP_SQL_EXTENSION_VERSION
 
-  if [ "$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" = not-found ]; then
-    tier_b_site_write_password || return 1
-  fi
-  local configured=false site_state deployed_release release_same=false
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   site_state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
+  if [ "$site_state" = deploying ]; then
+    TIER_B_SITE_FAILED_STEP="resume site stack deployment"
+    tier_b_site_wait_stack "$2" || return 1
+    [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
+    site_state=succeeded
+  fi
+  configured=false
   if [ "$site_state" != not-found ]; then
     configured="$(cp_stack_output "$TIER_B_SITE_STACK" "$RG_SITE" clusterConfigurationApplied |
-      jq -r 'if . == true or . == "true" then "true" else "false" end' 2>/dev/null || echo false)"
-    deployed_release="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
-      --query parameters.release.value -o json --only-show-errors 2>/dev/null || echo null)"
-    if jq -e --argjson expected "$release_json" '. == $expected' \
-      <<<"$deployed_release" >/dev/null 2>&1; then
-      release_same=true
-    fi
-    if [ "$configured" = true ] && [ "$release_same" = true ] && tier_b_site_flux_settled; then
-      echo "Tier B site stack: $TIER_B_SITE_STACK"
-      echo "Connected cluster: $TIER_B_SITE_CLUSTER"
-      echo "Flux configurations: Compliant"
+      jq -r 'if . == true or . == "true" then "true" else "false" end' 2>/dev/null ||
+      echo false)"
+    if [ "$site_state" = succeeded ] && [ "$configured" = true ] &&
+      tier_b_site_flux_platform_settled; then
+      printf 'Tier B site stack: %s\nConnected cluster: %s\nFlux platform: Compliant\n' \
+        "$TIER_B_SITE_STACK" "$TIER_B_SITE_CLUSTER"
       return 0
     fi
   fi
+
+  if [ "$site_state" = not-found ]; then
+    TIER_B_SITE_FAILED_STEP="write the SQL VM administrator password"
+    tier_b_site_write_password || return 1
+  fi
+  TIER_B_SITE_FAILED_STEP="prepare registry pull token"
   tier_b_site_prepare_acr_token || return 1
-  tier_b_site_create_sql_image "$region" "$custom_location_id" || return 1
-  sql_image_id="$(az stack-hci-vm image show --resource-group "$RG_SITE" \
-    --name "$TIER_B_SITE_IMAGE" --query id -o tsv --only-show-errors)" || return 1
+  TIER_B_SITE_FAILED_STEP="import SQL gallery image"
+  if tier_b_site_create_sql_image "$region" "$custom_location_id"; then
+    :
+  else
+    state=$?
+    if [ "$state" -eq 2 ]; then
+      tier_b_site_continue "$CP_RUN_ID" "$2"
+      return 0
+    fi
+    return 1
+  fi
+  sql_image_id="$(az resource show --ids \
+    "/subscriptions/${subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.AzureStackHCI/galleryImages/${TIER_B_SITE_IMAGE}" \
+    --api-version 2024-01-01 --query id -o tsv --only-show-errors)" || return 1
 
   local ssh_public_key="$TIER_B_SITE_TEMP_DIR/ssh.pub"
-  ssh-keygen -q -t ed25519 -N '' -f "$TIER_B_SITE_TEMP_DIR/ssh" -C "tierb-${CP_RUN_ID}"
-  chmod 600 "$TIER_B_SITE_TEMP_DIR/ssh" "$ssh_public_key"
+  existing_ssh=""
+  if [ "$site_state" != not-found ]; then
+    existing_ssh="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+      --query parameters.sshPublicKey.value -o tsv --only-show-errors 2>/dev/null || true)"
+  fi
+  if [ -n "$existing_ssh" ] && [ "$existing_ssh" != None ]; then
+    printf '%s\n' "$existing_ssh" >"$ssh_public_key"
+  else
+    ssh-keygen -q -t ed25519 -N '' -f "$TIER_B_SITE_TEMP_DIR/ssh" -C "tierb-${CP_RUN_ID}"
+  fi
+  chmod 600 "$TIER_B_SITE_TEMP_DIR/ssh" "$ssh_public_key" 2>/dev/null || true
   export AZURE_LOCATION="$CP_LOCATION"
   export CP_TIER_B_INSTANCE_LOCATION="$region"
   export CP_TIER_B_CUSTOM_LOCATION_ID="$custom_location_id"
@@ -188,16 +246,12 @@ main() {
   export CP_PRIVATE_ENDPOINT_PREFIX="$TIER_B_SITE_PRIVATE_ENDPOINT_PREFIX"
   export CP_LOG_ANALYTICS_WORKSPACE_ID
   CP_LOG_ANALYTICS_WORKSPACE_ID="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsWorkspaceId |
-    jq -er 'select(type == "string" and length > 0)')"
+    jq -er 'select(type == "string" and length > 0)')" || return 1
   export CP_K8S_RUNTIME_FPA_OBJECT_ID="$TIER_B_K8S_RUNTIME_OBJECT_ID"
-  export CP_AZURE_LOCAL_KUBERNETES_VERSION="${CP_AZURE_LOCAL_KUBERNETES_VERSION:-1.34.4}"
-  export CP_ARC_NETWORKING_EXTENSION_VERSION="${CP_ARC_NETWORKING_EXTENSION_VERSION:-1.0.0}"
-  export CP_SQL_EXTENSION_VERSION="${CP_SQL_EXTENSION_VERSION:-1.1}"
   export CP_TIER_B_SQL_IMAGE_ID="$sql_image_id"
   export CP_TIER_B_SQL_IP_ADDRESS="${CP_TIER_B_SQL_IP_ADDRESS:-10.10.0.15}"
-  CP_KEY_VAULT_SUBSCRIPTION_ID="$(az account show --query id -o tsv --only-show-errors)"
-  export CP_KEY_VAULT_SUBSCRIPTION_ID
   export CP_KEY_VAULT_RESOURCE_GROUP="$RG_PLATFORM"
+  export CP_KEY_VAULT_SUBSCRIPTION_ID="$subscription"
   export CP_KEY_VAULT_NAME="$TIER_B_SITE_KEY_VAULT_NAME"
   export CP_TIER_B_SQL_PASSWORD_SECRET="tierb-${CP_RUN_ID}-sql"
   export CP_REGISTRY_LOGIN_SERVER="$TIER_B_SITE_REGISTRY_LOGIN_SERVER"
@@ -211,49 +265,106 @@ main() {
   export CP_OIDC_ISSUER_URL=""
 
   parameters="$TIER_B_SITE_TEMP_DIR/site.parameters.json"
-  if [ "$configured" != true ]; then
+  if [ "$site_state" = not-found ] || [ "$site_state" = failed ]; then
+    TIER_B_SITE_FAILED_STEP="create Azure Local infrastructure"
+    started="$SECONDS"
     tier_b_site_compile_parameters false true "" "$parameters" "$root" || return 1
-    cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" "$root/infra/tier-b/site.bicep" \
-      "$parameters" none
+    tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
+    [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
+    tier_b_site_record_step "Azure Local infrastructure" Succeeded "$started"
   fi
-  local remaining
-  remaining="$(cp_remaining)"
-  (( remaining > 0 )) || return 1
-  cp_wait "Azure Local connected cluster" "$remaining" tier_b_site_cluster_connected || return 1
-  local issuer
-  issuer="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
-    --query oidcIssuerProfile.issuerUrl -o tsv --only-show-errors)" || return 1
-  [ -n "$issuer" ] && [ "$issuer" != None ] || return 1
 
-  tier_b_site_stage_secrets || return 1
-  tier_b_site_compile_parameters true true "$issuer" "$parameters" "$root" || return 1
-  cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" "$root/infra/tier-b/site.bicep" \
-    "$parameters" none
+  TIER_B_SITE_FAILED_STEP="wait for the connected cluster"
   remaining="$(cp_remaining)"
-  (( remaining > 0 )) || {
-    echo "Continue with /azure tier-b-site-up $CP_RUN_ID $2"
+  if (( remaining <= 1 )); then
+    tier_b_site_continue "$CP_RUN_ID" "$2"
     return 0
-  }
+  fi
+  started="$SECONDS"
+  if ! cp_wait "Azure Local connected cluster" "$remaining" tier_b_site_cluster_connected; then
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$2"
+      return 0
+    fi
+    return 1
+  fi
+  tier_b_site_record_step "Arc cluster connection" Connected "$started"
+
+  TIER_B_SITE_FAILED_STEP="wait for the SQL VM and Arc machine"
+  remaining="$(cp_remaining)"
+  if (( remaining <= 1 )); then
+    tier_b_site_continue "$CP_RUN_ID" "$2"
+    return 0
+  fi
+  started="$SECONDS"
+  if ! cp_wait "SQL VM running and SQL Arc machine Connected" "$remaining" \
+    tier_b_site_sql_ready; then
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$2"
+      return 0
+    fi
+    return 1
+  fi
+  tier_b_site_record_step "SQL VM and Arc connection" Connected "$started"
+
+  if [ "$configured" != true ]; then
+    TIER_B_SITE_FAILED_STEP="read the workload identity issuer"
+    issuer="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+      --query oidcIssuerProfile.issuerUrl -o tsv --only-show-errors)" || return 1
+    [ -n "$issuer" ] && [ "$issuer" != None ] || {
+      echo "The connected cluster did not report an OIDC issuer URL."
+      return 1
+    }
+    TIER_B_SITE_FAILED_STEP="stage operator secrets"
+    started="$SECONDS"
+    tier_b_site_stage_secrets || return 1
+    tier_b_site_record_step "Operator secrets" Succeeded "$started"
+    TIER_B_SITE_FAILED_STEP="apply the platform configuration"
+    started="$SECONDS"
+    tier_b_site_compile_parameters true true "$issuer" "$parameters" "$root" || return 1
+    tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
+    [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
+    tier_b_site_record_step "Platform configuration" Succeeded "$started"
+  fi
+
+  # shellcheck disable=SC2034
+  TIER_B_SITE_FAILED_STEP="wait for platform Flux compliance"
+  remaining="$(cp_remaining)"
+  if (( remaining <= 1 )); then
+    tier_b_site_continue "$CP_RUN_ID" "$2"
+    return 0
+  fi
+  started="$SECONDS"
   if ! cp_wait "Tier B platform Flux configuration to become Compliant" "$remaining" \
     tier_b_site_flux_platform_settled; then
-    echo "Continue with /azure tier-b-site-up $CP_RUN_ID $2"
-    return 0
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$2"
+      return 0
+    fi
+    return 1
   fi
-  tier_b_site_compile_parameters true false "$issuer" "$parameters" "$root" || return 1
-  cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" "$root/infra/tier-b/site.bicep" \
-    "$parameters" none
-  remaining="$(cp_remaining)"
-  (( remaining > 0 )) || {
-    echo "Continue with /azure tier-b-site-up $CP_RUN_ID $2"
-    return 0
-  }
-  if ! cp_wait "Tier B Flux configurations to become Compliant" "$remaining" \
-    tier_b_site_flux_settled; then
-    echo "Continue with /azure tier-b-site-up $CP_RUN_ID $2"
-    return 0
+  tier_b_site_record_step "Platform Flux configuration" Compliant "$started"
+  if [ -n "$TIER_B_SITE_ROWS" ]; then
+    printf '%s\n' "$TIER_B_SITE_ROWS" |
+      cp_table "Step" "State" "Duration"
   fi
-  printf 'Tier B site stack: %s\nConnected cluster: %s\nFlux configurations: Compliant\n' \
+  printf 'Tier B site stack: %s\nConnected cluster: %s\nFlux platform: Compliant\n' \
     "$TIER_B_SITE_STACK" "$TIER_B_SITE_CLUSTER"
 }
 
-main "$@" 2>&1 | cp_sanitise
+tier_b_site_run() {
+  local status
+  if main "$@"; then
+    status=0
+  else
+    status=$?
+    tier_b_site_report_failure
+  fi
+  [ -z "$TIER_B_SITE_TEMP_DIR" ] || tier_b_site_cleanup "$status"
+  return "$status"
+}
+
+tier_b_site_run "$@" 2>&1 | cp_sanitise

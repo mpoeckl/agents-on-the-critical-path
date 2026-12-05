@@ -112,16 +112,17 @@ def test_module_references_are_in_bom() -> None:
 def test_network_and_cluster(template: dict[str, Any]) -> None:
     network = _module_params(template, "logicalNetwork")
     assert network["ipAllocationMethod"] == "Static"
-    assert network["ipPools"][0]["start"] == "[parameters('ipPoolStart')]"
-    assert network["ipPools"][0]["end"] == "[parameters('ipPoolEnd')]"
+    assert network["ipPools"][0] == {
+        "start": "[parameters('sqlIpAddress')]",
+        "end": "[parameters('sqlIpAddress')]",
+    }
+    assert network["ipPools"][1]["start"] == "[parameters('ipPoolStart')]"
+    assert network["ipPools"][1]["end"] == "[parameters('ipPoolEnd')]"
     cluster = _module_params(template, "cluster")
     assert cluster["aadProfile"]["enableAzureRBAC"] is True
     expected_workload_identity = "[equals(parameters('identityMode'), 'workload-identity')]"
     assert cluster["oidcIssuerProfile"]["enabled"] == expected_workload_identity
-    assert (
-        cluster["securityProfile"]["workloadIdentity"]["enabled"]
-        == expected_workload_identity
-    )
+    assert cluster["securityProfile"]["workloadIdentity"]["enabled"] == expected_workload_identity
     assert cluster["linuxProfile"]["ssh"]["publicKeys"][0]["keyData"] == (
         "[parameters('sshPublicKey')]"
     )

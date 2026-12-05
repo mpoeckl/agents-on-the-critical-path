@@ -206,8 +206,14 @@ fi
 found="$(secret_exists local-data sql-admin)"
 if [ -z "$found" ]; then
   sql_login=sa
-  if [ -n "${SITE_SQL_ADMIN_SECRET:-}" ] || [ -n "${SITE_SQL_ADMIN_PASSWORD_FILE:-}" ]; then
+  if [ -n "${SITE_SQL_ADMIN_SECRET:-}" ]; then
     sql_login=cpadmin
+    if [ -n "${SITE_SQL_ADMIN_PASSWORD_FILE:-}" ]; then
+      install -m 600 "$work/sql-admin-password" "$work/password"
+    else
+      new_password "$work/password"
+    fi
+  elif [ -n "${SITE_SQL_ADMIN_PASSWORD_FILE:-}" ]; then
     install -m 600 "$work/sql-admin-password" "$work/password"
   else
     new_password "$work/password"

@@ -489,7 +489,8 @@ def test_fidelity_sql_admin_uses_run_secret(secret_node: tuple[Path, Path, dict[
 
     _, work, env = secret_node
     expected_secret = "Fidelity" + "-Admin-" + "Password-7!"
-    (work / "sql-admin-password").write_text(expected_secret, encoding="utf-8")
+    provided_password = Path(env["FIRST_BOOT_ROOT"]).parent / "provided-sql-password"
+    provided_password.write_text(expected_secret, encoding="utf-8")
     settings_path = Path(env["FIRST_BOOT_ROOT"]) / "opt/critical-path/settings"
     text = settings_path.read_text(encoding="utf-8")
     text = text.replace(SETTINGS["SITE_SQL_ENDPOINT"], "10.45.1.4,1433")
@@ -498,6 +499,7 @@ def test_fidelity_sql_admin_uses_run_secret(secret_node: tuple[Path, Path, dict[
     settings = SETTINGS | {
         "SITE_SQL_ENDPOINT": "10.45.1.4,1433",
         "SITE_SQL_ADMIN_SECRET": "site-r123abc-sql",
+        "SITE_SQL_ADMIN_PASSWORD_FILE": str(provided_password),
     }
     result = run_secrets(work, env | settings)
     assert result.returncode == 0, result.stderr

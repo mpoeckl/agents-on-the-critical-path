@@ -47,7 +47,7 @@ raise SystemExit(90)
         check=False,
     )
     assert result.returncode != 0
-    assert "The Tier B host stack must have succeeded" in result.stdout
+    assert "The Tier B run must report deployed" in result.stdout
     assert not Path(env["AZ_LOG"]).exists()
 
 
@@ -87,3 +87,103 @@ if args[:3] == ["stack", "group", "show"]:
     tags = create[create.index("--tags") + 1 : create.index("--yes")]
     assert "layer=tier-b-site" in tags
     assert f"run={RUN}" in tags
+
+
+def test_tier_b_site_versions_are_read_from_the_bom(tmp_path: Path) -> None:
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        "tier_b_site_bom_version 'AKS on Azure Local Kubernetes'; "
+        "tier_b_site_bom_version 'Azure Arc networking extension'; "
+        "tier_b_site_bom_version 'WindowsAgent.SqlServer extension'"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=os.environ,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["1.33.5", "1.0.0", "1.1.3518.465"]
+
+
+def test_sql_image_import_keeps_sas_in_private_body_file(tmp_path: Path) -> None:
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    az = fakebin / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:2] == ["account", "show"]:
+    print("00000000-1111-2222-3333-444444444444")
+elif args[:2] == ["resource", "show"]:
+    if not Path(os.environ["IMAGE_CREATED"]).exists():
+        raise SystemExit(3)
+    if "--query" in args:
+        print("Succeeded")
+    else:
+        print("{}")
+elif args[:2] == ["disk", "show"]:
+    print("{}")
+elif args[:2] == ["disk", "grant-access"]:
+    print("https://storage.invalid/disk.vhdx?sig=private-test-sas")
+elif args[0] == "rest" and "--method" in args and args[args.index("--method") + 1] == "put":
+    body = args[args.index("--body") + 1][1:]
+    Path(os.environ["IMAGE_BODY"]).write_text(Path(body).read_text())
+    Path(os.environ["IMAGE_CREATED"]).touch()
+elif args[:2] in (["disk", "revoke-access"], ["disk", "delete"]):
+    pass
+else:
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    image_body = tmp_path / "image-request.json"
+    created = tmp_path / "image-created"
+    env = os.environ | {
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "AZ_LOG": str(tmp_path / "az.jsonl"),
+        "IMAGE_BODY": str(image_body),
+        "IMAGE_CREATED": str(created),
+    }
+    work = tmp_path / "secure-work"
+    work.mkdir(mode=0o700)
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; RG_SITE=rg-test; CP_LOCATION=westeurope; "
+        f"TIER_B_SITE_TEMP_DIR={work}; CP_DEADLINE=$((SECONDS + 30)); "
+        "tier_b_site_create_sql_image westeurope /subscriptions/sub/customLocations/jumpstart"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    request = json.loads(image_body.read_text(encoding="utf-8"))
+    assert request["properties"]["osType"] == "Windows"
+    assert request["properties"]["hyperVGeneration"] == "V2"
+    assert "private-test-sas" in request["properties"]["imagePath"]
+    assert request["tags"] == {
+        "project": "agents-on-the-critical-path",
+        "layer": "tier-b-site",
+        "run": RUN,
+    }
+    assert (work / "sql-image-sas").stat().st_mode & 0o777 == 0o600
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert all("private-test-sas" not in argument for call in calls for argument in call)
+    assert any(call[:2] == ["disk", "revoke-access"] for call in calls)
+    assert any(call[:2] == ["disk", "delete"] for call in calls)
+    assert not any(call[:3] == ["stack-hci-vm", "image", "create"] for call in calls)

@@ -107,6 +107,10 @@ module logicalNetwork 'br/public:avm/res/azure-stack-hci/logical-network:0.3.1' 
     ipAllocationMethod: 'Static'
     ipPools: [
       {
+        start: sqlIpAddress
+        end: sqlIpAddress
+      }
+      {
         start: ipPoolStart
         end: ipPoolEnd
       }

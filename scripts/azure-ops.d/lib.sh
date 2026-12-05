@@ -142,6 +142,7 @@ cp_stack_up() {
   # The stack JSON is not printed: callers read outputs with cp_stack_output, and the
   # result comment has a size limit that the failure diagnostics need.
   args+=(--tags "${tags[@]}" --yes --only-show-errors --output none)
+  [ "${CP_STACK_NO_WAIT:-false}" != true ] || args+=(--no-wait)
   args+=("${overrides[@]}")
   az "${args[@]}"
 }
