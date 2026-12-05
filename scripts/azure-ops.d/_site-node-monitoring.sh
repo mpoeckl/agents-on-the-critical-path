@@ -4,9 +4,12 @@
 # deployments with desired and ready counts, its pods, the Helm release of the Azure Monitor
 # extension with status and revision (from the release labels, without reading the release),
 # whether the agent's configuration map exists, the Warning event reasons of its objects, the
-# operating system and architecture labels of the nodes that its node affinity selects on, and
-# the Arc agents that install and authenticate extensions. No log line or configuration value is
-# printed. Run Command returns at most 4,096 bytes of output, so every list is limited.
+# last termination of each agent container, the messages of failed agent probes (fixed texts of
+# the agent's probe scripts, masked), the newest revision and its age of every Helm release of the
+# cluster, the operating system and architecture labels of the nodes that its node
+# affinity selects on, and the Arc agents that install and authenticate extensions. No log line or
+# configuration value is printed. Run Command returns at most 4,096 bytes of output, so every list
+# is limited.
 set -u
 mask() {
   sed -E \
@@ -40,6 +43,29 @@ echo 'monitoring agent warning events (count, namespace, object, reason):'
 k3s kubectl get events -A --field-selector type=Warning \
   -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.involvedObject.kind}{"/"}{.involvedObject.name}{" "}{.reason}{"\n"}{end}' 2>/dev/null |
   awk '$2 ~ /\/(ama-|azuremonitor)/' | mask | sort | uniq -c | sort -rn | head -n 6
+echo 'monitoring agent last terminations (container, reason, exit code, finished):'
+k3s kubectl get pods -n kube-system \
+  -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.image}{" "}{.name}{" "}{.lastState.terminated.reason}{" "}{.lastState.terminated.exitCode}{" "}{.lastState.terminated.finishedAt}{"\n"}{end}{end}' 2>/dev/null |
+  awk '$1 ~ /containerinsights|ciprod/ && NF >= 5 { $1 = ""; sub(/^ /, ""); print }' |
+  mask | head -n 6
+echo 'monitoring agent probe messages (count, message):'
+k3s kubectl get events -n kube-system --field-selector type=Warning,reason=Unhealthy \
+  -o jsonpath='{range .items[*]}{.involvedObject.name}{" "}{.message}{"\n"}{end}' 2>/dev/null |
+  awk '$1 ~ /^ama-/ { $1 = ""; sub(/^ /, ""); print }' |
+  sed -E -e 's/[A-Za-z0-9+\/=_-]{32,}/<value>/g' | mask | sort | uniq -c | sort -rn | head -n 4
+echo 'Helm releases (namespace, release, newest revision, status, minutes since):'
+now="$(date -u +%s)"
+k3s kubectl get secrets -A -l owner=helm \
+  -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.labels.name}{" "}{.metadata.labels.version}{" "}{.metadata.labels.status}{" "}{.metadata.creationTimestamp}{"\n"}{end}' 2>/dev/null |
+  sort -k1,1 -k2,2 -k3,3n |
+  awk -v now="$now" '
+    { key = $1 " " $2; line[key] = $1 " " $2 " " $3 " " $4; stamp[key] = $5 }
+    END {
+      for (key in line) {
+        cmd = "date -u -d " stamp[key] " +%s"; cmd | getline then; close(cmd)
+        printf "%s %d\n", line[key], (now - then) / 60
+      }
+    }' | sort | mask | head -n 10
 echo 'nodes (os, architecture, type label):'
 k3s kubectl get nodes \
   -o jsonpath='{range .items[*]}{.metadata.labels.kubernetes\.io/os}{" "}{.metadata.labels.kubernetes\.io/arch}{" "}{.metadata.labels.type}{"\n"}{end}' 2>/dev/null |
