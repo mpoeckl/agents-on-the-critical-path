@@ -221,13 +221,40 @@ site_prepare() {
   site_render_custom_data
 }
 
+# Prints a setting of the site stack as JSON: the output of its last deployment or, when that
+# deployment failed and left the stack without outputs, the parameter it was given.
+site_stack_setting() {
+  local output="$1" parameter="${2:-$1}" value
+  value="$(cp_stack_output "$SITE_STACK" "$RG_SITE" "$output" 2>/dev/null || true)"
+  if [ -z "$value" ] || [ "$value" = null ]; then
+    value="$(az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
+      --query "parameters.$parameter.value" -o json --only-show-errors 2>/dev/null || true)"
+  fi
+  [ -n "$value" ] && [ "$value" != null ] || return 1
+  printf '%s\n' "$value"
+}
+
+# Prints true when the last deployment of the site stack applied, or tried to apply, the shared
+# cluster configuration.
+site_stack_configured() {
+  local value
+  value="$(site_stack_setting clusterConfigurationApplied configureCluster)" || {
+    echo false
+    return 0
+  }
+  site_json_value "$value" 2>/dev/null || echo false
+}
+
 site_load_stack_settings() {
   local state mode issuer created_at cluster node
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" != "not-found" ] || return 0
-  mode="$(cp_stack_output "$SITE_STACK" "$RG_SITE" identityMode)" || return 1
+  mode="$(site_stack_setting identityMode)" || {
+    echo "The site stack reports no identity mode."
+    return 1
+  }
   CP_IDENTITY_MODE="$(site_json_value "$mode")" || return 1
-  issuer="$(cp_stack_output "$SITE_STACK" "$RG_SITE" oidcIssuerUrl)" || return 1
+  issuer="$(site_stack_setting oidcIssuerUrl || true)"
   CP_OIDC_ISSUER_URL="$(site_json_value "$issuer" 2>/dev/null || true)"
   created_at="$(az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
     --query tags.createdAt -o tsv --only-show-errors)" || return 1
@@ -610,21 +637,17 @@ site_tagged_resources() {
 site_remove_run() {
   local configured parameters release_json issuer leftovers row
   SITE_PHASE="remove cluster configuration"
-  configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied 2>/dev/null || echo false)"
-  configured="$(site_json_value "$configured" 2>/dev/null || echo false)"
+  configured="$(site_stack_configured)"
   if [ "$configured" = "true" ]; then
     parameters="$(mktemp)"
     release_json='{}'
     issuer="${CP_OIDC_ISSUER_URL:-}"
-    site_build_parameters false "$issuer" "$release_json" "$parameters" || {
-      rm -f "$parameters"
-      return 1
-    }
-    cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$parameters" \
-      none || {
-      rm -f "$parameters"
-      return 1
-    }
+    # The update lets the node remove its extensions and Flux configurations cleanly. When it
+    # fails, deleting the connected cluster and the stack still removes them.
+    if ! { site_build_parameters false "$issuer" "$release_json" "$parameters" &&
+      cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$parameters" none; }; then
+      echo "The cluster configuration could not be removed first; the connected cluster and the stack are deleted with it."
+    fi
     rm -f "$parameters"
   fi
 
@@ -666,8 +689,7 @@ site_sweep() {
     fi
     site_load_stack_settings || return 1
     local configured prior_created_at="${CP_CREATED_AT:-}"
-    configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied 2>/dev/null || echo false)"
-    configured="$(site_json_value "$configured" 2>/dev/null || echo false)"
+    configured="$(site_stack_configured)"
     if [ "$configured" = "true" ]; then
       CP_CREATED_AT=""
       site_prepare "$run" || return 1
