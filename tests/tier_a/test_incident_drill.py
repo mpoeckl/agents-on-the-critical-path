@@ -40,6 +40,7 @@ def audit_record(event: str, record_id: str, **fields: Any) -> dict[str, Any]:
 class Service:
     def __init__(self) -> None:
         self.switches = {"agentStep": True, "r3": False, "intake": True, "suspended": False}
+        self.decision_type_version = 1
         self.cases = [
             {
                 "caseId": CASE,
@@ -101,7 +102,9 @@ class Service:
                                 f"ar-switched-{len(self.records)}",
                                 outcome=f"switched:{key.replace('Step', '-step').lower()}-"
                                 f"{'on' if value else 'off'}",
-                                versions={"decisionType": "hello-decision@1"},
+                                versions={
+                                    "decisionType": f"hello-decision@{self.decision_type_version}"
+                                },
                             )
                         )
             return FakeResponse(200, {"switches": self.switches})
@@ -111,7 +114,7 @@ class Service:
             self.stale_reads += 1
             if self.return_stale_switches and self.stale_reads == 2:
                 switches["agentStep"] = not switches["agentStep"]
-            return FakeResponse(200, {"switches": switches})
+            return FakeResponse(200, {"switches": switches, "version": self.decision_type_version})
         if path.endswith("/log/legal-holds"):
             assert role == "RecordsManager"
             assert method == "POST"
@@ -328,6 +331,26 @@ def test_contain_turns_off_agent_step_and_requires_readback_and_record(
     service.omit_switch_record = True
     result, lines, _ = execute(monkeypatch, capsys, service, "contain")
     assert result == 1 and lines[-1]["code"] == "switched-record-missing"
+
+
+@pytest.mark.parametrize("phase", ["contain", "reinstate"])
+def test_switch_record_uses_current_decision_type_version(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    phase: str,
+) -> None:
+    service = Service()
+    service.decision_type_version = 2
+    if phase == "reinstate":
+        service.switches["agentStep"] = False
+
+    result, lines, _ = execute(monkeypatch, capsys, service, phase)
+
+    assert result == 0
+    phase_record = next(line for line in lines if line.get("step") == phase)
+    assert phase_record["recordId"]
+    switched = [record for record in service.records if record["eventType"] == "config.switched"]
+    assert switched[-1]["versions"]["decisionType"] == "hello-decision@2"
 
 
 def test_preserve_sets_hold_and_checks_releases(

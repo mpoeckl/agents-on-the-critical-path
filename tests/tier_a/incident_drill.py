@@ -83,6 +83,13 @@ def _switches(document: Mapping[str, Any]) -> dict[str, bool]:
     return {key: values[key] for key in SWITCHES}
 
 
+def _decision_type_version(document: Mapping[str, Any]) -> int:
+    version = document.get("version")
+    if type(version) is not int or version < 1:
+        raise E2EError("invalid-response")
+    return version
+
+
 def _record_for(
     client: DecisionClient,
     token: TestUserToken,
@@ -105,9 +112,10 @@ def _switch_record(
     auditor: TestUserToken,
     started: datetime,
     decision_type: str,
+    decision_type_version: int,
     agent_step: bool,
 ) -> dict[str, Any]:
-    reference = decision_type + "@1"
+    reference = f"{decision_type}@{decision_type_version}"
     expected = f"switched:agent-step-{'on' if agent_step else 'off'}"
     matches = [
         record
@@ -449,6 +457,7 @@ def run(
         elif phase == "contain":
             step = "contain"
             current, _ = client.request("GET", f"/decision-types/{decision_type}", owner)
+            decision_type_version = _decision_type_version(current)
             original = _switches(current)
             if not original["agentStep"]:
                 raise E2EError("agent-step-already-off")
@@ -461,7 +470,9 @@ def run(
             after = _switches(observed)
             if after != requested:
                 raise E2EError("switch-readback-failed")
-            record = _switch_record(client, auditor, started, decision_type, False)
+            record = _switch_record(
+                client, auditor, started, decision_type, decision_type_version, False
+            )
             emit("contain", **original, recordId=record["recordId"])
         elif phase == "preserve":
             step = "preserve"
@@ -524,6 +535,7 @@ def run(
                 return 1
             step = "reinstate"
             current, _ = client.request("GET", f"/decision-types/{decision_type}", owner)
+            decision_type_version = _decision_type_version(current)
             current_switches = _switches(current)
             if current_switches["agentStep"]:
                 raise E2EError("switch-readback-failed")
@@ -538,7 +550,9 @@ def run(
             observed, _ = client.request("GET", f"/decision-types/{decision_type}", owner)
             if _switches(observed) != requested:
                 raise E2EError("switch-readback-failed")
-            record = _switch_record(client, auditor, started, decision_type, True)
+            record = _switch_record(
+                client, auditor, started, decision_type, decision_type_version, True
+            )
             emit("reinstate", agentStep=requested["agentStep"], recordId=record["recordId"])
         else:
             step = "close"
