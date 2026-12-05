@@ -179,7 +179,11 @@ the `agentStep` switch before each model call. Proposal versions of agent runs
 record the agent and prompt versions, and the model version when a model call
 contributed to the proposal.
 
-The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+When readiness fails, and again when the set of failing checks changes, the service
+logs a `Readiness failed:` line with the names of the failing checks and the error
+class of a check that raised. When its configuration does not load, it logs a
+`Configuration load failed:` line with the loading step and the error class. Neither
+line carries configuration values, exception messages or other content.
 
 ---
 

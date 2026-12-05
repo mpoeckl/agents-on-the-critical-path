@@ -36,7 +36,7 @@ The deployed settings are `DATABASE_CONNECTION_STRING`, `CONFIG_DIRECTORY`, `PAR
 
 The service writes the submitted message and its `signal.received` cloud-ledger entry in one transaction. A request answer writes its transition, state, `action.accepted` or `action.refused` cloud-ledger entry, and `partner-report` outbox entry in one transaction. It does not call exchange queues or model endpoints; the relay dispatches reports and cloud intake screens and extracts stored messages.
 
-The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+When readiness fails, and again when the set of failing checks changes, the service logs a `Readiness failed:` line with the names of the failing checks and the error class of a check that raised. When its configuration does not load, it logs a `Configuration load failed:` line with the loading step and the error class. Neither line carries configuration values, exception messages or other content.
 
 ---
 

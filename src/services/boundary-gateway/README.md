@@ -124,7 +124,11 @@ can be registered (otherwise workload identity), private network, network polici
 kill switch, link interruption and end-to-end delivery. Tier 0 does not establish
 those infrastructure or identity guarantees.
 
-The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+When readiness fails, and again when the set of failing checks changes, the service
+logs a `Readiness failed:` line with the names of the failing checks and the error
+class of a check that raised. When its configuration does not load, it logs a
+`Configuration load failed:` line with the loading step and the error class. Neither
+line carries configuration values, exception messages or other content.
 
 ---
 
