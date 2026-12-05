@@ -357,7 +357,7 @@ resource bootstrapExtension 'Microsoft.Compute/virtualMachines/extensions@2025-0
       ]
     }
     protectedSettings: {
-      commandToExecute: 'powershell.exe -ExecutionPolicy Bypass -File Bootstrap.ps1 -adminUsername ${adminUsername} -adminPassword ${base64(adminPassword)} -tenantId ${tenant().tenantId} -subscriptionId ${subscription().subscriptionId} -spnProviderId ${azureLocalProviderObjectId} -resourceGroup ${resourceGroup().name} -azureLocation ${azureLocalInstanceLocation} -stagingStorageAccountName ${stagingStorageAccountName} -workspaceName ${logAnalyticsWorkspaceName} -templateBaseUrl ${templateBaseUrl} -registerCluster true -deployAKSArc false -deployResourceBridge true -natDNS ${resolverInboundIp} -rdpPort 3389 -autoDeployClusterResource true -autoUpgradeClusterResource false -vmAutologon true -governResourceTags ${governanceTags}'
+      commandToExecute: 'powershell.exe -ExecutionPolicy Bypass -File Bootstrap.ps1 -adminUsername ${adminUsername} -adminPassword ${base64(adminPassword)} -tenantId ${tenant().tenantId} -subscriptionId ${subscription().subscriptionId} -spnProviderId ${azureLocalProviderObjectId} -resourceGroup ${resourceGroup().name} -azureLocation ${azureLocalInstanceLocation} -stagingStorageAccountName ${stagingStorageAccountName} -workspaceName ${logAnalyticsWorkspaceName} -templateBaseUrl ${templateBaseUrl} -registerCluster true -deployAKSArc false -deployResourceBridge true -natDNS ${resolverInboundIp} -rdpPort 3389 -autoDeployClusterResource true -autoUpgradeClusterResource false -vmAutologon true'
     }
   }
   dependsOn: [

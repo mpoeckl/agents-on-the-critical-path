@@ -167,9 +167,7 @@ def test_bootstrap_password_is_only_in_protected_extension_settings(
     assert "autoDeployClusterResource true" in (TIER_B / "main.bicep").read_text(encoding="utf-8")
     assert "autoUpgradeClusterResource false" in (TIER_B / "main.bicep").read_text(encoding="utf-8")
     assert "-deployAKSArc false" in (TIER_B / "main.bicep").read_text(encoding="utf-8")
-    assert "-governResourceTags ${governanceTags}" in (TIER_B / "main.bicep").read_text(
-        encoding="utf-8"
-    )
+    assert "-governResourceTags" not in (TIER_B / "main.bicep").read_text(encoding="utf-8")
 
 
 def test_tier_b_vm_and_computer_name_fit_windows_limits(template: dict[str, Any]) -> None:
@@ -181,6 +179,10 @@ def test_tier_b_vm_and_computer_name_fit_windows_limits(template: dict[str, Any]
     assert vm["name"] == "[format('tierb-{0}', variables('checkedRun'))]"
     assert vm["properties"]["osProfile"]["computerName"] == vm["name"]
     assert len("tierb-rabcdef") <= 15
+    source = (TIER_B / "main.bicep").read_text(encoding="utf-8")
+    assert "name: 'tierb-${checkedRun}-nic'" in source
+    assert "name: 'tierb-${checkedRun}-OSDisk'" in source
+    assert "name: 'tierb-${checkedRun}-DataDisk_${disk}'" in source
 
 
 def test_tier_b_governance_tags_are_optional(template: dict[str, Any]) -> None:
