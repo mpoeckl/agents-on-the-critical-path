@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated, cast
 
 import pytest
+from action_executor.app import _configuration as load_action_configuration
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import IdPrefix, is_generated_id, new_id
 from critical_path.security.service_tokens import (
@@ -101,7 +102,7 @@ def client() -> TestClient:
         create_app(
             "test",
             routers=[router],
-            readiness_checks=[lambda: False],
+            readiness_checks=[("configuration", lambda: False)],
             user_validator=cast(UserTokenValidator, UserValidator()),
             service_validator=cast(ServiceTokenValidator, ServiceValidator()),
             permissions=PermissionMatrix({"allowed-unit": ["read"]}),
@@ -173,6 +174,59 @@ def test_health_and_readiness(client: TestClient) -> None:
     assert response.json()["type"] == "urn:problem:method-not-allowed"
     response = client.get("/api/v1/custom-method-error")
     assert response.headers["allow"] == "GET, TRACE"
+
+
+def test_readiness_logs_only_changed_failures(caplog: pytest.LogCaptureFixture) -> None:
+    state = {"database": False, "connector": False, "raise": True}
+
+    def database_ready() -> bool:
+        return state["database"]
+
+    def connector_ready() -> bool:
+        if state["raise"]:
+            raise RuntimeError("private canary")
+        return state["connector"]
+
+    client = TestClient(
+        create_app(
+            "test",
+            routers=[],
+            readiness_checks=[
+                ("database", database_ready),
+                ("connector-client", connector_ready),
+            ],
+        )
+    )
+    with caplog.at_level("ERROR", logger="critical_path.service"):
+        assert client.get("/readyz").status_code == 503
+        assert client.get("/readyz").status_code == 503
+        state["database"] = True
+        state["raise"] = False
+        assert client.get("/readyz").status_code == 503
+        state["connector"] = True
+        assert client.get("/readyz").status_code == 200
+        state["database"] = False
+        assert client.get("/readyz").status_code == 503
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages == [
+        "Readiness failed: database, connector-client error=RuntimeError",
+        "Readiness failed: connector-client",
+        "Readiness failed: database",
+    ]
+    assert all("private canary" not in message for message in messages)
+
+
+def test_missing_action_configuration_directory_logs_its_step(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("DECISION_TYPES_DIRECTORY", str(tmp_path / "missing"))
+    caplog.set_level("ERROR", logger="action_executor")
+
+    assert load_action_configuration() == ({}, False)
+    assert [
+        record.getMessage() for record in caplog.records if record.name == "action_executor"
+    ] == ["Configuration load failed: step=decision-types error=ValueError"]
 
 
 def test_internal_routers_have_separate_prefix() -> None:

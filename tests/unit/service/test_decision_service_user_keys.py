@@ -30,7 +30,10 @@ def test_file_keys_refused_outside_tier_a(
         monkeypatch.setenv("DEPLOYMENT_ENVIRONMENT", environment)
     with pytest.raises(ValueError, match="USER_TOKEN_JWKS_FILE"):
         app.create()
-    assert caplog.messages == ["Invalid USER_TOKEN_JWKS_FILE configuration"]
+    assert caplog.messages == [
+        "Configuration load failed: step=run-keys error=ValueError",
+        "Invalid USER_TOKEN_JWKS_FILE configuration",
+    ]
 
 
 def test_file_keys_refused_with_tenant(
@@ -41,7 +44,10 @@ def test_file_keys_refused_with_tenant(
     monkeypatch.setenv("ENTRA_TENANT_ID", "tenant")
     with pytest.raises(ValueError, match="USER_TOKEN_JWKS_FILE"):
         app.create()
-    assert caplog.messages == ["Invalid USER_TOKEN_JWKS_FILE configuration"]
+    assert caplog.messages == [
+        "Configuration load failed: step=run-keys error=ValueError",
+        "Invalid USER_TOKEN_JWKS_FILE configuration",
+    ]
 
 
 def test_file_key_authentication(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

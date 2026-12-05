@@ -164,7 +164,7 @@ def create(
         "connector-host",
         routers=[],
         internal_routers=[router],
-        readiness_checks=[_database_ready],
+        readiness_checks=[("database", _database_ready)],
         service_validator=service_validator if service_validator is not None else _validator(),
         permissions=_PERMISSIONS,
     )

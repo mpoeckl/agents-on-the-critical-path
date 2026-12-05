@@ -44,10 +44,14 @@ def _configuration() -> tuple[dict[tuple[str, int], dict[str, Any]], bool]:
     directory = Path(os.environ.get("DECISION_TYPES_DIRECTORY", "config/decision-types"))
     contracts = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
     if not directory.is_dir():
+        _LOGGER.error("Configuration load failed: step=decision-types error=ValueError")
         return {}, False
     try:
         return load_decision_types(directory, contracts), True
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
+        _LOGGER.error(
+            "Configuration load failed: step=decision-types error=%s", type(error).__name__
+        )
         return {}, False
 
 
@@ -101,7 +105,10 @@ def create() -> FastAPI:
     app = create_app(
         "action-executor",
         routers=[],
-        readiness_checks=[_database_ready, lambda: configuration_valid],
+        readiness_checks=[
+            ("database", _database_ready),
+            ("configuration", lambda: configuration_valid),
+        ],
         lifespan_context=_lifespan,
     )
     app.state.connection_factory = factory
