@@ -59,6 +59,7 @@ leaves behind.
 | `/azure sweep [--all]` | Removes stale or abandoned cloud-site runs. | Yes | |
 | `/azure tier-a-run <version>` | Deploys, tests and removes a Tier A run in one job. | Yes | 110 |
 | `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results; when the job or its results do not arrive in time, prints the Flux configuration states, the Container insights records of the site in the platform workspace, the Azure state of the monitoring extension and the node diagnostics. | Yes | 30 |
+| `/azure telemetry-canary-check <run>` | Sends filtered and raw telemetry canaries through the site and cloud collectors, then checks the exported monitoring tables and metrics. | Yes | 60 |
 | `/azure tier-a-e2e <run>` | Runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. | Yes | 120 |
 | `/azure tier-b-down <run>` | Removes the LocalBox deployment resources and host stack, then disables the password secret. | Yes | 60 |
 | `/azure tier-b-site-down <run>` | Removes the Azure Local site stack, SQL image import disk, run-specific registry token and temporary SQL administrator secret; retains the reusable SQL gallery image. | Yes | 60 |

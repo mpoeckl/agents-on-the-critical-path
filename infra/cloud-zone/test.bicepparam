@@ -25,6 +25,7 @@ param registryLoginServer = readEnvironmentVariable('CP_REGISTRY_LOGIN_SERVER', 
 param serviceBusHost = readEnvironmentVariable('CP_SERVICE_BUS_HOST', '')
 param images = json(readEnvironmentVariable('CP_CLOUD_IMAGES', '{}'))
 param deployApps = json(readEnvironmentVariable('CP_DEPLOY_APPS', 'false'))
+param deployTelemetryCanary = true
 param deployPartnerPath = true
 param partnerGatewayDnsLabel = readEnvironmentVariable('CP_PARTNER_GATEWAY_DNS_LABEL', '')
 param partnerGatewayCertificate = readEnvironmentVariable('CP_PARTNER_GATEWAY_CERTIFICATE', '')

@@ -1,0 +1,433 @@
+{
+  "span_names": [
+    "DELETE /api/v1/log/actor-references/{actorRef}",
+    "DELETE /api/v1/log/legal-holds/{holdId}",
+    "GET /api/v1/actions/{actionId}",
+    "GET /api/v1/agents",
+    "GET /api/v1/cases",
+    "GET /api/v1/cases/{caseId}",
+    "GET /api/v1/cases/{caseId}/actions",
+    "GET /api/v1/decision-types",
+    "GET /api/v1/decision-types/{id}",
+    "GET /api/v1/decisions",
+    "GET /api/v1/decisions/{decisionId}",
+    "GET /api/v1/decisions/{decisionId}/handoff",
+    "GET /api/v1/decisions/{decisionId}/reconciliation",
+    "GET /api/v1/decisions/{decisionId}/versions/{version}",
+    "GET /api/v1/events",
+    "GET /api/v1/evidence/{hash}",
+    "GET /api/v1/log/actor-references/{actorRef}",
+    "GET /api/v1/log/exports/{exportId}",
+    "GET /api/v1/log/records",
+    "GET /api/v1/log/verifications/latest",
+    "GET /api/v1/rule-sets",
+    "GET /api/v1/runs/{runId}",
+    "GET /api/v1/runs/{runId}/trace",
+    "GET /healthz",
+    "GET /internal/v1/cases/{caseId}/run-requests",
+    "GET /partner/v1/messages/{messageId}",
+    "GET /partner/v1/requests",
+    "GET /readyz",
+    "POST /api/v1/cases/{caseId}/closures",
+    "POST /api/v1/cases/{caseId}/runs",
+    "POST /api/v1/decisions/{decisionId}/approvals",
+    "POST /api/v1/decisions/{decisionId}/consents",
+    "POST /api/v1/decisions/{decisionId}/reconciliation/confirmations",
+    "POST /api/v1/decisions/{decisionId}/reconciliation/dispositions",
+    "POST /api/v1/decisions/{decisionId}/reconciliation/reasons",
+    "POST /api/v1/decisions/{decisionId}/rejections",
+    "POST /api/v1/log/exports",
+    "POST /api/v1/log/legal-holds",
+    "POST /internal/v1/connectors/changes",
+    "POST /internal/v1/connectors/read",
+    "POST /internal/v1/connectors/read-back",
+    "POST /internal/v1/connectors/validate",
+    "POST /internal/v1/object-changes",
+    "POST /internal/v1/rules/evaluations",
+    "POST /internal/v1/rules/rankings",
+    "POST /internal/v1/runs",
+    "POST /internal/v1/runs/{runId}/proposals",
+    "POST /internal/v1/runs/{runId}/token",
+    "POST /internal/v1/source-changes",
+    "POST /internal/v1/tools/{tool}",
+    "POST /internal/v1/validations",
+    "POST /partner/v1/messages",
+    "POST /partner/v1/requests/{requestRef}/responses",
+    "PUT /api/v1/decision-types/{id}/switches",
+    "cp.db.operation",
+    "cp.http.request",
+    "cp.model.call",
+    "cp.operation",
+    "cp.telemetry.unlisted",
+    "cp.tool.call"
+  ],
+  "log_bodies": [
+    "cp.error",
+    "cp.event",
+    "cp.telemetry.unlisted"
+  ],
+  "event_names": [
+    "cp.event",
+    "exception"
+  ],
+  "metric_names": [
+    "cp.cost",
+    "cp.count",
+    "cp.duration",
+    "cp.size",
+    "cp.telemetry.dropped",
+    "cp.tokens"
+  ],
+  "attributes": {
+    "cp.action_id": {
+      "type": "string",
+      "pattern": "^act-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "cp.case_id": {
+      "type": "string",
+      "pattern": "^case-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "cp.correlation_id": {
+      "type": "string",
+      "pattern": "^cor-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "cp.cost": {
+      "type": "number"
+    },
+    "cp.count": {
+      "type": "integer"
+    },
+    "cp.decision_id": {
+      "type": "string",
+      "pattern": "^dec-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "cp.decision_type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,62}$"
+    },
+    "cp.duration": {
+      "type": "number"
+    },
+    "cp.event_type": {
+      "type": "string",
+      "values": [
+        "signal.received",
+        "screening.completed",
+        "candidate.created",
+        "candidate.validated",
+        "candidate.rejected",
+        "case.opened",
+        "case.updated",
+        "case.escalated",
+        "case.closed",
+        "run.started",
+        "run.completed",
+        "run.stopped",
+        "run.fallback",
+        "model.called",
+        "tool.called",
+        "tool.refused",
+        "budget.exhausted",
+        "output.invalid",
+        "citations.failed",
+        "rules.evaluated",
+        "calculation.completed",
+        "calculation.not-assessed",
+        "proposal.versioned",
+        "proposal.superseded",
+        "decision.queued",
+        "decision.approved",
+        "decision.consented",
+        "decision.rejected",
+        "decision.rechecked",
+        "decision.expired",
+        "decision.escalated",
+        "decision.closed",
+        "handoff.issued",
+        "handoff.invalidated",
+        "readback.observed",
+        "reconciliation.recorded",
+        "reconciliation.reason-recorded",
+        "reconciliation.confirmed",
+        "deviation.disposed",
+        "action.requested",
+        "action.accepted",
+        "action.refused",
+        "action.unknown",
+        "action.status-queried",
+        "action.cancel-requested",
+        "action.cancelled",
+        "action.expired",
+        "action.converted",
+        "exchange.sent",
+        "exchange.received",
+        "exchange.refused",
+        "exchange.duplicate",
+        "exchange.expired",
+        "exchange.dead-lettered",
+        "config.released",
+        "config.switched",
+        "model.changed",
+        "fallback.switched",
+        "evidence.deleted",
+        "legal-hold.set",
+        "legal-hold.released",
+        "actor-reference.erased",
+        "access.denied",
+        "release.refused",
+        "injection.detected",
+        "self-approval.refused",
+        "actor-reference.resolved"
+      ]
+    },
+    "cp.message_id": {
+      "type": "string",
+      "pattern": "^msg-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "cp.model": {
+      "type": "string",
+      "values": [
+        "all-minilm:22m",
+        "all-minilm-l6-v2",
+        "gpt-5.4-mini",
+        "qwen2.5:7b-instruct",
+        "qwen2.5-1.5b-instruct",
+        "qwen2.5-7b-instruct",
+        "test-model",
+        "test-model-first",
+        "test-model-second"
+      ]
+    },
+    "cp.model_role": {
+      "type": "string",
+      "values": [
+        "extraction",
+        "reasoning",
+        "drafting",
+        "embedding"
+      ]
+    },
+    "cp.outcome": {
+      "type": "string",
+      "values": [
+        "agent-step-off",
+        "attack-detected",
+        "authentication-failed",
+        "budget-exhausted",
+        "called",
+        "citations-failed",
+        "created",
+        "dead-lettered",
+        "duplicate",
+        "exchange-unavailable",
+        "expired",
+        "forbidden",
+        "held",
+        "invalid-arguments",
+        "lock-lost",
+        "model-changed",
+        "model-refused",
+        "model-rejected",
+        "model-timeout",
+        "model-unavailable",
+        "no-supported-option",
+        "not-found",
+        "not-ready",
+        "output-invalid",
+        "output-truncated",
+        "passed",
+        "proposal",
+        "proposal-incomplete",
+        "r3-off",
+        "received",
+        "refused:checkpoint-not-json",
+        "refused:configuration",
+        "refused:data-class",
+        "refused:database-error",
+        "refused:envelope",
+        "refused:expired",
+        "refused:future-time",
+        "refused:invalid-arguments",
+        "refused:manifest",
+        "refused:message-conflict",
+        "refused:queue-direction",
+        "refused:queue-type",
+        "refused:release-class",
+        "refused:release-combination",
+        "refused:release-contract",
+        "refused:release-field",
+        "refused:release-recipient",
+        "refused:release-reference",
+        "refused:release-value",
+        "refused:release-volume",
+        "refused:request-closed",
+        "refused:run-ended",
+        "refused:run-submitted",
+        "refused:schema",
+        "refused:unknown-request",
+        "refused:unknown-type",
+        "refused:unlabelled-run",
+        "registration-unavailable",
+        "requested",
+        "rules-failed",
+        "rules-unavailable",
+        "sender-refused",
+        "source-ambiguous",
+        "source-refused",
+        "source-unavailable",
+        "state-conflict",
+        "tools-unavailable",
+        "units-differ",
+        "unmatched",
+        "validation",
+        "validation-unavailable",
+        "workflow-version-changed"
+      ]
+    },
+    "cp.prompt": {
+      "type": "string",
+      "values": [
+        "hello-explorer-v1",
+        "hello-explorer-v2",
+        "hello-explorer-v3",
+        "hello-explorer-v4",
+        "hello-intake-v1"
+      ]
+    },
+    "cp.rule_set": {
+      "type": "string",
+      "values": []
+    },
+    "cp.run_id": {
+      "type": "string",
+      "pattern": "^run-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "cp.size": {
+      "type": "integer"
+    },
+    "cp.tokens": {
+      "type": "integer"
+    },
+    "cp.zone": {
+      "type": "string",
+      "values": [
+        "local",
+        "cloud"
+      ]
+    },
+    "db.operation.name": {
+      "type": "string",
+      "values": [
+        "SELECT",
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "EXECUTE"
+      ]
+    },
+    "deployment.environment.name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,31}$"
+    },
+    "error.type": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+    },
+    "http.method": {
+      "type": "string",
+      "values": [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "HEAD",
+        "OPTIONS"
+      ]
+    },
+    "http.request.method": {
+      "type": "string",
+      "values": [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "HEAD",
+        "OPTIONS"
+      ]
+    },
+    "http.response.status_code": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 599
+    },
+    "http.route": {
+      "type": "string",
+      "values": [
+        "/healthz",
+        "/readyz",
+        "/api/v1/actions/{actionId}",
+        "/api/v1/agents",
+        "/api/v1/cases",
+        "/api/v1/cases/{caseId}",
+        "/api/v1/cases/{caseId}/actions",
+        "/api/v1/cases/{caseId}/closures",
+        "/api/v1/cases/{caseId}/runs",
+        "/api/v1/decision-types",
+        "/api/v1/decision-types/{id}",
+        "/api/v1/decision-types/{id}/switches",
+        "/api/v1/decisions",
+        "/api/v1/decisions/{decisionId}",
+        "/api/v1/decisions/{decisionId}/approvals",
+        "/api/v1/decisions/{decisionId}/consents",
+        "/api/v1/decisions/{decisionId}/handoff",
+        "/api/v1/decisions/{decisionId}/reconciliation",
+        "/api/v1/decisions/{decisionId}/reconciliation/confirmations",
+        "/api/v1/decisions/{decisionId}/reconciliation/dispositions",
+        "/api/v1/decisions/{decisionId}/reconciliation/reasons",
+        "/api/v1/decisions/{decisionId}/rejections",
+        "/api/v1/decisions/{decisionId}/versions/{version}",
+        "/api/v1/events",
+        "/api/v1/evidence/{hash}",
+        "/api/v1/log/actor-references/{actorRef}",
+        "/api/v1/log/exports",
+        "/api/v1/log/exports/{exportId}",
+        "/api/v1/log/legal-holds",
+        "/api/v1/log/legal-holds/{holdId}",
+        "/api/v1/log/records",
+        "/api/v1/log/verifications/latest",
+        "/api/v1/rule-sets",
+        "/api/v1/runs/{runId}",
+        "/api/v1/runs/{runId}/trace",
+        "/internal/v1/cases/{caseId}/run-requests",
+        "/internal/v1/connectors/changes",
+        "/internal/v1/connectors/read",
+        "/internal/v1/connectors/read-back",
+        "/internal/v1/connectors/validate",
+        "/internal/v1/object-changes",
+        "/internal/v1/rules/evaluations",
+        "/internal/v1/rules/rankings",
+        "/internal/v1/runs",
+        "/internal/v1/runs/{runId}/proposals",
+        "/internal/v1/runs/{runId}/token",
+        "/internal/v1/source-changes",
+        "/internal/v1/tools/{tool}",
+        "/internal/v1/validations",
+        "/partner/v1/messages",
+        "/partner/v1/messages/{messageId}",
+        "/partner/v1/requests",
+        "/partner/v1/requests/{requestRef}/responses"
+      ]
+    },
+    "http.status_code": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 599
+    },
+    "service.name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,62}$"
+    }
+  }
+}

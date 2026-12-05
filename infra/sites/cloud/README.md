@@ -64,6 +64,15 @@ source, as names, states and reason codes.
 The command deploys the site in phase one and configures the cluster in phase
 two:
 
+`/azure telemetry-canary-check <run>` runs the telemetry canary from the suspended
+`workflow-host` job and the cloud Container Apps job. Each probe sends filtered
+positive controls and raw OTLP controls alongside the canary fields. The check
+requires controls in `OTelSpans`, `OTelLogs` and the Azure Monitor workspace
+Prometheus API before scanning those tables, Container Insights and Container
+Apps monitoring tables. It allows up to 25 minutes for delivery, then waits a
+further five minutes before scanning. One run ingests a few kilobytes, well
+inside the workspace's daily cap.
+
 1. Write a random join token as `site-<run>-join` in the platform Key Vault
    through Azure Resource Manager. It expires after one day. For `fidelity`,
    also write `site-<run>-sql` and `site-<run>-vpn` with that expiry. These

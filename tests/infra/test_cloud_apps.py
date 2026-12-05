@@ -339,6 +339,28 @@ def test_workers_mount_released_configuration() -> None:
         item["value"] for item in smoke_container["env"] if item["name"] == "MODEL_CLIENT_ID"
     )
     assert smoke_client_id == worker_client_id
+    canary = template["resources"]["telemetryCanary"]
+    assert "parameters('deployApps')" in canary["condition"]
+    assert "parameters('deployTelemetryCanary')" in canary["condition"]
+    canary_container = canary["properties"]["template"]["containers"][0]
+    assert canary_container["image"] == "[variables('validatedImages')['workflow-host']]"
+    assert canary_container["command"] == [
+        "python",
+        "-m",
+        "critical_path.telemetry.canary",
+    ]
+    assert {item["name"]: item["value"] for item in canary_container["env"]} == {
+        "DEPLOYMENT_ENVIRONMENT": "tier-a",
+        "DEPLOYMENT_ZONE": "cloud",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "[variables('telemetryCollectorEndpoint')]",
+    }
+    parameter_files = list((ROOT / "infra/cloud-zone").glob("*.bicepparam"))
+    enabled_files = [
+        path.name
+        for path in parameter_files
+        if "param deployTelemetryCanary = true" in path.read_text(encoding="utf-8")
+    ]
+    assert enabled_files == ["test.bicepparam"]
 
 
 def test_image_digest_validation() -> None:

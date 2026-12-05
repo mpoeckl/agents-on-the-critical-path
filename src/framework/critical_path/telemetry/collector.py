@@ -328,6 +328,17 @@ def render(allowlist: Allowlist) -> dict[str, Any]:
     }
 
 
+def render_names(allowlist: Allowlist) -> dict[str, Any]:
+    """Render allowlist names and rules for the section 9.10 environment check."""
+    return {
+        "span_names": sorted(allowlist.span_names),
+        "log_bodies": sorted(allowlist.log_bodies),
+        "event_names": sorted(allowlist.event_names),
+        "metric_names": sorted(allowlist.metric_names),
+        "attributes": {name: dict(rule) for name, rule in sorted(allowlist.attributes.items())},
+    }
+
+
 def check_zone_file(zone: Mapping[str, Any]) -> list[str]:
     """Check that zone configuration cannot bypass section 6.7 filtering."""
     errors = []
@@ -389,16 +400,33 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--allowlist", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--names-output", type=Path)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
+    allowlist = Allowlist(args.allowlist)
     contents = HEADER + yaml.safe_dump(
-        render(Allowlist(args.allowlist)), sort_keys=False, allow_unicode=True, width=100000
+        render(allowlist), sort_keys=False, allow_unicode=True, width=100000
     )
+    names_contents = json.dumps(render_names(allowlist), indent=2, ensure_ascii=False) + "\n"
     if args.check:
         return (
-            0 if args.output.exists() and args.output.read_text(encoding="utf-8") == contents else 1
+            0
+            if (
+                args.output.exists()
+                and args.output.read_text(encoding="utf-8") == contents
+                and (
+                    args.names_output is None
+                    or (
+                        args.names_output.exists()
+                        and args.names_output.read_text(encoding="utf-8") == names_contents
+                    )
+                )
+            )
+            else 1
         )
     args.output.write_text(contents, encoding="utf-8")
+    if args.names_output is not None:
+        args.names_output.write_text(names_contents, encoding="utf-8")
     return 0
 
 

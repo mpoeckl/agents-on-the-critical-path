@@ -426,6 +426,39 @@ def test_telemetry_collector_configuration_and_workload() -> None:
     assert component_root.is_dir()
 
 
+def test_telemetry_canary_is_suspended_and_cloud_only(
+    rendered: dict[str, list[dict[str, Any]]],
+) -> None:
+    probe = _object(rendered["workflow-host"], "CronJob")
+    assert probe["metadata"]["name"] == "telemetry-canary"
+    assert probe["spec"]["suspend"] is True
+    job = probe["spec"]["jobTemplate"]["spec"]
+    assert job["backoffLimit"] == 0
+    assert job["ttlSecondsAfterFinished"] == 300
+    pod = job["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    container = pod["containers"][0]
+    assert container["image"] == "${SITE_REGISTRY}/workflow-host"
+    assert container["command"] == ["python", "-m", "critical_path.telemetry.canary"]
+    assert container["securityContext"] == {
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    assert {item["name"]: item.get("value") for item in container["env"]} == {
+        "DEPLOYMENT_ENVIRONMENT": "tier-a",
+        "DEPLOYMENT_ZONE": "local",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": (
+            "https://telemetry-collector.telemetry-collector.svc.cluster.local:4318"
+        ),
+        "OTEL_EXPORTER_OTLP_CERTIFICATE": "/var/run/tls/ca.crt",
+    }
+    assert not list((ROOT / "deploy/base").rglob("telemetry-canary.yaml"))
+    assert not list((ROOT / "deploy/overlays/production").rglob("telemetry-canary.yaml"))
+    assert not list((ROOT / "deploy/overlays/pre-production").rglob("telemetry-canary.yaml"))
+
+
 @pytest.mark.parametrize(
     ("environment", "expected"),
     [("pre-production", "pre-production"), ("production", "production")],
