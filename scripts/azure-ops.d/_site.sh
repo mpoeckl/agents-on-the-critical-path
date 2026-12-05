@@ -467,7 +467,7 @@ site_flux_summary() {
   local name state objects pending
   jq -r '.[] | [
       .name,
-      (.complianceState // "unknown"),
+      (.complianceState // "" | if . == "" then "unknown" else . end),
       ((.statuses // []) | length | tostring),
       ([(.statuses // [])[] | select(.complianceState != "Compliant")
         | (.kind // "unknown") + " "
