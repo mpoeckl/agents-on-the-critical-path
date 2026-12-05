@@ -367,7 +367,7 @@ def test_ingress_network_policy_allows_only_required_flows(
     assert source == "${SITE_OPERATOR_NETWORK_PREFIX}"
 
 
-def test_platform_object_policy_allows_cluster_flux_applier(
+def test_platform_object_policy_allows_platform_flux_identities(
     cloud: list[dict[str, Any]], azure_local: list[dict[str, Any]]
 ) -> None:
     for resources in (cloud, azure_local):
@@ -386,6 +386,7 @@ def test_platform_object_policy_allows_cluster_flux_applier(
         assert all(rule["operations"] == ["CREATE", "UPDATE", "DELETE"] for rule in rules)
         assert policy["spec"]["validations"][0]["expression"] == (
             "request.userInfo.username == 'system:serviceaccount:flux-system:flux-applier' || "
+            "'system:serviceaccounts:flux-system' in request.userInfo.groups || "
             "'system:serviceaccounts:kube-system' in request.userInfo.groups"
         )
 
