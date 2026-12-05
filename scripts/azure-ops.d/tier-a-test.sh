@@ -114,10 +114,10 @@ tier_logs_ready() {
   tier_query_logs
 }
 
-# Prints, for the site's connected cluster, the records of the Container insights tables in the
-# platform workspace over the last two hours (count and newest time), the last phase of the Tier A
-# test pods in the pod inventory and the number of their container log records. The test run ID is
-# not printed, and no log content is read.
+# Prints the records of the Container insights tables in the platform workspace over the last two
+# hours, for the site's connected cluster (count and newest time) and for all clusters (count), the
+# last phase of the Tier A test pods in the pod inventory and the number of their container log
+# records. The test run ID is not printed, and no log content is read.
 tier_report_workspace() {
   local cluster_id prefix query response
   cluster_id="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
@@ -127,8 +127,14 @@ tier_report_workspace() {
   query="let cluster = tolower('${cluster_id}');
 let since = ago(2h);
 let prefix = '${prefix}';
+let tables = union isfuzzy=true withsource=SourceTable
+  KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2;
 union isfuzzy=true
-  (union isfuzzy=true withsource=SourceTable KubePodInventory, KubeEvents, InsightsMetrics, ContainerLogV2
+  (tables
+    | where TimeGenerated > since
+    | summarize Records = count() by SourceTable
+    | project Source = 'Table, all clusters', Item = SourceTable, Value = strcat(Records, ' records')),
+  (tables
     | where TimeGenerated > since and tolower(_ResourceId) == cluster
     | summarize Records = count(), Newest = max(TimeGenerated) by SourceTable
     | project Source = 'Table', Item = SourceTable,
@@ -145,7 +151,7 @@ union isfuzzy=true
 | order by Source asc, Item asc"
   response="$(tier_workspace_query "$query")" || return 1
   jq -r '.tables[0].rows[]? | select(length == 3) | map(tostring) | @tsv' <<<"$response" |
-    { grep -E $'^(Table|Tier A test pods|Tier A container log records)\t[A-Za-z0-9 ]{1,40}\t[A-Za-z0-9 :,-]{1,60}$' || true; } |
+    { grep -E $'^(Table|Table, all clusters|Tier A test pods|Tier A container log records)\t[A-Za-z0-9 ]{1,40}\t[A-Za-z0-9 :,-]{1,60}$' || true; } |
     cp_table "Workspace, last two hours" "Item" "Value"
 }
 

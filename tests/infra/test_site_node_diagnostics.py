@@ -55,6 +55,10 @@ case "$args" in
     printf 'fluxconfig-agent-6d58ddd4fb-9dkms fluxconfig-agent false 0\n'
     printf 'fluxconfig-agent-6d58ddd4fb-9dkms fluxconfig-controller true 0\n'
     printf 'helm-controller-5bb85cfdbf-svwlt manager false 3\n' ;;
+  *"get pods -n kube-system --no-headers"*)
+    printf 'ama-logs-x7k2p 3/3 Running 0\n'
+    printf 'ama-logs-rs-7c9f8d6b5d-x2k4p 1/2 CrashLoopBackOff 4\n'
+    printf 'coredns-1 1/1 Running 0\n' ;;
   *"get pods -n kube-system -o go-template"*)
     printf 'azure-policy-8548f64675-4kw4k azure-policy false 7\ncoredns-1 coredns true 0\n' ;;
   *"get pods -n"*"-o go-template"*) ;;
@@ -142,6 +146,16 @@ def test_node_states_list_failing_containers_and_count_event_reasons(tmp_path: P
     assert "2 flux-system Pod/fluxconfig-agent-<pod> Unhealthy" in output
     assert "1 kube-system Pod/azure-policy-<pod> BackOff" in output
     assert "1 default Pod/other-pod Unhealthy" in output
+    assert len(output.encode()) < 4096
+
+
+def test_node_states_list_the_pods_of_the_monitoring_agent(tmp_path: Path) -> None:
+    output = _node_script("_site-node-states.sh", _node_environment(tmp_path))
+    section = output.split("monitoring agent pods (pod, ready, status, restarts):\n", 1)[1]
+    section = section.split("warning events", 1)[0]
+    assert "ama-logs-x7k2p 3/3 Running 0" in section
+    assert "ama-logs-rs-<pod> 1/2 CrashLoopBackOff 4" in section
+    assert "coredns" not in section
     assert len(output.encode()) < 4096
 
 

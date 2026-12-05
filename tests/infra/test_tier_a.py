@@ -607,6 +607,7 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
     environment["AZ_WORKSPACE_ROWS"] = json.dumps(
         [
             ["Table", "KubePodInventory", "120 records, newest 2026-12-05 11:40"],
+            ["Table, all clusters", "KubeEvents", "7 records"],
             ["Tier A test pods", "this run", "1 Succeeded"],
             ["Tier A container log records", "other runs", "3"],
             ["Unexpected", "row", "value"],
@@ -618,6 +619,7 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
     assert "Timed out waiting for Tier A result logs" in result.stdout
     assert "Tier A test configuration state: compliant" in result.stdout
     assert "| Table | KubePodInventory | 120 records, newest 2026-12-05 11:40 |" in result.stdout
+    assert "| Table, all clusters | KubeEvents | 7 records |" in result.stdout
     assert "| Tier A test pods | this run | 1 Succeeded |" in result.stdout
     assert "| Tier A container log records | other runs | 3 |" in result.stdout
     assert "Unexpected" not in result.stdout
