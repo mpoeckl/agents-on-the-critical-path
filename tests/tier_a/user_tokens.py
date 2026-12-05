@@ -67,7 +67,18 @@ def write_user_token(
     key_dir: Path,
 ) -> None:
     """Write a private Tier A test token under sections 9.2 and 12.5."""
-    if role not in {"HelloApprover", "HelloCommitter", "Auditor", "SecurityOperations"} or not unit:
+    if (
+        role
+        not in {
+            "HelloApprover",
+            "HelloCommitter",
+            "Auditor",
+            "SecurityOperations",
+            "UseCaseOwner",
+            "RecordsManager",
+        }
+        or not unit
+    ):
         raise ValueError("Invalid test user token configuration")
     token = mint_user_token(
         key_dir,

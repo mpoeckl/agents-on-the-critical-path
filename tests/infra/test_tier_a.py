@@ -89,6 +89,22 @@ def _permission_matrix(path: Path) -> dict[str, Any]:
     raise AssertionError(f"Permission matrix not found in {path}")
 
 
+def test_tier_a_image_includes_evaluation_runner_and_gate_reports() -> None:
+    dockerfile = (ROOT / "tests/tier_a/Dockerfile").read_text(encoding="utf-8")
+    assert (
+        "uv sync --locked --no-dev --no-editable --package decision-service "
+        "--package evaluation-runner"
+    ) in dockerfile
+    for report in (
+        "hello-v1.hello-explorer.report.json",
+        "hello-v1.rules-only.report.json",
+    ):
+        assert (
+            f"COPY samples/hello-world/evaluation/{report} "
+            f"/app/samples/hello-world/evaluation/{report}"
+        ) in dockerfile
+
+
 def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
     kustomize: str,
 ) -> None:
