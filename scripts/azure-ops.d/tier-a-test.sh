@@ -12,6 +12,10 @@ TIER_JOB_STATE=""
 TIER_LOG_LINES=""
 TIER_SUMMARY=""
 TIER_QUERY_BODY=""
+TIER_CONFIGURATION_STATE=""
+# Time kept for the failure report within the deadline; the removal of the test configuration
+# runs after it.
+TIER_REPORT_RESERVE_SECONDS=420
 
 tier_new_run_id() {
   printf 't%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
@@ -25,6 +29,8 @@ tier_configuration_terminal() {
   local state
   state="$(jq -er '(.complianceState // .properties.complianceState // "unknown") | ascii_downcase' \
     <<<"$resource")" || return 1
+  [[ "$state" =~ ^[a-z-]{1,20}$ ]] || state=unknown
+  TIER_CONFIGURATION_STATE="$state"
   case "$state" in
     compliant)
       TIER_JOB_STATE="passed"
@@ -40,18 +46,12 @@ tier_configuration_terminal() {
   esac
 }
 
-tier_query_logs() {
-  local customer_id query response result status=0
+# Runs a query in the platform workspace and prints the response.
+tier_workspace_query() {
+  local query="$1" customer_id response status=0
   customer_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId)" || return 1
   customer_id="$(jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))' \
     <<<"$customer_id")" || return 1
-  query="ContainerLogV2
-| where PodNamespace == 'tier-a-tests'
-| where PodName startswith 'tier-a-tests-${TIER_TEST_RUN}-'
-| extend Line = tostring(LogMessage)
-| where Line has '${TIER_TEST_RUN}'
-| order by TimeGenerated asc
-| project Line"
   TIER_QUERY_BODY="$(mktemp)" || return 1
   chmod 600 "$TIER_QUERY_BODY" || {
     rm -f "$TIER_QUERY_BODY"
@@ -70,6 +70,19 @@ tier_query_logs() {
   rm -f "$TIER_QUERY_BODY"
   TIER_QUERY_BODY=""
   [ "$status" -eq 0 ] || return 1
+  printf '%s\n' "$response"
+}
+
+tier_query_logs() {
+  local query response result
+  query="ContainerLogV2
+| where PodNamespace == 'tier-a-tests'
+| where PodName startswith 'tier-a-tests-${TIER_TEST_RUN}-'
+| extend Line = tostring(LogMessage)
+| where Line has '${TIER_TEST_RUN}'
+| order by TimeGenerated asc
+| project Line"
+  response="$(tier_workspace_query "$query")" || return 1
   result="$(jq -ce --arg run "$TIER_TEST_RUN" '
     [.tables[]?.rows[]? | .[0] | select(type == "string") | fromjson? |
       select(type == "object" and .run == $run)]
@@ -99,6 +112,54 @@ tier_query_logs() {
 
 tier_logs_ready() {
   tier_query_logs
+}
+
+# Prints, for the site's connected cluster, the records of the Container insights tables in the
+# platform workspace over the last two hours (count and newest time), the last phase of the Tier A
+# test pods in the pod inventory and the number of their container log records. The test run ID is
+# not printed, and no log content is read.
+tier_report_workspace() {
+  local cluster_id prefix query response
+  cluster_id="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
+    --query id -o tsv --only-show-errors 2>/dev/null)" || return 1
+  [[ "$cluster_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || return 1
+  prefix="tier-a-tests-${TIER_TEST_RUN}-"
+  query="let cluster = tolower('${cluster_id}');
+let since = ago(2h);
+let prefix = '${prefix}';
+union isfuzzy=true
+  (union isfuzzy=true withsource=SourceTable KubePodInventory, KubeEvents, InsightsMetrics, ContainerLogV2
+    | where TimeGenerated > since and tolower(_ResourceId) == cluster
+    | summarize Records = count(), Newest = max(TimeGenerated) by SourceTable
+    | project Source = 'Table', Item = SourceTable,
+        Value = strcat(Records, ' records, newest ', format_datetime(Newest, 'yyyy-MM-dd HH:mm'))),
+  (KubePodInventory
+    | where TimeGenerated > since and tolower(_ResourceId) == cluster and Namespace == 'tier-a-tests'
+    | summarize arg_max(TimeGenerated, PodStatus) by Name
+    | summarize Pods = count() by Run = iff(Name startswith prefix, 'this run', 'other runs'), PodStatus
+    | project Source = 'Tier A test pods', Item = Run, Value = strcat(Pods, ' ', PodStatus)),
+  (ContainerLogV2
+    | where TimeGenerated > since and tolower(_ResourceId) == cluster and PodNamespace == 'tier-a-tests'
+    | summarize Records = count() by Run = iff(PodName startswith prefix, 'this run', 'other runs')
+    | project Source = 'Tier A container log records', Item = Run, Value = tostring(Records))
+| order by Source asc, Item asc"
+  response="$(tier_workspace_query "$query")" || return 1
+  jq -r '.tables[0].rows[]? | select(length == 3) | map(tostring) | @tsv' <<<"$response" |
+    { grep -E $'^(Table|Tier A test pods|Tier A container log records)\t[A-Za-z0-9 ]{1,40}\t[A-Za-z0-9 :,-]{1,60}$' || true; } |
+    cp_table "Workspace, last two hours" "Item" "Value"
+}
+
+# Prints the state that explains a failed wait: the Tier A configuration, every Flux
+# configuration of the site, the workspace records and the node diagnostics.
+tier_report_failure() {
+  local flux
+  echo "Tier A test configuration state: ${TIER_CONFIGURATION_STATE:-unknown}"
+  flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors \
+    2>/dev/null || echo '[]')"
+  site_flux_summary <<<"$flux" || true
+  tier_report_workspace || echo "Workspace records: unavailable"
+  site_node_diagnostics "$(site_node_name)"
 }
 
 tier_remove_configuration() {
@@ -187,8 +248,25 @@ main() {
   cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" none ||
     return 1
 
-  cp_wait "Tier A test Job" 900 tier_configuration_terminal || return 1
-  cp_wait "Tier A result logs" "$(cp_remaining)" tier_logs_ready || return 1
+  if ! cp_wait "Tier A test Job" 900 tier_configuration_terminal; then
+    tier_report_failure
+    return 1
+  fi
+  echo "Tier A test configuration: ${TIER_CONFIGURATION_STATE}"
+  local log_wait remaining
+  log_wait="${TIER_A_LOG_WAIT_SECONDS:-900}"
+  [[ "$log_wait" =~ ^[0-9]+$ ]] || log_wait=900
+  remaining="$(cp_remaining)"
+  if (( remaining > TIER_REPORT_RESERVE_SECONDS )); then
+    (( log_wait <= remaining - TIER_REPORT_RESERVE_SECONDS )) ||
+      log_wait=$((remaining - TIER_REPORT_RESERVE_SECONDS))
+  else
+    log_wait=0
+  fi
+  if ! cp_wait "Tier A result logs" "$log_wait" tier_logs_ready; then
+    tier_report_failure
+    return 1
+  fi
 
   printf '%s' "$TIER_LOG_LINES" | cp_table "Check" "Outcome" "Code"
   jq -r '"Passed: \(.passed)  Failed: \(.failed)"' <<<"$TIER_SUMMARY"

@@ -431,6 +431,10 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                         "path": str(body_path),
                     }) + "\\n")
                 query = request["query"]
+                if "KubePodInventory" in query:
+                    rows = json.loads(os.environ.get("AZ_WORKSPACE_ROWS", "[]"))
+                    print(json.dumps({"tables": [{"rows": rows}]}))
+                    raise SystemExit(0)
                 test_run = re.search(r"t[0-9a-f]{6}", query).group()
                 records = json.loads(os.environ["AZ_RESULT_RECORDS"])
                 rows = []
@@ -438,8 +442,14 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                     record["run"] = test_run
                     rows.append([json.dumps(record, separators=(",", ":"))])
                 print(json.dumps({"tables": [{"rows": rows}]}))
-            elif args[:3] == ["connectedk8s", "show", ""]:
-                print("Connected")
+            elif args[:2] == ["connectedk8s", "show"]:
+                print(
+                    "/subscriptions/sub/resourceGroups/rg-site/providers/"
+                    "Microsoft.Kubernetes/connectedClusters/arc-cp-r1a2b3c"
+                )
+            elif args[:3] == ["vm", "run-command", "invoke"]:
+                message = "Enable succeeded: \\n[stdout]\\nnode lines\\n[stderr]\\n"
+                print(json.dumps({"value": [{"message": message}]}))
             elif args[:3] == ["stack", "group", "create"]:
                 pass
             else:
@@ -537,6 +547,7 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
     )
     result = _run_command(environment, SITE_RUN)
     assert result.returncode == expected_status, result.stdout + result.stderr
+    assert f"Tier A test configuration: {job_state.lower()}" in result.stdout
     assert "| Check | Outcome | Code |" in result.stdout
     assert f"Passed: {summary[0]}  Failed: {summary[1]}" in result.stdout
     assert not re.search(r"\bt[0-9a-f]{6}\b", result.stdout)
@@ -584,6 +595,48 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
         "releasePublicKey": "release-public-key",
     }
     assert release_configurations[1] == release_configurations[0]
+
+
+def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    environment["AZ_RESULT_RECORDS"] = "[]"
+    environment["TIER_A_LOG_WAIT_SECONDS"] = "1"
+    environment["CP_WAIT_INTERVAL"] = "1"
+    environment["AZ_WORKSPACE_ROWS"] = json.dumps(
+        [
+            ["Table", "KubePodInventory", "120 records, newest 2026-12-05 11:40"],
+            ["Tier A test pods", "this run", "1 Succeeded"],
+            ["Tier A container log records", "other runs", "3"],
+            ["Unexpected", "row", "value"],
+        ]
+    )
+    result = _run_command(environment, SITE_RUN)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Tier A test configuration: compliant" in result.stdout
+    assert "Timed out waiting for Tier A result logs" in result.stdout
+    assert "Tier A test configuration state: compliant" in result.stdout
+    assert "| Table | KubePodInventory | 120 records, newest 2026-12-05 11:40 |" in result.stdout
+    assert "| Tier A test pods | this run | 1 Succeeded |" in result.stdout
+    assert "| Tier A container log records | other runs | 3 |" in result.stdout
+    assert "Unexpected" not in result.stdout
+    assert "Node states:\nnode lines" in result.stdout
+    assert not re.search(r"\bt[0-9a-f]{6}\b", result.stdout)
+
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    assert len(configurations) == 2
+    requests = [
+        json.loads(line)
+        for line in Path(environment["AZ_REST_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    workspace = [r for r in requests if "KubePodInventory" in r["body"]["query"]]
+    assert len(workspace) == 1
+    query = workspace[0]["body"]["query"]
+    assert "union isfuzzy=true" in query
+    assert "tolower(_ResourceId) == cluster" in query
+    assert "LogMessage" not in query
 
 
 def test_tier_a_test_can_retain_configuration_for_parent_flow(
