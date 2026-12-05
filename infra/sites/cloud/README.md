@@ -202,6 +202,11 @@ Neither `site-down` nor `sweep` deletes the join secret; it is left to expire.
 On a retry of an existing run, `site-up` retains its unexpired run secrets so
 that they still match the running resources. If a required secret is missing or
 expired, remove the run before creating it again.
+When the run's stack succeeded and its last deployment applied the cluster
+configuration, phase one keeps that configuration with the deployed release, so
+that an update to a new release does not delete the extensions, the Flux
+configurations and with them the workloads before phase two applies the new
+release.
 
 `/azure cancel-check <version>` proves the cancellation cleanup required by
 section 15.7. Within a 75-minute deadline it starts a new deployment, waits up

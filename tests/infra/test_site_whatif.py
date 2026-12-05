@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import time
@@ -319,3 +320,82 @@ def test_site_up_keeps_existing_run_token_or_refuses_expired_secret(
     commands = log.read_text(encoding="utf-8")
     assert "rest --method put" not in commands
     assert "stack group create" not in commands
+
+
+def test_site_up_keeps_the_cluster_configuration_of_a_configured_run(
+    fake_az: tuple[dict[str, str], Path],
+    tmp_path: Path,
+) -> None:
+    env, log = fake_az
+    az = Path(env["PATH"].split(":")[0]) / "az"
+    text = az.read_text(encoding="utf-8").replace(
+        '  "stack group create")',
+        '  "resource show "*) printf "%s\\n" "$AZ_EXPIRY" ;;\n  "stack group create")',
+    )
+    az.write_text(text, encoding="utf-8")
+    env["AZ_SITE_STACKS"] = json.dumps(
+        [{"name": f"cp-site-{RUN}", "provisioningState": "Succeeded"}]
+    )
+    env["AZ_EXPIRY"] = str(int(time.time()) + 3600)
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_PLATFORM_STATE"] = "succeeded"
+    env["AZ_CLOUD_STATE"] = "succeeded"
+    pem = b"-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----\n"
+    key = base64.b64encode(pem).decode()
+
+    def configuration(name: str, repository: str) -> dict[str, object]:
+        return {
+            "name": name,
+            "complianceState": "Compliant",
+            "properties": {
+                "ociRepository": {
+                    "url": f"oci://registry.azurecr.io/releases/{repository}",
+                    "repositoryRef": {"tag": "0123456-1", "digest": "sha256:" + "a" * 64},
+                    "verify": {"verificationConfig": {"cosign.pub": key}},
+                }
+            },
+        }
+
+    env["AZ_FLUX_CONFIGURATIONS"] = json.dumps(
+        [
+            configuration("platform", "platform"),
+            configuration("release-workflow-host", "local-zone"),
+        ]
+    )
+    release_stub = tmp_path / "release-summary.sh"
+    release_stub.write_text(
+        """cp_release_summary() {
+  printf '%s\\n' '{"platformRepository":"oci://registry/releases/platform","releaseRepository":"oci://registry/releases/local-zone","platformArtefact":{"tag":"v1"},"releaseArtefact":{"tag":"v1"},"platformPublicKey":"platform-key","releasePublicKey":"release-key"}'
+}
+""",
+        encoding="utf-8",
+    )
+    env["BASH_ENV"] = str(release_stub)
+
+    result = run_command(UP, env, RUN, "abcdef0-1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = log.read_text(encoding="utf-8")
+    assert "stack group delete" not in commands
+    assert "resource delete" not in commands
+    parameters = [line for line in commands.splitlines() if line.startswith("build-params:")]
+    assert len(parameters) == 3
+    assert parameters[0].startswith("build-params:true:")
+    assert ":false:" in parameters[0]
+    assert '"platformRepository":"oci://registry.azurecr.io/releases/platform"' in parameters[0]
+    assert '"releaseArtefact":{"tag":"0123456-1","digest":"sha256:' in parameters[0]
+    assert "-----BEGIN PUBLIC KEY-----" in parameters[0]
+    assert parameters[1].startswith("build-params:true:https://issuer.test:true:")
+    assert '"platformArtefact":{"tag":"v1"}' in parameters[1]
+    assert parameters[2].startswith("build-params:true:https://issuer.test:false:")
+    assert "| phase one (infrastructure) | Succeeded |" in result.stdout
+
+    log.unlink()
+    env["AZ_SITE_STATE"] = "Failed"
+    retry = run_command(UP, env, RUN, "abcdef0-1")
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    parameters = [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.startswith("build-params:")
+    ]
+    assert parameters[0] == "build-params:false::false:{}"
