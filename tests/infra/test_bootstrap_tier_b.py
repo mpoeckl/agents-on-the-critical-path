@@ -12,6 +12,22 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/bootstrap-tier-b.sh"
 AZURE_LOCAL_OBJECT_ID = "11111111-2222-4333-8444-555555555555"
 RUNTIME_OBJECT_ID = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+PROVIDERS = (
+    "Microsoft.HybridCompute",
+    "Microsoft.GuestConfiguration",
+    "Microsoft.HybridConnectivity",
+    "Microsoft.AzureStackHCI",
+    "Microsoft.Kubernetes",
+    "Microsoft.KubernetesConfiguration",
+    "Microsoft.ExtendedLocation",
+    "Microsoft.ResourceConnector",
+    "Microsoft.HybridContainerService",
+    "Microsoft.Attestation",
+    "Microsoft.Storage",
+    "Microsoft.Insights",
+    "Microsoft.EdgeMarketplace",
+    "Microsoft.KubernetesRuntime",
+)
 
 
 def _environment(tmp_path: Path, *, runtime_missing: bool = False) -> dict[str, str]:
@@ -57,7 +73,8 @@ def test_registers_the_provider_and_stores_both_object_ids(tmp_path: Path) -> No
     assert result.returncode == 0, result.stdout + result.stderr
     calls = (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
     assert "account set --subscription sub" in calls
-    assert "provider register --namespace Microsoft.KubernetesRuntime --wait --output none" in calls
+    for namespace in PROVIDERS:
+        assert f"provider register --namespace {namespace} --wait --output none" in calls
     update = next(call for call in calls if call.startswith("group update"))
     assert "--name rg-test" in update
     assert f"tags.cpAzureLocalProviderObjectId={AZURE_LOCAL_OBJECT_ID}" in update
