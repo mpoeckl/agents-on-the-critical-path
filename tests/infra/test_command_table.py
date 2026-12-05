@@ -76,3 +76,11 @@ def test_link_loss_command_table_records_azure_changes_and_deadline() -> None:
     assert len(rows) == 1
     columns = [column.strip() for column in rows[0].strip("|").split("|")]
     assert columns[2:] == ["Yes", "120"]
+
+
+def test_incident_drill_command_table_records_azure_changes_and_deadline() -> None:
+    lines = README.read_text(encoding="utf-8").splitlines()
+    rows = [line for line in lines if line.startswith("| `/azure incident-drill <run>` |")]
+    assert len(rows) == 1
+    columns = [column.strip() for column in rows[0].strip("|").split("|")]
+    assert columns[2:] == ["Yes", "100"]

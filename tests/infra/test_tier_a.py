@@ -63,6 +63,46 @@ def kustomize() -> str:
     return require_tool("kustomize")
 
 
+def test_incident_drill_cronjob_is_suspended_and_uses_test_identity(kustomize: str) -> None:
+    resources = _render(kustomize, OVERLAY)
+    cron = next(
+        item
+        for item in resources
+        if item["kind"] == "CronJob" and item["metadata"]["name"] == "tier-a-incident-drill"
+    )
+    assert cron["spec"]["suspend"] is True
+    assert cron["spec"]["concurrencyPolicy"] == "Forbid"
+    job = cron["spec"]["jobTemplate"]["spec"]
+    assert job["activeDeadlineSeconds"] == 2100
+    assert job["backoffLimit"] == 0
+    pod = job["template"]["spec"]
+    assert pod["serviceAccountName"] == "tier-a-tests"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    container = pod["containers"][0]
+    assert container["command"] == ["python", "-m", "tier_a.incident_drill"]
+    assert container["image"] == "${SITE_REGISTRY}/tier-a-tests"
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    environment = {entry["name"]: entry["value"] for entry in container["env"]}
+    assert {
+        "SITE_TEST_RUN",
+        "INCIDENT_DRILL_STARTED_AT",
+        "INCIDENT_DRILL_DECISION_TYPE",
+        "INCIDENT_DRILL_CASE_ID",
+        "INCIDENT_DRILL_DECISION_ID",
+        "INCIDENT_DRILL_HOLD_ID",
+        "INCIDENT_DRILL_SWITCH_AGENTSTEP",
+        "INCIDENT_DRILL_SWITCH_R3",
+        "INCIDENT_DRILL_SWITCH_INTAKE",
+        "INCIDENT_DRILL_SWITCH_SUSPENDED",
+        "INCIDENT_DRILL_UNIT",
+        "INCIDENT_DRILL_CLEARANCE",
+    } <= set(environment)
+    assert environment["INCIDENT_DRILL_DECISION_TYPE"] == "hello-decision"
+    assert environment["INCIDENT_DRILL_UNIT"] == "sample"
+    assert environment["INCIDENT_DRILL_CLEARANCE"] == "DC2"
+
+
 def _model_audience(path: Path) -> str:
     deployment = yaml.safe_load(path.read_text(encoding="utf-8"))
     volumes = deployment["spec"]["template"]["spec"]["volumes"]
@@ -87,6 +127,22 @@ def _permission_matrix(path: Path) -> dict[str, Any]:
             assert isinstance(matrix, dict)
             return matrix
     raise AssertionError(f"Permission matrix not found in {path}")
+
+
+def test_tier_a_image_includes_evaluation_runner_and_gate_reports() -> None:
+    dockerfile = (ROOT / "tests/tier_a/Dockerfile").read_text(encoding="utf-8")
+    assert (
+        "uv sync --locked --no-dev --no-editable --package decision-service "
+        "--package evaluation-runner"
+    ) in dockerfile
+    for report in (
+        "hello-v1.hello-explorer.report.json",
+        "hello-v1.rules-only.report.json",
+    ):
+        assert (
+            f"COPY samples/hello-world/evaluation/{report} "
+            f"/app/samples/hello-world/evaluation/{report}"
+        ) in dockerfile
 
 
 def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(

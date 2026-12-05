@@ -1,0 +1,117 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tier-a-incident-drill
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 2100
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: tier-a-incident-drill
+            app.kubernetes.io/part-of: critical-path
+            critical-path/unit: tier-a-tests
+        spec:
+          restartPolicy: Never
+          serviceAccountName: tier-a-tests
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          imagePullSecrets:
+          - name: registry-pull
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: incident-drill
+            image: ${SITE_REGISTRY}/tier-a-tests
+            command:
+            - python
+            - -m
+            - tier_a.incident_drill
+            args:
+            - record
+            env:
+            - name: SITE_TEST_RUN
+              value: ""
+            - name: INCIDENT_DRILL_STARTED_AT
+              value: ""
+            - name: INCIDENT_DRILL_DECISION_TYPE
+              value: hello-decision
+            - name: INCIDENT_DRILL_CASE_ID
+              value: ""
+            - name: INCIDENT_DRILL_DECISION_ID
+              value: ""
+            - name: INCIDENT_DRILL_HOLD_ID
+              value: ""
+            - name: INCIDENT_DRILL_SWITCH_AGENTSTEP
+              value: ""
+            - name: INCIDENT_DRILL_SWITCH_R3
+              value: ""
+            - name: INCIDENT_DRILL_SWITCH_INTAKE
+              value: ""
+            - name: INCIDENT_DRILL_SWITCH_SUSPENDED
+              value: ""
+            - name: INCIDENT_DRILL_UNIT
+              value: sample
+            - name: INCIDENT_DRILL_CLEARANCE
+              value: DC2
+            - name: TIER_A_USER_TOKEN_KEY_DIR
+              value: /var/run/secrets/tier-a-user-token-signing
+            - name: DECISION_SERVICE_URL
+              value: https://decision-service.decision-service.svc:8443/api/v1
+            - name: TIER_A_CA_FILE
+              value: /var/run/decision-trust/ca.crt
+            - name: INCIDENT_DRILL_REPORT
+              value: /app/samples/hello-world/evaluation/hello-v1.hello-explorer.report.json
+            - name: INCIDENT_DRILL_BASELINE
+              value: /app/samples/hello-world/evaluation/hello-v1.rules-only.report.json
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: "1"
+                memory: 1Gi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: user-token-signing
+              mountPath: /var/run/secrets/tier-a-user-token-signing
+              readOnly: true
+            - name: decision-trust
+              mountPath: /var/run/decision-trust
+              readOnly: true
+          volumes:
+          - name: user-token-signing
+            secret:
+              secretName: tier-a-user-token-signing
+              optional: true
+              defaultMode: 288
+              items:
+              - key: private.pem
+                path: private.pem
+              - key: kid
+                path: kid
+          - name: decision-trust
+            secret:
+              secretName: tier-a-tests-ca
+              defaultMode: 288
+              items:
+              - key: ca.crt
+                path: ca.crt
