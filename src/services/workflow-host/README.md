@@ -67,8 +67,13 @@ positive integer and defaults to `5`.
 
 Screening uses `SCREENING=stub` by default in Tier 0. Azure Prompt Shields is
 selected with `SCREENING=prompt-shields`, `CONTENT_SAFETY_ENDPOINT` and
-`SCREENING_CLIENT_ID`. Readiness checks the configured database and cloud
-configuration. No worker starts when either is invalid.
+`SCREENING_CLIENT_ID`. A partner message is third-party content, so it is sent
+as a document with an empty user prompt. The document analysis decides; the
+service may omit the user prompt analysis for an empty prompt, and an analysis
+that it returns must be valid. A failed call or an invalid response leaves the
+message `received`, and intake retries it with back-off. Readiness checks the
+configured database and cloud configuration. No worker starts when either is
+invalid.
 
 When readiness fails, and again when the set of failing checks changes, the service
 logs a `Readiness failed:` line with the names of the failing checks and the error
