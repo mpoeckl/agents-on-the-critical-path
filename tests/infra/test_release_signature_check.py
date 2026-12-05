@@ -369,9 +369,7 @@ def test_release_signature_check_reports_flux_state_when_recovery_times_out(
     assert "Timed out waiting for the release configuration to recover." in result.stdout
     assert "Flux platform: Compliant (0 objects)" in result.stdout
     assert "Flux release-release-check: Non-compliant (0 objects)" in result.stdout
-    assert (
-        "Release check source: ready False, reason NotReady, verified True" in result.stdout
-    )
+    assert "Release check source: ready False, reason NotReady, verified True" in result.stdout
     assert "| configuration restored | Timed out or failed |" in result.stdout
     assert json.loads(state_path.read_text())["updates"] == [
         {"release-check": {"tag": f"{VERSION}-invalid"}},
