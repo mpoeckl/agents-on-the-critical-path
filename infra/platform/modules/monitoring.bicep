@@ -260,5 +260,5 @@ output telemetryLogsEndpoint string = '${dataCollectionEndpoint.properties.logsI
 output telemetryTracesEndpoint string = '${dataCollectionEndpoint.properties.logsIngestion.endpoint}/dataCollectionRules/${dataCollectionRule.properties.immutableId}/streams/Microsoft-OTLP-Traces/otlp/v1/traces'
 output telemetryMetricsEndpoint string = '${dataCollectionEndpoint.properties.metricsIngestion.endpoint}/dataCollectionRules/${dataCollectionRule.properties.immutableId}/streams/Custom-Metrics-Otel/otlp/v1/metrics'
 output azureMonitorWorkspaceId string = azureMonitorWorkspace.id
-output azureMonitorWorkspaceQueryEndpoint string = reference(azureMonitorWorkspace.id, '2025-10-03', 'full').properties.prometheusQueryEndpoint
+output azureMonitorWorkspaceQueryEndpoint string = azureMonitorWorkspace.properties.metrics.prometheusQueryEndpoint
 output applicationInsightsId string = applicationInsights.id

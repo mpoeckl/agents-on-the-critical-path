@@ -301,7 +301,8 @@ def test_platform_monitoring_resources_private_link_and_otlp_outputs() -> None:
         assert "immutableId" in endpoint_expression
     assert "logsIngestion.endpoint" in outputs["telemetryLogsEndpoint"]["value"]
     assert "metricsIngestion.endpoint" in outputs["telemetryMetricsEndpoint"]["value"]
-    assert "prometheusQueryEndpoint" in outputs["azureMonitorWorkspaceQueryEndpoint"]["value"]
+    query_endpoint = outputs["azureMonitorWorkspaceQueryEndpoint"]["value"]
+    assert "metrics.prometheusQueryEndpoint" in query_endpoint
 
     workspace_deployment = deployment_parameters(
         resources, "platform-log-analytics-", required_parameter="dailyQuotaGb"

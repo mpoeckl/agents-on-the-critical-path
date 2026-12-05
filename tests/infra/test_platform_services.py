@@ -333,7 +333,24 @@ case "$1 $2 $3" in
       tags.generation) printf '%s\\n' "$AZ_STACK_GENERATION" ;;
       outputs.suffix.value) printf '%s\\n' "abc12345" ;;
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
+      deploymentId) printf '%s\\n' "${AZ_STACK_DEPLOYMENT_ID:-}" ;;
     esac
+    ;;
+  "stack group create")
+    if [ "${AZ_STACK_CREATE_FAIL:-}" = "1" ]; then
+      printf '%s\\n' 'ERROR: (DeploymentStackDeploymentFailed) A resource failed.' >&2
+      exit 1
+    fi
+    printf '{}\\n'
+    ;;
+  "deployment operation group")
+    name=""
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--name" ]; then next=$((index + 1)); name="${!next}"; fi
+    done
+    operations="${AZ_DEPLOYMENT_OPERATIONS:-}"
+    [ -n "$operations" ] || operations='{}'
+    jq -c --arg name "$name" '.[$name] // []' <<<"$operations"
     ;;
   "vm get-instance-view "*) printf '%s\\n' "PowerState/running" ;;
   "vm deallocate "*) exit 0 ;;
@@ -598,3 +615,73 @@ def test_platform_up_fails_closed_when_secret_attributes_cannot_be_read(
         "bicep",
         "az-arguments.txt",
     }
+
+
+def test_platform_up_reports_failed_deployment_operations(tmp_path: Path) -> None:
+    env, _, _ = make_fake_tools(tmp_path)
+    group = f"/subscriptions/{GUID}/resourceGroups/rg-test/providers/Microsoft.Resources"
+    env.update(
+        {
+            "AZ_STACK_CREATE_FAIL": "1",
+            "AZ_STACK_DEPLOYMENT_ID": f"{group}/deployments/cp-platform-1",
+            "AZ_DEPLOYMENT_OPERATIONS": json.dumps(
+                {
+                    "cp-platform-1": [
+                        {
+                            "properties": {
+                                "provisioningState": "Succeeded",
+                                "targetResource": {
+                                    "resourceType": "Microsoft.Network/virtualNetworks",
+                                    "resourceName": "vnet-cp",
+                                },
+                            },
+                        },
+                        {
+                            "properties": {
+                                "provisioningState": "Failed",
+                                "targetResource": {
+                                    "id": f"{group}/deployments/platform-monitoring",
+                                    "resourceType": "Microsoft.Resources/deployments",
+                                    "resourceName": "platform-monitoring",
+                                },
+                            },
+                        },
+                    ],
+                    "platform-monitoring": [
+                        {
+                            "properties": {
+                                "provisioningState": "Failed",
+                                "statusCode": "InternalServerError",
+                                "statusMessage": {
+                                    "error": {
+                                        "code": "InternalServerError",
+                                        "message": "An error occurred.",
+                                    },
+                                },
+                                "targetResource": {
+                                    "resourceType": "Microsoft.Monitor/accounts",
+                                    "resourceName": "amw-cp-abc12345",
+                                },
+                            },
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/platform-up.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 1
+    assert (
+        "| Microsoft.Monitor/accounts | amw-cp-abc12345 | InternalServerError "
+        "| InternalServerError | An error occurred. |"
+    ) in result.stdout
+    assert "Microsoft.Network/virtualNetworks" not in result.stdout
+    assert "The platform stack update failed." in result.stdout
+    assert GUID not in result.stdout.lower()

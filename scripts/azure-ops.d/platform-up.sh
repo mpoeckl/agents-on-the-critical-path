@@ -231,7 +231,10 @@ main() {
   parameters_file="$new_temporary_file_path"
   build_parameters "$generation" "$parameters_file"
   restore_build_disk "$parameters_file"
-  update_stack "$parameters_file" "$generation" >/dev/null
+  if ! update_stack "$parameters_file" "$generation" >/dev/null; then
+    cp_report_stack_failure cp-platform "$RG_PLATFORM"
+    cp_fail "The platform stack update failed."
+  fi
 
   outputs="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
     --query outputs -o json --only-show-errors)"

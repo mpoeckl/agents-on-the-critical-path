@@ -54,18 +54,7 @@ The reference implementation automates Tier A with the `cloud` site adapter and 
 
 In the reference implementation, Tier B uses LocalBox at a pinned commit with the repository's own host template ([`infra/tier-b`](../infra/tier-b/README.md)). The host's identity receives the deployment roles that Microsoft documents for Azure Local at resource group scope instead of Owner, the host has no public address, leaves through a NAT gateway and reaches the platform through peering and its DNS resolver, and the instance registers in `westeurope`, the European region that Azure Local supports. The subscription owner runs `scripts/bootstrap-tier-b.sh` once; `/azure tier-b-up`, `/azure tier-b-status` and `/azure tier-b-down` deploy, follow and remove a run, and every run ends with its removal.
 
-After LocalBox reports `deployed`, `/azure tier-b-site-up <run> <release
-version>` checks read-only prerequisites, creates the Azure Local adapter
-resources with cluster configuration disabled, stages operator secrets through
-Azure Arc cluster connect, then applies the shared platform configuration
-while suspending workload releases. It returns successfully only when the site
-stack succeeded, the cluster is connected, the SQL VM and its Arc machine are
-ready, and the `platform` Flux configuration is `Compliant`. It does not apply
-the workload releases; the following verification step provisions SQL and
-runs the hello-world workload. The gateway uses workload identity because the
-test pipeline cannot register an application. AKS enabled by Azure Arc
-workload identity is a preview feature that must be enabled when creating the
-cluster, so this test does not exercise the default certificate credential.
+After LocalBox reports `deployed`, `/azure tier-b-site-up <run> <release version>` checks read-only prerequisites, creates the Azure Local adapter resources with the cluster configuration disabled, stages the operator secrets through Azure Arc cluster connect and applies the shared platform configuration with the workload releases suspended. Once the `platform` Flux configuration is `Compliant`, the command takes the operator's role for SQL Server: the `local-ca` issuer of the run's operator CA issues the server certificate, and a script in the repository configures the SQL login, TCP, the Windows firewall and the server certificate inside the Azure Local VM through Run command on Azure Arc-enabled servers. The command then resumes the workload releases and succeeds when every Flux configuration is `Compliant`; a rerun skips the steps that are complete, and the command prints a continuation line before its 110-minute deadline. The gateway uses workload identity because the test pipeline cannot register an application. Workload identity on AKS enabled by Azure Arc is a preview feature that must be enabled when the cluster is created, so Tier B does not exercise the default certificate credential.
 
 ## 12.5 Tier A design
 
@@ -147,6 +136,7 @@ Use Chat Completions with tool calling as the common interface and keep model-se
 | Risk | Treatment |
 | --- | --- |
 | Jumpstart is in maintenance mode, and LocalBox depends on hosted images (an image-hosting issue was [open](https://github.com/microsoft/azure_arc/issues/3580) at the time of writing) | Fall back to the documented virtual deployment or MSLab for Tier B |
+| Tier B configures SQL Server inside the Azure Local VM through [Run command on Azure Arc-enabled servers](https://learn.microsoft.com/en-us/azure/azure-arc/servers/run-command), which is in preview | The script is idempotent and in the repository, and secrets reach the VM only as protected parameters; in production the operator configures SQL Server with its own tooling before the workload releases are resumed |
 | Arc-enabled Kubernetes supports CNCF-conformant clusters and lists K3s among its [validated distributions](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/validation-program); Arc-enabled servers, and with them SQL Server enabled by Azure Arc, run on Azure VMs [for evaluation only](https://learn.microsoft.com/en-us/azure/azure-arc/servers/plan-evaluate-on-azure-virtual-machine) | The cloud site uses Arc-enabled Kubernetes only; SQL Server enabled by Azure Arc is validated in Tiers B and C; production runs on Azure Local |
 | Preview features differ between generic Arc-enabled Kubernetes and AKS enabled by Azure Arc (for example workload identity) | The shared layers depend only on generally available behaviour; differences stay in the site adapter behind a switch ([ADR-0016](adr/ADR-0016-site-adapters.md)) |
 | GPU quota and capacity | Request quota early; prefer small GPUs or spot capacity for Tier A+ |
