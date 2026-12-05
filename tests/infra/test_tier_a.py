@@ -63,6 +63,46 @@ def kustomize() -> str:
     return require_tool("kustomize")
 
 
+def test_incident_drill_cronjob_is_suspended_and_uses_test_identity(kustomize: str) -> None:
+    resources = _render(kustomize, OVERLAY)
+    cron = next(
+        item
+        for item in resources
+        if item["kind"] == "CronJob" and item["metadata"]["name"] == "tier-a-incident-drill"
+    )
+    assert cron["spec"]["suspend"] is True
+    assert cron["spec"]["concurrencyPolicy"] == "Forbid"
+    job = cron["spec"]["jobTemplate"]["spec"]
+    assert job["activeDeadlineSeconds"] == 2100
+    assert job["backoffLimit"] == 0
+    pod = job["template"]["spec"]
+    assert pod["serviceAccountName"] == "tier-a-tests"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    container = pod["containers"][0]
+    assert container["command"] == ["python", "-m", "tier_a.incident_drill"]
+    assert container["image"] == "${SITE_REGISTRY}/tier-a-tests"
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    environment = {entry["name"]: entry["value"] for entry in container["env"]}
+    assert {
+        "SITE_TEST_RUN",
+        "INCIDENT_DRILL_STARTED_AT",
+        "INCIDENT_DRILL_DECISION_TYPE",
+        "INCIDENT_DRILL_CASE_ID",
+        "INCIDENT_DRILL_DECISION_ID",
+        "INCIDENT_DRILL_HOLD_ID",
+        "INCIDENT_DRILL_SWITCH_AGENTSTEP",
+        "INCIDENT_DRILL_SWITCH_R3",
+        "INCIDENT_DRILL_SWITCH_INTAKE",
+        "INCIDENT_DRILL_SWITCH_SUSPENDED",
+        "INCIDENT_DRILL_UNIT",
+        "INCIDENT_DRILL_CLEARANCE",
+    } <= set(environment)
+    assert environment["INCIDENT_DRILL_DECISION_TYPE"] == "hello-decision"
+    assert environment["INCIDENT_DRILL_UNIT"] == "sample"
+    assert environment["INCIDENT_DRILL_CLEARANCE"] == "DC2"
+
+
 def _model_audience(path: Path) -> str:
     deployment = yaml.safe_load(path.read_text(encoding="utf-8"))
     volumes = deployment["spec"]["template"]["spec"]["volumes"]
