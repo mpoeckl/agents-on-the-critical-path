@@ -405,9 +405,7 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
         "Microsoft.KubernetesRuntime",
     ],
 )
-def test_tier_b_up_requires_each_provider(
-    tmp_path: Path, provider: str
-) -> None:
+def test_tier_b_up_requires_each_provider(tmp_path: Path, provider: str) -> None:
     env = _environment(tmp_path, unregistered=provider)
     result = _run(f"tier-b-up {RUN}", env)
     assert result.returncode != 0

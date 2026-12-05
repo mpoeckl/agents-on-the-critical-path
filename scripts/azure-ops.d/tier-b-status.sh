@@ -18,7 +18,7 @@ tier_b_show_resource() {
 }
 
 tier_b_log_progress() {
-  local run="$1" response message rows categories marker
+  local run="$1" response message rows categories
   local vm_name
   vm_name="$(tier_b_vm_name "$run")"
   local script
