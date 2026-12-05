@@ -80,6 +80,15 @@ extension agents reach Azure only with this identity, for example the Flux
 configuration agent and the Azure Policy and Azure Monitor agents. The Azure CLI
 adds it by default; the template declares it.
 
+The Azure Monitor extension authenticates its agents with this identity
+(`amalogs.useAADAuth`). Its Container insights chart nevertheless creates the
+agents only when the workspace ID and a key value are set. With managed identity
+authentication the key is not used, so the template passes the workspace ID and
+the placeholder `<not_used>` as protected settings, as the Azure CLI does when it
+installs the extension; no workspace key reaches the cluster. Without these
+settings the extension reports success, but no agent runs and the workspace
+receives no Container insights records.
+
 The outputs are only the names of the extensions and Flux configurations.
 Public keys in `example.bicepparam` are test-only placeholders; no matching
 private keys are stored in the repository.
