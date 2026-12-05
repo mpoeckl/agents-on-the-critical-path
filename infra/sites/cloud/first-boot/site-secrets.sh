@@ -110,7 +110,11 @@ with open(sys.argv[4], "w", encoding="utf-8") as target:
 PY
 for namespace in "${namespaces[@]}"; do
   found="$(secret_exists "$namespace" registry-pull)"
-  if [ -z "$found" ]; then
+  if [ "${SITE_REFRESH_REGISTRY_PULL:-false}" = true ]; then
+    site_kubectl -n "$namespace" create secret generic registry-pull \
+      --type=kubernetes.io/dockerconfigjson --from-file=".dockerconfigjson=$work/dockerconfig.json" \
+      --dry-run=client -o yaml | site_kubectl apply -f -
+  elif [ -z "$found" ]; then
     site_kubectl -n "$namespace" create secret generic registry-pull \
       --type=kubernetes.io/dockerconfigjson --from-file=".dockerconfigjson=$work/dockerconfig.json"
   fi

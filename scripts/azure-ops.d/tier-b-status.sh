@@ -171,6 +171,20 @@ main() {
   cp_section "Tier B run"
   printf '%s\t%s\t%s\t%s\n' "$TIER_B_STACK" "$age" "$vm_name" "$power" |
     cp_table "Stack" "Age" "Host VM" "Power state"
+  local site_stack="cp-tierb-site-${run}" site_cluster="aks-tb${run#r}"
+  local site_state site_connection site_flux
+  site_state="$(cp_stack_state "$site_stack" "$RG_SITE" 2>/dev/null || echo unknown)"
+  site_connection="$(az connectedk8s show --name "$site_cluster" --resource-group "$RG_SITE" \
+    --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || echo unavailable)"
+  site_flux="$(az k8s-configuration flux list --cluster-name "$site_cluster" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+    --only-show-errors 2>/dev/null || echo '[]')"
+  cp_section "Tier B site"
+  printf '%s\t%s\t%s\n' "$site_stack" "$site_state" "$site_connection" |
+    cp_table "Stack" "State" "Connected cluster"
+  site_flux_summary="$(jq -r '.[] | [.name, (.complianceState // "unknown")] | @tsv' \
+    <<<"$site_flux" 2>/dev/null || true)"
+  printf '%s\n' "$site_flux_summary" | cp_table "Flux configuration" "Compliance"
   printf '%s\t%s\n' "Resource group" "$group_progress" "Host VM" "$progress" |
     cp_table "DeploymentProgress location" "Value"
 

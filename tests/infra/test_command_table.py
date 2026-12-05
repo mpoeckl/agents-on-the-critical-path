@@ -105,3 +105,20 @@ def test_tier_b_command_table_records_azure_changes_and_deadlines() -> None:
         assert len(rows) == 1
         columns = [column.strip() for column in rows[0].strip("|").split("|")]
         assert columns[2:] == list(values)
+
+
+def test_tier_b_site_commands_are_documented() -> None:
+    expected = {
+        "down": ("Yes", "60"),
+        "up": ("Yes", "110"),
+    }
+    lines = README.read_text(encoding="utf-8").splitlines()
+    for action, values in expected.items():
+        usage = f"/azure tier-b-site-{action} <run>"
+        rows = [line for line in lines if usage in line]
+        if action == "up":
+            usage = "/azure tier-b-site-up <run> <release version>"
+            rows = [line for line in lines if usage in line]
+        assert len(rows) == 1
+        columns = [column.strip() for column in rows[0].strip("|").split("|")]
+        assert columns[2:] == list(values)

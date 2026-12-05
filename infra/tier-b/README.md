@@ -51,6 +51,21 @@ uses fixed Azure Local resource names.
    and role assignments for the LocalBox principals, then disables the
    temporary password secret. Its deadline is 60 minutes.
 
+After the host deployment succeeds, `/azure tier-b-site-up <run> <release
+version>` deploys the Azure Local adapter in three resumable stages: create
+the nested cluster and SQL VM, stage operator and workload secrets through
+cluster connect, then apply the platform configuration with workload releases
+suspended. Once the `platform` Flux configuration is `Compliant`, it applies
+the same release with reconciliation enabled and waits for every Flux
+configuration to become `Compliant`. The command stops before its 120-minute
+workflow limit, with a 110-minute internal deadline, and prints a continuation
+command when there is not enough time to finish.
+
+Use `/azure tier-b-status <run>` to inspect site progress and
+`/azure tier-b-site-down <run>` to remove the site stack, SQL image, run-specific
+registry token and SQL administrator secret. `/azure tier-b-down <run>` also
+removes the site first when it is still present.
+
 Every run must end with `/azure tier-b-down <run>`. The indicative cost is
 about USD 29 to 40 for an eight to ten hour run, for the host VM only.
 

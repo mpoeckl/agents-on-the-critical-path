@@ -38,6 +38,15 @@ main() {
   ' <<<"$site_stacks")"
   printf '%s' "$run_rows" | cp_table "Run ID" "State" "Age (hours)"
 
+  cp_section "Tier B site runs"
+  run_rows="$(jq -r "$CP_JQ_TIME"'
+    .[] | select(.name | startswith("cp-tierb-site-")) | select(.tags.run != null) |
+      [ .tags.run, (.provisioningState // "unknown"),
+        (if (.tags.createdAt // "") == "" then "unknown"
+         else (try ((now - (.tags.createdAt | cp_epoch)) / 3600 | floor | tostring) catch "unknown") end) ] | @tsv
+  ' <<<"$site_stacks")"
+  printf '%s' "$run_rows" | cp_table "Run ID" "State" "Age (hours)"
+
   cp_section "Connected clusters"
   clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)"
   cluster_rows="$(jq -r "$age_filter
