@@ -51,6 +51,18 @@ site_write_run_secrets() {
   fi
 }
 
+# Succeeds when the run's stack succeeded and its last deployment applied the cluster
+# configuration.
+site_configured_run() {
+  local state configured
+  state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
+  [ "$state" = succeeded ] || return 1
+  configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied \
+    2>/dev/null)" || return 1
+  [ "$(jq -r 'if . == true or . == "true" then "true" else "false" end' \
+    <<<"$configured" 2>/dev/null)" = true ]
+}
+
 site_check_run_secret_expiry() {
   local name="$1" expiry
   expiry="$(az resource show --ids "${CP_KEY_VAULT_ID}/secrets/${name}" \
@@ -74,7 +86,7 @@ main() {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  local run="$1" version="${2:-}" profile="${3:-${CP_SITE_PROFILE:-lean}}" release_json="" stacks deploying issuer started duration rows=""
+  local run="$1" version="${2:-}" profile="${3:-${CP_SITE_PROFILE:-lean}}" release_json="" stacks deploying issuer started duration release_timeout rows="" existing phase_one_configure phase_one_issuer phase_one_release
   if [ "$version" = lean ] || [ "$version" = gpu ] || [ "$version" = fidelity ]; then
     [ "$#" -eq 2 ] || { echo "A release version cannot follow a profile."; return 1; }
     profile="$version"
@@ -95,7 +107,7 @@ main() {
   export CP_NAME_PREFIX
   export CP_EXTRA_NAMESPACE_VARIABLES
   site_install_extensions || return 1
-  cp_deadline 55 || return 1
+  cp_deadline 80 || return 1
   SITE_STACK="cp-site-$run"
   CP_RUN_ID="$run"
   CP_SITE_PROFILE="$profile"
@@ -140,7 +152,9 @@ main() {
   fi
 
   SITE_PHASE="write join secret"
+  existing=false
   if jq -e --arg own "$SITE_STACK" 'any(.[]; .name == $own)' <<<"$stacks" >/dev/null; then
+    existing=true
     site_check_run_secret_expiry "site-${CP_RUN_ID}-join" || return 1
     if [ "$profile" = fidelity ]; then
       site_check_run_secret_expiry "site-${CP_RUN_ID}-sql" || return 1
@@ -150,11 +164,28 @@ main() {
     site_write_run_secrets || return 1
   fi
 
+  # A run whose last deployment applied the cluster configuration keeps it in phase one: a stack
+  # update without it would delete the extensions and Flux configurations, and with them the
+  # workloads, before phase two creates them again.
+  phase_one_configure=false
+  phase_one_issuer=""
+  phase_one_release='{}'
+  if [ "$existing" = true ] && site_configured_run; then
+    SITE_PHASE="read the deployed release"
+    site_load_stack_settings || return 1
+    phase_one_release="$(site_read_release)" || {
+      echo "The deployed release configuration could not be read; remove the run before retrying."
+      return 1
+    }
+    phase_one_configure=true
+    phase_one_issuer="${CP_OIDC_ISSUER_URL:-}"
+  fi
+
   rows=""
   SITE_PHASE="deploy site resources (phase one)"
   started="$SECONDS"
   SITE_CREATED=true
-  site_stack_up false "" '{}' || return 1
+  site_stack_up "$phase_one_configure" "$phase_one_issuer" "$phase_one_release" || return 1
   duration=$((SECONDS - started))
   rows+="phase one (infrastructure)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
 
@@ -175,23 +206,55 @@ main() {
     }
   fi
 
-  SITE_PHASE="configure site (phase two)"
-  started="$SECONDS"
   if [ -n "$version" ]; then
-    site_stack_up true "$issuer" "$release_json" || return 1
-  else
-    site_stack_up false "$issuer" '{}' || return 1
-  fi
-  duration=$((SECONDS - started))
-  rows+="phase two (configuration)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
+    SITE_PHASE="configure platform (phase two)"
+    started="$SECONDS"
+    site_stack_up true "$issuer" "$release_json" true || return 1
+    duration=$((SECONDS - started))
+    rows+="phase two (platform)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
 
-  if [ -n "$version" ]; then
+    # shellcheck disable=SC2034
+    SITE_PHASE="wait for Flux platform compliance"
+    started="$SECONDS"
+    SITE_FLUX_VERIFICATION_FAILED=false
+    SITE_VERIFICATION_SINCE=""
+    cp_wait "Flux platform configuration to become Compliant" 1500 \
+      site_flux_platform_settled || return 1
+    if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then
+      echo "A Flux source kept failing signature verification, so the wait ended early."
+      return 1
+    fi
+    duration=$((SECONDS - started))
+    rows+="Flux platform"$'\t'"Compliant"$'\t'"${duration}s"$'\n'
+    release_timeout=$((2400 - duration))
+    (( release_timeout >= 900 )) || release_timeout=900
+
+    SITE_PHASE="configure releases (phase two)"
+    started="$SECONDS"
+    site_stack_up true "$issuer" "$release_json" false || return 1
+    duration=$((SECONDS - started))
+    rows+="phase two (releases)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
+
     # shellcheck disable=SC2034
     SITE_PHASE="wait for Flux compliance"
     started="$SECONDS"
-    cp_wait "Flux configurations to become Compliant" 1500 site_flux_compliant || return 1
+    SITE_FLUX_VERIFICATION_FAILED=false
+    # shellcheck disable=SC2034
+    SITE_VERIFICATION_SINCE=""
+    cp_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled || return 1
+    if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then
+      echo "A Flux source kept failing signature verification, so the wait ended early."
+      return 1
+    fi
     duration=$((SECONDS - started))
     rows+="Flux"$'\t'"Compliant"$'\t'"${duration}s"$'\n'
+  else
+    # shellcheck disable=SC2034
+    SITE_PHASE="configure site (phase two)"
+    started="$SECONDS"
+    site_stack_up false "$issuer" '{}' || return 1
+    duration=$((SECONDS - started))
+    rows+="phase two (configuration)"$'\t'"Succeeded"$'\t'"${duration}s"$'\n'
   fi
 
   # shellcheck disable=SC2034

@@ -30,7 +30,16 @@ def _configuration(name: str, url: str, key: str) -> dict[str, Any]:
     }
 
 
-def _read_release(tmp_path: Path, platform_key: str, release_key: str) -> dict[str, Any]:
+def _twice(key: str) -> str:
+    return base64.b64encode(base64.b64encode(key.encode())).decode()
+
+
+def _read_release(
+    tmp_path: Path,
+    platform_key: str,
+    release_key: str,
+    deployed: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     configurations = [
         _configuration("platform", "oci://registry.azurecr.io/releases/platform", platform_key),
         _configuration(
@@ -40,11 +49,22 @@ def _read_release(tmp_path: Path, platform_key: str, release_key: str) -> dict[s
     listing = tmp_path / "configurations.json"
     listing.write_text(json.dumps(configurations), encoding="utf-8")
     az = tmp_path / "az"
-    az.write_text('#!/usr/bin/env bash\ncat "$AZ_CONFIGURATIONS"\n', encoding="utf-8")
+    az.write_text(
+        """#!/usr/bin/env bash
+if [ "$1 $2 $3" = "stack group show" ]; then
+  [ -n "$AZ_DEPLOYED" ] || exit 3
+  printf '%s\\n' "$AZ_DEPLOYED"
+else
+  cat "$AZ_CONFIGURATIONS"
+fi
+""",
+        encoding="utf-8",
+    )
     az.chmod(0o755)
     env = {
         **os.environ,
         "AZ_CONFIGURATIONS": str(listing),
+        "AZ_DEPLOYED": json.dumps(deployed) if deployed is not None else "",
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
     result = subprocess.run(
@@ -82,6 +102,22 @@ def test_read_release_keeps_keys_in_pem_form_and_other_values_unchanged(tmp_path
     release = _read_release(tmp_path, PLATFORM_KEY, "release-public-key")
     assert release["platformPublicKey"] == PLATFORM_KEY
     assert release["releasePublicKey"] == "release-public-key"
+
+
+def test_read_release_takes_keys_from_the_release_of_the_last_stack_deployment(
+    tmp_path: Path,
+) -> None:
+    deployed = {"platformPublicKey": PLATFORM_KEY, "releasePublicKey": RELEASE_KEY}
+    release = _read_release(tmp_path, "masked-platform-key", "masked-release-key", deployed)
+    assert release["platformPublicKey"] == PLATFORM_KEY
+    assert release["releasePublicKey"] == RELEASE_KEY
+
+
+def test_read_release_ignores_stack_keys_that_are_not_pem(tmp_path: Path) -> None:
+    deployed = {"platformPublicKey": "masked", "releasePublicKey": _twice(RELEASE_KEY)}
+    release = _read_release(tmp_path, _twice(PLATFORM_KEY), _twice(RELEASE_KEY), deployed)
+    assert release["platformPublicKey"] == PLATFORM_KEY
+    assert release["releasePublicKey"] == RELEASE_KEY
 
 
 def test_flux_configurations_encode_the_keys_that_the_site_commands_decode() -> None:

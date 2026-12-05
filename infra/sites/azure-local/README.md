@@ -60,8 +60,20 @@ Platform operations provide Foundry Local, or the vLLM fallback, separately.
 The adapter supplies their HTTPS endpoints but does not deploy model serving:
 the operator selects and provisions the models and GPUs for the site.
 The GPU node size is a parameter and can be a general-purpose size for tests.
-Workload identity and the OIDC issuer are disabled at creation; the boundary
-gateway uses its certificate credential ([ADR-0013](../../../docs/adr/ADR-0013-local-workload-identity.md)).
+The default `identityMode` is `certificate`. Set it to `workload-identity`
+when the environment cannot register an application. This enables the OIDC
+issuer and workload identity at cluster creation. Workload identity for AKS
+enabled by Azure Arc is a preview feature and cannot be enabled on an existing
+cluster ([ADR-0013](../../../docs/adr/ADR-0013-local-workload-identity.md)).
+
+## Parameters
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `identityMode` | `certificate` | Gateway credential mode. `workload-identity` enables the cluster OIDC issuer and workload identity at creation. |
+| `configureCluster` | `true` | Creates the shared cluster configuration module. Set to `false` to stage infrastructure before operator secrets are installed. |
+| `modelServingReleasePath` | `./model-serving` | Release path passed to the shared cluster configuration. |
+| `localDataReleasePath` | `./local-data` | Release path passed to the shared cluster configuration. |
 
 ## Site contract
 
@@ -84,7 +96,7 @@ gateway uses its certificate credential ([ADR-0013](../../../docs/adr/ADR-0013-l
 | `apiServerPrefix` | Control plane IP parameter with `/32`. |
 | `operatorNetworkPrefix` | Parameter for the operator network. |
 | `exchangeNamespace` | Parameter for the Service Bus host name. |
-| `identityMode` | Fixed to `certificate`. |
+| `identityMode` | Parameter `identityMode`. |
 | `gatewayTenantId`, `gatewayClientId` | Parameters for the gateway application. |
 
 The shared module also receives the signed platform and release repositories,
@@ -99,7 +111,7 @@ store, not from this template:
 | Secret | Namespace and use |
 | --- | --- |
 | `registry-pull` | `flux-system` and each application namespace; release and image pulls. |
-| `database` | Each deployment-unit namespace; the key `connection-string` holds that unit's SQL login. |
+| `database` | Each deployment-unit namespace; the key `connection-string` holds that unit's SQL login, `<unit>-login` (for example `decision-service-login`), which the provisioning job creates. |
 | `sql-admin` | `local-data`; `connection-string` is used by the provisioning job. |
 | `unit-logins` | `local-data`; one SQL login password for each deployment unit. |
 | `sql-tls` | `local-data`; key `ca.crt` is the operator-PKI authority certificate that signed the SQL Server VM certificate. Unit `database` connection strings must trust the same certificate chain, as units trust system authorities and the `local-ca` issuer. |
@@ -150,6 +162,28 @@ placeholder keys and IDs and is for build validation only. The repository builds
 and lints the adapter on each pull request. Nested Azure Local validates its
 deployment in Tier B; no Azure Local deployment runs in pull request checks
 ([ADR-0016](../../../docs/adr/ADR-0016-site-adapters.md)).
+
+The recommended first deployment is staged. First deploy with
+`configureCluster` set to `false` to create the logical network, cluster, load
+balancer and SQL VM. Install the operator-provided Kubernetes secrets, then
+deploy with `configureCluster` set to `true` and `releasesSuspended` set to
+`true`. Wait until the `platform` Flux configuration is `Compliant`, then
+apply the workload releases. This gate ensures that platform namespaces,
+network policies, quotas and admission policies exist before any workload
+release can apply objects. After `platform` is `Compliant`, deploy the same
+parameter file again with `releasesSuspended` set to `false`, then wait until
+every Flux configuration is `Compliant`.
+
+Tier B uses the same staged first two deployments but stops after the platform
+configuration is `Compliant`; the later verification step provisions SQL and
+applies the workload release. It uses `./model-serving` for CPU model serving
+and `./local-data-external` for the provisioning job against the SQL Server
+VM. These release paths are built from the `cloud` overlays and are passed to
+the shared cluster configuration module.
+
+The Tier B SQL VM uses a single-address entry in the logical network IP pool.
+The SQL network interface is created before the AKS cluster, reserving that
+address before the cluster can allocate its node addresses.
 
 ---
 

@@ -109,6 +109,8 @@ cp_stack_up() {
     cp-platform) layer=platform ;;
     cp-cloud) layer=cloud-zone ;;
     cp-site-r[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) layer=site ;;
+    cp-tierb-r[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) layer=tier-b ;;
+    cp-tierb-site-r[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) layer=tier-b-site ;;
     *)
       echo "Unsupported deployment stack name." >&2
       return 1
@@ -137,7 +139,10 @@ cp_stack_up() {
     # The CLI takes the excluded actions as one value separated by spaces.
     args+=(--deny-settings-excluded-actions "${excluded[*]}")
   fi
-  args+=(--tags "${tags[@]}" --yes --only-show-errors)
+  # The stack JSON is not printed: callers read outputs with cp_stack_output, and the
+  # result comment has a size limit that the failure diagnostics need.
+  args+=(--tags "${tags[@]}" --yes --only-show-errors --output none)
+  [ "${CP_STACK_NO_WAIT:-false}" != true ] || args+=(--no-wait)
   args+=("${overrides[@]}")
   az "${args[@]}"
 }

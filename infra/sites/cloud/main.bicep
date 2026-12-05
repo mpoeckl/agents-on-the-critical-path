@@ -74,6 +74,8 @@ param nodeImage {
 @secure()
 @description('Cloud-init document used for the node first boot.')
 param customData string
+@description('Names of node machines that already exist; they keep the custom data they were created with.')
+param existingNodeNames array = []
 @allowed([
   'workload-identity'
   'certificate'
@@ -88,6 +90,8 @@ param gatewayTenantId string
 @description('OIDC issuer URL from the Arc-connected cluster; empty during phase one.')
 param oidcIssuerUrl string
 param configureCluster bool
+@description('Suspend reconciliation of workload release configurations.')
+param releasesSuspended bool = false
 param release object
 param extraNamespaceVariables object = {}
 param releaseArtefactOverrides object = {}
@@ -268,6 +272,7 @@ module node 'modules/node.bicep' = {
     egressNoProxy: checkedProfile == 'fidelity' ? join(siteEgress.noProxy, ',') : ''
     joinSecretName: joinSecretName
     customData: customData
+    existingNodeNames: existingNodeNames
     tags: siteTags
   }
   dependsOn: [
@@ -297,6 +302,7 @@ module agentNodes 'modules/node.bicep' = [for spec in agentNodeSpecs: {
     egressNoProxy: checkedProfile == 'fidelity' ? join(siteEgress.noProxy, ',') : ''
     joinSecretName: joinSecretName
     customData: customData
+    existingNodeNames: existingNodeNames
     tags: siteTags
   }
   dependsOn: [
@@ -421,6 +427,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
     }
     platformPublicKey: release.?platformPublicKey ?? ''
     releasePublicKey: release.?releasePublicKey ?? ''
+    releasesSuspended: releasesSuspended
     applicationNamespaces: [
       'decision-service'
       'workflow-host'

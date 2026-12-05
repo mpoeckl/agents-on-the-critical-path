@@ -17,7 +17,7 @@ data:
           "writesAudit": true,
           "principal": {
             "type": "sql-login",
-            "login": "decision-service",
+            "login": "decision-service-login",
             "passwordFile": "/var/run/secrets/unit-logins/decision-service"
           }
         },
@@ -26,7 +26,7 @@ data:
           "writesAudit": true,
           "principal": {
             "type": "sql-login",
-            "login": "workflow-host",
+            "login": "workflow-host-login",
             "passwordFile": "/var/run/secrets/unit-logins/workflow-host"
           }
         },
@@ -35,7 +35,7 @@ data:
           "writesAudit": true,
           "principal": {
             "type": "sql-login",
-            "login": "tool-gateway",
+            "login": "tool-gateway-login",
             "passwordFile": "/var/run/secrets/unit-logins/tool-gateway"
           }
         },
@@ -44,7 +44,7 @@ data:
           "writesAudit": false,
           "principal": {
             "type": "sql-login",
-            "login": "connector-host",
+            "login": "connector-host-login",
             "passwordFile": "/var/run/secrets/unit-logins/connector-host"
           }
         },
@@ -53,7 +53,7 @@ data:
           "writesAudit": true,
           "principal": {
             "type": "sql-login",
-            "login": "action-executor",
+            "login": "action-executor-login",
             "passwordFile": "/var/run/secrets/unit-logins/action-executor"
           }
         },
@@ -62,7 +62,7 @@ data:
           "writesAudit": true,
           "principal": {
             "type": "sql-login",
-            "login": "boundary-gateway",
+            "login": "boundary-gateway-login",
             "passwordFile": "/var/run/secrets/unit-logins/boundary-gateway"
           }
         },
@@ -71,8 +71,17 @@ data:
           "writesAudit": true,
           "principal": {
             "type": "sql-login",
-            "login": "evaluation-runner",
+            "login": "evaluation-runner-login",
             "passwordFile": "/var/run/secrets/unit-logins/evaluation-runner"
+          }
+        },
+        {
+          "unit": "log-verifier",
+          "writesAudit": false,
+          "principal": {
+            "type": "sql-login",
+            "login": "log-verifier-login",
+            "passwordFile": "/var/run/secrets/unit-logins/log-verifier"
           }
         }
       ]
@@ -160,7 +169,7 @@ spec:
       imagePullSecrets:
       - name: registry-pull
       nodeSelector:
-        ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: ${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}
+        ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}${SITE_QUOTE}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

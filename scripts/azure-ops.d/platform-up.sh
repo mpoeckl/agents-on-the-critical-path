@@ -8,6 +8,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/_platform.sh"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PATH="$root/.tools/bin:$PATH"
 export PATH
+# The storage type of the build machine's OS disk in infra/platform/modules/build-machine.bicep.
+BUILD_DISK_TYPE=Premium_LRS
 
 build_parameters() {
   local generation="$1" destination="$2" bicep_bin="${CP_BICEP_BIN:-bicep}"
@@ -79,12 +81,21 @@ ensure_pull_token_password() {
   local outputs="$1" registry_login_server key_vault_id token_name secret_resource_id
   local secret_details secret_exists current_expiry now_epoch renewal_threshold
   local secret_state expiry_epoch expiry_date credentials_file password_file body_file
+  local token_details token_passwords
   registry_login_server="$(jq -er '.registryLoginServer.value | strings' <<<"$outputs")"
   key_vault_id="$(jq -er '.keyVaultId.value | strings' <<<"$outputs")"
   token_name="$(jq -er '.pullTokenName.value | strings' <<<"$outputs")"
   secret_resource_id="${key_vault_id}/secrets/registry-pull-password"
   now_epoch="$(date -u +%s)"
   renewal_threshold=$((now_epoch + 10 * 24 * 60 * 60))
+
+  # Every stack update deploys the token again, and Azure Container Registry removes the
+  # passwords of a token that is deployed again, so the stored password may no longer exist.
+  token_details="$(az acr token show --name "$token_name" \
+    --registry "${registry_login_server%%.*}" --resource-group "$RG_PLATFORM" \
+    --output json --only-show-errors)" || cp_fail "Could not read the site pull token."
+  token_passwords="$(jq -r '[.credentials.passwords[]? | select(.name == "password1")] | length' \
+    <<<"$token_details")" || cp_fail "Could not read the site pull token."
 
   if secret_details="$(az resource show --ids "$secret_resource_id" \
     --api-version 2023-07-01 --query '{name:name,expiry:properties.attributes.exp}' \
@@ -99,14 +110,16 @@ ensure_pull_token_password() {
   fi
 
   if [ -n "$secret_exists" ] && [[ "$current_expiry" =~ ^[0-9]+$ ]] &&
-    (( current_expiry > renewal_threshold )); then
+    (( current_expiry > renewal_threshold )) && [ "$token_passwords" = 1 ]; then
     secret_state="current"
     expiry_epoch="$current_expiry"
   else
-    if [ -n "$secret_exists" ]; then
-      secret_state="renewed"
-    else
+    if [ -z "$secret_exists" ]; then
       secret_state="created"
+    elif [ "$token_passwords" != 1 ]; then
+      secret_state="regenerated"
+    else
+      secret_state="renewed"
     fi
     expiry_epoch="$(date -u -d '+30 days' +%s)"
     expiry_date="$(date -u -d "@$expiry_epoch" '+%Y-%m-%dT%H:%M:%SZ')"
@@ -138,6 +151,41 @@ ensure_pull_token_password() {
 
   expiry_date="$(date -u -d "@$expiry_epoch" '+%Y-%m-%d')"
   pull_token_status_row="$(printf '%s\t%s (%s)' registry-pull-password "$secret_state" "$expiry_date")"
+}
+
+# The OS disk of the deallocated build machine can be changed to another storage type outside
+# the stack, for example by cost automation of the subscription. Azure refuses a stack update
+# that would change the type back through the virtual machine, so the disk gets the type of the
+# template first. The machine must be deallocated for this change. Without a name prefix in the
+# parameters the machine name is unknown, and the check is left to the stack update.
+restore_build_disk() {
+  local parameters_file="$1" name_prefix machine_name disk_id sku remaining
+  build_disk_status_row="$(printf 'build machine disk\t%s' unchanged)"
+  name_prefix="$(jq -r '.parameters.namePrefix.value // empty | strings' "$parameters_file")" ||
+    cp_fail "The platform parameters could not be read."
+  if ! [[ "$name_prefix" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,30}$ ]]; then
+    build_disk_status_row="$(printf 'build machine disk\t%s' 'not checked')"
+    return 0
+  fi
+  machine_name="vm-${name_prefix}-build"
+  disk_id="$(az vm show --resource-group "$RG_PLATFORM" --name "$machine_name" \
+    --query storageProfile.osDisk.managedDisk.id -o tsv --only-show-errors 2>/dev/null)" ||
+    return 0
+  [[ "$disk_id" =~ ^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Compute/disks/[^/]+$ ]] ||
+    return 0
+  sku="$(az disk show --ids "$disk_id" --query sku.name -o tsv --only-show-errors)" ||
+    cp_fail "Could not read the build machine disk."
+  [[ "$sku" =~ ^[A-Za-z]+_[A-Z]+$ ]] || cp_fail "The build machine disk type is unavailable."
+  [ "$sku" != "$BUILD_DISK_TYPE" ] || return 0
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || cp_fail "The build machine disk update exceeded its deadline."
+  timeout "$remaining" az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine_name" \
+    --output none --only-show-errors || cp_fail "Could not deallocate the build machine."
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || cp_fail "The build machine disk update exceeded its deadline."
+  timeout "$remaining" az disk update --ids "$disk_id" --sku "$BUILD_DISK_TYPE" \
+    --output none --only-show-errors || cp_fail "Could not restore the build machine disk type."
+  build_disk_status_row="$(printf 'build machine disk\trestored from %s' "$sku")"
 }
 
 deallocate_build_machine() {
@@ -182,6 +230,7 @@ main() {
   new_temporary_file
   parameters_file="$new_temporary_file_path"
   build_parameters "$generation" "$parameters_file"
+  restore_build_disk "$parameters_file"
   update_stack "$parameters_file" "$generation" >/dev/null
 
   outputs="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
@@ -190,6 +239,7 @@ main() {
   cp_stack_output cp-platform "$RG_PLATFORM" suffix >/dev/null
   output_names="$(jq -r 'keys[]' <<<"$outputs")"
   rows="$(sed -E 's/$/\tlisted/' <<<"$output_names")"
+  rows+=$'\n'"$build_disk_status_row"
   rows+=$'\n'"$build_machine_status_row"
   ensure_pull_token_password "$outputs"
   rows+=$'\n'"$pull_token_status_row"

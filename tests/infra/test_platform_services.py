@@ -337,6 +337,9 @@ case "$1 $2 $3" in
     ;;
   "vm get-instance-view "*) printf '%s\\n' "PowerState/running" ;;
   "vm deallocate "*) exit 0 ;;
+  "vm show "*) printf '%s\\n' "$AZ_BUILD_DISK_ID" ;;
+  "disk show "*) printf '%s\\n' "$AZ_BUILD_DISK_SKU" ;;
+  "disk update "*) exit 0 ;;
   "resource show "*)
     if [ "$AZ_SECRET_STATE" = "missing" ]; then
       printf '%s\\n' "ResourceNotFound" >&2
@@ -350,6 +353,9 @@ case "$1 $2 $3" in
     ;;
   "acr token credential")
     printf '{"passwords":[{"name":"password1","value":"%s"}]}\\n' "$AZ_GENERATED_PASSWORD"
+    ;;
+  "acr token show")
+    printf '{"name":"site-pull","credentials":{"passwords":%s}}\\n' "$AZ_TOKEN_PASSWORDS"
     ;;
   "rest "*)
     path="${body#@}"
@@ -366,9 +372,11 @@ esac
     bicep.write_text(
         """#!/usr/bin/env python3
 import json
+import os
 
 parameters = {
     "parameters": {
+        "namePrefix": {"value": "cp"},
         "buildMachineSize": {"value": "Standard_D4s_v6"},
         "buildMachineImage": {"value": {
             "publisher": "Canonical",
@@ -378,6 +386,8 @@ parameters = {
         }},
     }
 }
+if os.environ.get("FAKE_WITHOUT_NAME_PREFIX"):
+    del parameters["parameters"]["namePrefix"]
 print(json.dumps({"parametersJson": json.dumps(parameters)}))
 """,
         encoding="utf-8",
@@ -407,6 +417,12 @@ print(json.dumps({"parametersJson": json.dumps(parameters)}))
         "AZ_SECRET_STATE": "",
         "AZ_SECRET_EXPIRY": "",
         "AZ_GENERATED_PASSWORD": PASSWORD,
+        "AZ_TOKEN_PASSWORDS": '[{"name":"password1","expiry":"2027-01-02T00:00:00Z"}]',
+        "AZ_BUILD_DISK_ID": (
+            f"/subscriptions/{GUID}/resourceGroups/rg-test/providers/"
+            "Microsoft.Compute/disks/vm-cp-build-disk-os-01"
+        ),
+        "AZ_BUILD_DISK_SKU": "Premium_LRS",
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "AZURE_CLIENT_ID": "pipeline-client-id",
@@ -418,17 +434,20 @@ print(json.dumps({"parametersJson": json.dumps(parameters)}))
 
 
 @pytest.mark.parametrize(
-    ("secret_state", "expiry_offset", "expected_status", "generate"),
+    ("secret_state", "expiry_offset", "token_passwords", "expected_status", "generate"),
     [
-        ("missing", 0, "created", True),
-        ("exists", 5 * 24 * 60 * 60, "renewed", True),
-        ("exists", 15 * 24 * 60 * 60, "current", False),
+        ("missing", 0, "[]", "created", True),
+        ("exists", 5 * 24 * 60 * 60, None, "renewed", True),
+        ("exists", 15 * 24 * 60 * 60, None, "current", False),
+        ("exists", 15 * 24 * 60 * 60, "[]", "regenerated", True),
+        ("exists", 15 * 24 * 60 * 60, "null", "regenerated", True),
     ],
 )
 def test_platform_up_manages_pull_token_password_safely(
     tmp_path: Path,
     secret_state: str,
     expiry_offset: int,
+    token_passwords: str | None,
     expected_status: str,
     generate: bool,
 ) -> None:
@@ -440,6 +459,8 @@ def test_platform_up_manages_pull_token_password_safely(
             "AZ_SECRET_EXPIRY": str(expiry) if secret_state != "missing" else "",
         }
     )
+    if token_passwords is not None:
+        env["AZ_TOKEN_PASSWORDS"] = token_passwords
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/azure-ops.d/platform-up.sh")],
         capture_output=True,
@@ -472,6 +493,86 @@ def test_platform_up_manages_pull_token_password_safely(
     if generate:
         expected_files |= {"secret-capture.json", "file-mode.txt"}
     assert {path.name for path in tmp_path.iterdir()} == expected_files
+
+
+def _current_pull_password() -> dict[str, str]:
+    return {
+        "AZ_SECRET_STATE": "exists",
+        "AZ_SECRET_EXPIRY": str(int(time.time()) + 15 * 24 * 60 * 60),
+    }
+
+
+@pytest.mark.parametrize(
+    ("disk_id", "sku", "expected_row", "restored"),
+    [
+        (None, "Premium_LRS", "build machine disk | unchanged", False),
+        (None, "StandardSSD_LRS", "build machine disk | restored from StandardSSD_LRS", True),
+        ("", "Standard_LRS", "build machine disk | unchanged", False),
+    ],
+)
+def test_platform_up_restores_the_build_machine_disk_type_before_the_stack_update(
+    tmp_path: Path, disk_id: str | None, sku: str, expected_row: str, restored: bool
+) -> None:
+    env, az_log, _ = make_fake_tools(tmp_path)
+    env.update(_current_pull_password())
+    env["AZ_BUILD_DISK_SKU"] = sku
+    if disk_id is not None:
+        env["AZ_BUILD_DISK_ID"] = disk_id
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/platform-up.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert expected_row in result.stdout
+    assert GUID not in result.stdout.lower()
+    calls = [
+        call.splitlines()
+        for call in az_log.read_text(encoding="utf-8").split("---\n")
+        if call.strip()
+    ]
+    updates = [index for index, call in enumerate(calls) if call[:2] == ["disk", "update"]]
+    stack = next(
+        index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    )
+    if restored:
+        assert len(updates) == 1 and updates[0] < stack
+        update = calls[updates[0]]
+        assert update[update.index("--sku") + 1] == "Premium_LRS"
+        deallocations = [
+            index for index, call in enumerate(calls) if call[:2] == ["vm", "deallocate"]
+        ]
+        assert deallocations and deallocations[0] < updates[0]
+    else:
+        assert updates == []
+
+
+def test_platform_up_leaves_the_disk_to_the_stack_without_a_name_prefix(
+    tmp_path: Path,
+) -> None:
+    env, az_log, _ = make_fake_tools(tmp_path)
+    env.update(_current_pull_password())
+    env["AZ_BUILD_DISK_SKU"] = "StandardSSD_LRS"
+    env["FAKE_WITHOUT_NAME_PREFIX"] = "1"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/platform-up.sh")],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "build machine disk | not checked" in result.stdout
+    calls = [
+        call.splitlines()
+        for call in az_log.read_text(encoding="utf-8").split("---\n")
+        if call.strip()
+    ]
+    assert not any(call[:2] in (["vm", "show"], ["disk", "update"]) for call in calls)
 
 
 def test_platform_up_fails_closed_when_secret_attributes_cannot_be_read(

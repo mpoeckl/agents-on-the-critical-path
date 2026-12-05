@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,6 +34,7 @@ from critical_path.security.in_cluster import create_service_token_validator
 from critical_path.security.run_tokens import LocalRunTokenKeys
 from critical_path.security.service_tokens import PermissionMatrix
 from critical_path.security.user_tokens import (
+    FileJwksKeySource,
     TenantJwksKeySource,
     UserTokenClaims,
     UserTokenValidator,
@@ -199,7 +200,9 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
             gateway_client.close()
 
 
-def _configuration() -> tuple[
+def _configuration(
+    *, log_failure: bool = True
+) -> tuple[
     dict[tuple[str, int], dict[str, Any]],
     list[releases.Release],
     bool,
@@ -217,17 +220,24 @@ def _configuration() -> tuple[
             root / "workflows",
         )
     ):
+        if log_failure:
+            _LOGGER.error("Configuration load failed: step=directories error=ValueError")
         return {}, [], False, {}, {}
+    step = "decision-types"
     try:
         contracts = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
         types = decision_config.load_decision_types(directory, contracts)
+        step = "tool-manifests"
         manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
+        step = "agents"
         agents = load_agent_specifications(
             root / "agents",
             contracts_directory=contracts / "agents",
             manifests=manifests,
         )
+        step = "rule-sets"
         rule_sets = load_rule_sets(root / "rule-sets")
+        step = "workflows"
         workflows = load_workflow_definitions(
             root / "workflows",
             decision_types=types,
@@ -236,12 +246,15 @@ def _configuration() -> tuple[
             agents=agents,
         )
         return types, releases.releases_of(types, rule_sets, workflows), True, workflows, agents
-    except (OSError, ValueError, ContentFreeError):
+    except (OSError, ValueError, ContentFreeError) as error:
+        if log_failure:
+            error_name = error.code if isinstance(error, ContentFreeError) else type(error).__name__
+            _LOGGER.error("Configuration load failed: step=%s error=%s", step, error_name)
         return {}, [], False, {}, {}
 
 
 def _record_configuration(app: FastAPI) -> bool:
-    types, configuration_releases, valid, workflows, agents = _configuration()
+    types, configuration_releases, valid, workflows, agents = _configuration(log_failure=False)
     if not valid or app.state.connection_factory is None:
         return False
     connection = None
@@ -300,8 +313,40 @@ def _retained_rule_sets(connection: Any, configuration_releases: list[releases.R
 def _configuration_ready(app: FastAPI) -> bool:
     if not app.state.releases_ready:
         return False
-    _, current, valid, _, _ = _configuration()
+    _, current, valid, _, _ = _configuration(log_failure=False)
     return valid and current == app.state.recorded_releases
+
+
+def _user_validator(environ: Mapping[str, str]) -> UserTokenValidator | None:
+    """Select one user signing key source under sections 9.2 and 12.5."""
+    file_configured = "USER_TOKEN_JWKS_FILE" in environ
+    if file_configured and (
+        environ.get("DEPLOYMENT_ENVIRONMENT") != "tier-a" or "ENTRA_TENANT_ID" in environ
+    ):
+        _LOGGER.warning("Invalid USER_TOKEN_JWKS_FILE configuration")
+        raise ValueError("Invalid USER_TOKEN_JWKS_FILE configuration")
+    issuer = environ.get("USER_TOKEN_ISSUER")
+    audience = environ.get("USER_TOKEN_AUDIENCE")
+    tenant_id = environ.get("ENTRA_TENANT_ID")
+    if not issuer or not audience or not (file_configured or tenant_id):
+        return None
+    key_source = (
+        FileJwksKeySource(Path(environ["USER_TOKEN_JWKS_FILE"]))
+        if file_configured
+        else TenantJwksKeySource(tenant_id or "")
+    )
+    return UserTokenValidator(
+        issuer=issuer,
+        audience=audience,
+        key_source=key_source,
+        claims=UserTokenClaims(
+            scope_attributes={
+                "unit": environ.get("USER_UNIT_CLAIM", "unit"),
+                "clearance": environ.get("USER_CLEARANCE_CLAIM", "clearance"),
+                "restrictions": environ.get("USER_RESTRICTIONS_CLAIM", "restrictions"),
+            }
+        ),
+    )
 
 
 def create() -> FastAPI:
@@ -311,7 +356,11 @@ def create() -> FastAPI:
         run_token_lifetime_seconds = int(os.environ.get("RUN_TOKEN_LIFETIME_SECONDS", "600"))
         if not 1 <= run_token_lifetime_seconds <= 600:
             raise ValueError
-    except ValueError:
+    except ValueError as error:
+        _LOGGER.error(
+            "Configuration load failed: step=run-token-lifetime error=%s",
+            type(error).__name__,
+        )
         run_token_lifetime_seconds = None
     try:
         key_file = os.environ.get("RUN_TOKEN_PRIVATE_KEY_FILE")
@@ -324,25 +373,12 @@ def create() -> FastAPI:
             if key_file
             else None
         )
-    except (OSError, ValueError):
+        if run_keys is None:
+            _LOGGER.error("Configuration load failed: step=run-keys error=ValueError")
+    except (OSError, ValueError) as error:
+        _LOGGER.error("Configuration load failed: step=run-keys error=%s", type(error).__name__)
         run_keys = None
-    user_validator = None
-    issuer = os.environ.get("USER_TOKEN_ISSUER")
-    audience = os.environ.get("USER_TOKEN_AUDIENCE")
-    tenant_id = os.environ.get("ENTRA_TENANT_ID")
-    if issuer and audience and tenant_id:
-        user_validator = UserTokenValidator(
-            issuer=issuer,
-            audience=audience,
-            key_source=TenantJwksKeySource(tenant_id),
-            claims=UserTokenClaims(
-                scope_attributes={
-                    "unit": os.environ.get("USER_UNIT_CLAIM", "unit"),
-                    "clearance": os.environ.get("USER_CLEARANCE_CLAIM", "clearance"),
-                    "restrictions": os.environ.get("USER_RESTRICTIONS_CLAIM", "restrictions"),
-                }
-            ),
-        )
+    user_validator = _user_validator(os.environ)
     service_validator = None
     service_accounts = os.environ.get("SERVICE_ACCOUNT_UNITS")
     service_audience = os.environ.get("SERVICE_TOKEN_AUDIENCE")
@@ -363,11 +399,14 @@ def create() -> FastAPI:
         routers=[api_router],
         internal_routers=[internal_router],
         readiness_checks=[
-            _database_ready,
-            lambda: _configuration_ready(app),
-            lambda: not notifications_enabled or app.state.notifications is not None,
-            lambda: run_keys is not None,
-            lambda: run_token_lifetime_seconds is not None,
+            ("database", _database_ready),
+            ("configuration", lambda: _configuration_ready(app)),
+            (
+                "notifications",
+                lambda: not notifications_enabled or app.state.notifications is not None,
+            ),
+            ("run-keys", lambda: run_keys is not None),
+            ("run-token-lifetime", lambda: run_token_lifetime_seconds is not None),
         ],
         permissions=PermissionMatrix(
             {

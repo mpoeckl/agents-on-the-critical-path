@@ -315,15 +315,19 @@ def test_platform_monitoring_resources_private_link_and_otlp_outputs() -> None:
 def test_fidelity_parameter_files_only_differ_by_edge_switch() -> None:
     test_parameters = build_parameters(PLATFORM / "test.bicepparam")
     fidelity_parameters = build_parameters(PLATFORM / "fidelity.bicepparam")
-    switches = {"fidelityEdge", "keyVaultTemplateDeployment"}
-    assert set(fidelity_parameters) - set(test_parameters) == {"keyVaultTemplateDeployment"}
+    switches = {"fidelityEdge"}
+    assert set(fidelity_parameters) == set(test_parameters)
     assert {name: value for name, value in test_parameters.items() if name not in switches} == {
         name: value for name, value in fidelity_parameters.items() if name not in switches
     }
     assert test_parameters["fidelityEdge"]["value"] is False
     assert fidelity_parameters["fidelityEdge"]["value"] is True
-    assert test_parameters.get("keyVaultTemplateDeployment", {"value": False})["value"] is False
+    # Fidelity and Tier B sites resolve the SQL Server password of their run through Key Vault
+    # references; the template keeps template deployment disabled by default.
+    assert test_parameters["keyVaultTemplateDeployment"]["value"] is True
     assert fidelity_parameters["keyVaultTemplateDeployment"]["value"] is True
+    main = (PLATFORM / "main.bicep").read_text(encoding="utf-8")
+    assert "param keyVaultTemplateDeployment bool = false" in main
     assert test_parameters["fidelityEdge"]["value"] is False
     assert fidelity_parameters["fidelityEdge"]["value"] is True
     assert test_parameters["firewallSubnetPrefix"]["value"] == "10.40.2.0/26"

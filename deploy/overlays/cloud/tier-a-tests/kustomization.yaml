@@ -3,4 +3,12 @@ kind: Kustomization
 namespace: tier-a-tests
 resources:
 - job.yaml
+- sample-commit.yaml
+- e2e.yaml
+- incident-drill.yaml
+- link-loss.yaml
 - certificate.yaml
+# The release build pins the digest of this entry, as for the images of the units.
+images:
+- name: tier-a-tests
+  newName: ${SITE_REGISTRY}/tier-a-tests

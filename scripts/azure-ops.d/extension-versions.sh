@@ -91,9 +91,11 @@ provider_rows() {
 # The cluster extensions of a site run with the pinned and the installed version of each.
 site_rows() {
   local run="$1" cluster_id response
+  # The Azure CLI refuses --tag together with --resource-group, so the run tag is filtered in
+  # the query; the run identifier has already been validated.
   cluster_id="$(az resource list --resource-group "$RG_SITE" \
-    --resource-type Microsoft.Kubernetes/connectedClusters --tag "run=${run}" \
-    --query '[0].id' -o tsv --only-show-errors)" || return 1
+    --resource-type Microsoft.Kubernetes/connectedClusters \
+    --query "[?tags.run=='${run}'].id | [0]" -o tsv --only-show-errors)" || return 1
   [ -n "$cluster_id" ] || cp_fail "No connected cluster of run ${run}."
   response="$(az rest --method get --only-show-errors \
     --url "${cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions?api-version=2025-03-01" \

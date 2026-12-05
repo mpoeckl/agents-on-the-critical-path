@@ -35,6 +35,14 @@ param nodePoolLabels {
 @minLength(1)
 param arcNetworkingExtensionVersion string
 param k8sRuntimeFpaObjectId string
+@description('Gateway authentication mode. Workload identity is a preview feature that must be enabled when the cluster is created.')
+@allowed([
+  'certificate'
+  'workload-identity'
+])
+param identityMode string = 'certificate'
+@description('Create the shared cluster configuration after the cluster and site infrastructure.')
+param configureCluster bool = true
 param loadBalancerAddresses string[]
 @allowed([
   'ARP'
@@ -74,6 +82,12 @@ param platformArtefact artefactReference
 param releaseArtefact artefactReference
 param platformPublicKey string
 param releasePublicKey string
+@description('Release path for the model-serving namespace.')
+param modelServingReleasePath string = './model-serving'
+@description('Release path for the local-data namespace.')
+param localDataReleasePath string = './local-data'
+@description('Suspend reconciliation of workload release configurations.')
+param releasesSuspended bool = false
 param applicationNamespaces array
 param containerLogNamespaces array
 param logAnalyticsWorkspaceId string
@@ -92,6 +106,10 @@ module logicalNetwork 'br/public:avm/res/azure-stack-hci/logical-network:0.3.1' 
     defaultGateway: defaultGateway
     ipAllocationMethod: 'Static'
     ipPools: [
+      {
+        start: sqlIpAddress
+        end: sqlIpAddress
+      }
       {
         start: ipPoolStart
         end: ipPoolEnd
@@ -171,11 +189,11 @@ module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-i
       tenantID: tenant().tenantId
     }
     oidcIssuerProfile: {
-      enabled: false
+      enabled: identityMode == 'workload-identity'
     }
     securityProfile: {
       workloadIdentity: {
-        enabled: false
+        enabled: identityMode == 'workload-identity'
       }
     }
     linuxProfile: {
@@ -215,6 +233,9 @@ module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-i
     tags: tags
     enableTelemetry: false
   }
+  dependsOn: [
+    sqlNetworkInterface
+  ]
 }
 
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
@@ -384,12 +405,12 @@ var site siteContract = {
   apiServerPrefix: '${controlPlaneIp}/32'
   operatorNetworkPrefix: operatorNetworkPrefix
   exchangeNamespace: exchangeNamespace
-  identityMode: 'certificate'
+  identityMode: identityMode
   gatewayTenantId: gatewayTenantId
   gatewayClientId: gatewayClientId
 }
 
-module clusterConfiguration '../../local-zone/main.bicep' = {
+module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster) {
   name: 'azureLocalClusterConfiguration'
   params: {
     site: site
@@ -399,8 +420,11 @@ module clusterConfiguration '../../local-zone/main.bicep' = {
     releaseArtefact: releaseArtefact
     platformPublicKey: platformPublicKey
     releasePublicKey: releasePublicKey
+    releasesSuspended: releasesSuspended
     applicationNamespaces: applicationNamespaces
     containerLogNamespaces: containerLogNamespaces
+    modelServingReleasePath: modelServingReleasePath
+    localDataReleasePath: localDataReleasePath
     logAnalyticsWorkspaceId: logAnalyticsWorkspaceId
     fluxExtensionVersion: fluxExtensionVersion
     policyExtensionVersion: policyExtensionVersion
@@ -414,5 +438,9 @@ module clusterConfiguration '../../local-zone/main.bicep' = {
 }
 
 output clusterResourceId string = connectedCluster.id
-output extensionNames array = concat([arcNetworking.name, sqlExtension.outputs.name], clusterConfiguration.outputs.extensionNames)
-output fluxConfigurationNames array = clusterConfiguration.outputs.fluxConfigurationNames
+output extensionNames array = configureCluster
+  ? concat([arcNetworking.name, sqlExtension.outputs.name], clusterConfiguration!.outputs.extensionNames)
+  : [arcNetworking.name, sqlExtension.outputs.name]
+output fluxConfigurationNames array = configureCluster
+  ? clusterConfiguration!.outputs.fluxConfigurationNames
+  : []

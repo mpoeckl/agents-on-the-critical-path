@@ -441,9 +441,9 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     assert policy_kustomization["resources"] == ["admission-policy.yaml", "resources.yaml"]
     assert policy_kustomization["sortOptions"] == {"order": "fifo"}
     policy = yaml.safe_load((admission_policy / "release-check/admission-policy.yaml").read_text())
-    assert policy["kind"] == "ClusterPolicy"
+    assert policy["kind"] == "ValidatingPolicy"
     assert policy["metadata"]["name"] == "restrict-unit-images"
-    assert policy["spec"]["validationFailureAction"] == "Audit"
+    assert policy["spec"]["validationActions"] == ["Audit"]
     source_policy = next(
         document
         for document in yaml.safe_load_all(
@@ -452,10 +452,10 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
             ).read_text()
         )
         if document
-        and document["kind"] == "ClusterPolicy"
+        and document["kind"] == "ValidatingPolicy"
         and document["metadata"]["name"] == "restrict-unit-images"
     )
-    source_policy["spec"]["validationFailureAction"] = "Audit"
+    source_policy["spec"]["validationActions"] = ["Audit"]
     assert policy == source_policy
     for tag in ("admission-image", "admission-policy"):
         artefact_name = "image" if tag == "admission-image" else "policy"
@@ -570,6 +570,13 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
     )
     platform = release_environment["capture"] / "platform"
     assert (platform / "policies/admission/release-public-key.pem").read_text() == PUBLIC_KEY
+    platform_policies = yaml.safe_load_all((platform / "policies/resources.yaml").read_text())
+    image_policy = next(
+        document
+        for document in platform_policies
+        if document and document["kind"] == "ImageValidatingPolicy"
+    )
+    assert image_policy["spec"]["attestors"][0]["cosign"]["key"]["data"] == PUBLIC_KEY
     for mode in ("direct", "proxy"):
         directory = platform / "egress" / mode
         result = subprocess.run(  # noqa: S603
@@ -588,6 +595,39 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
         and "/releases/local-zone@" in " ".join(call["args"])
         for call in calls
     )
+
+
+def test_cluster_artefacts_carry_a_classic_signature_and_a_bundle(
+    release_environment: dict[str, Any],
+) -> None:
+    result = _run_build(release_environment)
+    assert result.returncode == 0, result.stderr + result.stdout
+    summary = json.loads((release_environment["capture"] / "summary.json").read_text())
+    signatures = [
+        call["args"]
+        for call in _calls(release_environment)
+        if call["tool"] == "cosign" and call["args"][0] == "sign"
+    ]
+    # The fake registry answers one digest for every artefact, so the calls are counted by
+    # key and repository: the platform artefact, the release, the two admission probes and
+    # the invalid copy each carry one classic signature and one bundle.
+    expected = {
+        ("platform-signing", "/releases/platform@sha256:"): 1,
+        ("release-signing", "/releases/local-zone@sha256:"): 3,
+        ("invalid-key", "/releases/local-zone@sha256:"): 1,
+    }
+    for (key, repository), count in expected.items():
+        calls = [
+            args
+            for args in signatures
+            if key in args[args.index("--key") + 1] and repository in args[-1]
+        ]
+        classic = [args for args in calls if "--new-bundle-format=false" in args]
+        assert (len(classic), len(calls)) == (count, 2 * count), (key, repository)
+        assert all("--use-signing-config=false" in args for args in calls)
+        assert all("--tlog-upload=false" in args for args in calls)
+    for image_ref in summary["images"].values():
+        assert all("--new-bundle-format=false" in args for args in signatures if image_ref in args)
 
 
 def test_release_renders_namespaces_digest_pins_and_job_annotation(
@@ -613,6 +653,7 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     marker = yaml.safe_load((release / "release-check/resources.yaml").read_text())
     assert marker["kind"] == "ConfigMap"
     assert marker["metadata"]["name"] == "release-marker"
+    assert marker["metadata"]["namespace"] == "release-check"
     assert marker["data"]["version"] == VERSION
     tier_a = list(
         yaml.safe_load_all((release / "tier-a-tests/resources.yaml").read_text(encoding="utf-8"))

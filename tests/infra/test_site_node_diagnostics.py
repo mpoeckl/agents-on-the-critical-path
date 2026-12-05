@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -16,24 +17,105 @@ args="$*"
 case "$args" in
   *"get namespaces"*)
     printf '%s' "${FAKE_NAMESPACES:-}" ;;
-  *"get ocirepositories.source.toolkit.fluxcd.io -A"*)
-    printf 'flux-system OCIRepository/platform ready=False reason=VerificationError\n'
-    printf 'decision-service OCIRepository/release-decision-service ready=True '
-    printf 'reason=Succeeded\n' ;;
-  *"get kustomizations.kustomize.toolkit.fluxcd.io -A"*)
-    printf 'decision-service Kustomization/release-decision-service-workload ready=False '
-    printf 'reason=HealthCheckFailed\n' ;;
+  *"get ocirepositories.source.toolkit.fluxcd.io -A -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/ocirepositories.json" 2>/dev/null || exit 1 ;;
+  *"get helmreleases.helm.toolkit.fluxcd.io -A -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/helmreleases.json" 2>/dev/null || exit 1 ;;
+  *"get kustomizations.kustomize.toolkit.fluxcd.io -A -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/kustomizations.json" 2>/dev/null || exit 1 ;;
+  *"get deployment source-controller -n flux-system -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/source-controller.json" 2>/dev/null || exit 1 ;;
+  *"get secret "*" -o json"*)
+    set -- $args
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/secret-$6-$4.json" 2>/dev/null || exit 1 ;;
   *"get pods -n decision-service -o go-template"*)
-    printf 'decision-service-7c9f8d6b5d-x2k4p decision-service false 2\n' ;;
+    printf 'decision-service-7c9f8d6b5d-x2k4p decision-service false 2\n'
+    printf 'ledger-verification-29412345-q7k2m ledger-verification false 0 Job\n' ;;
+  *"get pods -n model-serving -l job-name=model-fetch "*)
+    printf 'model-fetch-a1b2c Failed\nmodel-fetch-x2k4p Running\n' ;;
+  *"get pods -n local-data -l job-name=provision-local "*)
+    printf 'provision-local-d4e5f Failed\n' ;;
+  *"get pods -n tier-a-tests -l job-name="*) ;;
+  *"logs -n model-serving model-fetch-x2k4p"*)
+    printf 'model-fetch: qwen2.5-1.5b-instruct config.json downloaded\n\n'
+    printf 'model-fetch: qwen2.5-1.5b-instruct model.safetensors 512 MiB\n' ;;
+  *"logs -n local-data provision-local-d4e5f"*)
+    printf 'failed:provisioning step=migrations error=ProgrammingError sql=102 from 10.42.0.9\n' ;;
+  *"logs -n decision-service ledger-verification-29412345-q7k2m"*)
+    printf 'error: ledger verification output that the job section shows instead\n' ;;
   *"get pods -n decision-service -o jsonpath"*)
+    printf 'decision-service init:migrate ready=false restarts=4 '
+    printf 'waiting=CrashLoopBackOff last=Error/1 now=\n'
     printf 'decision-service decision-service ready=false restarts=2 '
-    printf 'waiting=CrashLoopBackOff last=Error/1\n' ;;
+    printf 'waiting=CrashLoopBackOff last=Error/1 now=\n'
+    printf 'decision-service verifier ready=false restarts=0 waiting= last=/ now=Completed\n' ;;
   *"logs -n decision-service decision-service-7c9f8d6b5d-x2k4p"*"--previous"*)
     printf 'info started\nerror: database login failed\n' ;;
   *"get pods -n flux-system -o go-template"*)
     printf 'fluxconfig-agent-6d58ddd4fb-9dkms fluxconfig-agent false 0\n'
     printf 'fluxconfig-agent-6d58ddd4fb-9dkms fluxconfig-controller true 0\n'
     printf 'helm-controller-5bb85cfdbf-svwlt manager false 3\n' ;;
+  *"get daemonsets -A"*)
+    printf 'kube-system DaemonSet/ama-logs 1 0\n'
+    printf 'kube-system DaemonSet/calico-node 1 1\n' ;;
+  *"get deployments -A"*)
+    printf 'kube-system Deployment/ama-logs-rs 1 \n'
+    printf 'flux-system Deployment/source-controller 1 1\n' ;;
+  *"get pods -A --no-headers"*)
+    printf 'kube-system ama-logs-x7k2p 2/3 Running 1 5m\n'
+    printf 'kube-system ama-logs-rs-7c9f8d6b5d-x2k4p 0/1 CrashLoopBackOff 4 5m\n'
+    printf 'kube-system coredns-1 1/1 Running 0 1d\n' ;;
+  *"get secrets -A -l owner=helm"*"creationTimestamp"*)
+    printf 'kube-system azuremonitor-containers 65 superseded 2026-12-05T15:20:00Z\n'
+    printf 'kube-system azuremonitor-containers 66 pending-upgrade 2026-12-05T15:25:00Z\n'
+    printf 'flux-system flux 3 deployed 2026-12-05T10:40:00Z\n' ;;
+  *"get secrets -A -l owner=helm"*)
+    printf 'azuremonitor-containers azuremonitor-containers superseded 1\n'
+    printf 'azuremonitor-containers azuremonitor-containers deployed 2\n'
+    printf 'flux-system flux deployed 1\n' ;;
+  *"get pods -n kube-system -o jsonpath"*"limits.memory"*)
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30 ama-logs 750Mi\n'
+    printf 'registry.k8s.io/coredns:1.11 coredns 170Mi\n' ;;
+  *"get pods -n kube-system --no-headers -o custom-columns"*)
+    printf 'ama-logs-xcn7n\nama-logs-rs-7c9f8d6b5d-x2k4p\ncoredns-1\n' ;;
+  *"exec -n kube-system ama-logs-xcn7n -c ama-logs"*)
+    printf 'fluent-bit.log: [error] [output:oms] token request to 10.42.0.9 failed\n'
+    printf 'fluent-bit.log: [engine] caught signal (SIGSEGV)\n' ;;
+  *"exec -n kube-system ama-logs-rs-"*)
+    printf 'mdsd.err: Failed to upload, token ******\n' ;;
+  *"get pods -n kube-system -o jsonpath"*"terminated.message"*)
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30\tama-logs\t'
+    printf 'Telegraf is not running\n'
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30\tama-logs-prometheus\t\n'
+    printf 'registry.k8s.io/coredns:1.11\tcoredns\tnot an agent\n' ;;
+  *"top node --no-headers"*)
+    printf 'node-0 7900m 98%% 21000Mi 66%%\n' ;;
+  *"top pods -A --no-headers --sort-by=cpu"*)
+    printf 'model-serving model-reasoning-7c9f8d6b5d-x2k4p 3990m 9000Mi\n'
+    printf 'kube-system ama-logs-xcn7n 120m 300Mi\n' ;;
+  *"get pods -n kube-system -o jsonpath"*".image"*)
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30 ama-logs Error 143 '
+    printf '2026-12-05T15:23:41Z\n'
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30 ama-logs-prometheus   \n'
+    printf 'registry.k8s.io/coredns:1.11 coredns Completed 0 2026-12-05T10:00:00Z\n' ;;
+  *"get events -n kube-system --field-selector type=Warning,reason=Unhealthy"*)
+    for count in 1 2; do
+      printf 'ama-logs-xcn7n Liveness probe failed: '
+      printf 'inotifyoutput.txt has been updated - config changed\n'
+    done
+    printf 'ama-logs-rs-7c9f8d6b5d-x2k4p Liveness probe failed: token '
+    printf 'eyJhbGciOiJSUzI1NiIsImtpZCI6ImFiYyJ9eyJzdWIiOiJ4In0 from 10.42.0.9\n'
+    printf 'coredns-1 Readiness probe failed: HTTP probe failed\n' ;;
+  *"get configmap container-azm-ms-agentconfig"*)
+    if [ -n "${FAKE_AGENT_CONFIG:-}" ]; then
+      printf 'configmap/container-azm-ms-agentconfig\n'
+    fi ;;
+  *"get nodes -o jsonpath"*)
+    printf 'linux amd64 \n' ;;
+  *"get pods -n azure-arc --no-headers"*)
+    printf 'extension-manager-7c9f8d6b5d-x2k4p 3/3 Running 0 1d\n'
+    printf 'clusteridentityoperator-79bdfd945f-pt2rv 2/2 Running 0 1d\n'
+    printf 'kube-aad-proxy-84d668c44b-j457m 2/2 Running 0 1d\n' ;;
   *"get pods -n kube-system -o go-template"*)
     printf 'azure-policy-8548f64675-4kw4k azure-policy false 7\ncoredns-1 coredns true 0\n' ;;
   *"get pods -n"*"-o go-template"*) ;;
@@ -52,14 +134,44 @@ case "$args" in
     printf 'flux-system helm-controller ready=false restarts=3 '
     printf 'waiting=CrashLoopBackOff last=Error/1\n'
     printf 'flux-system source-controller ready=true restarts=0 waiting= last=/\n' ;;
+  *"get pods -n local-data -o jsonpath"*)
+    for attempt in 1 2 3; do
+      printf 'local-data provision-local ready=false restarts=0 waiting= last=/ now=Error\n'
+    done
+    printf 'local-data sql ready=true restarts=1 waiting= last=Error/126 now=\n' ;;
   *"get pods -n kube-system -o jsonpath"*)
     printf 'kube-system azure-policy ready=false restarts=7 waiting=CrashLoopBackOff last=Error/2\n'
     ;;
   *"get pods -n"*"-o jsonpath"*) ;;
+  *"get pods -A --field-selector=status.phase=Pending"*)
+    printf 'model-serving model-fetch-x2k4p Unschedulable\n'
+    printf 'model-serving model-reasoning-7c9f8d6b5d-x2k4p \n' ;;
+  *"describe nodes"*)
+    printf 'Allocated resources:\n'
+    printf '  (Total limits may be over 100 percent, i.e., overcommitted.)\n'
+    printf '  Resource           Requests      Limits\n'
+    printf '  --------           --------      ------\n'
+    printf '  cpu                7350m (91%%)   12 (150%%)\n'
+    printf '  memory             20Gi (65%%)    24Gi (78%%)\n'
+    printf 'Events:              <none>\n' ;;
+  *"get jobs -A"*)
+    printf 'model-serving model-fetch active=1 succeeded= failed=2 reason=\n'
+    printf 'local-data provision-local active= succeeded= failed=7 reason=BackoffLimitExceeded\n'
+    printf 'decision-service ledger-verification-29412345 active= succeeded=1 failed= reason=\n'
+    printf 'tier-a-tests tier-a-e2e-29412346 active= succeeded= '
+    printf 'failed=1 reason=DeadlineExceeded\n' ;;
+  *"get events -A --field-selector type=Warning,reason=FailedScheduling"*)
+    printf 'model-serving model-fetch-x2k4p 0/1 nodes are available: 1 Insufficient cpu.\n'
+    printf 'model-serving model-fetch-x2k4p 0/1 nodes are available: 1 Insufficient cpu.\n' ;;
   *"get events -A"*)
     printf 'flux-system Pod/fluxconfig-agent-6d58ddd4fb-9dkms Unhealthy\n'
     printf 'flux-system Pod/fluxconfig-agent-6d58ddd4fb-9dkms Unhealthy\n'
     printf 'kube-system Pod/azure-policy-8548f64675-4kw4k BackOff\n'
+    printf 'decision-service Kustomization/release-decision-service-workload HealthCheckFailed\n'
+    printf 'istio-ingress HorizontalPodAutoscaler/istio-ingressgateway FailedGetResourceMetric\n'
+    printf 'model-serving Job/model-fetch FailedCreate\n'
+    printf 'kube-system DaemonSet/ama-logs FailedCreate\n'
+    printf 'kube-system DaemonSet/ama-logs FailedCreate\n'
     printf 'default Pod/other-pod Unhealthy\n' ;;
 esac
 """
@@ -96,6 +208,103 @@ def test_node_states_list_failing_containers_and_count_event_reasons(tmp_path: P
     assert len(output.encode()) < 4096
 
 
+def _section(output: str, header: str) -> str:
+    return output.split(header + "\n", 1)[1].split(":\n", 1)[0].rsplit("\n", 1)[0]
+
+
+def test_node_monitoring_lists_the_agent_in_every_namespace(tmp_path: Path) -> None:
+    output = _node_script("_site-node-monitoring.sh", _node_environment(tmp_path))
+    header = "monitoring agent workloads (namespace, kind/name, desired, ready):"
+    workloads = _section(output, header)
+    assert "kube-system DaemonSet/ama-logs 1 0" in workloads
+    assert "kube-system Deployment/ama-logs-rs 1" in workloads
+    assert "calico-node" not in workloads
+    assert "source-controller" not in workloads
+    pods = _section(output, "monitoring agent pods (namespace, pod, ready, status, restarts):")
+    assert "kube-system ama-logs-x7k2p 2/3 Running 1" in pods
+    assert "kube-system ama-logs-rs-<pod> 0/1 CrashLoopBackOff 4" in pods
+    assert "coredns" not in pods
+    releases = _section(
+        output, "monitoring extension releases (namespace, release, status, revision):"
+    )
+    latest = "azuremonitor-containers azuremonitor-containers deployed 2"
+    assert releases.splitlines()[-1] == latest
+    assert "flux" not in releases
+    assert "monitoring agent configuration map:\nabsent\n" in output
+    assert "2 kube-system DaemonSet/ama-logs FailedCreate" in output
+    nodes = _section(output, "nodes (os, architecture, type label):")
+    assert nodes.split() == ["1", "linux", "amd64"]
+    terminations = _section(
+        output, "monitoring agent last terminations (container, reason, exit code, finished):"
+    )
+    assert terminations.splitlines() == ["ama-logs Error 143 2026-12-05T15:23:41Z"]
+    header = "monitoring agent termination messages (count, container, message):"
+    messages = _section(output, header)
+    assert messages.split() == ["1", "ama-logs", "Telegraf", "is", "not", "running"]
+    usage = _section(output, "node usage (cpu, cpu percent, memory, memory percent):")
+    assert usage.split() == ["7900m", "98%", "21000Mi", "66%"]
+    busiest = _section(output, "pods with the highest CPU use (namespace, pod, cpu, memory):")
+    assert busiest.splitlines()[0] == "model-serving model-reasoning-<pod> 3990m 9000Mi"
+    probes = _section(output, "monitoring agent probe messages (count, message):")
+    assert "2 Liveness probe failed: inotifyoutput.txt has been updated - config changed" in probes
+    assert "<value>" in probes and "<ip>" in probes
+    assert "eyJhbGci" not in probes and "10.42.0.9" not in probes
+    assert "coredns" not in probes and "Readiness" not in probes
+    releases_all = _section(
+        output, "Helm releases (namespace, release, newest revision, status, minutes since):"
+    )
+    rows = [line.split() for line in releases_all.splitlines()]
+    assert [row[:4] for row in rows] == [
+        ["flux-system", "flux", "3", "deployed"],
+        ["kube-system", "azuremonitor-containers", "66", "pending-upgrade"],
+    ]
+    assert all(row[4].isdigit() for row in rows)
+    assert "model-fetch" not in output
+    arc = output.split("Arc extension agents (pod, ready, status, restarts):\n", 1)[1]
+    assert "extension-manager-<pod> 3/3 Running 0" in arc
+    assert "clusteridentityoperator-<pod> 2/2 Running 0" in arc
+    assert "kube-aad-proxy" not in arc
+    assert len(output.encode()) < 4096
+
+
+def test_node_monitoring_reports_the_agent_configuration_map(tmp_path: Path) -> None:
+    env = {**_node_environment(tmp_path), "FAKE_AGENT_CONFIG": "yes"}
+    output = _node_script("_site-node-monitoring.sh", env)
+    assert "monitoring agent configuration map:\npresent\n" in output
+
+
+def test_node_agent_prints_out_of_memory_kills_limits_and_agent_log_errors(
+    tmp_path: Path,
+) -> None:
+    env = _node_environment(tmp_path)
+    dmesg = tmp_path / "dmesg"
+    dmesg.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '[ 12.5] Memory cgroup out of memory: Killed process 4242 (fluent-bit)\\n'\n"
+        "printf '[ 13.0] eth0: link up\\n'\n",
+        encoding="utf-8",
+    )
+    dmesg.chmod(0o755)
+    output = _node_script("_site-node-agent.sh", env)
+    oom = _section(output, "kernel out-of-memory messages (newest):")
+    assert oom.splitlines() == ["Memory cgroup out of memory: Killed process 4242 (fluent-bit)"]
+    limits = _section(output, "agent container memory limits (pod, container, limit):")
+    assert limits.splitlines() == ["ama-logs 750Mi"]
+    assert "agent log lines of ama-logs-<pod>:" in output
+    assert "agent log lines of ama-logs-rs-<pod>:" in output
+    assert "fluent-bit.log: [error] [output:oms] token request to <ip> failed" in output
+    assert "fluent-bit.log: [engine] caught signal (SIGSEGV)" in output
+    assert "mdsd.err: Failed to upload, token" in output
+    assert "10.42.0.9" not in output
+    assert "coredns" not in output
+    assert len(output.encode()) < 4096
+
+
+def test_node_states_leave_the_monitoring_agent_to_its_own_part(tmp_path: Path) -> None:
+    output = _node_script("_site-node-states.sh", _node_environment(tmp_path))
+    assert "monitoring agent" not in output
+
+
 def test_node_logs_print_masked_error_lines_of_failing_containers(tmp_path: Path) -> None:
     output = _node_script("_site-node-logs.sh", _node_environment(tmp_path))
     assert "flux-system fluxconfig-agent:" in output
@@ -108,21 +317,147 @@ def test_node_logs_print_masked_error_lines_of_failing_containers(tmp_path: Path
     assert "dial tcp <ip>:443: i/o timeout" in output
     assert "fluxconfig-controller" not in output
     assert "coredns" not in output
-    assert output.count("fatal: unable to start") == 3
+    assert output.count("fatal: unable to start") == 2
     assert len(output.encode()) < 4096
 
 
-def test_node_states_list_flux_objects_and_application_namespaces(tmp_path: Path) -> None:
+def test_node_states_list_application_namespaces_without_completed_jobs(tmp_path: Path) -> None:
     env = {
         **_node_environment(tmp_path),
         "FAKE_NAMESPACES": "flux-system decision-service kube-system",
     }
     output = _node_script("_site-node-states.sh", env)
-    assert "flux-system OCIRepository/platform ready=False reason=VerificationError" in output
-    assert "release-decision-service-workload ready=False reason=HealthCheckFailed" in output
-    assert "release-decision-service ready=True" not in output
     assert "decision-service decision-service ready=false restarts=2" in output
+    assert "verifier" not in output
+    assert "flux-system helm-controller ready=false restarts=3" in output
     assert len(output.encode()) < 4096
+
+
+def test_node_states_list_init_containers_unfinished_jobs_and_new_events(tmp_path: Path) -> None:
+    env = {**_node_environment(tmp_path), "FAKE_NAMESPACES": "decision-service"}
+    output = _node_script("_site-node-states.sh", env)
+    assert "decision-service init:migrate ready=false restarts=4 waiting=CrashLoopBackOff" in output
+    assert "model-serving model-fetch active=1 failed=2 reason=" in output
+    assert "local-data provision-local active= failed=7 reason=BackoffLimitExceeded" in output
+    assert "ledger-verification" not in output
+    assert "1 model-serving Job/model-fetch FailedCreate" in output
+    assert "model-serving model-fetch-x2k4p Unschedulable" in output
+    assert "model-reasoning" not in output
+    assert " cpu 7350m (91%) 12 (150%)" in output
+    assert " memory 20Gi (65%) 24Gi (78%)" in output
+    assert "HealthCheckFailed" not in output
+    assert "FailedGetResourceMetric" not in output
+    assert len(output.encode()) < 4096
+
+
+def _flux_object(kind: str, namespace: str, name: str, ready: dict[str, str]) -> dict[str, object]:
+    return {
+        "kind": kind,
+        "metadata": {"namespace": namespace, "name": name},
+        "status": {"conditions": [{"type": "Ready", **ready}]},
+    }
+
+
+def test_node_flux_lists_objects_that_are_not_ready_with_masked_messages(tmp_path: Path) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    sources = [
+        _flux_object("OCIRepository", "flux-system", "platform", {"status": "True"}),
+        _flux_object(
+            "OCIRepository",
+            "flux-system",
+            "kyverno",
+            {"status": "False", "reason": "OCIArtifactPullFailed", "message": "pull from 10.1.2.3"},
+        ),
+    ]
+    releases = [
+        _flux_object(
+            "HelmRelease",
+            "kyverno",
+            "kyverno",
+            {
+                "status": "False",
+                "reason": "InstallFailed",
+                "message": "install failed\n\nfor 72f988bf-86f1-41af-91ab-2d7cd011db47",
+            },
+        )
+    ]
+    kustomizations = [
+        _flux_object(
+            "Kustomization",
+            "flux-system",
+            "platform-policies",
+            {"status": "False", "reason": "DependencyNotReady", "message": "waiting"},
+        )
+    ]
+    for name, items in {
+        "ocirepositories": sources,
+        "helmreleases": releases,
+        "kustomizations": kustomizations,
+    }.items():
+        (flux / f"{name}.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+    env = {**_node_environment(tmp_path), "FAKE_FLUX_DIR": str(flux)}
+    output = _node_script("_site-node-flux.sh", env)
+    lines = output.splitlines()
+    assert lines == [
+        "flux-system OCIRepository/kyverno ready=False reason=OCIArtifactPullFailed "
+        "message=pull from <ip>",
+        "kyverno HelmRelease/kyverno ready=False reason=InstallFailed "
+        "message=install failed for <id>",
+        "flux-system Kustomization/platform-policies ready=False reason=DependencyNotReady "
+        "message=waiting",
+    ]
+    assert len(output.encode()) < 4096
+
+
+def test_node_flux_shows_own_failures_first_with_longer_messages(tmp_path: Path) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    waiting = [
+        _flux_object(
+            "Kustomization",
+            f"unit-{index}",
+            f"release-unit-{index}-workload",
+            {
+                "status": "False",
+                "reason": "HealthCheckFailed",
+                "message": "health check failed " + "stalled resources " * 40,
+            },
+        )
+        for index in range(10)
+    ]
+    failed = _flux_object(
+        "Kustomization",
+        "flux-system",
+        "platform-policies",
+        {
+            "status": "False",
+            "reason": "ReconciliationFailed",
+            "message": "dry-run failed: " + "denied by the policy webhook " * 12 + "end of message",
+        },
+    )
+    for name, items in {
+        "ocirepositories": [],
+        "helmreleases": [],
+        "kustomizations": [*waiting, failed],
+    }.items():
+        (flux / f"{name}.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+    env = {**_node_environment(tmp_path), "FAKE_FLUX_DIR": str(flux)}
+    output = _node_script("_site-node-flux.sh", env)
+    lines = output.splitlines()
+    assert lines[0].startswith(
+        "flux-system Kustomization/platform-policies ready=False reason=ReconciliationFailed"
+    )
+    assert lines[0].endswith("end of message")
+    assert len(lines[0]) > 260
+    assert all("reason=HealthCheckFailed" in line for line in lines[1:])
+    assert all(len(line) <= 600 for line in lines)
+    assert len(output.encode()) < 4096
+
+
+def test_node_flux_reports_when_every_object_is_ready(tmp_path: Path) -> None:
+    output = _node_script("_site-node-flux.sh", _node_environment(tmp_path))
+    assert output.strip() == "every Flux object is ready"
 
 
 def test_node_logs_show_application_namespaces_before_extension_namespaces(
@@ -139,6 +474,121 @@ def test_node_logs_show_application_namespaces_before_extension_namespaces(
     assert "  error: database login failed" in output
     assert "info started" not in output
     assert len(output.encode()) < 4096
+
+
+FAKE_CURL = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CURL_LOG"
+cat >> "$CURL_CONFIG_LOG"
+url="${!#}"
+case "$url" in
+  *"/oauth2/token?"*)
+    printf '{"access_token": "eyJregistrytoken.payload.signature"}\n200 10.1.2.3' ;;
+  *"/releases/platform/manifests/sha256-"*".sig")
+    printf '{"layers": [{"digest": "sha256:%064d"}]}\n200' 0 ;;
+  *"/manifests/sha256-"*".sig")
+    printf '{"errors": []}\n404' ;;
+  *"/releases/platform/blobs/sha256:"*)
+    printf '200' ;;
+  *"/releases/platform/referrers/sha256:"*)
+    printf '{"manifests": [{"artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"}]}'
+    printf '\n200' ;;
+  *"/referrers/sha256:"*)
+    printf '{"manifests": []}\n200' ;;
+  *)
+    exit 7 ;;
+esac
+"""
+PEM = (
+    b"-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEexample\n"
+    b"-----END PUBLIC KEY-----\n"
+)
+
+
+def _encoded(value: bytes) -> str:
+    return base64.b64encode(value).decode()
+
+
+def _failed_source(namespace: str, name: str, repository: str, digit: str) -> dict[str, object]:
+    return {
+        "kind": "OCIRepository",
+        "metadata": {"namespace": namespace, "name": name},
+        "spec": {
+            "url": f"oci://registry.example/releases/{repository}",
+            "ref": {"digest": "sha256:" + digit * 64},
+            "secretRef": {"name": "registry-pull"},
+            "verify": {"provider": "cosign", "secretRef": {"name": f"{name}-cosign"}},
+        },
+        "status": {
+            "conditions": [{"type": "Ready", "status": "False", "reason": "VerificationError"}]
+        },
+    }
+
+
+def test_node_verify_reports_key_formats_and_registry_signatures(tmp_path: Path) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    sources = [
+        _failed_source("flux-system", "platform", "platform", "a"),
+        _failed_source("decision-service", "release-decision-service", "local-zone", "b"),
+        _failed_source("workflow-host", "release-workflow-host", "local-zone", "b"),
+        _flux_object("OCIRepository", "kyverno", "kyverno", {"status": "True"}),
+    ]
+    (flux / "ocirepositories.json").write_text(json.dumps({"items": sources}), encoding="utf-8")
+    controller = {
+        "spec": {
+            "template": {
+                "spec": {"containers": [{"image": "registry.example/source-controller:v1.7.3"}]}
+            }
+        }
+    }
+    (flux / "source-controller.json").write_text(json.dumps(controller), encoding="utf-8")
+    pull = {"auths": {"registry.example": {"auth": _encoded(b"site-pull:pull-password")}}}
+    keys = {
+        "flux-system-platform-cosign": _encoded(PEM),
+        "decision-service-release-decision-service-cosign": _encoded(_encoded(PEM).encode()),
+        "workflow-host-release-workflow-host-cosign": _encoded(PEM),
+    }
+    for name, value in keys.items():
+        secret = {"data": {"cosign.pub": value}}
+        (flux / f"secret-{name}.json").write_text(json.dumps(secret), encoding="utf-8")
+    for namespace in ("flux-system", "decision-service", "workflow-host"):
+        secret = {"data": {".dockerconfigjson": _encoded(json.dumps(pull).encode())}}
+        (flux / f"secret-{namespace}-registry-pull.json").write_text(
+            json.dumps(secret), encoding="utf-8"
+        )
+    curl = tmp_path / "curl"
+    curl.write_text(FAKE_CURL, encoding="utf-8")
+    curl.chmod(0o755)
+    env = {
+        **_node_environment(tmp_path),
+        "FAKE_FLUX_DIR": str(flux),
+        "CURL_LOG": str(tmp_path / "curl.log"),
+        "CURL_CONFIG_LOG": str(tmp_path / "curl-config.log"),
+    }
+    output = _node_script("_site-node-verify.sh", env)
+    assert output.splitlines() == [
+        "source-controller v1.7.3",
+        "verification key cosign.pub base64-encoded-pem in 1 source(s)",
+        "verification key cosign.pub pem in 2 source(s)",
+        "releases/local-zone@sha256:bbbbbbbbbbbb registry address private token=200 "
+        "classic signature=404 payload=none referrers=0 types=",
+        "releases/platform@sha256:aaaaaaaaaaaa registry address private token=200 "
+        "classic signature=200 payload=200 referrers=1 "
+        "types=application/vnd.dev.sigstore.bundle.v0.3+json",
+    ]
+    arguments = (tmp_path / "curl.log").read_text(encoding="utf-8")
+    assert arguments.count("/oauth2/token?") == 2
+    assert "pull-password" not in arguments and "eyJregistrytoken" not in arguments
+    assert "pull-password" in (tmp_path / "curl-config.log").read_text(encoding="utf-8")
+    assert "--location" in arguments
+    for value in ("pull-password", "eyJregistrytoken", "MFkwEwYH", "10.1.2.3"):
+        assert value not in output
+    assert len(output.encode()) < 4096
+
+
+def test_node_verify_reports_when_no_source_failed_verification(tmp_path: Path) -> None:
+    output = _node_script("_site-node-verify.sh", _node_environment(tmp_path))
+    assert output.strip() == "no source failed signature verification"
 
 
 def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Path) -> None:
@@ -176,13 +626,56 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Node states:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node logs:\ncontainers not ready or restarted:\nline" in result.stdout
+    assert "Node flux:\ncontainers not ready or restarted:\nline" in result.stdout
+    assert "Node verify:\ncontainers not ready or restarted:\nline" in result.stdout
+    assert "Node monitoring:\ncontainers not ready or restarted:\nline" in result.stdout
+    assert "Node agent:\ncontainers not ready or restarted:\nline" in result.stdout
     calls = (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 2
+    assert len(calls) == 6
     assert all("--command-id RunShellScript" in call for call in calls)
     assert any("_site-node-states.sh" in call for call in calls)
+    assert any("_site-node-flux.sh" in call for call in calls)
+    assert any("_site-node-verify.sh" in call for call in calls)
     assert any("_site-node-logs.sh" in call for call in calls)
+    assert any("_site-node-monitoring.sh" in call for call in calls)
+    assert any("_site-node-agent.sh" in call for call in calls)
 
 
 def test_failure_report_runs_node_diagnostics_only_for_a_connected_cluster() -> None:
     source = (COMMANDS / "_site.sh").read_text(encoding="utf-8")
     assert '[ "$cluster_state" != Connected ] || site_node_diagnostics "$vm_name"' in source
+
+
+def test_node_logs_show_the_newest_pod_of_each_unfinished_job_first(tmp_path: Path) -> None:
+    env = _node_environment(tmp_path)
+    env["FAKE_NAMESPACES"] = "decision-service flux-system"
+    output = _node_script("_site-node-logs.sh", env)
+    assert output.index("jobs not succeeded") < output.index("containers (namespace")
+    assert "model-serving model-fetch (Running):" in output
+    assert "  model-fetch: qwen2.5-1.5b-instruct model.safetensors 512 MiB" in output
+    assert "local-data provision-local (Failed):" in output
+    assert (
+        "  failed:provisioning step=migrations error=ProgrammingError sql=102 from <ip>" in output
+    )
+    assert "10.42.0.9" not in output
+    assert "tier-a-tests tier-a-e2e-29412346 (no pod)" in output
+    assert "ledger-verification" not in output
+    assert "decision-service decision-service:" in output
+    assert len(output.encode()) < 4096
+
+
+def test_node_states_show_scheduling_messages_and_count_repeated_containers(
+    tmp_path: Path,
+) -> None:
+    env = _node_environment(tmp_path)
+    env["FAKE_NAMESPACES"] = "local-data model-serving"
+    output = _node_script("_site-node-states.sh", env)
+    assert (
+        "3x local-data provision-local ready=false restarts=0 waiting= last=/ now=Error" in output
+    )
+    assert output.count("local-data provision-local ready=false") == 1
+    assert "local-data sql ready=true restarts=1" in output
+    assert "scheduling failures (namespace, pod, message):" in output
+    assert "model-serving model-fetch-x2k4p 0/1 nodes are available: 1 Insufficient cpu." in output
+    assert output.count("Insufficient cpu") == 1
+    assert len(output.encode()) < 4096

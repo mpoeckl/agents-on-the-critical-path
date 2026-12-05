@@ -2,8 +2,11 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: gateway-api-crds
-  namespace: istio-system
+  namespace: flux-system
 spec:
+  releaseName: gateway-api-crds
+  targetNamespace: istio-system
+  storageNamespace: istio-system
   interval: 10m
   chartRef:
     kind: OCIRepository

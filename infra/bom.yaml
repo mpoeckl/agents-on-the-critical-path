@@ -81,6 +81,27 @@ tools:
     owner: Microsoft
     validatedIn:
       - tier-a
+  - name: aksarc Azure CLI extension
+    version: 1.5.117
+    source: https://azcliprod.blob.core.windows.net/cli-extensions/aksarc-1.5.117-py3-none-any.whl
+    digest: sha256:bd1c9d6ce8ef416d703e0396c2c21ae653ce8ce707751f7be9e7566728df1216
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
+  - name: k8s-extension Azure CLI extension
+    version: 1.9.5
+    source: https://azcliprod.blob.core.windows.net/cli-extensions/k8s_extension-1.9.5-py3-none-any.whl
+    digest: sha256:8b307e425db4181ab30564c5b0ed33d115294546d77a411869cdde30f3bdeee3
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
+  - name: connectedmachine Azure CLI extension
+    version: 3.1.0
+    source: https://azcliprod.blob.core.windows.net/cli-extensions/connectedmachine-3.1.0-py3-none-any.whl
+    digest: sha256:0613caa1e03524556928b5f08027c124e1e9c43ec2fcb541000f498f32729ece
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
   - name: k8s-configuration Azure CLI extension
     version: 2.3.0
     source: https://github.com/Azure/azure-cli-extensions/tree/main/src/k8s-configuration
@@ -549,6 +570,17 @@ thirdParty:
     owner: Microsoft
     validatedIn:
       - tier-a
+  # Support end: https://github.com/open-telemetry/opentelemetry-collector/blob/v0.166.0/VERSIONING.md
+  - name: OpenTelemetry Collector Contrib
+    version: 0.166.0
+    source: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.166.0
+    mirror: thirdparty/opentelemetry-collector-contrib
+    digest: sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    supportEnd: unknown
+    owner: OpenTelemetry project
+    validatedIn:
+      - tier-0
+      - tier-a
   # Support end: https://www.debian.org/releases/bookworm/
   - name: Python 3.12 slim base image on Debian 12
     version: 3.12-slim-bookworm
@@ -823,6 +855,18 @@ models:
     validatedIn:
       - tier-a
 azureLocal:
+  - name: Jumpstart LocalBox
+    version: 7d50a3e0f50800527909a725b3dcda5d1217178f
+    source: https://github.com/microsoft/azure_arc/tree/7d50a3e0f50800527909a725b3dcda5d1217178f/azure_jumpstart_localbox
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
+  - name: Azure Local nested instance image
+    version: '2608'
+    source: https://azlocalvhds.blob.core.windows.net/images/AzLocal2608.vhdx
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
   - name: avm/res/azure-stack-hci/logical-network
     version: 0.3.1
     source: br/public:avm/res/azure-stack-hci/logical-network:0.3.1
@@ -852,19 +896,29 @@ azureLocal:
     validatedIn:
       - tier-b
   - name: AKS on Azure Local Kubernetes
-    version: 1.34.4
-    source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/aks-whats-new-local
+    version: 1.33.5
+    source: https://learn.microsoft.com/azure/aks-hybrid-edge/supported-kubernetes-versions
     supportEnd: unknown
     owner: Microsoft
-    validatedIn:
-      - tier-b
+    validatedIn: []
   - name: Azure Arc MetalLB extension
     version: 1.0.0
     source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli
     supportEnd: unknown
     owner: Microsoft
-    validatedIn:
-      - tier-b
+    validatedIn: []
+  - name: Azure Arc networking extension
+    version: 1.0.0
+    source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
+  - name: WindowsAgent.SqlServer extension
+    version: 1.1.3518.465
+    source: https://learn.microsoft.com/sql/sql-server/azure-arc/release-notes
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
   - name: SQL Server 2025 on Windows Server 2025 (WindowsAgent.SqlServer)
     version: 2025
     source: https://learn.microsoft.com/sql/sql-server/azure-arc/connect-already-enabled

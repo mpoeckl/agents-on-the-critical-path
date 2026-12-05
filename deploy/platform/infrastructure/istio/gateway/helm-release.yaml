@@ -2,12 +2,14 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: istio-ingressgateway
-  namespace: istio-ingress
+  namespace: flux-system
 spec:
+  releaseName: istio-ingressgateway
+  targetNamespace: istio-ingress
+  storageNamespace: istio-ingress
   interval: 10m
   dependsOn:
     - name: istiod
-      namespace: istio-system
   chartRef:
     kind: OCIRepository
     name: istio-gateway

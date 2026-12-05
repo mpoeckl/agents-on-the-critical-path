@@ -1,0 +1,129 @@
+# Tier B nested Azure Local
+
+This layer creates one LocalBox host VM and the Azure resources it needs to
+build a two-node Azure Local instance inside Hyper-V. Tier B is the
+costlier, on-demand check described in
+[test environment section 12.4](../../docs/12-test-environment.md#124-recommended-strategy-test-tiers).
+It exercises the `azure-local` adapter against Azure Local instead of using
+the cloud site as a substitute.
+
+## Prerequisites
+
+The subscription owner must run
+[`scripts/bootstrap-tier-b.sh`](../../scripts/bootstrap-tier-b.sh) once after
+the test subscription bootstrap. This registers every resource provider that
+the Tier B commands check and writes the Azure Local resource provider and
+Kubernetes runtime object IDs to the test resource group tags. The Tier B
+commands require both tags and do not query the tenant directory.
+
+The host VM uses a system-assigned identity with Contributor, Azure Stack HCI
+Administrator, Reader, Key Vault Data Access Administrator, Key Vault Secrets
+Officer, Key Vault Contributor, Storage Account Contributor, Azure Connected
+Machine Onboarding and Azure Connected Machine Resource Administrator at
+resource-group scope. These rights are scoped to this test resource group.
+Owner is deliberately not granted. Owner would allow the VM identity to assign
+arbitrary roles, which is not required by the deployment.
+
+## Network and region
+
+The host has outbound connectivity through a NAT gateway and no inbound public
+IP address or allow rule. The Tier B virtual network peers with the platform
+virtual network. The nested domain controller uses the platform DNS resolver,
+which also resolves private endpoint names used by the later adapter
+deployment.
+
+The host and its network use the resource group's region. The Azure Local
+instance registers in one of LocalBox's supported instance regions. The
+default is `westeurope`.
+
+## Run lifecycle
+
+Only one Tier B run can exist in the resource group at a time because LocalBox
+uses fixed Azure Local resource names.
+
+1. `/azure tier-b-up <run> [<instance region>]` deploys the host and waits for
+   its bootstrap extension to succeed, then removes the extension. The command
+   deadline is 60 minutes.
+   The nested build then takes about five to six hours.
+2. `/azure tier-b-status <run>` reports the allowlisted progress and state
+   fields without exposing logs or credentials. Its deadline is 15 minutes.
+3. `/azure tier-b-down <run>` removes the LocalBox resources, the host stack
+   and role assignments for the LocalBox principals, then disables the
+   temporary password secret. Its deadline is 60 minutes.
+
+After the host deployment succeeds, `/azure tier-b-site-up <run> <release
+version>` requires a deployed host, succeeded platform and cloud-zone stacks,
+an existing release, and a platform vault that allows template deployment. It
+checks the release and the pinned Kubernetes and extension versions before
+making Azure changes. The adapter runs in resumable stages:
+
+1. Create the logical network, connected cluster, load balancer and SQL VM
+   with `configureCluster` set to `false`.
+2. Connect to the cluster through Azure Arc, stage the operator CA and
+   workload secrets, and retain the generated SQL administrator password only
+   as a short-lived Key Vault secret.
+3. Apply the shared cluster configuration with `configureCluster` set to
+   `true` and `releasesSuspended` set to `true`. The command finishes only when
+   the site stack has succeeded, the cluster is connected, the SQL VM and its
+   Arc machine are ready, and the `platform` Flux configuration is
+   `Compliant`.
+
+The command deliberately stops before applying the workload releases. The
+Tier B gateway uses workload identity because the test pipeline cannot register
+an application; the adapter enables the OIDC issuer and workload identity when
+the cluster is created. This AKS enabled by Azure Arc feature is in preview, so
+this test does not exercise the default certificate credential.
+The command stops before its 120-minute workflow limit, with a 110-minute
+internal deadline, and prints a continuation command when there is not enough
+time to finish.
+
+The nested network follows LocalBox's AKS configuration: switch
+`ConvergedSwitch(compute_management)`, VLAN 110, prefix `10.10.0.0/24`,
+gateway `10.10.0.1`, DNS `192.168.1.254`, node pool `10.10.0.101` to
+`10.10.0.199` and control plane `10.10.0.5`. SQL uses `10.10.0.15` in its
+own logical-network pool entry; the MetalLB range is `10.10.0.20` to
+`10.10.0.29`. The SQL and MetalLB addresses are outside the node pool and
+inside LocalBox's unused VIP range. The SQL address has its own single-address
+pool entry because Azure Local assigns static VM addresses from the logical
+network's IP pools. The documented exception for DNS and gateway addresses on
+Azure Local 2607 does not apply to the SQL address
+([logical network guidance](https://learn.microsoft.com/en-us/azure/azure-local/manage/create-logical-networks?view=azloc-2607)).
+
+Use `/azure tier-b-status <run>` to inspect host and site progress.
+`/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
+run-specific registry token and temporary SQL administrator secret, while
+retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
+removes the site first when it is still present.
+
+Every run must end with `/azure tier-b-down <run>`. The indicative cost is
+about USD 29 to 40 for an eight to ten hour run, for the host VM only.
+
+The host carries no governance exemption tags: with both `CostControl` and
+`SecurityControl` set to `Ignore` on the host VM, the pinned scripts write
+these tags to every Key Vault, storage account and managed disk in the resource
+group.
+
+## Risks
+
+Jumpstart LocalBox is in maintenance mode. LocalBox downloads its Azure Local
+disk images from hosted storage, which has failed intermittently
+([upstream issue 3580](https://github.com/microsoft/azure_arc/issues/3580)).
+Virtual deployments are for evaluation and education, not production, and
+are not supported for production use.
+
+## Attribution
+
+This template follows the pinned
+[LocalBox source](https://github.com/microsoft/azure_arc/tree/7d50a3e0f50800527909a725b3dcda5d1217178f/azure_jumpstart_localbox)
+where its VM, disk and bootstrap configuration applies. LocalBox's upstream
+scripts are fetched from that commit at deployment time and are not copied
+into this repository.
+
+LocalBox is part of `microsoft/azure_arc`, Copyright (c) Microsoft
+Corporation. All rights reserved. It is distributed under the MIT License.
+See the upstream
+[LICENSE](https://github.com/microsoft/azure_arc/blob/7d50a3e0f50800527909a725b3dcda5d1217178f/LICENSE).
+
+---
+
+Reviewed and curated with the help of AI.

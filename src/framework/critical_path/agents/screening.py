@@ -98,18 +98,27 @@ class PromptShieldsClient:
             if response.status_code != 200:
                 raise ValueError
             response_body = response.json()
-            user_analysis = response_body["userPromptAnalysis"]
-            documents_analysis = response_body["documentsAnalysis"]
+            if not isinstance(response_body, dict):
+                raise ValueError
+            documents_analysis = response_body.get("documentsAnalysis")
             if (
-                not isinstance(user_analysis, dict)
-                or not isinstance(user_analysis.get("attackDetected"), bool)
-                or not isinstance(documents_analysis, list)
+                not isinstance(documents_analysis, list)
                 or len(documents_analysis) != 1
                 or not isinstance(documents_analysis[0], dict)
                 or not isinstance(documents_analysis[0].get("attackDetected"), bool)
             ):
                 raise ValueError
-            detected = user_analysis["attackDetected"] or documents_analysis[0]["attackDetected"]
+            # The message is sent as a document with an empty user prompt. The service may omit
+            # the user prompt analysis for an empty prompt; an analysis it returns must be valid.
+            user_analysis = response_body.get("userPromptAnalysis")
+            user_detected = False
+            if user_analysis is not None:
+                if not isinstance(user_analysis, dict) or not isinstance(
+                    user_analysis.get("attackDetected"), bool
+                ):
+                    raise ValueError
+                user_detected = user_analysis["attackDetected"]
+            detected = user_detected or documents_analysis[0]["attackDetected"]
 
         if detected is None:
             raise ContentFreeError(_SCREENING_UNAVAILABLE)

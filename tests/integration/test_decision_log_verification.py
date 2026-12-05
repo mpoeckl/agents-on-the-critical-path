@@ -17,6 +17,7 @@ from critical_path.decision_log.digests import FileDigestStore, generate_digest
 from critical_path.decision_log.export import Ed25519Signer, export_bundle, verify_bundle
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.verification import latest_result, store_result, verify
+from critical_path.decision_log.verification_job import run
 from critical_path.decision_log.writer import AuditWriter
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -58,6 +59,40 @@ def _store_latest_digest(
     store = FileDigestStore(directory)
     store.put(generate_digest(connection.cursor()))
     return store
+
+
+def test_verification_job_stores_results_and_detects_changed_digest(
+    verifier_sql_connection: mssql_python.Connection,
+    decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    tmp_path: Path,
+) -> None:
+    clock = ManualClock(datetime(2026, 11, 30, tzinfo=UTC))
+    store = FileDigestStore(tmp_path)
+    cursor = verifier_sql_connection.cursor()
+    result, count = run(cursor, store, clock)
+    assert result.passed and count == 1
+    service = decision_service_sql_connections()
+    assert latest_result(service.cursor()) == result
+
+    workflow = unit_sql_connections["workflow-host"]()
+    _append(
+        workflow.cursor(),
+        AuditWriter(clock),
+        unit="workflow-host",
+        event_type="case.opened",
+        case_id=new_id("case"),
+    )
+    workflow.commit()
+    result, count = run(cursor, store, clock)
+    assert result.passed and count == 2
+    assert latest_result(service.cursor()) == result
+
+    digest_file = next(tmp_path.glob("*.json"))
+    digest_file.write_text("{}", encoding="utf-8")
+    result, _ = run(cursor, store, clock)
+    assert not result.passed
+    assert latest_result(service.cursor()) == result
 
 
 def test_digest_and_verifier_check_chains_and_writer_rights(

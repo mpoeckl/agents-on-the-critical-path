@@ -63,6 +63,46 @@ def kustomize() -> str:
     return require_tool("kustomize")
 
 
+def test_incident_drill_cronjob_is_suspended_and_uses_test_identity(kustomize: str) -> None:
+    resources = _render(kustomize, OVERLAY)
+    cron = next(
+        item
+        for item in resources
+        if item["kind"] == "CronJob" and item["metadata"]["name"] == "tier-a-incident-drill"
+    )
+    assert cron["spec"]["suspend"] is True
+    assert cron["spec"]["concurrencyPolicy"] == "Forbid"
+    job = cron["spec"]["jobTemplate"]["spec"]
+    assert job["activeDeadlineSeconds"] == 2100
+    assert job["backoffLimit"] == 0
+    pod = job["template"]["spec"]
+    assert pod["serviceAccountName"] == "tier-a-tests"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    container = pod["containers"][0]
+    assert container["command"] == ["python", "-m", "tier_a.incident_drill"]
+    assert container["image"] == "${SITE_REGISTRY}/tier-a-tests"
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    environment = {entry["name"]: entry["value"] for entry in container["env"]}
+    assert {
+        "SITE_TEST_RUN",
+        "INCIDENT_DRILL_STARTED_AT",
+        "INCIDENT_DRILL_DECISION_TYPE",
+        "INCIDENT_DRILL_CASE_ID",
+        "INCIDENT_DRILL_DECISION_ID",
+        "INCIDENT_DRILL_HOLD_ID",
+        "INCIDENT_DRILL_SWITCH_AGENTSTEP",
+        "INCIDENT_DRILL_SWITCH_R3",
+        "INCIDENT_DRILL_SWITCH_INTAKE",
+        "INCIDENT_DRILL_SWITCH_SUSPENDED",
+        "INCIDENT_DRILL_UNIT",
+        "INCIDENT_DRILL_CLEARANCE",
+    } <= set(environment)
+    assert environment["INCIDENT_DRILL_DECISION_TYPE"] == "hello-decision"
+    assert environment["INCIDENT_DRILL_UNIT"] == "sample"
+    assert environment["INCIDENT_DRILL_CLEARANCE"] == "DC2"
+
+
 def _model_audience(path: Path) -> str:
     deployment = yaml.safe_load(path.read_text(encoding="utf-8"))
     volumes = deployment["spec"]["template"]["spec"]["volumes"]
@@ -87,6 +127,22 @@ def _permission_matrix(path: Path) -> dict[str, Any]:
             assert isinstance(matrix, dict)
             return matrix
     raise AssertionError(f"Permission matrix not found in {path}")
+
+
+def test_tier_a_image_includes_evaluation_runner_and_gate_reports() -> None:
+    dockerfile = (ROOT / "tests/tier_a/Dockerfile").read_text(encoding="utf-8")
+    assert (
+        "uv sync --locked --no-dev --no-editable --package decision-service "
+        "--package evaluation-runner"
+    ) in dockerfile
+    for report in (
+        "hello-v1.hello-explorer.report.json",
+        "hello-v1.rules-only.report.json",
+    ):
+        assert (
+            f"COPY samples/hello-world/evaluation/{report} "
+            f"/app/samples/hello-world/evaluation/{report}"
+        ) in dockerfile
 
 
 def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
@@ -157,6 +213,86 @@ def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
     assert settings["MODEL_TOKEN_FILE"] == "/var/run/secrets/tokens/model/token"  # noqa: S105
     assert settings["MODEL_CA_FILE"] == "/var/run/trust/ca.crt"
     assert settings["TIER_A_SERVICE_TOKEN_DIR"] == "/var/run/secrets/tokens"  # noqa: S105
+
+
+def test_tier_a_e2e_and_committer_templates_mount_test_signing_keys(kustomize: str) -> None:
+    resources = _render(kustomize, OVERLAY)
+    jobs = {item["metadata"]["name"]: item for item in resources}
+    commit_pod = jobs["sample-commit"]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    commit_init = next(
+        item for item in commit_pod["initContainers"] if item["name"] == "committer-token"
+    )
+    assert commit_init["args"] == [
+        "--role",
+        "HelloCommitter",
+        "--unit",
+        "sample",
+        "--clearance",
+        "DC1",
+        "--out",
+        "/var/run/secrets/tokens/committer/token",
+    ]
+    commit_secret = next(
+        item for item in commit_pod["volumes"] if item["name"] == "user-token-signing"
+    )
+    assert commit_secret["secret"]["secretName"] == "tier-a-user-token-signing"
+    assert commit_secret["secret"]["optional"] is True
+
+    e2e = jobs["tier-a-e2e"]
+    assert e2e["spec"]["suspend"] is True
+    pod = e2e["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["containers"][0]["command"] == ["python", "-m", "tier_a.e2e"]
+    assert "initContainers" not in pod
+    assert "TIER_A_REQUESTER_TOKEN_FILE" not in {
+        item["name"] for item in pod["containers"][0]["env"]
+    }
+    assert not any(item["name"] == "requester-token" for item in pod["volumes"])
+    token_secret = next(item for item in pod["volumes"] if item["name"] == "user-token-signing")
+    assert token_secret["secret"]["secretName"] == "tier-a-user-token-signing"
+    assert token_secret["secret"]["optional"] is True
+    assert pod["containers"][0]["resources"]["limits"]
+
+
+def test_link_loss_template_is_suspended_and_uses_optional_test_keys(kustomize: str) -> None:
+    resources = _render(kustomize, OVERLAY)
+    job = next(item for item in resources if item["metadata"]["name"] == "tier-a-link-loss")
+    assert job["kind"] == "CronJob"
+    assert job["spec"]["suspend"] is True
+    assert job["spec"]["concurrencyPolicy"] == "Forbid"
+    spec = job["spec"]["jobTemplate"]["spec"]
+    assert spec["backoffLimit"] == 0
+    assert spec["activeDeadlineSeconds"] == 4500
+    assert spec["ttlSecondsAfterFinished"] == 3600
+    pod = spec["template"]["spec"]
+    assert pod["restartPolicy"] == "Never"
+    assert pod["serviceAccountName"] == "tier-a-tests"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    container = pod["containers"][0]
+    assert container["image"] == "${SITE_REGISTRY}/tier-a-tests"
+    assert container["command"] == ["python", "-m", "tier_a.link_loss"]
+    assert container["resources"]["requests"]
+    assert container["resources"]["limits"]
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    env = {item["name"]: item.get("value") for item in container["env"]}
+    assert {
+        "SITE_TEST_RUN": "",
+        "LINK_LOSS_STARTED_AT": "",
+        "LINK_LOSS_CLOSED_AT": "",
+        "LINK_LOSS_DECISION_TYPE": "hello-decision",
+        "LINK_LOSS_DECISION_ID": "",
+        "LINK_LOSS_HOLD_SECONDS": "300",
+        "LINK_LOSS_UNIT": "sample",
+        "LINK_LOSS_CLEARANCE": "DC2",
+        "LINK_LOSS_RESTORE_BUDGET": "",
+    }.items() <= env.items()
+    secret = next(item for item in pod["volumes"] if item["name"] == "user-token-signing")
+    assert secret["secret"]["secretName"] == "tier-a-user-token-signing"
+    assert secret["secret"]["optional"] is True
+    mount = next(item for item in container["volumeMounts"] if item["name"] == "user-token-signing")
+    assert mount["readOnly"] is True
+    assert mount["mountPath"] == env["TIER_A_USER_TOKEN_KEY_DIR"]
 
 
 def test_tier_a_service_token_identities_have_no_permissions() -> None:
@@ -282,6 +418,23 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                 print(os.environ["AZ_RELEASE_CONFIGURATIONS"])
             elif args[:3] == ["k8s-configuration", "flux", "show"]:
                 print(json.dumps({"complianceState": os.environ.get("AZ_FLUX_STATE", "Compliant")}))
+            elif args[:3] == ["rest", "--method", "get"]:
+                url = args[args.index("--url") + 1]
+                if url.endswith("/extensions/azuremonitor-containers?api-version=2025-03-01"):
+                    print(json.dumps({"properties": {
+                        "provisioningState": "Succeeded",
+                        "currentVersion": "3.9.1",
+                        "configurationSettings": {"amalogs.useAADAuth": "true"},
+                        "statuses": [{"code": "Healthy", "level": "Information",
+                                      "message": "message-canary"}],
+                    }}))
+                else:
+                    print(json.dumps({"value": [{
+                        "name": "ContainerInsightsExtension",
+                        "properties": {"dataCollectionRuleId": (
+                            "/subscriptions/sub/resourceGroups/rg-site/providers/"
+                            "Microsoft.Insights/dataCollectionRules/container-insights")},
+                    }]}))
             elif args[:2] == ["rest", "--method"]:
                 body_path = Path(args[args.index("--body") + 1].removeprefix("@"))
                 request = json.loads(body_path.read_text(encoding="utf-8"))
@@ -295,6 +448,10 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                         "path": str(body_path),
                     }) + "\\n")
                 query = request["query"]
+                if "KubePodInventory" in query:
+                    rows = json.loads(os.environ.get("AZ_WORKSPACE_ROWS", "[]"))
+                    print(json.dumps({"tables": [{"rows": rows}]}))
+                    raise SystemExit(0)
                 test_run = re.search(r"t[0-9a-f]{6}", query).group()
                 records = json.loads(os.environ["AZ_RESULT_RECORDS"])
                 rows = []
@@ -302,8 +459,14 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                     record["run"] = test_run
                     rows.append([json.dumps(record, separators=(",", ":"))])
                 print(json.dumps({"tables": [{"rows": rows}]}))
-            elif args[:3] == ["connectedk8s", "show", ""]:
-                print("Connected")
+            elif args[:2] == ["connectedk8s", "show"]:
+                print(
+                    "/subscriptions/sub/resourceGroups/rg-site/providers/"
+                    "Microsoft.Kubernetes/connectedClusters/arc-cp-r1a2b3c"
+                )
+            elif args[:3] == ["vm", "run-command", "invoke"]:
+                message = "Enable succeeded: \\n[stdout]\\nnode lines\\n[stderr]\\n"
+                print(json.dumps({"value": [{"message": message}]}))
             elif args[:3] == ["stack", "group", "create"]:
                 pass
             else:
@@ -401,6 +564,7 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
     )
     result = _run_command(environment, SITE_RUN)
     assert result.returncode == expected_status, result.stdout + result.stderr
+    assert f"Tier A test configuration: {job_state.lower()}" in result.stdout
     assert "| Check | Outcome | Code |" in result.stdout
     assert f"Passed: {summary[0]}  Failed: {summary[1]}" in result.stdout
     assert not re.search(r"\bt[0-9a-f]{6}\b", result.stdout)
@@ -448,6 +612,71 @@ def test_tier_a_test_applies_waits_collects_and_removes_configuration(
         "releasePublicKey": "release-public-key",
     }
     assert release_configurations[1] == release_configurations[0]
+
+
+def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    environment["AZ_RESULT_RECORDS"] = "[]"
+    environment["TIER_A_LOG_WAIT_SECONDS"] = "1"
+    environment["CP_WAIT_INTERVAL"] = "1"
+    environment["AZ_WORKSPACE_ROWS"] = json.dumps(
+        [
+            ["Table", "KubePodInventory", "120 records, newest 2026-12-05 11:40"],
+            ["Table, all clusters", "KubeEvents", "7 records"],
+            ["Tier A test pods", "this run", "1 Succeeded"],
+            ["Tier A container log records", "other runs", "3"],
+            ["Unexpected", "row", "value"],
+        ]
+    )
+    result = _run_command(environment, SITE_RUN)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Tier A test configuration: compliant" in result.stdout
+    assert "Timed out waiting for Tier A result logs" in result.stdout
+    assert "Tier A test configuration state: compliant" in result.stdout
+    assert "| Table | KubePodInventory | 120 records, newest 2026-12-05 11:40 |" in result.stdout
+    assert "| Table, all clusters | KubeEvents | 7 records |" in result.stdout
+    assert "| Tier A test pods | this run | 1 Succeeded |" in result.stdout
+    assert "| Tier A container log records | other runs | 3 |" in result.stdout
+    assert "Unexpected" not in result.stdout
+    assert "| extension | azuremonitor-containers | Succeeded, 3.9.1 |" in result.stdout
+    assert "| extension settings | keys | amalogs.useAADAuth |" in result.stdout
+    assert "| extension status | Healthy | Information |" in result.stdout
+    assert "| association | ContainerInsightsExtension | container-insights |" in result.stdout
+    assert "message-canary" not in result.stdout
+    assert "Node states:\nnode lines" in result.stdout
+    assert "Node monitoring:\nnode lines" in result.stdout
+    assert not re.search(r"\bt[0-9a-f]{6}\b", result.stdout)
+
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    assert len(configurations) == 2
+    requests = [
+        json.loads(line)
+        for line in Path(environment["AZ_REST_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    workspace = [r for r in requests if "KubePodInventory" in r["body"]["query"]]
+    assert len(workspace) == 1
+    query = workspace[0]["body"]["query"]
+    assert "union isfuzzy=true" in query
+    assert "tolower(_ResourceId) == cluster" in query
+    assert "LogMessage" not in query
+
+
+def test_tier_a_test_can_retain_configuration_for_parent_flow(
+    tier_command_environment: dict[str, str],
+) -> None:
+    environment = tier_command_environment
+    environment["TIER_A_TEST_KEEP_CONFIGURATION"] = "true"
+    environment["TIER_A_TEST_RUN"] = "t1a2b3c"
+    result = _run_command(environment, SITE_RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    configurations = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    assert len(configurations) == 1
+    variables = json.loads(Path(environment["BICEP_LOG"]).read_text(encoding="utf-8"))
+    assert variables["tier-a-tests"]["SITE_TEST_RUN"] == "t1a2b3c"
 
 
 def test_tier_a_test_command_has_no_direct_azure_resources_or_domain_behavior() -> None:

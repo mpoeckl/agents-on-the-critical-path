@@ -38,6 +38,8 @@ leaves behind.
 | `/azure extension-versions <extension> [<extension> ...] \| --site <run>` | Lists published Azure CLI extension versions and package digests for the bill of materials; a name with dots, such as `microsoft.flux`, is a cluster extension type, listed with its versions on the stable release train in the region; `--site <run>` lists the extensions installed on the site's connected cluster with their pinned and installed versions. | No | |
 | `/azure file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
 | `/azure image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
+| `/azure incident-drill <run>` | Records a synthetic near miss, contains the agent step, preserves the case, gates reinstatement and cleans up the test run. | Yes | 100 |
+| `/azure link-loss-check <run>` | Verifies that local work continues during exchange link loss and delivery resumes without duplicates after restoration. | Yes | 120 |
 | `/azure mirror-images` | Imports pinned site images and charts into the private platform registry. | Yes | 90 |
 | `/azure partner-path-logs [<hours>]` | Lists the partner path records of Application Gateway, its firewall and API Management from the platform workspace, without content, by default of the last two hours. | No | 10 |
 | `/azure platform-down` | Removes the platform layer after dependent stacks have been removed. | Yes | |
@@ -45,17 +47,24 @@ leaves behind.
 | `/azure platform-whatif [fidelity]` | Previews platform changes and removes its temporary what-if stack. | Yes | |
 | `/azure providers` | Lists registration state for resource providers used by test deployments. | No | |
 | `/azure registry-check` | Checks that only the build machine can reach the private registry. | Yes | 20 |
-| `/azure release-admission-check <run>` | Verifies that admission refuses another unit's image and that a workload release cannot change an admission policy, then restores the release configuration. | Yes | 50 |
+| `/azure release-admission-check <run>` | Verifies that admission refuses another unit's image and that a workload release cannot change an admission policy, then restores the release configuration. | Yes | 70 |
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
+| `/azure site-diagnostics <run>` | Reports the stack and connection state, the compliance of every Flux configuration, the Azure state of the monitoring extension and the node diagnostics of an existing cloud-site run, without changing it. | No | 20 |
 | `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
 | `/azure site-isolation-check <run>` | Checks that the cloud site's network security group drops connections from the cloud zone. | Yes | 15 |
-| `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 55 |
+| `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 80 |
 | `/azure site-whatif <lean\|fidelity\|gpu>` | Summarises cloud-site changes without deploying them. | No | 55 |
 | `/azure soft-deleted [purge]` | Lists matching soft-deleted resources, or purges them when requested and permitted. | Yes | 30 |
 | `/azure status` | Lists test environment stacks, runs, machines, gateways, unmanaged and soft-deleted resources. | No | |
 | `/azure sweep [--all]` | Removes stale or abandoned cloud-site runs. | Yes | |
 | `/azure tier-a-run <version>` | Deploys, tests and removes a Tier A run in one job. | Yes | 110 |
-| `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results. | Yes | 30 |
+| `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results; when the job or its results do not arrive in time, prints the Flux configuration states, the Container insights records of the site in the platform workspace, the Azure state of the monitoring extension and the node diagnostics. | Yes | 30 |
+| `/azure tier-a-e2e <run>` | Runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. | Yes | 120 |
+| `/azure tier-b-down <run>` | Removes the LocalBox deployment resources and host stack, then disables the password secret. | Yes | 60 |
+| `/azure tier-b-site-down <run>` | Removes the Azure Local site stack, SQL image import disk, run-specific registry token and temporary SQL administrator secret; retains the reusable SQL gallery image. | Yes | 60 |
+| `/azure tier-b-status <run>` | Reports the LocalBox deployment progress and host state without exposing logs or credentials. | No | 15 |
+| `/azure tier-b-site-up <run> <release version>` | Checks prerequisites and pinned versions, stages the Azure Local site and operator secrets, then waits for a succeeded stack, connected cluster and SQL VM, and platform Flux compliance; stops before applying workload releases. | Yes | 110 |
+| `/azure tier-b-up <run> [<instance region>]` | Creates the nested Azure Local host, waits for its bootstrap extension and removes the extension. | Yes | 60 |
 | `/azure vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
 
 `soft-deleted purge` requires subscription-scope purge rights. If the pipeline
@@ -67,6 +76,7 @@ prefixes and required rights are described in the [infrastructure guide](../infr
 | Script | Purpose |
 | --- | --- |
 | `bootstrap-test-subscription.sh` | One-time setup of a test subscription by its owner: resource providers, one resource group for all test resources, and a managed identity that only workflows on the main branch can use, with rights limited to that resource group (plus Reader on the subscription for quota checks); sets the repository variables of the test environment and moves workflows staged in `scripts/setup/workflows`, if present, into `.github/workflows`. The identity lives in the test resource group: cleanup commands select resources by stack and tag and never by resource group. The deployment commands assign the identity the Azure Deployment Stack Owner and Resource Policy Contributor roles on the group through its right to assign roles |
+| `bootstrap-tier-b.sh` | One-time setup of the Tier B prerequisites by the subscription owner: registers the resource providers of the nested Azure Local deployment and of AKS on Azure Local, including the load balancer extension, and stores the object IDs of the Azure Local and Kubernetes runtime service principals, which the test identity cannot read from the directory, as tags of the test resource group |
 | `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |

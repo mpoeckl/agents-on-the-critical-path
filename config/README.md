@@ -10,7 +10,7 @@ Configuration as code: every artefact here is versioned, reviewed and released t
 | `rule-sets/` | Rule set metadata and parameters | Owning business function |
 | `decision-types/` | Decision type configuration: approvers, validity, hand-off, read-back with its deadline, limits with their scopes, switches | Use-case owner |
 | `workflows/` | Workflow definitions: trigger, validation, context tools, candidate provider, optional agent, rule sets with their ranking objective, decision type and optional non-binding action | Use-case owner, design authority |
-| `telemetry/` | Allowlist of telemetry fields and value formats | Security |
+| `telemetry/` | Allowlist of telemetry fields and value formats and generated collector configuration `collector.yaml` | Security |
 
 Configuration never contains secrets, real data or expected results of evaluations.
 The model-role files select a model by role, while `models/register.yaml` records

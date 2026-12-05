@@ -331,6 +331,17 @@ sign_images() {
   done <"$third_party_file"
 }
 
+# Signs an OCI artefact of the cluster configuration twice with the same key: a classic
+# signature and a Sigstore bundle, both without a transparency log entry. The Flux version
+# of the cluster extension reported no matching signature for classic signatures alone.
+sign_artifact() {
+  local key="$1" reference="$2"
+  cosign sign --yes --use-signing-config=false --new-bundle-format=false \
+    --tlog-upload=false --key "$key" "$reference" || return 1
+  cosign sign --yes --use-signing-config=false --tlog-upload=false \
+    --key "$key" "$reference"
+}
+
 platform_artifact() {
   mkdir -p "$platform_source" "$platform_dir" || return 1
   cp -R "$repository/deploy/platform/." "$platform_source" || return 1
@@ -383,9 +394,7 @@ YAML
   descriptor="$(oras manifest fetch --descriptor "$reference")" || return 1
   digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$descriptor")" ||
     return 1
-  cosign sign --yes --use-signing-config=false --new-bundle-format=false \
-    --tlog-upload=false --key "$platform_key_uri" \
-    "$registry/releases/platform@$digest" || return 1
+  sign_artifact "$platform_key_uri" "$registry/releases/platform@$digest" || return 1
   printf '%s\n' "$digest" >"$work/platform.digest" || return 1
 }
 
@@ -396,9 +405,7 @@ publish_release() {
   descriptor="$(oras manifest fetch --descriptor "$reference")" || return 1
   digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$descriptor")" ||
     return 1
-  cosign sign --yes --use-signing-config=false --new-bundle-format=false \
-    --tlog-upload=false --key "$release_key_uri" \
-    "$registry/releases/local-zone@$digest" || return 1
+  sign_artifact "$release_key_uri" "$registry/releases/local-zone@$digest" || return 1
   printf '%s\n' "$digest" >"$work/release.digest" || return 1
 }
 
@@ -428,8 +435,7 @@ PY
   chmod 700 "$key_dir" || return 1
   if ! COSIGN_PASSWORD='' cosign generate-key-pair --output-key-prefix "$key_dir/cosign"; then
     status=1
-  elif ! COSIGN_PASSWORD='' cosign sign --yes --use-signing-config=false --new-bundle-format=false \
-    --tlog-upload=false --key "$key_dir/cosign.key" \
+  elif ! COSIGN_PASSWORD='' sign_artifact "$key_dir/cosign.key" \
     "$registry/releases/local-zone@$digest"; then
     status=1
   fi
@@ -524,16 +530,16 @@ with open(policies_path, encoding="utf-8") as source:
     documents = source.read().split("---")
 policy = [
     document for document in documents
-    if "kind: ClusterPolicy" in document and "name: restrict-unit-images" in document
+    if "kind: ValidatingPolicy" in document and "name: restrict-unit-images" in document
 ]
 if len(policy) != 1:
     raise SystemExit(1)
 document = policy[0]
-needle = "validationFailureAction: Enforce"
+needle = "validationActions: [Deny]"
 if document.count(needle) != 1:
     raise SystemExit(1)
 with open(policy_path, "w", encoding="utf-8") as output:
-    output.write("---\n" + document.replace(needle, "validationFailureAction: Audit"))
+    output.write("---\n" + document.replace(needle, "validationActions: [Audit]"))
 with open(kustomization_path, encoding="utf-8") as source:
     kustomization = source.read()
 needle = "resources:\n- resources.yaml\n"
@@ -554,9 +560,7 @@ publish_admission_probe() {
   descriptor="$(oras manifest fetch --descriptor "$reference")" || return 1
   digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$descriptor")" ||
     return 1
-  cosign sign --yes --use-signing-config=false --new-bundle-format=false \
-    --tlog-upload=false --key "$release_key_uri" \
-    "$registry/releases/local-zone@$digest" || return 1
+  sign_artifact "$release_key_uri" "$registry/releases/local-zone@$digest" || return 1
   printf '%s\n' "$digest" >"$digest_file" || return 1
   printf '%s\n' "$tag" >"$work/admission-$artifact.tag" || return 1
 }

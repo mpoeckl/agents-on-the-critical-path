@@ -22,7 +22,7 @@ spec:
       imagePullSecrets:
         - name: registry-pull
       nodeSelector:
-        ${SITE_NODE_POOL_LABELS_GPU_KEY}: ${SITE_NODE_POOL_LABELS_GPU_VALUE}
+        ${SITE_NODE_POOL_LABELS_GPU_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_GPU_VALUE}${SITE_QUOTE}
       tolerations:
         - key: nvidia.com/gpu
           operator: Equal
@@ -43,11 +43,11 @@ spec:
             - /config/fetch.py
           env:
             - name: HTTPS_PROXY
-              value: "${SITE_EGRESS_PROXY}"
+              value: ${SITE_QUOTE}${SITE_EGRESS_PROXY}${SITE_QUOTE}
             - name: HTTP_PROXY
-              value: "${SITE_EGRESS_PROXY}"
+              value: ${SITE_QUOTE}${SITE_EGRESS_PROXY}${SITE_QUOTE}
             - name: NO_PROXY
-              value: "${SITE_EGRESS_NO_PROXY}"
+              value: ${SITE_QUOTE}${SITE_EGRESS_NO_PROXY}${SITE_QUOTE}
           resources:
             requests:
               cpu: 100m

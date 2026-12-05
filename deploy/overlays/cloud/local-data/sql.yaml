@@ -47,7 +47,7 @@ spec:
       imagePullSecrets:
       - name: registry-pull
       nodeSelector:
-        ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: ${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}
+        ${SITE_NODE_POOL_LABELS_SYSTEM_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}${SITE_QUOTE}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -84,6 +84,11 @@ spec:
           capabilities:
             drop:
             - ALL
+            # The sqlservr binary carries the file capability cap_net_bind_service, so it can
+            # only start when the container keeps NET_BIND_SERVICE in its bounding set; the
+            # restricted Pod Security Standard permits exactly this addition.
+            add:
+            - NET_BIND_SERVICE
         startupProbe:
           tcpSocket:
             port: sql

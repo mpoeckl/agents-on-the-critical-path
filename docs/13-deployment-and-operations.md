@@ -67,6 +67,8 @@ The shared layers use only capabilities that are generally available on AKS on A
 | Foundry Local | Inference generally available; agent features and portal integration in preview | Not a target | Model-serving overlay only; preview features not used |
 | GPU node pools | Generally available for Linux; some GPU models in preview | GPU node in the `gpu` profile | Model-serving overlay only; a GPU model in preview needs the vLLM fallback |
 
+At the first deployment of a site, both adapters create the workload release configurations suspended, wait until the platform configuration is compliant and only then resume them, so that no workload runs before the admission policies and network policies of its namespace exist ([supply chain](09-security.md#97-supply-chain)).
+
 Both adapters are validated as decided in [ADR-0016](adr/ADR-0016-site-adapters.md), at the cadences of [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers).
 
 **Platform bill of materials.** A versioned file, `infra/bom.yaml`, lists every platform component and version that a release is validated with, each with its support end, owner and validating tier ([infrastructure](../infra/README.md)). Upgrades follow a fixed order (Azure Local, AKS, extensions and third-party components, workloads), each step after Tier B; preview capabilities appear only in the capability matrix.
@@ -149,6 +151,7 @@ The behaviour under failures follows from explicit dependencies:
 | Certificate rotation of the gateway identity | Expiry approaching | Platform operations |
 | Key rotation | Key policy | Security operations |
 | GitOps drift | Flux reports drift or failed reconciliation | Platform operations |
+| Unit not ready | Readiness probe fails | Platform operations: the unit's console log names the failing checks (`Readiness failed:`) and, for configuration, the loading step and the error class (`Configuration load failed:`); correct the setting or configuration and deploy it with a new release |
 | Restore and failover tests | Schedule | Platform operations |
 | Retention job and legal holds | Schedule; request of the records manager; every database restore | Records manager |
 | Emergency stop | Security incident or AI-quality incident | Use-case owner or security operations, through the Decision API: agent step off, R3 off, intake paused or decision type suspended |

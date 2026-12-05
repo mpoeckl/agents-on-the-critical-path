@@ -24,7 +24,7 @@ spec:
       imagePullSecrets:
       - name: registry-pull
       nodeSelector:
-        ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_NODE_POOL_LABELS_APP_VALUE}
+        ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_APP_VALUE}${SITE_QUOTE}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -107,8 +107,12 @@ spec:
           value: /var/run/secrets/tokens/model-serving/token
         - name: MODEL_CA_FILE
           value: /var/run/trust/ca-bundle.pem
+        # The model role file of the environment names the endpoint setting of every role, and
+        # the unit loads all roles, so it receives every endpoint, not only the one it calls.
         - name: MODEL_ENDPOINT_REASONING
           value: ${SITE_MODEL_ENDPOINTS_REASONING}
+        - name: MODEL_ENDPOINT_EMBEDDING
+          value: ${SITE_MODEL_ENDPOINTS_EMBEDDING}
         - name: MODEL_ENVIRONMENT
           value: inner-loop
         resources:

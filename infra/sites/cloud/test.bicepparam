@@ -32,12 +32,14 @@ param nodeImage = {
   version: '24.04.202611301'
 }
 param customData = readEnvironmentVariable('CP_CUSTOM_DATA', '')
+param existingNodeNames = json(readEnvironmentVariable('CP_EXISTING_NODE_NAMES', '[]'))
 param identityMode = readEnvironmentVariable('CP_IDENTITY_MODE', 'workload-identity')
 param gatewayPrincipalId = readEnvironmentVariable('CP_GATEWAY_PRINCIPAL_ID', '')
 param gatewayClientId = readEnvironmentVariable('CP_GATEWAY_CLIENT_ID', '')
 param gatewayTenantId = readEnvironmentVariable('CP_GATEWAY_TENANT_ID', '')
 param oidcIssuerUrl = readEnvironmentVariable('CP_OIDC_ISSUER_URL', '')
 param configureCluster = bool(readEnvironmentVariable('CP_CONFIGURE_CLUSTER', 'false'))
+param releasesSuspended = bool(readEnvironmentVariable('CP_RELEASES_SUSPENDED', 'false'))
 param release = json(readEnvironmentVariable('CP_RELEASE_JSON', '{}'))
 param extraNamespaceVariables = json(readEnvironmentVariable('CP_EXTRA_NAMESPACE_VARIABLES', '{}'))
 param releaseArtefactOverrides = json(readEnvironmentVariable('CP_RELEASE_ARTEFACT_OVERRIDES', '{}'))

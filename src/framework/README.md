@@ -26,11 +26,44 @@ in `src/services` adds its folder to `members`.
 ## HTTP services
 
 `critical_path.service.create_app` mounts supplied routers under `/api/v1` and
-provides unauthenticated health and readiness endpoints. Routes must declare
-`require_user`, `require_roles` or `require_service` dependencies as appropriate;
-there is no implicit authorisation for supplied routers. Register each reviewed
-route template and its HTTP span name in `config/telemetry/allowlist.yaml` when
-adding a route, or the telemetry filter replaces or drops them.
+provides unauthenticated health and readiness endpoints. Readiness takes named
+checks and answers ready only when every check passes; when readiness fails, and
+again when the set of failing checks changes, it logs a `Readiness failed:` line
+with the check names and the error class of a check that raised, never an exception
+message. Routes must declare `require_user`, `require_roles` or `require_service`
+dependencies as appropriate; there is no implicit authorisation for supplied
+routers. Register each reviewed route template and its HTTP span name in
+`config/telemetry/allowlist.yaml` when adding a route, or the telemetry filter
+replaces or drops them.
+
+## Telemetry
+
+The collector configuration is generated from the same allowlist as the service
+filter. After changing the allowlist, run:
+
+```bash
+uv run python -m critical_path.telemetry.collector --allowlist config/telemetry/allowlist.yaml --output config/telemetry/collector.yaml
+```
+
+Add `--check` to check the committed file without changing it. Patterns use a
+conservative subset of Python and Go RE2 syntax. The collector removes span links
+because its transform processor cannot filter individual links.
+
+Each zone supplies a second collector configuration. It defines only
+`service.extensions`, extensions, processors and exporters, and the
+`traces/export`, `logs/export` and `metrics/export` pipelines. These pipelines
+receive from `forward/traces-export`, `forward/logs-export` and
+`forward/metrics-export`, respectively. A zone may also configure
+`receivers.otlp.protocols.http.tls`. It must not redefine any other generated
+component. `check_zone_file` checks this contract.
+
+Run `python -m critical_path.telemetry.canary` to probe both the service filter
+and collector. The probe requires `DEPLOYMENT_ENVIRONMENT` to be exactly
+`tier-a` or `inner-loop`; it accepts `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`TELEMETRY_ALLOWLIST_PATH`, `DEPLOYMENT_ZONE`, and optional canary token and run
+identifiers through `CANARY_TOKEN`, `CANARY_LIBRARY_RUN_ID` and
+`CANARY_RAW_RUN_ID`. The token is printed to standard output and error for
+console collection checks. It is generated when `CANARY_TOKEN` is not supplied.
 
 ## Configuration
 
@@ -227,6 +260,24 @@ with the units assigned to its event type. It returns a content-free
 and requires snapshot isolation ([database README](../../db/README.md)).
 `verification.store_result` persists a result and `latest_result` retrieves the
 latest stored result for the Decision API and audit exports.
+
+`python -m critical_path.decision_log.verification_job` generates a digest, stores
+it in `DIGEST_STORE_DIRECTORY`, verifies all stored digests, chains and writers,
+and stores the result using `DATABASE_CONNECTION_STRING` on an autocommit
+connection. It prints one JSON line with `verification`, `passed`, `records`,
+`chains`, `digests` and `failureCodes`, and exits with status 0 only on success.
+If a digest for the same block is already stored, the runner keeps that file when
+all fields except `digest_time` match. SQL Server returns a new `digest_time`
+even for an unchanged block, as described by the
+[digest generation procedure](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sys-sp-generate-database-ledger-digest-transact-sql?view=sql-server-ver17).
+Any other difference is reported as `ledger-digest-conflict`.
+If the database connection cannot be opened, it prints the error code
+`database-unavailable`; other failures that prevent storing a result print
+`verification-unavailable`. Neither output includes database messages or chain
+identifiers. The decision-service CronJob runs this verification hourly. Its
+persistent claim must be backed by write-once storage in an adopted deployment.
+All runs share the claim: the CronJob forbids concurrent scheduled runs, and the
+on-demand run waits up to 300 seconds for an active CronJob job before starting.
 
 `export.export_bundle(cursor, scope, as_of, signer, digest_store, verification)`
 exports one scope, identified by `caseId`, `decisionId`, `actionId` or

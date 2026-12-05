@@ -112,12 +112,17 @@ def test_module_references_are_in_bom() -> None:
 def test_network_and_cluster(template: dict[str, Any]) -> None:
     network = _module_params(template, "logicalNetwork")
     assert network["ipAllocationMethod"] == "Static"
-    assert network["ipPools"][0]["start"] == "[parameters('ipPoolStart')]"
-    assert network["ipPools"][0]["end"] == "[parameters('ipPoolEnd')]"
+    assert network["ipPools"][0] == {
+        "start": "[parameters('sqlIpAddress')]",
+        "end": "[parameters('sqlIpAddress')]",
+    }
+    assert network["ipPools"][1]["start"] == "[parameters('ipPoolStart')]"
+    assert network["ipPools"][1]["end"] == "[parameters('ipPoolEnd')]"
     cluster = _module_params(template, "cluster")
     assert cluster["aadProfile"]["enableAzureRBAC"] is True
-    assert cluster["oidcIssuerProfile"]["enabled"] is False
-    assert cluster["securityProfile"]["workloadIdentity"]["enabled"] is False
+    expected_workload_identity = "[equals(parameters('identityMode'), 'workload-identity')]"
+    assert cluster["oidcIssuerProfile"]["enabled"] == expected_workload_identity
+    assert cluster["securityProfile"]["workloadIdentity"]["enabled"] == expected_workload_identity
     assert cluster["linuxProfile"]["ssh"]["publicKeys"][0]["keyData"] == (
         "[parameters('sshPublicKey')]"
     )
@@ -143,6 +148,22 @@ def test_network_and_cluster(template: dict[str, Any]) -> None:
     )
 
 
+def test_staged_configuration_and_identity_defaults(template: dict[str, Any]) -> None:
+    parameters = template["parameters"]
+    assert parameters["identityMode"]["defaultValue"] == "certificate"
+    assert parameters["identityMode"]["allowedValues"] == ["certificate", "workload-identity"]
+    assert parameters["configureCluster"]["defaultValue"] is True
+    assert parameters["modelServingReleasePath"]["defaultValue"] == "./model-serving"
+    assert parameters["localDataReleasePath"]["defaultValue"] == "./local-data"
+    assert template["resources"]["clusterConfiguration"]["condition"] == (
+        "[parameters('configureCluster')]"
+    )
+    configuration = _module_params(template, "clusterConfiguration")
+    assert configuration["modelServingReleasePath"] == "[parameters('modelServingReleasePath')]"
+    assert configuration["localDataReleasePath"] == "[parameters('localDataReleasePath')]"
+    assert template["variables"]["site"]["identityMode"] == "[parameters('identityMode')]"
+
+
 def test_networking_and_sql(template: dict[str, Any]) -> None:
     network = template["resources"]["arcNetworking"]["properties"]
     assert network["extensionType"] == "microsoft.arcnetworking"
@@ -153,6 +174,7 @@ def test_networking_and_sql(template: dict[str, Any]) -> None:
         "[parameters('k8sRuntimeFpaObjectId')]"
     )
     resources = _resources(template)
+    assert "sqlNetworkInterface" in template["resources"]["cluster"]["dependsOn"]
     lb = next(
         item
         for item in resources
@@ -224,11 +246,16 @@ def test_contract_and_example_variables(
     bicep: str, template: dict[str, Any], example: dict[str, Any]
 ) -> None:
     site = template["variables"]["site"]
-    assert site["identityMode"] == "certificate"
+    assert site["identityMode"] == "[parameters('identityMode')]"
     assert site["gatewayClass"] == "istio"
     assert "controlPlaneIp" in site["apiServerPrefix"] and "/32" in site["apiServerPrefix"]
     assert "sqlHostName" in site["sqlEndpoint"] and ",1433" in site["sqlEndpoint"]
     assert _module_params(template, "clusterConfiguration")["site"] == "[variables('site')]"
+    assert (
+        _module_params(template, "clusterConfiguration")["releasesSuspended"]
+        == "[parameters('releasesSuspended')]"
+    )
+    assert example.get("releasesSuspended", False) is False
     assert set(template["outputs"]) == {
         "clusterResourceId",
         "extensionNames",
@@ -254,7 +281,7 @@ def test_contract_and_example_variables(
             )
         },
         "gatewayClass": "istio",
-        "identityMode": "certificate",
+        "identityMode": example["identityMode"],
         "sqlEndpoint": f"{example['sqlHostName']},1433",
         "sqlServerPrefix": f"{example['sqlIpAddress']}/32",
         "sqlAuthentication": "sql-login",
@@ -281,7 +308,8 @@ def test_contract_and_example_variables(
         name: _resolve_site_expression(expression, evaluated_site)
         for name, expression in expressions.items()
     }
-    assert len(variables) == 29
+    assert len(variables) == 30
+    assert variables["SITE_QUOTE"] == '"'
     assert variables["SITE_EGRESS_PROXY_PREFIX"] == "192.0.2.0/24"
     assert variables["SITE_EGRESS_PROXY_PORT"] == "3128"
     assert variables["SITE_IDENTITY_MODE"] == "certificate"
@@ -291,3 +319,23 @@ def test_contract_and_example_variables(
     assert variables["SITE_MODEL_SERVING_NAMESPACE"] == "foundry-local"
     assert variables["SITE_API_SERVER_PREFIX"] == "192.0.2.10/32"
     assert example["gpuNodeCount"] == 0
+
+
+def test_tier_b_contract_includes_release_namespaces_and_azure_local_storage(
+    bicep: str,
+) -> None:
+    template = _build(bicep, ROOT / "infra/tier-b/site.bicep")
+    resources = template["resources"]
+    entries = resources.values() if isinstance(resources, dict) else resources
+    deployment = next(
+        entry
+        for entry in entries
+        if entry.get("type") == "Microsoft.Resources/deployments"
+        and "storageClass" in entry.get("properties", {}).get("parameters", {})
+    )
+    parameters = deployment["properties"]["parameters"]
+    assert parameters["storageClass"]["value"] == "default"
+    namespaces = parameters["applicationNamespaces"]["value"]
+    assert "model-serving" in namespaces
+    assert "local-data" in namespaces
+    assert "release-check" not in namespaces

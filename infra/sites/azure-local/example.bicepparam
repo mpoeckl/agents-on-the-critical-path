@@ -46,6 +46,8 @@ param nodePoolLabels = {
 }
 param arcNetworkingExtensionVersion = '1.0.0'
 param k8sRuntimeFpaObjectId = '00000000-0000-0000-0000-000000000000'
+param identityMode = 'certificate'
+param configureCluster = true
 param loadBalancerAddresses = [
   '192.0.2.110-192.0.2.119'
 ]
@@ -108,6 +110,9 @@ param releasePublicKey = '''
 MCowBQYDK2VwAyEA89djeA09jFDN5Gii95fIJlHuMDZnOsBG0T/usZX/FRo=
 -----END PUBLIC KEY-----
 '''
+param modelServingReleasePath = './model-serving'
+param localDataReleasePath = './local-data'
+param releasesSuspended = false
 param applicationNamespaces = [
   'decision-service'
   'workflow-host'

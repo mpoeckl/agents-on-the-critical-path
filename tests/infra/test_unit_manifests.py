@@ -128,6 +128,11 @@ CONFIGS = {
 }
 
 
+def _quoted(name: str) -> str:
+    """Return a site value written between two ``SITE_QUOTE`` variables."""
+    return "${SITE_QUOTE}${" + name + "}${SITE_QUOTE}"
+
+
 @pytest.fixture(scope="module")
 def rendered() -> dict[str, list[dict[str, Any]]]:
     kustomize = require_tool("kustomize")
@@ -184,8 +189,63 @@ def _security(pod: dict[str, Any]) -> None:
         assert context["allowPrivilegeEscalation"] is False
         assert context["readOnlyRootFilesystem"] is True
         assert context["capabilities"]["drop"] == ["ALL"]
+        assert set(context["capabilities"].get("add", [])) <= {"NET_BIND_SERVICE"}
         assert not context.get("privileged", False)
         assert set(container["resources"]) == {"requests", "limits"}
+
+
+def test_ledger_verification_job(rendered: dict[str, list[dict[str, Any]]]) -> None:
+    resources = rendered["decision-service"]
+    claim = _object(resources, "PersistentVolumeClaim")
+    assert claim["metadata"]["name"] == "ledger-digests"
+    assert claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+    assert claim["spec"]["storageClassName"] == "${SITE_STORAGE_CLASS}"
+    assert claim["spec"]["resources"]["requests"]["storage"] == "1Gi"
+    cron = _object(resources, "CronJob")["spec"]
+    assert cron["schedule"] == "0 * * * *"
+    assert cron["concurrencyPolicy"] == "Forbid"
+    assert cron["startingDeadlineSeconds"] == 600
+    assert (cron["successfulJobsHistoryLimit"], cron["failedJobsHistoryLimit"]) == (1, 3)
+    job = cron["jobTemplate"]["spec"]
+    assert (job["backoffLimit"], job["activeDeadlineSeconds"], job["ttlSecondsAfterFinished"]) == (
+        0,
+        900,
+        3600,
+    )
+    template = job["template"]
+    assert template["metadata"]["labels"]["critical-path/unit"] == "decision-service"
+    pod = template["spec"]
+    deployment = _object(resources, "Deployment")["spec"]["template"]["spec"]
+    assert pod["serviceAccountName"] == "decision-service"
+    assert pod["nodeSelector"] == deployment["nodeSelector"]
+    _security(pod)
+    container = pod["containers"][0]
+    assert container["command"] == ["python", "-m", "critical_path.decision_log.verification_job"]
+    assert _env(container)["DIGEST_STORE_DIRECTORY"] == "/var/lib/ledger-digests"
+    assert _env(container)["DATABASE_CONNECTION_STRING"] == {
+        "secretKeyRef": {"name": "ledger-verification-database", "key": "connection-string"}
+    }
+    assert all(
+        item["image"] == "${SITE_REGISTRY}/decision-service"
+        for item in pod["initContainers"] + pod["containers"]
+    )
+    quota = next(
+        item["spec"]["hard"]
+        for item in yaml.safe_load_all(
+            (ROOT / "deploy/platform/infrastructure/quotas.yaml").read_text()
+        )
+        if item["metadata"]["namespace"] == "decision-service"
+    )
+
+    def maximum(spec: dict[str, Any], kind: str, field: str) -> float:
+        return max(
+            _quantity(item["resources"][kind][field])
+            for item in spec["initContainers"] + spec["containers"]
+        )
+
+    for kind, field in (("requests", "cpu"), ("requests", "memory"), ("limits", "memory")):
+        total = 2 * maximum(deployment, kind, field) + maximum(pod, kind, field)
+        assert total <= _quantity(quota[f"{kind}.{field}"])
 
 
 def test_units_security_and_quotas(rendered: dict[str, list[dict[str, Any]]]) -> None:
@@ -213,7 +273,7 @@ def test_units_security_and_quotas(rendered: dict[str, list[dict[str, Any]]]) ->
         pod = deployment["spec"]["template"]["spec"]
         assert deployment["spec"]["replicas"] == 1 and pod["serviceAccountName"] == unit
         assert pod["nodeSelector"] == {
-            "${SITE_NODE_POOL_LABELS_APP_KEY}": "${SITE_NODE_POOL_LABELS_APP_VALUE}"
+            "${SITE_NODE_POOL_LABELS_APP_KEY}": _quoted("SITE_NODE_POOL_LABELS_APP_VALUE")
         }
         _security(pod)
         container = pod["containers"][0]
@@ -374,8 +434,16 @@ def test_model_settings_are_substituted_from_the_site_contract(
     gateway = _object(rendered["tool-gateway"], "Deployment")
     workflow_env = _env(workflow["spec"]["template"]["spec"]["containers"][0])
     gateway_env = _env(gateway["spec"]["template"]["spec"]["containers"][0])
-    assert workflow_env["MODEL_ENDPOINT_REASONING"] == "${SITE_MODEL_ENDPOINTS_REASONING}"
-    assert gateway_env["MODEL_ENDPOINT_EMBEDDING"] == "${SITE_MODEL_ENDPOINTS_EMBEDDING}"
+    for env in (workflow_env, gateway_env):
+        assert env["MODEL_ENDPOINT_REASONING"] == "${SITE_MODEL_ENDPOINTS_REASONING}"
+        assert env["MODEL_ENDPOINT_EMBEDDING"] == "${SITE_MODEL_ENDPOINTS_EMBEDDING}"
+    # Both units load every role of the environment's role file, which fails when the endpoint
+    # setting of any role is missing, not only that of the role the unit calls.
+    for environment in ("tier-a", "pre-production", "production"):
+        roles = (ROOT / f"config/models/local-{environment}.yaml").read_text(encoding="utf-8")
+        settings = set(re.findall(r"\$\{(MODEL_ENDPOINT_[A-Z]+)\}", roles))
+        assert settings
+        assert settings <= set(workflow_env) and settings <= set(gateway_env)
     assert (
         workflow_env["MODEL_CA_FILE"]
         == gateway_env["MODEL_CA_FILE"]
@@ -396,13 +464,19 @@ def test_cloud_database_and_provisioning(rendered: dict[str, list[dict[str, Any]
     assert job_pod["serviceAccountName"] == "provisioning"
     for pod in (sql_pod, job_pod):
         assert pod["nodeSelector"] == {
-            "${SITE_NODE_POOL_LABELS_SYSTEM_KEY}": "${SITE_NODE_POOL_LABELS_SYSTEM_VALUE}"
+            "${SITE_NODE_POOL_LABELS_SYSTEM_KEY}": _quoted("SITE_NODE_POOL_LABELS_SYSTEM_VALUE")
         }
     for container in job_pod["initContainers"] + job_pod["containers"]:
         assert container["image"] == "${SITE_REGISTRY}/decision-service"
     assert job["spec"]["backoffLimit"] == 6 and job["spec"]["activeDeadlineSeconds"] == 1800
     assert job["metadata"]["annotations"]["kustomize.toolkit.fluxcd.io/force"] == "enabled"
     sql_container = sql_pod["containers"][0]
+    assert sql_container["securityContext"]["capabilities"] == {
+        "drop": ["ALL"],
+        "add": ["NET_BIND_SERVICE"],
+    }
+    for container in job_pod["initContainers"] + job_pod["containers"]:
+        assert "add" not in container["securityContext"]["capabilities"]
     assert sql_container["image"] == (
         "${SITE_REGISTRY}/thirdparty/mssql-server@sha256:"
         "a0940e0af6193bb62879290dc0f0546368e22389f34c4df1ddf9c6698068a228"
@@ -446,7 +520,7 @@ def test_cloud_database_and_provisioning(rendered: dict[str, list[dict[str, Any]
     with patch.object(Path, "read_text", return_value=cm["data"]["local.json"]):
         spec = load_provisioning_spec(Path("local.json"))
     assert spec.zone == "local" and spec.database == "critical_path" and spec.create_database
-    assert {unit.unit for unit in spec.units} == set(UNITS)
+    assert {unit.unit for unit in spec.units} == set(UNITS) | {"log-verifier"}
     login_volume = next(v for v in job_pod["volumes"] if v["name"] == "unit-logins")
     assert login_volume["secret"]["secretName"] == "unit-logins"
     assert any(
@@ -456,8 +530,12 @@ def test_cloud_database_and_provisioning(rendered: dict[str, list[dict[str, Any]
         for item in job_pod["containers"][0]["volumeMounts"]
     )
     migrations = "\n".join(file.read_text() for file in (ROOT / "db/local").glob("*.sql"))
+    # A database user cannot share its name with a role, and every role holds a unit name.
+    roles = set(re.findall(r"CREATE ROLE \[([^\]]+)\]", migrations))
+    assert {unit.unit for unit in spec.units} <= roles
     for unit in spec.units:
-        assert unit.principal.name == unit.unit
+        assert unit.principal.name == f"{unit.unit}-login"
+        assert unit.principal.name not in roles
         assert unit.principal.password_file == Path("/var/run/secrets/unit-logins") / unit.unit
         assert unit.writes_audit == bool(
             re.search(

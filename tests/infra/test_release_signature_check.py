@@ -65,7 +65,7 @@ def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Pa
     assert result.stderr == ""
     assert result.stdout == (
         '{"marker":"0123456-42","applied":"sha256:applied",'
-        '"ready":"False","reason":"VerificationFailed","verified":"False"}\n'
+        '"ready":"False","reason":"VerificationFailed","verified":"False","failure":"other"}\n'
     )
     assert len(result.stdout.splitlines()) == 1
     assert "jq" not in PROBE.read_text(encoding="utf-8")
@@ -92,7 +92,55 @@ def test_release_signature_probe_uses_null_for_missing_status_values(tmp_path: P
         "ready": None,
         "reason": None,
         "verified": None,
+        "failure": None,
     }
+
+
+def _probe_failure(tmp_path: Path, message: str) -> str | None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    source = {
+        "status": {
+            "conditions": [
+                {"type": "Ready", "status": "False", "reason": "VerificationError"},
+                {"type": "SourceVerified", "status": "False", "message": message},
+            ],
+        },
+    }
+    _executable(
+        fake_bin / "k3s",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import os
+            import sys
+
+            print(os.environ["SOURCE"] if sys.argv[3] == "ocirepository" else "{}")
+            """
+        ),
+    )
+    environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
+    environment["SOURCE"] = json.dumps(source)
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(PROBE)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=10,
+    )
+    assert message not in result.stdout
+    return json.loads(result.stdout)["failure"]
+
+
+def test_release_signature_probe_classifies_a_missing_signature(tmp_path: Path) -> None:
+    message = "failed to verify the signature using provider 'cosign': no matching signatures"
+    assert _probe_failure(tmp_path, message) == "no-matching-signatures"
+
+
+def test_release_signature_probe_classifies_an_unreadable_key(tmp_path: Path) -> None:
+    message = "failed to verify the signature using provider 'cosign': PEM decoding failed"
+    assert _probe_failure(tmp_path, message) == "key-invalid"
 
 
 def test_release_signature_check_refuses_invalid_run_before_azure(
@@ -121,6 +169,7 @@ def _command_environment(
     stack_state: str = "Succeeded",
     missing_release_check: bool = False,
     initial_unready: bool = False,
+    never_recovers: bool = False,
 ) -> tuple[dict[str, str], Path]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(parents=True)
@@ -238,7 +287,8 @@ elif args[:3] == ["vm", "get-instance-view", "--resource-group"]:
     print("PowerState/running")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     configs = json.loads(os.environ["AZ_CONFIGS"])
-    if len(state["updates"]) == 1:
+    stuck = len(state["updates"]) >= 2 and os.environ["AZ_NEVER_RECOVERS"] == "1"
+    if len(state["updates"]) == 1 or stuck:
         for item in configs:
             if item["name"] == "release-release-check":
                 item["complianceState"] = "Non-compliant"
@@ -250,7 +300,7 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
         invalid_phase = len(state["updates"]) == 1
         not_ready = invalid_phase or (
             not state["updates"] and os.environ["AZ_INITIAL_UNREADY"] == "1"
-        )
+        ) or (len(state["updates"]) >= 2 and os.environ["AZ_NEVER_RECOVERS"] == "1")
         marker = (
             "{VERSION}-invalid"
             if invalid_phase and os.environ["AZ_MARKER_INVALID"] == "1"
@@ -268,6 +318,7 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
                 else "Succeeded"
             ),
             "verified": "False" if invalid_phase else "True",
+            "failure": "no-matching-signatures" if invalid_phase else None,
         }}
         stdout = json.dumps(payload, separators=(",", ":"))
     else:
@@ -317,6 +368,7 @@ else:
         "AZ_STACK_STATE": stack_state,
         "AZ_MARKER_INVALID": "1" if marker_invalid else "0",
         "AZ_INITIAL_UNREADY": "1" if initial_unready else "0",
+        "AZ_NEVER_RECOVERS": "1" if never_recovers else "0",
         "AZ_STATE": str(state_path),
         "AZ_LOG": str(log_path),
         "AZ_CONFIGS": json.dumps(configurations),
@@ -345,6 +397,30 @@ def test_release_signature_check_overrides_then_restores_configuration(
     assert "r1a2b3c" not in result.stdout
     state = json.loads(state_path.read_text())
     assert state["updates"] == [
+        {"release-check": {"tag": f"{VERSION}-invalid"}},
+        {},
+    ]
+
+
+def test_release_signature_check_reports_flux_state_when_recovery_times_out(
+    tmp_path: Path,
+) -> None:
+    environment, state_path = _command_environment(tmp_path, never_recovers=True)
+    environment["SIGNATURE_RESTORE_SECONDS"] = "0"
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), "r1a2b3c"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "Timed out waiting for the release configuration to recover." in result.stdout
+    assert "Flux platform: Compliant (0 objects)" in result.stdout
+    assert "Flux release-release-check: Non-compliant (0 objects)" in result.stdout
+    assert "Release check source: ready False, reason NotReady, verified True" in result.stdout
+    assert "| configuration restored | Timed out or failed |" in result.stdout
+    assert json.loads(state_path.read_text())["updates"] == [
         {"release-check": {"tag": f"{VERSION}-invalid"}},
         {},
     ]

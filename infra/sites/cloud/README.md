@@ -44,9 +44,14 @@ the two validly signed admission probe copies. It checks that admission refuses
 the other unit's image and that the `release-check` Flux identity cannot change
 the `restrict-unit-images` policy, then restores the release configuration.
 The command records only refusal reason codes and policy state, not the
-Kubernetes or Flux messages.
+Kubernetes or Flux messages. After each probe it waits up to 20 minutes, within
+its deadline of 70 minutes, until every Flux configuration of the site is
+compliant again; a wait that ends without the expected state prints the
+compliance of each Flux configuration and the state of the release check
+source, as names, states and reason codes.
 
-The command deploys in two phases:
+The command deploys the site in phase one and configures the cluster in phase
+two:
 
 1. Write a random join token as `site-<run>-join` in the platform Key Vault
    through Azure Resource Manager. It expires after one day. For `fidelity`,
@@ -61,22 +66,82 @@ The command deploys in two phases:
 2. Update the stack with the OIDC issuer URL, creating the gateway's federated
    identity credential. Without a release version this is the final phase.
    With a version, the command obtains the signed platform and workload
-   artefact summary from `cp_release_summary`, enables the shared cluster
-   configuration, and waits up to 25 minutes for every Flux configuration to
-   report `Compliant`.
+   artefact summary from `cp_release_summary`, then:
+   a. updates the stack with the shared cluster configuration and
+      `releasesSuspended=true`, and waits up to 25 minutes for only the
+      `platform` Flux configuration to report `Compliant`;
+   b. updates the stack with `releasesSuspended=false`, then waits for every
+      Flux configuration to report `Compliant`, using the remainder of the
+      40-minute combined Flux wait budget after the platform wait. It gets at
+      least 15 minutes.
+   The platform source creates the namespaces and admission policies that
+   constrain workloads. Keeping releases suspended until the platform is
+   compliant prevents workload objects being applied without those controls.
+   A source that keeps failing signature verification cannot recover without
+   a new release, key or registry credential, so when an object of the
+   platform configuration reports `VerificationError` for 10 minutes during
+   the first wait, or any configuration reports it during the second wait,
+   the wait ends early and the command fails. The two waits have a combined
+   maximum of 40 minutes.
 
-The command has a 55-minute deadline and prints each phase and duration. If a
-phase fails after stack creation, it reports the phase, stack and connection
-states, and the last content-free `first-boot:` lines from the node serial log.
-When the cluster is connected, it also runs two fixed scripts on the node through
-Run Command (`_site-node-states.sh` and `_site-node-logs.sh`): the Flux sources
-and kustomizations that are not ready with their reason codes, the containers
-of every namespace that are not ready or have restarted, the reasons of the
-Warning events, and the last error lines of failing containers, those of the
-platform and application namespaces first, with identifiers, addresses and
-tokens masked. It then attempts the
-same cleanup as `site-down`. The extension operations of the shared cluster
-configuration can take more than the deadline before Azure reports a failure.
+The Arc connection wait is limited to 30 minutes. The command has an
+80-minute deployment deadline and prints each phase and its elapsed duration.
+The platform Flux wait is limited to 25 minutes. The release Flux wait gets
+the remainder of the combined 40-minute Flux wait budget, less time used by
+the platform wait, and therefore always gets at least 15 minutes. After a
+failure following stack creation, the failure report and cleanup have up to
+30 additional minutes, leaving time within the workflow's 120-minute limit
+for setup and posting the result.
+
+The two stack updates and both Flux waits, when a release version is supplied,
+are reported separately as `phase two (platform)`, `Flux platform`, `phase two
+(releases)` and `Flux`. If a phase fails after stack creation, it reports the
+phase, stack and connection states, each Flux configuration as Azure reports
+it (compliance state, number
+of reported objects, and the kind and Ready reason of each object that is not
+compliant, without condition messages), the Azure Monitor extension as Azure
+reports it (provisioning state, installed version, the names of its
+configuration settings and the code and level of each status, without values or
+messages) with the data collection rule associations of the cluster, and the
+last content-free `first-boot:` lines from the node serial log. When the
+cluster is connected, it also runs six fixed scripts on the node through Run
+Command (`_site-node-states.sh`, `_site-node-flux.sh`, `_site-node-verify.sh`,
+`_site-node-logs.sh`, `_site-node-monitoring.sh` and `_site-node-agent.sh`):
+the init containers and
+containers of every namespace that are not ready or have restarted, repeated
+lines once with their count, the pods that cannot be scheduled and the messages
+of scheduling failures, the requests and limits allocated on the nodes, the
+jobs that have not succeeded, and the reasons of the Warning events other than
+those the Flux lines already show; the Flux sources, Helm releases and kustomizations that are not ready,
+with their reasons and shortened Ready messages, those that failed for their own
+reason before those that wait for a dependency or a health check; for the Flux sources that
+failed signature verification, the source-controller version, the format of
+each verification key, and, read from the node with the site's pull
+credentials, whether the registry address is private, whether a registry token
+is issued, whether the registry holds a classic cosign signature for the
+verified digest and its payload can be downloaded, and the Sigstore bundles
+among the referrers of the digest; the last lines of the newest pod of each
+job that has not succeeded; the last error lines of the other failing
+containers, those of the platform and application namespaces first; and, for
+the Container insights agent in any namespace, its daemon sets and deployments
+with desired and ready counts, its pods, the status and revision of the
+extension's Helm release, whether its configuration map exists, the Warning
+event reasons of its objects, the last termination of each agent container with
+its termination message, the messages of its failed probes (masked), the CPU
+and memory use of the nodes and of the busiest pods, the newest revision and its
+age of every Helm release of the cluster, the operating system and architecture labels of
+the nodes and the state of the Arc agents that install and authenticate
+extensions; and why agent processes stop: the kernel's out-of-memory messages,
+the memory limits of the agent containers and the warning and error lines of
+the agent's own log files inside its pods, masked and shortened.
+Identifiers, addresses and tokens are masked, and keys and credentials are
+never printed. It then attempts the same cleanup as `site-down`. The extension
+operations of the shared cluster configuration can take more than the deadline
+before Azure reports a failure.
+
+`/azure site-diagnostics <run>` prints the same report for an existing run
+without changing it, for example when a check leaves a Flux configuration
+that does not recover.
 
 At deployment, the site configures the platform and application namespaces
 listed by the cloud stack. The `tier-a-tests` namespace remains in the
@@ -97,12 +162,61 @@ The job also checks that `decision-service`, `tool-gateway` and
 audience, and with the test job's own service account for an operation outside
 the permission matrix, as required by section 9.10.
 
+`/azure tier-a-e2e <run>` first checks that the cloud-zone apps use the same
+image references as the site's pinned release, then runs the Tier A checks
+while retaining their namespace configuration for the end-to-end Job. It grants
+the site identity access to only the three partner test secrets and removes
+those role assignments immediately after submission. The runner waits up to
+30 minutes for the proposal, five minutes for the hand-off, 20 minutes for
+read-back and reconciliation, and 15 minutes for ledger verification; these
+limits follow the pipeline in section 12.5 and the verification runner's
+300-second active-job wait and 600-second verification wait. The command
+removes the Job, test identities and namespace configuration on completion,
+failure or signal. It reports only step outcomes, elapsed time and opaque
+identifiers.
+
+`/azure link-loss-check <run>` runs the Tier A checks, prepares the site test
+helpers and signing keys, pauses intake and checks for an idle site before
+submitting a partner test message. After confirming receipt, it narrows the
+kill switch to the Service Bus private endpoint, denies connections and
+restarts the boundary gateway container in place to close established
+connections. This preserves the pod identity and avoids depending on a
+replacement pod during the fault. It probes the endpoint, resumes intake and
+checks that local work queues a message without delivery during the fault. It
+then restores the rule, probes connectivity and
+checks that delivery resumes without duplicates. Cleanup restores intake,
+resolves any remaining test decision and removes the test resources. The
+command has a 120-minute deadline and reports content-free results.
+
+`/azure incident-drill <run>` records a synthetic near miss with the
+use-case owner and severity, turns off the agent step, and places the case
+under a legal hold. The use-case owner operates the decision switches, the
+records manager sets and releases the hold, and an auditor reads the proposal
+and audit records. At the tabletop, participants assess notification duties
+and discuss root cause and correction. The command runs the evaluation gate
+before restoring the agent step, then rejects the test decision and restores
+the prior switches. The reference implementation has no incident store, so
+the command output is the record of the tabletop; adopters keep real incidents
+in their own incident process. Cleanup releases the hold, restores the
+switches, removes the test jobs and keys, removes temporary role assignments
+and restores the Tier A configuration. The command has a 100-minute deadline
+and reports content-free results.
+
+Tier A tests assume exclusive use: Azure operations run one at a time, each
+site belongs to one run, and only test commands use the partner path.
+The link-loss idle check is a sanity check scoped to the `sample` unit, which
+contains the prepared record and Tier A cases. It does not prove exclusivity.
+
 `/azure site-down <run>` first updates a configured stack without the shared
 cluster configuration, so the node can remove its extensions and Flux
-configurations cleanly. It then deletes the run-tagged Arc-connected cluster,
-deletes the stack with `deleteAll`, and checks all three resource groups for
-resources tagged with the run ID. A remaining resource is listed by name and
-type and makes the command fail. The command has a 25-minute deadline.
+configurations cleanly; if that update fails, the removal continues. It then
+deletes the run-tagged Arc-connected cluster, deletes the stack with
+`deleteAll`, and checks all three resource groups for resources tagged with the
+run ID. A remaining resource is listed by name and type and makes the command
+fail. The command has a 25-minute deadline. A failed deployment leaves the
+stack without outputs, so `site-down` and `sweep` then read the identity mode,
+the OIDC issuer and whether the cluster configuration was applied from the
+parameters of that deployment.
 
 `/azure sweep` removes runs whose `createdAt` tag is older than 24 hours, or
 whose stack has remained in `deploying` for more than 130 minutes. It waits for
@@ -115,6 +229,11 @@ Neither `site-down` nor `sweep` deletes the join secret; it is left to expire.
 On a retry of an existing run, `site-up` retains its unexpired run secrets so
 that they still match the running resources. If a required secret is missing or
 expired, remove the run before creating it again.
+When the run's stack succeeded and its last deployment applied the cluster
+configuration, phase one keeps that configuration with the deployed release, so
+that an update to a new release does not delete the extensions, the Flux
+configurations and with them the workloads before phase two applies the new
+release.
 
 `/azure cancel-check <version>` proves the cancellation cleanup required by
 section 15.7. Within a 75-minute deadline it starts a new deployment, waits up
@@ -278,8 +397,10 @@ The node subnet has no default outbound access. The subnet NSG permits traffic
 within the site CIDR, denies inbound traffic from the internet and other
 peered virtual networks. Lean and GPU send outbound traffic through the NAT gateway.
 The outbound `kill-switch` rule has priority 100 and allows traffic to
-`privateEndpointPrefix`. The link-failure verification can change this rule's
-access to `Deny` to block new exchange connections.
+`privateEndpointPrefix`. During `/azure link-loss-check <run>`, the command
+narrows the rule to the Service Bus private endpoint IPv4 address and sets its
+access to `Deny`, blocking new exchange connections without blocking other
+private endpoints. It restores the original allow rule after the fault.
 The server receives the fifth address of the node subnet as a static private
 IP; agents use it to reach the K3s API and depend on the server deployment.
 
@@ -316,9 +437,14 @@ The registry token value is its Key Vault secret name, not a credential. The
 rendered cloud-init document is passed as a secure Bicep parameter and is not
 an output.
 
-The renderer is deterministic for the same settings. The cluster-configuration
-removal update reruns it and relies on identical custom data so that Azure does
-not attempt to change the existing VM's immutable `customData`.
+The renderer is deterministic for the same settings. Azure refuses to change
+the custom data of an existing virtual machine, and the first-boot scripts may
+change between two deployments of the same run. Every command that deploys the
+site stack therefore lists the node machines of the run that already exist and
+passes their names as `existingNodeNames`; the node module leaves the custom
+data out for these machines, so they keep the document they were created with.
+A change to first boot reaches only machines created afterwards, which in
+practice means a new run.
 
 Run `/azure site-isolation-check <run>` after the site stack succeeds. It checks
 that peering with the cloud test network is connected before the probe job checks

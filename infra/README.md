@@ -13,6 +13,7 @@ protecting the resources each stack manages.
 | [`local-zone/`](local-zone/README.md) | Shared cluster configuration and the contract produced by every site adapter | [Site adapters](../docs/13-deployment-and-operations.md#site-adapters-for-the-local-zone) |
 | [`sites/cloud/`](sites/cloud/README.md) | Tier A site adapter: K3s on Azure virtual machines connected to Azure Arc | [Test environment, section 12.5](../docs/12-test-environment.md#125-tier-a-design) |
 | [`sites/azure-local/`](sites/azure-local/README.md) | Site adapter for AKS on Azure Local, logical networks and virtual machines | [Azure Local](../docs/08-azure-architecture.md#84-local-zone-on-azure-local) |
+| [`tier-b/`](tier-b/README.md) | Nested Azure Local host for the on-demand Tier B verification environment | [Test environment, section 12.4](../docs/12-test-environment.md#124-recommended-strategy-test-tiers) |
 
 The site adapter profiles are `lean`, `gpu` and `fidelity`. This test environment
 deploys `lean` for Tier A. It builds, lints and previews `gpu` and `fidelity` with
@@ -40,6 +41,14 @@ Use the commands in this order:
 9. `/azure platform-down`
 10. `/azure soft-deleted`, or `/azure soft-deleted purge` when the pipeline
     identity has the required subscription-level rights.
+
+For an on-demand Tier B verification, deploy the host with
+`/azure tier-b-up <run>`, wait for `/azure tier-b-status <run>` to report
+`deployed`, then run `/azure tier-b-site-up <run> <release version>`. That
+command stops after the platform Flux configuration is `Compliant`, before the
+workload releases are applied. Use
+`/azure tier-b-site-down <run>` to remove only the nested site, or finish the
+run with `/azure tier-b-down <run>` to remove the site and host.
 
 See the [test environment](../docs/12-test-environment.md) and
 [deployment and operations](../docs/13-deployment-and-operations.md) guidance

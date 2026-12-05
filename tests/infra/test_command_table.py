@@ -24,7 +24,7 @@ def command_rows() -> list[tuple[str, str]]:
         columns = [column.strip() for column in re.split(r"(?<!\\)\|", line.strip("|"))]
         assert len(columns) == 4
         usage = columns[0].strip("`").replace(r"\|", "|")
-        command = re.match(r"/azure ([a-z-]+)", usage)
+        command = re.match(r"/azure ([a-z0-9-]+)", usage)
         assert command is not None, usage
         rows.append((usage, command.group(1)))
     return rows
@@ -68,3 +68,57 @@ def test_command_table_lists_builtin_help_commands() -> None:
     documented = {usage for usage, _ in command_rows()}
     for usage in re.findall(r"`(/azure [^`]+)`", builtin_help):
         assert usage in documented
+
+
+def test_link_loss_command_table_records_azure_changes_and_deadline() -> None:
+    lines = README.read_text(encoding="utf-8").splitlines()
+    rows = [line for line in lines if line.startswith("| `/azure link-loss-check <run>` |")]
+    assert len(rows) == 1
+    columns = [column.strip() for column in rows[0].strip("|").split("|")]
+    assert columns[2:] == ["Yes", "120"]
+
+
+def test_incident_drill_command_table_records_azure_changes_and_deadline() -> None:
+    lines = README.read_text(encoding="utf-8").splitlines()
+    rows = [line for line in lines if line.startswith("| `/azure incident-drill <run>` |")]
+    assert len(rows) == 1
+    columns = [column.strip() for column in rows[0].strip("|").split("|")]
+    assert columns[2:] == ["Yes", "100"]
+
+
+def test_tier_b_command_table_records_azure_changes_and_deadlines() -> None:
+    expected = {
+        "down": ("Yes", "60"),
+        "status": ("No", "15"),
+        "up": ("Yes", "60"),
+    }
+    lines = README.read_text(encoding="utf-8").splitlines()
+    for action, values in expected.items():
+        usage = f"| `/azure tier-b-{action} <run>` |"
+        rows = [line for line in lines if line.startswith(usage)]
+        if action == "up":
+            rows = [
+                line
+                for line in lines
+                if line.startswith("| `/azure tier-b-up <run> [<instance region>]` |")
+            ]
+        assert len(rows) == 1
+        columns = [column.strip() for column in rows[0].strip("|").split("|")]
+        assert columns[2:] == list(values)
+
+
+def test_tier_b_site_commands_are_documented() -> None:
+    expected = {
+        "down": ("Yes", "60"),
+        "up": ("Yes", "110"),
+    }
+    lines = README.read_text(encoding="utf-8").splitlines()
+    for action, values in expected.items():
+        usage = f"/azure tier-b-site-{action} <run>"
+        rows = [line for line in lines if usage in line]
+        if action == "up":
+            usage = "/azure tier-b-site-up <run> <release version>"
+            rows = [line for line in lines if usage in line]
+        assert len(rows) == 1
+        columns = [column.strip() for column in rows[0].strip("|").split("|")]
+        assert columns[2:] == list(values)

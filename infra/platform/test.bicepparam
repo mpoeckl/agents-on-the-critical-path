@@ -20,6 +20,8 @@ param tags = {
   generation: resolvedGeneration
 }
 param keyVaultPurgeProtection = false
+// Site deployments resolve the SQL Server password of their run through Key Vault references.
+param keyVaultTemplateDeployment = true
 param buildMachineSize = 'Standard_D4s_v6'
 param buildMachineImage = {
   publisher: 'Canonical'

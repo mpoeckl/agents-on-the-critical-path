@@ -109,6 +109,21 @@ site_load_platform_values() {
   fi
 }
 
+# Prints the names of the run's node machines that already exist, as a JSON array. Azure
+# refuses to change the custom data of an existing machine, so the node module leaves it out
+# for these machines and they keep the first-boot document they were created with. A machine
+# list that cannot be read counts as empty, which only fails when the document has changed.
+site_existing_node_names() {
+  local names
+  if names="$(az vm list --resource-group "$RG_SITE" \
+    --query "[?starts_with(name, 'vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-')].name" \
+    -o json --only-show-errors 2>/dev/null)" &&
+    jq -ce 'select(type == "array" and all(.[]; type == "string"))' <<<"$names" 2>/dev/null; then
+    return 0
+  fi
+  printf '[]\n'
+}
+
 site_render_custom_data() {
   local renderer subscription tenant exchange_secret server_address node_subnet node_count sql_endpoint sql_secret
   renderer="${CP_FIRST_BOOT_RENDERER:-infra/sites/cloud/first-boot/render.sh}"
@@ -179,7 +194,11 @@ site_render_custom_data() {
     return 1
   }
   CP_CUSTOM_DATA="$(cat "$SITE_CUSTOM_DATA")"
-  export CP_CUSTOM_DATA
+  CP_EXISTING_NODE_NAMES="$(site_existing_node_names)"
+  export CP_CUSTOM_DATA CP_EXISTING_NODE_NAMES
+  if [ "$CP_EXISTING_NODE_NAMES" != "[]" ]; then
+    echo "Existing node machines keep the first-boot document they were created with."
+  fi
 }
 
 site_prepare() {
@@ -217,13 +236,40 @@ site_prepare() {
   site_render_custom_data
 }
 
+# Prints a setting of the site stack as JSON: the output of its last deployment or, when that
+# deployment failed and left the stack without outputs, the parameter it was given.
+site_stack_setting() {
+  local output="$1" parameter="${2:-$1}" value
+  value="$(cp_stack_output "$SITE_STACK" "$RG_SITE" "$output" 2>/dev/null || true)"
+  if [ -z "$value" ] || [ "$value" = null ]; then
+    value="$(az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
+      --query "parameters.$parameter.value" -o json --only-show-errors 2>/dev/null || true)"
+  fi
+  [ -n "$value" ] && [ "$value" != null ] || return 1
+  printf '%s\n' "$value"
+}
+
+# Prints true when the last deployment of the site stack applied, or tried to apply, the shared
+# cluster configuration.
+site_stack_configured() {
+  local value
+  value="$(site_stack_setting clusterConfigurationApplied configureCluster)" || {
+    echo false
+    return 0
+  }
+  site_json_value "$value" 2>/dev/null || echo false
+}
+
 site_load_stack_settings() {
   local state mode issuer created_at cluster node
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" != "not-found" ] || return 0
-  mode="$(cp_stack_output "$SITE_STACK" "$RG_SITE" identityMode)" || return 1
+  mode="$(site_stack_setting identityMode)" || {
+    echo "The site stack reports no identity mode."
+    return 1
+  }
   CP_IDENTITY_MODE="$(site_json_value "$mode")" || return 1
-  issuer="$(cp_stack_output "$SITE_STACK" "$RG_SITE" oidcIssuerUrl)" || return 1
+  issuer="$(site_stack_setting oidcIssuerUrl || true)"
   CP_OIDC_ISSUER_URL="$(site_json_value "$issuer" 2>/dev/null || true)"
   created_at="$(az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
     --query tags.createdAt -o tsv --only-show-errors)" || return 1
@@ -238,14 +284,21 @@ site_load_stack_settings() {
 site_build_parameters() {
   local configure="$1" issuer="$2" release_json="$3" path="$4"
   local parameter_file="${5:-infra/sites/cloud/test.bicepparam}"
+  local releases_suspended="${6:-false}"
   local profile credentials sql_file vpn_file
   CP_CONFIGURE_CLUSTER="$configure"
   CP_OIDC_ISSUER_URL="$issuer"
   CP_RELEASE_JSON="$release_json"
+  case "$releases_suspended" in
+    true|false) ;;
+    *) echo "Release suspension must be true or false."; return 1 ;;
+  esac
+  CP_RELEASES_SUSPENDED="$releases_suspended"
   if [ -z "${CP_RELEASE_ARTEFACT_OVERRIDES:-}" ]; then
     CP_RELEASE_ARTEFACT_OVERRIDES='{}'
   fi
-  export CP_CONFIGURE_CLUSTER CP_OIDC_ISSUER_URL CP_RELEASE_JSON CP_RELEASE_ARTEFACT_OVERRIDES
+  export CP_CONFIGURE_CLUSTER CP_OIDC_ISSUER_URL CP_RELEASE_JSON CP_RELEASES_SUSPENDED
+  export CP_RELEASE_ARTEFACT_OVERRIDES
   if ! bicep build-params "$parameter_file" --stdout |
     jq -er '.parametersJson | select(type == "string" and length > 0)' >"$path"; then
     echo "Unable to compile the cloud-site parameter file."
@@ -309,24 +362,42 @@ PY
   SITE_CREDENTIALS=""
 }
 
+# Reads the release that the site's Flux configurations apply, for commands that deploy the
+# site stack again. The verification keys come from the release object of the stack's last
+# deployment, which site-up takes from the build's release summary: Azure does not return a
+# verification key in the form that was deployed, and a key written back from the
+# configuration cannot be read by Flux. Only when the stack holds no such keys are the keys of
+# the configurations decoded.
 site_read_release() {
-  local configurations
+  local configurations deployed
   configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
     --only-show-errors 2>/dev/null)" || return 1
-  jq -ce '
+  deployed="$(az stack group show --name "${SITE_STACK:-cp-site-${CP_RUN_ID}}" \
+    --resource-group "$RG_SITE" --query parameters.release.value -o json \
+    --only-show-errors 2>/dev/null || true)"
+  jq -e 'type == "object"' <<<"$deployed" >/dev/null 2>&1 || deployed=null
+  jq -ce --argjson deployed "$deployed" '
     def config($name):
       [.[] | select(.name == $name)] |
       if length == 1 then .[0] else error("release configuration missing") end;
     def properties: .properties // .;
     def repository: properties.ociRepository // error("OCI source missing");
-    # The Flux extension keeps each verification key base64-encoded; return the PEM form.
+    def base64text: type == "string" and test("^[A-Za-z0-9+/]+={0,2}$");
+    # The Flux extension keeps each verification key base64-encoded, possibly twice; return the
+    # PEM form.
     def pem:
-      if type == "string" and (startswith("-----BEGIN") | not) and
-        test("^[A-Za-z0-9+/]+={0,2}$")
-      then ((try @base64d catch "") as $decoded |
-        if ($decoded | startswith("-----BEGIN")) then $decoded else . end)
+      if type == "string" and (startswith("-----BEGIN") | not) and base64text
+      then ((try @base64d catch "") as $once |
+        if ($once | startswith("-----BEGIN")) then $once
+        elif ($once | base64text) then ((try ($once | @base64d) catch "") as $twice |
+          if ($twice | startswith("-----BEGIN")) then $twice else . end)
+        else . end)
       else . end;
+    def stack_key($name):
+      if ($deployed | type == "object") and ($deployed[$name] | type == "string") and
+        ($deployed[$name] | startswith("-----BEGIN PUBLIC KEY-----"))
+      then $deployed[$name] else null end;
     def artifact:
       . as $reference |
       if ($reference.digest | type == "string" and length > 0) then
@@ -341,8 +412,10 @@ site_read_release() {
       releaseRepository: $release.url,
       platformArtefact: ($platform.repositoryRef | artifact),
       releaseArtefact: ($release.repositoryRef | artifact),
-      platformPublicKey: ($platform.verify.verificationConfig["cosign.pub"] | pem),
-      releasePublicKey: ($release.verify.verificationConfig["cosign.pub"] | pem)
+      platformPublicKey: (stack_key("platformPublicKey")
+        // ($platform.verify.verificationConfig["cosign.pub"] | pem)),
+      releasePublicKey: (stack_key("releasePublicKey")
+        // ($release.verify.verificationConfig["cosign.pub"] | pem))
     }
     | select(
         (.platformRepository | type == "string" and startswith("oci://")) and
@@ -363,14 +436,15 @@ site_has_flux_configuration() {
 }
 
 site_stack_up() {
-  local configure="$1" issuer="$2" release_json="$3"
+  local configure="$1" issuer="$2" release_json="$3" releases_suspended="${4:-false}"
   local parameter_file
   case "$CP_SITE_PROFILE" in
     fidelity) parameter_file="infra/sites/cloud/fidelity.bicepparam" ;;
     gpu) parameter_file="infra/sites/cloud/gpu.bicepparam" ;;
     *) parameter_file="infra/sites/cloud/test.bicepparam" ;;
   esac
-  site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" "$parameter_file" || return 1
+  site_build_parameters "$configure" "$issuer" "$release_json" "$SITE_PARAMETERS" \
+    "$parameter_file" "$releases_suspended" || return 1
   cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$SITE_PARAMETERS" \
     none
 }
@@ -397,24 +471,135 @@ site_flux_compliant() {
   jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null
 }
 
+# Ends the Flux wait of site-up: succeeds when every Flux configuration is Compliant. A source
+# that keeps failing signature verification does not recover without a new release, key or
+# registry credential, so after SITE_VERIFICATION_GRACE seconds (600 by default) in which a
+# reported object condition carries the reason VerificationError the wait also ends, with
+# SITE_FLUX_VERIFICATION_FAILED set to true.
+site_flux_settled() {
+  local configurations
+  configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
+  if jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' <<<"$configurations" >/dev/null; then
+    return 0
+  fi
+  if jq -e '[.[] | .statuses[]? | .statusConditions[]? | select(.reason == "VerificationError")]
+    | length > 0' <<<"$configurations" >/dev/null; then
+    SITE_VERIFICATION_SINCE="${SITE_VERIFICATION_SINCE:-$SECONDS}"
+    if (( SECONDS - SITE_VERIFICATION_SINCE >= ${SITE_VERIFICATION_GRACE:-600} )); then
+      # shellcheck disable=SC2034
+      SITE_FLUX_VERIFICATION_FAILED=true
+      return 0
+    fi
+  else
+    SITE_VERIFICATION_SINCE=""
+  fi
+  return 1
+}
+
+# Ends the platform Flux wait: only the cluster-scoped platform configuration must be Compliant.
+site_flux_platform_settled() {
+  local configurations
+  configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors)" || return 1
+  if jq -e '[.[] | select(.name == "platform")] |
+    length == 1 and .[0].complianceState == "Compliant"' <<<"$configurations" >/dev/null; then
+    return 0
+  fi
+  if jq -e '[.[] | select(.name == "platform") | .statuses[]? |
+    .statusConditions[]? | select(.reason == "VerificationError")] | length > 0' \
+    <<<"$configurations" >/dev/null; then
+    SITE_VERIFICATION_SINCE="${SITE_VERIFICATION_SINCE:-$SECONDS}"
+    if (( SECONDS - SITE_VERIFICATION_SINCE >= ${SITE_VERIFICATION_GRACE:-600} )); then
+      # shellcheck disable=SC2034
+      SITE_FLUX_VERIFICATION_FAILED=true
+      return 0
+    fi
+  else
+    SITE_VERIFICATION_SINCE=""
+  fi
+  return 1
+}
+
+# Prints one line per Flux configuration as Azure reports it: the compliance state, the number of
+# reported objects and, for objects that are not compliant, their kind and the reason of their
+# Ready condition. Condition messages are left out, because they can carry addresses.
+site_flux_summary() {
+  local name state objects pending
+  jq -r '.[] | [
+      .name,
+      (.complianceState // "" | if . == "" then "unknown" else . end),
+      ((.statuses // []) | length | tostring),
+      ([(.statuses // [])[] | select(.complianceState != "Compliant")
+        | (.kind // "unknown") + " "
+          + (first(.statusConditions[]? | select(.type == "Ready") | .reason)
+            // "without Ready reason")]
+        | unique | join(", "))
+    ] | @tsv' |
+    while IFS=$'\t' read -r name state objects pending; do
+      [ -n "$name" ] || continue
+      if [ -n "$pending" ]; then
+        printf 'Flux %s: %s (%s objects; not compliant: %s)\n' \
+          "$name" "$state" "$objects" "$pending"
+      else
+        printf 'Flux %s: %s (%s objects)\n' "$name" "$state" "$objects"
+      fi
+    done
+}
+
 site_report_failure() {
-  local stack_state cluster_state vm_name serial flux name state
   echo "Failed phase: ${SITE_PHASE:-unknown}"
+  site_report_state
+}
+
+# Prints the stack and connection state, the compliance of every Flux configuration, the first
+# boot lines and, for a connected cluster, the node diagnostics of a site run.
+site_report_state() {
+  local stack_state cluster_state vm_name serial flux
   stack_state="$(cp_stack_state "$SITE_STACK" "$RG_SITE" 2>/dev/null || echo unknown)"
   cluster_state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
     --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || echo unknown)"
   printf 'Site stack state: %s\nConnected cluster state: %s\n' "$stack_state" "$cluster_state"
   flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors 2>/dev/null || echo '[]')"
-  jq -r '.[] | [.name, (.complianceState // "unknown")] | @tsv' <<<"$flux" |
-    while IFS=$'\t' read -r name state; do
-      [ -z "$name" ] || printf 'Flux %s: %s\n' "$name" "$state"
-    done
+  site_flux_summary <<<"$flux" || true
+  site_monitoring_state || echo "Monitoring state: unavailable"
   vm_name="$(site_node_name)"
   serial="$(az vm boot-diagnostics get-boot-log --resource-group "$RG_SITE" --name "$vm_name" \
     --only-show-errors 2>/dev/null || true)"
   grep '^first-boot:' <<<"$serial" | tail -n 20 || true
   [ "$cluster_state" != Connected ] || site_node_diagnostics "$vm_name"
+}
+
+# Prints the Azure side of the Container insights setup of the site cluster: the provisioning
+# state and installed version of the Azure Monitor extension, the names of its configuration
+# settings, the code and level of each of its statuses, and the data collection rule associations
+# of the cluster with the name of their rule. Setting values and status messages are not printed.
+site_monitoring_state() {
+  local cluster_id extension associations
+  cluster_id="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
+    --query id -o tsv --only-show-errors 2>/dev/null)" || return 1
+  [[ "$cluster_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || return 1
+  extension="$(az rest --method get --only-show-errors \
+    --url "${cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions/azuremonitor-containers?api-version=2025-03-01" \
+    -o json 2>/dev/null || echo '{}')"
+  associations="$(az rest --method get --only-show-errors \
+    --url "${cluster_id}/providers/Microsoft.Insights/dataCollectionRuleAssociations?api-version=2024-03-11" \
+    -o json 2>/dev/null || echo '{}')"
+  {
+    jq -r '["extension", "azuremonitor-containers",
+        ((.properties.provisioningState // "absent") + ", "
+          + (.properties.currentVersion // "no installed version"))] | @tsv' <<<"$extension"
+    jq -r '["extension settings", "keys",
+        ((.properties.configurationSettings // {}) | keys | join(" ")
+          | if . == "" then "none" else . end)] | @tsv' <<<"$extension"
+    jq -r '(.properties.statuses // [])[] |
+        ["extension status", (.code // "unknown"), (.level // "unknown")] | @tsv' <<<"$extension"
+    jq -r '(.value // [])[] | ["association", (.name // "unknown"),
+        ((.properties.dataCollectionRuleId // "") | split("/") | last
+          | if . == null or . == "" then "no rule" else . end)] | @tsv' <<<"$associations"
+  } | { grep -E $'^(extension|extension settings|extension status|association)\t[A-Za-z0-9 ._:/-]{1,80}\t[A-Za-z0-9 ._,:-]{1,160}$' || true; } |
+    cp_table "Monitoring" "Item" "Value"
 }
 
 # Prints the output of a fixed diagnostic script that Run Command runs on a site node. The
@@ -431,7 +616,7 @@ site_node_script() {
 site_node_diagnostics() {
   local vm_name="$1" directory part output
   directory="$(dirname "${BASH_SOURCE[0]}")"
-  for part in states logs; do
+  for part in states flux verify logs monitoring agent; do
     if output="$(site_node_script "$vm_name" "$directory/_site-node-$part.sh")"; then
       printf 'Node %s:\n%s\n' "$part" "$output"
     else
@@ -467,21 +652,17 @@ site_tagged_resources() {
 site_remove_run() {
   local configured parameters release_json issuer leftovers row
   SITE_PHASE="remove cluster configuration"
-  configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied 2>/dev/null || echo false)"
-  configured="$(site_json_value "$configured" 2>/dev/null || echo false)"
+  configured="$(site_stack_configured)"
   if [ "$configured" = "true" ]; then
     parameters="$(mktemp)"
     release_json='{}'
     issuer="${CP_OIDC_ISSUER_URL:-}"
-    site_build_parameters false "$issuer" "$release_json" "$parameters" || {
-      rm -f "$parameters"
-      return 1
-    }
-    cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$parameters" \
-      none || {
-      rm -f "$parameters"
-      return 1
-    }
+    # The update lets the node remove its extensions and Flux configurations cleanly. When it
+    # fails, deleting the connected cluster and the stack still removes them.
+    if ! { site_build_parameters false "$issuer" "$release_json" "$parameters" &&
+      cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$parameters" none; }; then
+      echo "The cluster configuration could not be removed first; the connected cluster and the stack are deleted with it."
+    fi
     rm -f "$parameters"
   fi
 
@@ -523,8 +704,7 @@ site_sweep() {
     fi
     site_load_stack_settings || return 1
     local configured prior_created_at="${CP_CREATED_AT:-}"
-    configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied 2>/dev/null || echo false)"
-    configured="$(site_json_value "$configured" 2>/dev/null || echo false)"
+    configured="$(site_stack_configured)"
     if [ "$configured" = "true" ]; then
       CP_CREATED_AT=""
       site_prepare "$run" || return 1
@@ -564,6 +744,8 @@ site_on_exit() {
   local status="$1"
   [ "$status" -ne 0 ] || return 0
   if [ "${SITE_CREATED:-false}" = true ]; then
+    # shellcheck disable=SC2034
+    CP_DEADLINE=$((SECONDS + 1800))
     site_report_failure || true
     site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
   fi

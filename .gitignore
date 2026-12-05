@@ -8,3 +8,4 @@ __pycache__/
 *.egg-info/
 .tools/
 deploy/inner-loop/.env
+deploy/inner-loop/collector-output/
