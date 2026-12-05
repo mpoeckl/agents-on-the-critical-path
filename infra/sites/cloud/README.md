@@ -37,7 +37,11 @@ the two validly signed admission probe copies. It checks that admission refuses
 the other unit's image and that the `release-check` Flux identity cannot change
 the `restrict-unit-images` policy, then restores the release configuration.
 The command records only refusal reason codes and policy state, not the
-Kubernetes or Flux messages.
+Kubernetes or Flux messages. After each probe it waits up to 20 minutes, within
+its deadline of 70 minutes, until every Flux configuration of the site is
+compliant again; a wait that ends without the expected state prints the
+compliance of each Flux configuration and the state of the release check
+source, as names, states and reason codes.
 
 The command deploys the site in phase one and configures the cluster in phase
 two:

@@ -36,6 +36,22 @@ admission_probe() {
   ADMISSION_PROBE="$message"
 }
 
+# Prints the compliance of every Flux configuration of the site and the state of the release
+# check source when a wait ends without the expected state: names, states, object kinds and
+# reason codes only.
+admission_report_state() {
+  local flux
+  flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors \
+    2>/dev/null || echo '[]')"
+  site_flux_summary <<<"$flux" || true
+  ADMISSION_PROBE=""
+  admission_probe || true
+  [ -z "$ADMISSION_PROBE" ] || jq -r '"Release check source: ready \(.ready // "unknown"), "
+    + "reason \(.reason), verified \(.verified // "unknown"), probe pod \(.podExists), "
+    + "admission policy \(.policyAction // "unknown")"' <<<"$ADMISSION_PROBE" 2>/dev/null || true
+}
+
 admission_sleep() {
   local remaining="$1"
   if (( remaining >= 30 )); then
@@ -60,6 +76,7 @@ admission_wait_image_refusal() {
           .reason == "admission-refused" and .verified == "True" and .applied == $applied
         ' <<<"$ADMISSION_PROBE" >/dev/null || {
           echo "The admission image probe was refused for an unexpected reason."
+          admission_report_state
           return 1
         }
         return 0
@@ -68,6 +85,7 @@ admission_wait_image_refusal() {
     remaining=$((stop - SECONDS))
     (( remaining > 0 )) || {
       echo "Timed out waiting for the admission image probe to be refused."
+      admission_report_state
       return 1
     }
     admission_sleep "$remaining"
@@ -91,6 +109,7 @@ admission_wait_policy_refusal() {
           .reason == "forbidden" and .verified == "True" and .applied == $applied
         ' <<<"$ADMISSION_PROBE" >/dev/null || {
           echo "The admission policy probe was refused for an unexpected reason."
+          admission_report_state
           return 1
         }
         return 0
@@ -99,14 +118,23 @@ admission_wait_policy_refusal() {
     remaining=$((stop - SECONDS))
     (( remaining > 0 )) || {
       echo "Timed out waiting for the admission policy probe to be refused."
+      admission_report_state
       return 1
     }
     admission_sleep "$remaining"
   done
 }
 
+# The sources and Kustomizations of the configurations reconcile at their interval of ten
+# minutes, and the Flux extension reports compliance to Azure after that, so each recovery
+# gets up to ADMISSION_RESTORE_SECONDS (20 minutes) within the deadline of the command.
 admission_wait_restored() {
-  local stop=$((SECONDS + 600)) remaining
+  local limit="${ADMISSION_RESTORE_SECONDS:-1200}" stop remaining
+  [[ "$limit" =~ ^[0-9]+$ ]] || limit=1200
+  remaining="$(cp_remaining)"
+  (( remaining - 60 >= limit )) || limit=$((remaining - 60))
+  (( limit > 0 )) || limit=0
+  stop=$((SECONDS + limit))
   while true; do
     if site_flux_compliant && admission_probe &&
       jq -e --arg marker "$ADMISSION_MARKER" \
@@ -120,6 +148,7 @@ admission_wait_restored() {
     remaining=$((stop - SECONDS))
     (( remaining > 0 )) || {
       echo "Timed out waiting for the release configuration to recover."
+      admission_report_state
       return 1
     }
     admission_sleep "$remaining"
@@ -176,7 +205,7 @@ main() {
     return 1
   }
   cp_init || return 1
-  cp_deadline 50 || return 1
+  cp_deadline 70 || return 1
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
   SITE_STACK="cp-site-$1"
   CP_RUN_ID="$1"
@@ -270,7 +299,10 @@ main() {
   admission_step "other unit's image refused" "Refused"
   admission_restore || return 1
   ADMISSION_OVERRIDE_STARTED=false
-  admission_wait_restored || return 1
+  if ! admission_wait_restored; then
+    admission_step "configuration restored" "Timed out or failed"
+    return 1
+  fi
   admission_step "configuration restored" "Restored"
 
   admission_apply_override "$policy_tag" || return 1
@@ -281,7 +313,10 @@ main() {
   admission_step "admission policy change refused" "Refused"
   admission_restore || return 1
   ADMISSION_OVERRIDE_STARTED=false
-  admission_wait_restored || return 1
+  if ! admission_wait_restored; then
+    admission_step "configuration restored" "Timed out or failed"
+    return 1
+  fi
   admission_step "configuration restored" "Restored"
 }
 
