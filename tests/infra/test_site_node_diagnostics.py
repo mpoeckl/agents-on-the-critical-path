@@ -65,10 +65,27 @@ case "$args" in
     printf 'kube-system ama-logs-x7k2p 2/3 Running 1 5m\n'
     printf 'kube-system ama-logs-rs-7c9f8d6b5d-x2k4p 0/1 CrashLoopBackOff 4 5m\n'
     printf 'kube-system coredns-1 1/1 Running 0 1d\n' ;;
+  *"get secrets -A -l owner=helm"*"creationTimestamp"*)
+    printf 'kube-system azuremonitor-containers 65 superseded 2026-12-05T15:20:00Z\n'
+    printf 'kube-system azuremonitor-containers 66 pending-upgrade 2026-12-05T15:25:00Z\n'
+    printf 'flux-system flux 3 deployed 2026-12-05T10:40:00Z\n' ;;
   *"get secrets -A -l owner=helm"*)
     printf 'azuremonitor-containers azuremonitor-containers superseded 1\n'
     printf 'azuremonitor-containers azuremonitor-containers deployed 2\n'
     printf 'flux-system flux deployed 1\n' ;;
+  *"get pods -n kube-system -o jsonpath"*".image"*)
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30 ama-logs Error 143 '
+    printf '2026-12-05T15:23:41Z\n'
+    printf 'mcr.microsoft.com/azuremonitor/containerinsights/ciprod:3.1.30 ama-logs-prometheus   \n'
+    printf 'registry.k8s.io/coredns:1.11 coredns Completed 0 2026-12-05T10:00:00Z\n' ;;
+  *"get events -n kube-system --field-selector type=Warning,reason=Unhealthy"*)
+    for count in 1 2; do
+      printf 'ama-logs-xcn7n Liveness probe failed: '
+      printf 'inotifyoutput.txt has been updated - config changed\n'
+    done
+    printf 'ama-logs-rs-7c9f8d6b5d-x2k4p Liveness probe failed: token '
+    printf 'eyJhbGciOiJSUzI1NiIsImtpZCI6ImFiYyJ9eyJzdWIiOiJ4In0 from 10.42.0.9\n'
+    printf 'coredns-1 Readiness probe failed: HTTP probe failed\n' ;;
   *"get configmap container-azm-ms-agentconfig"*)
     if [ -n "${FAKE_AGENT_CONFIG:-}" ]; then
       printf 'configmap/container-azm-ms-agentconfig\n'
@@ -197,6 +214,24 @@ def test_node_monitoring_lists_the_agent_in_every_namespace(tmp_path: Path) -> N
     assert "2 kube-system DaemonSet/ama-logs FailedCreate" in output
     nodes = _section(output, "nodes (os, architecture, type label):")
     assert nodes.split() == ["1", "linux", "amd64"]
+    terminations = _section(
+        output, "monitoring agent last terminations (container, reason, exit code, finished):"
+    )
+    assert terminations.splitlines() == ["ama-logs Error 143 2026-12-05T15:23:41Z"]
+    probes = _section(output, "monitoring agent probe messages (count, message):")
+    assert "2 Liveness probe failed: inotifyoutput.txt has been updated - config changed" in probes
+    assert "<value>" in probes and "<ip>" in probes
+    assert "eyJhbGci" not in probes and "10.42.0.9" not in probes
+    assert "coredns" not in probes and "Readiness" not in probes
+    releases_all = _section(
+        output, "Helm releases (namespace, release, newest revision, status, minutes since):"
+    )
+    rows = [line.split() for line in releases_all.splitlines()]
+    assert [row[:4] for row in rows] == [
+        ["flux-system", "flux", "3", "deployed"],
+        ["kube-system", "azuremonitor-containers", "66", "pending-upgrade"],
+    ]
+    assert all(row[4].isdigit() for row in rows)
     assert "model-fetch" not in output
     arc = output.split("Arc extension agents (pod, ready, status, restarts):\n", 1)[1]
     assert "extension-manager-<pod> 3/3 Running 0" in arc
