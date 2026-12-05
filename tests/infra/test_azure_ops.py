@@ -168,7 +168,7 @@ def test_status_outputs_tables_without_identifiers(
             "AZ_VMS_rg_cloud": '[{"name":"cloud-vm","powerState":"VM deallocated"}]',
             "AZ_VMS_rg_site": (
                 '[{"name":"site-vm","powerState":"VM running"},'
-                '{"name":"vm-cp-tierb-r1a2b3c","powerState":"VM running"}]'
+                '{"name":"tierb-r1a2b3c","powerState":"VM running"}]'
             ),
         }
     )
@@ -193,7 +193,7 @@ def test_status_outputs_tables_without_identifiers(
     assert "build-vm" in result.stdout
     assert "cloud-vm" in result.stdout
     assert "site-vm" in result.stdout
-    assert "vm-cp-tierb-r1a2b3c" in result.stdout
+    assert "tierb-r1a2b3c" in result.stdout
     assert "VM running" in result.stdout
     assert "| none |" in result.stdout
     assert "pipeline identity (not managed by a stack)" in result.stdout

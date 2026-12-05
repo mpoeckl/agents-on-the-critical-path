@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: /azure tier-b-up <run> [<instance region>]
+# Usage: /azure tier-b-up <run> [<instance region>] [governed]
 # Creates the nested Azure Local host and waits for its bootstrap extension.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
@@ -29,15 +29,27 @@ tier_b_report_stack_failure() {
 }
 
 main() {
-  [ "$#" -ge 1 ] && [ "$#" -le 2 ] || {
-    echo "Usage: /azure tier-b-up <run> [<instance region>]"
+  [ "$#" -ge 1 ] && [ "$#" -le 3 ] || {
+    echo "Usage: /azure tier-b-up <run> [<instance region>] [governed]"
     return 1
   }
   cp_run_id_ok "$1" || {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
   }
-  local run="$1" instance_region="${2:-westeurope}"
+  local run="$1" instance_region=westeurope governed=false argument region_set=false
+  shift
+  for argument in "$@"; do
+    if [ "$argument" = governed ] && [ "$governed" = false ]; then
+      governed=true
+    elif [ "$region_set" = false ]; then
+      instance_region="$argument"
+      region_set=true
+    else
+      echo "Usage: /azure tier-b-up <run> [<instance region>] [governed]"
+      return 1
+    fi
+  done
   tier_b_region_ok "$instance_region" || {
     echo "The instance region is not supported by LocalBox."
     return 1
@@ -51,7 +63,9 @@ main() {
   cp_init
   cp_deadline 60
   CP_RUN_ID="$run"
+  CP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   export CP_RUN_ID
+  export CP_CREATED_AT
   TIER_B_STACK="$(tier_b_stack_name "$run")"
 
   tier_b_load_platform || return 1
@@ -65,26 +79,18 @@ main() {
   TIER_B_PARAMETERS_FILE="$(mktemp)" || return 1
   TIER_B_SECRET_NAME="$secret_name"
   trap tier_b_up_cleanup EXIT
-  if ! tier_b_parameter_file "$TIER_B_PARAMETERS_FILE" "$run" "$instance_region" "$vm_size" "$secret_name"; then
+  if ! tier_b_parameter_file "$TIER_B_PARAMETERS_FILE" "$run" "$instance_region" \
+    "$vm_size" "$secret_name" "$governed"; then
     echo "Could not prepare the Tier B deployment parameters."
     return 1
   fi
   TIER_B_SECRET_ATTEMPTED=true
   tier_b_write_admin_secret "$secret_name" "$expiry" || return 1
 
-  local root excluded_actions
+  local root
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  excluded_actions=(
-    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/write
-    Microsoft.Network/virtualNetworks/virtualNetworkPeerings/delete
-    Microsoft.Network/virtualNetworks/peer/action
-    Microsoft.Network/virtualNetworks/join/action
-    Microsoft.Authorization/roleAssignments/write
-    Microsoft.Authorization/roleAssignments/delete
-    Microsoft.Compute/virtualMachines/runCommand/action
-  )
   if ! cp_stack_up "$TIER_B_STACK" "$RG_SITE" "$root/infra/tier-b/main.bicep" \
-    "$TIER_B_PARAMETERS_FILE" denyWriteAndDelete "${excluded_actions[@]}"; then
+    "$TIER_B_PARAMETERS_FILE" none; then
     if [ "$(cp_stack_state "$TIER_B_STACK" "$RG_SITE" 2>/dev/null || echo not-found)" = not-found ]; then
       :
     else

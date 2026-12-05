@@ -22,7 +22,7 @@ FORBIDDEN_ROLE_IDS = {
 }
 REQUIRED_ROLE_IDS = {
     "b24988ac-6180-42a0-ab88-20f7382dd24c",
-    "4d97b98b-1d4f-4787-a291-c67834d212e7",
+    "bda0d508-adf1-4af0-9c28-88919fc3ae06",
     "acdd72a7-3385-48ef-bd42-f606fba81ae7",
     "8b54135c-b56d-4d72-a534-26097cfdc8d8",
     "b86a8fe4-44ce-4948-aee5-eccb2c155cd7",
@@ -71,6 +71,7 @@ def test_tier_b_parameters_outputs_and_localbox_pin(template: dict[str, Any]) ->
         "logAnalyticsWorkspaceName",
         "localBoxCommit",
         "tags",
+        "governanceTags",
     } <= set(template["parameters"])
     assert template["parameters"]["adminPassword"]["type"] == "securestring"
     assert set(template["outputs"]) == {
@@ -146,7 +147,7 @@ def test_tier_b_peerings_and_least_privilege_roles(template: dict[str, Any]) -> 
     assert "peer-platform-to-tierb-" in remote["properties"]["parameters"]["peeringName"]["value"]
 
     role_ids = set(re.findall(r"'([0-9a-f-]{36})'", (TIER_B / "main.bicep").read_text()))
-    assert role_ids >= REQUIRED_ROLE_IDS
+    assert role_ids == REQUIRED_ROLE_IDS
     assert not role_ids & FORBIDDEN_ROLE_IDS
 
 
@@ -166,3 +167,32 @@ def test_bootstrap_password_is_only_in_protected_extension_settings(
     assert "autoDeployClusterResource true" in (TIER_B / "main.bicep").read_text(encoding="utf-8")
     assert "autoUpgradeClusterResource false" in (TIER_B / "main.bicep").read_text(encoding="utf-8")
     assert "-deployAKSArc false" in (TIER_B / "main.bicep").read_text(encoding="utf-8")
+    assert "-governResourceTags ${governanceTags}" in (TIER_B / "main.bicep").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_tier_b_vm_and_computer_name_fit_windows_limits(template: dict[str, Any]) -> None:
+    vm = next(
+        resource
+        for resource in template["resources"]
+        if resource["type"] == "Microsoft.Compute/virtualMachines"
+    )
+    assert vm["name"] == "[format('tierb-{0}', variables('checkedRun'))]"
+    assert vm["properties"]["osProfile"]["computerName"] == vm["name"]
+    assert len("tierb-rabcdef") <= 15
+
+
+def test_tier_b_governance_tags_are_optional(template: dict[str, Any]) -> None:
+    source = (TIER_B / "main.bicep").read_text(encoding="utf-8")
+    assert template["parameters"]["governanceTags"]["defaultValue"] is False
+    assert "CostControl: 'Ignore'" in source
+    assert "SecurityControl: 'Ignore'" in source
+
+
+def test_tier_b_bom_pins_the_nested_instance_image() -> None:
+    bom = (ROOT / "infra/bom.yaml").read_text(encoding="utf-8")
+    assert "name: Azure Local nested instance image" in bom
+    assert "version: '2608'" in bom
+    assert "source: https://azlocalvhds.blob.core.windows.net/images/AzLocal2608.vhdx" in bom
+    assert "validatedIn: []" in bom

@@ -33,6 +33,7 @@ param logAnalyticsWorkspaceName string
 @maxLength(40)
 param localBoxCommit string
 param tags object = {}
+param governanceTags bool = false
 
 var validRun = length(run) == 7 && startsWith(run, 'r') && empty(filter(range(1, 6), index => !contains('0123456789abcdef', substring(run, index, 1))))
 var checkedRun = validRun ? run : fail('run must match ^r[0-9a-f]{6}$')
@@ -41,11 +42,14 @@ var checkedCommit = validCommit ? toLower(localBoxCommit) : fail('localBoxCommit
 var tierTags = union(tags, {
   layer: 'tier-b'
   run: checkedRun
-})
+}, governanceTags ? {
+  CostControl: 'Ignore'
+  SecurityControl: 'Ignore'
+} : {})
 var templateBaseUrl = 'https://raw.githubusercontent.com/microsoft/azure_arc/${checkedCommit}/azure_jumpstart_localbox/'
 var roleDefinitions = {
   contributor: 'b24988ac-6180-42a0-ab88-20f7382dd24c'
-  azureStackHciAdministrator: '4d97b98b-1d4f-4787-a291-c67834d212e7'
+  azureStackHciAdministrator: 'bda0d508-adf1-4af0-9c28-88919fc3ae06'
   reader: 'acdd72a7-3385-48ef-bd42-f606fba81ae7'
   keyVaultDataAccessAdministrator: '8b54135c-b56d-4d72-a534-26097cfdc8d8'
   keyVaultSecretsOfficer: 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
@@ -167,7 +171,7 @@ resource stagingStorage 'Microsoft.Storage/storageAccounts@2025-01-01' = {
 }
 
 resource tierBNetworkInterface 'Microsoft.Network/networkInterfaces@2025-01-01' = {
-  name: 'vm-cp-tierb-${checkedRun}-nic'
+  name: 'tierb-${checkedRun}-nic'
   location: location
   properties: {
     ipConfigurations: [
@@ -187,7 +191,7 @@ resource tierBNetworkInterface 'Microsoft.Network/networkInterfaces@2025-01-01' 
 
 // Closely follows azure_jumpstart_localbox/bicep/host/host.bicep at commit 7d50a3e0f50800527909a725b3dcda5d1217178f.
 resource tierBVm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
-  name: 'vm-cp-tierb-${checkedRun}'
+  name: 'tierb-${checkedRun}'
   location: location
   identity: {
     type: 'SystemAssigned'
@@ -204,7 +208,7 @@ resource tierBVm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
         version: 'latest'
       }
       osDisk: {
-        name: 'vm-cp-tierb-${checkedRun}-OSDisk'
+        name: 'tierb-${checkedRun}-OSDisk'
         caching: 'ReadWrite'
         createOption: 'FromImage'
         diskSizeGB: 1024
@@ -214,7 +218,7 @@ resource tierBVm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
       }
       dataDisks: [
         for disk in range(0, 8): {
-          name: 'vm-cp-tierb-${checkedRun}-DataDisk_${disk}'
+          name: 'tierb-${checkedRun}-DataDisk_${disk}'
           diskSizeGB: 256
           lun: disk
           caching: 'None'
@@ -234,7 +238,7 @@ resource tierBVm 'Microsoft.Compute/virtualMachines@2025-04-01' = {
       ]
     }
     osProfile: {
-      computerName: 'vm-cp-tierb-${checkedRun}'
+      computerName: 'tierb-${checkedRun}'
       adminUsername: adminUsername
       adminPassword: adminPassword
       windowsConfiguration: {
@@ -353,7 +357,7 @@ resource bootstrapExtension 'Microsoft.Compute/virtualMachines/extensions@2025-0
       ]
     }
     protectedSettings: {
-      commandToExecute: 'powershell.exe -ExecutionPolicy Bypass -File Bootstrap.ps1 -adminUsername ${adminUsername} -adminPassword ${base64(adminPassword)} -tenantId ${tenant().tenantId} -subscriptionId ${subscription().subscriptionId} -spnProviderId ${azureLocalProviderObjectId} -resourceGroup ${resourceGroup().name} -azureLocation ${azureLocalInstanceLocation} -stagingStorageAccountName ${stagingStorageAccountName} -workspaceName ${logAnalyticsWorkspaceName} -templateBaseUrl ${templateBaseUrl} -registerCluster true -deployAKSArc false -deployResourceBridge true -natDNS ${resolverInboundIp} -rdpPort 3389 -autoDeployClusterResource true -autoUpgradeClusterResource false -vmAutologon true'
+      commandToExecute: 'powershell.exe -ExecutionPolicy Bypass -File Bootstrap.ps1 -adminUsername ${adminUsername} -adminPassword ${base64(adminPassword)} -tenantId ${tenant().tenantId} -subscriptionId ${subscription().subscriptionId} -spnProviderId ${azureLocalProviderObjectId} -resourceGroup ${resourceGroup().name} -azureLocation ${azureLocalInstanceLocation} -stagingStorageAccountName ${stagingStorageAccountName} -workspaceName ${logAnalyticsWorkspaceName} -templateBaseUrl ${templateBaseUrl} -registerCluster true -deployAKSArc false -deployResourceBridge true -natDNS ${resolverInboundIp} -rdpPort 3389 -autoDeployClusterResource true -autoUpgradeClusterResource false -vmAutologon true -governResourceTags ${governanceTags}'
     }
   }
   dependsOn: [

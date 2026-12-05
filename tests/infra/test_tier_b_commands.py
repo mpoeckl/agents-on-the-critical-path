@@ -35,10 +35,16 @@ def _environment(
     instance_state: str = "Succeeded",
     bridge_state: str = "Succeeded",
     steps: list[dict[str, Any]] | None = None,
+    validation_steps: list[dict[str, Any]] | None = None,
+    deployment_state: str = "Succeeded",
     vm_message: str | None = None,
+    vm_progress: str = "Preparing Hyper-V host",
     quota_free: bool = True,
+    quota_total_free: bool = True,
     unregistered: str = "",
     secret_exists: bool = False,
+    role_assignments: list[dict[str, Any]] | None = None,
+    role_list_fail: bool = False,
 ) -> dict[str, str]:
     az = tmp_path / "az"
     az.write_text(
@@ -109,6 +115,11 @@ if args[:3] == ["stack", "group", "show"]:
 elif args[:3] == ["stack", "group", "list"]:
     print(json.dumps(json.loads(os.environ["AZ_STACKS"])))
 elif args[:3] == ["stack", "group", "create"]:
+    parameter_arg = option("--parameters")
+    if parameter_arg.startswith("@"):
+        Path(os.environ["AZ_PARAMETERS_AT_STACK"]).write_text(
+            Path(parameter_arg[1:]).read_text(encoding="utf-8"), encoding="utf-8"
+        )
     Path(os.environ["AZ_STACK_SAW_SECRET"]).write_text(
         "true" if Path(os.environ["AZ_SECRET_STATE"]).exists() else "false",
         encoding="utf-8",
@@ -124,6 +135,8 @@ elif args[:2] == ["group", "show"]:
     tags = json.loads(os.environ["AZ_GROUP_TAGS"])
     if query == "tags":
         print(json.dumps(tags))
+    elif query == "id":
+        print("/subscriptions/sub/resourceGroups/rg")
     elif query.startswith("tags."):
         print(tags.get(query.removeprefix("tags."), "None"))
     else:
@@ -135,19 +148,38 @@ elif args[:3] == ["vm", "list-usage", "--location"]:
     family = "standardESv6Family"
     if os.environ["AZ_VM_SIZE"] == "Standard_E32s_v5":
         family = "standardESv5Family"
-    print(json.dumps([{"name": {"value": family},
-                       "currentValue": 0,
-                       "limit": 64 if os.environ["AZ_QUOTA_FREE"] == "true" else 16}]))
+    family_limit = 64 if os.environ["AZ_QUOTA_FREE"] == "true" else 16
+    cores_limit = 64 if os.environ["AZ_QUOTA_TOTAL_FREE"] == "true" else 16
+    print(json.dumps([
+        {"name": {"value": family}, "currentValue": 0, "limit": family_limit},
+        {"name": {"value": "cores"}, "currentValue": 0, "limit": cores_limit},
+    ]))
 elif args[:2] == ["resource", "list"]:
-    print(json.dumps(resources()))
+    print(json.dumps([{key: value for key, value in resource.items() if key != "properties"}
+                      for resource in resources()]))
 elif args[:2] == ["resource", "show"]:
-    print(json.dumps({
-        "properties": {
+    resource_id = option("--ids").lower()
+    if resource_id.endswith("/deploymentsettings/default"):
+        print(json.dumps({"properties": {"reportedProperties": {
             "deploymentStatus": {
-                "steps": json.loads(os.environ["AZ_STEPS"])
-            }
-        }
-    }))
+                "status": os.environ["AZ_DEPLOYMENT_STATE"],
+                "steps": json.loads(os.environ["AZ_STEPS"]),
+            },
+            "validationStatus": {
+                "status": "Succeeded",
+                "steps": json.loads(os.environ["AZ_VALIDATION_STEPS"]),
+            },
+        }}}))
+    else:
+        found = next((resource for resource in resources()
+                      if resource.get("id", "").lower() == resource_id), None)
+        if found is None:
+            raise SystemExit(3)
+        query = option("--query")
+        if query == "identity.principalId":
+            print(found.get("identity", {}).get("principalId", "None"))
+        else:
+            print(json.dumps(found))
 elif args[:2] == ["resource", "delete"]:
     resource_id = option("--ids").lower()
     if resource_id == os.environ["AZ_DELETE_FAIL_ID"].lower():
@@ -155,6 +187,8 @@ elif args[:2] == ["resource", "delete"]:
     save_resources([r for r in resources() if r.get("id", "").lower() != resource_id])
 elif args[:2] == ["vm", "get-instance-view"]:
     print(os.environ["AZ_POWER_CODE"])
+elif args[:2] == ["vm", "show"]:
+    print(os.environ["AZ_VM_PROGRESS"])
 elif args[:2] == ["vm", "extension"] and args[2] == "show":
     if option("--query") == "provisioningState":
         print("Succeeded")
@@ -165,10 +199,10 @@ elif args[:2] == ["vm", "run-command"]:
 elif args[:1] == ["rest"]:
     if option("--method").lower() == "put":
         Path(os.environ["AZ_SECRET_STATE"]).write_text("present", encoding="utf-8")
-elif args[:2] == ["connectedmachine", "show"]:
-    raise SystemExit(3)
 elif args[:3] == ["role", "assignment", "list"]:
-    print("[]")
+    if os.environ["AZ_ROLE_LIST_FAIL"] == "true":
+        raise SystemExit(3)
+    print(os.environ["AZ_ROLE_ASSIGNMENTS"])
 elif args[:3] == ["role", "assignment", "delete"]:
     pass
 elif args[:3] == ["keyvault", "secret", "show"]:
@@ -206,18 +240,25 @@ else:
         "AZ_PLATFORM_STATE": platform_state,
         "AZ_STACK_STATE": stack_state,
         "AZ_STACK_SAW_SECRET": str(tmp_path / "stack-saw-secret"),
+        "AZ_PARAMETERS_AT_STACK": str(tmp_path / "parameters-at-stack.json"),
         "AZ_STACK_REMOVED": str(tmp_path / "stack-removed"),
         "AZ_SECRET_STATE": str(secret_state),
         "AZ_POWER_CODE": power,
         "AZ_INSTANCE_STATE": instance_state,
         "AZ_BRIDGE_STATE": bridge_state,
         "AZ_STEPS": json.dumps(steps or []),
+        "AZ_VALIDATION_STEPS": json.dumps(validation_steps or []),
+        "AZ_DEPLOYMENT_STATE": deployment_state,
+        "AZ_VM_PROGRESS": vm_progress,
         "AZ_VM_MESSAGE": vm_message
         or "[stdout]\\n__TIERB_STEP:3/11\\n__TIERB_STEP:1/11\\n"
         "__TIERB_STEP:3/11\\n__TIERB_WRITE_ERROR:false\\n"
         "password-canary token-canary 10.99.0.4\\n[stderr]\\n",
         "AZ_QUOTA_FREE": str(quota_free).lower(),
+        "AZ_QUOTA_TOTAL_FREE": str(quota_total_free).lower(),
         "AZ_UNREGISTERED": unregistered,
+        "AZ_ROLE_ASSIGNMENTS": json.dumps(role_assignments or []),
+        "AZ_ROLE_LIST_FAIL": str(role_list_fail).lower(),
         "AZ_VM_SIZE": "Standard_E32s_v6",
         "AZ_DELETE_FAIL_ID": "",
         "AZ_RUN": RUN,
@@ -277,7 +318,12 @@ def _has_mutation(calls: list[list[str]]) -> bool:
             {"unregistered": "Microsoft.KubernetesRuntime"},
             "must be registered",
         ),
-        ("tier-b-up r1a2b3c", {"quota_free": False}, "free vCPUs"),
+        ("tier-b-up r1a2b3c", {"quota_free": False}, "free regional and family vCPUs"),
+        (
+            "tier-b-up r1a2b3c",
+            {"quota_total_free": False},
+            "regional and family vCPUs",
+        ),
         (
             "tier-b-up r1a2b3c",
             {"stacks": [{"name": "cp-tierb-rabcdef"}]},
@@ -332,40 +378,136 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     logged = json.dumps(calls)
     assert "adminPassword" not in logged
     assert "test-only" not in logged
+    stack_create_call = next(call for call in calls if call[:3] == ["stack", "group", "create"])
+    assert stack_create_call[stack_create_call.index("--deny-settings-mode") + 1] == "none"
+    assert "--deny-settings-excluded-actions" not in stack_create_call
+    assert any(value.startswith("createdAt=2026-") for value in stack_create_call)
+    parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
+    assert parameters["parameters"]["governanceTags"]["value"] is False
 
 
 @pytest.mark.parametrize(
-    ("instance_state", "bridge_state", "steps", "power", "summary"),
+    "provider",
     [
-        ("Deploying", "Creating", [], "PowerState/running", "deploying"),
+        "Microsoft.HybridCompute",
+        "Microsoft.GuestConfiguration",
+        "Microsoft.HybridConnectivity",
+        "Microsoft.AzureStackHCI",
+        "Microsoft.Kubernetes",
+        "Microsoft.KubernetesConfiguration",
+        "Microsoft.ExtendedLocation",
+        "Microsoft.ResourceConnector",
+        "Microsoft.HybridContainerService",
+        "Microsoft.Attestation",
+        "Microsoft.Storage",
+        "Microsoft.Insights",
+        "Microsoft.EdgeMarketplace",
+        "Microsoft.KubernetesRuntime",
+    ],
+)
+def test_tier_b_up_requires_each_provider(
+    tmp_path: Path, provider: str
+) -> None:
+    env = _environment(tmp_path, unregistered=provider)
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode != 0
+    assert provider in result.stdout
+    assert not _has_mutation(_calls(env))
+
+
+def test_tier_b_up_accepts_governed_before_or_after_region(tmp_path: Path) -> None:
+    for arguments in ("governed westeurope", "westeurope governed"):
+        case = tmp_path / arguments.replace(" ", "-")
+        case.mkdir()
+        env = _environment(case)
+        result = _run(f"tier-b-up {RUN} {arguments}", env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        parameters = json.loads(Path(env["AZ_PARAMETERS_AT_STACK"]).read_text(encoding="utf-8"))
+        assert parameters["parameters"]["governanceTags"]["value"] is True
+
+
+@pytest.mark.parametrize(
+    (
+        "instance_state",
+        "deployment_state",
+        "bridge_state",
+        "custom_state",
+        "steps",
+        "validation_steps",
+        "power",
+        "summary",
+    ),
+    [
+        (
+            "Deploying",
+            "InProgress",
+            "Creating",
+            "Creating",
+            [],
+            [],
+            "PowerState/running",
+            "deploying",
+        ),
         (
             "Succeeded",
             "Succeeded",
+            "Running",
+            "Succeeded",
+            [{"name": "Deploy", "status": "Error", "error": {"code": "StepFailed"}}],
+            [],
+            "PowerState/running",
+            "failed",
+        ),
+        (
+            "Succeeded",
+            "Succeeded",
+            "Running",
+            "Succeeded",
+            [{"name": "Deploy", "status": "Success"}],
+            [{"name": "Validate", "status": "Failed", "error": {"code": "ValidationFailed"}}],
+            "PowerState/running",
+            "failed",
+        ),
+        (
+            "Succeeded",
+            "Succeeded",
+            "Running",
+            "Succeeded",
             [{"name": "Validate", "status": "Succeeded"}],
+            [],
             "PowerState/running",
             "deployed",
         ),
         (
             "Succeeded",
             "Succeeded",
-            [
-                {
-                    "name": "Deploy",
-                    "status": "Failed",
-                    "error": {"code": "StepFailed", "message": "password-canary"},
-                }
-            ],
+            "Running",
+            "Creating",
+            [{"name": "Validate", "status": "Succeeded"}],
+            [],
             "PowerState/running",
+            "deploying",
+        ),
+        (
+            "Succeeded",
+            "Succeeded",
+            "Running",
+            "Succeeded",
+            [],
+            [],
+            "PowerState/deallocated",
             "failed",
         ),
-        ("Succeeded", "Succeeded", [], "PowerState/deallocated", "failed"),
     ],
 )
 def test_tier_b_status_limits_output_and_reports_summary(
     tmp_path: Path,
     instance_state: str,
+    deployment_state: str,
     bridge_state: str,
+    custom_state: str,
     steps: list[dict[str, Any]],
+    validation_steps: list[dict[str, Any]],
     power: str,
     summary: str,
 ) -> None:
@@ -382,17 +524,26 @@ def test_tier_b_status_limits_output_and_reports_summary(
         {
             "type": "Microsoft.HybridCompute/machines",
             "name": "AzLHOST1",
+            "id": (
+                "/subscriptions/sub/resourceGroups/rg/providers/"
+                "Microsoft.HybridCompute/machines/AzLHOST1"
+            ),
             "properties": {"status": "Connected"},
         },
         {
             "type": "Microsoft.ResourceConnector/appliances",
             "name": "localbox-appliance",
-            "properties": {"provisioningState": bridge_state},
+            "id": (
+                "/subscriptions/sub/resourceGroups/rg/providers/"
+                "Microsoft.ResourceConnector/appliances/localbox-appliance"
+            ),
+            "properties": {"status": bridge_state},
         },
         {
             "type": "Microsoft.ExtendedLocation/customLocations",
             "name": "jumpstart",
-            "properties": {"provisioningState": "Succeeded"},
+            "id": CUSTOM_LOCATION_ID,
+            "properties": {"provisioningState": custom_state},
         },
     ]
     env = _environment(
@@ -402,6 +553,8 @@ def test_tier_b_status_limits_output_and_reports_summary(
         instance_state=instance_state,
         bridge_state=bridge_state,
         steps=steps,
+        validation_steps=validation_steps,
+        deployment_state=deployment_state,
         power=power,
     )
     result = _run(f"tier-b-status {RUN}", env)
@@ -412,11 +565,30 @@ def test_tier_b_status_limits_output_and_reports_summary(
     assert "Connected" in result.stdout
     for canary in ("password-canary", "token-canary", "10.99.0.4"):
         assert canary not in result.stdout
-    if steps and steps[0]["status"] == "Failed":
-        assert "StepFailed" in result.stdout
+    if any(step["status"] in {"Error", "Failed"} for step in [*steps, *validation_steps]):
+        assert "StepFailed" in result.stdout or "ValidationFailed" in result.stdout
         assert "password-canary" not in result.stdout
     assert not _has_mutation(_calls(env))
-    assert any(call[:2] == ["vm", "run-command"] for call in _calls(env))
+    calls = _calls(env)
+    assert sum(call[:2] == ["resource", "show"] for call in calls) >= 4
+    assert any(call[:2] == ["vm", "run-command"] for call in calls)
+
+
+def test_tier_b_status_logs_only_error_categories(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        stack_state="Succeeded",
+        vm_message=(
+            "__TIERB_STEP:2/11\\n__TIERB_ERROR:is corrupt\\n"
+            "__TIERB_ERROR:Write-Error\\npassword-canary token-canary 10.99.0.4"
+        ),
+    )
+    result = _run(f"tier-b-status {RUN}", env)
+    assert result.returncode == 0
+    assert "Errors in logs: yes" in result.stdout
+    assert "Log error categories: is corrupt, Write-Error" in result.stdout
+    for canary in ("password-canary", "token-canary", "10.99.0.4"):
+        assert canary not in result.stdout
 
 
 def _resource(
@@ -426,14 +598,23 @@ def _resource(
     *,
     tags: dict[str, str] | None = None,
     properties: dict[str, Any] | None = None,
+    identity: dict[str, Any] | None = None,
+    kind: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    resource = {
         "type": resource_type,
         "name": name,
         "id": resource_id,
         "tags": tags or {},
         "properties": properties or {},
     }
+    if identity is not None:
+        resource["identity"] = identity
+    if kind is not None:
+        resource["kind"] = kind
+    if "extendedLocation" in resource["properties"]:
+        resource["extendedLocation"] = resource["properties"]["extendedLocation"]
+    return resource
 
 
 def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
@@ -457,6 +638,19 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
             "localnetwork",
             "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/logicalNetworks/localnetwork",
             properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+        ),
+        _resource(
+            "Microsoft.AzureStackHCI/storageContainers",
+            "localstorage",
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/storageContainers/localstorage",
+            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+        ),
+        _resource(
+            "Microsoft.Kubernetes/connectedClusters",
+            "localbox-aks",
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Kubernetes/connectedClusters/localbox-aks",
+            tags={"layer": "tier-b"},
+            kind="ProvisionedCluster",
         ),
         _resource(
             "Microsoft.ExtendedLocation/customLocations",
@@ -491,8 +685,8 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
         ),
         _resource(
             "Microsoft.Compute/virtualMachines",
-            f"vm-cp-tierb-{RUN}",
-            f"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-cp-tierb-{RUN}",
+            f"tierb-{RUN}",
+            f"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/tierb-{RUN}",
             tags={"layer": "tier-b", "run": RUN},
         ),
         _resource(
@@ -515,10 +709,12 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     removed_ids = [
         call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
     ]
-    assert removed_ids.index(resources[0]["id"]) < removed_ids.index(resources[3]["id"])
+    assert removed_ids.index(resources[4]["id"]) < removed_ids.index(resources[5]["id"])
+    assert removed_ids.index(resources[0]["id"]) < removed_ids.index(resources[5]["id"])
     assert removed_ids.index(resources[3]["id"]) < removed_ids.index(resources[5]["id"])
     assert removed_ids.index(resources[5]["id"]) < removed_ids.index(resources[6]["id"])
     assert removed_ids.index(resources[6]["id"]) < removed_ids.index(resources[7]["id"])
+    assert removed_ids.index(resources[7]["id"]) < removed_ids.index(resources[8]["id"])
     stack_delete = next(
         i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
     )
@@ -529,6 +725,63 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     assert (
         "Removed resource: Microsoft.KeyVault/vaults/secrets tierb-r1a2b3c-admin" in result.stdout
     )
+
+
+def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: Path) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    machine_one = _resource(
+        "Microsoft.HybridCompute/machines",
+        "AzLHOST1",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.HybridCompute/machines/AzLHOST1",
+        identity={"principalId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
+    )
+    machine_two = _resource(
+        "Microsoft.HybridCompute/machines",
+        "AzLHOST2",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.HybridCompute/machines/AzLHOST2",
+        identity={"principalId": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"},
+    )
+    assignments = [
+        {
+            "id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/{name}",
+            "scope": scope,
+            "principalId": principal,
+            "roleDefinitionName": name,
+        }
+        for name, principal in [
+            ("provider-role", PROVIDER_ID),
+            ("machine-role-one", machine_one["identity"]["principalId"]),
+            ("machine-role-two", machine_two["identity"]["principalId"]),
+            ("unrelated-role", "99999999-9999-4999-8999-999999999999"),
+        ]
+    ]
+    env = _environment(
+        tmp_path,
+        resources=[machine_one, machine_two],
+        role_assignments=assignments,
+        stack_state="missing",
+    )
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _calls(env)
+    listed = next(call for call in calls if call[:3] == ["role", "assignment", "list"])
+    assert listed[listed.index("--scope") + 1] == scope
+    assert "--all" not in listed
+    removed = {
+        call[call.index("--ids") + 1]
+        for call in calls
+        if call[:3] == ["role", "assignment", "delete"]
+    }
+    assert removed == {assignment["id"] for assignment in assignments[:3]}
+    assert any(call[:2] == ["resource", "show"] and "AzLHOST1" in call[3] for call in calls)
+    assert any(call[:2] == ["resource", "show"] and "AzLHOST2" in call[3] for call in calls)
+
+
+def test_tier_b_down_fails_when_role_assignment_listing_fails(tmp_path: Path) -> None:
+    env = _environment(tmp_path, role_list_fail=True, stack_state="missing")
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert "Could not list role assignments" in result.stdout
 
 
 def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None:

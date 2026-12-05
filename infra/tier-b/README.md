@@ -41,8 +41,12 @@ default is `westeurope`.
 Only one Tier B run can exist in the resource group at a time because LocalBox
 uses fixed Azure Local resource names.
 
-1. `/azure tier-b-up <run> [<instance region>]` deploys the host and waits for
-   its bootstrap extension to succeed. The command deadline is 60 minutes.
+1. `/azure tier-b-up <run> [<instance region>] [governed]` deploys the host and
+   waits for its bootstrap extension to succeed. In Microsoft internal lab
+   subscriptions, include `governed` to apply the `CostControl: Ignore` and
+   `SecurityControl: Ignore` tags to the template resources and LocalBox
+   resources that inherit them. Other subscriptions omit the word. The command
+   deadline is 60 minutes.
    The nested build then takes about five to six hours.
 2. `/azure tier-b-status <run>` reports the allowlisted progress and state
    fields without exposing logs or credentials. Its deadline is 15 minutes.

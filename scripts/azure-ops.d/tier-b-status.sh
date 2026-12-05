@@ -5,38 +5,57 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
 
 tier_b_safe_field() {
-  jq -r 'if type == "string" and test("^[A-Za-z0-9._/-]{1,80}$") then . else "unknown" end'
+  jq -Rr 'if test("^[A-Za-z0-9._ /-]{1,100}$") then . else "unknown" end'
+}
+
+tier_b_show_resource() {
+  local id="$1"
+  [ -n "$id" ] || {
+    printf '{}\n'
+    return 0
+  }
+  az resource show --ids "$id" -o json --only-show-errors 2>/dev/null || printf '{}\n'
 }
 
 tier_b_log_progress() {
-  local run="$1" response message rows errors
+  local run="$1" response message rows categories marker
   local vm_name
   vm_name="$(tier_b_vm_name "$run")"
   local script
   script="$(cat <<'POWERSHELL'
 $ErrorActionPreference = 'SilentlyContinue'
 $steps = @{}
-$writeError = $false
+$categories = [ordered]@{
+    'Write-Error' = $false
+    'is corrupt' = $false
+    'Validation failed' = $false
+    'Deployment command failed' = $false
+    'Aborting deployment' = $false
+}
 foreach ($file in Get-ChildItem -LiteralPath 'C:\LocalBox\Logs' -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object Name) {
     foreach ($line in Get-Content -LiteralPath $file.FullName -ErrorAction SilentlyContinue) {
         foreach ($match in [regex]::Matches($line, '\[Build cluster - Step ([0-9]+)/([0-9]+)\]')) {
             $steps[[int]$match.Groups[1].Value] = $match.Groups[2].Value
         }
-        if ($line -match 'Write-Error') {
-            $writeError = $true
-        }
+        if ($line -match '^\s*Write-Error:') { $categories['Write-Error'] = $true }
+        if ($line -match 'is corrupt') { $categories['is corrupt'] = $true }
+        if ($line -match 'Validation failed') { $categories['Validation failed'] = $true }
+        if ($line -match 'Deployment command failed') { $categories['Deployment command failed'] = $true }
+        if ($line -match 'Aborting deployment') { $categories['Aborting deployment'] = $true }
     }
 }
 foreach ($number in ($steps.Keys | Sort-Object)) {
     Write-Output ("__TIERB_STEP:{0}/{1}" -f $number, $steps[$number])
 }
-Write-Output ("__TIERB_WRITE_ERROR:{0}" -f $writeError.ToString().ToLowerInvariant())
+foreach ($category in $categories.Keys) {
+    if ($categories[$category]) { Write-Output ("__TIERB_ERROR:" + $category) }
+}
 POWERSHELL
 )"
   response="$(timeout 300 az vm run-command invoke --resource-group "$RG_SITE" --name "$vm_name" \
     --command-id RunPowerShellScript --scripts "$script" -o json --only-show-errors 2>/dev/null)" || {
     echo "Log progress: unavailable"
-    echo "Write-Error lines: no"
+    echo "Errors in logs: no"
     return 0
   }
   message="$(jq -r '.value[]?.message // empty | strings' <<<"$response" 2>/dev/null || true)"
@@ -47,12 +66,43 @@ POWERSHELL
   else
     echo "No LocalBox step headers found."
   fi
-  errors="$(grep -oE '__TIERB_WRITE_ERROR:(true|false)' <<<"$message" | tail -n 1 || true)"
-  if [ "${errors##*:}" = true ]; then
-    echo "Write-Error lines: yes"
+  categories="$(grep -oE '__TIERB_ERROR:(Write-Error|is corrupt|Validation failed|Deployment command failed|Aborting deployment)' \
+    <<<"$message" | sed 's/^__TIERB_ERROR://' | awk '!seen[$0]++' |
+    paste -sd ',' | sed 's/,/, /g' || true)"
+  if [ -n "$categories" ]; then
+    echo "Errors in logs: yes"
+    printf 'Log error categories: %s\n' "$categories"
   else
-    echo "Write-Error lines: no"
+    echo "Errors in logs: no"
   fi
+}
+
+tier_b_step_rows() {
+  local settings="$1" label="$2" section
+  if [ "$label" = Deployment ]; then
+    section='$reported.deploymentStatus // $reported.DeploymentStatus // $reported.deployment_status // {}'
+  else
+    section='$reported.validationStatus // $reported.ValidationStatus // $reported.validation_status // {}'
+  fi
+  jq -r --arg label "$label" --argjson state "$settings" '
+    ($state.properties.reportedProperties // $state.properties.ReportedProperties
+      // $state.properties.reported_properties // $state.properties // {}) as $reported
+    | ('"$section"') as $status
+    | ($status.steps // $status.deploymentSteps // $status.deployment_steps // [])[]
+    | [ $label,
+        (.name // .stepName // .step_name // "unknown"
+          | if type == "string" and test("^[A-Za-z0-9._ /-]{1,100}$") then . else "unknown" end),
+        (.status // .provisioningState // .provisioning_state // "unknown"
+          | if type == "string" and test("^[A-Za-z0-9._/-]{1,80}$") then . else "unknown" end),
+        (if ((.status // .provisioningState // .provisioning_state // "") | ascii_downcase)
+              == "error" or
+              ((.status // .provisioningState // .provisioning_state // "") | ascii_downcase)
+              == "failed"
+         then (.error.code // .errorCode // .error_code // "unknown"
+           | if type == "string" and test("^[A-Za-z0-9._/-]{1,100}$") then . else "unknown" end)
+         else "" end)]
+    | @tsv
+  ' <<<"$settings"
 }
 
 main() {
@@ -66,7 +116,7 @@ main() {
   }
   cp_init
   cp_deadline 15
-  local run="$1" stack_state stack_json created_at age vm_name power progress resources
+  local run="$1" stack_state stack_json created_at age vm_name power progress group_progress resources
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   stack_state="$(cp_stack_state "$TIER_B_STACK" "$RG_SITE")" || return 1
   [ "$stack_state" != not-found ] || {
@@ -88,9 +138,15 @@ main() {
     -o tsv --only-show-errors 2>/dev/null || true)"
   power="${power_code#PowerState/}"
   [[ "$power" =~ ^[a-zA-Z]+$ ]] || power=unknown
-  progress="$(az group show --name "$RG_SITE" --query tags.DeploymentProgress -o tsv \
+  group_progress="$(az group show --name "$RG_SITE" --query tags.DeploymentProgress -o tsv \
     --only-show-errors 2>/dev/null || true)"
-  if ! grep -Eq '^[A-Za-z0-9 ._/-]{1,100}$' <<<"$progress"; then
+  if ! grep -Eq '^[A-Za-z0-9 ._/-]{1,100}$' <<<"$group_progress" ||
+    [ "$group_progress" = None ]; then
+    group_progress=unknown
+  fi
+  progress="$(az vm show --resource-group "$RG_SITE" --name "$vm_name" \
+    --query tags.DeploymentProgress -o tsv --only-show-errors 2>/dev/null || true)"
+  if ! grep -Eq '^[A-Za-z0-9 ._/-]{1,100}$' <<<"$progress" || [ "$progress" = None ]; then
     progress=unknown
   fi
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
@@ -98,89 +154,109 @@ main() {
   cp_section "Tier B run"
   printf '%s\t%s\t%s\t%s\n' "$TIER_B_STACK" "$age" "$vm_name" "$power" |
     cp_table "Stack" "Age" "Host VM" "Power state"
-  printf '%s\t%s\n' "DeploymentProgress" "$progress" | cp_table "Resource group tag" "Value"
+  printf '%s\t%s\n' "Resource group" "$group_progress" "Host VM" "$progress" |
+    cp_table "DeploymentProgress location" "Value"
 
   cp_section "Azure Arc machines"
-  jq -r '
+  local machine_rows="" machine_name machine_id machine_json machine_state
+  while IFS=$'\t' read -r machine_name machine_id; do
+    [ -n "$machine_id" ] || continue
+    machine_json="$(tier_b_show_resource "$machine_id")"
+    machine_state="$(jq -r '.properties.status // "unavailable"' <<<"$machine_json" |
+      tier_b_safe_field)"
+    machine_rows+="${machine_name}"$'\t'"${machine_state}"$'\n'
+  done < <(jq -r '
     .[] | select((.type | ascii_downcase) == "microsoft.hybridcompute/machines")
     | select((.name | ascii_downcase) == "azlhost1" or (.name | ascii_downcase) == "azlhost2")
-    | [if (.name | ascii_downcase) == "azlhost1" then "AzLHOST1" else "AzLHOST2" end,
-       (.properties.status // "unknown"
-        | if type == "string" and test("^[A-Za-z0-9._/-]{1,80}$") then . else "unknown" end)]
-    | @tsv
-  ' <<<"$resources" | cp_table "Machine" "Status"
+    | [if (.name | ascii_downcase) == "azlhost1" then "AzLHOST1" else "AzLHOST2" end, (.id // "")] | @tsv
+  ' <<<"$resources")
+  printf '%s' "$machine_rows" | cp_table "Machine" "Status"
 
   cp_section "Azure Local instance"
-  local instance_json instance_state deployment_settings steps settings_json
-  instance_json="$(jq -c '
+  local instance_id instance_json instance_state deployment_settings settings_json
+  instance_id="$(jq -r '
     .[] | select((.type | ascii_downcase) == "microsoft.azurestackhci/clusters")
-    | select((.name | ascii_downcase) == "localboxcluster")
-  ' <<<"$resources" | head -n 1 || true)"
-  if [ -n "$instance_json" ]; then
-    instance_state="$(jq -r '
-      .properties.provisioningState // "unknown"
-      | if type == "string" and test("^[A-Za-z0-9._/-]{1,80}$") then . else "unknown" end
-    ' <<<"$instance_json")"
-    printf '%s\t%s\n' "localboxcluster" "$instance_state" | cp_table "Instance" "Provisioning state"
-    deployment_settings="$(jq -r '.id + "/deploymentSettings/default"' <<<"$instance_json")"
-    settings_json="$(az resource show --ids "$deployment_settings" -o json --only-show-errors 2>/dev/null || echo '{}')"
-    steps="$(jq -r '
-      (.properties.deploymentStatus.steps // .properties.deploymentStatus.deploymentSteps
-       // .properties.steps // [])[]
-      | [(.name // .stepName // "unknown"
-          | if type == "string" and test("^[A-Za-z0-9._ /-]{1,100}$") then . else "unknown" end),
-         (.status // .provisioningState // "unknown"
-          | if type == "string" and test("^[A-Za-z0-9._/-]{1,80}$") then . else "unknown" end),
-         (if ((.status // .provisioningState // "") | ascii_downcase) == "failed"
-             then (.error.code // .errorCode // "unknown"
-               | if type == "string" and test("^[A-Za-z0-9._/-]{1,100}$") then . else "unknown" end)
-             else "" end)]
-      | @tsv
-    ' <<<"$settings_json")"
-    printf '%s\n' "$steps" | cp_table "Deployment step" "Status" "Error code"
+    | select((.name | ascii_downcase) == "localboxcluster") | .id
+  ' <<<"$resources" | head -n 1)"
+  instance_json="$(tier_b_show_resource "$instance_id")"
+  instance_state="$(jq -r '.properties.provisioningState // "unavailable"' <<<"$instance_json" |
+    tier_b_safe_field)"
+  if [ -n "$instance_id" ]; then
+    printf '%s\t%s\n' "localboxcluster" "$instance_state" |
+      cp_table "Instance" "Provisioning state"
+    deployment_settings="${instance_id%/}/deploymentSettings/default"
+    settings_json="$(tier_b_show_resource "$deployment_settings")"
+    local step_rows
+    step_rows="$(tier_b_step_rows "$settings_json" Validation)"
+    step_rows+="${step_rows:+$'\n'}$(tier_b_step_rows "$settings_json" Deployment)"
+    if [ -n "$step_rows" ]; then
+      printf '%s\n' "$step_rows" | cp_table "Stage" "Step" "Status" "Error code"
+    else
+      echo "Deployment steps: none"
+    fi
   else
-    instance_state=unknown
+    instance_state=unavailable
     settings_json='{}'
-    echo "Instance: not found"
-    echo "Deployment steps: none"
+    echo "Instance: unavailable"
+    echo "Deployment steps: unavailable"
   fi
 
   cp_section "Arc resource bridge and custom location"
-  jq -r '
-    .[] | select(
-      ((.type | ascii_downcase) == "microsoft.resourceconnector/appliances"
-        and ((.name | ascii_downcase | test("^(localbox|jumpstart)"))
-          or ((.tags // {}).layer // "") == "tier-b"))
-      or ((.type | ascii_downcase) == "microsoft.extendedlocation/customlocations"
-        and (.name | ascii_downcase) == "jumpstart")
-    )
-    | [(.name | if type == "string" and test("^[A-Za-z0-9._/-]{1,80}$") then . else "unknown" end),
-       (.properties.provisioningState // .properties.status // "unknown"
-        | if type == "string" and test("^[A-Za-z0-9._/-]{1,80}$") then . else "unknown" end),
-       .type]
-    | @tsv
-  ' <<<"$resources" | cp_table "Resource" "State" "Type"
+  local bridge_id custom_id bridge_json custom_json bridge_state custom_state
+  bridge_id="$(jq -r '
+    .[] | select((.type | ascii_downcase) == "microsoft.resourceconnector/appliances")
+    | select((.name | ascii_downcase | test("^(localbox|jumpstart)"))
+      or ((.tags // {}).layer // "") == "tier-b") | .id
+  ' <<<"$resources" | head -n 1)"
+  custom_id="$(jq -r '
+    .[] | select((.type | ascii_downcase) == "microsoft.extendedlocation/customlocations")
+    | select((.name | ascii_downcase) == "jumpstart") | .id
+  ' <<<"$resources" | head -n 1)"
+  bridge_json="$(tier_b_show_resource "$bridge_id")"
+  custom_json="$(tier_b_show_resource "$custom_id")"
+  bridge_state="$(jq -r '.properties.status // .properties.provisioningState // "unavailable"' \
+    <<<"$bridge_json" | tier_b_safe_field)"
+  custom_state="$(jq -r '.properties.provisioningState // "unavailable"' <<<"$custom_json" |
+    tier_b_safe_field)"
+  printf '%s\t%s\n' "Resource bridge" "$bridge_state" "Custom location" "$custom_state" |
+    cp_table "Resource" "State"
 
   cp_section "LocalBox log progress"
   tier_b_log_progress "$run"
 
-  local failed_step bridge_state
-  failed_step="$(jq -r '
-    (.properties.deploymentStatus.steps // .properties.deploymentStatus.deploymentSteps
-     // .properties.steps // [])[]
-    | select(((.status // .provisioningState // "") | ascii_downcase) == "failed")
-    | "failed"
-  ' <<<"${settings_json:-{}}" 2>/dev/null | head -n 1 || true)"
-  bridge_state="$(jq -r '
-    .[] | select((.type | ascii_downcase) == "microsoft.resourceconnector/appliances")
-    | select(((.name | ascii_downcase | test("^(localbox|jumpstart)"))
-      or ((.tags // {}).layer // "") == "tier-b"))
-    | .properties.provisioningState // .properties.status // "unknown"
-  ' <<<"$resources" | head -n 1)"
+  local failed_step deployment_state validation_state failed_status
+  failed_step="$(
+    tier_b_step_rows "$settings_json" Validation |
+      awk -F '\t' 'tolower($3) == "error" || tolower($3) == "failed" { print "failed"; exit }'
+  )"
+  [ -n "$failed_step" ] || failed_step="$(
+    tier_b_step_rows "$settings_json" Deployment |
+      awk -F '\t' 'tolower($3) == "error" || tolower($3) == "failed" { print "failed"; exit }'
+  )"
+  deployment_state="$(jq -r '
+    .properties.reportedProperties.deploymentStatus.status
+      // .properties.reportedProperties.deploymentStatus.provisioningState
+      // .properties.reportedProperties.DeploymentStatus.status
+      // .properties.deploymentStatus.status // ""
+  ' <<<"$settings_json")"
+  validation_state="$(jq -r '
+    .properties.reportedProperties.validationStatus.status
+      // .properties.reportedProperties.validationStatus.provisioningState
+      // .properties.reportedProperties.ValidationStatus.status
+      // .properties.validationStatus.status // ""
+  ' <<<"$settings_json")"
+  failed_status="$(jq -r '[
+    .properties.reportedProperties.deploymentStatus.steps[]?,
+    .properties.reportedProperties.validationStatus.steps[]?
+  ] | any((.status // .provisioningState // "" | ascii_downcase) == "error"
+      or (.status // .provisioningState // "" | ascii_downcase) == "failed")' \
+    <<<"$settings_json")"
   if [ "$power" != running ] || [ "$stack_state" = failed ] || [ -n "$failed_step" ] ||
-    [ "${instance_state,,}" = failed ]; then
+    [ "$failed_status" = true ] || [[ "${deployment_state,,}" =~ ^(error|failed)$ ]] ||
+    [[ "${validation_state,,}" =~ ^(error|failed)$ ]]; then
     echo "failed"
-  elif [ "${instance_state,,}" = succeeded ] && [[ "${bridge_state,,}" =~ ^(succeeded|running|connected)$ ]]; then
+  elif [[ "${deployment_state,,}" =~ ^(success|succeeded)$ ]] &&
+    [ "${bridge_state,,}" = running ] && [ "${custom_state,,}" = succeeded ]; then
     echo "deployed"
   else
     echo "deploying"

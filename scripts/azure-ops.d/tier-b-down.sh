@@ -4,92 +4,44 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
 
-tier_b_cleanup_targets() {
-  local run="$1" resources custom_id
-  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  custom_id="$(jq -r '
-    .[] | select((.type | ascii_downcase) == "microsoft.extendedlocation/customlocations")
-    | select((.name | ascii_downcase) == "jumpstart") | .id
-  ' <<<"$resources" | head -n 1)"
-  jq -r --arg run "$run" --arg custom "$custom_id" '
-    def layer_ok: (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"));
-    def on_custom:
-      ($custom != "")
-      and ((.properties.extendedLocation.name // "") == $custom
-        or (.properties.customLocationId // "") == $custom
-        or (.properties.customLocation.id // "") == $custom);
-    def rank:
-      (.type | ascii_downcase) as $type
-      | if $type == "microsoft.hybridcontainerservice/provisionedclusters"
-          or $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 10
-        elif $type == "microsoft.kubernetes/connectedclusters" then 20
-        elif $type == "microsoft.azurestackhci/virtualmachines" then 30
-        elif $type == "microsoft.azurestackhci/galleryimages" then 40
-        elif $type == "microsoft.azurestackhci/logicalnetworks" then 50
-        elif $type == "microsoft.extendedlocation/customlocations" then 60
-        elif $type == "microsoft.resourceconnector/appliances" then 70
-        elif $type == "microsoft.azurestackhci/clusters"
-          or ($type | startswith("microsoft.azurestackhci/clusters/")) then 80
-        elif $type == "microsoft.hybridcompute/machines" then 90
-        elif $type == "microsoft.keyvault/vaults"
-          or ($type | startswith("microsoft.keyvault/vaults/")) then 100
-        elif $type == "microsoft.storage/storageaccounts" then 110
-        else 75 end;
-    [
-      .[] as $resource
-      | select($resource | layer_ok)
-      | select(
-          (($resource.type | ascii_downcase) == "microsoft.azurestackhci/clusters"
-            and ($resource.name | ascii_downcase) == "localboxcluster")
-          or (($resource.type | ascii_downcase) == "microsoft.hybridcompute/machines"
-            and (["azlhost1","azlhost2"] | index($resource.name | ascii_downcase)) != null)
-          or (($resource.type | ascii_downcase) == "microsoft.extendedlocation/customlocations"
-            and ($resource.name | ascii_downcase) == "jumpstart")
-          or (($resource.type | ascii_downcase) == "microsoft.resourceconnector/appliances"
-            and (((($resource.name | ascii_downcase) | test("^(localbox|jumpstart)"))
-              or ($resource.tags.run == $run)) or
-              (($resource.properties.hostResourceId // "") == $custom)))
-          or (($resource.type | ascii_downcase) == "microsoft.keyvault/vaults"
-            and ($resource.name | ascii_downcase | test("^localbox-kv-[a-z0-9]{5}$")))
-          or (($resource.type | ascii_downcase) == "microsoft.storage/storageaccounts"
-            and ($resource.name | ascii_downcase | test("^localboxdiagsa[a-z0-9]{5}$")))
-          or (($resource.type | ascii_downcase) == "microsoft.kubernetes/connectedclusters"
-            and ($resource.name | ascii_downcase) == "localbox-aks")
-          or (($resource.type | ascii_downcase) == "microsoft.hybridcontainerservice/provisionedclusters"
-            and (($resource.name | ascii_downcase) == "localbox-aks" or ($resource | on_custom)))
-          or (($resource.type | ascii_downcase) == "microsoft.azurestackhci/virtualmachines"
-            and ($resource | on_custom))
-          or (($resource.type | ascii_downcase) == "microsoft.azurestackhci/galleryimages"
-            and ($resource | on_custom))
-          or (($resource.type | ascii_downcase) == "microsoft.azurestackhci/logicalnetworks"
-            and ($resource | on_custom))
-          or ((($resource.tags // {}).run == $run)
-            and (($resource.type | ascii_downcase) == "microsoft.azurestackhci/virtualmachines"
-              or ($resource.type | ascii_downcase) == "microsoft.azurestackhci/galleryimages"
-              or ($resource.type | ascii_downcase) == "microsoft.azurestackhci/logicalnetworks"
-              or ($resource.type | ascii_downcase) == "microsoft.hybridcontainerservice/provisionedclusters"
-              or ($resource.type | ascii_downcase) == "microsoft.kubernetes/connectedclusters"))
-        )
-      | [$resource, ($resource | rank)]
-    ]
-    | sort_by(.[1])
-    | .[][0] | [.type, .name, .id] | @tsv
-  ' <<<"$resources"
-}
-
 tier_b_remove_localbox_roles() {
-  local resources assignments provider_id machine_ids assignment role machine machine_id failed=0
+  local resources assignments scope provider_id machine_id principal_id assignment role failed=0
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  scope="$(az group show --name "$RG_SITE" --query id -o tsv --only-show-errors)" || {
+    echo "Could not read the resource group scope for LocalBox role cleanup."
+    return 1
+  }
   provider_id="$(az group show --name "$RG_SITE" \
-    --query tags.cpAzureLocalProviderObjectId -o tsv --only-show-errors 2>/dev/null || true)"
-  machine_ids=""
-  for machine in AzLHOST1 AzLHOST2; do
-    machine_id="$(az connectedmachine show --resource-group "$RG_SITE" --name "$machine" \
-      --query identity.principalId -o tsv --only-show-errors 2>/dev/null || true)"
-    [ -z "$machine_id" ] || machine_ids+="${machine_ids:+,}${machine_id}"
-  done
-  assignments="$(az role assignment list --resource-group "$RG_SITE" --all -o json \
-    --only-show-errors 2>/dev/null || echo '[]')"
+    --query tags.cpAzureLocalProviderObjectId -o tsv --only-show-errors)" || {
+    echo "Could not read the Azure Local provider identity for role cleanup."
+    return 1
+  }
+  [[ "$provider_id" =~ ^[0-9a-fA-F-]{36}$ ]] || {
+    echo "Could not read the Azure Local provider identity for role cleanup."
+    return 1
+  }
+  local -a principals=("$provider_id")
+  while IFS=$'\t' read -r machine_id; do
+    [ -n "$machine_id" ] || continue
+    principal_id="$(az resource show --ids "$machine_id" --query identity.principalId \
+      -o tsv --only-show-errors)" || {
+      echo "Could not read a LocalBox machine identity for role cleanup."
+      return 1
+    }
+    if [[ "$principal_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+      principals+=("$principal_id")
+    fi
+  done < <(jq -r '
+    .[] | select((.type | ascii_downcase) == "microsoft.hybridcompute/machines")
+    | select((.name | ascii_downcase) == "azlhost1" or (.name | ascii_downcase) == "azlhost2")
+    | .id // empty
+  ' <<<"$resources")
+  assignments="$(az role assignment list --scope "$scope" -o json --only-show-errors)" || {
+    echo "Could not list role assignments at the resource group scope; LocalBox cleanup is incomplete."
+    return 1
+  }
+  local principal_json
+  principal_json="$(printf '%s\n' "${principals[@]}" | jq -Rsc 'split("\n") | map(ascii_downcase)')"
   while IFS=$'\t' read -r assignment role; do
     [ -n "$assignment" ] || continue
     if az role assignment delete --ids "$assignment" --only-show-errors >/dev/null 2>&1; then
@@ -98,25 +50,14 @@ tier_b_remove_localbox_roles() {
       printf 'Could not remove resource: Microsoft.Authorization/roleAssignments %s\n' "$role"
       failed=1
     fi
-  done < <(jq -r --arg provider "${provider_id,,}" --arg machines "$machine_ids" '
-    ($machines | split(",") | map(ascii_downcase)) as $ids
-    | .[]
-    | ((.roleDefinitionId // "" | ascii_downcase | split("/") | last)) as $role
-    | select(
-        ($role == "f5819b54-e033-4d82-ac66-4fec3cbf3f4c" and
-          ((.principalId // "" | ascii_downcase) == $provider))
-        or (($role == "865ae368-6a45-4bd1-8fbf-0d5151f56fc1"
-          or $role == "4633458b-17de-408a-b874-0445c86b69e6"
-          or $role == "c99c945f8bd14fb1a90301460aae6068")
-          and ((.principalId // "" | ascii_downcase) as $principal | $ids | index($principal) != null))
-      )
-    | [(.id // ""), $role] | @tsv
+  done < <(jq -r --arg scope "${scope,,}" --argjson principals "$principal_json" '
+    .[]
+    | select((.scope // "" | ascii_downcase) == $scope)
+    | select((.principalId // "" | ascii_downcase) as $principal
+      | $principals | index($principal) != null)
+    | [(.id // ""), (.roleDefinitionName // .roleDefinitionId // "unknown")] | @tsv
   ' <<<"$assignments")
   [ "$failed" -eq 0 ]
-}
-
-tier_b_resource_absent() {
-  tier_b_resource_absent_id "$1"
 }
 
 tier_b_resource_absent_id() {
@@ -214,7 +155,10 @@ main() {
   fi
 
   local leftovers
-  leftovers="$(tier_b_cleanup_targets "$run" 2>/dev/null || true)"
+  leftovers="$(tier_b_cleanup_targets "$run")" || {
+    echo "Could not verify remaining LocalBox resources."
+    failed=1
+  }
   if [ -n "$leftovers" ]; then
     while IFS=$'\t' read -r type name _; do
       [ -z "$type" ] || printf 'Remaining resource: %s %s\n' "$type" "$name"

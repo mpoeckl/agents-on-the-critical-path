@@ -21,9 +21,17 @@ TIER_B_INSTANCE_REGIONS=(
 )
 TIER_B_PROVIDERS=(
   Microsoft.HybridCompute
+  Microsoft.GuestConfiguration
+  Microsoft.HybridConnectivity
   Microsoft.AzureStackHCI
-  Microsoft.ResourceConnector
   Microsoft.Kubernetes
+  Microsoft.KubernetesConfiguration
+  Microsoft.ExtendedLocation
+  Microsoft.ResourceConnector
+  Microsoft.HybridContainerService
+  Microsoft.Attestation
+  Microsoft.Storage
+  Microsoft.Insights
   Microsoft.EdgeMarketplace
   Microsoft.KubernetesRuntime
 )
@@ -96,10 +104,13 @@ tier_b_require_free_quota() {
   needed=32
   usage="$(az vm list-usage --location "$region" -o json --only-show-errors)" || return 1
   jq -e --arg family "${family,,}" --argjson needed "$needed" '
-    any(.[]; ((.name.value // "") | ascii_downcase) == $family
+    any(.[]; ((.name.value // "") | ascii_downcase) == "cores"
+      and ((.limit - .currentValue) >= $needed))
+    and any(.[]; ((.name.value // "") | ascii_downcase) == $family
       and ((.limit - .currentValue) >= $needed))
   ' <<<"$usage" >/dev/null || {
-    printf 'The %s VM family needs at least %s free vCPUs in %s.\n' "$family" "$needed" "$region"
+    printf 'The %s VM size needs at least %s free regional and family vCPUs in %s.\n' \
+      "$vm_size" "$needed" "$region"
     return 1
   }
 }
@@ -131,40 +142,6 @@ tier_b_require_empty_environment() {
     echo "A LocalBox Azure Local resource already exists in the resource group."
     return 1
   fi
-}
-
-# This Tier B-scoped version keeps the shared stack API while adding the stack name and tags
-# without changing lib.sh, whose current allowlist is limited to the platform, cloud and site.
-cp_stack_up() {
-  [ "$#" -ge 5 ] || { echo "cp_stack_up requires a name, group, template, parameters file and deny mode."; return 1; }
-  local name="$1" resource_group="$2" template="$3" parameters="$4" deny_mode="$5"
-  shift 5
-  [[ "$name" =~ ^cp-tierb-r[0-9a-f]{6}$ ]] || {
-    echo "Unsupported Tier B deployment stack name."
-    return 1
-  }
-  local generation
-  local -a excluded=() overrides=() args
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--" ]; then
-      shift
-      overrides=("$@")
-      break
-    fi
-    excluded+=("$1")
-    shift
-  done
-  generation="$(cp_generation "$name" "$resource_group")" || return $?
-  args=(stack group create --name "$name" --resource-group "$resource_group"
-    --template-file "$template" --parameters "@$parameters"
-    --action-on-unmanage deleteAll --deny-settings-mode "$deny_mode")
-  if [ "${#excluded[@]}" -gt 0 ]; then
-    args+=(--deny-settings-excluded-actions "${excluded[*]}")
-  fi
-  args+=(--tags project=agents-on-the-critical-path layer=tier-b "run=${name#cp-tierb-}"
-    "generation=$generation" --yes --only-show-errors --output none)
-  args+=("${overrides[@]}")
-  az "${args[@]}"
 }
 
 tier_b_write_admin_secret() (
@@ -200,7 +177,7 @@ PY
 )
 
 tier_b_parameter_file() {
-  local path="$1" run="$2" instance_region="$3" vm_size="$4" secret_name="$5"
+  local path="$1" run="$2" instance_region="$3" vm_size="$4" secret_name="$5" governed="$6"
   jq -n \
     --arg run "$run" \
     --arg location "$CP_LOCATION" \
@@ -212,7 +189,8 @@ tier_b_parameter_file() {
     --arg workspace "$TIER_B_WORKSPACE_NAME" \
     --arg commit "$TIER_B_LOCALBOX_COMMIT" \
     --arg keyVaultId "$TIER_B_KEY_VAULT_ID" \
-    --arg secretName "$secret_name" '
+    --arg secretName "$secret_name" \
+    --argjson governanceTags "$governed" '
     {
       "$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
       contentVersion:"1.0.0.0",
@@ -228,13 +206,14 @@ tier_b_parameter_file() {
         resolverInboundIp:{value:$resolverIp},
         logAnalyticsWorkspaceName:{value:$workspace},
         localBoxCommit:{value:$commit},
-        tags:{value:{project:"agents-on-the-critical-path"}}
+        tags:{value:{project:"agents-on-the-critical-path"}},
+        governanceTags:{value:$governanceTags}
       }
     }' >"$path"
 }
 
 tier_b_vm_name() {
-  printf 'vm-cp-tierb-%s\n' "$1"
+  printf 'tierb-%s\n' "$1"
 }
 
 tier_b_extension_state() {
@@ -248,39 +227,60 @@ tier_b_extension_code() {
     jq -r '[.instanceView.statuses[]?.code // empty] | first // "unavailable"'
 }
 
-tier_b_resource_absent() {
-  local resource_id="$1" remaining
-  remaining="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  ! jq -e --arg id "${resource_id,,}" '.[] | select((.id | ascii_downcase) == $id)' \
-    <<<"$remaining" >/dev/null
-}
-
-tier_b_run_resources() {
-  local run="$1" resources custom_location_id
+tier_b_cleanup_targets() {
+  local run="$1" resources custom_id
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  custom_location_id="$(jq -r --arg run "$run" '
-    .[] | select((.tags // {}).run == $run and
-      (.type | ascii_downcase) == "microsoft.extendedlocation/customlocations") | .id
+  custom_id="$(jq -r '
+    .[] | select((.type | ascii_downcase) == "microsoft.extendedlocation/customlocations")
+    | select((.name | ascii_downcase) == "jumpstart") | .id
   ' <<<"$resources" | head -n 1)"
-  jq -r --arg run "$run" --arg custom "$custom_location_id" '
+  jq -r --arg run "$run" --arg custom "$custom_id" '
+    def layer_ok: (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"));
+    def on_custom: ($custom != "" and (.extendedLocation.name // "") == $custom);
+    def rank:
+      (.type | ascii_downcase) as $type
+      | if $type == "microsoft.hybridcontainerservice/provisionedclusters"
+          or $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 10
+        elif $type == "microsoft.kubernetes/connectedclusters" then 20
+        elif $type == "microsoft.azurestackhci/virtualmachines" then 30
+        elif $type == "microsoft.azurestackhci/galleryimages" then 40
+        elif $type == "microsoft.azurestackhci/logicalnetworks" then 50
+        elif on_custom then 55
+        elif $type == "microsoft.extendedlocation/customlocations" then 60
+        elif $type == "microsoft.resourceconnector/appliances" then 70
+        elif $type == "microsoft.azurestackhci/clusters"
+          or ($type | startswith("microsoft.azurestackhci/clusters/")) then 80
+        elif $type == "microsoft.hybridcompute/machines" then 90
+        elif $type == "microsoft.keyvault/vaults"
+          or ($type | startswith("microsoft.keyvault/vaults/")) then 100
+        elif $type == "microsoft.storage/storageaccounts" then 110
+        else 75 end;
+    [
     .[] as $r
-    | (($r.tags // {}).layer // "") as $layer
-    | select($layer == "" or $layer == "tier-b")
+    | select($r | layer_ok)
     | select(
         (($r.tags // {}).run == $run)
         or (($r.type | ascii_downcase) == "microsoft.azurestackhci/clusters"
           and ($r.name | ascii_downcase) == "localboxcluster")
         or (($r.type | ascii_downcase) == "microsoft.hybridcompute/machines"
           and ((["azlhost1","azlhost2"] | index($r.name | ascii_downcase)) != null))
+        or (($r.type | ascii_downcase) == "microsoft.resourceconnector/appliances"
+          and ($r.name | ascii_downcase | test("^(localbox|jumpstart)")))
         or (($r.type | ascii_downcase) == "microsoft.extendedlocation/customlocations"
           and ($r.name | ascii_downcase) == "jumpstart")
         or (($r.type | ascii_downcase) == "microsoft.keyvault/vaults"
           and ($r.name | ascii_downcase | test("^localbox-kv-[a-z0-9]{5}$")))
         or (($r.type | ascii_downcase) == "microsoft.storage/storageaccounts"
           and ($r.name | ascii_downcase | test("^localboxdiagsa[a-z0-9]{5}$")))
-        or ($custom != "" and (($r.properties.extendedLocation.name // "") == $custom
-          or ($r.properties.customLocationId // "") == $custom))
+        or (($r.type | ascii_downcase) == "microsoft.kubernetes/connectedclusters"
+          and ($r.kind // "" | ascii_downcase) == "provisionedcluster")
+        or (($r.type | ascii_downcase) == "microsoft.hybridcontainerservice/provisionedclusters"
+          and (($r.kind // "" | ascii_downcase) == "provisionedcluster" or ($r | on_custom)))
+        or ($r | on_custom)
       )
-    | [.type, .name, .id] | @tsv
+    | [$r, ($r | rank)]
+    ]
+    | sort_by(.[1])
+    | .[][0] | [.type, .name, .id] | @tsv
   ' <<<"$resources"
 }
