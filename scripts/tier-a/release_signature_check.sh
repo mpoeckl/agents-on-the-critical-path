@@ -21,12 +21,24 @@ ready = next((condition for condition in conditions if condition.get("type") == 
 verified = next(
     (condition for condition in conditions if condition.get("type") == "SourceVerified"), {}
 )
+# A failed verification is classified from its message into a fixed code; the message itself
+# is never printed. A key that cannot be read must not count as a refused signature.
+failure = None
+if verified.get("status") == "False":
+    message = str(verified.get("message") or ready.get("message") or "")
+    if "no matching signatures" in message:
+        failure = "no-matching-signatures"
+    elif "PEM" in message or "public key" in message:
+        failure = "key-invalid"
+    else:
+        failure = "other"
 result = {
     "marker": (marker.get("data") or {}).get("version"),
     "applied": (kustomization.get("status") or {}).get("lastAppliedRevision"),
     "ready": ready.get("status"),
     "reason": ready.get("reason"),
     "verified": verified.get("status"),
+    "failure": failure,
 }
 print(json.dumps(result, separators=(",", ":")))
 PY

@@ -65,7 +65,7 @@ def test_release_signature_probe_prints_only_selected_status_fields(tmp_path: Pa
     assert result.stderr == ""
     assert result.stdout == (
         '{"marker":"0123456-42","applied":"sha256:applied",'
-        '"ready":"False","reason":"VerificationFailed","verified":"False"}\n'
+        '"ready":"False","reason":"VerificationFailed","verified":"False","failure":"other"}\n'
     )
     assert len(result.stdout.splitlines()) == 1
     assert "jq" not in PROBE.read_text(encoding="utf-8")
@@ -92,7 +92,55 @@ def test_release_signature_probe_uses_null_for_missing_status_values(tmp_path: P
         "ready": None,
         "reason": None,
         "verified": None,
+        "failure": None,
     }
+
+
+def _probe_failure(tmp_path: Path, message: str) -> str | None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    source = {
+        "status": {
+            "conditions": [
+                {"type": "Ready", "status": "False", "reason": "VerificationError"},
+                {"type": "SourceVerified", "status": "False", "message": message},
+            ],
+        },
+    }
+    _executable(
+        fake_bin / "k3s",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import os
+            import sys
+
+            print(os.environ["SOURCE"] if sys.argv[3] == "ocirepository" else "{}")
+            """
+        ),
+    )
+    environment = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
+    environment["SOURCE"] = json.dumps(source)
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(PROBE)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=10,
+    )
+    assert message not in result.stdout
+    return json.loads(result.stdout)["failure"]
+
+
+def test_release_signature_probe_classifies_a_missing_signature(tmp_path: Path) -> None:
+    message = "failed to verify the signature using provider 'cosign': no matching signatures"
+    assert _probe_failure(tmp_path, message) == "no-matching-signatures"
+
+
+def test_release_signature_probe_classifies_an_unreadable_key(tmp_path: Path) -> None:
+    message = "failed to verify the signature using provider 'cosign': PEM decoding failed"
+    assert _probe_failure(tmp_path, message) == "key-invalid"
 
 
 def test_release_signature_check_refuses_invalid_run_before_azure(
@@ -270,6 +318,7 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
                 else "Succeeded"
             ),
             "verified": "False" if invalid_phase else "True",
+            "failure": "no-matching-signatures" if invalid_phase else None,
         }}
         stdout = json.dumps(payload, separators=(",", ":"))
     else:

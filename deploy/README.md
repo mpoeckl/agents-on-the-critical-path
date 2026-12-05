@@ -245,9 +245,10 @@ has no rights in other namespaces. The build also publishes a copy of the comple
 with a temporary key that is discarded on the build machine.
 
 `/azure release-signature-check <run>` temporarily points the namespace's Flux
-source at that copy. The check confirms the OCI source reports a signature
-verification failure, the workload's applied revision does not change and the
-marker retains the deployed release version. It then restores the original
+source at that copy. The check confirms the OCI source reports that no
+matching signature was found, the workload's applied revision does not change
+and the marker retains the deployed release version. A verification key that
+the source cannot read fails the check instead of counting as a refusal. It then restores the original
 release configuration and waits up to 20 minutes, within its deadline, until
 every Flux configuration of the site is compliant again, because sources and
 Kustomizations reconcile every ten minutes. When a wait ends without the
