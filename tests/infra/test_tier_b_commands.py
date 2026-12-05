@@ -50,6 +50,7 @@ def _environment(
     secret_patch_fail: bool = False,
     stack_create_fail: bool = False,
     group_deployments: dict[str, dict[str, Any]] | None = None,
+    vault_template_deployment: bool = True,
 ) -> dict[str, str]:
     az = tmp_path / "az"
     az.write_text(
@@ -148,6 +149,8 @@ elif args[:2] == ["group", "show"]:
         print(tags.get(query.removeprefix("tags."), "None"))
     else:
         print(json.dumps({"tags": tags}))
+elif args[:2] == ["keyvault", "show"]:
+    print(os.environ["AZ_VAULT_TEMPLATE_DEPLOYMENT"])
 elif args[:2] == ["provider", "show"]:
     provider = option("--namespace")
     print("NotRegistered" if provider == os.environ["AZ_UNREGISTERED"] else "Registered")
@@ -283,6 +286,7 @@ else:
         "AZ_EXTENSION_DELETE_FAIL": str(extension_delete_fail).lower(),
         "AZ_SECRET_PATCH_FAIL": str(secret_patch_fail).lower(),
         "AZ_STACK_CREATE_FAIL": str(stack_create_fail).lower(),
+        "AZ_VAULT_TEMPLATE_DEPLOYMENT": str(vault_template_deployment).lower(),
         "AZ_GROUP_DEPLOYMENTS": json.dumps(
             group_deployments
             or {
@@ -347,6 +351,11 @@ def _has_mutation(calls: list[list[str]]) -> bool:
             "tier-b-up r1a2b3c",
             {"unregistered": "Microsoft.KubernetesRuntime"},
             "must be registered",
+        ),
+        (
+            "tier-b-up r1a2b3c",
+            {"vault_template_deployment": False},
+            "platform vault must allow template deployment",
         ),
         ("tier-b-up r1a2b3c", {"quota_free": False}, "free regional and family vCPUs"),
         (
@@ -1029,3 +1038,4 @@ def test_tier_b_down_fails_if_management_plane_secret_disable_fails(tmp_path: Pa
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode != 0
     assert "Could not disable the Tier B administrator secret." in result.stdout
+    assert "Key Vault secret update error code: Forbidden" in result.stdout

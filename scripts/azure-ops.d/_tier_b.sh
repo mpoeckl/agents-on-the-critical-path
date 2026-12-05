@@ -187,7 +187,7 @@ PY
 )
 
 tier_b_disable_admin_secret() {
-  local secret_name="$1" response
+  local secret_name="$1" response code
   if response="$(az rest --method patch \
     --url "https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
     --headers Content-Type=application/json \
@@ -198,9 +198,21 @@ tier_b_disable_admin_secret() {
     :
   else
     echo "Could not disable the Tier B administrator secret."
+    code="$(grep -Eo '\([A-Za-z]+\)' <<<"$response" | head -n 1 | tr -d '()' || true)"
+    [ -z "$code" ] || printf 'Key Vault secret update error code: %s\n' "$code"
     return 1
   fi
   printf 'Disabled resource: Microsoft.KeyVault/vaults/secrets %s\n' "$secret_name"
+}
+
+tier_b_require_template_deployment() {
+  local enabled
+  enabled="$(az keyvault show --name "${TIER_B_KEY_VAULT_ID##*/}" --resource-group "$RG_PLATFORM" \
+    --query properties.enabledForTemplateDeployment -o json --only-show-errors 2>/dev/null || true)"
+  [ "$enabled" = true ] || {
+    echo "The platform vault must allow template deployment. Run /azure platform-up first."
+    return 1
+  }
 }
 
 tier_b_parameter_file() {

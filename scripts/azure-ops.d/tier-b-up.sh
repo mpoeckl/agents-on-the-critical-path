@@ -61,6 +61,7 @@ main() {
   TIER_B_STACK="$(tier_b_stack_name "$run")"
 
   tier_b_load_platform || return 1
+  tier_b_require_template_deployment || return 1
   tier_b_prerequisite_ids || return 1
   tier_b_require_providers || return 1
   tier_b_require_empty_environment || return 1
