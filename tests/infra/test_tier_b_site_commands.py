@@ -43,6 +43,10 @@ def _full_site_environment(tmp_path: Path, *, fail: str = "") -> dict[str, str]:
                 "image": False,
                 "disk": False,
                 "token": False,
+                "suspended": True,
+                "run_command": False,
+                "run_command_deleted": False,
+                "stages": [],
                 "key_vault_values": [],
             }
         ),
@@ -107,6 +111,8 @@ elif args[:3] == ["stack", "group", "show"]:
         output("generation-1")
     elif query == "parameters.configureCluster.value":
         output(str(state["configured"]).lower())
+    elif query == "parameters.releasesSuspended.value":
+        output(str(state["suspended"]).lower())
     elif query == "parameters.sshPublicKey.value":
         output("None")
     elif query == "outputs":
@@ -193,14 +199,51 @@ elif args[:3] == ["stack", "group", "create"]:
     parameters = json.loads(parameter_file.read_text())
     state["site_state"] = "Succeeded"
     state["configured"] = parameters["parameters"]["configureCluster"]["value"]
+    state["suspended"] = parameters["parameters"]["releasesSuspended"]["value"]
+    state["stages"].append({
+        "configureCluster": state["configured"],
+        "releasesSuspended": state["suspended"],
+        "oidcIssuerUrl": parameters["parameters"]["oidcIssuerUrl"]["value"],
+    })
     save()
 elif args[:2] == ["resource", "list"]:
     output([])
 elif args[:2] == ["rest", "--method"]:
     url = option("--url")
-    body_file = Path(option("--body").removeprefix("@"))
-    body = json.loads(body_file.read_text())
-    if "/secrets/" in url:
+    method = option("--method")
+    if "/runCommands/" in url:
+        if method == "put":
+            body_file = Path(option("--body").removeprefix("@"))
+            body = json.loads(body_file.read_text())
+            Path(os.environ["RUN_COMMAND_BODY"]).write_text(json.dumps(body))
+            state["run_command"] = True
+            state["run_command_deleted"] = False
+            save()
+        elif method == "get":
+            if "$expand=instanceView" not in url:
+                raise SystemExit(91)
+            fail = os.environ.get("SITE_FAIL", "")
+            run_state = "TimedOut" if fail == "sql-timeout" else (
+                "Failed" if fail == "sql-run-command" else "Succeeded"
+            )
+            output({"properties": {
+                "provisioningState": run_state,
+                "instanceView": {
+                    "executionState": run_state,
+                    "exitCode": 7 if run_state == "Failed" else 0,
+                    "output": (
+                        "sql-config login: changed\\nsql-config check: passed\\nsecret-output"
+                    ),
+                },
+            }})
+        elif method == "delete":
+            state["run_command_deleted"] = True
+            save()
+        else:
+            raise SystemExit(92)
+    elif "/secrets/" in url:
+        body_file = Path(option("--body").removeprefix("@"))
+        body = json.loads(body_file.read_text())
         state["key_vault_values"].append(body["properties"]["value"])
         Path(os.environ["SECRET_VALUES"]).write_text(json.dumps(state["key_vault_values"]))
     elif "/galleryImages/" in url:
@@ -254,7 +297,13 @@ elif args[:2] == ["connectedk8s", "show"]:
 elif args[:2] == ["connectedmachine", "show"]:
     output("Connected")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
-    output([{"name": "platform", "complianceState": "Compliant"}])
+    configurations = [{"name": "platform", "complianceState": "Compliant"}]
+    if not state["suspended"]:
+        configurations.extend([
+            {"name": "local-data", "complianceState": "Compliant"},
+            {"name": "model-serving", "complianceState": "Compliant"},
+        ])
+    output(configurations)
 elif args[:2] == ["aksarc", "show"]:
     output("Succeeded")
 elif args[:3] == ["aksarc", "nodepool", "list"]:
@@ -276,7 +325,9 @@ if os.environ.get("SITE_FAIL") == "bicep":
     raise SystemExit(7)
 parameters = {
     "parameters": {
-        "configureCluster": {"value": os.environ["CP_CONFIGURE_CLUSTER"] == "true"}
+        "configureCluster": {"value": os.environ["CP_CONFIGURE_CLUSTER"] == "true"},
+        "releasesSuspended": {"value": os.environ["CP_RELEASES_SUSPENDED"] == "true"},
+        "oidcIssuerUrl": {"value": os.environ["CP_OIDC_ISSUER_URL"]},
     }
 }
 print(json.dumps({"parametersJson": json.dumps(parameters)}))
@@ -327,7 +378,9 @@ elif args[:1] == ["get"] and args[1:2] == ["secret"]:
         print(json.dumps({"data": {key: base64.b64encode(value.encode()).decode()
                                    for key, value in secret.items()}}))
     elif any(value.startswith("jsonpath=") for value in args):
-        print(base64.b64encode(secret.get("tls.crt", b"").encode()).decode())
+        expression = next(value for value in args if value.startswith("jsonpath="))
+        key = expression.removeprefix("jsonpath={.data.").removesuffix("}").replace("\\\\.", ".")
+        sys.stdout.write(base64.b64encode(secret.get(key, "").encode()).decode())
     else:
         print("secret/" + name)
 elif args[:1] == ["create"] and args[1:3] == ["secret", "tls"]:
@@ -362,7 +415,26 @@ elif args[:1] == ["create"] and args[1:3] == ["secret", "generic"]:
     else:
         print("apiVersion: v1")
 elif args[:1] == ["apply"]:
-    sys.stdin.read()
+    filename = args[args.index("-f") + 1]
+    manifest = sys.stdin.read() if filename == "-" else Path(filename).read_text()
+    if "name: sql-server" in manifest:
+        state["certificates"] = ["local-data/sql-server"]
+        state["secrets"]["local-data/sql-server-tls"] = {
+            "tls.key": "FAKE_SQL_SERVER_PRIVATE_KEY",
+            "tls.crt": "FAKE_SQL_SERVER_CERT",
+            "ca.crt": "FAKE_OPERATOR_CA_CERT",
+        }
+        save()
+elif args[:1] == ["wait"]:
+    pass
+elif args[:1] == ["delete"]:
+    kind, name = args[1], args[2]
+    if kind == "certificate":
+        state.get("certificates", []).remove("local-data/" + name) if \
+            "local-data/" + name in state.get("certificates", []) else None
+    elif kind == "secret":
+        state["secrets"].pop("local-data/" + name, None)
+    save()
 elif args[:1] == ["patch"]:
     pass
 else:
@@ -382,14 +454,25 @@ from pathlib import Path
 args = sys.argv[1:]
 with Path(__import__("os").environ["OPENSSL_LOG"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
-target = Path(args[args.index("-out") + 1])
-if args[0] == "ecparam":
+if args[0] == "rand":
+    print("FAKE_PFX_PASSWORD")
+elif args[0] == "pkcs12":
+    target = Path(args[args.index("-out") + 1])
+    target.write_text("FAKE_SQL_SERVER_PFX")
+elif args[0] == "x509":
+    target = Path(args[args.index("-out") + 1])
+    target.write_bytes(b"FAKE_OPERATOR_CA_DER")
+elif args[0] == "ecparam":
+    target = Path(args[args.index("-out") + 1])
     target.write_text("FAKE_OPERATOR_CA_PRIVATE_KEY")
 elif args[0] == "req":
+    target = Path(args[args.index("-out") + 1])
     target.write_text("FAKE_OPERATOR_CA_CERT")
 elif args[0] == "genpkey":
+    target = Path(args[args.index("-out") + 1])
     target.write_text("FAKE_SIGNING_PRIVATE_KEY")
 elif args[0] == "pkey":
+    target = Path(args[args.index("-out") + 1])
     target.write_text("FAKE_SIGNING_PUBLIC_KEY")
 else:
     raise SystemExit(90)
@@ -433,6 +516,7 @@ os.execv("/usr/bin/timeout", ["timeout", *args])
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "westeurope",
         "SITE_STATE": str(state_file),
+        "RUN_COMMAND_BODY": str(tmp_path / "run-command.json"),
         "SECRET_VALUES": str(tmp_path / "secret-values.json"),
         "KUBE_STATE": str(kube_state),
         "KUBE_VALUES": str(tmp_path / "kube-values.json"),
@@ -493,6 +577,29 @@ else:
         "AZURE_LOCATION": "westeurope",
         "SITE_RESOURCES": json.dumps(resources),
     }
+
+
+def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
+    source = (ROOT / "infra/tier-b/sql/configure-sql.ps1").read_text(encoding="utf-8")
+    assert "Set-StrictMode -Version Latest" in source
+    assert "$ErrorActionPreference = 'Stop'" in source
+    assert "Instance Names\\SQL" in source
+    assert "MSSQLSERVER" in source
+    assert "Version" in source and "17." in source
+    assert "-ArgumentList '-mCP_SQL_CONFIG_BOOTSTRAP'" in source
+    assert "CP_SQL_CONFIG_BOOTSTRAP" in source
+    assert "LoginMode -Value 2" in source
+    assert "ALTER SERVER ROLE [sysadmin] ADD MEMBER [cpadmin]" in source
+    assert "New-NetFirewallRule" in source
+    assert "NetworkPrefix" in source and "PodPrefix" in source
+    assert "ForceEncryption" in source
+    assert "KeyNumber]::Exchange" in source
+    assert "Key.KeySize -ne 2048" in source
+    assert "1.3.6.1.5.5.7.3.1" in source
+    assert "2.5.29.17" in source
+    assert "Import-PfxCertificate @importParameters" in source
+    assert "sql-config ${Name}: ${state}" in source
+    assert "******" not in source
 
 
 def test_tier_b_site_up_requires_a_succeeded_host_stack(tmp_path: Path) -> None:
@@ -573,14 +680,69 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     command = ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"]
     first = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     assert first.returncode == 0, first.stderr + first.stdout
-    assert "Flux platform: Compliant" in first.stdout
+    assert "SQL configuration run command: state=Succeeded code=0" in first.stdout
+    assert "Flux configurations: Compliant" in first.stdout
     state = json.loads(Path(env["SITE_STATE"]).read_text())
     assert state["site_state"] == "Succeeded"
     assert state["configured"] is True
+    assert state["suspended"] is False
+    assert state["stages"] == [
+        {"configureCluster": False, "releasesSuspended": True, "oidcIssuerUrl": ""},
+        {"configureCluster": True, "releasesSuspended": True, "oidcIssuerUrl": "issuer-url"},
+        {"configureCluster": True, "releasesSuspended": False, "oidcIssuerUrl": "issuer-url"},
+    ]
+    assert state["run_command_deleted"] is True
+    body = json.loads(Path(env["RUN_COMMAND_BODY"]).read_text())
+    properties = body["properties"]
+    assert (
+        properties["source"]["script"] == (ROOT / "infra/tier-b/sql/configure-sql.ps1").read_text()
+    )
+    assert properties["asyncExecution"] is False
+    assert properties["timeoutInSeconds"] == 1800
+    assert {item["name"] for item in properties["parameters"]} == {
+        "HostName",
+        "NetworkPrefix",
+        "PodPrefix",
+    }
+    public_values = {item["name"]: item["value"] for item in properties["parameters"]}
+    assert public_values == {
+        "HostName": "sql-r1a2b3c.cp-tierb.internal",
+        "NetworkPrefix": "10.10.0.0/24",
+        "PodPrefix": "10.42.0.0/16",
+    }
+    assert {item["name"] for item in properties["protectedParameters"]} == {
+        "SqlAdminPassword",
+        "CertificatePfx",
+        "CertificatePassword",
+        "CaCertificate",
+    }
+    kube_state = json.loads(Path(env["KUBE_STATE"]).read_text())
+    assert not kube_state["secrets"].get("local-data/sql-server-tls")
+    assert kube_state.get("certificates", []) == []
     assert len(state["key_vault_values"]) == 1
     assert not list(Path(env["TMPDIR"]).iterdir())
+    openssl_calls = [json.loads(line) for line in Path(env["OPENSSL_LOG"]).read_text().splitlines()]
+    pfx_export = next(call for call in openssl_calls if call[:1] == ["pkcs12"])
+    assert pfx_export[pfx_export.index("-CSP") + 1] == (
+        "Microsoft Enhanced Cryptographic Provider v1.0"
+    )
+    assert "-LMK" in pfx_export
 
     calls_before = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    run_command_calls = [
+        call
+        for call in calls_before
+        if call[:2] == ["rest", "--method"] and "/runCommands/" in call[call.index("--url") + 1]
+    ]
+    assert [call[call.index("--method") + 1] for call in run_command_calls] == [
+        "put",
+        "get",
+        "delete",
+    ]
+    assert all(
+        "api-version=2026-09-01" in call[call.index("--url") + 1] for call in run_command_calls
+    )
+    assert "$expand=instanceView" in run_command_calls[1][run_command_calls[1].index("--url") + 1]
     secret_writes = [
         call
         for call in calls_before
@@ -597,7 +759,7 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     second = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     assert second.returncode == 0, second.stderr + second.stdout
     assert "Tier B site stack: cp-tierb-site-r1a2b3c" in second.stdout
-    assert "Flux platform: Compliant" in second.stdout
+    assert "Flux configurations: Compliant" in second.stdout
     calls_after = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     new_calls = calls_after[len(calls_before) :]
     assert not any(
@@ -631,6 +793,19 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     assert "FAKE_SQL_IMAGE_SAS" not in logs
     assert "FAKE_OPERATOR_CA_PRIVATE_KEY" not in logs
 
+    status = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-status.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert status.returncode == 0, status.stderr + status.stdout
+    assert "Releases suspended" in status.stdout
+    assert "false" in status.stdout
+    for configuration in ("platform", "local-data", "model-serving"):
+        assert configuration in status.stdout
+
 
 def test_tier_b_site_up_removes_temporary_files_after_failure(tmp_path: Path) -> None:
     env = _full_site_environment(tmp_path, fail="bicep")
@@ -643,6 +818,35 @@ def test_tier_b_site_up_removes_temporary_files_after_failure(tmp_path: Path) ->
     )
     assert result.returncode != 0
     assert "Failed step: create Azure Local infrastructure" in result.stdout
+    assert not list(Path(env["TMPDIR"]).iterdir())
+
+
+@pytest.mark.parametrize(
+    ("failure", "state_code"),
+    [
+        ("sql-run-command", "state=Failed code=7"),
+        ("sql-timeout", "state=TimedOut code=0"),
+    ],
+)
+def test_tier_b_site_up_cleans_sql_command_and_certificate_after_error_or_timeout(
+    tmp_path: Path, failure: str, state_code: str
+) -> None:
+    env = _full_site_environment(tmp_path, fail=failure)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert state_code in result.stdout
+    assert "secret-output" not in result.stdout
+    site_state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert site_state["run_command_deleted"] is True
+    kube_state = json.loads(Path(env["KUBE_STATE"]).read_text())
+    assert kube_state.get("certificates", []) == []
+    assert "local-data/sql-server-tls" not in kube_state["secrets"]
     assert not list(Path(env["TMPDIR"]).iterdir())
 
 

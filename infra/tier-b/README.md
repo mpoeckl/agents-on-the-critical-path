@@ -63,16 +63,23 @@ making Azure changes. The adapter runs in resumable stages:
    workload secrets, and retain the generated SQL administrator password only
    as a short-lived Key Vault secret.
 3. Apply the shared cluster configuration with `configureCluster` set to
-   `true` and `releasesSuspended` set to `true`. The command finishes only when
-   the site stack has succeeded, the cluster is connected, the SQL VM and its
-   Arc machine are ready, and the `platform` Flux configuration is
-   `Compliant`.
+   `true` and `releasesSuspended` set to `true`, then wait for the `platform`
+   Flux configuration to become `Compliant`.
+4. Create a 90 day server certificate in `local-data` from the `local-ca`
+   ClusterIssuer. The command reads the SQL administrator password from
+   `local-data/sql-admin`, creates a temporary PFX, and configures the Windows
+   SQL Server VM through the Azure Arc Run Command API. The command protects
+   secret parameters, prints only allowlisted configuration results and
+   removes the temporary certificate resources after configuration.
+5. Resume the same site stack with `configureCluster` set to `true` and
+   `releasesSuspended` set to `false`. The command finishes only when the site
+   stack has succeeded, the cluster is connected, the SQL VM and its Arc
+   machine are ready, and every Flux configuration is `Compliant`.
 
-The command deliberately stops before applying the workload releases. The
-Tier B gateway uses workload identity because the test pipeline cannot register
-an application; the adapter enables the OIDC issuer and workload identity when
-the cluster is created. This AKS enabled by Azure Arc feature is in preview, so
-this test does not exercise the default certificate credential.
+The Tier B gateway uses workload identity because the test pipeline cannot
+register an application; the adapter enables the OIDC issuer and workload
+identity when the cluster is created. This AKS enabled by Azure Arc feature is
+in preview, so this test does not exercise the default certificate credential.
 The command stops before its 120-minute workflow limit, with a 110-minute
 internal deadline, and prints a continuation command when there is not enough
 time to finish.
@@ -89,7 +96,9 @@ network's IP pools. The documented exception for DNS and gateway addresses on
 Azure Local 2607 does not apply to the SQL address
 ([logical network guidance](https://learn.microsoft.com/en-us/azure/azure-local/manage/create-logical-networks?view=azloc-2607)).
 
-Use `/azure tier-b-status <run>` to inspect host and site progress.
+Use `/azure tier-b-status <run>` to inspect host and site progress, including
+whether workload releases are suspended and the compliance of every Flux
+configuration.
 `/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
 retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also

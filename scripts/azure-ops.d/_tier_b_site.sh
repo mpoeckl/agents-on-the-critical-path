@@ -169,6 +169,15 @@ tier_b_site_flux_settled() {
     <<<"$configurations" >/dev/null
 }
 
+tier_b_site_connect_cluster() {
+  local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig"
+  local proxy_log="$TIER_B_SITE_TEMP_DIR/proxy.log"
+  if [ -z "${TIER_B_SITE_PROXY_PID:-}" ] || ! kill -0 "$TIER_B_SITE_PROXY_PID" 2>/dev/null; then
+    tier_b_site_start_proxy "$kubeconfig" "$proxy_log" || return 1
+  fi
+  cp_wait "cluster-connect proxy" 120 tier_b_site_proxy_ready "$kubeconfig"
+}
+
 tier_b_site_stack_finished() {
   local state
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
@@ -188,6 +197,230 @@ tier_b_site_stack_configure_cluster() {
     --query parameters.configureCluster.value -o tsv --only-show-errors 2>/dev/null)" ||
     return 1
   [ "$value" = true ] || [ "$value" = True ]
+}
+
+tier_b_site_stack_releases_suspended() {
+  local value
+  value="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters.releasesSuspended.value -o tsv --only-show-errors 2>/dev/null)" ||
+    return 1
+  [ "$value" = true ] || [ "$value" = True ]
+}
+
+tier_b_site_decode_secret() {
+  local kubeconfig="$1" secret="$2" expression="$3" output="$4" encoded
+  encoded="${output}.base64"
+  (umask 077; : >"$encoded"; : >"$output")
+  chmod 600 "$encoded" "$output"
+  if ! KUBECONFIG="$kubeconfig" kubectl -n local-data get secret "$secret" \
+    -o "jsonpath={.data.${expression}}" >"$encoded" 2>/dev/null ||
+    [ ! -s "$encoded" ] ||
+    ! python3 -c '
+import base64
+import pathlib
+import sys
+
+encoded = pathlib.Path(sys.argv[1]).read_bytes()
+pathlib.Path(sys.argv[2]).write_bytes(base64.b64decode(encoded, validate=True))
+' "$encoded" "$output" 2>/dev/null ||
+    [ ! -s "$output" ]; then
+    rm -f -- "$encoded" "$output"
+    return 1
+  fi
+  rm -f -- "$encoded"
+}
+
+tier_b_site_run_sql_command() {
+  local region="$1" host="$2" script_path="$3" work="$4"
+  local api_version command_name machine_id url body output state code deadline
+  local result=1 delete_result=0 line terminal=false remaining
+  api_version="$(tier_b_site_bom_version 'Azure Arc Run Command API')" || return 1
+  command_name="sql-config-${CP_RUN_ID}"
+  machine_id="/subscriptions/${TIER_B_SITE_SUBSCRIPTION_ID}/resourceGroups/${RG_SITE}/providers/Microsoft.HybridCompute/machines/${TIER_B_SITE_SQL_VM_NAME}/runCommands/${command_name}"
+  url="https://management.azure.com${machine_id}?api-version=${api_version}"
+  body="$work/run-command.json"
+  output="$work/run-command-response.json"
+  (umask 077; : >"$body"; : >"$output")
+  chmod 600 "$body" "$output"
+  if ! jq -n --arg location "$region" --arg host "$host" \
+    --arg network "10.10.0.0/24" --arg pod "10.42.0.0/16" \
+    --rawfile script "$script_path" --rawfile password "$work/sql-admin-password" \
+    --rawfile pfx "$work/sql-server.pfx.base64" \
+    --rawfile pfxPassword "$work/sql-server-pfx-password" \
+    --rawfile ca "$work/sql-server-ca.base64" '
+      {
+        location: $location,
+        properties: {
+          source: {script: $script},
+          parameters: [
+            {name: "HostName", value: $host},
+            {name: "NetworkPrefix", value: $network},
+            {name: "PodPrefix", value: $pod}
+          ],
+          protectedParameters: [
+            {name: "SqlAdminPassword", value: ($password | rtrimstr("\n"))},
+            {name: "CertificatePfx", value: ($pfx | rtrimstr("\n"))},
+            {name: "CertificatePassword", value: ($pfxPassword | rtrimstr("\n"))},
+            {name: "CaCertificate", value: ($ca | rtrimstr("\n"))}
+          ],
+          asyncExecution: false,
+          timeoutInSeconds: 1800
+        }
+      }
+    ' >"$body"; then
+    echo "Could not prepare the SQL configuration request."
+  elif az rest --method put --url "$url" --headers Content-Type=application/json \
+    --body "@$body" --only-show-errors --output none >/dev/null 2>&1; then
+    deadline=$((SECONDS + 1800))
+    while (( SECONDS < deadline )); do
+      if ! az rest --method get --url "${url}&\$expand=instanceView" \
+        --only-show-errors --output json >"$output" 2>/dev/null; then
+        state=unavailable
+        code=unknown
+        break
+      fi
+      state="$(jq -r '.properties.instanceView.executionState
+        // .properties.provisioningState // "unknown"' "$output" 2>/dev/null || echo unknown)"
+      code="$(jq -r '.properties.instanceView.exitCode // "unknown"' "$output" 2>/dev/null ||
+        echo unknown)"
+      case "${state,,}" in
+        succeeded|failed|timedout|timed-out|canceled|cancelled)
+          terminal=true
+          break
+          ;;
+        *)
+          remaining="$(cp_remaining)"
+          if (( remaining <= 1 )); then
+            state=TimedOut
+            code=unknown
+            break
+          fi
+          sleep "${CP_WAIT_INTERVAL:-5}"
+          ;;
+      esac
+    done
+    if [ "$terminal" = false ] && [ "$state" != unavailable ]; then
+      state=TimedOut
+      code=unknown
+    fi
+    case "$state" in
+      ''|*[!A-Za-z0-9._-]*) state=unknown ;;
+    esac
+    [[ "$code" =~ ^-?[0-9]+$ ]] || code=unknown
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      [[ "$line" =~ ^sql-config\ (login|network|firewall|certificate|check|instance):\ (changed|unchanged|passed|failed\ [0-9]+)$ ]] &&
+        printf '%s\n' "$line"
+    done < <(jq -r '.properties.instanceView.output // "" | strings | split("\n")[]' \
+      "$output" 2>/dev/null || true)
+    printf 'SQL configuration run command: state=%s code=%s\n' "$state" "$code"
+    if [[ "${state,,}" = succeeded ]] && [ "$code" = 0 ]; then
+      result=0
+    else
+      echo "SQL VM configuration did not succeed."
+    fi
+  else
+    state=Failed
+    code=unknown
+    printf 'SQL configuration run command: state=%s code=%s\n' "$state" "$code"
+    echo "SQL VM configuration could not be started."
+  fi
+
+  if ! az rest --method delete --url "$url" --only-show-errors --output none \
+    >/dev/null 2>&1; then
+    delete_result=1
+    echo "Could not remove the temporary SQL configuration run command."
+  fi
+  rm -f -- "$body" "$output"
+  [ "$result" -eq 0 ] && [ "$delete_result" -eq 0 ]
+}
+
+tier_b_site_configure_sql() {
+  local region="$1" root="$2" kubeconfig="$3" host manifest work status=0
+  work="$TIER_B_SITE_TEMP_DIR/sql-config"
+  mkdir -m 700 "$work"
+  host="sql-${CP_RUN_ID}.cp-tierb.internal"
+  manifest="$work/certificate.yaml"
+  (umask 077; : >"$manifest")
+  chmod 600 "$manifest"
+  cat >"$manifest" <<EOF
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: sql-server
+  namespace: local-data
+spec:
+  secretName: sql-server-tls
+  duration: 2160h
+  privateKey:
+    algorithm: RSA
+    size: 2048
+  dnsNames:
+  - ${host}
+  usages:
+  - digital signature
+  - key encipherment
+  - server auth
+  issuerRef:
+    name: local-ca
+    kind: ClusterIssuer
+EOF
+  KUBECONFIG="$kubeconfig" kubectl -n local-data delete certificate sql-server \
+    --ignore-not-found --wait=true >/dev/null 2>&1 || status=1
+  KUBECONFIG="$kubeconfig" kubectl -n local-data delete secret sql-server-tls \
+    --ignore-not-found --wait=true >/dev/null 2>&1 || status=1
+  if [ "$status" -eq 0 ] &&
+    KUBECONFIG="$kubeconfig" kubectl apply -f "$manifest" >/dev/null 2>&1; then
+    if ! KUBECONFIG="$kubeconfig" kubectl -n local-data wait \
+      --for=condition=Ready certificate/sql-server --timeout=300s >/dev/null 2>&1; then
+      status=1
+    fi
+  else
+    status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    for spec in \
+      "sql-admin password sql-admin-password" \
+      "sql-server-tls tls\\.key sql-server.key" \
+      "sql-server-tls tls\\.crt sql-server.crt" \
+      "sql-server-tls ca\\.crt sql-server-ca.pem"; do
+      read -r secret key filename <<<"$spec"
+      if ! tier_b_site_decode_secret "$kubeconfig" "$secret" "$key" "$work/$filename"; then
+        status=1
+        break
+      fi
+    done
+  fi
+  if [ "$status" -eq 0 ]; then
+    openssl rand -hex 32 >"$work/sql-server-pfx-password" 2>/dev/null &&
+      chmod 600 "$work/sql-server-pfx-password" &&
+      openssl pkcs12 -export -in "$work/sql-server.crt" -inkey "$work/sql-server.key" \
+        -certfile "$work/sql-server-ca.pem" -passout "file:$work/sql-server-pfx-password" \
+        -CSP "Microsoft Enhanced Cryptographic Provider v1.0" -LMK \
+        -out "$work/sql-server.pfx" >/dev/null 2>&1 &&
+      chmod 600 "$work/sql-server.pfx" &&
+      openssl x509 -in "$work/sql-server-ca.pem" -outform DER \
+        -out "$work/sql-server-ca.cer" >/dev/null 2>&1 &&
+      base64 -w0 "$work/sql-server.pfx" >"$work/sql-server.pfx.base64" &&
+      base64 -w0 "$work/sql-server-ca.cer" >"$work/sql-server-ca.base64" &&
+      chmod 600 "$work/sql-server.pfx.base64" "$work/sql-server-ca.base64" || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    if ! tier_b_site_run_sql_command "$region" "$host" \
+      "$root/infra/tier-b/sql/configure-sql.ps1" "$work"; then
+      status=1
+    fi
+  fi
+  KUBECONFIG="$kubeconfig" kubectl -n local-data delete certificate sql-server \
+    --ignore-not-found --wait=true >/dev/null 2>&1 || status=1
+  KUBECONFIG="$kubeconfig" kubectl -n local-data delete secret sql-server-tls \
+    --ignore-not-found --wait=true >/dev/null 2>&1 || status=1
+  rm -f -- "$work"/*
+  rmdir "$work" 2>/dev/null || true
+  if [ "$status" -ne 0 ]; then
+    echo "SQL VM certificate configuration failed."
+  fi
+  return "$status"
 }
 
 tier_b_site_sql_vm_running() {
@@ -273,11 +506,19 @@ tier_b_site_apply_stack() {
 }
 
 tier_b_site_report_failure() {
-  local stack_state connection flux rows cluster node_pools sql_vm sql_arc
+  local stack_state releases_suspended connection flux rows cluster node_pools sql_vm sql_arc
   [ -n "${CP_RUN_ID:-}" ] || return 0
   echo "Failed step: ${TIER_B_SITE_FAILED_STEP:-unknown}"
   stack_state="$(cp_stack_state "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
     "$RG_SITE" 2>/dev/null || echo unavailable)"
+  releases_suspended="$(az stack group show --name "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
+    --resource-group "$RG_SITE" --query parameters.releasesSuspended.value -o tsv \
+    --only-show-errors 2>/dev/null || echo unavailable)"
+  case "$releases_suspended" in
+    true|True) releases_suspended=true ;;
+    false|False) releases_suspended=false ;;
+    *) releases_suspended=unknown ;;
+  esac
   connection="$(az connectedk8s show --name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
     --resource-group "$RG_SITE" --query connectivityStatus -o tsv \
     --only-show-errors 2>/dev/null || echo unavailable)"
@@ -286,7 +527,8 @@ tier_b_site_report_failure() {
     --only-show-errors 2>/dev/null || echo '[]')"
   rows="$(jq -r '.[] | [.name, (.complianceState // "unknown")] | @tsv' \
     <<<"$flux" 2>/dev/null || true)"
-  printf 'Stack state: %s\nCluster connectivity: %s\n' "$stack_state" "$connection"
+  printf 'Stack state: %s\nReleases suspended: %s\nCluster connectivity: %s\n' \
+    "$stack_state" "$releases_suspended" "$connection"
   printf '%s\n' "$rows" | cp_table "Flux configuration" "Compliance"
   cluster="$(az aksarc show --name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
     --resource-group "$RG_SITE" --query provisioningState -o tsv \

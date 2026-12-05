@@ -9,6 +9,8 @@ TIER_B_SITE_PROXY_PID=""
 TIER_B_SITE_KEY_VAULT_NAME=""
 TIER_B_SITE_SQL_VM_NAME=""
 TIER_B_SITE_SQL_VM_ID=""
+# shellcheck disable=SC2034
+TIER_B_SITE_SUBSCRIPTION_ID=""
 
 tier_b_site_cleanup() {
   local status="$1"
@@ -53,11 +55,10 @@ tier_b_site_write_password() {
 }
 
 tier_b_site_stage_secrets() {
-  local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig" proxy_log="$TIER_B_SITE_TEMP_DIR/proxy.log"
+  local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig"
   local operator_dir="$TIER_B_SITE_TEMP_DIR/operator-ca"
   mkdir -m 700 "$operator_dir"
-  tier_b_site_start_proxy "$kubeconfig" "$proxy_log"
-  cp_wait "cluster-connect proxy" 120 tier_b_site_proxy_ready "$kubeconfig" || return 1
+  tier_b_site_connect_cluster || return 1
 
   if ! KUBECONFIG="$kubeconfig" kubectl -n cert-manager get secret operator-ca \
     --ignore-not-found -o name | grep -q '^secret/operator-ca$'; then
@@ -162,6 +163,8 @@ main() {
   }
   subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
   # shellcheck disable=SC2034
+  TIER_B_SITE_SUBSCRIPTION_ID="$subscription"
+  # shellcheck disable=SC2034
   TIER_B_SITE_SQL_VM_ID="/subscriptions/${subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.HybridCompute/machines/${TIER_B_SITE_SQL_VM_NAME}/providers/Microsoft.AzureStackHCI/virtualMachineInstances/default"
 
   TIER_B_SITE_FAILED_STEP="release version"
@@ -213,9 +216,19 @@ main() {
         echo false)"
       stage_configure="$configured"
     fi
+    local releases_suspended=true release_value
+    if tier_b_site_stack_releases_suspended; then
+      releases_suspended=true
+    else
+      release_value="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+        --query parameters.releasesSuspended.value -o tsv --only-show-errors 2>/dev/null || true)"
+      [[ "$release_value" = false || "$release_value" = False ]] &&
+        releases_suspended=false
+    fi
     if [ "$site_state" = succeeded ] && [ "$configured" = true ] &&
-      tier_b_site_flux_platform_settled; then
-      printf 'Tier B site stack: %s\nConnected cluster: %s\nFlux platform: Compliant\n' \
+      [ "$releases_suspended" = false ] && tier_b_site_flux_settled &&
+      tier_b_site_cluster_connected && tier_b_site_sql_ready; then
+      printf 'Tier B site stack: %s\nConnected cluster: %s\nFlux configurations: Compliant\n' \
         "$TIER_B_SITE_STACK" "$TIER_B_SITE_CLUSTER"
       return 0
     fi
@@ -343,7 +356,16 @@ main() {
     tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
     [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
     tier_b_site_record_step "Platform configuration" Succeeded "$started"
+  else
+    TIER_B_SITE_FAILED_STEP="read the workload identity issuer"
+    issuer="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+      --query oidcIssuerProfile.issuerUrl -o tsv --only-show-errors)" || return 1
+    [ -n "$issuer" ] && [ "$issuer" != None ] || {
+      echo "The connected cluster did not report an OIDC issuer URL."
+      return 1
+    }
   fi
+  tier_b_site_connect_cluster || return 1
 
   # shellcheck disable=SC2034
   TIER_B_SITE_FAILED_STEP="wait for platform Flux compliance"
@@ -363,11 +385,47 @@ main() {
     return 1
   fi
   tier_b_site_record_step "Platform Flux configuration" Compliant "$started"
+
+  remaining="$(cp_remaining)"
+  if (( remaining <= 1860 )); then
+    tier_b_site_continue "$CP_RUN_ID" "$2"
+    return 0
+  fi
+  TIER_B_SITE_FAILED_STEP="configure SQL Server"
+  started="$SECONDS"
+  tier_b_site_configure_sql "$region" "$root" "$TIER_B_SITE_TEMP_DIR/kubeconfig" || return 1
+  tier_b_site_record_step "SQL Server configuration" Succeeded "$started"
+
+  TIER_B_SITE_FAILED_STEP="resume workload releases"
+  started="$SECONDS"
+  tier_b_site_compile_parameters true false "$issuer" "$parameters" "$root" || return 1
+  tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
+  [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
+  tier_b_site_record_step "Workload releases" Resumed "$started"
+
+  # shellcheck disable=SC2034
+  TIER_B_SITE_FAILED_STEP="wait for all Flux configurations"
+  remaining="$(cp_remaining)"
+  if (( remaining <= 1 )); then
+    tier_b_site_continue "$CP_RUN_ID" "$2"
+    return 0
+  fi
+  started="$SECONDS"
+  if ! cp_wait "Tier B Flux configurations to become Compliant" "$remaining" \
+    tier_b_site_flux_settled; then
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$2"
+      return 0
+    fi
+    return 1
+  fi
+  tier_b_site_record_step "Flux configurations" Compliant "$started"
   if [ -n "$TIER_B_SITE_ROWS" ]; then
     printf '%s\n' "$TIER_B_SITE_ROWS" |
       cp_table "Step" "State" "Duration"
   fi
-  printf 'Tier B site stack: %s\nConnected cluster: %s\nFlux platform: Compliant\n' \
+  printf 'Tier B site stack: %s\nConnected cluster: %s\nFlux configurations: Compliant\n' \
     "$TIER_B_SITE_STACK" "$TIER_B_SITE_CLUSTER"
 }
 

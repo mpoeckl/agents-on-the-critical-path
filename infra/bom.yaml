@@ -919,6 +919,12 @@ azureLocal:
     supportEnd: unknown
     owner: Microsoft
     validatedIn: []
+  - name: Azure Arc Run Command API
+    version: 2026-09-01
+    source: https://learn.microsoft.com/en-us/rest/api/hybridcompute/machine-run-commands/create-or-update?view=rest-hybridcompute-2026-09-01
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
   - name: SQL Server 2025 on Windows Server 2025 (WindowsAgent.SqlServer)
     version: 2025
     source: https://learn.microsoft.com/sql/sql-server/azure-arc/connect-already-enabled
