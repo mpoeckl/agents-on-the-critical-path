@@ -124,9 +124,13 @@ audit export settings are not configured in these overlays.
 The model-serving overlay supplies the local Tier A vLLM endpoints. The
 model-fetch job uses the site's HTTP and HTTPS proxy and bypass list; empty
 proxy values leave downloads direct.
-`workflow-host` and `tool-gateway` base deployments obtain
+`workflow-host` and `tool-gateway` base deployments both obtain
 `MODEL_ENDPOINT_REASONING` and `MODEL_ENDPOINT_EMBEDDING` from the site's
-`modelEndpoints` contract and trust model TLS with
+`modelEndpoints` contract, because each unit loads every role of its
+environment's role file and a missing endpoint setting makes the unit's
+configuration invalid. An endpoint address grants no access by itself; the
+`model-caller` role in `model-serving` decides which units may call the models.
+Both units trust model TLS with
 `/var/run/trust/ca-bundle.pem`. In the cloud overlay, both units select
 `MODEL_ENVIRONMENT=tier-a`; the cloud workflow host obtains its Azure OpenAI
 endpoint and managed identity client ID from the cloud-zone deployment. The
