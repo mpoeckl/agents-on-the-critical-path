@@ -254,7 +254,11 @@ tier_b_cleanup_targets() {
     | select((.name | ascii_downcase) == "jumpstart") | .id
   ' <<<"$resources" | head -n 1)"
   jq -r --arg run "$run" --arg custom "$custom_id" '
-    def layer_ok: (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"));
+    def layer_ok:
+      (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"))
+      or (((.tags // {}).layer == "tier-b-site")
+        and ((.type | ascii_downcase) == "microsoft.azurestackhci/galleryimages")
+        and ((.tags // {}).run == $run));
     def on_custom: ($custom != "" and ((.extendedLocation.name // "") | ascii_downcase) == ($custom | ascii_downcase));
     def rank:
       (.type | ascii_downcase) as $type

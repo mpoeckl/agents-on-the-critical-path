@@ -123,7 +123,7 @@ main() {
   mkdir -m 700 "$TIER_B_SITE_TEMP_DIR/work"
 
   local state root release_json custom_location_id region sql_image_id parameters subscription
-  local site_state configured issuer remaining started existing_ssh
+  local site_state configured stage_configure issuer remaining started existing_ssh
   TIER_B_SITE_FAILED_STEP="Tier B run status"
   tier_b_site_require_deployed_host || return 1
   TIER_B_SITE_FAILED_STEP="platform and cloud-zone stacks"
@@ -144,6 +144,7 @@ main() {
     return 1
   }
   tier_b_load_platform || return 1
+  tier_b_site_install_extensions || return 1
   tier_b_prerequisite_ids || return 1
   tier_b_site_load_platform || return 1
   region="$(cp_stack_output "$TIER_B_STACK" "$RG_SITE" azureLocalInstanceLocation |
@@ -159,7 +160,6 @@ main() {
   TIER_B_SITE_SQL_VM_ID="/subscriptions/${subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.HybridCompute/machines/${TIER_B_SITE_SQL_VM_NAME}/providers/Microsoft.AzureStackHCI/virtualMachineInstances/default"
 
   TIER_B_SITE_FAILED_STEP="release version"
-  tier_b_site_require_running_build_machine || return 1
   release_json="$(cp_release_summary "$2")" || {
     echo "The requested release is unavailable."
     return 1
@@ -175,7 +175,7 @@ main() {
   CP_RELEASE_JSON="$release_json"
   export CP_RELEASE_JSON
   TIER_B_SITE_FAILED_STEP="pinned versions"
-  tier_b_site_check_versions "$region" "$custom_location_id" "$subscription" || return 1
+  tier_b_site_check_versions "$region" "$custom_location_id" || return 1
   CP_AZURE_LOCAL_KUBERNETES_VERSION="$(tier_b_site_bom_version \
     'AKS on Azure Local Kubernetes')" || return 1
   CP_ARC_NETWORKING_EXTENSION_VERSION="$(tier_b_site_bom_version \
@@ -187,17 +187,27 @@ main() {
 
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   site_state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
-  if [ "$site_state" = deploying ]; then
-    TIER_B_SITE_FAILED_STEP="resume site stack deployment"
-    tier_b_site_wait_stack "$2" || return 1
-    [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
-    site_state=succeeded
-  fi
+  case "$site_state" in
+    deploying|accepted|running|creating|updating)
+      TIER_B_SITE_FAILED_STEP="resume site stack deployment"
+      tier_b_site_wait_stack "$2" || return 1
+      [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
+      site_state=succeeded
+      ;;
+  esac
   configured=false
+  stage_configure=false
   if [ "$site_state" != not-found ]; then
-    configured="$(cp_stack_output "$TIER_B_SITE_STACK" "$RG_SITE" clusterConfigurationApplied |
-      jq -r 'if . == true or . == "true" then "true" else "false" end' 2>/dev/null ||
-      echo false)"
+    if [ "$site_state" = failed ]; then
+      if tier_b_site_stack_configure_cluster; then
+        stage_configure=true
+      fi
+    else
+      configured="$(cp_stack_output "$TIER_B_SITE_STACK" "$RG_SITE" clusterConfigurationApplied |
+        jq -r 'if . == true or . == "true" then "true" else "false" end' 2>/dev/null ||
+        echo false)"
+      stage_configure="$configured"
+    fi
     if [ "$site_state" = succeeded ] && [ "$configured" = true ] &&
       tier_b_site_flux_platform_settled; then
       printf 'Tier B site stack: %s\nConnected cluster: %s\nFlux platform: Compliant\n' \
@@ -265,7 +275,8 @@ main() {
   export CP_OIDC_ISSUER_URL=""
 
   parameters="$TIER_B_SITE_TEMP_DIR/site.parameters.json"
-  if [ "$site_state" = not-found ] || [ "$site_state" = failed ]; then
+  if [ "$site_state" = not-found ] ||
+    { [ "$site_state" = failed ] && [ "$stage_configure" = false ]; }; then
     TIER_B_SITE_FAILED_STEP="create Azure Local infrastructure"
     started="$SECONDS"
     tier_b_site_compile_parameters false true "" "$parameters" "$root" || return 1

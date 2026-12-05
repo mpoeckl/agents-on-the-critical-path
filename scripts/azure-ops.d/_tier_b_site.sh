@@ -82,20 +82,19 @@ tier_b_site_require_deployed_host() {
   }
 }
 
-tier_b_site_require_running_build_machine() {
-  local machine power
-  machine="$(cp_stack_output cp-platform "$RG_PLATFORM" buildMachineName |
-    jq -er 'select(type == "string" and length > 0)')" || return 1
-  power="$(az vm get-instance-view --resource-group "$RG_PLATFORM" --name "$machine" \
-    --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" \
-    -o tsv --only-show-errors 2>/dev/null)" || {
-    echo "The release build machine state is unavailable."
-    return 1
-  }
-  [ "$power" = PowerState/running ] || {
-    echo "The release build machine must be running to check the release without changing resources."
-    return 1
-  }
+tier_b_site_ensure_cli_extension() {
+  local name="$1"
+  if az extension show --name "$name" --only-show-errors --output none >/dev/null 2>&1; then
+    return 0
+  fi
+  az extension add --name "$name" --yes --only-show-errors
+}
+
+tier_b_site_install_extensions() {
+  cp_az_extension connectedk8s "${CP_CONNECTEDK8S_EXTENSION_VERSION:-1.11.6}" &&
+    cp_az_extension k8s-configuration "${CP_K8S_CONFIGURATION_EXTENSION_VERSION:-2.3.0}" &&
+    tier_b_site_ensure_cli_extension k8s-extension &&
+    tier_b_site_ensure_cli_extension connectedmachine
 }
 
 tier_b_site_version_values() {
@@ -120,7 +119,7 @@ tier_b_site_require_version() {
 }
 
 tier_b_site_check_versions() {
-  local region="$1" custom_location="$2" subscription="$3"
+  local region="$1" custom_location="$2"
   local kubernetes arc_networking sql_extension
   local kubernetes_versions arc_versions sql_versions
   kubernetes="$(tier_b_site_bom_version 'AKS on Azure Local Kubernetes')" || return 1
@@ -130,22 +129,25 @@ tier_b_site_check_versions() {
   if ! kubernetes_versions="$(az aksarc get-versions --custom-location "$custom_location" \
     --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)"; then
     echo "Could not read the Kubernetes versions offered by the custom location."
+    echo "Available Kubernetes versions: none reported"
     return 1
   fi
   tier_b_site_require_version "Kubernetes" "$kubernetes" "$kubernetes_versions" || return 1
 
-  if ! arc_versions="$(az rest --method get \
-    --url "https://management.azure.com/subscriptions/${subscription}/providers/Microsoft.KubernetesConfiguration/locations/${region}/extensionTypes/microsoft.arcnetworking/versions?api-version=2024-11-01-preview&clusterType=connectedCluster" \
+  if ! arc_versions="$(az k8s-extension extension-types list-versions-by-location \
+    --location "$region" --extension-type microsoft.arcnetworking -o json \
     --only-show-errors 2>&1)"; then
     echo "Could not read the published Azure Arc networking extension versions."
+    echo "Available microsoft.arcnetworking versions: none reported"
     return 1
   fi
   tier_b_site_require_version "microsoft.arcnetworking" "$arc_networking" "$arc_versions" || return 1
 
-  if ! sql_versions="$(az rest --method get \
-    --url "https://management.azure.com/subscriptions/${subscription}/providers/Microsoft.HybridCompute/locations/${region}/publishers/Microsoft.AzureData/extensionTypes/WindowsAgent.SqlServer/versions?api-version=2026-09-01" \
+  if ! sql_versions="$(az connectedmachine extension image list --location "$region" \
+    --publisher Microsoft.AzureData --extension-type WindowsAgent.SqlServer -o json \
     --only-show-errors 2>&1)"; then
     echo "Could not read the published WindowsAgent.SqlServer extension versions."
+    echo "Available WindowsAgent.SqlServer versions: none reported"
     return 1
   fi
   tier_b_site_require_version "WindowsAgent.SqlServer" "$sql_extension" "$sql_versions"
@@ -184,6 +186,14 @@ tier_b_site_stack_finished() {
 
 tier_b_site_stack_succeeded() {
   [ "$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" = succeeded ]
+}
+
+tier_b_site_stack_configure_cluster() {
+  local value
+  value="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters.configureCluster.value -o tsv --only-show-errors 2>/dev/null)" ||
+    return 1
+  [ "$value" = true ] || [ "$value" = True ]
 }
 
 tier_b_site_sql_vm_running() {
@@ -230,6 +240,11 @@ tier_b_site_wait_stack() {
     return 0
   fi
   if ! cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished; then
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$version"
+      return 0
+    fi
     return 1
   fi
   tier_b_site_stack_succeeded || {

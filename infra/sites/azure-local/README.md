@@ -181,6 +181,10 @@ and `./local-data-external` for the provisioning job against the SQL Server
 VM. These release paths are built from the `cloud` overlays and are passed to
 the shared cluster configuration module.
 
+The Tier B SQL VM uses a single-address entry in the logical network IP pool.
+The SQL network interface is created before the AKS cluster, reserving that
+address before the cluster can allocate its node addresses.
+
 ---
 
 Reviewed and curated with the help of AI.

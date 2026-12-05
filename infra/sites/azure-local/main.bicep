@@ -233,6 +233,9 @@ module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-i
     tags: tags
     enableTelemetry: false
   }
+  dependsOn: [
+    sqlNetworkInterface
+  ]
 }
 
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {

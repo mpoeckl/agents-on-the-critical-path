@@ -23,7 +23,9 @@ main() {
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   case "$state" in
     deploying|accepted|running|creating|updating)
-      cp_wait "Tier B site stack deployment" 3600 tier_b_site_stack_finished \
+      remaining="$(cp_remaining)"
+      (( remaining > 0 )) || return 1
+      cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished \
       "$TIER_B_SITE_STACK" "$RG_SITE" || return 1
       ;;
   esac

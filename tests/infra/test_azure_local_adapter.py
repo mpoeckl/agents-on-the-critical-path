@@ -174,6 +174,7 @@ def test_networking_and_sql(template: dict[str, Any]) -> None:
         "[parameters('k8sRuntimeFpaObjectId')]"
     )
     resources = _resources(template)
+    assert "sqlNetworkInterface" in template["resources"]["cluster"]["dependsOn"]
     lb = next(
         item
         for item in resources
@@ -318,3 +319,23 @@ def test_contract_and_example_variables(
     assert variables["SITE_MODEL_SERVING_NAMESPACE"] == "foundry-local"
     assert variables["SITE_API_SERVER_PREFIX"] == "192.0.2.10/32"
     assert example["gpuNodeCount"] == 0
+
+
+def test_tier_b_contract_includes_release_namespaces_and_azure_local_storage(
+    bicep: str,
+) -> None:
+    template = _build(bicep, ROOT / "infra/tier-b/site.bicep")
+    resources = template["resources"]
+    entries = resources.values() if isinstance(resources, dict) else resources
+    deployment = next(
+        entry
+        for entry in entries
+        if entry.get("type") == "Microsoft.Resources/deployments"
+        and "storageClass" in entry.get("properties", {}).get("parameters", {})
+    )
+    parameters = deployment["properties"]["parameters"]
+    assert parameters["storageClass"]["value"] == "default"
+    namespaces = parameters["applicationNamespaces"]["value"]
+    assert "model-serving" in namespaces
+    assert "local-data" in namespaces
+    assert "release-check" not in namespaces
