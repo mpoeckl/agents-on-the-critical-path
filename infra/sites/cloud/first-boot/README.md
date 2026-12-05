@@ -4,7 +4,12 @@ The cloud site adapter renders a deterministic cloud-init document from the site
 settings. It contains neither passwords nor keys. Cloud-init writes the
 settings, K3s configuration and scripts with root ownership, then runs the
 bootstrap once. It installs the metadata firewall before starting K3s, installs
-the pinned tools, retrieves the scoped registry password, starts K3s and
+the pinned tools, raises the node's inotify limits (`fs.inotify.max_user_instances`
+8192 and `fs.inotify.max_user_watches` 524288, persisted in
+`/etc/sysctl.d/90-critical-path-inotify.conf`; with the distribution's default of
+128 instances, Fluent Bit of the Container insights agent fails with "Too many
+open files" and sends no container logs), retrieves the scoped registry
+password, starts K3s and
 Calico, connects the cluster to Arc and configures the OIDC issuer when
 workload identity is selected. It creates the Secrets and reports whether the
 Service Bus and registry names resolve inside the private endpoint range.
