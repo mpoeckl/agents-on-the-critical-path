@@ -9,6 +9,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 RUN = "r1a2b3c"
 
@@ -85,7 +87,10 @@ elif args[:3] == ["stack", "group", "show"]:
     query = option("--query")
     if name in ("cp-platform", "cp-cloud"):
         fail_name = os.environ.get("SITE_FAIL", "")
-        status = "Failed" if fail_name == name else "Succeeded"
+        failed = (fail_name == "platform" and name == "cp-platform") or (
+            fail_name == "cloud" and name == "cp-cloud"
+        )
+        status = "Failed" if failed else "Succeeded"
     elif name == "cp-tierb-r1a2b3c":
         status = "Succeeded"
     elif name == "cp-tierb-site-r1a2b3c":
@@ -113,11 +118,20 @@ elif args[:3] == ["stack", "group", "show"]:
     elif query.startswith("outputs.") and query.endswith(".value"):
         key = query[len("outputs.") : -len(".value")]
         values = {
-            "platformVnetId": "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Network/virtualNetworks/platform",
+            "platformVnetId": (
+                "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Network/"
+                "virtualNetworks/platform"
+            ),
             "resolverInboundIp": "10.40.0.4",
-            "keyVaultId": "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.KeyVault/vaults/platform",
+            "keyVaultId": (
+                "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.KeyVault/"
+                "vaults/platform"
+            ),
             "keyVaultName": "platform-vault",
-            "logAnalyticsWorkspaceId": "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.OperationalInsights/workspaces/logs",
+            "logAnalyticsWorkspaceId": (
+                "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft."
+                "OperationalInsights/workspaces/logs"
+            ),
             "registryLoginServer": "registry.azurecr.io",
             "privateEndpointPrefix": "10.40.0.0/24",
             "serviceBusHost": "bus.servicebus.windows.net",
@@ -126,7 +140,7 @@ elif args[:3] == ["stack", "group", "show"]:
             "azureLocalInstanceLocation": "westeurope",
             "clusterConfigurationApplied": state["configured"],
         }
-        output(values[key])
+        print(json.dumps(values[key]))
     else:
         output({})
 elif args[:2] == ["group", "show"]:
@@ -260,7 +274,11 @@ import os
 import sys
 if os.environ.get("SITE_FAIL") == "bicep":
     raise SystemExit(7)
-parameters = {"parameters": {"configureCluster": {"value": os.environ["CP_CONFIGURE_CLUSTER"] == "true"}}}
+parameters = {
+    "parameters": {
+        "configureCluster": {"value": os.environ["CP_CONFIGURE_CLUSTER"] == "true"}
+    }
+}
 print(json.dumps({"parametersJson": json.dumps(parameters)}))
 """,
         encoding="utf-8",
@@ -286,7 +304,15 @@ def capture(value):
     state["values"].append(value.decode("utf-8", "replace"))
     Path(os.environ["KUBE_VALUES"]).write_text(json.dumps(state["values"]))
 namespace = args[args.index("-n") + 1] if "-n" in args else "default"
-if args[:1] == ["get"] and args[1:2] == ["namespace"]:
+if "--kubeconfig" in args:
+    kubeconfig_index = args.index("--kubeconfig")
+    args = args[:kubeconfig_index] + args[kubeconfig_index + 2 :]
+if "-n" in args:
+    namespace_index = args.index("-n")
+    args = args[:namespace_index] + args[namespace_index + 2 :]
+if args[:1] == ["get"] and args[1:2] == ["--raw=/readyz"]:
+    pass
+elif args[:1] == ["get"] and args[1:2] == ["namespace"]:
     name = args[2]
     print("namespace/" + name if name in state["namespaces"] else "")
 elif args[:1] == ["create"] and args[1:2] == ["namespace"]:
@@ -306,8 +332,10 @@ elif args[:1] == ["get"] and args[1:2] == ["secret"]:
         print("secret/" + name)
 elif args[:1] == ["create"] and args[1:3] == ["secret", "tls"]:
     name = args[3]
-    cert = Path(next(value.split("=", 1)[1] for value in args if value.startswith("--cert="))).read_bytes()
-    key = Path(next(value.split("=", 1)[1] for value in args if value.startswith("--key="))).read_bytes()
+    cert_path = next(value.split("=", 1)[1] for value in args if value.startswith("--cert="))
+    key_path = next(value.split("=", 1)[1] for value in args if value.startswith("--key="))
+    cert = Path(cert_path).read_bytes()
+    key = Path(key_path).read_bytes()
     capture(cert)
     capture(key)
     state["secrets"][namespace + "/" + name] = {
@@ -334,7 +362,7 @@ elif args[:1] == ["create"] and args[1:3] == ["secret", "generic"]:
     else:
         print("apiVersion: v1")
 elif args[:1] == ["apply"]:
-    pass
+    sys.stdin.read()
 elif args[:1] == ["patch"]:
     pass
 else:
@@ -372,8 +400,12 @@ else:
     ssh_keygen = fakebin / "ssh-keygen"
     ssh_keygen.write_text(
         """#!/usr/bin/env python3
+import json
+import os
 import sys
 from pathlib import Path
+with Path(os.environ["SSH_LOG"]).open("a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
 target = Path(sys.argv[sys.argv.index("-f") + 1])
 target.write_text("FAKE_SSH_PRIVATE_KEY")
 target.with_suffix(".pub").write_text("ssh-ed25519 FAKE_SSH_PUBLIC_KEY")
@@ -406,6 +438,7 @@ os.execv("/usr/bin/timeout", ["timeout", *args])
         "KUBE_VALUES": str(tmp_path / "kube-values.json"),
         "KUBECTL_LOG": str(tmp_path / "kubectl.jsonl"),
         "OPENSSL_LOG": str(tmp_path / "openssl.jsonl"),
+        "SSH_LOG": str(tmp_path / "ssh-keygen.jsonl"),
         "TMPDIR": str(temporary),
         "SITE_FAIL": fail,
         "CP_WAIT_INTERVAL": "1",
@@ -497,6 +530,120 @@ else:
     assert "The Tier B run must report deployed" in result.stdout
     assert not Path(env["AZ_LOG"]).exists()
     assert not list(temp.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("platform", "The platform stack must have succeeded."),
+        ("cloud", "The cloud-zone stack must have succeeded."),
+        ("release", "The requested release is unavailable."),
+        ("vault", "The platform vault must allow template deployment."),
+    ],
+)
+def test_tier_b_site_up_read_only_preconditions_refuse_before_changes(
+    tmp_path: Path, failure: str, message: str
+) -> None:
+    env = _full_site_environment(tmp_path, fail=failure)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert message in result.stdout
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert not any(
+        call[:3] == ["stack", "group", "create"]
+        or call[:2] == ["rest", "--method"]
+        or call[:2] == ["disk", "create"]
+        or call[:3] == ["acr", "token", "create"]
+        or call[:2] in (["vm", "start"], ["vm", "deallocate"])
+        for call in calls
+    )
+    assert not list(Path(env["TMPDIR"]).iterdir())
+
+
+def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_secrets(
+    tmp_path: Path,
+) -> None:
+    env = _full_site_environment(tmp_path)
+    command = ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"]
+    first = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    assert first.returncode == 0, first.stderr + first.stdout
+    assert "Flux platform: Compliant" in first.stdout
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert state["site_state"] == "Succeeded"
+    assert state["configured"] is True
+    assert len(state["key_vault_values"]) == 1
+    assert not list(Path(env["TMPDIR"]).iterdir())
+
+    calls_before = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    secret_writes = [
+        call
+        for call in calls_before
+        if call[:3] == ["rest", "--method", "put"]
+        and "/secrets/tierb-r1a2b3c-sql?" in call[call.index("--url") + 1]
+    ]
+    assert len(secret_writes) == 1
+    assert any(
+        call[:2] == ["resource", "show"]
+        and call[call.index("--resource-type") + 1] == "Microsoft.ExtendedLocation/customLocations"
+        for call in calls_before
+    )
+    assert not any(call[:2] == ["customlocation", "show"] for call in calls_before)
+    second = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    assert second.returncode == 0, second.stderr + second.stdout
+    assert "Tier B site stack: cp-tierb-site-r1a2b3c" in second.stdout
+    assert "Flux platform: Compliant" in second.stdout
+    calls_after = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    new_calls = calls_after[len(calls_before) :]
+    assert not any(
+        call[:3] == ["stack", "group", "create"]
+        or call[:2] == ["rest", "--method"]
+        or call[:2] == ["disk", "create"]
+        or call[:3] == ["acr", "token", "create"]
+        for call in new_calls
+    )
+    assert (
+        len(
+            [
+                call
+                for call in calls_after
+                if call[:3] == ["rest", "--method", "put"]
+                and "/secrets/tierb-r1a2b3c-sql?" in call[call.index("--url") + 1]
+            ]
+        )
+        == 1
+    )
+    assert not list(Path(env["TMPDIR"]).iterdir())
+
+    logs = first.stdout + first.stderr
+    for log_name in ("AZ_LOG", "KUBECTL_LOG", "OPENSSL_LOG", "SSH_LOG"):
+        logs += Path(env[log_name]).read_text()
+    generated_values = json.loads(Path(env["SECRET_VALUES"]).read_text())
+    generated_values += json.loads(Path(env["KUBE_VALUES"]).read_text())
+    for value in generated_values:
+        assert value not in logs
+    assert "FAKE_REGISTRY_TOKEN_PASSWORD" not in logs
+    assert "FAKE_SQL_IMAGE_SAS" not in logs
+    assert "FAKE_OPERATOR_CA_PRIVATE_KEY" not in logs
+
+
+def test_tier_b_site_up_removes_temporary_files_after_failure(tmp_path: Path) -> None:
+    env = _full_site_environment(tmp_path, fail="bicep")
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Failed step: create Azure Local infrastructure" in result.stdout
+    assert not list(Path(env["TMPDIR"]).iterdir())
 
 
 def test_tier_b_site_stack_name_gets_the_site_layer_tag(tmp_path: Path) -> None:

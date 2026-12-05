@@ -81,7 +81,7 @@ tier_b_site_stage_secrets() {
 
   local site_secrets
   site_secrets="$(dirname "${BASH_SOURCE[0]}")/../../infra/sites/cloud/first-boot/site-secrets.sh"
-  [ -x "$site_secrets" ] || return 1
+  [ -f "$site_secrets" ] || return 1
   env \
     "SITE_KUBECTL=kubectl --kubeconfig $kubeconfig" \
     "SITE_OPERATOR_CA_DIR=$operator_dir" \
