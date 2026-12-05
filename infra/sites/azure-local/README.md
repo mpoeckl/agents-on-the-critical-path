@@ -31,6 +31,11 @@ group, with its quorum witness in a third location outside both data centres
 ([resilience and recovery](../../../docs/13-deployment-and-operations.md#135-resilience-and-recovery)).
 Platform operations apply updates replica by replica.
 
+Before workload releases are resumed, the operator also configures the SQL VM
+login, authentication mode, TCP/IP, firewall access and server certificate.
+Tier B emulates this setup through Run command on Azure Arc-enabled servers,
+which is in preview.
+
 The `egress` contract configures workloads, not the Arc agents. Its
 `proxyAddressPrefix` is the operator's proxy CIDR in proxy mode and is empty
 in direct mode; the proxy URL includes its port. On a
@@ -174,12 +179,19 @@ release can apply objects. After `platform` is `Compliant`, deploy the same
 parameter file again with `releasesSuspended` set to `false`, then wait until
 every Flux configuration is `Compliant`.
 
-Tier B uses the same staged first two deployments but stops after the platform
-configuration is `Compliant`; the later verification step provisions SQL and
-applies the workload release. It uses `./model-serving` for CPU model serving
-and `./local-data-external` for the provisioning job against the SQL Server
-VM. These release paths are built from the `cloud` overlays and are passed to
-the shared cluster configuration module.
+Tier B uses the same staged first two deployments, then configures the SQL
+Server VM before resuming the workload releases. It creates a short-lived
+`Certificate` in `local-data` from the site's `local-ca` ClusterIssuer, reads
+the `sql-admin` password and certificate data through the connected cluster,
+and sends the SQL configuration script through the Azure Arc Run Command API.
+Passwords, the PFX and the CA certificate are protected run command
+parameters. The command removes the temporary Certificate and Secret after
+the SQL configuration attempt, then resumes the same site stack with
+`releasesSuspended` set to `false` and waits for every Flux configuration to
+become `Compliant`. It uses `./model-serving` for CPU model serving and
+`./local-data-external` for the provisioning job against the SQL Server VM.
+These release paths are built from the `cloud` overlays and are passed to the
+shared cluster configuration module.
 
 The Tier B SQL VM uses a single-address entry in the logical network IP pool.
 The SQL network interface is created before the AKS cluster, reserving that

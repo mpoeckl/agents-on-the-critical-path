@@ -63,8 +63,8 @@ main() {
   cp_init || return 1
   cp_deadline 15 || return 1
 
-  local run="$1" state site_state resources cloud_vnet_id site_vnet peering sql_host probe_image
-  local addresses targets="" address port target_count=0 execution status
+  local run="$1" state site_state resources cloud_vnet_id site_vnet peering sql_host
+  local addresses targets="" address port target_count=0 execution status job definition body
   state="$(cp_stack_state cp-cloud "$RG_CLOUD")" || return 1
   [ "$state" = succeeded ] || {
     echo "The cp-cloud stack must have succeeded."
@@ -123,31 +123,51 @@ main() {
     return 1
   }
 
-  probe_image="$(az containerapp job show --name "${CP_NAME_PREFIX:-cp}-site-probe" \
-    --resource-group "$RG_CLOUD" \
-    --query "properties.template.containers[?name=='site-probe'].image | [0]" -o tsv \
-    --only-show-errors 2>/dev/null)" || {
-    echo "The site isolation probe image is unavailable."
+  job="${CP_NAME_PREFIX:-cp}-site-probe"
+  definition="$(az containerapp job show --name "$job" --resource-group "$RG_CLOUD" \
+    --query "{id: id, container: properties.template.containers[?name=='site-probe'] | [0]}" \
+    -o json --only-show-errors 2>/dev/null)" || {
+    echo "The site isolation probe job is unavailable."
     return 1
   }
-  [ -n "$probe_image" ] || {
-    echo "The site isolation probe image is unavailable."
+  jq -e '(.id | type == "string" and startswith("/subscriptions/"))
+    and (.container.name == "site-probe")
+    and (.container.image | type == "string" and length > 0)
+    and (.container.command | type == "array" and length > 0)
+    and (.container.resources.cpu | type == "number")
+    and (.container.resources.memory | type == "string")' <<<"$definition" >/dev/null || {
+    echo "The site isolation probe job is unavailable."
     return 1
   }
-  execution="$(az containerapp job start --name "${CP_NAME_PREFIX:-cp}-site-probe" \
-    --resource-group "$RG_CLOUD" --env-vars "PROBE_TARGETS=$targets" \
-    "PROBE_CONTROL=$sql_host:1433" --container-name site-probe --image "$probe_image" \
+  # A start request with a container replaces the job's container for that execution, so the
+  # request repeats the job's image, command and resources and sets only the probe variables.
+  body="$(mktemp)"
+  chmod 600 "$body"
+  if ! jq --arg targets "$targets" --arg control "$sql_host:1433" '
+    {containers: [.container | {name, image, command}
+      + (if (.args | type) == "array" and (.args | length) > 0 then {args} else {} end)
+      + {resources: {cpu: .resources.cpu, memory: .resources.memory},
+        env: [{name: "PROBE_TARGETS", value: $targets}, {name: "PROBE_CONTROL", value: $control}]}]}
+  ' <<<"$definition" >"$body"; then
+    rm -f -- "$body"
+    echo "The site isolation probe request could not be prepared."
+    return 1
+  fi
+  execution="$(az rest --method post \
+    --url "https://management.azure.com$(jq -r '.id' <<<"$definition")/start?api-version=2025-01-01" \
+    --headers Content-Type=application/json --body "@$body" \
     --query name -o tsv --only-show-errors 2>/dev/null)" || {
+    rm -f -- "$body"
     echo "The site isolation probe did not start."
     return 1
   }
+  rm -f -- "$body"
   [[ "$execution" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || {
     echo "The site isolation probe did not return an execution."
     return 1
   }
-  cp_wait "site isolation probe" 900 execution_finished \
-    "${CP_NAME_PREFIX:-cp}-site-probe" "$execution" || true
-  status="$(execution_status "${CP_NAME_PREFIX:-cp}-site-probe" "$execution" 2>/dev/null ||
+  cp_wait "site isolation probe" 900 execution_finished "$job" "$execution" || true
+  status="$(execution_status "$job" "$execution" 2>/dev/null ||
     echo unknown)"
   [[ "$status" =~ ^(Succeeded|Failed|Stopped|Running|Processing|unknown)$ ]] || status=unknown
   printf 'Peering\t%s\nTargets\t%s\nExecution\t%s\n' "$peering" "$target_count" "$status" |

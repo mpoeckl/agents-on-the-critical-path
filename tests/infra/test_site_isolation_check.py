@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -27,10 +28,19 @@ def _run(command: Path, env: dict[str, str], *arguments: str) -> subprocess.Comp
     )
 
 
+START_URL = (
+    "https://management.azure.com/subscriptions/00000000-0000-0000-0000-000000000000"
+    "/resourceGroups/rg-test/providers/Microsoft.App/jobs/cp-site-probe/start"
+    "?api-version=2025-01-01"
+)
+
+
 def test_site_isolation_check_starts_probe_and_reports_content_free_result(
-    fake_az: tuple[dict[str, str], Path],
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
 ) -> None:
     env, log = fake_az
+    capture = tmp_path / "job-start.json"
+    env["AZ_JOB_START_CAPTURE"] = str(capture)
     result = _run(COMMAND, env, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "| Peering | Connected |" in result.stdout
@@ -39,15 +49,54 @@ def test_site_isolation_check_starts_probe_and_reports_content_free_result(
     assert "10.44.0.4" not in result.stdout
     assert "sql-cp-test.database.windows.net" not in result.stdout
     commands = log.read_text(encoding="utf-8")
-    assert "containerapp job start --name cp-site-probe" in commands
-    assert "PROBE_TARGETS=10.44.0.4:22,10.44.0.4:443,10.44.0.4:6443,10.44.0.4:10250" in commands
-    assert "PROBE_CONTROL=sql-cp-test.database.windows.net:1433" in commands
     assert "containerapp job show --name cp-site-probe" in commands
-    assert (
-        "--container-name site-probe --image registry.example.test/workflow-host:release"
-        in commands
-    )
+    assert f"rest --method post --url {START_URL}" in commands
+    assert "containerapp job start" not in commands
+    assert "10.44.0.4" not in commands
     assert "network vnet peering list" in commands
+    # The execution keeps the job's command and resources; only the probe variables change.
+    assert json.loads(capture.read_text(encoding="utf-8")) == {
+        "containers": [
+            {
+                "name": "site-probe",
+                "image": "registry.example.test/workflow-host:release",
+                "command": ["python", "-m", "critical_path.security.reachability"],
+                "resources": {"cpu": 0.25, "memory": "0.5Gi"},
+                "env": [
+                    {
+                        "name": "PROBE_TARGETS",
+                        "value": "10.44.0.4:22,10.44.0.4:443,10.44.0.4:6443,10.44.0.4:10250",
+                    },
+                    {"name": "PROBE_CONTROL", "value": "sql-cp-test.database.windows.net:1433"},
+                ],
+            }
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        {"id": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.App/jobs/cp-site-probe"},
+        {
+            "id": "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.App/jobs/cp-site-probe",
+            "container": {
+                "name": "site-probe",
+                "image": "registry.example.test/workflow-host:release",
+                "resources": {"cpu": 0.25, "memory": "0.5Gi"},
+            },
+        },
+    ],
+)
+def test_site_isolation_check_refuses_a_probe_job_without_its_command(
+    fake_az: tuple[dict[str, str], Path], definition: dict[str, object]
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_PROBE_DEFINITION"] = json.dumps(definition)
+    result = _run(COMMAND, env, RUN)
+    assert result.returncode == 1
+    assert "The site isolation probe job is unavailable." in result.stdout
+    assert "/start?api-version=" not in log.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -82,7 +131,7 @@ def test_site_isolation_check_refuses_disconnected_peering(
     result = _run(COMMAND, env, RUN)
     assert result.returncode == 1
     assert "peering is not connected" in result.stdout
-    assert "containerapp job start" not in log.read_text(encoding="utf-8")
+    assert "/start?api-version=" not in log.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -100,7 +149,7 @@ def test_site_isolation_check_requires_successful_stacks(
     result = _run(COMMAND, env, RUN)
     assert result.returncode == 1
     assert "stack must have succeeded" in result.stdout
-    assert "containerapp job start" not in log.read_text(encoding="utf-8")
+    assert "/start?api-version=" not in log.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("arguments", [(), (RUN, "extra"), ("invalid",)])

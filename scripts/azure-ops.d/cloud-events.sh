@@ -4,13 +4,13 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-names='^(workflow-host|exchange-relay|notification-service|partner-exchange|provision-cloud|model-smoke)$'
+names='^(workflow-host|exchange-relay|notification-service|partner-exchange|provision-cloud|model-smoke|site-probe)$'
 
 main() {
   [ "$#" -ge 1 ] && [ "$#" -le 2 ] && [[ "$1" =~ $names ]] &&
     [[ "${2:-6}" =~ ^([1-9]|1[0-9]|2[0-4])$ ]] || {
     echo "Usage: /azure cloud-events <app or job> [<hours>]"
-    echo "Apps and jobs: workflow-host, exchange-relay, notification-service, partner-exchange, provision-cloud, model-smoke; hours: 1 to 24 (default 6)."
+    echo "Apps and jobs: workflow-host, exchange-relay, notification-service, partner-exchange, provision-cloud, model-smoke, site-probe; hours: 1 to 24 (default 6)."
     return 1
   }
   cp_init || return 1
