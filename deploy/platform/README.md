@@ -22,7 +22,10 @@ them in that order. The shared roots are identical at every site.
 
 The shared namespaces are `decision-service`, `workflow-host`, `tool-gateway`,
 `connector-host`, `action-executor`, `boundary-gateway` and
-`evaluation-runner`. Each has matching `critical-path/unit` and
+`evaluation-runner`. The `telemetry-collector` namespace is shared by the
+units and approves only `thirdparty/opentelemetry-collector-contrib` through
+its `critical-path/images` annotation. Application namespaces have matching
+`critical-path/unit` and
 `app.kubernetes.io/part-of: critical-path` labels, restricted pod security
 admission, a same-named service account with automatic token mounting disabled,
 a resource quota, and default-deny network policies. The `cert-manager`
@@ -63,6 +66,9 @@ ingress rules.
 | `tool-gateway` | `connector-host`, `decision-service`, `model-serving` | 8443 | `tool-gateway` |
 | `decision-service` | `connector-host`, `tool-gateway` | 8443 | `decision-service` |
 | `evaluation-runner` | `tool-gateway`, `decision-service`, `model-serving` | 8443 | `evaluation-runner` |
+| Six HTTP service units | `telemetry-collector` | 4318 | OpenTelemetry export |
+| Critical Path application namespaces | `telemetry-collector` | 4318 | OTLP receiver ingress |
+| `telemetry-collector` | `${SITE_PRIVATE_ENDPOINT_PREFIX}` and public addresses outside private IPv4 ranges | 443 | Azure Monitor and Microsoft Entra ID |
 | Each of the seven shared units with a database login | `local-data` (cloud site) | 1433 | Respective unit |
 | `tier-a-tests` | All seven shared unit namespaces and `model-serving` (cloud site) | 8443 | Tier A checks |
 | `tier-a-tests` | `local-data` (cloud site) | 1433 | Tier A checks |
@@ -72,6 +78,7 @@ ingress rules.
 | `boundary-gateway` | Public addresses outside private IPv4 ranges | 443 | `boundary-gateway` |
 | Cloud `model-fetch` job | Public addresses outside private, shared, and link-local ranges | 443 | Fetch pinned model files |
 | `boundary-gateway` and cloud `model-fetch` | `${SITE_EGRESS_PROXY_PREFIX}` | `${SITE_EGRESS_PROXY_PORT}` | Explicit proxy in proxy mode |
+| `telemetry-collector` | `${SITE_EGRESS_PROXY_PREFIX}` | `${SITE_EGRESS_PROXY_PORT}` | Azure Monitor through the explicit proxy in proxy mode |
 | `decision-service`, `tool-gateway`, `connector-host`, and cloud `model-serving` | `${SITE_API_SERVER_PREFIX}` | 6443 | TokenReview, section 9.2 |
 | Each of the seven application units | `${SITE_SQL_SERVER_PREFIX}` (Azure Local site) | 1433 | Respective unit |
 | Azure Local provisioning job in `local-data` | `${SITE_SQL_SERVER_PREFIX}` | 1433 | SQL Server provisioning |

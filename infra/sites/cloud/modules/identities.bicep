@@ -14,6 +14,7 @@ param tags object
 
 var bootstrapName = 'id-${namePrefix}-site-${run}'
 var gatewayName = 'id-${namePrefix}-gateway-${run}'
+var telemetryName = 'id-${namePrefix}-telemetry-${run}'
 var arcOnboardingRole = '34e09817-6cbe-4d01-b1a2-e0eac5743d41'
 var serviceBusSenderRole = '69a216fc-b8fb-44d8-bc22-1f3c2cd27a39'
 var serviceBusReceiverRole = '4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0'
@@ -32,6 +33,16 @@ module gateway 'br:mcr.microsoft.com/bicep/avm/res/managed-identity/user-assigne
   name: 'site-gateway-identity-${run}'
   params: {
     name: gatewayName
+    location: location
+    tags: tags
+    enableTelemetry: false
+  }
+}
+
+module telemetry 'br:mcr.microsoft.com/bicep/avm/res/managed-identity/user-assigned-identity:0.6.0' = if (identityMode == 'workload-identity') {
+  name: 'site-telemetry-identity-${run}'
+  params: {
+    name: telemetryName
     location: location
     tags: tags
     enableTelemetry: false
@@ -114,6 +125,25 @@ resource gatewayFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIdent
   ]
 }
 
+resource telemetryIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' existing = if (identityMode == 'workload-identity') {
+  name: telemetryName
+}
+
+resource telemetryFederatedCredential 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2024-11-30' = if (identityMode == 'workload-identity' && !empty(oidcIssuerUrl)) {
+  parent: telemetryIdentity
+  name: 'telemetry-collector-${run}'
+  properties: {
+    issuer: oidcIssuerUrl
+    subject: 'system:serviceaccount:telemetry-collector:telemetry-collector'
+    audiences: [
+      'api://AzureADTokenExchange'
+    ]
+  }
+  dependsOn: [
+    telemetry
+  ]
+}
+
 module gatewayQueueRoles './queue-role.bicep' = [for queue in items(queueIds): if (startsWith(queue.key, 'l2c-') || startsWith(queue.key, 'c2l-')) {
   name: 'gateway-queue-role-${run}-${replace(queue.key, '-', '')}'
   scope: resourceGroup(split(queue.value, '/')[2], split(queue.value, '/')[4])
@@ -132,3 +162,5 @@ output bootstrapPrincipalId string = bootstrap.outputs.principalId
 output gatewayIdentityName string = identityMode == 'workload-identity' ? gatewayName : ''
 output gatewayPrincipalId string = identityMode == 'workload-identity' ? gateway.outputs.?principalId ?? '' : ''
 output gatewayClientId string = identityMode == 'workload-identity' ? gateway.outputs.?clientId ?? '' : ''
+output telemetryPrincipalId string = identityMode == 'workload-identity' ? telemetry.outputs.?principalId ?? '' : ''
+output telemetryClientId string = identityMode == 'workload-identity' ? telemetry.outputs.?clientId ?? '' : ''

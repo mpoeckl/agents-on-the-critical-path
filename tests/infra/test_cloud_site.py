@@ -94,6 +94,10 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
         "keyVaultName",
         "logAnalyticsWorkspaceId",
         "dataCollectionEndpointId",
+        "telemetryDataCollectionRuleId",
+        "telemetryLogsEndpoint",
+        "telemetryTracesEndpoint",
+        "telemetryMetricsEndpoint",
         "serviceBusHost",
         "queueIds",
         "registryId",
@@ -127,6 +131,13 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
     assert template["parameters"]["vpnSharedKey"]["type"] == "securestring"
     assert template["parameters"]["sqlAdminPassword"]["type"] == "securestring"
     assert template["parameters"]["dataCollectionEndpointId"]["defaultValue"] == ""
+    for name in (
+        "telemetryDataCollectionRuleId",
+        "telemetryLogsEndpoint",
+        "telemetryTracesEndpoint",
+        "telemetryMetricsEndpoint",
+    ):
+        assert template["parameters"][name]["defaultValue"] == ""
     assert (
         template["resources"]["clusterConfiguration"]["properties"]["parameters"][
             "dataCollectionEndpointId"
@@ -138,6 +149,8 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
     )
     assert not any("secret" in name.lower() for name in template["outputs"])
 
+    main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
+    identities = (CLOUD / "modules/identities.bicep").read_text(encoding="utf-8")
     sources = "\n".join(path.read_text(encoding="utf-8") for path in CLOUD.rglob("*.bicep"))
     assert "kill-switch" in sources
     assert "defaultOutboundAccess: false" in sources
@@ -148,7 +161,35 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
     assert "69a216fc-b8fb-44d8-bc22-1f3c2cd27a39" in sources
     assert "4f6d3b9b-027b-4f4c-9142-0e5a2a2247e0" in sources
     assert "system:serviceaccount:boundary-gateway:boundary-gateway" in sources
+    assert "system:serviceaccount:telemetry-collector:telemetry-collector" in sources
     assert "api://AzureADTokenExchange" in sources
+    assert "3913510d-42f4-4e42-8a64-420c390055eb" in sources
+    assert "scope: dataCollectionRule" in sources
+    assert "id-${namePrefix}-telemetry-${run}" in identities
+    assert "gatewayFederatedCredential" in identities
+    assert "telemetryFederatedCredential" in identities
+    assert "principalId: identities.outputs.telemetryPrincipalId" in main
+    assert "telemetryDataCollectionRuleId" in main
+    assert all(
+        name in main
+        for name in (
+            "SITE_TELEMETRY_CLIENT_ID",
+            "SITE_TELEMETRY_TENANT_ID",
+            "SITE_TELEMETRY_LOGS_ENDPOINT",
+            "SITE_TELEMETRY_TRACES_ENDPOINT",
+            "SITE_TELEMETRY_METRICS_ENDPOINT",
+        )
+    )
+    application_namespaces = main.split("applicationNamespaces: [", 1)[1].split("]", 1)[0]
+    assert "telemetry-collector" not in application_namespaces
+    assert main.count("'telemetry-collector': {") == 1
+    cluster_parameters = template["resources"]["clusterConfiguration"]["properties"]["parameters"]
+    assert "telemetry-collector" not in cluster_parameters["applicationNamespaces"]["value"]
+    telemetry_variables = cluster_parameters["extraNamespaceVariables"]["value"]
+    assert "parameters('identityMode')" in telemetry_variables
+    assert "'workload-identity'" in telemetry_variables
+    assert "createObject('telemetry-collector'" in telemetry_variables
+    assert "createObject()))" in telemetry_variables
     assert "TrustedLaunch" in sources
     assert "secureBootEnabled: true" in sources
     assert "vTpmEnabled: true" in sources
@@ -158,8 +199,6 @@ def test_cloud_site_template_declares_inputs_outputs_and_resources(bicep: str) -
     assert "node-lock.pub" in node
     assert "publicIPAddress" not in node
     assert "if (configureCluster)" in (CLOUD / "main.bicep").read_text(encoding="utf-8")
-    main = (CLOUD / "main.bicep").read_text(encoding="utf-8")
-    identities = (CLOUD / "modules/identities.bicep").read_text(encoding="utf-8")
     assert "name: 'site-network-${checkedRun}'" in main
     assert "name: 'platform-site-peering-${checkedRun}'" in main
     assert "name: 'cloud-site-peering-${checkedRun}'" in main
@@ -209,6 +248,13 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
             "/subscriptions/sub/resourceGroups/rg-test/"
             "providers/Microsoft.Insights/dataCollectionEndpoints/otlp"
         ),
+        "CP_TELEMETRY_DATA_COLLECTION_RULE_ID": (
+            "/subscriptions/sub/resourceGroups/rg-test/"
+            "providers/Microsoft.Insights/dataCollectionRules/telemetry"
+        ),
+        "CP_TELEMETRY_LOGS_ENDPOINT": "https://logs.monitor.azure.com",
+        "CP_TELEMETRY_TRACES_ENDPOINT": "https://traces.monitor.azure.com",
+        "CP_TELEMETRY_METRICS_ENDPOINT": "https://metrics.monitor.azure.com",
         "CP_SERVICE_BUS_HOST": "sb-test.servicebus.windows.net",
         "CP_EXTRA_NAMESPACE_VARIABLES": json.dumps(
             {
@@ -237,6 +283,13 @@ def test_cloud_site_parameter_file_and_contract_values(bicep: str) -> None:
     assert configured["nodeImage"]["value"]["version"] != "latest"
     assert configured["profile"]["value"] == "lean"
     assert configured["dataCollectionEndpointId"]["value"] == env["CP_DATA_COLLECTION_ENDPOINT_ID"]
+    assert (
+        configured["telemetryDataCollectionRuleId"]["value"]
+        == env["CP_TELEMETRY_DATA_COLLECTION_RULE_ID"]
+    )
+    assert configured["telemetryLogsEndpoint"]["value"] == env["CP_TELEMETRY_LOGS_ENDPOINT"]
+    assert configured["telemetryTracesEndpoint"]["value"] == env["CP_TELEMETRY_TRACES_ENDPOINT"]
+    assert configured["telemetryMetricsEndpoint"]["value"] == env["CP_TELEMETRY_METRICS_ENDPOINT"]
     assert configured["extraNamespaceVariables"]["value"] == {
         "tier-a-tests": {
             "SITE_TEST_RUN": "t123abc",
@@ -570,8 +623,13 @@ def test_fidelity_egress_contract_is_shared_and_validated(bicep: str) -> None:
         "169.254.169.254",
         "directEgressNoProxy",
         "sqlAddress",
+        "telemetryLogsEndpoint",
+        "telemetryMetricsEndpoint",
     ):
         assert value in egress
+    assert "union(" in egress
+    assert "filter(" in egress
+    assert "map(" in egress
     assert "validProxy" in main["variables"]["checkedProfile"]
     assert "platformVpnGatewayId" in main["variables"]["checkedProfile"]
     assert "siteEgress" in json.dumps(main["resources"]["clusterConfiguration"])
@@ -741,6 +799,26 @@ case "$1 $2 $3" in
         else printf '"%s"\\n' "$AZ_DATA_COLLECTION_ENDPOINT_ID"
         fi
         ;;
+      outputs.telemetryDataCollectionRuleId.value)
+        if [ "${AZ_MISSING_TELEMETRY_DATA_COLLECTION_RULE_ID:-0}" = "1" ]; then echo '{}'
+        else printf '"%s"\\n' "$AZ_TELEMETRY_DATA_COLLECTION_RULE_ID"
+        fi
+        ;;
+      outputs.telemetryLogsEndpoint.value)
+        if [ "${AZ_MISSING_TELEMETRY_LOGS_ENDPOINT:-0}" = "1" ]; then echo '{}'
+        else printf '"%s"\\n' "$AZ_TELEMETRY_LOGS_ENDPOINT"
+        fi
+        ;;
+      outputs.telemetryTracesEndpoint.value)
+        if [ "${AZ_MISSING_TELEMETRY_TRACES_ENDPOINT:-0}" = "1" ]; then echo '{}'
+        else printf '"%s"\\n' "$AZ_TELEMETRY_TRACES_ENDPOINT"
+        fi
+        ;;
+      outputs.telemetryMetricsEndpoint.value)
+        if [ "${AZ_MISSING_TELEMETRY_METRICS_ENDPOINT:-0}" = "1" ]; then echo '{}'
+        else printf '"%s"\\n' "$AZ_TELEMETRY_METRICS_ENDPOINT"
+        fi
+        ;;
       outputs.serviceBusHost.value) echo '"sb-test.servicebus.windows.net"' ;;
       outputs.registryDataHost.value) echo '"registry.region.data.azurecr.io"' ;;
       outputs.queueIds.value) printf '%s\\n' "$AZ_QUEUE_IDS" ;;
@@ -836,6 +914,9 @@ esac
       "${CP_RELEASES_SUSPENDED:-}" >> "$AZ_LOG"
     printf '%s\\n' "${CP_RELEASE_JSON:-}" >> "$AZ_LOG"
     printf 'data-collection-endpoint:%s\\n' "${CP_DATA_COLLECTION_ENDPOINT_ID:-}" >> "$AZ_LOG"
+    printf 'telemetry-platform-values:%s:%s:%s:%s\\n' \\
+      "${CP_TELEMETRY_DATA_COLLECTION_RULE_ID:-}" "${CP_TELEMETRY_LOGS_ENDPOINT:-}" \\
+      "${CP_TELEMETRY_TRACES_ENDPOINT:-}" "${CP_TELEMETRY_METRICS_ENDPOINT:-}" >> "$AZ_LOG"
 case "$2" in
   *fidelity.bicepparam) params='{"profile":"fidelity"}' ;;
   *gpu.bicepparam) params='{"profile":"gpu"}' ;;
@@ -879,6 +960,13 @@ printf '#cloud-config\\nwrite_files: []\\n'
             "/subscriptions/sub/resourceGroups/rg-platform/"
             "providers/Microsoft.Insights/dataCollectionEndpoints/otlp"
         ),
+        "AZ_TELEMETRY_DATA_COLLECTION_RULE_ID": (
+            "/subscriptions/sub/resourceGroups/rg-platform/"
+            "providers/Microsoft.Insights/dataCollectionRules/telemetry"
+        ),
+        "AZ_TELEMETRY_LOGS_ENDPOINT": "https://logs.monitor.azure.com",
+        "AZ_TELEMETRY_TRACES_ENDPOINT": "https://traces.monitor.azure.com",
+        "AZ_TELEMETRY_METRICS_ENDPOINT": "https://metrics.monitor.azure.com",
         "AZ_QUEUE_IDS": json.dumps(
             {
                 "l2c-test": (
@@ -962,6 +1050,29 @@ def test_site_up_requires_platform_data_collection_endpoint_output(
     result = run_command(UP, env, RUN)
     assert result.returncode == 1
     assert "Platform output telemetryDataCollectionEndpointId is missing." in result.stdout
+    assert "Run /azure platform-up." in result.stdout
+    assert "stack group create" not in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("output", "environment"),
+    [
+        ("telemetryDataCollectionRuleId", "AZ_MISSING_TELEMETRY_DATA_COLLECTION_RULE_ID"),
+        ("telemetryLogsEndpoint", "AZ_MISSING_TELEMETRY_LOGS_ENDPOINT"),
+        ("telemetryTracesEndpoint", "AZ_MISSING_TELEMETRY_TRACES_ENDPOINT"),
+        ("telemetryMetricsEndpoint", "AZ_MISSING_TELEMETRY_METRICS_ENDPOINT"),
+    ],
+)
+def test_site_up_requires_each_telemetry_platform_output(
+    fake_az: tuple[dict[str, str], Path], output: str, environment: str
+) -> None:
+    env, log = fake_az
+    env[environment] = "1"
+    result = run_command(UP, env, RUN)
+    assert result.returncode == 1
+    assert f"Platform output {output} is missing. Run /azure platform-up." in (
+        result.stdout + result.stderr
+    )
     assert "stack group create" not in log.read_text(encoding="utf-8")
 
 
@@ -979,6 +1090,13 @@ def test_site_up_renders_exact_settings_and_runs_both_phases(
         "data-collection-endpoint:"
         "/subscriptions/sub/resourceGroups/rg-platform/providers/"
         "Microsoft.Insights/dataCollectionEndpoints/otlp"
+    ) in lines
+    assert (
+        "telemetry-platform-values:"
+        "/subscriptions/sub/resourceGroups/rg-platform/providers/"
+        "Microsoft.Insights/dataCollectionRules/telemetry:"
+        "https://logs.monitor.azure.com:https://traces.monitor.azure.com:"
+        "https://metrics.monitor.azure.com"
     ) in lines
     creates = [line for line in lines if line.startswith("stack group create")]
     assert len(creates) == 2
@@ -1257,6 +1375,31 @@ def test_site_down_orders_configuration_cluster_and_stack_cleanup(
         index for index, line in enumerate(commands) if line.startswith("stack group delete")
     )
     assert update < cluster_delete < stack_delete
+    assert (
+        "telemetry-platform-values:"
+        "/subscriptions/sub/resourceGroups/rg-platform/providers/"
+        "Microsoft.Insights/dataCollectionRules/telemetry:"
+        "https://logs.monitor.azure.com:https://traces.monitor.azure.com:"
+        "https://metrics.monitor.azure.com"
+    ) in commands
+
+
+def test_site_down_allows_absent_telemetry_outputs(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    env, log = fake_az
+    env["AZ_SITE_CONFIGURED"] = "true"
+    env["AZ_CLUSTER_EXISTS"] = "1"
+    for output in (
+        "AZ_MISSING_TELEMETRY_DATA_COLLECTION_RULE_ID",
+        "AZ_MISSING_TELEMETRY_LOGS_ENDPOINT",
+        "AZ_MISSING_TELEMETRY_TRACES_ENDPOINT",
+        "AZ_MISSING_TELEMETRY_METRICS_ENDPOINT",
+    ):
+        env[output] = "1"
+    result = run_command(DOWN, env, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "telemetry-platform-values::::" in log.read_text(encoding="utf-8")
 
 
 def test_site_down_reads_a_failed_stack_from_its_parameters(

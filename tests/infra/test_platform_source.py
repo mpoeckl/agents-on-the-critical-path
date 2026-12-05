@@ -21,6 +21,7 @@ BASE_UNITS = {
     "boundary-gateway",
     "evaluation-runner",
 }
+SERVICE_UNITS = BASE_UNITS - {"evaluation-runner"}
 CLOUD_UNITS = {"local-data", "model-serving", "tier-a-tests", "release-check"}
 DB_UNITS = BASE_UNITS
 EXPECTED_FLOWS = {
@@ -36,6 +37,7 @@ EXPECTED_FLOWS = {
     ("evaluation-runner", "tool-gateway", 8443),
     ("evaluation-runner", "decision-service", 8443),
     ("evaluation-runner", "model-serving", 8443),
+    *((unit, "telemetry-collector", 4318) for unit in SERVICE_UNITS),
     *((unit, "local-data", 1433) for unit in DB_UNITS),
     ("local-data", "local-data", 1433),
     *(("tier-a-tests", unit, 8443) for unit in BASE_UNITS | {"model-serving"}),
@@ -115,8 +117,8 @@ def by_kind(resources: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
 @pytest.mark.parametrize(
     ("site", "namespaces"),
     [
-        ("cloud", {"boundary-gateway", "model-serving"}),
-        ("azure-local", {"boundary-gateway"}),
+        ("cloud", {"boundary-gateway", "model-serving", "telemetry-collector"}),
+        ("azure-local", {"boundary-gateway", "telemetry-collector"}),
     ],
 )
 def test_proxy_egress_sources(kustomize: str, site: str, namespaces: set[str]) -> None:
@@ -201,7 +203,7 @@ def test_application_namespaces_have_security_posture_and_quotas(
         for resource in by_kind(cloud, "Namespace")
         if "critical-path/unit" in resource["metadata"].get("labels", {})
     }
-    assert set(namespaces) == BASE_UNITS | CLOUD_UNITS
+    assert set(namespaces) == BASE_UNITS | CLOUD_UNITS | {"telemetry-collector"}
     for name, namespace in namespaces.items():
         labels = namespace["metadata"]["labels"]
         assert labels["app.kubernetes.io/part-of"] == "critical-path"
@@ -209,6 +211,10 @@ def test_application_namespaces_have_security_posture_and_quotas(
         assert {
             labels[f"pod-security.kubernetes.io/{mode}"] for mode in ("enforce", "audit", "warn")
         } == {"restricted"}
+        if name == "telemetry-collector":
+            assert namespace["metadata"]["annotations"]["critical-path/images"] == (
+                "thirdparty/opentelemetry-collector-contrib"
+            )
 
     cert_manager_namespace = next(
         namespace
@@ -256,6 +262,14 @@ def test_application_namespaces_have_security_posture_and_quotas(
                 "limits.memory": "6Gi",
                 "pods": "10",
             }
+        elif name == "telemetry-collector":
+            assert hard == {
+                "requests.cpu": "1",
+                "requests.memory": "2Gi",
+                "limits.cpu": "2",
+                "limits.memory": "4Gi",
+                "pods": "1",
+            }
         else:
             assert hard == {
                 "requests.cpu": "1",
@@ -276,6 +290,7 @@ def test_service_accounts_disable_automatic_tokens(cloud: list[dict[str, Any]]) 
         ("local-data", "provisioning"),
         ("model-serving", "model-proxy"),
         ("tier-a-tests", "tier-a-tests"),
+        ("telemetry-collector", "telemetry-collector"),
     }
 
 
@@ -354,7 +369,49 @@ def _network_flows(policies: list[dict[str, Any]], direction: str) -> set[tuple[
 def test_cross_namespace_flows_match_the_permission_matrix(cloud: list[dict[str, Any]]) -> None:
     policies = by_kind(cloud, "NetworkPolicy")
     assert _network_flows(policies, "egress") == EXPECTED_FLOWS
-    assert _network_flows(policies, "ingress") == EXPECTED_FLOWS
+    telemetry_flows = {(unit, "telemetry-collector", 4318) for unit in SERVICE_UNITS}
+    assert _network_flows(policies, "ingress") == EXPECTED_FLOWS - telemetry_flows
+    telemetry_ingress = next(
+        policy
+        for policy in policies
+        if policy["metadata"]["namespace"] == "telemetry-collector"
+        and policy["metadata"]["name"] == "allow-otlp-ingress"
+    )
+    assert telemetry_ingress["spec"]["ingress"] == [
+        {
+            "from": [
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {"app.kubernetes.io/part-of": "critical-path"}
+                    }
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 4318}],
+        }
+    ]
+    telemetry_egress = next(
+        policy
+        for policy in policies
+        if policy["metadata"]["namespace"] == "telemetry-collector"
+        and policy["metadata"]["name"] == "allow-telemetry-egress"
+    )
+    assert telemetry_egress["spec"]["egress"] == [
+        {
+            "to": [{"ipBlock": {"cidr": "${SITE_PRIVATE_ENDPOINT_PREFIX}"}}],
+            "ports": [{"protocol": "TCP", "port": 443}],
+        },
+        {
+            "to": [
+                {
+                    "ipBlock": {
+                        "cidr": "0.0.0.0/0",
+                        "except": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+                    }
+                }
+            ],
+            "ports": [{"protocol": "TCP", "port": 443}],
+        },
+    ]
 
     api_namespaces = {
         policy["metadata"]["namespace"]

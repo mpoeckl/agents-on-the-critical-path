@@ -107,6 +107,26 @@ def test_both_environments_build_each_namespace_and_select_registry_images(
         )
 
 
+@pytest.mark.parametrize("site", ["cloud", "azure-local"])
+def test_telemetry_collector_has_proxy_egress_for_each_site(kustomize: str, site: str) -> None:
+    policy_path = ROOT / "deploy/platform/sites" / site / "egress/proxy"
+    policies = _render(kustomize, policy_path)
+    collector = next(
+        item for item in policies if item["metadata"]["namespace"] == "telemetry-collector"
+    )
+    assert collector["metadata"]["name"] == "allow-proxy-egress"
+    assert collector["spec"] == {
+        "podSelector": {},
+        "policyTypes": ["Egress"],
+        "egress": [
+            {
+                "to": [{"ipBlock": {"cidr": "${SITE_EGRESS_PROXY_PREFIX}"}}],
+                "ports": [{"protocol": "TCP", "port": "${SITE_EGRESS_PROXY_PORT}"}],
+            }
+        ],
+    }
+
+
 @pytest.mark.parametrize(("environment", "replicas"), [("production", 2), ("pre-production", 1)])
 def test_environment_values_and_replica_counts(
     rendered: dict[str, dict[str, list[dict[str, Any]]]],

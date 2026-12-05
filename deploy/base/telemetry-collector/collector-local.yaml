@@ -1,0 +1,68 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  file_storage:
+    directory: /var/lib/otelcol
+  azure_auth:
+    workload_identity:
+      client_id: ${env:TELEMETRY_CLIENT_ID}
+      tenant_id: ${env:TELEMETRY_TENANT_ID}
+      federated_token_file: ${env:AZURE_FEDERATED_TOKEN_FILE}
+    scopes:
+      - https://monitor.azure.com/.default
+processors:
+  batch:
+    timeout: 5s
+  cumulativetodelta:
+    max_staleness: 5m
+exporters:
+  otlphttp/azuremonitor:
+    logs_endpoint: ${env:TELEMETRY_LOGS_ENDPOINT}
+    traces_endpoint: ${env:TELEMETRY_TRACES_ENDPOINT}
+    metrics_endpoint: ${env:TELEMETRY_METRICS_ENDPOINT}
+    auth:
+      authenticator: azure_auth
+    sending_queue:
+      enabled: true
+      storage: file_storage
+      queue_size: 1000
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 0s
+receivers:
+  otlp:
+    protocols:
+      http:
+        tls:
+          cert_file: /var/run/tls/tls.crt
+          key_file: /var/run/tls/tls.key
+service:
+  extensions:
+    - health_check
+    - file_storage
+    - azure_auth
+  pipelines:
+    traces/export:
+      receivers:
+        - forward/traces-export
+      processors:
+        - batch
+      exporters:
+        - otlphttp/azuremonitor
+    logs/export:
+      receivers:
+        - forward/logs-export
+      processors:
+        - batch
+      exporters:
+        - otlphttp/azuremonitor
+    metrics/export:
+      receivers:
+        - forward/metrics-export
+      processors:
+        - cumulativetodelta
+        - batch
+      exporters:
+        - otlphttp/azuremonitor

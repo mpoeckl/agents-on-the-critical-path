@@ -36,6 +36,14 @@ param keyVaultName string
 param logAnalyticsWorkspaceId string
 @description('Optional resource ID of the data collection endpoint for cluster configuration.')
 param dataCollectionEndpointId string = ''
+@description('Resource ID of the platform telemetry data collection rule.')
+param telemetryDataCollectionRuleId string = ''
+@description('Azure Monitor logs ingestion endpoint for the telemetry collector.')
+param telemetryLogsEndpoint string = ''
+@description('Azure Monitor traces ingestion endpoint for the telemetry collector.')
+param telemetryTracesEndpoint string = ''
+@description('Azure Monitor metrics ingestion endpoint for the telemetry collector.')
+param telemetryMetricsEndpoint string = ''
 param serviceBusHost string
 param queueIds object
 param registryId string
@@ -133,6 +141,15 @@ var effectiveGatewayClientId = identityMode == 'workload-identity'
 var effectiveGatewayTenantId = identityMode == 'workload-identity'
   ? tenant().tenantId
   : gatewayTenantId
+var telemetryNamespaceVariables = identityMode == 'workload-identity' ? {
+  'telemetry-collector': {
+    SITE_TELEMETRY_CLIENT_ID: identities.outputs.telemetryClientId
+    SITE_TELEMETRY_TENANT_ID: effectiveGatewayTenantId
+    SITE_TELEMETRY_LOGS_ENDPOINT: telemetryLogsEndpoint
+    SITE_TELEMETRY_TRACES_ENDPOINT: telemetryTracesEndpoint
+    SITE_TELEMETRY_METRICS_ENDPOINT: telemetryMetricsEndpoint
+  }
+} : {}
 var siteResourceId = resourceId('Microsoft.Kubernetes/connectedClusters', clusterName)
 var directEgressNoProxy = [
   '10.42.0.0/16'
@@ -146,13 +163,16 @@ var directEgressNoProxy = [
 var sqlAddress = profile == 'fidelity' ? cidrHost(sqlSubnetPrefix, 3) : ''
 var fidelityNoProxy = concat(directEgressNoProxy, profile == 'fidelity' ? [
   sqlAddress
-] : [], [
+] : [], union([
   registryLoginServer
   registryDataHost
   serviceBusHost
   '${keyVaultName}${environment().suffixes.keyvaultDns}'
   '169.254.169.254'
-])
+], map(filter([
+  telemetryLogsEndpoint
+  telemetryMetricsEndpoint
+], endpoint => !empty(endpoint)), endpoint => split(split(endpoint, '://')[1], '/')[0])))
 var validNoProxy = empty(filter(fidelityNoProxy, value => empty(value) || !empty(filter(range(0, length(value)), index => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-/:', substring(value, index, 1))))))
 var checkedNoProxy = validNoProxy ? fidelityNoProxy : fail('fidelity bypass entries must contain only host, port or CIDR characters')
 var siteEgress = {
@@ -247,6 +267,16 @@ module identities 'modules/identities.bicep' = {
     profile: checkedProfile
     queueIds: queueIds
     tags: siteTags
+  }
+}
+
+module telemetryRole 'modules/telemetry-role.bicep' = if (identityMode == 'workload-identity' && !empty(telemetryDataCollectionRuleId)) {
+  name: 'site-telemetry-role-${checkedRun}'
+  scope: resourceGroup(split(telemetryDataCollectionRuleId, '/')[2], split(telemetryDataCollectionRuleId, '/')[4])
+  params: {
+    dataCollectionRuleId: telemetryDataCollectionRuleId
+    principalId: identities.outputs.telemetryPrincipalId
+    run: checkedRun
   }
 }
 
@@ -440,7 +470,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
       'local-data'
       'release-check'
     ]
-    extraNamespaceVariables: extraNamespaceVariables
+    extraNamespaceVariables: union(extraNamespaceVariables, telemetryNamespaceVariables)
     releaseArtefactOverrides: releaseArtefactOverrides
     modelServingReleasePath: profile == 'gpu' ? './model-serving-gpu' : './model-serving'
     localDataReleasePath: profile == 'fidelity' ? './local-data-external' : './local-data'
