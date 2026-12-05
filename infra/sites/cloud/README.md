@@ -97,9 +97,10 @@ reports it (provisioning state, installed version, the names of its
 configuration settings and the code and level of each status, without values or
 messages) with the data collection rule associations of the cluster, and the
 last content-free `first-boot:` lines from the node serial log. When the
-cluster is connected, it also runs five fixed scripts on the node through Run
+cluster is connected, it also runs six fixed scripts on the node through Run
 Command (`_site-node-states.sh`, `_site-node-flux.sh`, `_site-node-verify.sh`,
-`_site-node-logs.sh` and `_site-node-monitoring.sh`): the init containers and
+`_site-node-logs.sh`, `_site-node-monitoring.sh` and `_site-node-agent.sh`):
+the init containers and
 containers of every namespace that are not ready or have restarted, repeated
 lines once with their count, the pods that cannot be scheduled and the messages
 of scheduling failures, the requests and limits allocated on the nodes, the
@@ -123,7 +124,9 @@ its termination message, the messages of its failed probes (masked), the CPU
 and memory use of the nodes and of the busiest pods, the newest revision and its
 age of every Helm release of the cluster, the operating system and architecture labels of
 the nodes and the state of the Arc agents that install and authenticate
-extensions.
+extensions; and why agent processes stop: the kernel's out-of-memory messages,
+the memory limits of the agent containers and the warning and error lines of
+the agent's own log files inside its pods, masked and shortened.
 Identifiers, addresses and tokens are masked, and keys and credentials are
 never printed. It then attempts the same cleanup as `site-down`. The extension
 operations of the shared cluster configuration can take more than the deadline
