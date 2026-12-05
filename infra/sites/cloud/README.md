@@ -16,12 +16,16 @@ association let its agent retrieve its settings through the platform Azure
 Monitor private link scope. The optional `dataCollectionEndpointId` parameter
 defaults to empty for adapters that do not use the platform endpoint.
 
-The site stack also reads `telemetryDataCollectionRuleId`,
+The site commands also read `telemetryDataCollectionRuleId`,
 `telemetryLogsEndpoint`, `telemetryTracesEndpoint` and
-`telemetryMetricsEndpoint` from `cp-platform`. `/azure site-up` requires all
-four outputs and reports that `/azure platform-up` must be run if one is
-missing. They are passed only to the `telemetry-collector` release
-configuration.
+`telemetryMetricsEndpoint` from `cp-platform` whenever they are present.
+`/azure site-up` requires all four outputs and reports that `/azure platform-up`
+must be run if one is missing; the other site commands pass empty values when
+an output is absent. The data collection rule scopes the collector's role
+assignment, the three endpoints go to the `telemetry-collector` release
+configuration, and in proxy mode the hosts of the logs and metrics endpoints
+join the proxy bypass list, so that the collector reaches them through the
+platform private endpoint.
 
 The Bicep stack is `cp-site-<run>`. It adds the `run`, `layer`, `profile` and
 `createdAt` tags to resources that support tags. For resources that do not
@@ -336,13 +340,14 @@ only, has no public IP, and uses the public key in `node-lock.pub`. Its private
 part was discarded; the key does not provide an operator login path. Key Vault
 and Service Bus assignments never apply to the vault or namespace.
 
-The `telemetry-collector` release receives
+In workload identity mode, the `telemetry-collector` release receives
 `SITE_TELEMETRY_CLIENT_ID`, `SITE_TELEMETRY_TENANT_ID`,
 `SITE_TELEMETRY_LOGS_ENDPOINT`, `SITE_TELEMETRY_TRACES_ENDPOINT` and
-`SITE_TELEMETRY_METRICS_ENDPOINT`. The client ID is empty in certificate
-identity mode. That mode has no credential for Azure Monitor, so the
-collector is not deployed. Unit export attempts fail and are dropped;
-telemetry export is available only in workload identity mode.
+`SITE_TELEMETRY_METRICS_ENDPOINT`. Certificate identity mode has no
+credential for Azure Monitor, so a site in that mode has no collector release,
+no telemetry identity and no role assignment. The units' export attempts fail
+and are dropped; telemetry export is available only in workload identity
+mode.
 
 ## Cloud site contract
 
