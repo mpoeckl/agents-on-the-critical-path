@@ -28,6 +28,8 @@ def _environment(tmp_path: Path, az_script: str) -> dict[str, str]:
 
 
 def test_tier_b_site_up_requires_a_succeeded_host_stack(tmp_path: Path) -> None:
+    temp = tmp_path / "temp"
+    temp.mkdir()
     env = _environment(
         tmp_path,
         """#!/usr/bin/env python3
@@ -38,7 +40,7 @@ if args[:3] == ["stack", "group", "show"]:
     raise SystemExit(3)
 raise SystemExit(90)
 """,
-    )
+    ) | {"TMPDIR": str(temp)}
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
         env=env,
@@ -49,6 +51,7 @@ raise SystemExit(90)
     assert result.returncode != 0
     assert "The Tier B run must report deployed" in result.stdout
     assert not Path(env["AZ_LOG"]).exists()
+    assert not list(temp.iterdir())
 
 
 def test_tier_b_site_stack_name_gets_the_site_layer_tag(tmp_path: Path) -> None:
@@ -182,8 +185,74 @@ else:
         "run": RUN,
     }
     assert (work / "sql-image-sas").stat().st_mode & 0o777 == 0o600
+    assert (work / "sql-image-request.json").stat().st_mode & 0o777 == 0o600
+    assert "private-test-sas" not in result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert all("private-test-sas" not in argument for call in calls for argument in call)
     assert any(call[:2] == ["disk", "revoke-access"] for call in calls)
     assert any(call[:2] == ["disk", "delete"] for call in calls)
     assert not any(call[:3] == ["stack-hci-vm", "image", "create"] for call in calls)
+
+
+def test_sql_image_import_resumes_an_in_progress_image(tmp_path: Path) -> None:
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    az = fakebin / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:2] == ["account", "show"]:
+    print("00000000-1111-2222-3333-444444444444")
+elif args[:2] == ["resource", "show"]:
+    if "--query" not in args:
+        print('{"properties":{"provisioningState":"Creating"}}')
+    else:
+        state_file = Path(os.environ["IMAGE_STATE"])
+        count = int(state_file.read_text()) + 1 if state_file.exists() else 1
+        state_file.write_text(str(count))
+        print("Succeeded" if count >= 2 else "Creating")
+elif args[:2] == ["disk", "show"]:
+    print("{}")
+elif args[:2] in (["disk", "revoke-access"], ["disk", "delete"]):
+    pass
+else:
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    env = os.environ | {
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "AZ_LOG": str(tmp_path / "az.jsonl"),
+        "IMAGE_STATE": str(tmp_path / "image-state"),
+    }
+    work = tmp_path / "secure-work"
+    work.mkdir(mode=0o700)
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; RG_SITE=rg-test; CP_LOCATION=westeurope; "
+        f"CP_WAIT_INTERVAL=1; TIER_B_SITE_TEMP_DIR={work}; "
+        "CP_DEADLINE=$((SECONDS + 30)); "
+        "tier_b_site_create_sql_image westeurope /subscriptions/sub/customLocations/jumpstart"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:2] == ["resource", "show"] for call in calls) >= 3
+    assert not any(call[:2] == ["disk", "grant-access"] for call in calls)
+    assert not any(call[:2] == ["rest", "--method"] for call in calls)
+    assert any(call[:2] == ["disk", "delete"] for call in calls)

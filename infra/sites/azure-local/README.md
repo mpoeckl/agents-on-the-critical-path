@@ -174,6 +174,13 @@ release can apply objects. After `platform` is `Compliant`, deploy the same
 parameter file again with `releasesSuspended` set to `false`, then wait until
 every Flux configuration is `Compliant`.
 
+Tier B uses the same staged first two deployments but stops after the platform
+configuration is `Compliant`; the later verification step provisions SQL and
+applies the workload release. It uses `./model-serving` for CPU model serving
+and `./local-data-external` for the provisioning job against the SQL Server
+VM. These release paths are built from the `cloud` overlays and are passed to
+the shared cluster configuration module.
+
 ---
 
 Reviewed and curated with the help of AI.
