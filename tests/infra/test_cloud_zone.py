@@ -617,13 +617,40 @@ case "$1 $2 $3" in
     printf '%s\\n' "${AZ_DNS_RECORDS:-[]}"
     ;;
   "containerapp job show")
-    if [ "$query" = "properties.template.containers[?name=='site-probe'].image | [0]" ]; then
-      printf '%s\\n' 'registry.example.test/workflow-host:release'
+    probe_query="{id: id, container: properties.template.containers"
+    probe_query+="[?name=='site-probe'] | [0]}"
+    if [ "$query" = "$probe_query" ]; then
+      if [ -n "${AZ_SITE_PROBE_DEFINITION:-}" ]; then
+        printf '%s\\n' "$AZ_SITE_PROBE_DEFINITION"
+      else
+        job_id='/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-test'
+        job_id+='/providers/Microsoft.App/jobs/cp-site-probe'
+        jq -cn --arg id "$job_id" '{id:$id,container:{name:"site-probe",
+          image:"registry.example.test/workflow-host:release",
+          command:["python","-m","critical_path.security.reachability"],
+          resources:{cpu:0.25,memory:"0.5Gi",ephemeralStorage:"1Gi"},
+          env:[{name:"PROBE_TARGETS",value:"placeholder.invalid:22"},
+            {name:"PROBE_CONTROL",value:"placeholder.invalid:1433"}]}}'
+      fi
     else
       printf '%s\\n' '{}'
     fi
     ;;
   "containerapp job start") printf '%s\\n' 'execution-1' ;;
+  "rest --method post")
+    url=""
+    body=""
+    for ((index = 1; index <= $#; index++)); do
+      if [ "${!index}" = "--url" ]; then next=$((index + 1)); url="${!next}"; fi
+      if [ "${!index}" = "--body" ]; then next=$((index + 1)); body="${!next}"; fi
+    done
+    if [[ "$url" == *"/providers/Microsoft.App/jobs/"*"/start?api-version="* ]]; then
+      [ -z "${AZ_JOB_START_CAPTURE:-}" ] || cp "${body#@}" "$AZ_JOB_START_CAPTURE"
+      printf '%s\\n' 'execution-1'
+    else
+      printf '{}\\n'
+    fi
+    ;;
   "containerapp job execution") printf '%s\\n' "${AZ_EXECUTION_STATUS:-Succeeded}" ;;
   "account get-access-token") printf '%s\\n' "${AZ_TOKEN_VALUE:-test-token-canary}" ;;
   "cognitiveservices account deployment")
