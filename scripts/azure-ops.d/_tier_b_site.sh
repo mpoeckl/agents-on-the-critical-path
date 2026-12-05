@@ -232,6 +232,7 @@ pathlib.Path(sys.argv[2]).write_bytes(base64.b64decode(encoded, validate=True))
 
 tier_b_site_run_sql_command() {
   local region="$1" host="$2" script_path="$3" work="$4"
+  local network_prefix="$5" pod_prefix="$6"
   local api_version command_name machine_id url body output state code deadline
   local result=1 delete_result=0 line terminal=false remaining
   api_version="$(tier_b_site_bom_version 'Azure Arc Run Command API')" || return 1
@@ -243,7 +244,7 @@ tier_b_site_run_sql_command() {
   (umask 077; : >"$body"; : >"$output")
   chmod 600 "$body" "$output"
   if ! jq -n --arg location "$region" --arg host "$host" \
-    --arg network "10.10.0.0/24" --arg pod "10.42.0.0/16" \
+    --arg network "$network_prefix" --arg pod "$pod_prefix" \
     --rawfile script "$script_path" --rawfile password "$work/sql-admin-password" \
     --rawfile pfx "$work/sql-server.pfx.base64" \
     --rawfile pfxPassword "$work/sql-server-pfx-password" \
@@ -335,8 +336,20 @@ tier_b_site_run_sql_command() {
   [ "$result" -eq 0 ] && [ "$delete_result" -eq 0 ]
 }
 
+tier_b_site_sql_budget_available() {
+  local version="$1" remaining
+  remaining="$(cp_remaining)"
+  if (( remaining <= 1860 )); then
+    TIER_B_SITE_FAILED_STEP="configure SQL Server"
+    tier_b_site_continue "$CP_RUN_ID" "$version"
+    return 1
+  fi
+  return 0
+}
+
 tier_b_site_configure_sql() {
   local region="$1" root="$2" kubeconfig="$3" host manifest work status=0
+  local template_json network_prefix pod_prefix
   work="$TIER_B_SITE_TEMP_DIR/sql-config"
   mkdir -m 700 "$work"
   host="sql-${CP_RUN_ID}.cp-tierb.internal"
@@ -406,8 +419,26 @@ EOF
       chmod 600 "$work/sql-server.pfx.base64" "$work/sql-server-ca.base64" || status=1
   fi
   if [ "$status" -eq 0 ]; then
-    if ! tier_b_site_run_sql_command "$region" "$host" \
-      "$root/infra/tier-b/sql/configure-sql.ps1" "$work"; then
+    template_json="$work/site-template.json"
+    if ! bicep build --stdout "$root/infra/tier-b/site.bicep" \
+      >"$template_json" 2>/dev/null; then
+      status=1
+    fi
+    network_prefix="$(jq -er '
+      [.resources[] | select(.type == "Microsoft.Resources/deployments" and
+        .properties.parameters.addressPrefix.value? != null) |
+        .properties.parameters.addressPrefix.value] |
+      unique | if length == 1 then .[0] else error end
+    ' "$template_json" 2>/dev/null)" || status=1
+    pod_prefix="$(jq -er '
+      [.resources[] | select(.type == "Microsoft.Resources/deployments" and
+        .properties.parameters.podCidr.value? != null) |
+        .properties.parameters.podCidr.value] |
+      unique | if length == 1 then .[0] else error end
+    ' "$template_json" 2>/dev/null)" || status=1
+    if [ "$status" -eq 0 ] && ! tier_b_site_run_sql_command "$region" "$host" \
+      "$root/infra/tier-b/sql/configure-sql.ps1" "$work" \
+      "$network_prefix" "$pod_prefix"; then
       status=1
     fi
   fi

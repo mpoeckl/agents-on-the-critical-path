@@ -75,6 +75,12 @@ function New-SqlConnection([string]$Server, [bool]$Encrypt, [bool]$TrustCertific
     return [System.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
 }
 
+function New-WindowsSqlConnection([string]$Server) {
+    return [System.Data.SqlClient.SqlConnection]::new(
+        "Server=$Server;Integrated Security=SSPI;Initial Catalog=master;Connect Timeout=2;Encrypt=False;TrustServerCertificate=True;Application Name=CP_SQL_CONFIG_BOOTSTRAP"
+    )
+}
+
 function Test-SqlAdminLogin {
     $connection = New-SqlConnection 'localhost' $false $true
     try {
@@ -99,14 +105,16 @@ function Test-SqlAdminLogin {
 function Wait-SqlService {
     $deadline = [DateTime]::UtcNow.AddMinutes(5)
     while ([DateTime]::UtcNow -lt $deadline) {
-        $connection = [System.Data.SqlClient.SqlConnection]::new(
-            'Server=localhost;Integrated Security=SSPI;Initial Catalog=master;Connect Timeout=2;Encrypt=False;TrustServerCertificate=True;Application Name=CP_SQL_CONFIG_BOOTSTRAP'
-        )
+        $connection = New-SqlConnection 'localhost' $false $true
         try {
             $connection.Open()
             return
         }
         catch {
+            if ($_.Exception -is [System.Data.SqlClient.SqlException] -and
+                $_.Exception.Number -eq 18456) {
+                return
+            }
             Start-Sleep -Seconds 2
         }
         finally {
@@ -116,23 +124,51 @@ function Wait-SqlService {
     throw [System.TimeoutException]::new()
 }
 
+function Wait-SqlServiceStopped {
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ((Get-Service -Name 'MSSQLSERVER').Status -eq 'Stopped') {
+            return $true
+        }
+        Start-Sleep -Seconds 2
+    }
+    return (Get-Service -Name 'MSSQLSERVER').Status -eq 'Stopped'
+}
+
+function Get-RunningSqlDependents {
+    return @(
+        (Get-Service -Name 'MSSQLSERVER').DependentServices |
+            Where-Object { $_.Status -eq 'Running' } |
+            ForEach-Object { $_.Name }
+    )
+}
+
+function Start-SqlDependents([string[]]$Names) {
+    foreach ($name in $Names) {
+        Start-Service -Name $name
+    }
+}
+
 function Set-SqlLogin([object]$Instance) {
     $loginMode = [int](Get-ItemPropertyValue -LiteralPath $Instance.RegistryPath -Name LoginMode)
     if ($loginMode -eq 2 -and (Test-SqlAdminLogin)) {
         return $false
     }
-    Stop-Service -Name 'MSSQLSERVER' -Force
-    $process = $null
+    $dependentServices = Get-RunningSqlDependents
+    if ((Get-Service -Name 'MSSQLSERVER').Status -ne 'Stopped') {
+        Stop-Service -Name 'MSSQLSERVER' -Force
+    }
+    $serviceStopped = $true
     $connection = $null
     try {
-        $process = Start-Process -FilePath $Instance.Binary `
-            -ArgumentList '-mCP_SQL_CONFIG_BOOTSTRAP' -PassThru -WindowStyle Hidden
+        & net.exe start MSSQLSERVER '/mCP_SQL_CONFIG_BOOTSTRAP' >$null 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw [System.ComponentModel.Win32Exception]::new($LASTEXITCODE)
+        }
         $deadline = [DateTime]::UtcNow.AddMinutes(5)
         while ([DateTime]::UtcNow -lt $deadline) {
             try {
-                $connection = [System.Data.SqlClient.SqlConnection]::new(
-                    'Server=localhost;Integrated Security=SSPI;Initial Catalog=master;Connect Timeout=2;Encrypt=False;TrustServerCertificate=True;Application Name=CP_SQL_CONFIG_BOOTSTRAP'
-                )
+                $connection = New-WindowsSqlConnection 'localhost'
                 $connection.Open()
                 break
             }
@@ -145,37 +181,68 @@ function Set-SqlLogin([object]$Instance) {
         if (-not $connection -or $connection.State -ne [System.Data.ConnectionState]::Open) {
             throw [System.TimeoutException]::new()
         }
-        $password = $SqlAdminPassword.Replace("'", "''")
         $command = $connection.CreateCommand()
         $command.CommandText = @"
+DECLARE @quotedPassword nvarchar(258) = QUOTENAME(@password, '''');
+DECLARE @statement nvarchar(max);
 IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'cpadmin')
-    CREATE LOGIN [cpadmin] WITH PASSWORD = N'$password', CHECK_POLICY = ON;
+    SET @statement = N'CREATE LOGIN [cpadmin] WITH PASSWORD = ' + @quotedPassword +
+        N', CHECK_POLICY = ON;';
 ELSE
-    ALTER LOGIN [cpadmin] WITH PASSWORD = N'$password', CHECK_POLICY = ON;
+    SET @statement = N'ALTER LOGIN [cpadmin] WITH PASSWORD = ' + @quotedPassword +
+        N', CHECK_POLICY = ON;';
+EXEC (@statement);
 ALTER LOGIN [cpadmin] ENABLE;
 IF IS_SRVROLEMEMBER(N'sysadmin', N'cpadmin') <> 1
     ALTER SERVER ROLE [sysadmin] ADD MEMBER [cpadmin];
 "@
+        $parameter = $command.Parameters.Add('@password', [System.Data.SqlDbType]::NVarChar, 128)
+        $parameter.Value = $SqlAdminPassword
         try {
             [void]$command.ExecuteNonQuery()
         }
         finally {
             $command.Dispose()
-            $connection.Dispose()
-            $connection = $null
         }
         Set-ItemProperty -LiteralPath $Instance.RegistryPath -Name LoginMode -Value 2
     }
     finally {
-        if ($connection) { $connection.Dispose() }
-        if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force }
-        Start-Service -Name 'MSSQLSERVER'
+        if ($connection) {
+            $shutdown = $connection.CreateCommand()
+            $shutdown.CommandText = 'SHUTDOWN'
+            try {
+                [void]$shutdown.ExecuteNonQuery()
+            }
+            catch [System.Data.SqlClient.SqlException] {
+            }
+            finally {
+                $shutdown.Dispose()
+                $connection.Dispose()
+            }
+        }
+        if ($serviceStopped) {
+            if (-not (Wait-SqlServiceStopped)) {
+                Stop-Service -Name 'MSSQLSERVER' -Force
+                if (-not (Wait-SqlServiceStopped)) {
+                    throw [System.TimeoutException]::new()
+                }
+            }
+            Start-Service -Name 'MSSQLSERVER'
+            Wait-SqlService
+            Start-SqlDependents $dependentServices
+        }
     }
-    Wait-SqlService
     if (-not (Test-SqlAdminLogin)) {
         throw [System.InvalidOperationException]::new()
     }
     return $true
+}
+
+function Restart-SqlInstance {
+    $dependentServices = Get-RunningSqlDependents
+    Restart-Service -Name 'MSSQLSERVER' -Force
+    Wait-SqlService
+    Start-SqlDependents $dependentServices
 }
 
 function Set-SqlNetwork([object]$Instance) {
@@ -202,12 +269,14 @@ function Set-SqlFirewall {
     $expected = @($NetworkPrefix, $PodPrefix) | Sort-Object -Unique
     $existing = Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
     $changed = $false
-    foreach ($rule in Get-NetFirewallRule -Direction Inbound -Action Allow) {
-        if ($rule.Name -eq $name) {
-            continue
-        }
-        $port = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule
-        if ($port.Protocol -eq 'TCP' -and @($port.LocalPort) -contains '1433') {
+    $portFilters = Get-NetFirewallPortFilter -Protocol TCP |
+        Where-Object { @($_.LocalPort) -contains '1433' }
+    foreach ($portFilter in $portFilters) {
+        foreach ($rule in Get-NetFirewallRule -AssociatedNetFirewallPortFilter $portFilter `
+            -Direction Inbound -Action Allow) {
+            if ($rule.Name -eq $name) {
+                continue
+            }
             Remove-NetFirewallRule -Name $rule.Name
             $changed = $true
         }
@@ -393,8 +462,7 @@ try {
     $certificateChanged = Invoke-ConfigStep 'certificate' { Set-SqlCertificate $instance }
     if ($script:Failed) { exit 1 }
     if ($networkChanged -or $certificateChanged) {
-        Restart-Service -Name 'MSSQLSERVER'
-        Wait-SqlService
+        Restart-SqlInstance
     }
     try {
         Test-SqlServer

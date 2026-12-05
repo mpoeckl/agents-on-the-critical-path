@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -29,7 +31,14 @@ def _environment(tmp_path: Path, az_script: str) -> dict[str, str]:
     }
 
 
-def _full_site_environment(tmp_path: Path, *, fail: str = "") -> dict[str, str]:
+def _full_site_environment(
+    tmp_path: Path,
+    *,
+    fail: str = "",
+    site_state: str = "absent",
+    configured: bool = False,
+    suspended: bool = True,
+) -> dict[str, str]:
     fakebin = tmp_path / "bin"
     fakebin.mkdir()
     temporary = tmp_path / "temporary"
@@ -38,12 +47,12 @@ def _full_site_environment(tmp_path: Path, *, fail: str = "") -> dict[str, str]:
     state_file.write_text(
         json.dumps(
             {
-                "site_state": "absent",
-                "configured": False,
+                "site_state": site_state,
+                "configured": configured,
                 "image": False,
                 "disk": False,
                 "token": False,
-                "suspended": True,
+                "suspended": suspended,
                 "run_command": False,
                 "run_command_deleted": False,
                 "stages": [],
@@ -297,12 +306,19 @@ elif args[:2] == ["connectedk8s", "show"]:
 elif args[:2] == ["connectedmachine", "show"]:
     output("Connected")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    state["flux_calls"] = state.get("flux_calls", 0) + 1
     configurations = [{"name": "platform", "complianceState": "Compliant"}]
     if not state["suspended"]:
+        local_data_state = (
+            "Pending"
+            if os.environ.get("SITE_FAIL") == "flux" and state["flux_calls"] == 1
+            else "Compliant"
+        )
         configurations.extend([
-            {"name": "local-data", "complianceState": "Compliant"},
+            {"name": "local-data", "complianceState": local_data_state},
             {"name": "model-serving", "complianceState": "Compliant"},
         ])
+    save()
     output(configurations)
 elif args[:2] == ["aksarc", "show"]:
     output("Succeeded")
@@ -320,9 +336,23 @@ else:
         """#!/usr/bin/env python3
 import json
 import os
+import re
 import sys
+from pathlib import Path
 if os.environ.get("SITE_FAIL") == "bicep":
     raise SystemExit(7)
+if sys.argv[1:3] == ["build", "--stdout"]:
+    source = (Path(os.environ["REPOSITORY_ROOT"]) / "infra/tier-b/site.bicep").read_text()
+    network = re.search(r"addressPrefix:\\s*'([^']+)'", source).group(1)
+    pod = re.search(r"podCidr:\\s*'([^']+)'", source).group(1)
+    print(json.dumps({"resources": [{
+        "type": "Microsoft.Resources/deployments",
+        "properties": {"parameters": {
+            "addressPrefix": {"value": network},
+            "podCidr": {"value": pod},
+        }},
+    }]}))
+    raise SystemExit(0)
 parameters = {
     "parameters": {
         "configureCluster": {"value": os.environ["CP_CONFIGURE_CLUSTER"] == "true"},
@@ -512,6 +542,7 @@ os.execv("/usr/bin/timeout", ["timeout", *args])
     timeout.chmod(0o755)
     return os.environ | {
         "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "REPOSITORY_ROOT": str(ROOT),
         "AZ_LOG": str(tmp_path / "az.jsonl"),
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "westeurope",
@@ -586,10 +617,22 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert "Instance Names\\SQL" in source
     assert "MSSQLSERVER" in source
     assert "Version" in source and "17." in source
-    assert "-ArgumentList '-mCP_SQL_CONFIG_BOOTSTRAP'" in source
+    assert "net.exe start MSSQLSERVER '/mCP_SQL_CONFIG_BOOTSTRAP'" in source
+    assert "Start-Process -FilePath $Instance.Binary" not in source
     assert "CP_SQL_CONFIG_BOOTSTRAP" in source
     assert "LoginMode -Value 2" in source
     assert "ALTER SERVER ROLE [sysadmin] ADD MEMBER [cpadmin]" in source
+    assert "Parameters.Add('@password'" in source
+    assert "QUOTENAME(@password, '''')" in source
+    assert "SHUTDOWN" in source
+    assert "Wait-SqlServiceStopped" in source
+    assert "Stop-Service -Name 'MSSQLSERVER' -Force" in source
+    assert "Start-SqlDependents $dependentServices" in source
+    assert "Exception.Number -eq 18456" in source
+    assert "Get-NetFirewallPortFilter -Protocol TCP" in source
+    assert "Where-Object { @($_.LocalPort) -contains '1433' }" in source
+    assert "-AssociatedNetFirewallPortFilter $portFilter" in source
+    assert "Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule" not in source
     assert "New-NetFirewallRule" in source
     assert "NetworkPrefix" in source and "PodPrefix" in source
     assert "ForceEncryption" in source
@@ -600,6 +643,28 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert "Import-PfxCertificate @importParameters" in source
     assert "sql-config ${Name}: ${state}" in source
     assert "******" not in source
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell is unavailable")
+def test_sql_vm_configuration_script_parses_with_powershell() -> None:
+    script = ROOT / "infra/tier-b/sql/configure-sql.ps1"
+    result = subprocess.run(
+        [
+            "pwsh",
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            "$tokens = $null; $errors = $null; "
+            "[System.Management.Automation.Language.Parser]::ParseFile("
+            "$env:SQL_SCRIPT_PATH, [ref]$tokens, [ref]$errors) > $null; "
+            "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }",
+        ],
+        env=os.environ | {"SQL_SCRIPT_PATH": str(script)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_tier_b_site_up_requires_a_succeeded_host_stack(tmp_path: Path) -> None:
@@ -705,10 +770,13 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
         "PodPrefix",
     }
     public_values = {item["name"]: item["value"] for item in properties["parameters"]}
+    site_template = (ROOT / "infra/tier-b/site.bicep").read_text(encoding="utf-8")
+    logical_network_prefix = re.search(r"addressPrefix:\s*'([^']+)'", site_template).group(1)
+    pod_range = re.search(r"podCidr:\s*'([^']+)'", site_template).group(1)
     assert public_values == {
         "HostName": "sql-r1a2b3c.cp-tierb.internal",
-        "NetworkPrefix": "10.10.0.0/24",
-        "PodPrefix": "10.42.0.0/16",
+        "NetworkPrefix": logical_network_prefix,
+        "PodPrefix": pod_range,
     }
     assert {item["name"] for item in properties["protectedParameters"]} == {
         "SqlAdminPassword",
@@ -716,6 +784,7 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
         "CertificatePassword",
         "CaCertificate",
     }
+    protected_values = {item["name"]: item["value"] for item in properties["protectedParameters"]}
     kube_state = json.loads(Path(env["KUBE_STATE"]).read_text())
     assert not kube_state["secrets"].get("local-data/sql-server-tls")
     assert kube_state.get("certificates", []) == []
@@ -789,6 +858,14 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     generated_values += json.loads(Path(env["KUBE_VALUES"]).read_text())
     for value in generated_values:
         assert value not in logs
+    for value in (
+        "FAKE_SQL_SERVER_PRIVATE_KEY",
+        "FAKE_SQL_SERVER_PFX",
+        "FAKE_PFX_PASSWORD",
+        "secret-output",
+        *protected_values.values(),
+    ):
+        assert value not in logs
     assert "FAKE_REGISTRY_TOKEN_PASSWORD" not in logs
     assert "FAKE_SQL_IMAGE_SAS" not in logs
     assert "FAKE_OPERATOR_CA_PRIVATE_KEY" not in logs
@@ -805,6 +882,37 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     assert "false" in status.stdout
     for configuration in ("platform", "local-data", "model-serving"):
         assert configuration in status.stdout
+
+
+def test_resumed_releases_only_wait_for_flux_compliance(tmp_path: Path) -> None:
+    env = _full_site_environment(
+        tmp_path,
+        fail="flux",
+        site_state="Succeeded",
+        configured=True,
+        suspended=False,
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "Flux configurations: Compliant" in result.stdout
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert len(state["stages"]) == 0
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
+    assert not any(
+        call[:2] == ["rest", "--method"] and "/runCommands/" in call[call.index("--url") + 1]
+        for call in calls
+    )
+    assert state["flux_calls"] >= 2
+    assert not Path(env["KUBECTL_LOG"]).exists()
+    assert not Path(env["OPENSSL_LOG"]).exists()
+    assert not list(Path(env["TMPDIR"]).iterdir())
 
 
 def test_tier_b_site_up_removes_temporary_files_after_failure(tmp_path: Path) -> None:
@@ -847,6 +955,51 @@ def test_tier_b_site_up_cleans_sql_command_and_certificate_after_error_or_timeou
     kube_state = json.loads(Path(env["KUBE_STATE"]).read_text())
     assert kube_state.get("certificates", []) == []
     assert "local-data/sql-server-tls" not in kube_state["secrets"]
+    assert not list(Path(env["TMPDIR"]).iterdir())
+
+
+def test_failed_sql_configuration_retries_before_releases_resume(tmp_path: Path) -> None:
+    env = _full_site_environment(tmp_path, fail="sql-run-command")
+    command = ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"]
+    first = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    assert first.returncode != 0
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert state["suspended"] is True
+    assert state["run_command_deleted"] is True
+
+    env["SITE_FAIL"] = ""
+    second = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    assert second.returncode == 0, second.stderr + second.stdout
+    assert "SQL configuration run command: state=Succeeded code=0" in second.stdout
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert state["suspended"] is False
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    run_command_calls = [
+        call
+        for call in calls
+        if call[:2] == ["rest", "--method"] and "/runCommands/" in call[call.index("--url") + 1]
+    ]
+    assert [call[call.index("--method") + 1] for call in run_command_calls] == [
+        "put",
+        "get",
+        "delete",
+        "put",
+        "get",
+        "delete",
+    ]
+    stack_updates = [
+        index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    ]
+    assert len(stack_updates) == 3
+    second_run = next(
+        index
+        for index, call in enumerate(calls)
+        if call[:3] == ["rest", "--method", "put"]
+        and "/runCommands/" in call[call.index("--url") + 1]
+        and index > stack_updates[1]
+    )
+    assert stack_updates[1] < second_run < stack_updates[2]
+    assert state["stages"][-1]["releasesSuspended"] is False
     assert not list(Path(env["TMPDIR"]).iterdir())
 
 
@@ -1102,6 +1255,27 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr + result.stdout
+    assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
+
+
+def test_sql_step_deadline_prints_continuation_before_configuration(tmp_path: Path) -> None:
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; TIER_B_SITE_ROWS=''; TIER_B_SITE_CONTINUATION=false; "
+        "CP_DEADLINE=$((SECONDS + 1)); "
+        "if tier_b_site_sql_budget_available abcdef0-1; then exit 90; fi; "
+        'test "$TIER_B_SITE_CONTINUATION" = true'
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=os.environ,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "configure SQL Server" in result.stdout
     assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
 
 

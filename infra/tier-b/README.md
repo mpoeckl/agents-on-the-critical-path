@@ -57,6 +57,13 @@ an existing release, and a platform vault that allows template deployment. It
 checks the release and the pinned Kubernetes and extension versions before
 making Azure changes. The adapter runs in resumable stages:
 
+In production, the operator configures SQL Server inside the Azure Local VM
+before workload releases are resumed. The Tier B command takes the operator's
+role for this setup because the local-data provisioning job needs a configured
+SQL login, network access and a trusted server certificate. It performs the
+configuration through Run command on Azure Arc-enabled servers, which is in
+preview.
+
 1. Create the logical network, connected cluster, load balancer and SQL VM
    with `configureCluster` set to `false`.
 2. Connect to the cluster through Azure Arc, stage the operator CA and
@@ -65,8 +72,9 @@ making Azure changes. The adapter runs in resumable stages:
 3. Apply the shared cluster configuration with `configureCluster` set to
    `true` and `releasesSuspended` set to `true`, then wait for the `platform`
    Flux configuration to become `Compliant`.
-4. Create a 90 day server certificate in `local-data` from the `local-ca`
-   ClusterIssuer. The command reads the SQL administrator password from
+4. Create a new 90 day server certificate in `local-data` from the `local-ca`
+   ClusterIssuer. Each run that reaches SQL configuration creates a new
+   certificate. The command reads the SQL administrator password from
    `local-data/sql-admin`, creates a temporary PFX, and configures the Windows
    SQL Server VM through the Azure Arc Run Command API. The command protects
    secret parameters, prints only allowlisted configuration results and
@@ -75,6 +83,12 @@ making Azure changes. The adapter runs in resumable stages:
    `releasesSuspended` set to `false`. The command finishes only when the site
    stack has succeeded, the cluster is connected, the SQL VM and its Arc
    machine are ready, and every Flux configuration is `Compliant`.
+
+The VM retains the `cpadmin` login, mixed authentication, TCP port 1433, the
+inbound firewall rule limited to the logical network and pod range, and the
+new server certificate with its private key. The temporary PFX, its password
+and the Kubernetes certificate resources are removed from the runner and
+cluster.
 
 The Tier B gateway uses workload identity because the test pipeline cannot
 register an application; the adapter enables the OIDC issuer and workload

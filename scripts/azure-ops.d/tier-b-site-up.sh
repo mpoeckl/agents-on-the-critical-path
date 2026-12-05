@@ -226,8 +226,28 @@ main() {
         releases_suspended=false
     fi
     if [ "$site_state" = succeeded ] && [ "$configured" = true ] &&
-      [ "$releases_suspended" = false ] && tier_b_site_flux_settled &&
-      tier_b_site_cluster_connected && tier_b_site_sql_ready; then
+      [ "$releases_suspended" = false ]; then
+      TIER_B_SITE_FAILED_STEP="wait for all Flux configurations"
+      remaining="$(cp_remaining)"
+      if (( remaining <= 1 )); then
+        tier_b_site_continue "$CP_RUN_ID" "$2"
+        return 0
+      fi
+      started="$SECONDS"
+      if ! cp_wait "Tier B Flux configurations to become Compliant" "$remaining" \
+        tier_b_site_flux_settled; then
+        remaining="$(cp_remaining)"
+        if (( remaining <= 1 )); then
+          tier_b_site_continue "$CP_RUN_ID" "$2"
+          return 0
+        fi
+        return 1
+      fi
+      tier_b_site_record_step "Flux configurations" Compliant "$started"
+      if [ -n "$TIER_B_SITE_ROWS" ]; then
+        printf '%s\n' "$TIER_B_SITE_ROWS" |
+          cp_table "Step" "State" "Duration"
+      fi
       printf 'Tier B site stack: %s\nConnected cluster: %s\nFlux configurations: Compliant\n' \
         "$TIER_B_SITE_STACK" "$TIER_B_SITE_CLUSTER"
       return 0
@@ -386,12 +406,10 @@ main() {
   fi
   tier_b_site_record_step "Platform Flux configuration" Compliant "$started"
 
-  remaining="$(cp_remaining)"
-  if (( remaining <= 1860 )); then
-    tier_b_site_continue "$CP_RUN_ID" "$2"
+  TIER_B_SITE_FAILED_STEP="configure SQL Server"
+  if ! tier_b_site_sql_budget_available "$2"; then
     return 0
   fi
-  TIER_B_SITE_FAILED_STEP="configure SQL Server"
   started="$SECONDS"
   tier_b_site_configure_sql "$region" "$root" "$TIER_B_SITE_TEMP_DIR/kubeconfig" || return 1
   tier_b_site_record_step "SQL Server configuration" Succeeded "$started"

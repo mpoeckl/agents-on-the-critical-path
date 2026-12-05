@@ -31,6 +31,11 @@ group, with its quorum witness in a third location outside both data centres
 ([resilience and recovery](../../../docs/13-deployment-and-operations.md#135-resilience-and-recovery)).
 Platform operations apply updates replica by replica.
 
+Before workload releases are resumed, the operator also configures the SQL VM
+login, authentication mode, TCP/IP, firewall access and server certificate.
+Tier B emulates this setup through Run command on Azure Arc-enabled servers,
+which is in preview.
+
 The `egress` contract configures workloads, not the Arc agents. Its
 `proxyAddressPrefix` is the operator's proxy CIDR in proxy mode and is empty
 in direct mode; the proxy URL includes its port. On a
