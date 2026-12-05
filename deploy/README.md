@@ -36,10 +36,14 @@ and certificate contract.
 The six HTTP units have a namespace-scoped Deployment, Service and
 cert-manager Certificate in `base/<unit>/`. The platform source supplies their
 namespaces, service accounts, policies and quotas. The `evaluation-runner` base
-contains configuration only; its batch job follows in M7. Each cloud overlay
-sets the image repository to `${SITE_REGISTRY}/<unit>` and the environment to
-`tier-a`. The release build pins unit image digests and renders a directory per
-namespace for namespace-scoped Flux.
+contains configuration only; on the test site, the Tier A test image runs the
+evaluation runner. Each cloud overlay, including `tier-a-tests`, names its
+images by repository name, sets the repository to `${SITE_REGISTRY}/<name>`
+and the environment to `tier-a`. The release build pins the digest of every
+image in `scripts/build/images.txt` with `kustomize edit set image`, which
+matches images by name only, and renders a directory per namespace for
+namespace-scoped Flux. A test renders every cloud overlay with these pins and
+refuses any container image without a digest, which admission would refuse.
 
 Flux substitutes the site contract's registry, application and system node
 label keys and values, storage class, exchange namespace, identity mode,

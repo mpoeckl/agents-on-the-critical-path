@@ -33,7 +33,7 @@ spec:
               type: RuntimeDefault
           initContainers:
           - name: committer-token
-            image: ${SITE_REGISTRY}/tier-a-tests
+            image: tier-a-tests
             command:
             - python
             - -m
@@ -70,7 +70,7 @@ spec:
               mountPath: /var/run/secrets/tier-a-user-token-signing
               readOnly: true
           - name: trust-bundle
-            image: ${SITE_REGISTRY}/tier-a-tests
+            image: tier-a-tests
             command:
             - /bin/sh
             - -c
@@ -96,7 +96,7 @@ spec:
               mountPath: /var/run/trust
           containers:
           - name: sample-commit
-            image: ${SITE_REGISTRY}/tier-a-tests
+            image: tier-a-tests
             command:
             - python
             - -m
