@@ -301,24 +301,42 @@ PY
   SITE_CREDENTIALS=""
 }
 
+# Reads the release that the site's Flux configurations apply, for commands that deploy the
+# site stack again. The verification keys come from the release object of the stack's last
+# deployment, which site-up takes from the build's release summary: Azure does not return a
+# verification key in the form that was deployed, and a key written back from the
+# configuration cannot be read by Flux. Only when the stack holds no such keys are the keys of
+# the configurations decoded.
 site_read_release() {
-  local configurations
+  local configurations deployed
   configurations="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
     --only-show-errors 2>/dev/null)" || return 1
-  jq -ce '
+  deployed="$(az stack group show --name "${SITE_STACK:-cp-site-${CP_RUN_ID}}" \
+    --resource-group "$RG_SITE" --query parameters.release.value -o json \
+    --only-show-errors 2>/dev/null || true)"
+  jq -e 'type == "object"' <<<"$deployed" >/dev/null 2>&1 || deployed=null
+  jq -ce --argjson deployed "$deployed" '
     def config($name):
       [.[] | select(.name == $name)] |
       if length == 1 then .[0] else error("release configuration missing") end;
     def properties: .properties // .;
     def repository: properties.ociRepository // error("OCI source missing");
-    # The Flux extension keeps each verification key base64-encoded; return the PEM form.
+    def base64text: type == "string" and test("^[A-Za-z0-9+/]+={0,2}$");
+    # The Flux extension keeps each verification key base64-encoded, possibly twice; return the
+    # PEM form.
     def pem:
-      if type == "string" and (startswith("-----BEGIN") | not) and
-        test("^[A-Za-z0-9+/]+={0,2}$")
-      then ((try @base64d catch "") as $decoded |
-        if ($decoded | startswith("-----BEGIN")) then $decoded else . end)
+      if type == "string" and (startswith("-----BEGIN") | not) and base64text
+      then ((try @base64d catch "") as $once |
+        if ($once | startswith("-----BEGIN")) then $once
+        elif ($once | base64text) then ((try ($once | @base64d) catch "") as $twice |
+          if ($twice | startswith("-----BEGIN")) then $twice else . end)
+        else . end)
       else . end;
+    def stack_key($name):
+      if ($deployed | type == "object") and ($deployed[$name] | type == "string") and
+        ($deployed[$name] | startswith("-----BEGIN PUBLIC KEY-----"))
+      then $deployed[$name] else null end;
     def artifact:
       . as $reference |
       if ($reference.digest | type == "string" and length > 0) then
@@ -333,8 +351,10 @@ site_read_release() {
       releaseRepository: $release.url,
       platformArtefact: ($platform.repositoryRef | artifact),
       releaseArtefact: ($release.repositoryRef | artifact),
-      platformPublicKey: ($platform.verify.verificationConfig["cosign.pub"] | pem),
-      releasePublicKey: ($release.verify.verificationConfig["cosign.pub"] | pem)
+      platformPublicKey: (stack_key("platformPublicKey")
+        // ($platform.verify.verificationConfig["cosign.pub"] | pem)),
+      releasePublicKey: (stack_key("releasePublicKey")
+        // ($release.verify.verificationConfig["cosign.pub"] | pem))
     }
     | select(
         (.platformRepository | type == "string" and startswith("oci://")) and

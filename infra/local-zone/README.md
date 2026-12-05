@@ -103,8 +103,12 @@ require a transparency log. Flux documents this static-key behaviour in its
 [OCIRepository verification reference](https://fluxcd.io/flux/components/source/ocirepositories/#verification).
 The Flux extension keeps each key of `verificationConfig` in a Kubernetes
 secret and expects it base64-encoded. The module takes the keys in PEM form
-and encodes them; the site commands decode them when they read a release
-configuration back.
+and encodes them. A key read back from a configuration is not in the form that
+was deployed, and written back it cannot be read by Flux, which then refuses
+every release of that source. The site commands that deploy the site stack
+again therefore take the keys from the release of the stack's last deployment,
+which comes from the build's release summary, and decode the keys of the
+configurations only when the stack holds none.
 
 For a first deployment, the operator pipeline first deploys this module with
 `releasesSuspended` set to `true`. It waits until the `platform` configuration
