@@ -110,6 +110,8 @@ The `/azure evaluate-agents` operations command runs this script on the runner
 without changing Azure resources and posts the gate result, measures, run time and
 report file in a nested collapsed block.
 
+The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

@@ -166,6 +166,8 @@ the connector and the database.
 Run locally with `uv run python -m tool_gateway`. The port defaults to 8000 and can be set
 with `PORT`.
 
+The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

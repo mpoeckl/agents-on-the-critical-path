@@ -87,6 +87,8 @@ authentication. The TokenReview endpoint uses `KUBERNETES_SERVICE_HOST` and
 `KUBERNETES_CA_PATH` optionally override the projected API token and CA paths.
 Without authentication configuration, internal routes fail closed.
 
+The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

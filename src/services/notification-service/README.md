@@ -70,6 +70,8 @@ Microsoft Graph delivery, Azure permissions, role-to-person resolution and
 local-zone notification requests are not exercised. This is the section 15.5
 Tier 0 behaviour, not an additional section 15.7 acceptance-matrix row.
 
+The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

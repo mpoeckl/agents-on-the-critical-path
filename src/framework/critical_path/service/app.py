@@ -1,5 +1,6 @@
 """HTTP application, health and content-free errors under sections 6.7 and 10.1."""
 
+import logging as std_logging
 import os
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -25,6 +26,7 @@ from critical_path.telemetry import correlation, logging, setup
 
 _lock = Lock()
 _telemetry: setup.Telemetry | None = None
+_LOGGER = std_logging.getLogger("critical_path.service")
 
 
 def _configure(name: str) -> setup.Telemetry:
@@ -113,7 +115,7 @@ def create_app(
     name: str,
     *,
     routers: Sequence[APIRouter],
-    readiness_checks: Sequence[Callable[[], bool]],
+    readiness_checks: Sequence[tuple[str, Callable[[], bool]]],
     internal_routers: Sequence[APIRouter] = (),
     user_validator: UserTokenValidator | None = None,
     service_validator: ServiceTokenValidator | None = None,
@@ -136,6 +138,8 @@ def create_app(
     app.state.service_validator = service_validator
     app.state.permissions = permissions
     app.add_middleware(_RequestBoundary)
+    readiness_lock = Lock()
+    previous_failures: frozenset[str] | None = None
 
     @app.exception_handler(ContentFreeError)
     async def content_free_handler(request: Request, error: ContentFreeError) -> JSONResponse:
@@ -185,12 +189,26 @@ def create_app(
 
     @app.get("/readyz", name="readiness", response_model=None)
     def ready() -> Response | dict[str, str]:
-        try:
-            if all(check() for check in readiness_checks):
-                return {"status": "ok"}
-        except Exception:
+        nonlocal previous_failures
+        failures: list[str] = []
+        for name, check in readiness_checks:
+            try:
+                if not check():
+                    failures.append(name)
+            except Exception as error:
+                failures.append(f"{name} error={type(error).__name__}")
+
+        failed_names = frozenset(item.partition(" ")[0] for item in failures)
+        with readiness_lock:
+            if failures:
+                if previous_failures != failed_names:
+                    _LOGGER.error("Readiness failed: %s", ", ".join(failures))
+                previous_failures = failed_names
+            else:
+                previous_failures = frozenset()
+        if failures:
             return _problem(ProblemType.NOT_READY)
-        return _problem(ProblemType.NOT_READY)
+        return {"status": "ok"}
 
     for router in routers:
         app.include_router(router, prefix="/api/v1")

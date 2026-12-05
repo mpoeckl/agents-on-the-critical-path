@@ -68,6 +68,8 @@ cover the private network, disconnection and end-to-end delivery. The periodic r
 of open and recently closed requests recovers final reports that did not reach the local
 zone; the boundary gateway applies only transitions it has not already recorded.
 
+The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

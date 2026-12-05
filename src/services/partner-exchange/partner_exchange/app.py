@@ -1,5 +1,6 @@
 """Partner exchange health service from sections 8.3 and 15.5."""
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,8 @@ from fastapi import FastAPI
 from partner_exchange.auth import PartnerJwksKeySource, PartnerTokenValidator
 from partner_exchange.directory import PartnerDirectory, load_partner_directory
 from partner_exchange.routes import router
+
+_LOGGER = logging.getLogger("partner_exchange")
 
 
 def _database_connection() -> Any:
@@ -41,21 +44,22 @@ def create() -> FastAPI:
     directory: PartnerDirectory | None
     validator: PartnerTokenValidator | None
     catalogue: MessageCatalogue | None
+    step = "partner-directory"
     try:
         directory = load_partner_directory(Path(directory_path))
+        step = "message-types"
         catalogue = load_message_types(
             Path(os.environ.get("CONFIG_DIRECTORY", "config")) / "exchange" / "message-types.yaml",
             Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts")),
         )
+        step = "credentials"
         issuer = os.environ.get("PARTNER_TOKEN_ISSUER")
         audience = os.environ.get("PARTNER_TOKEN_AUDIENCE")
         jwks_url = os.environ.get("PARTNER_JWKS_URL")
-        if (
-            not os.environ.get("DATABASE_CONNECTION_STRING")
-            or not issuer
-            or not audience
-            or not jwks_url
-        ):
+        if not issuer or not audience or not jwks_url:
+            _LOGGER.error("Configuration load failed: step=credentials error=ValueError")
+            validator = None
+        elif not os.environ.get("DATABASE_CONNECTION_STRING"):
             validator = None
         else:
             validator = PartnerTokenValidator(
@@ -64,21 +68,21 @@ def create() -> FastAPI:
                 key_source=PartnerJwksKeySource(jwks_url),
                 directory=directory,
             )
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
         directory = None
         validator = None
         catalogue = None
+        _LOGGER.error("Configuration load failed: step=%s error=%s", step, type(error).__name__)
 
     app = create_app(
         "partner-exchange",
         routers=[],
         readiness_checks=[
-            lambda: (
-                directory is not None
-                and validator is not None
-                and catalogue is not None
-                and _database_ready()
-            )
+            (
+                "configuration",
+                lambda: directory is not None and validator is not None and catalogue is not None,
+            ),
+            ("database", _database_ready),
         ],
     )
     app.state.partner_directory = directory

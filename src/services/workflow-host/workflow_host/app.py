@@ -76,19 +76,24 @@ def _load_configuration() -> tuple[
     root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
     contracts = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
     model_clients: dict[str, tuple[ChatModel, ModelRole]] = {}
+    step = "directories"
     try:
         if not all(
             (root / name).is_dir()
             for name in ("agents", "decision-types", "models", "rule-sets", "tools", "workflows")
         ):
             raise ValueError
+        step = "model-roles"
         roles = load_model_roles(
             root / "models",
             zone="local",
             environment=os.environ.get("MODEL_ENVIRONMENT", "inner-loop"),
         )
+        step = "profiles"
         profiles = load_profiles(root / "models" / "profiles")
+        step = "tool-manifests"
         manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
+        step = "agents"
         agents = load_agent_specifications(
             root / "agents",
             contracts_directory=contracts / "agents",
@@ -96,11 +101,15 @@ def _load_configuration() -> tuple[
             profiles=profiles,
             roles=roles,
         )
+        step = "tool-declarations"
         tool_declarations = load_tool_declarations(root / "tools" / "declarations.yaml")
         if any(tool not in tool_declarations for agent in agents.values() for tool in agent.tools):
             raise ValueError
+        step = "decision-types"
         decision_types = load_decision_types(root / "decision-types", contracts)
+        step = "rule-sets"
         rule_sets = load_rule_sets(root / "rule-sets")
+        step = "workflows"
         definitions = load_workflow_definitions(
             root / "workflows",
             decision_types=decision_types,
@@ -116,6 +125,7 @@ def _load_configuration() -> tuple[
         for definition in active.values():
             if definition.agent is None:
                 continue
+            step = "model-clients"
             name, version = definition.agent.split("@")
             agent = agents[(name, int(version))]
             role = roles[agent.model_role]
@@ -127,6 +137,16 @@ def _load_configuration() -> tuple[
                     create_chat_model(role, profile, **model_settings_from_environment()),
                     role,
                 )
+        configuration_valid = bool(decision_types and rule_sets and definitions)
+        if not configuration_valid:
+            step = (
+                "decision-types"
+                if not decision_types
+                else "rule-sets"
+                if not rule_sets
+                else "workflows"
+            )
+            _LOGGER.error("Configuration load failed: step=%s error=ValueError", step)
         return (
             decision_types,
             rule_sets,
@@ -134,11 +154,12 @@ def _load_configuration() -> tuple[
             agents,
             model_clients,
             tool_declarations,
-            bool(decision_types and rule_sets and definitions),
+            configuration_valid,
         )
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError) as error:
         for client, _ in model_clients.values():
             client.close()
+        _LOGGER.error("Configuration load failed: step=%s error=%s", step, type(error).__name__)
         return {}, {}, {}, {}, {}, {}, False
 
 
@@ -299,7 +320,10 @@ def create() -> FastAPI:
     app = create_app(
         "workflow-host",
         routers=[],
-        readiness_checks=[_database_ready, lambda: _configuration_ready(app)],
+        readiness_checks=[
+            ("database", _database_ready),
+            ("configuration", lambda: _configuration_ready(app)),
+        ],
         lifespan_context=_lifespan,
     )
     app.state.connection_factory = factory

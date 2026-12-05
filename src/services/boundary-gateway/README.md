@@ -124,6 +124,8 @@ can be registered (otherwise workload identity), private network, network polici
 kill switch, link interruption and end-to-end delivery. Tier 0 does not establish
 those infrastructure or identity guarantees.
 
+The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

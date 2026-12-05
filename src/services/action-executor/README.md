@@ -24,6 +24,8 @@ decision types are loaded from `DECISION_TYPES_DIRECTORY`.
 The service exposes only the shared `/healthz` and `/readyz` routes. Readiness opens a
 database connection when `DATABASE_CONNECTION_STRING` is configured.
 
+The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

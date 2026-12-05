@@ -44,6 +44,22 @@ def test_readiness_without_database(monkeypatch: pytest.MonkeyPatch) -> None:
     connect.assert_not_called()
 
 
+def test_invalid_run_token_lifetime_logs_configuration_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _configure_run_token_keys(monkeypatch)
+    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "configured")
+    monkeypatch.setenv("RUN_TOKEN_LIFETIME_SECONDS", "invalid")
+    monkeypatch.setattr(app.mssql_python, "connect", Mock())
+    caplog.set_level("ERROR", logger="decision_service")
+
+    application = app.create()
+    _mark_configuration_ready(application)
+
+    assert TestClient(application).get("/readyz").status_code == 503
+    assert "Configuration load failed: step=run-token-lifetime error=ValueError" in caplog.messages
+
+
 def test_readiness_without_configuration_directory(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_CONNECTION_STRING", raising=False)
     monkeypatch.setenv("DECISION_TYPES_DIRECTORY", "/missing/decision-types")
@@ -103,7 +119,10 @@ def test_release_refusal_keeps_service_unready_and_logs_only_code(
 
     assert not app._record_configuration(application)
     assert not application.state.releases_ready
-    assert caplog.messages == ["refused:release-changed"]
+    assert caplog.messages == [
+        "Configuration load failed: step=run-keys error=ValueError",
+        "refused:release-changed",
+    ]
     connection.close.assert_called_once()
 
 

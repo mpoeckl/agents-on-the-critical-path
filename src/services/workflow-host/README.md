@@ -70,6 +70,8 @@ selected with `SCREENING=prompt-shields`, `CONTENT_SAFETY_ENDPOINT` and
 `SCREENING_CLIENT_ID`. Readiness checks the configured database and cloud
 configuration. No worker starts when either is invalid.
 
+The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

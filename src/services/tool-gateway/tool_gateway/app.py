@@ -146,12 +146,14 @@ def create(
     model_roles = {}
     manifests = None
     tools = dict(TOOL_REGISTRY)
+    step = "directories"
     try:
         if not all(
             (root / name).is_dir()
             for name in ("agents", "decision-types", "models", "rule-sets", "workflows")
         ):
             raise ValueError
+        step = "model-roles"
         model_roles = load_model_roles(
             root / "models",
             zone="local",
@@ -160,14 +162,17 @@ def create(
         role = model_roles["embedding"]
         if role.dimensions != 384:
             raise ValueError
+        step = "profiles"
         if embedding_model is None:
             profiles = load_profiles(root / "models" / "profiles")
+            step = "model-clients"
             embedding_model = create_embedding_model(
                 role, profiles[role.profile], **model_settings_from_environment()
             )
         tools["search_guidance"] = make_search_guidance(
             lambda: app.state.connection_factory(), embedding_model, role
         )
+        step = "tool-manifests"
         manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
         if any(
             manifests.tools.get(name) != implementation.category
@@ -178,16 +183,20 @@ def create(
             for name, implementation in tools.items()
         ):
             raise ValueError
+        step = "agents"
         agents = load_agent_specifications(
             root / "agents",
             contracts_directory=Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts")) / "agents",
             manifests=manifests,
             roles=model_roles,
         )
+        step = "decision-types"
         decision_types = load_decision_types(
             root / "decision-types", Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
         )
+        step = "rule-sets"
         releases = load_rule_sets(root / "rule-sets")
+        step = "workflows"
         definitions = load_workflow_definitions(
             root / "workflows",
             decision_types=decision_types,
@@ -199,8 +208,17 @@ def create(
             key: REGISTRY[release.identifier](release) for key, release in releases.items()
         }
         valid = bool(decision_types and releases and definitions)
-    except (OSError, ValueError, KeyError):
-        pass
+        if not valid:
+            step = (
+                "decision-types"
+                if not decision_types
+                else "rule-sets"
+                if not releases
+                else "workflows"
+            )
+            _LOGGER.error("Configuration load failed: step=%s error=ValueError", step)
+    except (OSError, ValueError, KeyError) as error:
+        _LOGGER.error("Configuration load failed: step=%s error=%s", step, type(error).__name__)
     if run_keys is None:
         try:
             key_file = os.environ.get("RUN_TOKEN_PUBLIC_KEY_FILE")
@@ -210,17 +228,19 @@ def create(
                     os.environ.get("RUN_TOKEN_KEY_ID", "local"),
                     key_file,
                 )
-        except (OSError, ValueError):
-            pass
+            else:
+                _LOGGER.error("Configuration load failed: step=run-keys error=ValueError")
+        except (OSError, ValueError) as error:
+            _LOGGER.error("Configuration load failed: step=run-keys error=%s", type(error).__name__)
     app = create_app(
         "tool-gateway",
         routers=[],
         internal_routers=[router, tools_router, validation_router],
         readiness_checks=[
-            lambda: valid,
-            lambda: run_keys is not None,
-            lambda: app.state.connector_client is not None,
-            lambda: _database_ready(app),
+            ("configuration", lambda: valid),
+            ("run-keys", lambda: run_keys is not None),
+            ("connector-client", lambda: app.state.connector_client is not None),
+            ("database", lambda: _database_ready(app)),
         ],
         service_validator=service_validator if service_validator is not None else _validator(),
         permissions=_PERMISSIONS,

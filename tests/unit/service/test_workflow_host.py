@@ -42,6 +42,22 @@ def test_configuration_must_load_released_workflows(monkeypatch, tmp_path) -> No
     assert response.json()["type"] == "urn:problem:not-ready"
 
 
+def test_missing_model_role_endpoint_logs_failure_and_fails_readiness(
+    monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("MODEL_ENVIRONMENT", "tier-a")
+    monkeypatch.delenv("MODEL_ENDPOINT_REASONING", raising=False)
+    monkeypatch.delenv("MODEL_ENDPOINT_EMBEDDING", raising=False)
+    caplog.set_level(logging.ERROR, logger="workflow_host")
+
+    response = TestClient(create()).get("/readyz")
+
+    assert response.status_code == 503
+    assert [record.getMessage() for record in caplog.records if record.name == "workflow_host"] == [
+        "Configuration load failed: step=model-roles error=ValueError"
+    ]
+
+
 def test_cloud_configuration_failure_logs_content_free_step_and_error(
     monkeypatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -50,12 +66,12 @@ def test_cloud_configuration_failure_logs_content_free_step_and_error(
     monkeypatch.setenv("DATABASE_LOGIN_TIMEOUT_SECONDS", "sensitive-invalid-value")
     caplog.clear()
 
-    with caplog.at_level(logging.WARNING, logger="workflow_host.cloud"):
+    with caplog.at_level(logging.ERROR, logger="workflow_host.cloud"):
         assert cloud_host._configuration() == (None, False)
 
     assert len(caplog.records) == 1
     message = caplog.records[0].getMessage()
-    assert message == "Cloud configuration failed at settings: ValueError"
+    assert message == "Configuration load failed: step=database error=ValueError"
 
 
 def test_configured_database_is_required(monkeypatch) -> None:

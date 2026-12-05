@@ -36,6 +36,8 @@ The deployed settings are `DATABASE_CONNECTION_STRING`, `CONFIG_DIRECTORY`, `PAR
 
 The service writes the submitted message and its `signal.received` cloud-ledger entry in one transaction. A request answer writes its transition, state, `action.accepted` or `action.refused` cloud-ledger entry, and `partner-report` outbox entry in one transaction. It does not call exchange queues or model endpoints; the relay dispatches reports and cloud intake screens and extracts stored messages.
 
+The `Readiness failed:` and `Configuration load failed:` log lines carry no configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

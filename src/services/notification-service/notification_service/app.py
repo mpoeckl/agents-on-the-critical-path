@@ -37,13 +37,16 @@ class _Settings:
 def _configuration() -> tuple[_Settings | None, bool]:
     if not any(name in os.environ for name in _SETTINGS):
         return None, True
+    step = "database"
     try:
         if not os.environ.get("DATABASE_CONNECTION_STRING", "").strip():
             raise ValueError
         if int(os.environ.get("DATABASE_LOGIN_TIMEOUT_SECONDS", "5")) <= 0:
             raise ValueError
         if os.environ.get("NOTIFICATION_CHANNEL", "log") != "log":
+            step = "notification-channel"
             raise ValueError
+        step = "notification-link"
         link_base = os.environ.get("NOTIFICATION_LINK_BASE", "")
         url = urlsplit(link_base)
         if (
@@ -57,11 +60,13 @@ def _configuration() -> tuple[_Settings | None, bool]:
             raise ValueError
         if url.port is not None and url.port < 1:
             raise ValueError
+        step = "runtime-settings"
         interval = float(os.environ.get("DELIVERY_INTERVAL_SECONDS", "2"))
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError
         return _Settings(link_base.rstrip("/"), interval), True
-    except ValueError:
+    except ValueError as error:
+        _LOGGER.error("Configuration load failed: step=%s error=%s", step, type(error).__name__)
         return None, False
 
 
@@ -131,7 +136,10 @@ def create() -> FastAPI:
     app = create_app(
         "notification-service",
         routers=[],
-        readiness_checks=[_database_ready, lambda: app.state.configuration_valid],
+        readiness_checks=[
+            ("database", _database_ready),
+            ("configuration", lambda: app.state.configuration_valid),
+        ],
         lifespan_context=_lifespan,
     )
     app.state.settings = settings
