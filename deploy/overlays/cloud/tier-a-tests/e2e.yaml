@@ -33,7 +33,7 @@ spec:
               type: RuntimeDefault
           containers:
           - name: e2e
-            image: ${SITE_REGISTRY}/tier-a-tests
+            image: tier-a-tests
             command:
             - python
             - -m
