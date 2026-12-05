@@ -92,6 +92,27 @@ def test_prompt_shields_detects_either_analysis(
 
 
 @pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"documentsAnalysis": [{"attackDetected": True}]}, True),
+        ({"documentsAnalysis": [{"attackDetected": False}]}, False),
+        ({"userPromptAnalysis": None, "documentsAnalysis": [{"attackDetected": True}]}, True),
+        ({"userPromptAnalysis": None, "documentsAnalysis": [{"attackDetected": False}]}, False),
+    ],
+)
+def test_prompt_shields_accepts_a_response_without_a_user_prompt_analysis(
+    body: dict[str, Any],
+    expected: bool,
+) -> None:
+    client, _ = _client(lambda request: httpx.Response(200, json=body))
+
+    assert client.screen("partner message") == ScreeningResult(
+        expected,
+        "attack-detected" if expected else "passed",
+    )
+
+
+@pytest.mark.parametrize(
     "handler",
     [
         lambda request: (_ for _ in ()).throw(httpx.ConnectError("response secret")),
@@ -105,6 +126,20 @@ def test_prompt_shields_detects_either_analysis(
                 "userPromptAnalysis": {"attackDetected": "not a boolean"},
                 "documentsAnalysis": [{"attackDetected": False}],
             },
+        ),
+        lambda request: httpx.Response(
+            200,
+            json={
+                "userPromptAnalysis": "response secret",
+                "documentsAnalysis": [{"attackDetected": True}],
+            },
+        ),
+        lambda request: httpx.Response(200, json=[{"attackDetected": True}]),
+        lambda request: httpx.Response(200, json={"userPromptAnalysis": {"attackDetected": True}}),
+        lambda request: httpx.Response(200, json={"documentsAnalysis": []}),
+        lambda request: httpx.Response(
+            200,
+            json={"documentsAnalysis": [{"attackDetected": False}, {"attackDetected": False}]},
         ),
     ],
 )

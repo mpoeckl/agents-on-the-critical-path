@@ -42,6 +42,14 @@ Use the commands in this order:
 10. `/azure soft-deleted`, or `/azure soft-deleted purge` when the pipeline
     identity has the required subscription-level rights.
 
+For an on-demand Tier B verification, deploy the host with
+`/azure tier-b-up <run>`, wait for `/azure tier-b-status <run>` to report
+`deployed`, then run `/azure tier-b-site-up <run> <release version>`. That
+command stops after the platform Flux configuration is `Compliant`, before the
+workload releases are applied. Use
+`/azure tier-b-site-down <run>` to remove only the nested site, or finish the
+run with `/azure tier-b-down <run>` to remove the site and host.
+
 See the [test environment](../docs/12-test-environment.md) and
 [deployment and operations](../docs/13-deployment-and-operations.md) guidance
 for the design and operating procedures. The [command table](../scripts/README.md)

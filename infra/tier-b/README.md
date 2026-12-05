@@ -51,6 +51,50 @@ uses fixed Azure Local resource names.
    and role assignments for the LocalBox principals, then disables the
    temporary password secret. Its deadline is 60 minutes.
 
+After the host deployment succeeds, `/azure tier-b-site-up <run> <release
+version>` requires a deployed host, succeeded platform and cloud-zone stacks,
+an existing release, and a platform vault that allows template deployment. It
+checks the release and the pinned Kubernetes and extension versions before
+making Azure changes. The adapter runs in resumable stages:
+
+1. Create the logical network, connected cluster, load balancer and SQL VM
+   with `configureCluster` set to `false`.
+2. Connect to the cluster through Azure Arc, stage the operator CA and
+   workload secrets, and retain the generated SQL administrator password only
+   as a short-lived Key Vault secret.
+3. Apply the shared cluster configuration with `configureCluster` set to
+   `true` and `releasesSuspended` set to `true`. The command finishes only when
+   the site stack has succeeded, the cluster is connected, the SQL VM and its
+   Arc machine are ready, and the `platform` Flux configuration is
+   `Compliant`.
+
+The command deliberately stops before applying the workload releases. The
+Tier B gateway uses workload identity because the test pipeline cannot register
+an application; the adapter enables the OIDC issuer and workload identity when
+the cluster is created. This AKS enabled by Azure Arc feature is in preview, so
+this test does not exercise the default certificate credential.
+The command stops before its 120-minute workflow limit, with a 110-minute
+internal deadline, and prints a continuation command when there is not enough
+time to finish.
+
+The nested network follows LocalBox's AKS configuration: switch
+`ConvergedSwitch(compute_management)`, VLAN 110, prefix `10.10.0.0/24`,
+gateway `10.10.0.1`, DNS `192.168.1.254`, node pool `10.10.0.101` to
+`10.10.0.199` and control plane `10.10.0.5`. SQL uses `10.10.0.15` in its
+own logical-network pool entry; the MetalLB range is `10.10.0.20` to
+`10.10.0.29`. The SQL and MetalLB addresses are outside the node pool and
+inside LocalBox's unused VIP range. The SQL address has its own single-address
+pool entry because Azure Local assigns static VM addresses from the logical
+network's IP pools. The documented exception for DNS and gateway addresses on
+Azure Local 2607 does not apply to the SQL address
+([logical network guidance](https://learn.microsoft.com/en-us/azure/azure-local/manage/create-logical-networks?view=azloc-2607)).
+
+Use `/azure tier-b-status <run>` to inspect host and site progress.
+`/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
+run-specific registry token and temporary SQL administrator secret, while
+retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
+removes the site first when it is still present.
+
 Every run must end with `/azure tier-b-down <run>`. The indicative cost is
 about USD 29 to 40 for an eight to ten hour run, for the host VM only.
 

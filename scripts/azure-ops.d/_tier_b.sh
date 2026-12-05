@@ -74,9 +74,10 @@ tier_b_prerequisite_ids() {
     echo "Run scripts/bootstrap-tier-b.sh as the subscription owner first."
     return 1
   }
-  jq -e '.cpKubernetesRuntimeObjectId |
+  # shellcheck disable=SC2034
+  TIER_B_K8S_RUNTIME_OBJECT_ID="$(jq -er '.cpKubernetesRuntimeObjectId |
     select(type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))' \
-    <<<"$tags" >/dev/null || {
+    <<<"$tags")" || {
     echo "Run scripts/bootstrap-tier-b.sh as the subscription owner first."
     return 1
   }
@@ -146,7 +147,7 @@ tier_b_require_empty_environment() {
 
 tier_b_write_admin_secret() (
   umask 077
-  local secret_name="$1" expiry="$2" directory
+  local secret_name="$1" expiry="$2" output_file="${3:-}" directory
   directory="$(mktemp -d)" || return 1
   trap 'rm -rf -- "$directory"' EXIT
   python3 - "$directory/value" <<'PY' || return 1
@@ -164,6 +165,9 @@ while True:
 with open(sys.argv[1], "w", encoding="ascii") as output:
     output.write(value)
 PY
+  if [ -n "$output_file" ]; then
+    install -m 600 "$directory/value" "$output_file" || return 1
+  fi
   jq -n --rawfile value "$directory/value" --argjson expiry "$expiry" \
     '{properties:{value:$value,contentType:"text/plain",attributes:{enabled:true,exp:$expiry}}}' \
     >"$directory/body" || return 1
@@ -250,7 +254,11 @@ tier_b_cleanup_targets() {
     | select((.name | ascii_downcase) == "jumpstart") | .id
   ' <<<"$resources" | head -n 1)"
   jq -r --arg run "$run" --arg custom "$custom_id" '
-    def layer_ok: (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"));
+    def layer_ok:
+      (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"))
+      or (((.tags // {}).layer == "tier-b-site")
+        and ((.type | ascii_downcase) == "microsoft.azurestackhci/galleryimages")
+        and ((.tags // {}).run == $run));
     def on_custom: ($custom != "" and ((.extendedLocation.name // "") | ascii_downcase) == ($custom | ascii_downcase));
     def rank:
       (.type | ascii_downcase) as $type

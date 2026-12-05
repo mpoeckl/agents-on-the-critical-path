@@ -61,7 +61,9 @@ leaves behind.
 | `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results; when the job or its results do not arrive in time, prints the Flux configuration states, the Container insights records of the site in the platform workspace, the Azure state of the monitoring extension and the node diagnostics. | Yes | 30 |
 | `/azure tier-a-e2e <run>` | Runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. | Yes | 120 |
 | `/azure tier-b-down <run>` | Removes the LocalBox deployment resources and host stack, then disables the password secret. | Yes | 60 |
+| `/azure tier-b-site-down <run>` | Removes the Azure Local site stack, SQL image import disk, run-specific registry token and temporary SQL administrator secret; retains the reusable SQL gallery image. | Yes | 60 |
 | `/azure tier-b-status <run>` | Reports the LocalBox deployment progress and host state without exposing logs or credentials. | No | 15 |
+| `/azure tier-b-site-up <run> <release version>` | Checks prerequisites and pinned versions, stages the Azure Local site and operator secrets, then waits for a succeeded stack, connected cluster and SQL VM, and platform Flux compliance; stops before applying workload releases. | Yes | 110 |
 | `/azure tier-b-up <run> [<instance region>]` | Creates the nested Azure Local host, waits for its bootstrap extension and removes the extension. | Yes | 60 |
 | `/azure vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
 
