@@ -78,6 +78,19 @@ metadata:
 apiVersion: v1
 kind: Namespace
 metadata:
+  name: telemetry-collector
+  annotations:
+    critical-path/images: thirdparty/opentelemetry-collector-contrib
+  labels:
+    app.kubernetes.io/part-of: critical-path
+    critical-path/unit: telemetry-collector
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
   name: cert-manager
   labels:
     app.kubernetes.io/part-of: critical-path
