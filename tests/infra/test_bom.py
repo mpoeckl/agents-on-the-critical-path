@@ -25,6 +25,10 @@ UNVALIDATED_ENTRIES = {
     "SQL Server 2025 on Windows Server 2025, Enterprise Developer",
     "Jumpstart LocalBox",
     "Azure Local nested instance image",
+    "AKS on Azure Local Kubernetes",
+    "Azure Arc MetalLB extension",
+    "Azure Arc networking extension",
+    "WindowsAgent.SqlServer extension",
 }
 
 
@@ -118,6 +122,13 @@ def test_gpu_driver_and_toolkit_versions_are_recorded(bom: dict[str, Any]) -> No
         "libnvidia-container1",
     ):
         assert site[package] == "1.20.2-1"
+
+
+def test_tier_b_site_versions_are_pinned_to_the_bill_of_materials(bom: dict[str, Any]) -> None:
+    versions = {entry["name"]: entry["version"] for entry in bom["azureLocal"]}
+    assert versions["AKS on Azure Local Kubernetes"] == "1.33.5"
+    assert versions["Azure Arc networking extension"] == "1.0.0"
+    assert versions["WindowsAgent.SqlServer extension"] == "1.1.3518.465"
 
 
 def test_site_registry_references_match_mirrored_bom_entries(bom: dict[str, Any]) -> None:
