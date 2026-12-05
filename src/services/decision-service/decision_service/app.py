@@ -200,7 +200,9 @@ async def _service_lifespan(app: FastAPI) -> AsyncIterator[None]:
             gateway_client.close()
 
 
-def _configuration() -> tuple[
+def _configuration(
+    *, log_failure: bool = True
+) -> tuple[
     dict[tuple[str, int], dict[str, Any]],
     list[releases.Release],
     bool,
@@ -218,17 +220,24 @@ def _configuration() -> tuple[
             root / "workflows",
         )
     ):
+        if log_failure:
+            _LOGGER.error("Configuration load failed: step=directories error=ValueError")
         return {}, [], False, {}, {}
+    step = "decision-types"
     try:
         contracts = Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts"))
         types = decision_config.load_decision_types(directory, contracts)
+        step = "tool-manifests"
         manifests = load_tool_manifests(root / "tools" / "manifests.yaml")
+        step = "agents"
         agents = load_agent_specifications(
             root / "agents",
             contracts_directory=contracts / "agents",
             manifests=manifests,
         )
+        step = "rule-sets"
         rule_sets = load_rule_sets(root / "rule-sets")
+        step = "workflows"
         workflows = load_workflow_definitions(
             root / "workflows",
             decision_types=types,
@@ -237,12 +246,15 @@ def _configuration() -> tuple[
             agents=agents,
         )
         return types, releases.releases_of(types, rule_sets, workflows), True, workflows, agents
-    except (OSError, ValueError, ContentFreeError):
+    except (OSError, ValueError, ContentFreeError) as error:
+        if log_failure:
+            error_name = error.code if isinstance(error, ContentFreeError) else type(error).__name__
+            _LOGGER.error("Configuration load failed: step=%s error=%s", step, error_name)
         return {}, [], False, {}, {}
 
 
 def _record_configuration(app: FastAPI) -> bool:
-    types, configuration_releases, valid, workflows, agents = _configuration()
+    types, configuration_releases, valid, workflows, agents = _configuration(log_failure=False)
     if not valid or app.state.connection_factory is None:
         return False
     connection = None
@@ -301,7 +313,7 @@ def _retained_rule_sets(connection: Any, configuration_releases: list[releases.R
 def _configuration_ready(app: FastAPI) -> bool:
     if not app.state.releases_ready:
         return False
-    _, current, valid, _, _ = _configuration()
+    _, current, valid, _, _ = _configuration(log_failure=False)
     return valid and current == app.state.recorded_releases
 
 
@@ -344,7 +356,11 @@ def create() -> FastAPI:
         run_token_lifetime_seconds = int(os.environ.get("RUN_TOKEN_LIFETIME_SECONDS", "600"))
         if not 1 <= run_token_lifetime_seconds <= 600:
             raise ValueError
-    except ValueError:
+    except ValueError as error:
+        _LOGGER.error(
+            "Configuration load failed: step=run-token-lifetime error=%s",
+            type(error).__name__,
+        )
         run_token_lifetime_seconds = None
     try:
         key_file = os.environ.get("RUN_TOKEN_PRIVATE_KEY_FILE")
@@ -357,7 +373,10 @@ def create() -> FastAPI:
             if key_file
             else None
         )
-    except (OSError, ValueError):
+        if run_keys is None:
+            _LOGGER.error("Configuration load failed: step=run-keys error=ValueError")
+    except (OSError, ValueError) as error:
+        _LOGGER.error("Configuration load failed: step=run-keys error=%s", type(error).__name__)
         run_keys = None
     user_validator = _user_validator(os.environ)
     service_validator = None
@@ -380,11 +399,14 @@ def create() -> FastAPI:
         routers=[api_router],
         internal_routers=[internal_router],
         readiness_checks=[
-            _database_ready,
-            lambda: _configuration_ready(app),
-            lambda: not notifications_enabled or app.state.notifications is not None,
-            lambda: run_keys is not None,
-            lambda: run_token_lifetime_seconds is not None,
+            ("database", _database_ready),
+            ("configuration", lambda: _configuration_ready(app)),
+            (
+                "notifications",
+                lambda: not notifications_enabled or app.state.notifications is not None,
+            ),
+            ("run-keys", lambda: run_keys is not None),
+            ("run-token-lifetime", lambda: run_token_lifetime_seconds is not None),
         ],
         permissions=PermissionMatrix(
             {

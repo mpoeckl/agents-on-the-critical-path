@@ -174,16 +174,20 @@ not use Rekor or CT logs; see the
 
 With Flux multi-tenancy enforcement enabled, the Flux extension applies each
 Kustomization by impersonating the `flux-applier` service account in the Flux
-configuration's namespace, as described in
-[Microsoft's Flux multi-tenancy documentation](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-gitops-flux2).
+configuration's namespace, as described in [Microsoft's Flux multi-tenancy
+documentation](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-gitops-flux2).
 The cluster-scoped `platform` configuration is in `flux-system`, so
 `protect-platform-objects` allows
 `system:serviceaccount:flux-system:flux-applier` to manage protected objects.
 Workload releases use the `flux-applier` service account in their own
-namespace. The policy also permits service accounts in `kube-system`, which
-run the Kubernetes system controllers. Platform components with broader
-permissions stay in platform namespaces, which are excluded from the
-application policies.
+namespace. The policy also permits the other service accounts in
+`flux-system`, where the controllers of the Flux extension create the
+`flux-applier` service account and its role binding in the namespace of each
+namespace-scoped configuration when that configuration is created, and the
+service accounts in `kube-system`, which run the Kubernetes system
+controllers. A workload release never applies under these identities. Platform
+components with broader permissions stay in platform namespaces, which are
+excluded from the application policies.
 
 The same enforcement refuses a reference to a source in another namespace.
 The Helm releases of cert-manager, Kyverno, the Gateway API and Istio are

@@ -68,6 +68,12 @@ cover the private network, disconnection and end-to-end delivery. The periodic r
 of open and recently closed requests recovers final reports that did not reach the local
 zone; the boundary gateway applies only transitions it has not already recorded.
 
+When readiness fails, and again when the set of failing checks changes, the service
+logs a `Readiness failed:` line with the names of the failing checks and the error
+class of a check that raised. When its configuration does not load, it logs a
+`Configuration load failed:` line with the loading step and the error class. Neither
+line carries configuration values, exception messages or other content.
+
 ---
 
 Reviewed and curated with the help of AI.

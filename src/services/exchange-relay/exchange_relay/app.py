@@ -92,6 +92,7 @@ def _interval(name: str, default: str = "2") -> float:
 def _configuration() -> tuple[_Settings | None, bool]:
     if not any(name in os.environ for name in _SETTINGS):
         return None, True
+    step = "credentials"
     try:
         if not os.environ.get("DATABASE_CONNECTION_STRING", "").strip():
             raise ValueError
@@ -108,6 +109,7 @@ def _configuration() -> tuple[_Settings | None, bool]:
             "EXCHANGE_CLIENT_ID" not in os.environ
         ):
             raise ValueError
+        step = "message-types"
         catalogue = load_message_types(
             Path(os.environ.get("CONFIG_DIRECTORY", "config")) / "exchange" / "message-types.yaml",
             Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts")),
@@ -121,6 +123,7 @@ def _configuration() -> tuple[_Settings | None, bool]:
                 }
             )
         )
+        step = "runtime-settings"
         reconciliation_horizon_days = int(os.environ.get("RECONCILIATION_HORIZON_DAYS", "14"))
         exchange_source = os.environ.get("EXCHANGE_SOURCE", "urn:zone:cloud:exchange-relay")
         if reconciliation_horizon_days < 0 or not exchange_source:
@@ -136,7 +139,8 @@ def _configuration() -> tuple[_Settings | None, bool]:
             reconciliation_horizon_days,
             exchange_source,
         ), True
-    except (ValueError, OSError):
+    except (ValueError, OSError) as error:
+        _LOGGER.error("Configuration load failed: step=%s error=%s", step, type(error).__name__)
         return None, False
 
 
@@ -367,7 +371,10 @@ def create() -> FastAPI:
     app = create_app(
         _UNIT,
         routers=[],
-        readiness_checks=[_database_ready, lambda: app.state.configuration_valid],
+        readiness_checks=[
+            ("database", _database_ready),
+            ("configuration", lambda: app.state.configuration_valid),
+        ],
         lifespan_context=_lifespan,
     )
     app.state.settings = settings

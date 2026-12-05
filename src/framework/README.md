@@ -26,11 +26,15 @@ in `src/services` adds its folder to `members`.
 ## HTTP services
 
 `critical_path.service.create_app` mounts supplied routers under `/api/v1` and
-provides unauthenticated health and readiness endpoints. Routes must declare
-`require_user`, `require_roles` or `require_service` dependencies as appropriate;
-there is no implicit authorisation for supplied routers. Register each reviewed
-route template and its HTTP span name in `config/telemetry/allowlist.yaml` when
-adding a route, or the telemetry filter replaces or drops them.
+provides unauthenticated health and readiness endpoints. Readiness takes named
+checks and answers ready only when every check passes; when readiness fails, and
+again when the set of failing checks changes, it logs a `Readiness failed:` line
+with the check names and the error class of a check that raised, never an exception
+message. Routes must declare `require_user`, `require_roles` or `require_service`
+dependencies as appropriate; there is no implicit authorisation for supplied
+routers. Register each reviewed route template and its HTTP span name in
+`config/telemetry/allowlist.yaml` when adding a route, or the telemetry filter
+replaces or drops them.
 
 ## Telemetry
 

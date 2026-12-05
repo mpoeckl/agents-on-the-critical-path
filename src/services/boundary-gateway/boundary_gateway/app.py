@@ -103,6 +103,7 @@ def _integer(name: str, default: str, *, minimum: int = 1) -> int:
 def _configuration() -> tuple[_Settings | None, bool]:
     if not any(name in os.environ for name in _SETTINGS):
         return None, True
+    step = "credentials"
     try:
         if not os.environ.get("DATABASE_CONNECTION_STRING", "").strip():
             raise ValueError
@@ -133,11 +134,13 @@ def _configuration() -> tuple[_Settings | None, bool]:
                 )
             ):
                 raise ValueError
+        step = "message-types"
         root = Path(os.environ.get("CONFIG_DIRECTORY", "config"))
         catalogue = load_message_types(
             root / "exchange" / "message-types.yaml",
             Path(os.environ.get("CONTRACTS_DIRECTORY", "contracts")),
         )
+        step = "release-contracts"
         contracts = load_release_contracts(root / "release-contracts", catalogue)
         queues = tuple(
             sorted(
@@ -148,6 +151,7 @@ def _configuration() -> tuple[_Settings | None, bool]:
                 }
             )
         )
+        step = "runtime-settings"
         return _Settings(
             catalogue,
             contracts,
@@ -160,7 +164,8 @@ def _configuration() -> tuple[_Settings | None, bool]:
             _integer("MAX_PROCESSING_ATTEMPTS", "5"),
             _integer("UNMATCHED_HORIZON_DAYS", "14", minimum=0),
         ), True
-    except (ValueError, OSError):
+    except (ValueError, OSError) as error:
+        _LOGGER.error("Configuration load failed: step=%s error=%s", step, type(error).__name__)
         return None, False
 
 
@@ -370,7 +375,10 @@ def create() -> FastAPI:
     app = create_app(
         _UNIT,
         routers=[],
-        readiness_checks=[_database_ready, lambda: app.state.configuration_valid],
+        readiness_checks=[
+            ("database", _database_ready),
+            ("configuration", lambda: app.state.configuration_valid),
+        ],
         lifespan_context=_lifespan,
     )
     app.state.settings = settings

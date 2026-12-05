@@ -161,7 +161,7 @@ kind: ValidatingPolicy
 metadata:
   name: protect-platform-objects
   annotations:
-    policies.kyverno.io/description: "Implements docs/09-security.md section 9.7: only the cluster-scoped platform configuration and kube-system controllers may change protected objects."
+    policies.kyverno.io/description: "Implements docs/09-security.md section 9.7: only the cluster-scoped platform configuration, the controllers of the Flux extension and kube-system controllers may change protected objects."
 spec:
   validationActions: [Deny]
   failurePolicy: Fail
@@ -191,5 +191,6 @@ spec:
   validations:
     - expression: >-
         request.userInfo.username == 'system:serviceaccount:flux-system:flux-applier' ||
+        'system:serviceaccounts:flux-system' in request.userInfo.groups ||
         'system:serviceaccounts:kube-system' in request.userInfo.groups
       message: Changes to protected platform objects are not permitted.
