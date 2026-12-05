@@ -58,7 +58,7 @@ leaves behind.
 | `/azure status` | Lists test environment stacks, runs, machines, gateways, unmanaged and soft-deleted resources. | No | |
 | `/azure sweep [--all]` | Removes stale or abandoned cloud-site runs. | Yes | |
 | `/azure tier-a-run <version>` | Deploys, tests and removes a Tier A run in one job. | Yes | 110 |
-| `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results. | Yes | 30 |
+| `/azure tier-a-test <run>` | Runs the signed Tier A test job and collects its content-free results; when the job or its results do not arrive in time, prints the Flux configuration states, the Container insights records of the site in the platform workspace and the node diagnostics. | Yes | 30 |
 | `/azure tier-a-e2e <run>` | Runs the hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. | Yes | 120 |
 | `/azure vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
 
@@ -71,7 +71,7 @@ prefixes and required rights are described in the [infrastructure guide](../infr
 | Script | Purpose |
 | --- | --- |
 | `bootstrap-test-subscription.sh` | One-time setup of a test subscription by its owner: resource providers, one resource group for all test resources, and a managed identity that only workflows on the main branch can use, with rights limited to that resource group (plus Reader on the subscription for quota checks); sets the repository variables of the test environment and moves workflows staged in `scripts/setup/workflows`, if present, into `.github/workflows`. The identity lives in the test resource group: cleanup commands select resources by stack and tag and never by resource group. The deployment commands assign the identity the Azure Deployment Stack Owner and Resource Policy Contributor roles on the group through its right to assign roles |
-| `bootstrap-tier-b.sh` | One-time setup of the Tier B prerequisites by the subscription owner: registers the resource provider of the load balancer extension of AKS on Azure Local and stores the object IDs of the Azure Local and Kubernetes runtime service principals, which the test identity cannot read from the directory, as tags of the test resource group |
+| `bootstrap-tier-b.sh` | One-time setup of the Tier B prerequisites by the subscription owner: registers the resource providers of the nested Azure Local deployment and of AKS on Azure Local, including the load balancer extension, and stores the object IDs of the Azure Local and Kubernetes runtime service principals, which the test identity cannot read from the directory, as tags of the test resource group |
 | `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |

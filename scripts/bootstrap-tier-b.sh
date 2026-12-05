@@ -4,8 +4,9 @@
 # scripts/bootstrap-test-subscription.sh.
 #
 # What it changes, and nothing else:
-# - registers Microsoft.KubernetesRuntime, the resource provider of the load balancer
-#   extension of AKS on Azure Local (subscription level);
+# - registers the resource providers of the nested Azure Local deployment and of AKS on
+#   Azure Local, including Microsoft.KubernetesRuntime, the provider of the load balancer
+#   extension (subscription level; registering a registered provider changes nothing);
 # - reads the object IDs of two Microsoft service principals of the tenant, which the test
 #   identity cannot read from the directory: the Azure Local resource provider and the
 #   Kubernetes runtime application of the load balancer extension;
@@ -36,8 +37,15 @@ done
 az account set --subscription "$SUBSCRIPTION"
 az group show --name "$RESOURCE_GROUP" --output none
 
-echo "Registering Microsoft.KubernetesRuntime"
-az provider register --namespace Microsoft.KubernetesRuntime --wait --output none
+# The providers that /azure tier-b-up checks before it changes anything.
+for ns in Microsoft.HybridCompute Microsoft.GuestConfiguration Microsoft.HybridConnectivity \
+  Microsoft.AzureStackHCI Microsoft.Kubernetes Microsoft.KubernetesConfiguration \
+  Microsoft.ExtendedLocation Microsoft.ResourceConnector Microsoft.HybridContainerService \
+  Microsoft.Attestation Microsoft.Storage Microsoft.Insights Microsoft.EdgeMarketplace \
+  Microsoft.KubernetesRuntime; do
+  echo "Registering $ns"
+  az provider register --namespace "$ns" --wait --output none
+done
 
 # Prints the object ID of the service principal of an application in this tenant. A newly
 # registered resource provider can take a moment to appear in the directory.
