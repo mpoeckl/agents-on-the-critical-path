@@ -20,6 +20,7 @@ main() {
   export CP_EXTRA_NAMESPACE_VARIABLES
   site_install_extensions || return 1
   cp_deadline 25 || return 1
+  # shellcheck disable=SC2034
   SITE_STACK="cp-site-$1"
   CP_RUN_ID="$1"
   export CP_RUN_ID
