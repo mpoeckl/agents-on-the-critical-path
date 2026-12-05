@@ -32,6 +32,7 @@ UNVALIDATED_ENTRIES = {
     "aksarc Azure CLI extension",
     "k8s-extension Azure CLI extension",
     "connectedmachine Azure CLI extension",
+    "Azure Arc Run Command API",
 }
 
 
