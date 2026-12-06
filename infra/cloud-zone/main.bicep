@@ -34,6 +34,7 @@ param registryLoginServer string
 param serviceBusHost string
 param images object
 param deployApps bool
+param deployTelemetryCanary bool = false
 param deployPartnerPath bool
 param partnerGatewayDnsLabel string
 param partnerGatewayCertificate string
@@ -249,6 +250,7 @@ module apps 'modules/apps.bicep' = {
     sqlAdminClientId: data.outputs.sqlAdminClientId
     images: images
     deployApps: deployApps
+    deployTelemetryCanary: deployTelemetryCanary
     registryLoginServer: registryLoginServer
     sqlServerFqdn: data.outputs.sqlServerFqdn
     sqlDatabaseName: data.outputs.sqlDatabaseName

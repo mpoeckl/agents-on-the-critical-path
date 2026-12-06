@@ -1,0 +1,79 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: telemetry-canary
+  labels:
+    app.kubernetes.io/name: telemetry-canary
+    app.kubernetes.io/part-of: critical-path
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 0
+  failedJobsHistoryLimit: 0
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      ttlSecondsAfterFinished: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: telemetry-canary
+            app.kubernetes.io/part-of: critical-path
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          nodeSelector:
+            ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_APP_VALUE}${SITE_QUOTE}
+          imagePullSecrets:
+          - name: registry-pull
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: workflow-host
+            image: workflow-host
+            command:
+            - python
+            - -m
+            - critical_path.telemetry.canary
+            env:
+            - name: DEPLOYMENT_ENVIRONMENT
+              value: tier-a
+            - name: DEPLOYMENT_ZONE
+              value: local
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: https://telemetry-collector.telemetry-collector.svc.cluster.local:4318
+            - name: OTEL_EXPORTER_OTLP_CERTIFICATE
+              value: /var/run/tls/ca.crt
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                cpu: 500m
+                memory: 512Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: tls
+              mountPath: /var/run/tls
+              readOnly: true
+            - name: scratch
+              mountPath: /tmp
+          volumes:
+          - name: tls
+            secret:
+              secretName: workflow-host-tls
+              defaultMode: 288
+          - name: scratch
+            emptyDir: {}
