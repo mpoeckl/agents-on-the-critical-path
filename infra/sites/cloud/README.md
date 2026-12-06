@@ -64,43 +64,6 @@ source, as names, states and reason codes.
 The command deploys the site in phase one and configures the cluster in phase
 two:
 
-`/azure telemetry-canary-check <run>` runs the telemetry canary from the suspended
-`workflow-host` job and the cloud Container Apps job. Each probe sends filtered
-positive controls and raw OTLP controls alongside the canary fields. The check
-requires controls in `OTelSpans`, `OTelLogs` and the Azure Monitor workspace
-Prometheus API before scanning those tables, Container Insights and Container
-Apps monitoring tables. It allows up to 25 minutes for delivery, then waits a
-further five minutes before scanning. One run ingests a few kilobytes, well
-inside the workspace's daily cap.
-
-The check uses `union isfuzzy=true` for controls in `OTelSpans` and
-`OTelLogs`, then scans `OTelSpans`, `OTelLogs`, `OTelEvents` and `OTelResources`
-with `pack_all()` so every documented table column is checked. The scan maps
-span `Name` and `OperationName`, `OTelEvents.Name`, `OTelLogs.EventName`,
-log `Body`, `Attributes`, `ResourceAttributes` and span `StatusMessage`
-explicitly; an undocumented column fails the check. The accepted schemas come from the Azure Monitor
-references for [OTelSpans](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelspans),
-[OTelLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otellogs),
-[OTelEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelevents)
-and [OTelResources](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelresources).
-
-Prometheus controls select `cp.count` or `cp.count_total` from the metric
-names returned by Azure Monitor, then query
-`{__name__="<selected name>", "cp.run_id"="<run-id>"}`. The quotes around
-`cp.run_id` are required for dotted label names. The scan queries each metric
-name with an exact `__name__` matcher and accepts each allowlisted metric's
-original name and its `_total`, `_sum`, `_count` and `_bucket` forms. The
-[OpenTelemetry PromQL guidance](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-opentelemetry-best-practices)
-queries counters by their original names and histograms through their
-`_sum`, `_count` and `_bucket` series. It also shows
-`Microsoft.resourceid` as an Azure Monitor label. The documented target labels
-`job` and `instance` are described in the
-[Azure Monitor Prometheus overview](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-metrics-overview),
-and histogram buckets use `le`. Only these Azure labels and the allowlisted
-attribute labels are accepted. The guidance does not specify whether the
-instrument units `USD` and `{token}` add further metric-name suffixes. Such
-names are not accepted and make the check fail visibly.
-
 1. Write a random join token as `site-<run>-join` in the platform Key Vault
    through Azure Resource Manager. It expires after one day. For `fidelity`,
    also write `site-<run>-sql` and `site-<run>-vpn` with that expiry. These
@@ -209,6 +172,43 @@ The job also checks that `decision-service`, `tool-gateway` and
 `connector-host` refuse calls without a token, with a token for another
 audience, and with the test job's own service account for an operation outside
 the permission matrix, as required by section 9.10.
+
+`/azure telemetry-canary-check <run>` runs the telemetry canary from the suspended
+`workflow-host` job and the cloud Container Apps job. Each probe sends filtered
+positive controls and raw OTLP controls alongside the canary fields. The check
+requires controls in `OTelSpans`, `OTelLogs` and the Azure Monitor workspace
+Prometheus API before scanning those tables, Container Insights and Container
+Apps monitoring tables. It allows up to 25 minutes for delivery, then waits a
+further five minutes before scanning. One run ingests a few kilobytes, well
+inside the workspace's daily cap.
+
+The check uses `union isfuzzy=true` for controls in `OTelSpans` and
+`OTelLogs`, then scans `OTelSpans`, `OTelLogs`, `OTelEvents` and `OTelResources`
+with `pack_all()` so every documented table column is checked. The scan maps
+span `Name` and `OperationName`, `OTelEvents.Name`, `OTelLogs.EventName`,
+log `Body`, `Attributes`, `ResourceAttributes` and span `StatusMessage`
+explicitly; an undocumented column fails the check. The accepted schemas come from the Azure Monitor
+references for [OTelSpans](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelspans),
+[OTelLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otellogs),
+[OTelEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelevents)
+and [OTelResources](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelresources).
+
+Prometheus controls select `cp.count` or `cp.count_total` from the metric
+names returned by Azure Monitor, then query
+`{__name__="<selected name>", "cp.run_id"="<run-id>"}`. The quotes around
+`cp.run_id` are required for dotted label names. The scan queries each metric
+name with an exact `__name__` matcher and accepts each allowlisted metric's
+original name and its `_total`, `_sum`, `_count` and `_bucket` forms. The
+[OpenTelemetry PromQL guidance](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-opentelemetry-best-practices)
+queries counters by their original names and histograms through their
+`_sum`, `_count` and `_bucket` series. It also shows
+`Microsoft.resourceid` as an Azure Monitor label. The documented target labels
+`job` and `instance` are described in the
+[Azure Monitor Prometheus overview](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-metrics-overview),
+and histogram buckets use `le`. Only these Azure labels and the allowlisted
+attribute labels are accepted. The guidance does not specify whether the
+instrument units `USD` and `{token}` add further metric-name suffixes. Such
+names are not accepted and make the check fail visibly.
 
 `/azure tier-a-e2e <run>` first checks that the cloud-zone apps use the same
 image references as the site's pinned release, then runs the Tier A checks
