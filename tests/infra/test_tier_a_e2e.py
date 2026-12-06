@@ -326,3 +326,37 @@ read_release_version
     for result in results.values():
         assert "configmaps" not in result.stdout + result.stderr
         assert "localhost" not in result.stdout + result.stderr
+
+
+def test_bootstrap_principal_is_read_from_the_identity_name(tmp_path: Path) -> None:
+    calls = tmp_path / "calls"
+    script = f"""
+source '{ROOT / "scripts/azure-ops.d/_site.sh"}'
+RG_SITE=rg-test
+cp_stack_output() {{
+  [ "$3" = bootstrapIdentityName ] || return 1
+  printf '"id-cp-bootstrap"\\n'
+}}
+az() {{
+  printf '%s\\n' "$*" >>"$CALLS"
+  printf '00000000-0000-0000-0000-000000000001\\n'
+}}
+site_bootstrap_principal cp-site-r123abc
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"CALLS": str(calls)},
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "00000000-0000-0000-0000-000000000001\n"
+    assert calls.read_text(encoding="utf-8").startswith(
+        "identity show --resource-group rg-test --name id-cp-bootstrap "
+    )
+    for command in ("tier-a-e2e.sh", "incident-drill.sh"):
+        source = (ROOT / "scripts/azure-ops.d" / command).read_text(encoding="utf-8")
+        assert "bootstrapPrincipalId" not in source
+        assert 'site_bootstrap_principal "$SITE_STACK"' in source

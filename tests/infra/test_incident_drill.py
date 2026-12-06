@@ -291,10 +291,7 @@ cp_stack_output() {
       [ "$FAIL_AT" != site-contract ] || { printf '{"exchangeNamespace":"wrong"}\n'; return; }
       printf '{"exchangeNamespace":"example.servicebus.windows.net"}\n'
       ;;
-    bootstrapPrincipalId)
-      [ "$FAIL_AT" != bootstrap-principal ] || { printf '"invalid"\n'; return; }
-      printf '"00000000-0000-0000-0000-000000000001"\n'
-      ;;
+    bootstrapIdentityName) printf '"id-cp-bootstrap"\n' ;;
     *) printf '"value"\n' ;;
   esac
 }
@@ -324,6 +321,11 @@ cp_partner_directory() {
   [ "$FAIL_AT" != partner-path ] || return 1
   CP_PARTNER_PARTITIONS=(sample)
   CP_PARTNER_APPLICATIONS=(00000000-0000-0000-0000-000000000002)
+}
+az() {
+  read_event "az:$1 $2"
+  [ "$FAIL_AT" != bootstrap-principal ] || { printf 'invalid\n'; return; }
+  printf '00000000-0000-0000-0000-000000000001\n'
 }
 check_cloud_images() {
   read_event cloud-images
