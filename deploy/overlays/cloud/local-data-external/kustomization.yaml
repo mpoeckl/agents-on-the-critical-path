@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: local-data
 resources:
 - ../local-data/provisioning.yaml
+- ../local-data/committer-provisioning.yaml
 images:
 - name: decision-service
   newName: ${SITE_REGISTRY}/decision-service

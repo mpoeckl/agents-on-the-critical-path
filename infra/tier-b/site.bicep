@@ -47,6 +47,7 @@ param policyExtensionVersion string
 param monitorExtensionVersion string
 @description('Suspend reconciliation of workload releases.')
 param releasesSuspended bool = true
+param extraNamespaceVariables object = {}
 @description('Whether the shared cluster configuration is deployed.')
 param configureCluster bool = false
 @description('OIDC issuer URL reported by the connected cluster after creation.')
@@ -262,6 +263,7 @@ module azureLocalSite '../sites/azure-local/main.bicep' = {
     configureCluster: configureCluster
     modelServingReleasePath: './model-serving'
     localDataReleasePath: './local-data-external'
+    extraNamespaceVariables: extraNamespaceVariables
     releasesSuspended: releasesSuspended
     applicationNamespaces: [
       'decision-service'

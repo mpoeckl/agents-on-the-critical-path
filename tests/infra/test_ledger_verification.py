@@ -11,6 +11,18 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/tier-a/ledger_verification.sh"
 
 
+def _runner_settings(tmp_path: Path) -> dict[str, str]:
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text('#!/usr/bin/env bash\nexec k3s kubectl "$@"\n', encoding="utf-8")
+    kubectl.chmod(0o755)
+    kubeconfig = tmp_path / "runner.kubeconfig"
+    kubeconfig.write_text("test\n", encoding="utf-8")
+    return {
+        "CP_KUBECONFIG": str(kubeconfig),
+        "CP_WORK_DIR": str(tmp_path / "work"),
+    }
+
+
 @pytest.mark.parametrize(
     ("condition", "expected", "exit_code"),
     [("Complete", "complete", 0), ("Failed", "failed", 1), ("", "timeout", 1)],
@@ -44,6 +56,7 @@ esac
     result = subprocess.run(  # noqa: S603
         ["/bin/bash", str(SCRIPT), "test1"],
         env=os.environ
+        | _runner_settings(tmp_path)
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "BASH_ENV": str(bash_env),
@@ -99,6 +112,7 @@ esac
     result = subprocess.run(  # noqa: S603
         ["/bin/bash", str(SCRIPT), "test1"],
         env=os.environ
+        | _runner_settings(tmp_path)
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "FAKE_CALLS": str(calls),
@@ -147,6 +161,7 @@ esac
     result = subprocess.run(  # noqa: S603
         ["/bin/bash", str(SCRIPT), "test1"],
         env=os.environ
+        | _runner_settings(tmp_path)
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "BASH_ENV": str(bash_env),

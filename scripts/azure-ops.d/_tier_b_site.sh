@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared implementation for the nested Azure Local site commands.
 # shellcheck shell=bash
+# shellcheck source=scripts/azure-ops.d/_tier_b.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
 
 # shellcheck disable=SC2034
@@ -702,4 +703,51 @@ tier_b_site_start_proxy() {
 tier_b_site_proxy_ready() {
   local kubeconfig="$1"
   KUBECONFIG="$kubeconfig" kubectl get --raw=/readyz >/dev/null 2>&1
+}
+
+tier_b_site_any_cloud_site_configured() {
+  local stacks names name configured
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json \
+    --only-show-errors 2>/dev/null)" || return 1
+  jq -e 'type == "array"' <<<"$stacks" >/dev/null || return 2
+  names="$(jq -r '.[] | .name | select(type == "string" and startswith("cp-site-"))' \
+    <<<"$stacks")" || return 2
+  [ -n "$names" ] || return 1
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    configured="$(cp_stack_output "$name" "$RG_SITE" clusterConfigurationApplied)" || return 1
+    if jq -e 'if . == true or . == "true" then true else false end' \
+      <<<"$configured" >/dev/null; then
+      return 0
+    fi
+  done <<<"$names"
+  return 1
+}
+
+tier_b_site_test_configuration_compliant() {
+  local configuration
+  configuration="$(az k8s-configuration flux show --cluster-name "$TIER_B_SITE_CLUSTER" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters \
+    --name release-tier-a-tests -o json --only-show-errors 2>/dev/null)" || return 1
+  jq -e '(.complianceState // .properties.complianceState // "") == "Compliant"' \
+    <<<"$configuration" >/dev/null
+}
+
+tier_b_site_set_extra_namespace_variables() {
+  local variables="$1" parameters="$2" root="$3" current remaining
+  current="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters -o json --only-show-errors 2>/dev/null)" || return 1
+  jq -e --argjson variables "$variables" '
+    (if has("parameters") then .parameters else . end)
+    | .extraNamespaceVariables = {value: $variables}
+    | {parameters: .}
+  ' <<<"$current" >"$parameters" || return 1
+  chmod 600 "$parameters"
+  CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
+    "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
+  remaining="$(cp_remaining)"
+  if (( remaining > 1 )); then
+    cp_wait "Tier B test Flux configuration" "$remaining" tier_b_site_stack_finished || return 1
+    tier_b_site_stack_succeeded || return 1
+  fi
 }

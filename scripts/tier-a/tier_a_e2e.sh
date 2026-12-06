@@ -3,8 +3,23 @@ set -euo pipefail
 
 export HOME=/root
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"$PATH"
-export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 umask 077
+case "${CP_KUBECTL:-k3s kubectl}" in
+  "k3s kubectl") KUBECTL_COMMAND=(k3s kubectl) ;;
+  kubectl) KUBECTL_COMMAND=(kubectl) ;;
+  *) printf '%s\n' '{"action":"invalid","outcome":"configuration"}'; exit 2 ;;
+esac
+export KUBECONFIG="${CP_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
+if [ ! -r "$KUBECONFIG" ]; then
+  printf '%s\n' '{"action":"invalid","outcome":"configuration"}'
+  exit 2
+fi
+CP_WORK_DIR="${CP_WORK_DIR:-$PWD}"
+if ! mkdir -p -- "$CP_WORK_DIR" || ! chmod 700 -- "$CP_WORK_DIR"; then
+  printf '%s\n' '{"action":"invalid","outcome":"configuration"}'
+  exit 2
+fi
+cp_kubectl() { "${KUBECTL_COMMAND[@]}" "$@"; }
 
 action="${1:-}"
 run="${2:-}"
@@ -39,11 +54,11 @@ PY
     exit 2
   fi
   job="tier-a-e2e-${run}"
-  if k3s kubectl -n tier-a-tests get job "$job" >/dev/null 2>&1; then
+  if cp_kubectl -n tier-a-tests get job "$job" >/dev/null 2>&1; then
     printf '%s\n' '{"action":"start","outcome":"exists"}'
     exit 1
   fi
-  k3s kubectl -n tier-a-tests get cronjob tier-a-e2e -o json 2>/dev/null |
+  cp_kubectl -n tier-a-tests get cronjob tier-a-e2e -o json 2>/dev/null |
     python3 -c '
 import json
 import sys
@@ -69,7 +84,7 @@ values["TIER_A_E2E_STARTED_AT"]["value"] = started_at
 values["TIER_A_E2E_RECORD_ID"]["value"] = record_id
 json.dump(job, sys.stdout, separators=(",", ":"))
 ' "$run" "$started_at" "$record_id" |
-    k3s kubectl -n tier-a-tests create -f - >/dev/null 2>&1
+    cp_kubectl -n tier-a-tests create -f - >/dev/null 2>&1
   printf '{"action":"start","run":"%s","job":"%s","outcome":"started"}\n' "$run" "$job"
   exit 0
 fi
@@ -79,7 +94,7 @@ if [ "$action" = remove ]; then
     printf '%s\n' '{"action":"remove","outcome":"arguments"}'
     exit 2
   }
-  k3s kubectl -n tier-a-tests delete job "tier-a-e2e-${run}" --ignore-not-found \
+  cp_kubectl -n tier-a-tests delete job "tier-a-e2e-${run}" --ignore-not-found \
     >/dev/null 2>&1
   printf '{"action":"remove","run":"%s","outcome":"removed"}\n' "$run"
   exit 0
@@ -88,11 +103,11 @@ fi
 if [ "$action" = status ] && [ "$#" -eq 2 ]; then
   job="tier-a-e2e-${run}"
   pod="$(
-    k3s kubectl -n tier-a-tests get pods -l "job-name=${job}" \
+    cp_kubectl -n tier-a-tests get pods -l "job-name=${job}" \
       -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true
   )"
   [ -n "$pod" ] || exit 0
-  k3s kubectl -n tier-a-tests logs "$pod" -c e2e --limit-bytes=4096 2>/dev/null |
+  cp_kubectl -n tier-a-tests logs "$pod" -c e2e --limit-bytes=4096 2>/dev/null |
     python3 -c '
 import json
 import re

@@ -105,6 +105,21 @@ The command stops before its 120-minute workflow limit, with a 110-minute
 internal deadline, and prints a continuation command when there is not enough
 time to finish.
 
+Run `/azure tier-b-e2e <run>` after the site releases are resumed and every
+Flux configuration is compliant. The command temporarily adds the test
+release, runs the test tools through Azure Arc cluster connect, and removes
+the release and temporary resources on exit. Partner submission runs on the
+platform build machine because its managed identity can reach both the
+platform vault private endpoint and the public partner gateway. The command
+grants that identity access to only the three partner test secrets for the
+submission, then removes those role assignments and deallocates the machine
+if it started it.
+
+The exchange queues are shared by all sites. A cloud site with a release
+configuration would compete for the same flow messages, so the end-to-end
+command refuses to run while such a site exists. Remove it with
+`/azure site-down <run>` first.
+
 The nested network follows LocalBox's AKS configuration: switch
 `ConvergedSwitch(compute_management)`, VLAN 110, prefix `10.10.0.0/24`,
 gateway `10.10.0.1`, DNS `192.168.1.254`, node pool `10.10.0.101` to

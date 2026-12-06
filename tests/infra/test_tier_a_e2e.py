@@ -56,6 +56,11 @@ elif "get job" in " ".join(args):
 """
     )
     fake_k3s.chmod(0o755)
+    kubectl = binary / "kubectl"
+    kubectl.write_text('#!/usr/bin/env bash\nexec k3s kubectl "$@"\n', encoding="utf-8")
+    kubectl.chmod(0o755)
+    kubeconfig = tmp_path / "runner.kubeconfig"
+    kubeconfig.write_text("test\n", encoding="utf-8")
     return (
         os.environ
         | {
@@ -63,6 +68,8 @@ elif "get job" in " ".join(args):
             "K3S_LOG": str(calls),
             "K3S_JOB": str(tmp_path / "job.json"),
             "K3S_LOGS": logs,
+            "CP_KUBECONFIG": str(kubeconfig),
+            "CP_WORK_DIR": str(tmp_path / "work"),
         },
         calls,
     )

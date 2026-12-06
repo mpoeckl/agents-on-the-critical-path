@@ -102,6 +102,11 @@ fi
         encoding="utf-8",
     )
     fake.chmod(0o755)
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text('#!/usr/bin/env bash\nexec k3s kubectl "$@"\n', encoding="utf-8")
+    kubectl.chmod(0o755)
+    kubeconfig = tmp_path / "runner.kubeconfig"
+    kubeconfig.write_text("test\n", encoding="utf-8")
     return {
         **os.environ,
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
@@ -109,6 +114,8 @@ fi
         "CALL_LOG": str(tmp_path / "calls"),
         "FILE_LOG": str(tmp_path / "files"),
         "CAPTURE": str(tmp_path),
+        "CP_KUBECONFIG": str(kubeconfig),
+        "CP_WORK_DIR": str(tmp_path / "work"),
     }
 
 
@@ -128,6 +135,7 @@ def test_node_create_and_remove(node_environment: dict[str, str], tmp_path: Path
     assert created.stderr == ""
     assert len(created.stdout.splitlines()) == 1
     assert json.loads(created.stdout) == {"keys": "created", "restarted": True, "ready": True}
+    assert (tmp_path / "work").stat().st_mode & 0o777 == 0o700
     calls = (tmp_path / "calls").read_text()
     assert "-n decision-service create secret generic tier-a-user-token-keys" in calls
     assert "-n tier-a-tests create secret generic tier-a-user-token-signing" in calls
