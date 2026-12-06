@@ -355,6 +355,20 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     )
     assert extension_index < flux_index
     assert not any(args[:2] == ["ad", "sp"] or "--assignee" in args for args in commands)
+    role_lists = [args for args in commands if args[:3] == ["role", "assignment", "list"]]
+    assert role_lists
+    assert all("--fill-principal-name" in args for args in role_lists)
+    assert all(args[args.index("--fill-principal-name") + 1] == "false" for args in role_lists)
+    probe_index = next(
+        i for i, args in enumerate(commands) if args[:3] == ["vm", "run-command", "invoke"]
+    )
+    tokens = [
+        args[args.index("--resource") + 1]
+        for args in commands[:probe_index]
+        if args[:2] == ["account", "get-access-token"]
+    ]
+    assert "https://api.loganalytics.io" in tokens
+    assert "https://prometheus.monitor.azure.com" in tokens
 
 
 def test_missing_control_fails_without_reporting_scans_as_passed(tmp_path: Path) -> None:

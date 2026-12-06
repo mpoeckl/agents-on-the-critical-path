@@ -39,7 +39,7 @@ telemetry_on_exit() {
   if [ "$TELEMETRY_ROLE_STARTED" = true ] && [ -z "$TELEMETRY_ROLE_ASSIGNMENT" ] &&
     [ -n "$TELEMETRY_ROLE_PRINCIPAL" ] && [ -n "$TELEMETRY_ROLE_SCOPE" ]; then
     if assignments="$(az role assignment list --scope "$TELEMETRY_ROLE_SCOPE" \
-      -o json --only-show-errors 2>/dev/null)"; then
+      --fill-principal-name false -o json --only-show-errors 2>/dev/null)"; then
       while IFS= read -r id; do
         [ -n "$id" ] || continue
         if ! az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1; then
@@ -479,6 +479,13 @@ main() {
   trap 'exit 1' INT TERM
   cp_init || return 1
   cp_deadline 60 || return 1
+  # The pipeline's federated sign-in assertion is valid for five minutes, after which no token
+  # for a new audience can be obtained. Obtain both query tokens now; each remains valid for at
+  # least an hour.
+  az account get-access-token --resource https://api.loganalytics.io \
+    -o none --only-show-errors >/dev/null || return 1
+  az account get-access-token --resource https://prometheus.monitor.azure.com \
+    -o none --only-show-errors >/dev/null || return 1
   CP_RUN_ID="$1"
   CP_NAME_PREFIX="${CP_NAME_PREFIX:-cp}"
   export CP_RUN_ID CP_NAME_PREFIX
@@ -563,7 +570,7 @@ except Exception:
 ')" || return 1
   TELEMETRY_ROLE_SCOPE="$TELEMETRY_WORKSPACE"
   existing_assignment="$(az role assignment list --scope "$TELEMETRY_ROLE_SCOPE" \
-    -o json --only-show-errors 2>/dev/null |
+    --fill-principal-name false -o json --only-show-errors 2>/dev/null |
     jq -r --arg principal "$principal_id" --arg role "$TELEMETRY_ROLE_ID" '
       .[] | select((.principalId | ascii_downcase) == ($principal | ascii_downcase) and
         (.roleDefinitionId | ascii_downcase | endswith($role | ascii_downcase))) |
