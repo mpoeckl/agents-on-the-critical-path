@@ -186,10 +186,30 @@ PY
   fi
 )
 
+# Replaces the secret with a random value that is disabled. Used when the update of the existing
+# secret is refused; the value is written only to mode-600 files in a temporary directory.
+tier_b_overwrite_disabled_secret() {
+  local url="$1" directory status=0
+  directory="$(mktemp -d)" || return 1
+  if ! (
+    umask 077
+    od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$directory/value" &&
+      jq -n --rawfile value "$directory/value" \
+        '{properties:{value:$value,contentType:"text/plain",attributes:{enabled:false}}}' \
+        >"$directory/body" &&
+      az rest --method put --url "$url" --headers Content-Type=application/json \
+        --body "@$directory/body" --output none --only-show-errors >/dev/null 2>&1
+  ); then
+    status=1
+  fi
+  rm -rf -- "$directory"
+  return "$status"
+}
+
 tier_b_disable_admin_secret() {
-  local secret_name="$1" response code
-  if response="$(az rest --method patch \
-    --url "https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01" \
+  local secret_name="$1" response code url
+  url="https://management.azure.com${TIER_B_KEY_VAULT_ID}/secrets/${secret_name}?api-version=2023-07-01"
+  if response="$(az rest --method patch --url "$url" \
     --headers Content-Type=application/json \
     --body '{"properties":{"attributes":{"enabled":false}}}' \
     --output none --only-show-errors 2>&1)"; then
@@ -197,10 +217,13 @@ tier_b_disable_admin_secret() {
   elif grep -Eiq '(^|[^0-9])404([^0-9]|$)|NotFound|ResourceNotFound|SecretNotFound' <<<"$response"; then
     :
   else
-    echo "Could not disable the Tier B administrator secret."
     code="$(grep -Eo '\([A-Za-z]+\)' <<<"$response" | head -n 1 | tr -d '()' || true)"
     [ -z "$code" ] || printf 'Key Vault secret update error code: %s\n' "$code"
-    return 1
+    if ! tier_b_overwrite_disabled_secret "$url"; then
+      echo "Could not disable the Tier B administrator secret."
+      return 1
+    fi
+    echo "The secret update was refused; the secret was replaced with a disabled random value."
   fi
   printf 'Disabled resource: Microsoft.KeyVault/vaults/secrets %s\n' "$secret_name"
 }
