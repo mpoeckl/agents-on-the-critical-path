@@ -272,7 +272,8 @@ run_flow() {
   proposal_started=$SECONDS
   begin_step "proposal on site"
   E2E_JOB_STARTED=true
-  run_node_tool tier_a_e2e.sh start "$RUN_ID" "$started_at" "$RECORD_ID" >/dev/null ||
+  site_node_result_ok "$(run_node_tool tier_a_e2e.sh start "$RUN_ID" "$started_at" "$RECORD_ID")" \
+    '.action == "start" and .outcome == "started"' ||
     return 1
   loop_start=$SECONDS
   while (( SECONDS - loop_start < 4800 )); do
@@ -314,7 +315,9 @@ run_flow() {
             begin_step "committed"
             closure_started=$SECONDS
             local commit_started=$SECONDS
-            run_node_tool sample_commit.sh commit "$RUN_ID" "$decision_id" "$handoff_id" ||
+            site_node_result_ok \
+              "$(run_node_tool sample_commit.sh commit "$RUN_ID" "$decision_id" "$handoff_id")" \
+              '.action == "commit" and .job == "complete" and .result.outcome == "committed"' ||
               return 1
             record_step "committed" passed "$((SECONDS - commit_started))"
             begin_step "closed and reconciled"
@@ -455,14 +458,19 @@ main() {
   install_node_tools
   TOKEN_KEYS_STARTED=true
   COMMITTER_STARTED=true
-  run_node_tool user_token_keys.sh create >/dev/null
+  local node_result
+  node_result="$(run_node_tool user_token_keys.sh create)" || return 1
+  site_node_result_ok "$node_result" '.keys == "created" and .ready == true' || return 1
   record_step "test keys" passed "$((SECONDS - CURRENT_STEP_STARTED))"
   begin_step "committer login"
   local committer_started=$SECONDS
-  run_node_tool sample_commit.sh login "$RUN_ID" >/dev/null
+  node_result="$(run_node_tool sample_commit.sh login "$RUN_ID")" || return 1
+  site_node_result_ok "$node_result" '.action == "login" and .job == "complete"' || return 1
   record_step "committer login" passed "$((SECONDS - committer_started))"
   begin_step "sample record prepared"
-  run_node_tool sample_commit.sh prepare "$RUN_ID" >/dev/null
+  node_result="$(run_node_tool sample_commit.sh prepare "$RUN_ID")" || return 1
+  site_node_result_ok "$node_result" '.action == "prepare" and .job == "complete" and
+    (.result.outcome == "prepared" or .result.outcome == "unchanged")' || return 1
   record_step "sample record prepared" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
   FLOW_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

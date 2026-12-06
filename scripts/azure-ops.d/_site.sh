@@ -23,6 +23,28 @@ site_cluster_name() {
   printf '%s\n' "${CP_SITE_CLUSTER_NAME:-arc-${CP_NAME_PREFIX}-${CP_RUN_ID}}"
 }
 
+# Checks the last JSON line that a node tool printed against a jq filter. Run Command reports
+# success whenever the script ran, so the tool's own result decides the step. When the
+# result does not match, prints its action, job state, outcome and code, which are fixed
+# values, and never other content.
+site_node_result_ok() {
+  local result="$1" filter="$2" line summary
+  line="$(grep -E '^[[:space:]]*\{' <<<"$result" | tail -n 1 || true)"
+  if [ -n "$line" ] && jq -e "$filter" <<<"$line" >/dev/null 2>&1; then
+    return 0
+  fi
+  summary="$(jq -r '[(.action // (if has("keys") then "keys" else null end) // "unknown"),
+      (.job // "-"), (.result.outcome // .outcome // .keys // "-"),
+      (.result.code // .code // .error // "-")] | map(tostring) | join(", ")' \
+    <<<"$line" 2>/dev/null || true)"
+  if [[ "$summary" =~ ^[A-Za-z0-9\ ._:,-]{1,120}$ ]]; then
+    printf 'Node tool result: %s\n' "$summary"
+  else
+    echo "Node tool result: unavailable"
+  fi
+  return 1
+}
+
 # Prints the principal ID of the site's bootstrap identity, which the node tools use. The site
 # stack outputs the identity's name, so the ID is read from the identity itself.
 site_bootstrap_principal() {

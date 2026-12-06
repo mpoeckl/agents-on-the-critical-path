@@ -378,3 +378,32 @@ def test_configuration_removal_loads_the_site_settings_first() -> None:
         source = (ROOT / "scripts/azure-ops.d" / command).read_text(encoding="utf-8")
         body = source.split("remove_site_configuration() {", 1)[1].split("\n}\n", 1)[0]
         assert body.index('site_prepare "$CP_RUN_ID"') < body.index("site_build_parameters")
+
+
+def test_node_tool_results_decide_the_setup_steps() -> None:
+    script = f"""
+source '{ROOT / "scripts/azure-ops.d/_site.sh"}'
+passed='{{"action":"prepare","job":"complete","result":{{"outcome":"prepared","code":null}}}}'
+failed='{{"action":"prepare","job":"failed",'
+failed+='"result":{{"outcome":"failed","code":"database-error"}}}}'
+site_node_result_ok "$passed" '.action == "prepare" and .job == "complete"' && echo first-ok
+site_node_result_ok "$failed" '.job == "complete"' || echo second-refused
+site_node_result_ok 'not json secret-canary' '.job == "complete"' || echo third-refused
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert "first-ok" in result.stdout
+    assert "Node tool result: prepare, failed, failed, database-error" in result.stdout
+    assert "second-refused" in result.stdout
+    assert "Node tool result: unavailable" in result.stdout
+    assert "third-refused" in result.stdout
+    assert "secret-canary" not in result.stdout
+    source = AZURE_SCRIPT.read_text(encoding="utf-8")
+    for action in ("create)", "login", "prepare", "start", "commit"):
+        assert action in source
+    assert source.count("site_node_result_ok") == 5
