@@ -31,6 +31,7 @@ from pathlib import Path
 
 args = sys.argv[1:]
 Path(os.environ["K3S_LOG"]).open("a").write(json.dumps(args) + "\\n")
+Path(os.environ["HOME_LOG"]).write_text(os.environ["HOME"], encoding="utf-8")
 if "get cronjob" in " ".join(args):
     print(json.dumps({
         "spec": {"jobTemplate": {"spec": {
@@ -56,6 +57,11 @@ elif "get job" in " ".join(args):
 """
     )
     fake_k3s.chmod(0o755)
+    kubectl = binary / "kubectl"
+    kubectl.write_text('#!/usr/bin/env bash\nexec k3s kubectl "$@"\n', encoding="utf-8")
+    kubectl.chmod(0o755)
+    kubeconfig = tmp_path / "runner.kubeconfig"
+    kubeconfig.write_text("test\n", encoding="utf-8")
     return (
         os.environ
         | {
@@ -63,6 +69,10 @@ elif "get job" in " ".join(args):
             "K3S_LOG": str(calls),
             "K3S_JOB": str(tmp_path / "job.json"),
             "K3S_LOGS": logs,
+            "HOME": str(tmp_path / "runner-home"),
+            "HOME_LOG": str(tmp_path / "home-used"),
+            "CP_KUBECONFIG": str(kubeconfig),
+            "CP_WORK_DIR": str(tmp_path / "work"),
         },
         calls,
     )
@@ -90,6 +100,7 @@ def test_node_runner_creates_job_with_run_settings_and_removes_it(tmp_path: Path
         "sample-record:R-17",
     )
     assert result.returncode == 0, result.stderr
+    assert (tmp_path / "home-used").read_text() == str(tmp_path / "runner-home")
     assert json.loads(result.stdout)["outcome"] == "started"
     job = json.loads(Path(environment["K3S_JOB"]).read_text())
     container = job["spec"]["template"]["spec"]["containers"][0]
