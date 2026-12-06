@@ -592,16 +592,33 @@ def run(
             minter=token_minter,
         )
 
+        stale_read = False
+
         def verify_ledger() -> dict[str, Any]:
+            nonlocal stale_read
             verification, _ = client.request("GET", "/log/verifications/latest", auditor)
             verified_at = _timestamp(verification.get("verifiedAt"))
             if verified_at <= closed_at:
+                stale_read = True
                 raise E2EError("verification-stale")
             if verification.get("passed") is not True:
                 raise E2EError("verification-failed")
             return verification
 
-        _wait(verify_ledger, duration=900, sleep=sleep, clock=clock)
+        # The command runs the ledger verification only after it reads the closure line, so
+        # the latest verification predates the closure until that verification has finished.
+        try:
+            _wait(
+                verify_ledger,
+                duration=900,
+                sleep=sleep,
+                clock=clock,
+                pending=("not-found", "verification-stale"),
+            )
+        except E2EError as error:
+            if error.code == "timeout" and stale_read:
+                raise E2EError("verification-stale") from None
+            raise
         record("ledger")
     except E2EError as error:
         if not results or results[-1]["outcome"] == "passed":
