@@ -587,3 +587,89 @@ def test_node_probe_deletes_job_after_failed_execution(tmp_path: Path) -> None:
     assert any(command[:2] == ["kubectl", "delete"] for command in commands)
     assert not any(command[:2] == ["kubectl", "logs"] for command in commands)
     assert not any(command[:2] == ["kubectl", "wait"] for command in commands)
+
+
+def test_node_probe_runs_the_job_and_reads_its_statuses_without_jq(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "k3s.jsonl"
+    created = tmp_path / "created.json"
+    token = "canary." + "b" * 32
+    library = "run-01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    raw = "run-01ARZ3NDEKTSV4RRFFQ69G5FAW"
+    _executable(
+        fake_bin / "k3s",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            with Path(os.environ["K3S_LOG"]).open("a") as log:
+                log.write(json.dumps(args) + "\\n")
+            if args[:4] == ["kubectl", "get", "cronjob", "telemetry-canary"]:
+                print(json.dumps({"spec": {"jobTemplate": {"spec": {
+                    "backoffLimit": 0,
+                    "template": {"spec": {"containers": [{
+                        "name": "workflow-host",
+                        "image": "registry.example/workflow-host@sha256:" + "a" * 64,
+                    }]}}
+                }}}}))
+            elif args[:2] == ["kubectl", "create"]:
+                Path(os.environ["K3S_CREATED"]).write_text(sys.stdin.read())
+            elif args[:2] == ["kubectl", "get"] and args[2] == "job":
+                print(json.dumps({"status": {"conditions": [
+                    {"type": "Complete", "status": "True"}
+                ]}}))
+            elif args[:2] == ["kubectl", "logs"]:
+                print("plain log line")
+                print(json.dumps({
+                    "token": os.environ["CANARY_TOKEN"],
+                    "libraryRunId": os.environ["CANARY_LIBRARY"],
+                    "rawRunId": os.environ["CANARY_RAW"],
+                    "raw": {"traces": 200, "logs": 200, "metrics": 200},
+                }))
+            elif args[:2] == ["kubectl", "delete"]:
+                sys.exit(0)
+            else:
+                sys.exit(2)
+            """
+        ),
+    )
+    # The site node has no jq; a jq on the path that always fails shows that none is needed.
+    _executable(fake_bin / "jq", "#!/usr/bin/env bash\nexit 127\n")
+    environment = os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "K3S_LOG": str(calls),
+        "K3S_CREATED": str(created),
+        "CANARY_TOKEN": token,
+        "CANARY_LIBRARY": library,
+        "CANARY_RAW": raw,
+    }
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(NODE_PROBE), token, library, raw],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout.splitlines()[-1]) == {
+        "admitted": True,
+        "succeeded": True,
+        "raw": {"traces": 200, "logs": 200, "metrics": 200},
+    }
+    job = json.loads(created.read_text())
+    assert job["metadata"] == {"name": "telemetry-canary-" + "b" * 32, "namespace": "workflow-host"}
+    assert job["spec"]["backoffLimit"] == 0
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    assert container["env"] == [
+        {"name": "CANARY_TOKEN", "value": token},
+        {"name": "CANARY_LIBRARY_RUN_ID", "value": library},
+        {"name": "CANARY_RAW_RUN_ID", "value": raw},
+    ]
+    commands = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert any(command[:2] == ["kubectl", "delete"] for command in commands)

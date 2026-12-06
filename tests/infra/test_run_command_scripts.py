@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -83,3 +84,12 @@ def test_inline_run_command_scripts_start_with_the_bash_interpreter_line(
     command: str, fragment: str
 ) -> None:
     assert fragment in (COMMANDS / command).read_text(encoding="utf-8")
+
+
+def test_node_tools_do_not_need_jq() -> None:
+    # The site node has no jq; the node tools read and write JSON with Python.
+    tools = sorted((ROOT / "scripts/tier-a").glob("*.sh"))
+    assert tools
+    for path in tools:
+        text = path.read_text(encoding="utf-8")
+        assert re.search(r"(^|[\s|;&(])jq(\s|$)", text, re.MULTILINE) is None, path.name
