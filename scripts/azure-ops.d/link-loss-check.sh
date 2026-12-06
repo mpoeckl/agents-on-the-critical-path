@@ -253,6 +253,7 @@ wait_probe() {
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || break
     local delay=$((remaining < 15 ? remaining : 15))
+    cp_keep_signed_in
     bounded_call "$((delay + 1))" sleep "$delay" || return 1
   done
   return 1
@@ -339,6 +340,7 @@ rule_set() {
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || break
     local delay=$((remaining < 5 ? remaining : 5))
+    cp_keep_signed_in
     bounded_call "$((delay + 1))" sleep "$delay" || return 1
   done
   return 1
@@ -438,6 +440,7 @@ phase_wait() {
     remaining=$((limit - (SECONDS - started)))
     (( remaining > 0 )) || break
     local delay=$((remaining < 10 ? remaining : 10))
+    cp_keep_signed_in
     bounded_call "$((delay + 1))" sleep "$delay" || return 1
   done
   echo "$phase: timed out" >&2
@@ -756,6 +759,7 @@ partner_vault_preflight() {
     remaining=$((deadline - SECONDS))
     (( remaining > 0 && attempt < 8 )) || break
     local delay=$((remaining < 10 ? remaining : 10))
+    cp_keep_signed_in
     bounded_call "$((delay + 1))" sleep "$delay" || return 1
   done
   return 1
