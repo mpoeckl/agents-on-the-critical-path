@@ -11,7 +11,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libltdl7 libkrb
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip uninstall -y pip setuptools \
     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin service
-ENV PATH="/app/.venv/bin:${PATH}" PYTHONPATH="/app"
+# The commands read the step lines of a running test job from its log, so output is unbuffered.
+ENV PATH="/app/.venv/bin:${PATH}" PYTHONPATH="/app" PYTHONUNBUFFERED=1
 COPY --from=build /app/.venv /app/.venv
 COPY config/models /app/config/models
 COPY config/exchange/partners.yaml /app/config/exchange/partners.yaml

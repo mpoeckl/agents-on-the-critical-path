@@ -145,6 +145,12 @@ def test_tier_a_image_includes_evaluation_runner_and_gate_reports() -> None:
         ) in dockerfile
 
 
+def test_tier_a_image_writes_unbuffered_output() -> None:
+    dockerfile = (ROOT / "tests/tier_a/Dockerfile").read_text(encoding="utf-8")
+    environment = [line for line in dockerfile.splitlines() if line.startswith("ENV ")]
+    assert any("PYTHONUNBUFFERED=1" in line.split() for line in environment)
+
+
 def test_tier_a_job_overlay_matches_base_model_audiences_and_settings(
     kustomize: str,
 ) -> None:

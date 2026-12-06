@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -491,3 +492,26 @@ def test_cleanup_refusal_reports_only_its_code(
         "closedCases": 0,
     }
     assert MARKER not in output
+
+
+def test_result_lines_are_flushed_when_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Stream:
+        def __init__(self) -> None:
+            self.text = ""
+            self.flushed = ""
+
+        def write(self, value: str) -> int:
+            self.text += value
+            return len(value)
+
+        def flush(self) -> None:
+            self.flushed = self.text
+
+    stream = Stream()
+    monkeypatch.setattr(sys, "stdout", stream)
+
+    e2e._emit(RUN_ID, "handed-off", decisionId=DECISION_ID, handoffId=HANDOFF_ID)
+
+    assert stream.text
+    assert stream.flushed == stream.text
+    assert json.loads(stream.text)["step"] == "handed-off"

@@ -196,7 +196,8 @@ def _emit(
     if code:
         result["code"] = code
     result.update(identifiers)
-    print(json.dumps(result, separators=(",", ":"), sort_keys=True))
+    # The command reads these lines while the job runs and commits after the hand-off line.
+    print(json.dumps(result, separators=(",", ":"), sort_keys=True), flush=True)
 
 
 def _wait(
