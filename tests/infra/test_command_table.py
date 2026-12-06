@@ -10,6 +10,9 @@ ROOT = Path(__file__).resolve().parents[2]
 README = ROOT / "scripts/README.md"
 DISPATCHER = ROOT / "scripts/azure-ops.sh"
 COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
+WORKFLOW = ROOT / ".github/workflows/azure-ops.yml"
+# Time the job needs besides the command: checkout, sign-in and posting the result.
+JOB_MARGIN_MINUTES = 10
 
 
 def command_rows() -> list[tuple[str, str]]:
@@ -122,3 +125,37 @@ def test_tier_b_site_commands_are_documented() -> None:
         assert len(rows) == 1
         columns = [column.strip() for column in rows[0].strip("|").split("|")]
         assert columns[2:] == list(values)
+
+
+def documented_deadlines() -> dict[str, set[str]]:
+    lines = README.read_text(encoding="utf-8").splitlines()
+    start = lines.index("## Azure operations command table")
+    table = lines[start:]
+    header = table.index("| Command | Purpose | Changes Azure | Deadline (minutes) |")
+    deadlines: dict[str, set[str]] = {}
+    for line in table[header + 2 :]:
+        if not line.startswith("| `/azure "):
+            break
+        columns = [column.strip() for column in re.split(r"(?<!\\)\|", line.strip("|"))]
+        command = re.match(r"`/azure ([a-z0-9-]+)", columns[0])
+        assert command is not None, columns[0]
+        deadlines.setdefault(command.group(1), set()).add(columns[3])
+    return deadlines
+
+
+def test_command_deadlines_match_the_table_and_end_before_the_job_limit() -> None:
+    limit = re.findall(r"^\s+timeout-minutes: (\d+)$", WORKFLOW.read_text(encoding="utf-8"), re.M)
+    assert len(limit) == 1
+    latest = int(limit[0]) - JOB_MARGIN_MINUTES
+    documented = documented_deadlines()
+    for path in sorted(COMMAND_DIRECTORY.glob("*.sh")):
+        if path.name.startswith("_") or path.name == "lib.sh":
+            continue
+        deadlines = re.findall(
+            r"^  cp_deadline (\d+)", path.read_text(encoding="utf-8"), re.MULTILINE
+        )
+        expected = {deadlines[0]} if deadlines else {""}
+        assert len(set(deadlines)) <= 1, path.name
+        assert documented.get(path.stem) == expected, path.name
+        for minutes in deadlines:
+            assert int(minutes) <= latest, path.name

@@ -403,7 +403,7 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   cp_init || return 1
-  cp_deadline 120 || return 1
+  cp_deadline 110 || return 1
 
   local state configured principal cloud_state
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
