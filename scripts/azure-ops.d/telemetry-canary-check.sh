@@ -192,6 +192,7 @@ patterns = (
     r"\"code\"\s*:\s*\"([A-Za-z][A-Za-z0-9._-]{0,63})\"",
     r"ERROR:\s*\(([A-Za-z][A-Za-z0-9._-]{0,63})\)",
     r"(?i)(?:http|status(?: code)?)\s*[:= ]\s*([1-5][0-9]{2})\b",
+    r"\"errorType\"\s*:\s*\"([A-Za-z][A-Za-z0-9._-]{0,63})\"",
 )
 for pattern in patterns:
     match = re.search(pattern, text)
@@ -199,7 +200,15 @@ for pattern in patterns:
         print(match.group(1), file=sys.stderr)
         break
 else:
-    print("CLI-" + sys.argv[2], file=sys.stderr)
+    reasons = {
+        "Bad Request": 400, "Unauthorized": 401, "Forbidden": 403,
+        "Not Found": 404, "Request Timeout": 408, "Conflict": 409,
+        "Too Many Requests": 429, "Internal Server Error": 500,
+        "Bad Gateway": 502, "Service Unavailable": 503, "Gateway Timeout": 504,
+    }
+    code = next((str(status) for reason, status in reasons.items()
+                 if re.search(r"ERROR:\s*" + re.escape(reason) + r"(?:\s|\(|$)", text)), None)
+    print(code or "CLI-" + sys.argv[2], file=sys.stderr)
 ' "$error" "$status"
   rm -f "$error"
   return "$status"
@@ -223,6 +232,15 @@ telemetry_workspace_query() {
   }
   rm -f "$TELEMETRY_BODY"
   TELEMETRY_BODY=""
+  if ! jq -e 'type == "object" and .error == null' <<<"$response" >/dev/null 2>&1; then
+    jq -r '
+      if (.error.code | type) == "string" and
+        (.error.code | test("^[A-Za-z][A-Za-z0-9._-]{0,63}$")) and
+        (.error.code | ascii_downcase | contains("canary.") | not)
+      then .error.code else "InvalidResponse" end
+    ' <<<"$response" >&2 2>/dev/null || echo "InvalidResponse" >&2
+    return 1
+  fi
   printf '%s\n' "$response"
 }
 

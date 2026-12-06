@@ -190,6 +190,8 @@ def _environment(
                         and state["names_queries"] > 1
                     ):
                         raise SystemExit("ERROR: (Forbidden) private query details")
+                    if os.environ.get("QUERY_FAILURE") == "names_http":
+                        raise SystemExit("ERROR: Too Many Requests(private query details)")
                     names = json.loads(os.environ["PROM_NAMES"])
                     if os.environ.get("UNKNOWN_METRIC") == "1":
                         names.append("unexpected.metric")
@@ -252,11 +254,24 @@ def _environment(
                     and os.environ.get("QUERY_FAILURE") == "scan_workspace"
                 ):
                     raise SystemExit("ERROR: (BadRequest) private query details")
+                if (
+                    "RunId in (" not in query
+                    and os.environ.get("QUERY_FAILURE") == "scan_partial"
+                ):
+                    emit({"tables": [], "error": {
+                        "code": "PartialError", "message": "private"
+                    }})
+                    raise SystemExit(0)
                 if "RunId in (" in query:
                     if os.environ.get("QUERY_FAILURE") == "workspace":
                         raise SystemExit("ERROR: (BadRequest) private query details")
                     if os.environ.get("QUERY_FAILURE") == "workspace_invalid":
                         emit({"tables": [{"rows": "invalid"}]})
+                        raise SystemExit(0)
+                    if os.environ.get("QUERY_FAILURE") == "workspace_partial":
+                        emit({"tables": [], "error": {
+                            "code": "PartialError", "message": "private"
+                        }})
                         raise SystemExit(0)
                     state["control_polls"] = state.get("control_polls", 0) + 1
                     state_path.write_text(json.dumps(state))
@@ -523,6 +538,16 @@ def test_control_metric_is_selected_from_returned_names(
             "workspace query: failed (last failure: InvalidResponse)",
             "spans=0 logs=0 metrics=1",
         ),
+        (
+            "workspace_partial",
+            "workspace query: failed (last failure: PartialError)",
+            "spans=0 logs=0 metrics=1",
+        ),
+        (
+            "names_http",
+            "metric names query: failed (last failure: 429)",
+            "spans=1 logs=1 metrics=0",
+        ),
     ],
 )
 def test_query_failure_reports_code_and_preserves_other_counts(
@@ -541,6 +566,7 @@ def test_query_failure_reports_code_and_preserves_other_counts(
     ("failure", "message"),
     [
         ("scan_workspace", "workspace scan query: failed (BadRequest)"),
+        ("scan_partial", "workspace scan query: failed (PartialError)"),
         ("scan_names", "metric names query: failed (Forbidden)"),
         ("scan_series", "metric series query: failed (TooManyRequests)"),
     ],
