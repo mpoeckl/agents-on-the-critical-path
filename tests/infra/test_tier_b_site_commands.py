@@ -1665,8 +1665,7 @@ printf 'pid=%s\\n' "$TIER_B_SITE_PROXY_PID"
     result = subprocess.run(
         ["bash", "-c", command],
         cwd=ROOT,
-        env=os.environ
-        | {"TIER_B_SITE_SOURCE": str(ROOT / "scripts/azure-ops.d/_tier_b_site.sh")},
+        env=os.environ | {"TIER_B_SITE_SOURCE": str(ROOT / "scripts/azure-ops.d/_tier_b_site.sh")},
         capture_output=True,
         text=True,
         check=False,

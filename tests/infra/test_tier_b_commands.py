@@ -1033,9 +1033,7 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     stack_delete = next(
         i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
     )
-    assert not {resources[12]["id"], resources[13]["id"], resources[14]["id"]} & set(
-        removed_ids
-    )
+    assert not {resources[12]["id"], resources[13]["id"], resources[14]["id"]} & set(removed_ids)
     last_local_delete = max(i for i, call in enumerate(calls) if call[:2] == ["resource", "delete"])
     assert last_local_delete < stack_delete
     role_deletes = [
