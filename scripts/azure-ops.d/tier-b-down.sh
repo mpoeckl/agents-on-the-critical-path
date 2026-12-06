@@ -45,7 +45,10 @@ tier_b_remove_localbox_roles() {
     echo "Could not read the resource group scope for LocalBox role cleanup."
     return 1
   }
-  assignments="$(az role assignment list --scope "$scope" -o json --only-show-errors)" || {
+  # Principal names are not needed, and filling them would call Microsoft Graph, which the
+  # pipeline identity cannot read and whose token it may no longer be able to obtain.
+  assignments="$(az role assignment list --scope "$scope" --fill-principal-name false \
+    -o json --only-show-errors)" || {
     echo "Could not list role assignments at the resource group scope; LocalBox cleanup is incomplete."
     return 1
   }

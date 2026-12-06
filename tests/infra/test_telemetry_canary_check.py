@@ -1,0 +1,589 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess  # noqa: S404
+import textwrap
+from pathlib import Path
+from urllib.parse import parse_qs, unquote
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+COMMAND = ROOT / "scripts/azure-ops.d/telemetry-canary-check.sh"
+NODE_PROBE = ROOT / "scripts/tier-a/telemetry_canary.sh"
+BASH = shutil.which("bash") or "/bin/bash"
+RUN = "r1a2b3c"
+
+
+def _executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _environment(
+    tmp_path: Path,
+    *,
+    missing_control: bool = False,
+    canary: str = "",
+    invalid_field: str = "",
+    unknown_metric: bool = False,
+    unknown_label: bool = False,
+    control_metric: str = "cp.count_total",
+    scan_metric: str | None = None,
+    delayed_controls: bool = False,
+) -> dict[str, str]:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    state_path = tmp_path / "state.json"
+    log_path = tmp_path / "az.jsonl"
+    _executable(
+        fake_bin / "az",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import shlex
+            import sys
+            import base64
+            from pathlib import Path
+            from urllib.parse import unquote
+
+            args = sys.argv[1:]
+            if args[:2] == ["ad", "sp"] or "--assignee" in args:
+                raise SystemExit("directory lookup is unavailable")
+            state_path = Path(os.environ["AZ_STATE"])
+            state = json.loads(state_path.read_text()) if state_path.exists() else {}
+            with Path(os.environ["AZ_LOG"]).open("a", encoding="utf-8") as log:
+                log.write(json.dumps(args) + "\\n")
+
+            def emit(value):
+                if "-o" in args and args[args.index("-o") + 1] == "tsv":
+                    print(value)
+                else:
+                    print(json.dumps(value, separators=(",", ":")))
+
+            def output(name):
+                values = {
+                    "clusterConfigurationApplied": True,
+                    "identityMode": "workload-identity",
+                    "oidcIssuerUrl": "https://issuer.example",
+                    "clusterName": "arc-cp-site-r1a2b3c",
+                    "nodeName": "vm-cp-site-r1a2b3c-0",
+                    "logAnalyticsCustomerId": "11111111-2222-3333-4444-555555555555",
+                    "azureMonitorWorkspaceId": (
+                        "/subscriptions/sub/resourceGroups/rg/providers/"
+                        "Microsoft.Monitor/accounts/monitor"
+                    ),
+                    "azureMonitorWorkspaceQueryEndpoint": "https://monitor.example.test",
+                }
+                return values[name]
+
+            if args[:2] == ["extension", "show"]:
+                name = args[args.index("--name") + 1]
+                emit("1.11.6" if name == "connectedk8s" else "2.3.0")
+            elif args[:2] == ["account", "get-access-token"]:
+                payload = base64.urlsafe_b64encode(
+                    json.dumps({"oid": "22222222-3333-4444-5555-666666666666"}).encode()
+                ).decode().rstrip("=")
+                emit("header." + payload + ".signature")
+            elif args[:3] == ["stack", "group", "show"]:
+                query = args[args.index("--query") + 1]
+                if query == "provisioningState":
+                    emit("Succeeded")
+                elif query.startswith("outputs."):
+                    key = query.removeprefix("outputs.").removesuffix(".value")
+                    emit(output(key))
+                elif query == "tags.createdAt":
+                    emit("2026-12-01T00:00:00Z")
+            elif args[:3] == ["k8s-configuration", "flux", "list"]:
+                emit([
+                    {"name": "release-telemetry-collector", "complianceState": "Compliant"},
+                    {"name": "release-workflow-host", "complianceState": "Compliant"},
+                ])
+            elif args[:2] == ["containerapp", "show"]:
+                emit({})
+            elif args[:3] == ["containerapp", "job", "show"]:
+                if "--query" not in args:
+                    emit({})
+                else:
+                    emit({
+                        "id": "/subscriptions/sub/resourceGroups/rg/providers/"
+                              "Microsoft.App/jobs/cp-telemetry-canary",
+                        "container": {
+                            "name": "telemetry-canary",
+                            "image": "registry.example/workflow-host@sha256:" + "a" * 64,
+                            "command": ["python", "-m", "critical_path.telemetry.canary"],
+                            "args": [],
+                            "resources": {"cpu": 0.25, "memory": "0.5Gi"},
+                            "env": [],
+                        },
+                    })
+            elif args[:2] == ["account", "show"]:
+                emit("test-application")
+            elif args[:3] == ["role", "assignment", "list"]:
+                emit([])
+            elif args[:3] == ["role", "assignment", "create"]:
+                emit({
+                    "id": (
+                        "/subscriptions/sub/providers/Microsoft.Authorization/"
+                        "roleAssignments/temp"
+                    )
+                })
+            elif args[:3] == ["role", "assignment", "delete"]:
+                emit("")
+            elif args[:3] == ["vm", "run-command", "invoke"]:
+                source = Path(args[args.index("--scripts") + 1][1:]).read_text()
+                command_line = next(
+                    line for line in source.splitlines() if line.startswith("set -- ")
+                )
+                _, *probe_args = shlex.split(command_line)
+                if probe_args[0] == "--":
+                    probe_args = probe_args[1:]
+                state.update(
+                    token=probe_args[0],
+                    site_library=probe_args[1],
+                    site_raw=probe_args[2],
+                )
+                state_path.write_text(json.dumps(state))
+                result = {
+                    "admitted": True, "succeeded": True,
+                    "raw": {"traces": 200, "logs": 200, "metrics": 200},
+                }
+                message = (
+                    "Enable succeeded: \\n[stdout]\\n"
+                    "node warning before result\\n"
+                    + json.dumps(result)
+                    + "\\n\\n[stderr]\\nprivate canary token canary."
+                    + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                )
+                emit({"value": [{"code": "ProvisioningState/succeeded", "message": message}]})
+            elif (
+                args[:2] == ["rest", "--method"]
+                and args[2] == "post"
+                and "/start?" in args[args.index("--url") + 1]
+            ):
+                body_arg = args[args.index("--body") + 1]
+                body = json.loads(Path(body_arg[1:]).read_text())
+                variables = {
+                    entry["name"]: entry["value"]
+                    for entry in body["containers"][0]["env"]
+                }
+                state.update(
+                    token=variables["CANARY_TOKEN"],
+                    cloud_library=variables["CANARY_LIBRARY_RUN_ID"],
+                    cloud_raw=variables["CANARY_RAW_RUN_ID"],
+                )
+                state_path.write_text(json.dumps(state))
+                emit({"name": "execution-1"})
+            elif args[:4] == ["containerapp", "job", "execution", "show"]:
+                emit(os.environ.get("EXECUTION_STATUS") or "Succeeded")
+            elif args[:2] == ["rest", "--method"] and args[2] == "get":
+                url = args[args.index("--url") + 1]
+                if "/label/__name__/values" in url:
+                    names = json.loads(os.environ["PROM_NAMES"])
+                    if os.environ.get("UNKNOWN_METRIC") == "1":
+                        names.append("unexpected.metric")
+                    emit({"status": "success", "data": names})
+                elif "/api/v1/series?" in url:
+                    query = unquote(url.split("match%5B%5D=", 1)[1].split("&", 1)[0])
+                    metric_name = query.split('__name__="', 1)[1].split('"', 1)[0]
+                    is_control = '"cp.run_id"="' in query
+                    run_id = (
+                        query.split('"cp.run_id"="', 1)[1].split('"', 1)[0]
+                        if is_control
+                        else ""
+                    )
+                    if is_control and os.environ.get("DELAYED_CONTROLS") == "1":
+                        data = (
+                            [{"__name__": metric_name, "cp.run_id": run_id}]
+                            if state.get("control_polls") == 1
+                            else []
+                        )
+                        emit({"status": "success", "data": data})
+                        raise SystemExit(0)
+                    labels = {
+                        "__name__": metric_name,
+                        "cp.run_id": run_id if is_control else state["site_library"],
+                        "job": "azure-monitor",
+                        "Microsoft.resourceid": "/subscriptions/sub/resourceGroups/rg",
+                    }
+                    if os.environ.get("CANARY_METRIC") == "1":
+                        labels["unlisted"] = state["token"]
+                    else:
+                        labels["instance"] = "collector"
+                    if os.environ.get("UNKNOWN_LABEL") == "1":
+                        labels["unexpected.label"] = "unexpected"
+                    emit({"status": "success", "data": [labels]})
+                elif "/api/v1/query?" in url:
+                    raise SystemExit("instant Prometheus query must not be used")
+            elif args[:2] == ["rest", "--method"] and args[2] == "post":
+                body_arg = args[args.index("--body") + 1]
+                query = json.loads(Path(body_arg[1:]).read_text())["query"]
+                if "RunId in (" in query:
+                    state["control_polls"] = state.get("control_polls", 0) + 1
+                    state_path.write_text(json.dumps(state))
+                    ids = [
+                        state["site_library"], state["site_raw"],
+                        state["cloud_library"], state["cloud_raw"],
+                    ]
+                    rows = []
+                    if not (
+                        os.environ.get("DELAYED_CONTROLS") == "1"
+                        and state["control_polls"] == 1
+                    ):
+                        for table in ("OTelSpans", "OTelLogs"):
+                            for run in ids:
+                                if (
+                                    os.environ.get("MISSING_CONTROL")
+                                    and run == ids[0]
+                                    and table == "OTelLogs"
+                                ):
+                                    continue
+                                rows.append([table, run, 1])
+                    emit({"tables": [{"columns": [], "rows": rows}]})
+                elif "summarize Matches" in query:
+                    match = 1 if os.environ.get("CANARY_TABLE") == "1" else 0
+                    emit({"tables": [{"columns": [], "rows": [[match]]}]})
+                else:
+                    row = {
+                        "Name": "cp.operation",
+                        "Attributes": {"cp.run_id": state["site_library"]},
+                        "ResourceAttributes": {"cp.zone": "local"},
+                    }
+                    if os.environ.get("INVALID_FIELD") == "attribute":
+                        row["Attributes"]["unlisted_key"] = "unexpected"
+                    if os.environ.get("INVALID_FIELD") == "status":
+                        row["StatusMessage"] = "unexpected status"
+                    if os.environ.get("INVALID_FIELD") == "column":
+                        row["UndocumentedColumn"] = "unexpected"
+                    emit({"tables": [{
+                        "columns": [
+                            {"name": "SourceTable", "type": "string"},
+                            {"name": "Row", "type": "dynamic"},
+                        ],
+                        "rows": [["OTelSpans", row]],
+                    }]})
+            else:
+                raise SystemExit("unexpected fake az invocation")
+            """
+        ),
+    )
+    env = os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "swedencentral",
+        "AZ_STATE": str(state_path),
+        "AZ_LOG": str(log_path),
+        "TELEMETRY_CONTROL_WAIT_SECONDS": "0",
+        "TELEMETRY_SETTLE_SECONDS": "0",
+        "TELEMETRY_POLL_INTERVAL": "0",
+        "MISSING_CONTROL": "",
+        "CANARY_TABLE": "1" if canary in {"table", "console"} else "",
+        "CANARY_METRIC": "1" if canary == "metric" else "",
+        "INVALID_FIELD": invalid_field,
+        "EXECUTION_STATUS": "",
+        "UNKNOWN_METRIC": "1" if unknown_metric else "",
+        "UNKNOWN_LABEL": "1" if unknown_label else "",
+        "DELAYED_CONTROLS": "1" if delayed_controls else "",
+        "PROM_NAMES": json.dumps(
+            list(
+                dict.fromkeys(
+                    name for name in (control_metric, scan_metric or control_metric) if name
+                )
+            )
+        ),
+    }
+    if missing_control:
+        env["MISSING_CONTROL"] = "run-will-not-match"
+    env["AZ_LOG"] = str(log_path)
+    return env
+
+
+def _run(environment: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [BASH, str(COMMAND), *arguments],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env=environment,
+        timeout=30,
+    )
+
+
+def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path) -> None:
+    environment = _environment(tmp_path)
+    result = _run(environment, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for label in (
+        "site probe",
+        "cloud probe",
+        "site library control",
+        "site raw control",
+        "cloud library control",
+        "cloud raw control",
+        "canary in logs and traces",
+        "canary in metrics",
+        "fields outside allowlist",
+        "metric names and labels",
+    ):
+        assert label in result.stdout
+    forbidden = ("canary.", "run-", "unlisted_key", "unexpected status", "workflow-host")
+    assert not any(item in result.stdout + result.stderr for item in forbidden)
+    commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    urls = [
+        args[args.index("--url") + 1]
+        for args in commands
+        if "--url" in args
+        and "/api/v1/series?" in args[args.index("--url") + 1]
+        and '"cp.run_id"' in unquote(args[args.index("--url") + 1])
+    ]
+    assert urls
+    assert all("%22cp.run_id%22%3D%22" in url for url in urls)
+    assert all("start=" in url and "end=" in url for url in urls)
+    assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
+    flux_index = next(
+        i for i, args in enumerate(commands) if args[:3] == ["k8s-configuration", "flux", "list"]
+    )
+    extension_index = next(
+        i
+        for i, args in enumerate(commands)
+        if args[:2] == ["extension", "show"]
+        and args[args.index("--name") + 1] == "k8s-configuration"
+    )
+    assert extension_index < flux_index
+    assert not any(args[:2] == ["ad", "sp"] or "--assignee" in args for args in commands)
+    role_lists = [args for args in commands if args[:3] == ["role", "assignment", "list"]]
+    assert role_lists
+    assert all("--fill-principal-name" in args for args in role_lists)
+    assert all(args[args.index("--fill-principal-name") + 1] == "false" for args in role_lists)
+    probe_index = next(
+        i for i, args in enumerate(commands) if args[:3] == ["vm", "run-command", "invoke"]
+    )
+    tokens = [
+        args[args.index("--resource") + 1]
+        for args in commands[:probe_index]
+        if args[:2] == ["account", "get-access-token"]
+    ]
+    assert "https://api.loganalytics.io" in tokens
+    assert "https://prometheus.monitor.azure.com" in tokens
+
+
+def test_missing_control_fails_without_reporting_scans_as_passed(tmp_path: Path) -> None:
+    environment = _environment(tmp_path, missing_control=True)
+    environment["MISSING_CONTROL"] = "run-"
+    result = _run(environment, RUN)
+    assert result.returncode == 1
+    assert "site library control | spans=1 logs=0 metrics=1 | Failed" in result.stdout
+    assert "canary in logs and traces | 0 | Not run" in result.stdout
+    assert "canary in metrics | 0 | Not run" in result.stdout
+    assert "canary in logs and traces | 0 | Passed" not in result.stdout
+
+
+@pytest.mark.parametrize("location", ["table", "metric", "console"])
+def test_canary_in_exported_data_fails(tmp_path: Path, location: str) -> None:
+    result = _run(_environment(tmp_path, canary=location), RUN)
+    assert result.returncode == 1
+    if location == "metric":
+        assert "canary in metrics | 1 | Failed" in result.stdout
+    else:
+        assert "canary in logs and traces | 1 | Failed" in result.stdout
+
+
+@pytest.mark.parametrize("execution_status", ["Failed", "Stopped"])
+def test_failed_cloud_execution_stops_without_reading_logs(
+    tmp_path: Path, execution_status: str
+) -> None:
+    environment = _environment(tmp_path)
+    environment["EXECUTION_STATUS"] = execution_status
+    result = _run(environment, RUN)
+    assert result.returncode == 1
+    assert "cloud probe | 0 | Failed" in result.stdout
+    commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert not any(args[:4] == ["containerapp", "job", "logs", "show"] for args in commands)
+    assert any(
+        args[:3] == ["role", "assignment", "create"]
+        and args[args.index("--role") + 1] == "b0d8363b-8ddd-447d-831f-62ca05bff136"
+        for args in commands
+    )
+
+
+@pytest.mark.parametrize(
+    ("unknown_metric", "unknown_label"),
+    [(True, False), (False, True)],
+)
+def test_undocumented_prometheus_names_fail(
+    tmp_path: Path, unknown_metric: bool, unknown_label: bool
+) -> None:
+    result = _run(
+        _environment(tmp_path, unknown_metric=unknown_metric, unknown_label=unknown_label),
+        RUN,
+    )
+    assert result.returncode == 1
+    assert "metric names and labels | 1 | Failed" in result.stdout
+
+
+@pytest.mark.parametrize("invalid_field", ["attribute", "status", "column"])
+def test_unlisted_attributes_and_status_messages_fail(tmp_path: Path, invalid_field: str) -> None:
+    result = _run(_environment(tmp_path, invalid_field=invalid_field), RUN)
+    assert result.returncode == 1
+    assert "fields outside allowlist | 1 | Failed" in result.stdout
+
+
+def test_accepted_azure_prometheus_label_passes(tmp_path: Path) -> None:
+    result = _run(_environment(tmp_path), RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "metric names and labels | 0 | Passed" in result.stdout
+
+
+@pytest.mark.parametrize("control_metric", ["cp.count", "cp.count_total"])
+def test_control_metric_is_selected_from_returned_names(
+    tmp_path: Path, control_metric: str
+) -> None:
+    result = _run(
+        _environment(tmp_path, control_metric=control_metric),
+        RUN,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
+    commands = [json.loads(line) for line in (tmp_path / "az.jsonl").read_text().splitlines()]
+    selectors = [
+        unquote(args[args.index("--url") + 1].split("match%5B%5D=", 1)[1].split("&", 1)[0])
+        for args in commands
+        if "--url" in args
+        and "/api/v1/series?" in args[args.index("--url") + 1]
+        and '"cp.run_id"' in unquote(args[args.index("--url") + 1])
+    ]
+    assert selectors
+    assert all(f'__name__="{control_metric}"' in selector for selector in selectors)
+    assert all('"cp.run_id"="' in selector for selector in selectors)
+
+
+def test_missing_control_metric_name_fails_before_scans(tmp_path: Path) -> None:
+    result = _run(_environment(tmp_path, control_metric=""), RUN)
+    assert result.returncode == 1
+    assert "site library control | spans=1 logs=1 metrics=0 | Failed" in result.stdout
+    assert "canary in logs and traces | 0 | Not run" in result.stdout
+
+
+def test_control_metric_survives_until_logs_arrive(tmp_path: Path) -> None:
+    environment = _environment(tmp_path, delayed_controls=True)
+    environment["TELEMETRY_CONTROL_WAIT_SECONDS"] = "2"
+    environment["TELEMETRY_POLL_INTERVAL"] = "1"
+    result = _run(environment, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
+    commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    controls = [
+        args[args.index("--url") + 1]
+        for args in commands
+        if "--url" in args
+        and "/api/v1/series?" in args[args.index("--url") + 1]
+        and '"cp.run_id"' in unquote(args[args.index("--url") + 1])
+    ]
+    assert len(controls) >= 8
+    assert all("start=" in url and "end=" in url for url in controls)
+    windows = [parse_qs(url.split("?", 1)[1]) for url in controls]
+    assert len({window["end"][0] for window in windows}) >= 2
+    assert len({window["start"][0] for window in windows}) == 1
+
+
+def test_missing_control_metric_retains_zero_count(tmp_path: Path) -> None:
+    environment = _environment(tmp_path, delayed_controls=True)
+    environment["TELEMETRY_CONTROL_WAIT_SECONDS"] = "2"
+    environment["TELEMETRY_POLL_INTERVAL"] = "1"
+    environment["PROM_NAMES"] = "[]"
+    result = _run(environment, RUN)
+    assert result.returncode == 1
+    assert "site library control | spans=1 logs=1 metrics=0 | Failed" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "metric_name",
+    ["cp.count", "cp.count_total", "cp.count_sum", "cp.count_count", "cp.count_bucket"],
+)
+def test_allowlisted_metric_suffixes_pass(tmp_path: Path, metric_name: str) -> None:
+    result = _run(
+        _environment(tmp_path, control_metric="cp.count_total", scan_metric=metric_name),
+        RUN,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "metric names and labels | 0 | Passed" in result.stdout
+
+
+def test_wrong_arguments_are_rejected_before_azure(tmp_path: Path) -> None:
+    environment = _environment(tmp_path)
+    result = _run(environment, "invalid")
+    assert result.returncode == 1
+    assert not Path(environment["AZ_LOG"]).exists()
+
+
+def test_node_probe_deletes_job_after_failed_execution(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "k3s.jsonl"
+    _executable(
+        fake_bin / "k3s",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env python3
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            with Path(os.environ["K3S_LOG"]).open("a") as log:
+                log.write(json.dumps(args) + "\\n")
+            if args[:4] == ["kubectl", "get", "cronjob", "telemetry-canary"]:
+                print(json.dumps({"spec": {"jobTemplate": {"spec": {
+                    "template": {"spec": {"containers": [{
+                        "name": "workflow-host",
+                        "image": "registry.example/workflow-host@sha256:" + "a" * 64,
+                        "env": [],
+                    }]}}
+                }}}}))
+            elif args[:2] == ["kubectl", "create"]:
+                sys.exit(0)
+            elif args[:2] == ["kubectl", "get"] and args[2] == "job":
+                print(json.dumps({"status": {"conditions": [
+                    {"type": "Failed", "status": "True"}
+                ]}}))
+            elif args[:2] == ["kubectl", "wait"]:
+                sys.exit(1)
+            elif args[:2] == ["kubectl", "logs"]:
+                print("Kubernetes private message")
+            elif args[:2] == ["kubectl", "delete"]:
+                sys.exit(0)
+            else:
+                sys.exit(2)
+            """
+        ),
+    )
+    environment = os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "K3S_LOG": str(calls),
+    }
+    result = subprocess.run(  # noqa: S603
+        [
+            BASH,
+            str(NODE_PROBE),
+            "canary." + "a" * 32,
+            "run-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "run-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert '"admitted":true' in result.stdout
+    assert '"succeeded":false' in result.stdout
+    assert "Kubernetes private message" not in result.stdout + result.stderr
+    commands = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert any(command[:2] == ["kubectl", "delete"] for command in commands)
+    assert not any(command[:2] == ["kubectl", "logs"] for command in commands)
+    assert not any(command[:2] == ["kubectl", "wait"] for command in commands)

@@ -404,7 +404,7 @@ phase_wait() {
     if [ "$state" = succeeded ] && [ "$phase_done" = true ]; then return 0; fi
     local remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || break
-    sleep "$((remaining < 10 ? remaining : 10))"
+    cp_sleep "$((remaining < 10 ? remaining : 10))"
   done
   PHASE_ERROR=timeout
   return 1
@@ -441,7 +441,7 @@ partner_submission() {
         <<<"$response" >/dev/null || return 1
       return 0
     fi
-    sleep 15
+    cp_sleep 15
   done
   return 1
 }

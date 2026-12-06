@@ -11,15 +11,63 @@ from critical_path.telemetry.collector import check_zone_file, main, render
 ROOT = Path(__file__).resolve().parents[3]
 ALLOWLIST = ROOT / "config/telemetry/allowlist.yaml"
 GENERATED = ROOT / "config/telemetry/collector.yaml"
+NAMES = ROOT / "config/telemetry/collector-names.json"
 
 
 def test_generated_file_and_check(tmp_path: Path) -> None:
     config = yaml.safe_load(GENERATED.read_text(encoding="utf-8"))
     assert config == render(Allowlist(ALLOWLIST))
-    assert main(["--allowlist", str(ALLOWLIST), "--output", str(GENERATED), "--check"]) == 0
+    assert (
+        main(
+            [
+                "--allowlist",
+                str(ALLOWLIST),
+                "--output",
+                str(GENERATED),
+                "--names-output",
+                str(NAMES),
+                "--check",
+            ]
+        )
+        == 0
+    )
     copy = tmp_path / "collector.yaml"
     copy.write_text(GENERATED.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     assert main(["--allowlist", str(ALLOWLIST), "--output", str(copy), "--check"]) == 1
+
+
+def test_generated_names_file_matches_allowlist(tmp_path: Path) -> None:
+    copy = tmp_path / "collector-names.json"
+    assert (
+        main(
+            [
+                "--allowlist",
+                str(ALLOWLIST),
+                "--output",
+                str(GENERATED),
+                "--names-output",
+                str(copy),
+                "--check",
+            ]
+        )
+        == 1
+    )
+    assert (
+        main(
+            [
+                "--allowlist",
+                str(ALLOWLIST),
+                "--output",
+                str(GENERATED),
+                "--names-output",
+                str(copy),
+            ]
+        )
+        == 0
+    )
+    assert json.loads(copy.read_text(encoding="utf-8")) == json.loads(
+        NAMES.read_text(encoding="utf-8")
+    )
 
 
 def test_every_rule_is_rendered_and_literals_are_escaped() -> None:

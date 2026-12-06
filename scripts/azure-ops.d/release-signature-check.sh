@@ -71,8 +71,8 @@ signature_wait_invalid() {
       signature_report_state
       return 1
     }
-    (( remaining >= 30 )) || sleep "$remaining"
-    (( remaining < 30 )) || sleep 30
+    (( remaining >= 30 )) || cp_sleep "$remaining"
+    (( remaining < 30 )) || cp_sleep 30
   done
 }
 
@@ -97,8 +97,8 @@ signature_wait_restored() {
       signature_report_state
       return 1
     }
-    (( remaining >= 30 )) || sleep "$remaining"
-    (( remaining < 30 )) || sleep 30
+    (( remaining >= 30 )) || cp_sleep "$remaining"
+    (( remaining < 30 )) || cp_sleep 30
   done
 }
 

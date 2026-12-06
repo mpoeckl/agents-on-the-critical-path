@@ -17,6 +17,7 @@ param sqlAdminIdentityId string
 param sqlAdminClientId string
 param images object
 param deployApps bool
+param deployTelemetryCanary bool
 param registryLoginServer string
 param sqlServerFqdn string
 param sqlDatabaseName string
@@ -436,6 +437,7 @@ resource siteProbe 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
       '${workflowHostIdentityId}': {}
     }
   }
+
   properties: {
     environmentId: resourceId('Microsoft.App/managedEnvironments', environmentName)
     workloadProfileName: 'Consumption'
@@ -458,6 +460,45 @@ resource siteProbe 'Microsoft.App/jobs@2025-01-01' = if (!empty(images)) {
           env: [
             { name: 'PROBE_TARGETS', value: 'placeholder.invalid:22' }
             { name: 'PROBE_CONTROL', value: 'placeholder.invalid:1433' }
+          ]
+        }
+      ]
+    }
+  }
+}
+
+resource telemetryCanary 'Microsoft.App/jobs@2025-01-01' = if (deployApps && deployTelemetryCanary) {
+  name: '${namePrefix}-telemetry-canary'
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${workflowHostIdentityId}': {}
+    }
+  }
+  properties: {
+    environmentId: resourceId('Microsoft.App/managedEnvironments', environmentName)
+    workloadProfileName: 'Consumption'
+    configuration: {
+      triggerType: 'Manual'
+      replicaTimeout: 300
+      replicaRetryLimit: 0
+      manualTriggerConfig: { replicaCompletionCount: 1, parallelism: 1 }
+      registries: [{ server: registryLoginServer, identity: workflowHostIdentityId }]
+      secrets: []
+    }
+    template: {
+      containers: [
+        {
+          name: 'telemetry-canary'
+          image: validatedImages['workflow-host']
+          command: ['python', '-m', 'critical_path.telemetry.canary']
+          resources: { cpu: json('0.25'), memory: '0.5Gi' }
+          env: [
+            { name: 'DEPLOYMENT_ENVIRONMENT', value: 'tier-a' }
+            { name: 'DEPLOYMENT_ZONE', value: 'cloud' }
+            { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', value: telemetryCollectorEndpoint }
           ]
         }
       ]

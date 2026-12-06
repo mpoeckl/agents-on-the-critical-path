@@ -56,7 +56,10 @@ uses fixed Azure Local resource names.
    stops when the host is deallocated.
 3. `/azure tier-b-down <run>` removes the LocalBox resources, the host stack
    and role assignments for the LocalBox principals, then disables the
-   temporary password secret. Its deadline is 60 minutes.
+   temporary password secret. If the update of the secret is refused, it
+   replaces the secret with a disabled random value. It lists role
+   assignments without principal names, so it needs no directory access. Its
+   deadline is 60 minutes.
 
 After the host deployment succeeds, `/azure tier-b-site-up <run> <release
 version>` requires a deployed host, succeeded platform and cloud-zone stacks,

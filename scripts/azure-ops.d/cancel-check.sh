@@ -95,7 +95,7 @@ main() {
       started=passed
       break
     fi
-    sleep "${CP_WAIT_INTERVAL:-15}"
+    cp_sleep "${CP_WAIT_INTERVAL:-15}"
   done
   [ "$started" = passed ] || return 1
   kill -KILL -- "-$child" 2>/dev/null || return 1

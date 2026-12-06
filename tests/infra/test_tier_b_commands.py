@@ -48,6 +48,7 @@ def _environment(
     role_list_fail: bool = False,
     extension_delete_fail: bool = False,
     secret_patch_fail: bool = False,
+    secret_put_fail: bool = False,
     stack_create_fail: bool = False,
     group_deployments: dict[str, dict[str, Any]] | None = None,
     vault_template_deployment: bool = True,
@@ -217,12 +218,18 @@ elif args[:3] == ["deployment", "group", "show"]:
     print(json.dumps(deployments.get(option("--name"), {})))
 elif args[:1] == ["rest"]:
     if option("--method").lower() == "put":
+        if os.environ["AZ_SECRET_PUT_FAIL"] == "true":
+            print("ERROR: (Forbidden) 403", file=sys.stderr)
+            raise SystemExit(3)
         body = option("--body")
+        state = "present"
         if body.startswith("@"):
-            Path(os.environ["AZ_SECRET_BODY"]).write_text(
-                Path(body[1:]).read_text(encoding="utf-8"), encoding="utf-8"
-            )
-        Path(os.environ["AZ_SECRET_STATE"]).write_text("present", encoding="utf-8")
+            text = Path(body[1:]).read_text(encoding="utf-8")
+            Path(os.environ["AZ_SECRET_BODY"]).write_text(text, encoding="utf-8")
+            attributes = json.loads(text).get("properties", {}).get("attributes", {})
+            if attributes.get("enabled") is False:
+                state = "disabled"
+        Path(os.environ["AZ_SECRET_STATE"]).write_text(state, encoding="utf-8")
     elif option("--method").lower() == "patch":
         if os.environ["AZ_SECRET_PATCH_FAIL"] == "true":
             print("ERROR: (Forbidden) 403", file=sys.stderr)
@@ -291,6 +298,7 @@ else:
         "AZ_ROLE_LIST_FAIL": str(role_list_fail).lower(),
         "AZ_EXTENSION_DELETE_FAIL": str(extension_delete_fail).lower(),
         "AZ_SECRET_PATCH_FAIL": str(secret_patch_fail).lower(),
+        "AZ_SECRET_PUT_FAIL": str(secret_put_fail).lower(),
         "AZ_STACK_CREATE_FAIL": str(stack_create_fail).lower(),
         "AZ_VAULT_TEMPLATE_DEPLOYMENT": str(vault_template_deployment).lower(),
         "AZ_GROUP_DEPLOYMENTS": json.dumps(
@@ -1050,6 +1058,7 @@ def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: 
     calls = _calls(env)
     listed = next(call for call in calls if call[:3] == ["role", "assignment", "list"])
     assert listed[listed.index("--scope") + 1] == scope
+    assert listed[listed.index("--fill-principal-name") + 1] == "false"
     assert "--all" not in listed
     removed = {
         call[call.index("--ids") + 1]
@@ -1134,8 +1143,30 @@ def test_tier_b_down_skips_roles_when_owner_setup_tags_are_missing(tmp_path: Pat
     assert not any(call[:3] == ["role", "assignment", "list"] for call in _calls(env))
 
 
-def test_tier_b_down_fails_if_management_plane_secret_disable_fails(tmp_path: Path) -> None:
+def test_tier_b_down_replaces_the_secret_when_its_update_is_refused(tmp_path: Path) -> None:
     env = _environment(tmp_path, secret_exists=True, secret_patch_fail=True, stack_state="missing")
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Key Vault secret update error code: Forbidden" in result.stdout
+    assert "replaced with a disabled random value" in result.stdout
+    assert (
+        f"Disabled resource: Microsoft.KeyVault/vaults/secrets tierb-{RUN}-admin" in result.stdout
+    )
+    assert Path(env["AZ_SECRET_STATE"]).read_text(encoding="utf-8") == "disabled"
+    body = json.loads(Path(env["AZ_SECRET_BODY"]).read_text(encoding="utf-8"))
+    assert body["properties"]["attributes"] == {"enabled": False}
+    assert re.fullmatch(r"[0-9a-f]{64}", body["properties"]["value"])
+    assert body["properties"]["value"] not in result.stdout
+
+
+def test_tier_b_down_fails_if_the_secret_cannot_be_disabled(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        secret_exists=True,
+        secret_patch_fail=True,
+        secret_put_fail=True,
+        stack_state="missing",
+    )
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode != 0
     assert "Could not disable the Tier B administrator secret." in result.stdout

@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: workflow-host
 resources:
 - ../../../base/workflow-host
+- telemetry-canary.yaml
 images:
 - name: workflow-host
   newName: ${SITE_REGISTRY}/workflow-host
