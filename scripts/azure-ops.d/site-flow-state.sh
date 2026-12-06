@@ -40,6 +40,10 @@ main() {
   flow_state_rows audit <<<"$output" | cp_table "Recorded (UTC)" "Event type" "Outcome"
   cp_section "Workflow cases"
   flow_state_rows cases <<<"$output" | cp_table "Created (UTC)" "Workflow"
+  cp_section "Candidate event senders"
+  flow_state_rows senders <<<"$output" | cp_table "Received (UTC)" "Sender"
+  cp_section "Sample records"
+  flow_state_rows records <<<"$output" | cp_table "Record" "Version" "Permitted reporters"
 }
 
 main "$@" 2>&1 | cp_sanitise

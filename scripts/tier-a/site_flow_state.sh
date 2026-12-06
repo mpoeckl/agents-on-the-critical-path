@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Runs on a cloud site node through Run Command. Prints the newest inbox entries, decision log
 # records and workflow cases of the site database as message types, statuses, event types,
-# outcome codes and times. Any value in another form, such as message content, is withheld,
-# and the SQL administrator password stays inside the SQL Server container.
+# outcome codes and times, the senders of the newest candidate events and the permitted
+# reporters of the sample records, which are partner partition names. Any value in another
+# form, such as message content, is withheld, and the SQL administrator password stays inside
+# the SQL Server container.
 set -uo pipefail
 
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"$PATH"
@@ -55,3 +57,7 @@ run_query audit "SELECT TOP 16 LEFT(recorded_at, 19), event_type, LEFT(outcome, 
   FROM log.audit_record ORDER BY record_sequence DESC;"
 run_query cases "SELECT TOP 5 CONVERT(varchar(19), created_at, 126), workflow
   FROM ops.workflow_case ORDER BY created_at DESC;"
+run_query senders "SELECT TOP 3 CONVERT(varchar(19), received_at, 126), JSON_VALUE(message, '\$.data.sender')
+  FROM ops.inbox_entry WHERE message_type LIKE N'%candidate-event%' ORDER BY received_at DESC;"
+run_query records "SELECT object_id, version, (SELECT STRING_AGG(CONVERT(nvarchar(64), value), ',')
+  FROM OPENJSON(fields, '\$.reporters')) FROM sample.record ORDER BY object_id;"
