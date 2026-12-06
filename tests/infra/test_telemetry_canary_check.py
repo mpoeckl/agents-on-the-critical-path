@@ -274,9 +274,13 @@ def _environment(
         "EXECUTION_STATUS": "",
         "UNKNOWN_METRIC": "1" if unknown_metric else "",
         "UNKNOWN_LABEL": "1" if unknown_label else "",
-        "PROM_NAMES": json.dumps(list(dict.fromkeys(
-            name for name in (control_metric, scan_metric or control_metric) if name
-        ))),
+        "PROM_NAMES": json.dumps(
+            list(
+                dict.fromkeys(
+                    name for name in (control_metric, scan_metric or control_metric) if name
+                )
+            )
+        ),
     }
     if missing_control:
         env["MISSING_CONTROL"] = "run-will-not-match"
@@ -423,6 +427,7 @@ def test_control_metric_is_selected_from_returned_names(
     assert all(f'__name__="{control_metric}"' in selector for selector in selectors)
     assert all('"cp.run_id"="' in selector for selector in selectors)
 
+
 def test_missing_control_metric_name_fails_before_scans(tmp_path: Path) -> None:
     result = _run(_environment(tmp_path, control_metric=""), RUN)
     assert result.returncode == 1
@@ -434,9 +439,7 @@ def test_missing_control_metric_name_fails_before_scans(tmp_path: Path) -> None:
     "metric_name",
     ["cp.count", "cp.count_total", "cp.count_sum", "cp.count_count", "cp.count_bucket"],
 )
-def test_allowlisted_metric_suffixes_pass(
-    tmp_path: Path, metric_name: str
-) -> None:
+def test_allowlisted_metric_suffixes_pass(tmp_path: Path, metric_name: str) -> None:
     result = _run(
         _environment(tmp_path, control_metric="cp.count_total", scan_metric=metric_name),
         RUN,
