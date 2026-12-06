@@ -476,3 +476,31 @@ def test_sample_commit_script_cleans_a_failed_job() -> None:
         assert (directory / "work").is_dir()
         assert (directory / "work").stat().st_mode & 0o777 == 0o700
         assert not list((directory / "work").iterdir())
+
+
+def test_failed_login_reports_the_provisioning_diagnostic_only() -> None:
+    source = (ROOT / "scripts/tier-a/sample_commit.sh").read_text(encoding="utf-8")
+    function = source.split("provisioning_result() {", 1)[1].split("\n}\n", 1)[0]
+    script = f"""
+cp_kubectl() {{
+  printf '%s\\n' 'connection secret-canary text'
+  printf '%s\\n' 'refused:principal-role step=role error=ProgrammingError sql=15151'
+}}
+provisioning_result() {{
+{function}
+}}
+provisioning_result local-data tier-a-committer-provisioning-t1a2b3c
+"""
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, check=False, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "outcome": "failed",
+        "code": "refused:principal-role",
+        "step": "role",
+        "error": "ProgrammingError",
+        "sql": "15151",
+    }
+    assert "secret-canary" not in result.stdout
+    assert 'runner_line="$(provisioning_result local-data "$job_name")"' in source

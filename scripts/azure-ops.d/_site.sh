@@ -35,9 +35,12 @@ site_node_result_ok() {
   fi
   summary="$(jq -r '[(.action // (if has("keys") then "keys" else null end) // "unknown"),
       (.job // "-"), (.result.outcome // .outcome // .keys // "-"),
-      (.result.code // .code // .error // "-")] | map(tostring) | join(", ")' \
+      (.result.code // .code // .error // "-")]
+      + ([(.result.step // null), (.result.error // null), (.result.sql // null)]
+        | map(select(. != null)))
+      | map(tostring) | join(", ")' \
     <<<"$line" 2>/dev/null || true)"
-  if [[ "$summary" =~ ^[A-Za-z0-9\ ._:,-]{1,120}$ ]]; then
+  if [[ "$summary" =~ ^[A-Za-z0-9\ ._:,-]{1,160}$ ]]; then
     printf 'Node tool result: %s\n' "$summary"
   else
     echo "Node tool result: unavailable"

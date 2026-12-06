@@ -389,6 +389,9 @@ failed+='"result":{{"outcome":"failed","code":"database-error"}}}}'
 site_node_result_ok "$passed" '.action == "prepare" and .job == "complete"' && echo first-ok
 site_node_result_ok "$failed" '.job == "complete"' || echo second-refused
 site_node_result_ok 'not json secret-canary' '.job == "complete"' || echo third-refused
+login='{{"action":"login","job":"failed","result":{{"outcome":"failed",'
+login+='"code":"refused:principal-role","step":"role","error":"ProgrammingError","sql":"15151"}}}}'
+site_node_result_ok "$login" '.job == "complete"' || echo fourth-refused
 """
     result = subprocess.run(
         ["bash", "-c", script],
@@ -402,6 +405,11 @@ site_node_result_ok 'not json secret-canary' '.job == "complete"' || echo third-
     assert "second-refused" in result.stdout
     assert "Node tool result: unavailable" in result.stdout
     assert "third-refused" in result.stdout
+    assert (
+        "Node tool result: login, failed, failed, refused:principal-role, role, "
+        "ProgrammingError, 15151" in result.stdout
+    )
+    assert "fourth-refused" in result.stdout
     assert "secret-canary" not in result.stdout
     source = AZURE_SCRIPT.read_text(encoding="utf-8")
     for action in ("create)", "login", "prepare", "start", "commit"):

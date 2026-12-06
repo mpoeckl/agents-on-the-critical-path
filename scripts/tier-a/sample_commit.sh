@@ -148,6 +148,25 @@ else:
   return 2
 }
 
+# Prints the content-free diagnostic line of a failed provisioning job (refusal code, step,
+# error class and SQL error number, section 6.7) as a JSON result, or nothing when its log holds
+# no such line.
+provisioning_result() {
+  local namespace="$1" job="$2" line
+  line="$(cp_kubectl -n "$namespace" logs "job/$job" -c provision-committer --tail=5 2>/dev/null |
+    grep -E '^[a-z:-]{1,60} step=[a-z_-]{1,40} error=[A-Za-z_]{1,60}( sql=[0-9]{1,10})?$' |
+    tail -n 1 || true)"
+  [ -n "$line" ] || return 0
+  python3 - "$line" <<'PY'
+import json
+import sys
+
+code, *fields = sys.argv[1].split(" ")
+detail = dict(field.split("=", 1) for field in fields)
+print(json.dumps({"outcome": "failed", "code": code, **detail}, separators=(",", ":")))
+PY
+}
+
 replace_secret() {
   local namespace="$1"
   local file_key=password
@@ -185,6 +204,7 @@ if [ "$action" = login ]; then
   cp_kubectl -n local-data create job --from=cronjob/tier-a-committer-provisioning \
     "$job_name" >/dev/null 2>&1
   if ! wait_for_job local-data "$job_name" 600; then
+    runner_line="$(provisioning_result local-data "$job_name")"
     exit 1
   fi
   cp_kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
