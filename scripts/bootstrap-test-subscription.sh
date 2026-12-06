@@ -31,7 +31,8 @@
 #   bash scripts/bootstrap-test-subscription.sh --subscription <id> --remove --yes
 #
 # Exit 0 on success (setup may report capability gaps, and removal may be a
-# preview); exit 1 on an error, a refused removal, or gaps in --check.
+# preview); exit 1 on an error, a refused removal, or gaps in --check. Check
+# mode exits 2 when it cannot run to completion.
 if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
   echo "Bash 4 or newer is required. Run this script in Azure Cloud Shell, Linux or WSL." >&2
   exit 1
@@ -89,8 +90,12 @@ if { [ -n "$WEBHOOK_URL" ] && [ -z "$WEBHOOK_SECRET" ]; } ||
    { [ -z "$WEBHOOK_URL" ] && [ -n "$WEBHOOK_SECRET" ]; }; then
   echo "Both webhook options are required together." >&2; exit 1
 fi
+if [ "$MODE" = check ]; then
+  set -E
+  trap 'exit 2' ERR
+fi
 for tool in az jq curl; do
-  command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required." >&2; exit 1; }
+  command -v "$tool" >/dev/null 2>&1 || { echo "$tool is required." >&2; [ "$MODE" = check ] && exit 2 || exit 1; }
 done
 
 # Passing the subscription explicitly avoids changing the user's CLI configuration.
@@ -98,11 +103,11 @@ account=$(az account show --subscription "$SUBSCRIPTION" -o json)
 SUBSCRIPTION=$(jq -er '.id | select(type == "string" and length > 0)' <<<"$account")
 TENANT=$(jq -er '.tenantId | select(type == "string" and length > 0)' <<<"$account")
 selected_tenant=$(az account show --query tenantId -o tsv) || {
-  echo "Could not read the selected Azure CLI tenant." >&2; exit 1
+  echo "Could not read the selected Azure CLI tenant." >&2; [ "$MODE" = check ] && exit 2 || exit 1
 }
 if [ "${selected_tenant,,}" != "${TENANT,,}" ]; then
   echo "The selected Azure CLI tenant differs from the subscription tenant. Select a subscription in tenant $TENANT before running this script." >&2
-  exit 1
+  [ "$MODE" = check ] && exit 2 || exit 1
 fi
 RG_ID="/subscriptions/$SUBSCRIPTION/resourceGroups/$RESOURCE_GROUP"
 SUB_ID="/subscriptions/$SUBSCRIPTION"
@@ -130,8 +135,8 @@ for ns in Microsoft.ManagedIdentity Microsoft.Network Microsoft.Compute Microsof
 done
 
 report() {
-  printf '%-48s %s\n' "$1" "$2"
-  [ "$2" = OK ] || GAPS=1
+  printf '| %s | %s |\n' "$1" "$2"
+  [ "$2" = OK ] || [ "$2" = "present, not verified" ] || GAPS=1
 }
 
 preflight() {
@@ -360,7 +365,7 @@ provider_state_before_deadline() {
 inspect() {
   local provider state group identity principal client tags expected actual roles cred name subject var value variables
   GAPS=0
-  printf '%-48s %s\n' "Provisioned item" "Status"
+  printf '| Provisioned item | Status |\n| --- | --- |\n'
   for provider in "${providers[@]}"; do
     state=$(az provider show --namespace "$provider" --subscription "$SUBSCRIPTION" --query registrationState -o tsv 2>/dev/null) || state=""
     if [ "${state,,}" = registered ]; then report "Provider $provider" OK; else report "Provider $provider" "${state:-unavailable}"; fi
@@ -372,7 +377,11 @@ inspect() {
   for data in "cpAzureLocalProviderObjectId:$AZURE_LOCAL_APP_ID" "cpKubernetesRuntimeObjectId:$KUBERNETES_RUNTIME_APP_ID"; do
     name=${data%%:*}; expected=$(az ad sp list --filter "appId eq '${data#*:}'" --query '[0].id' -o tsv 2>/dev/null) || expected=""
     actual=$(jq -r --arg name "$name" '.[$name] // ""' <<<"$tags")
-    if [[ "$expected" =~ ^[0-9a-fA-F-]{36}$ ]] && [ "${actual,,}" = "${expected,,}" ]; then report "Tag $name" OK
+    if [[ ! "$actual" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+      report "Tag $name" missing-or-incorrect
+    elif [[ ! "$expected" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+      report "Tag $name" "present, not verified"
+    elif [ "${actual,,}" = "${expected,,}" ]; then report "Tag $name" OK
     else report "Tag $name" missing-or-incorrect; fi
   done
   identity=$(az identity show --name "$IDENTITY" --resource-group "$RESOURCE_GROUP" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || identity='{}'
@@ -412,7 +421,7 @@ inspect() {
     echo "GitHub variables skipped."
   fi
   capabilities
-  [ "$GAPS" -eq 0 ]
+  if [ "$GAPS" -ne 0 ]; then exit 1; fi
 }
 
 setup() {

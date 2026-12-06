@@ -64,6 +64,7 @@ its script prints, not by the state of the Run Command call.
 | `/azure registry-check` | Checks that only the build machine can reach the private registry. | Yes | 20 |
 | `/azure release-admission-check <run>` | Verifies that admission refuses another unit's image and that a workload release cannot change an admission policy, then restores the release configuration. | Yes | 70 |
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
+| `/azure setup-check` | Inspects the test subscription setup and deployment capabilities without changes; reports gaps without failing the command. | No | 10 |
 | `/azure site-diagnostics <run>` | Reports the stack and connection state, the compliance of every Flux configuration, the Azure state of the monitoring extension and the node diagnostics of an existing cloud-site run, without changing it. | No | 20 |
 | `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
 | `/azure site-flow-state <run>` | Prints the newest inbox entries, decision log records and workflow cases of a cloud site's database as message types, statuses, event types, outcome codes and times, withholding any other value, to locate where a flow stopped on the site, and the newest events of the decision service namespace as object kind and reason, probe failures as probe and failure kind, and the counts of its failure lines. | No | 15 |

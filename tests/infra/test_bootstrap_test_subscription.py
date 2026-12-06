@@ -197,6 +197,8 @@ if args[:3] == ["cognitiveservices", "usage", "list"]:
     emit([] if state.get("ai_quota_missing") else [quota])
     sys.exit(0)
 if args[:2] == ["account", "show"]:
+    if state.get("account_read_fails"):
+        sys.exit(1)
     if option("--query") == "tenantId":
         emit(tenant)
     else:
@@ -434,6 +436,85 @@ def test_check_mode_detects_wrong_github_variable(environment: dict[str, str]) -
         for call in _calls(environment, "gh")[gh_before:]
         if call[:2] in (["variable", "set"], ["secret", "set"])
     ]
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected_status", "expected_text"),
+    [
+        (
+            {
+                "cpAzureLocalProviderObjectId": "11111111-2222-4333-8444-555555555555",
+                "cpKubernetesRuntimeObjectId": "66666666-7777-4888-9999-aaaaaaaaaaaa",
+            },
+            0,
+            "present, not verified",
+        ),
+        (
+            {
+                "cpAzureLocalProviderObjectId": "malformed",
+                "cpKubernetesRuntimeObjectId": "66666666-7777-4888-9999-aaaaaaaaaaaa",
+            },
+            1,
+            "missing-or-incorrect",
+        ),
+        ({}, 1, "missing-or-incorrect"),
+    ],
+)
+def test_check_tags_when_directory_cannot_be_read(
+    environment: dict[str, str], tags: dict[str, str], expected_status: int, expected_text: str
+) -> None:
+    assert _run(environment).returncode == 0
+    _update_state(environment, service_principal_missing=True, tags=tags)
+    before = len(_calls(environment, "az"))
+    result = _run(environment, "--check", "--skip-github")
+    assert result.returncode == expected_status, _output(result)
+    row = next(line for line in result.stdout.splitlines() if "Tag cpAzureLocal" in line)
+    assert expected_text in row
+    assert not _mutations(_calls(environment, "az")[before:])
+
+
+def test_check_rejects_an_incorrect_readable_tag(environment: dict[str, str]) -> None:
+    assert _run(environment).returncode == 0
+    state = json.loads(Path(environment["FAKE_STATE"]).read_text(encoding="utf-8"))
+    state["tags"]["cpAzureLocalProviderObjectId"] = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    _update_state(environment, tags=state["tags"])
+    result = _run(environment, "--check", "--skip-github")
+    assert result.returncode == 1
+    assert "missing-or-incorrect" in next(
+        line for line in result.stdout.splitlines() if "Tag cpAzureLocal" in line
+    )
+
+
+def test_check_startup_failure_is_not_a_gap(environment: dict[str, str]) -> None:
+    _update_state(environment, account_read_fails=True)
+    result = _run(environment, "--check", "--skip-github")
+    assert result.returncode == 2, _output(result)
+    assert not _mutations(_calls(environment, "az"))
+
+
+def test_pipeline_setup_check_runs_real_inspection_without_github(
+    environment: dict[str, str],
+) -> None:
+    env = environment | {
+        "AZURE_SUBSCRIPTION_ID": SUBSCRIPTION,
+        "AZURE_RESOURCE_GROUP": RESOURCE_GROUP,
+        "AZURE_LOCATION": "swedencentral",
+    }
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.sh"), "/azure setup-check"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 0, _output(result)
+    assert result.stdout.splitlines()[-1] == "Result: gaps"
+    assert "| Provisioned item | Status |" in result.stdout
+    assert "| Capability | Needed | Available | Result |" in result.stdout
+    assert not _mutations(_calls(env, "az"))
+    assert not _calls(env, "gh")
 
 
 def test_owner_denial_precedes_every_mutation(environment: dict[str, str]) -> None:
