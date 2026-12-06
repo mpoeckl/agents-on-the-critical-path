@@ -572,9 +572,14 @@ main() {
   install_node_tools
   TOKEN_KEYS_STARTED=true
   COMMITTER_STARTED=true
-  run_node_tool user_token_keys.sh create >/dev/null
-  run_node_tool sample_commit.sh login "$RUN_ID" >/dev/null
-  run_node_tool sample_commit.sh prepare "$RUN_ID" >/dev/null
+  local node_result
+  node_result="$(run_node_tool user_token_keys.sh create)" || return 1
+  site_node_result_ok "$node_result" '.keys == "created" and .ready == true' || return 1
+  node_result="$(run_node_tool sample_commit.sh login "$RUN_ID")" || return 1
+  site_node_result_ok "$node_result" '.action == "login" and .job == "complete"' || return 1
+  node_result="$(run_node_tool sample_commit.sh prepare "$RUN_ID")" || return 1
+  site_node_result_ok "$node_result" '.action == "prepare" and .job == "complete" and
+    (.result.outcome == "prepared" or .result.outcome == "unchanged")' || return 1
   record_step "test keys" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
   STARTED_AT="$(run_node_script "date -u +%Y-%m-%dT%H:%M:%SZ")" || return 1

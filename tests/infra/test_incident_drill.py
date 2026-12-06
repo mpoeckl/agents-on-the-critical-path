@@ -58,7 +58,14 @@ run_node_script() {
 }
 run_node_tool() {
   test_log "node-tool $*"
-  printf '{"outcome":"ok"}\n'
+  case "$1 ${2:-}" in
+    "user_token_keys.sh create") printf '{"keys":"created","restarted":true,"ready":true}\n' ;;
+    "sample_commit.sh login") printf '{"action":"login","job":"complete","result":null}\n' ;;
+    "sample_commit.sh prepare")
+      printf '{"action":"prepare","job":"complete","result":{"outcome":"prepared","code":null}}\n'
+      ;;
+    *) printf '{"outcome":"ok"}\n' ;;
+  esac
 }
 bash() {
   if [[ "${1:-}" == *"/tier-a-test.sh" ]]; then
