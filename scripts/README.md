@@ -19,6 +19,13 @@ each deployment: the shared library requests a new OIDC token and signs in again
 passing the token only through a file in a private directory. Outside GitHub
 Actions the renewal does nothing.
 
+Commands run scripts on the Linux machines of the test environment, such as the
+node of a cloud site or the build machine, through Run Command. Run Command runs
+a script that has no interpreter line with `/bin/sh` and reports success
+whenever the script ran, so every script that a command generates for such a
+machine starts with `#!/usr/bin/env bash`, and a step decides by the result that
+its script prints, not by the state of the Run Command call.
+
 ## Azure operations command table
 
 | Command | Purpose | Changes Azure | Deadline (minutes) |
