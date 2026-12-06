@@ -67,7 +67,9 @@ making Azure changes. The adapter runs in resumable stages:
 Tier B selects `./azure-local-test` in the signed platform artefact. This
 layout combines the Azure Local configuration with the test namespace and
 the resources needed for the CPU model release. Production Azure Local sites
-select `./azure-local` and do not receive those test resources.
+select `./azure-local` and do not receive those test resources. Build a release
+containing the test layout before deploying the site; earlier platform
+artefacts contain only the cloud layout.
 
 In production, the operator configures SQL Server inside the Azure Local VM
 before workload releases are resumed. The Tier B command takes the operator's

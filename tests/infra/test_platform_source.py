@@ -265,6 +265,25 @@ def test_azure_local_test_sql_and_model_access(kustomize: str) -> None:
         )
 
 
+@pytest.mark.parametrize("site", ["azure-local", "azure-local-test"])
+def test_azure_local_shared_auth_delegator(kustomize: str, site: str) -> None:
+    resources = render(kustomize, PLATFORM / "sites" / site / "infrastructure")
+    binding = next(
+        item
+        for item in by_kind(resources, "ClusterRoleBinding")
+        if item["metadata"]["name"] == "critical-path-auth-delegator"
+    )
+    assert binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "ClusterRole",
+        "name": "system:auth-delegator",
+    }
+    assert binding["subjects"] == [
+        {"kind": "ServiceAccount", "name": unit, "namespace": unit}
+        for unit in ("decision-service", "tool-gateway", "connector-host")
+    ]
+
+
 @pytest.mark.parametrize(
     ("site", "namespaces"),
     [

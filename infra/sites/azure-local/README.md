@@ -109,7 +109,9 @@ artefact references, cosign public keys, namespaces, workspace and extension
 versions as parameters. `platformPath` defaults to `./azure-local`, selecting
 the production Azure Local layout in the signed platform artefact. The shared
 configuration also accepts `.` and `./azure-local-test`; the latter is for
-Tier B, not production sites.
+Tier B, not production sites. Before applying the new default to an existing
+site, build and select a release whose platform artefact contains the Azure
+Local layout. Earlier platform artefacts contain only the cloud layout.
 
 ## Secrets
 
