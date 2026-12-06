@@ -7,6 +7,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 NODE_SCRIPT = ROOT / "scripts/tier-a/tier_a_e2e.sh"
 AZURE_SCRIPT = ROOT / "scripts/azure-ops.d/tier-a-e2e.sh"
@@ -38,6 +40,7 @@ if "get cronjob" in " ".join(args):
             "template": {"spec": {"containers": [{
                 "name": "e2e", "env": [
                     {"name":"SITE_TEST_RUN","value":""},
+                    {"name":"TIER_A_E2E_MODE","value":"flow"},
                     {"name":"TIER_A_E2E_STARTED_AT","value":""},
                     {"name":"TIER_A_E2E_RECORD_ID","value":""}
                 ]
@@ -50,6 +53,12 @@ elif "logs" in " ".join(args):
     print(os.environ.get("K3S_LOGS", ""))
 elif "create -f -" in " ".join(args):
     print(sys.stdin.read(), file=Path(os.environ["K3S_JOB"]).open("w"))
+elif "get job tier-a-e2e-" in " ".join(args) and "-close" in " ".join(args):
+    if "-o" not in args and os.environ.get("K3S_JOB_EXISTS") == "true":
+        raise SystemExit(0)
+    if "-o" not in args:
+        raise SystemExit(1)
+    print(json.dumps({"status":{"conditions":[{"type":"Complete","status":"True"}]}}))
 elif "get job" in " ".join(args):
     if os.environ.get("K3S_JOB_EXISTS") == "true":
         raise SystemExit(0)
@@ -107,6 +116,7 @@ def test_node_runner_creates_job_with_run_settings_and_removes_it(tmp_path: Path
     settings = {item["name"]: item["value"] for item in container["env"]}
     assert settings == {
         "SITE_TEST_RUN": RUN,
+        "TIER_A_E2E_MODE": "flow",
         "TIER_A_E2E_STARTED_AT": "2026-12-04T11:00:00Z",
         "TIER_A_E2E_RECORD_ID": "sample-record:R-17",
     }
@@ -117,6 +127,60 @@ def test_node_runner_creates_job_with_run_settings_and_removes_it(tmp_path: Path
     commands = [json.loads(line) for line in calls.read_text().splitlines()]
     assert any("create" in command for command in commands)
     assert any("delete" in command for command in commands)
+
+
+def test_node_runner_close_creates_filters_and_deletes_cleanup_job(tmp_path: Path) -> None:
+    line = json.dumps({"run": RUN, "step": "cleanup", "outcome": "passed", "closedCases": 3})
+    environment, calls = _fake_node(
+        tmp_path,
+        "\n".join(
+            [
+                line,
+                json.dumps(
+                    {
+                        "run": RUN,
+                        "step": "cleanup",
+                        "outcome": "passed",
+                        "closedCases": 3,
+                        "response": "secret-canary",
+                    }
+                ),
+                json.dumps(
+                    {"run": "wrong", "step": "cleanup", "outcome": "passed", "closedCases": 9}
+                ),
+            ]
+        ),
+    )
+
+    result = _run(environment, "close", RUN)
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == json.loads(line)
+    job = json.loads(Path(environment["K3S_JOB"]).read_text())
+    assert job["metadata"]["name"] == f"tier-a-e2e-{RUN}-close"
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    settings = {item["name"]: item["value"] for item in container["env"]}
+    assert settings["SITE_TEST_RUN"] == RUN
+    assert settings["TIER_A_E2E_MODE"] == "close-open-cases"
+    commands = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert any("get cronjob tier-a-e2e" in " ".join(command) for command in commands)
+    assert any(
+        command[:5] == ["kubectl", "-n", "tier-a-tests", "delete", "job"]
+        and f"tier-a-e2e-{RUN}-close" in command
+        for command in commands
+    )
+    assert "secret-canary" not in result.stdout
+
+
+def test_node_runner_close_refuses_an_existing_cleanup_job(tmp_path: Path) -> None:
+    environment, calls = _fake_node(tmp_path)
+    environment["K3S_JOB_EXISTS"] = "true"
+
+    result = _run(environment, "close", RUN)
+
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["outcome"] == "exists"
+    assert not calls.read_text().count("get cronjob")
 
 
 def test_node_runner_filters_status_logs_and_caps_content(
@@ -244,6 +308,7 @@ def test_azure_runner_scopes_partner_access_and_bounds_protocol_waits() -> None:
         "test keys",
         "committer login",
         "sample record prepared",
+        "open test cases closed",
         "partner message submitted",
         "proposal on site",
         "approved",
@@ -447,4 +512,29 @@ site_node_result_ok "$pod" '.job == "complete"' || echo fifth-refused
     source = AZURE_SCRIPT.read_text(encoding="utf-8")
     for action in ("create)", "login", "prepare", "start", "commit"):
         assert action in source
-    assert source.count("site_node_result_ok") == 5
+    assert source.count("site_node_result_ok") == 6
+
+
+@pytest.mark.parametrize(
+    ("name", "close_call", "partner_call"),
+    [
+        ("tier-a-e2e.sh", 'run_node_tool tier_a_e2e.sh close "$RUN_ID"', "if ! partner_submission"),
+        ("tier-b-e2e.sh", 'run_tool tier_a_e2e.sh close "$RUN_ID"', "if ! submit_partner_message"),
+        ("link-loss-check.sh", 'node_tool tier_a_e2e.sh close "$RUN_ID"', "partner_submit\n"),
+        ("incident-drill.sh", 'run_node_tool tier_a_e2e.sh close "$RUN_ID"', "partner_submission;"),
+    ],
+)
+def test_commands_close_open_cases_before_partner_submission(
+    name: str, close_call: str, partner_call: str
+) -> None:
+    source = (ROOT / "scripts/azure-ops.d" / name).read_text(encoding="utf-8")
+    main = source.index("main() {")
+    close = source.index(close_call, main)
+    partner = source.index(partner_call, main)
+
+    assert close < partner
+    assert "open test cases closed" in source
+    if name in {"tier-a-e2e.sh", "incident-drill.sh"}:
+        assert 'site_node_result_ok "$node_result"' in source
+    else:
+        assert '.step == "cleanup"' in source

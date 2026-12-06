@@ -41,6 +41,8 @@ spec:
             env:
             - name: SITE_TEST_RUN
               value: ""
+            - name: TIER_A_E2E_MODE
+              value: flow
             - name: TIER_A_E2E_STARTED_AT
               value: ""
             - name: TIER_A_E2E_RECORD_ID

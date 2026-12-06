@@ -142,6 +142,13 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
             response = {"action": action, "run": run}
             if tool == "link_loss.sh" and action == "start":
                 response.update(outcome="started", phase=phase)
+            elif tool == "tier_a_e2e.sh" and action == "close":
+                response = {
+                    "run": run,
+                    "step": "cleanup",
+                    "outcome": "passed",
+                    "closedCases": 0,
+                }
             elif tool == "link_loss.sh" and action == "status":
                 line = {"run": run, "phase": phase, "step": "phase", "outcome": "passed"}
                 lines = [line]
@@ -1375,6 +1382,7 @@ bounded_call 40 cp_release_images abcdef0-1
 _STEP_NAMES = [
     "Tier A checks",
     "test keys",
+    "open test cases closed",
     "exchange reachable before",
     "intake paused",
     "partner message submitted",
@@ -1436,6 +1444,9 @@ node_script() { NODE_OUTPUT='{"removed":true}'; }
 node_tool() {
   local tool="$1" action="$2" phase="${4:-}" lines state=succeeded
   case "$tool:$action" in
+    tier_a_e2e.sh:close)
+      NODE_OUTPUT="$(jq -cn --arg run "$RUN_ID" \
+        '{run:$run,step:"cleanup",outcome:"passed",closedCases:0}')" ;;
     link_loss.sh:start)
       NODE_OUTPUT="$(jq -cn --arg run "$RUN_ID" --arg phase "$phase" \
         '{action:"start",run:$run,phase:$phase,outcome:"started"}')" ;;
@@ -1476,9 +1487,9 @@ main r123abc
     )
     rows = _step_rows(result.stdout)
     assert [row[0] for row in rows] == _STEP_NAMES
-    expected = ["passed"] * 15
+    expected = ["passed"] * 16
     if scenario == "hold-failed":
-        expected[10:] = ["failed"] + ["not run"] * 4
+        expected[11:] = ["failed"] + ["not run"] * 4
     assert [row[1] for row in rows] == expected
     assert all(
         duration == "-" if outcome == "not run" else re.fullmatch(r"\d+\.\d{2}m", duration)

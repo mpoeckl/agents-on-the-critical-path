@@ -28,6 +28,56 @@ if [[ ! "$run" =~ ^t[0-9a-f]{6}$ ]]; then
   exit 2
 fi
 
+filter_result_lines() {
+  python3 -c '
+import json
+import re
+import sys
+
+run = sys.argv[1]
+steps = {"proposal", "approved", "handed-off", "closed", "ledger", "cleanup", "summary"}
+for line in sys.stdin:
+    if len(line.encode("utf-8")) > 4096:
+        continue
+    try:
+        value = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(value, dict) or value.get("run") != run:
+        continue
+    if value.get("step") not in steps or value.get("outcome") not in {"passed", "failed"}:
+        continue
+    if set(value) - {
+        "run", "step", "outcome", "code", "decisionId", "handoffId", "passed", "failed",
+        "closedCases",
+    }:
+        continue
+    code = value.get("code")
+    if code is not None and (not isinstance(code, str) or not re.fullmatch(r"[a-z0-9-]{1,64}", code)):
+        continue
+    if "decisionId" in value and (
+        not isinstance(value["decisionId"], str)
+        or not re.fullmatch(r"dec-[0-9A-HJKMNP-TV-Z]{26}", value["decisionId"])
+    ):
+        continue
+    if "handoffId" in value and (
+        not isinstance(value["handoffId"], str)
+        or not re.fullmatch(r"ho-[0-9A-HJKMNP-TV-Z]{26}", value["handoffId"])
+    ):
+        continue
+    if value["step"] == "summary" and any(
+        type(value.get(key)) is not int or value[key] < 0 for key in ("passed", "failed")
+    ):
+        continue
+    if value["step"] == "cleanup":
+        if type(value.get("closedCases")) is not int or value["closedCases"] < 0:
+            continue
+    elif "closedCases" in value:
+        continue
+    print(json.dumps(value, separators=(",", ":"), sort_keys=True))
+' "$1"
+}
+
 if [ "$action" = start ]; then
   if [ "$#" -ne 4 ]; then
     printf '%s\n' '{"action":"start","outcome":"arguments"}'
@@ -89,13 +139,105 @@ json.dump(job, sys.stdout, separators=(",", ":"))
   exit 0
 fi
 
+if [ "$action" = close ]; then
+  [ "$#" -eq 2 ] || {
+    printf '%s\n' '{"action":"close","outcome":"arguments"}'
+    exit 2
+  }
+  job="tier-a-e2e-${run}-close"
+  if cp_kubectl -n tier-a-tests get job "$job" >/dev/null 2>&1; then
+    printf '%s\n' '{"action":"close","outcome":"exists"}'
+    exit 1
+  fi
+  cp_kubectl -n tier-a-tests get cronjob tier-a-e2e -o json 2>/dev/null |
+    python3 -c '
+import json
+import sys
+
+run = sys.argv[1]
+cronjob = json.load(sys.stdin)
+job = {
+    "apiVersion": "batch/v1",
+    "kind": "Job",
+    "metadata": {
+        "name": "tier-a-e2e-" + run + "-close",
+        "namespace": "tier-a-tests",
+        "labels": {"critical-path/test-run": run},
+    },
+    "spec": cronjob["spec"]["jobTemplate"]["spec"],
+}
+template = job["spec"]["template"]
+template.setdefault("metadata", {}).setdefault("labels", {})["critical-path/test-run"] = run
+container = next(item for item in template["spec"]["containers"] if item["name"] == "e2e")
+values = {item["name"]: item for item in container["env"]}
+values["SITE_TEST_RUN"]["value"] = run
+values["TIER_A_E2E_MODE"]["value"] = "close-open-cases"
+json.dump(job, sys.stdout, separators=(",", ":"))
+' "$run" 2>/dev/null |
+    cp_kubectl -n tier-a-tests create -f - >/dev/null 2>&1
+  delete_job() {
+    cp_kubectl -n tier-a-tests delete job "$job" --ignore-not-found >/dev/null 2>&1 || true
+  }
+  trap delete_job EXIT
+  SECONDS=0
+  printf 'start=%s\\n' "$SECONDS" >>"/tmp/tier-a-close-${run}.log"
+  deadline=$((SECONDS + 300))
+  state=""
+  while (( SECONDS < deadline )); do
+    remaining=$((deadline - SECONDS))
+    state="$(
+      timeout "$remaining" "${KUBECTL_COMMAND[@]}" -n tier-a-tests get job "$job" -o json \
+        2>/dev/null | python3 -c '
+import json
+import sys
+
+try:
+    value = json.load(sys.stdin)
+except (ValueError, TypeError):
+    raise SystemExit(1)
+conditions = value.get("status", {}).get("conditions", [])
+if any(item.get("type") == "Failed" and item.get("status") == "True" for item in conditions):
+    print("failed")
+elif any(item.get("type") == "Complete" and item.get("status") == "True" for item in conditions):
+    print("complete")
+' 2>/dev/null
+    )" || state=""
+    printf 'poll=%s remaining=%s state=%s\\n' "$SECONDS" "$remaining" "$state" \
+      >>"/tmp/tier-a-close-${run}.log"
+    case "$state" in
+      complete|failed) break ;;
+    esac
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    sleep "$((remaining < 2 ? remaining : 2))"
+  done
+  case "$state" in
+    complete|failed) ;;
+    *) exit 1 ;;
+  esac
+  pod="$(
+    cp_kubectl -n tier-a-tests get pods -l "job-name=${job}" \
+      -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true
+  )"
+  [ -n "$pod" ] || exit 1
+  result="$(
+    timeout 15 "${KUBECTL_COMMAND[@]}" -n tier-a-tests logs "$pod" -c e2e \
+      --limit-bytes=4096 2>/dev/null | filter_result_lines "$run"
+  )" || result=""
+  [ -n "$result" ] || exit 1
+  delete_job
+  trap - EXIT
+  printf '%s\n' "$result"
+  exit 0
+fi
+
 if [ "$action" = remove ]; then
   [ "$#" -eq 2 ] || {
     printf '%s\n' '{"action":"remove","outcome":"arguments"}'
     exit 2
   }
-  cp_kubectl -n tier-a-tests delete job "tier-a-e2e-${run}" --ignore-not-found \
-    >/dev/null 2>&1
+  cp_kubectl -n tier-a-tests delete job "tier-a-e2e-${run}" "tier-a-e2e-${run}-close" \
+    --ignore-not-found >/dev/null 2>&1
   printf '{"action":"remove","run":"%s","outcome":"removed"}\n' "$run"
   exit 0
 fi
@@ -108,45 +250,7 @@ if [ "$action" = status ] && [ "$#" -eq 2 ]; then
   )"
   [ -n "$pod" ] || exit 0
   cp_kubectl -n tier-a-tests logs "$pod" -c e2e --limit-bytes=4096 2>/dev/null |
-    python3 -c '
-import json
-import re
-import sys
-
-run = sys.argv[1]
-steps = {"proposal", "approved", "handed-off", "closed", "ledger", "summary"}
-for line in sys.stdin:
-    if len(line.encode("utf-8")) > 4096:
-        continue
-    try:
-        value = json.loads(line)
-    except ValueError:
-        continue
-    if not isinstance(value, dict) or value.get("run") != run:
-        continue
-    if value.get("step") not in steps or value.get("outcome") not in {"passed", "failed"}:
-        continue
-    if set(value) - {"run", "step", "outcome", "code", "decisionId", "handoffId", "passed", "failed"}:
-        continue
-    code = value.get("code")
-    if code is not None and (not isinstance(code, str) or not re.fullmatch(r"[a-z0-9-]{1,64}", code)):
-        continue
-    if "decisionId" in value and (
-        not isinstance(value["decisionId"], str)
-        or not re.fullmatch(r"dec-[0-9A-HJKMNP-TV-Z]{26}", value["decisionId"])
-    ):
-        continue
-    if "handoffId" in value and (
-        not isinstance(value["handoffId"], str)
-        or not re.fullmatch(r"ho-[0-9A-HJKMNP-TV-Z]{26}", value["handoffId"])
-    ):
-        continue
-    if value["step"] == "summary" and any(
-        type(value.get(key)) is not int or value[key] < 0 for key in ("passed", "failed")
-    ):
-        continue
-    print(json.dumps(value, separators=(",", ":"), sort_keys=True))
-' "$run"
+    filter_result_lines "$run"
   exit 0
 fi
 

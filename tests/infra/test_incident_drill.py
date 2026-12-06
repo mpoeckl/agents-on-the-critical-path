@@ -64,6 +64,9 @@ run_node_tool() {
     "sample_commit.sh prepare")
       printf '{"action":"prepare","job":"complete","result":{"outcome":"prepared","code":null}}\n'
       ;;
+    "tier_a_e2e.sh close")
+      printf '{"run":"%s","step":"cleanup","outcome":"passed","closedCases":0}\n' "$3"
+      ;;
     *) printf '{"outcome":"ok"}\n' ;;
   esac
 }
@@ -159,10 +162,18 @@ def test_azure_command_prints_the_drill_record_and_step_table(tmp_path: Path) ->
     assert f'"decisionId": "{DECISION}"' in result.stdout
     assert '"releaseRecordCount": 3' in result.stdout
     assert "ar-release-decision" in result.stdout
+    assert "| open test cases closed | passed |" in result.stdout
     assert "| assess duties | tabletop |" in result.stdout
     assert "| correct | tabletop |" in result.stdout
     assert "| reinstate: agent step on | passed |" in result.stdout
     assert _events(tmp_path).index("phase-reinstate") < _events(tmp_path).index("phase-close")
+    events = _events(tmp_path)
+    close = next(
+        index
+        for index, event in enumerate(events)
+        if event.startswith("node-tool tier_a_e2e.sh close")
+    )
+    assert close < events.index("partner-submission")
 
 
 @pytest.mark.parametrize(

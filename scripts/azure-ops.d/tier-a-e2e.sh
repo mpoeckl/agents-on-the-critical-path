@@ -474,6 +474,13 @@ main() {
     (.result.outcome == "prepared" or .result.outcome == "unchanged")' || return 1
   record_step "sample record prepared" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
+  begin_step "open test cases closed"
+  node_result="$(run_node_tool tier_a_e2e.sh close "$RUN_ID")" || node_result=''
+  site_node_result_ok "$node_result" \
+    '.step == "cleanup" and .outcome == "passed" and
+    (.closedCases | type == "number" and . >= 0)' || return 1
+  record_step "open test cases closed" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+
   FLOW_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   grant_partner_secret_access "$principal" "$KEY_VAULT_ID"
   RECORD_ID=sample-record:R-17
