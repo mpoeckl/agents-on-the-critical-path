@@ -776,8 +776,10 @@ site_sweep() {
   done <<<"$selected"
 
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  active_runs="$(jq -cn --argjson stacks "$stacks" \
-    '[$stacks[] | select(.name | startswith("cp-site-")) | .tags.run // empty]')"
+  # The stack list exceeds the size limit of a single command-line argument; jq reads it from
+  # standard input.
+  active_runs="$(jq -c '[.[] | select(.name | startswith("cp-site-")) | .tags.run // empty]' \
+    <<<"$stacks")"
   clusters="$(az connectedk8s list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   while IFS=$'\t' read -r run cluster; do
     [ -n "$run" ] || continue

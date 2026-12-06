@@ -50,7 +50,11 @@ case "$1 $2 $3" in
     ;;
   "stack group list")
     variable="AZ_STACKS_${resource_group//-/_}"
-    printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
+    if [ -n "${AZ_STACKS_FILE:-}" ]; then
+      cat "$AZ_STACKS_FILE"
+    else
+      printf '%s\\n' "${!variable:-${AZ_STACKS:-[]}}"
+    fi
     ;;
   "stack group delete") exit 0 ;;
   group\\ list\\ *) printf '%s\\n' "${AZ_GROUPS:-[]}" ;;
@@ -224,6 +228,38 @@ def test_status_lists_a_shared_group_once_and_skips_endpoint_interfaces(
     assert result.stdout.count("| leftover | Example/leftover |") == 1
     assert "networkInterfaces" not in result.stdout
     assert "\n\n## Site runs\n" in result.stdout
+
+
+def test_status_reads_stack_lists_larger_than_one_argument(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    env, _ = fake_az
+    group = f"/subscriptions/{GUID}/resourceGroups/rg-test/providers/Example"
+    managed = [{"id": f"{group}/managed/item-{index:05d}"} for index in range(3000)]
+    stacks = [
+        {
+            "name": "cp-platform",
+            "provisioningState": "succeeded",
+            "resources": managed,
+            "parameters": {"large": {"value": "x" * 150000}},
+            "tags": {"layer": "platform", "generation": "g351f93"},
+        }
+    ]
+    stacks_file = tmp_path / "stacks.json"
+    stacks_file.write_text(json.dumps(stacks), encoding="utf-8")
+    assert stacks_file.stat().st_size > 131072
+    env["AZ_STACKS_FILE"] = str(stacks_file)
+    env["AZ_RESOURCES"] = json.dumps(
+        [
+            {"id": managed[0]["id"], "name": "item-00000", "type": "Example/managed"},
+            {"id": f"{group}/leftover", "name": "leftover", "type": "Example/leftover"},
+        ]
+    )
+    result = run_azure("/azure status", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Argument list too long" not in result.stdout
+    assert result.stdout.count("| leftover | Example/leftover |") == 1
+    assert "item-00000" not in result.stdout
 
 
 def test_epoch_reads_the_time_formats_of_azure() -> None:

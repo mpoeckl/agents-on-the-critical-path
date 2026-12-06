@@ -8,7 +8,7 @@ age_filter="$CP_JQ_TIME"' def age: (.systemData.createdAt // .properties.created
 
 main() {
   cp_init
-  local group stacks rows clusters machines apim gateways_json resources managed site_stacks='[]'
+  local group stacks rows clusters machines apim gateways_json resources managed_file site_stacks='[]'
   local pipeline_found=false
   local -a groups=("$RG_PLATFORM" "$RG_CLOUD" "$RG_SITE")
   declare -A seen=()
@@ -81,10 +81,13 @@ main() {
     unmanaged_seen["$group"]=1
     stacks="$(az stack group list --resource-group "$group" -o json --only-show-errors)"
     resources="$(az resource list --resource-group "$group" -o json --only-show-errors)"
-    managed="$(jq -cn --argjson stacks "$stacks" \
-      '[$stacks[] | .resources[]?.id | ascii_downcase]')"
+    # The stack list exceeds the size limit of a single command-line argument, so the
+    # managed IDs reach jq through standard input and a file.
+    managed_file="$(mktemp)"
+    jq -c '[.[] | .resources[]?.id | ascii_downcase]' <<<"$stacks" >"$managed_file"
     # The network interface of a private endpoint that a stack manages goes with its endpoint.
-    rows="$(jq -r --argjson managed "$managed" '
+    rows="$(jq -r --slurpfile managed_list "$managed_file" '
+      $managed_list[0] as $managed |
       .[] as $resource |
       if (($resource.name | ascii_downcase) == "id-critical-path-github"
           or ($resource.name | ascii_downcase | startswith("id-critical-path-github/"))) then
@@ -100,6 +103,7 @@ main() {
       elif (($managed | index($resource.id | ascii_downcase)) == null) then
         [$resource.name, $resource.type] | @tsv
       else empty end' <<<"$resources")"
+    rm -f -- "$managed_file"
     while IFS= read -r row; do
       [ -z "$row" ] && continue
       if [ "$row" = "pipeline identity (not managed by a stack)" ]; then
