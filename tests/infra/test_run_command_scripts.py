@@ -12,8 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COMMANDS = ROOT / "scripts/azure-ops.d"
 SHEBANG = "#!/usr/bin/env bash"
 RESPONSE = (
-    '{"value":[{"code":"ProvisioningState/succeeded",'
-    '"message":"[stdout]\\nok\\n[stderr]\\n"}]}'
+    '{"value":[{"code":"ProvisioningState/succeeded","message":"[stdout]\\nok\\n[stderr]\\n"}]}'
 )
 
 
@@ -75,7 +74,7 @@ run_node_script "set -euo pipefail; printf 'ok\\n'"
 @pytest.mark.parametrize(
     ("command", "fragment"),
     [
-        ("link-loss-check.sh", "--scripts \"$(printf '#!/usr/bin/env bash\\n%s' \"$1\")\""),
+        ("link-loss-check.sh", '--scripts "$(printf \'#!/usr/bin/env bash\\n%s\' "$1")"'),
         ("tier-b-e2e.sh", "printf '#!/usr/bin/env bash\\nset -euo pipefail\\n"),
         ("telemetry-canary-check.sh", "printf '#!/usr/bin/env bash\\nset -- %q %q %q\\n'"),
     ],

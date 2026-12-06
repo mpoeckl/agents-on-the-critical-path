@@ -1,5 +1,7 @@
 """Offline tests for the Tier A sample committer deployment."""
 
+# ruff: noqa: S603, S607
+
 from __future__ import annotations
 
 import json

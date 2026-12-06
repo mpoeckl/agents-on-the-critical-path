@@ -61,9 +61,10 @@ uses fixed Azure Local resource names.
    the two-node instance, the writes to that account in the last day with
    the kind of caller, and the policy assignments that refer to storage or
    key-based access.
-3. `/azure tier-b-down <run>` removes the LocalBox resources, the host stack
-   and role assignments for the LocalBox principals, then disables the
-   temporary password secret. If the update of the secret is refused, it
+3. `/azure tier-b-down <run>` removes the LocalBox resources, then the host
+   stack, which deletes the host machine with its network and disks, then the
+   role assignments of the LocalBox principals, and disables the temporary
+   password secret. If the update of the secret is refused, it
    replaces the secret with a disabled random value. It lists role
    assignments without principal names, so it needs no directory access. Its
    deadline is 60 minutes.

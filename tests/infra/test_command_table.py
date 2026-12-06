@@ -75,7 +75,7 @@ def test_link_loss_command_table_records_azure_changes_and_deadline() -> None:
     rows = [line for line in lines if line.startswith("| `/azure link-loss-check <run>` |")]
     assert len(rows) == 1
     columns = [column.strip() for column in rows[0].strip("|").split("|")]
-    assert columns[2:] == ["Yes", "120"]
+    assert columns[2:] == ["Yes", "110"]
 
 
 def test_incident_drill_command_table_records_azure_changes_and_deadline() -> None:

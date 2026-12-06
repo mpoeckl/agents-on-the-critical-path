@@ -735,14 +735,23 @@ tier_b_site_stop_proxy() {
   done
   if tier_b_site_proxy_group_running "$pid"; then
     kill -KILL -- "-$pid" >/dev/null 2>&1 || true
+    deadline=$((SECONDS + 20))
   fi
-  while tier_b_site_proxy_group_running "$pid"; do
+  while tier_b_site_proxy_group_running "$pid" && (( SECONDS < deadline )); do
     /bin/sleep 0.1
   done
+  if tier_b_site_proxy_group_running "$pid"; then
+    echo "The cluster-connect proxy did not stop."
+    TIER_B_SITE_PROXY_PID=""
+    return 0
+  fi
   wait "$pid" >/dev/null 2>&1 || true
-  while tier_b_site_proxy_group_exists "$pid"; do
+  while tier_b_site_proxy_group_exists "$pid" && (( SECONDS < deadline )); do
     /bin/sleep 0.1
   done
+  if tier_b_site_proxy_group_exists "$pid"; then
+    echo "The cluster-connect proxy did not stop."
+  fi
   TIER_B_SITE_PROXY_PID=""
 }
 
