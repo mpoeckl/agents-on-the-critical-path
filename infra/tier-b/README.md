@@ -49,6 +49,11 @@ uses fixed Azure Local resource names.
    The nested build then takes about five to six hours.
 2. `/azure tier-b-status <run>` reports the allowlisted progress and state
    fields without exposing logs or credentials. Its deadline is 15 minutes.
+   It also lists the power operations of the host VM from the activity log
+   of the last two days, with the kind of caller but never its name, the
+   auto-shutdown schedules in the resource group and the policy assignments
+   whose names refer to shutting down machines, because the nested build
+   stops when the host is deallocated.
 3. `/azure tier-b-down <run>` removes the LocalBox resources, the host stack
    and role assignments for the LocalBox principals, then disables the
    temporary password secret. Its deadline is 60 minutes.

@@ -122,6 +122,65 @@ tier_b_group_deployment_row() {
   ' <<<"$deployment"
 }
 
+# Prints the power operations of the host VM from the activity log of the last two days: time,
+# operation, status and the kind of caller, never a caller's name or address.
+tier_b_power_rows() {
+  local vm_id="$1" events
+  [ -n "$vm_id" ] || return 0
+  events="$(az monitor activity-log list --resource-id "$vm_id" --offset 2d --max-events 1000 \
+    -o json --only-show-errors 2>/dev/null || echo '[]')"
+  jq -r '
+    [ (if type == "array" then .[] else empty end)
+      | select((.operationName.value // "") |
+          test("/virtualMachines/(deallocate|powerOff|start|restart)/action$"; "i"))
+      | select((.status.value // "") | test("^(Succeeded|Failed)$")) ]
+    | sort_by(.eventTimestamp // "") | .[-10:][]
+    | [ ((.eventTimestamp // "") | sub("\\.[0-9]+"; "") | sub("T"; " ") | sub("(Z|\\+00:00)$"; "")),
+        ((.operationName.value // "") | split("/") | .[-2]),
+        (.status.value // ""),
+        ((.caller // "") |
+          if test("@") then "user"
+          elif test("^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$") then "application"
+          elif test("^[A-Za-z][A-Za-z0-9.]{0,59}$") then .
+          else "unknown" end) ]
+    | @tsv
+  ' <<<"$events" 2>/dev/null || true
+}
+
+# Prints the auto-shutdown schedules of virtual machines in the resource group: name, status,
+# daily time, time zone and target machine.
+tier_b_schedule_rows() {
+  local resources="$1" id schedule
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    schedule="$(az resource show --ids "$id" -o json --only-show-errors 2>/dev/null)" || continue
+    jq -r '
+      [ (.name // "unknown"), (.properties.status // "unknown"),
+        (.properties.dailyRecurrence.time // "unknown"), (.properties.timeZoneId // "unknown"),
+        ((.properties.targetResourceId // "") | split("/") | .[-1]) ] | @tsv
+    ' <<<"$schedule" 2>/dev/null || true
+  done < <(jq -r '.[] | select((.type // "" | ascii_downcase) == "microsoft.devtestlab/schedules")
+    | .id // empty' <<<"$resources" 2>/dev/null)
+}
+
+# Prints the policy assignments that apply to the resource group and whose names refer to
+# shutting down, stopping or deallocating machines.
+tier_b_shutdown_policy_rows() {
+  local assignments
+  assignments="$(az policy assignment list --resource-group "$RG_SITE" \
+    --disable-scope-strict-match -o json --only-show-errors 2>/dev/null || echo '[]')"
+  jq -r '
+    (if type == "array" then .[] else empty end)
+    | ((.displayName // .name // "") | tostring) as $name
+    | select($name | test("shut ?down|dealloc|auto.?stop|power.?off|stop.*(vm|virtual|machine)"; "i"))
+    | [ (if ($name | test("^[A-Za-z0-9 ._()/,:-]{1,120}$")) then $name else "(name withheld)" end),
+        (.enforcementMode // "Default"),
+        ((.scope // "") | if test("/managementGroups/"; "i") then "management group"
+          elif test("/resourceGroups/"; "i") then "resource group" else "subscription" end) ]
+    | @tsv
+  ' <<<"$assignments" 2>/dev/null || true
+}
+
 main() {
   [ "$#" -eq 1 ] || {
     echo "Usage: /azure tier-b-status <run>"
@@ -171,6 +230,18 @@ main() {
   cp_section "Tier B run"
   printf '%s\t%s\t%s\t%s\n' "$TIER_B_STACK" "$age" "$vm_name" "$power" |
     cp_table "Stack" "Age" "Host VM" "Power state"
+  local vm_id power_rows schedule_rows policy_rows
+  vm_id="$(jq -r --arg name "$vm_name" '.[] | select((.type // "" | ascii_downcase) ==
+    "microsoft.compute/virtualmachines" and .name == $name) | .id // empty' <<<"$resources" |
+    head -n 1)"
+  power_rows="$(tier_b_power_rows "$vm_id")"
+  schedule_rows="$(tier_b_schedule_rows "$resources")"
+  policy_rows="$(tier_b_shutdown_policy_rows)"
+  cp_section "Host power events"
+  printf '%s\n' "$power_rows" | cp_table "Time (UTC)" "Operation" "Status" "Caller"
+  printf '%s\n' "$schedule_rows" |
+    cp_table "Auto-shutdown schedule" "Status" "Daily time" "Time zone" "Machine"
+  printf '%s\n' "$policy_rows" | cp_table "Shutdown policy assignment" "Enforcement" "Scope"
   local site_stack="cp-tierb-site-${run}" site_cluster="aks-tb${run#r}"
   local site_state site_connection site_releases_suspended site_flux
   site_state="$(cp_stack_state "$site_stack" "$RG_SITE" 2>/dev/null || echo unknown)"

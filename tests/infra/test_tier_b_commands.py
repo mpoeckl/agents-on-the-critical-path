@@ -51,6 +51,8 @@ def _environment(
     stack_create_fail: bool = False,
     group_deployments: dict[str, dict[str, Any]] | None = None,
     vault_template_deployment: bool = True,
+    activity: list[dict[str, Any]] | None = None,
+    policy_assignments: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     az = tmp_path / "az"
     az.write_text(
@@ -235,6 +237,10 @@ elif args[:3] == ["role", "assignment", "list"]:
     print(os.environ["AZ_ROLE_ASSIGNMENTS"])
 elif args[:3] == ["role", "assignment", "delete"]:
     pass
+elif args[:3] == ["monitor", "activity-log", "list"]:
+    print(os.environ["AZ_ACTIVITY"])
+elif args[:3] == ["policy", "assignment", "list"]:
+    print(os.environ["AZ_POLICY_ASSIGNMENTS"])
 else:
     print("{}")
 """,
@@ -295,6 +301,8 @@ else:
             }
         ),
         "AZ_VM_SIZE": "Standard_E32s_v6",
+        "AZ_ACTIVITY": json.dumps(activity or []),
+        "AZ_POLICY_ASSIGNMENTS": json.dumps(policy_assignments or []),
         "AZ_DELETE_FAIL_ID": "",
         "AZ_RUN": RUN,
         "AZURE_RESOURCE_GROUP": "rg",
@@ -753,6 +761,99 @@ def test_tier_b_status_reports_localbox_resource_group_deployments(tmp_path: Pat
     assert "localcluster-deploy" in result.stdout
     assert "secret-canary" not in result.stdout
     assert result.stdout.rstrip().endswith("failed")
+
+
+def test_tier_b_status_reports_host_power_events(tmp_path: Path) -> None:
+    vm_id = (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/"
+        f"virtualMachines/tierb-{RUN}"
+    )
+    schedule_name = f"shutdown-computevm-tierb-{RUN}"
+    resources = [
+        _resource("Microsoft.Compute/virtualMachines", f"tierb-{RUN}", vm_id),
+        _resource(
+            "Microsoft.DevTestLab/schedules",
+            schedule_name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.DevTestLab/schedules/{schedule_name}",
+            properties={
+                "status": "Enabled",
+                "dailyRecurrence": {"time": "0100"},
+                "timeZoneId": "W. Europe Standard Time",
+                "targetResourceId": vm_id,
+            },
+        ),
+    ]
+    deallocate = "Microsoft.Compute/virtualMachines/deallocate/action"
+    application = "0f0e0d0c-0b0a-0908-0706-050403020100"
+    activity = [
+        {
+            "eventTimestamp": "2026-12-06T00:00:12.5Z",
+            "operationName": {"value": deallocate},
+            "status": {"value": "Succeeded"},
+            "caller": application,
+        },
+        {
+            "eventTimestamp": "2026-12-06T00:00:01Z",
+            "operationName": {"value": deallocate},
+            "status": {"value": "Started"},
+            "caller": application,
+        },
+        {
+            "eventTimestamp": "2026-12-05T22:10:00Z",
+            "operationName": {"value": "Microsoft.Compute/virtualMachines/start/action"},
+            "status": {"value": "Succeeded"},
+            "caller": "person-canary@example.com",
+        },
+        {
+            "eventTimestamp": "2026-12-05T22:20:00Z",
+            "operationName": {"value": "Microsoft.Compute/virtualMachines/write"},
+            "status": {"value": "Succeeded"},
+            "caller": "person-canary@example.com",
+        },
+    ]
+    policies = [
+        {
+            "displayName": "Configure virtual machines to shut down daily",
+            "enforcementMode": "Default",
+            "scope": "/providers/Microsoft.Management/managementGroups/mg",
+        },
+        {
+            "displayName": "Require a tag on resources",
+            "enforcementMode": "Default",
+            "scope": "/subscriptions/sub",
+        },
+    ]
+    env = _environment(
+        tmp_path,
+        resources=resources,
+        stack_state="Succeeded",
+        power="PowerState/deallocated",
+        activity=activity,
+        policy_assignments=policies,
+    )
+    result = _run(f"tier-b-status {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| 2026-12-06 00:00:12 | deallocate | Succeeded | application |" in result.stdout
+    assert "| 2026-12-05 22:10:00 | start | Succeeded | user |" in result.stdout
+    assert result.stdout.count("| deallocate |") == 1
+    assert "person-canary" not in result.stdout
+    assert application not in result.stdout
+    assert (
+        f"| {schedule_name} | Enabled | 0100 | W. Europe Standard Time | tierb-{RUN} |"
+        in result.stdout
+    )
+    assert (
+        "| Configure virtual machines to shut down daily | Default | management group |"
+        in result.stdout
+    )
+    assert "Require a tag" not in result.stdout
+    assert result.stdout.rstrip().endswith("failed")
+    assert not _has_mutation(_calls(env))
+    activity_calls = [
+        call for call in _calls(env) if call[:3] == ["monitor", "activity-log", "list"]
+    ]
+    assert activity_calls
+    assert activity_calls[0][activity_calls[0].index("--resource-id") + 1] == vm_id
 
 
 def _resource(
