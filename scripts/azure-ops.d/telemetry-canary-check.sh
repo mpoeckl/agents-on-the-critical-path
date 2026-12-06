@@ -233,6 +233,20 @@ telemetry_prom_query() {
     -o json --only-show-errors
 }
 
+telemetry_named_query() {
+  local name="$1" error
+  shift
+  error="$(mktemp)"
+  chmod 600 "$error"
+  if "$@" 2>"$error"; then
+    rm -f "$error"
+    return 0
+  fi
+  printf '%s query: failed (%s)\n' "$name" "$(cat "$error")" >&2
+  rm -f "$error"
+  return 1
+}
+
 telemetry_controls_arrived() {
   local query response prom id table count index names metric_count span_count log_count arrived
   local error metric label selector
@@ -352,14 +366,14 @@ telemetry_wait_controls() {
 
 telemetry_canary_scan() {
   local query response count
-  query="union isfuzzy=true withsource=SourceTable
+  query="union withsource=SourceTable isfuzzy=true
   OTelLogs, OTelSpans, OTelEvents, OTelResources, ContainerLogV2,
   ContainerAppConsoleLogs, ContainerAppConsoleLogs_CL, ContainerAppSystemLogs,
   ContainerAppSystemLogs_CL, AppTraces, AppRequests, AppDependencies, AppExceptions, AppMetrics
 | where TimeGenerated >= datetime(${TELEMETRY_SCAN_START})
 | where tostring(pack_all()) contains '${TELEMETRY_TOKEN}'
 | summarize Matches = count()"
-  response="$(telemetry_workspace_query "$query")" || return 1
+  response="$(telemetry_named_query "workspace scan" telemetry_workspace_query "$query")" || return 1
   count="$(jq -r '[.tables[]?.rows[]? | .[0] | numbers] | add // 0' <<<"$response")" ||
     return 1
   telemetry_add_result "canary in logs and traces" "$count" "$([ "$count" -eq 0 ] && echo Passed || echo Failed)"
@@ -374,8 +388,11 @@ telemetry_metric_scan() {
   # instance as Prometheus target labels:
   # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-opentelemetry-best-practices
   # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-metrics-overview
-  names="$(telemetry_prom_query "/api/v1/label/__name__/values?start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" || return 1
-  jq -e '.status == "success" and (.data | type == "array")' <<<"$names" >/dev/null || return 1
+  names="$(telemetry_named_query "metric names" telemetry_prom_query "/api/v1/label/__name__/values?start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" || return 1
+  jq -e '.status == "success" and (.data | type == "array")' <<<"$names" >/dev/null 2>&1 || {
+    echo "metric names query: failed (InvalidResponse)" >&2
+    return 1
+  }
   allowed_keys="$(jq -c '[.attributes | keys[] | ., gsub("\\."; "_")] | unique' "$TELEMETRY_NAMES")"
   local allowed_metric_names
   allowed_metric_names="$(jq -c '
@@ -391,8 +408,12 @@ telemetry_metric_scan() {
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     encoded="$(jq -rn --arg name "$name" '"{__name__=" + ($name | @json) + "}" | @uri')"
-    series="$(telemetry_prom_query "/api/v1/series?match%5B%5D=${encoded}&start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" ||
+    series="$(telemetry_named_query "metric series" telemetry_prom_query "/api/v1/series?match%5B%5D=${encoded}&start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" ||
       return 1
+    jq -e '.status == "success" and (.data | type == "array")' <<<"$series" >/dev/null 2>&1 || {
+      echo "metric series query: failed (InvalidResponse)" >&2
+      return 1
+    }
     jq -e --arg token "$TELEMETRY_TOKEN" \
       --argjson allowed_metrics "$allowed_metric_names" \
       --argjson allowed "$allowed_keys" '
@@ -424,10 +445,10 @@ telemetry_metric_scan() {
 
 telemetry_field_scan() {
   local query response scan
-  query="union isfuzzy=true withsource=SourceTable OTelSpans, OTelLogs, OTelEvents, OTelResources
+  query="union withsource=SourceTable isfuzzy=true OTelSpans, OTelLogs, OTelEvents, OTelResources
 | where TimeGenerated >= datetime(${TELEMETRY_START})
 | project SourceTable, Row = pack_all()"
-  response="$(telemetry_workspace_query "$query")" || return 1
+  response="$(telemetry_named_query "workspace scan" telemetry_workspace_query "$query")" || return 1
   scan="$(CANARY_ALLOWLIST="$TELEMETRY_NAMES" python3 -c '
 import json
 import os

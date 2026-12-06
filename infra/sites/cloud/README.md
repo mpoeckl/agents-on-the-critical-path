@@ -89,12 +89,16 @@ references for [OTelSpans](https://learn.microsoft.com/en-us/azure/azure-monitor
 [OTelEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelevents)
 and [OTelResources](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelresources).
 
-Prometheus controls select `cp.count` or `cp.count_total` from the metric
-names returned by Azure Monitor, then query
-`{__name__="<selected name>", "cp.run_id"="<run-id>"}`. The quotes around
-`cp.run_id` are required for dotted label names. The scan queries each metric
-name with an exact `__name__` matcher and accepts each allowlisted metric's
-original name and its `_total`, `_sum`, `_count` and `_bucket` forms. The
+Prometheus controls select `cp.count`, `cp.count_total`, `cp_count` or
+`cp_count_total` from the metric names returned by Azure Monitor, then query
+each name with either `cp.run_id` or `cp_run_id` as the run ID label. The
+quotes around `cp.run_id` are required for dotted label names. When controls
+do not arrive, the check reports the status and last failure code of the
+workspace, metric names and metric series queries, and up to 20 metric names
+starting with `cp`, without query error messages or series values. The scan
+queries each metric name with an exact `__name__` matcher and accepts each
+allowlisted metric and attribute name in its original or underscore form,
+including the metric `_total`, `_sum`, `_count` and `_bucket` forms. The
 [OpenTelemetry PromQL guidance](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-opentelemetry-best-practices)
 queries counters by their original names and histograms through their
 `_sum`, `_count` and `_bucket` series. It also shows

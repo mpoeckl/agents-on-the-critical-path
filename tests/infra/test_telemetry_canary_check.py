@@ -183,7 +183,12 @@ def _environment(
             elif args[:2] == ["rest", "--method"] and args[2] == "get":
                 url = args[args.index("--url") + 1]
                 if "/label/__name__/values" in url:
-                    if os.environ.get("QUERY_FAILURE") == "names":
+                    state["names_queries"] = state.get("names_queries", 0) + 1
+                    state_path.write_text(json.dumps(state))
+                    if os.environ.get("QUERY_FAILURE") == "names" or (
+                        os.environ.get("QUERY_FAILURE") == "scan_names"
+                        and state["names_queries"] > 1
+                    ):
                         raise SystemExit("ERROR: (Forbidden) private query details")
                     names = json.loads(os.environ["PROM_NAMES"])
                     if os.environ.get("UNKNOWN_METRIC") == "1":
@@ -195,6 +200,8 @@ def _environment(
                     label = "cp_run_id" if '"cp_run_id"="' in query else "cp.run_id"
                     is_control = f'"{label}"="' in query
                     if is_control and os.environ.get("QUERY_FAILURE") == "series":
+                        raise SystemExit("ERROR: (TooManyRequests) private query details")
+                    if not is_control and os.environ.get("QUERY_FAILURE") == "scan_series":
                         raise SystemExit("ERROR: (TooManyRequests) private query details")
                     if (
                         is_control
@@ -238,9 +245,14 @@ def _environment(
             elif args[:2] == ["rest", "--method"] and args[2] == "post":
                 body_arg = args[args.index("--body") + 1]
                 query = json.loads(Path(body_arg[1:]).read_text())["query"]
+                if not query.startswith("union withsource=SourceTable isfuzzy=true"):
+                    raise SystemExit("ERROR: (BadQuery) private query details")
+                if (
+                    "RunId in (" not in query
+                    and os.environ.get("QUERY_FAILURE") == "scan_workspace"
+                ):
+                    raise SystemExit("ERROR: (BadRequest) private query details")
                 if "RunId in (" in query:
-                    if not query.startswith("union withsource=SourceTable isfuzzy=true"):
-                        raise SystemExit("ERROR: (BadQuery) private query details")
                     if os.environ.get("QUERY_FAILURE") == "workspace":
                         raise SystemExit("ERROR: (BadRequest) private query details")
                     state["control_polls"] = state.get("control_polls", 0) + 1
@@ -514,6 +526,25 @@ def test_query_failure_reports_code_and_preserves_other_counts(
     assert result.returncode == 1
     assert message in result.stdout
     assert f"site library control | {counts} | Failed" in result.stdout
+    assert "private query details" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("scan_workspace", "workspace scan query: failed (BadRequest)"),
+        ("scan_names", "metric names query: failed (Forbidden)"),
+        ("scan_series", "metric series query: failed (TooManyRequests)"),
+    ],
+)
+def test_scan_query_failure_reports_code_without_message(
+    tmp_path: Path, failure: str, message: str
+) -> None:
+    environment = _environment(tmp_path)
+    environment["QUERY_FAILURE"] = failure
+    result = _run(environment, RUN)
+    assert result.returncode == 1
+    assert message in result.stdout
     assert "private query details" not in result.stdout + result.stderr
 
 
