@@ -45,8 +45,23 @@ if [ "$usage_error" -ne 0 ]; then
   exit 2
 fi
 
-export HOME=/root
-export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+export HOME="${HOME:-/root}"
+case "${CP_KUBECTL:-k3s kubectl}" in
+  "k3s kubectl") KUBECTL_COMMAND=(k3s kubectl) ;;
+  kubectl) KUBECTL_COMMAND=(kubectl) ;;
+  *) printf '%s\n' '{"action":"invalid","job":"failed","result":null}'; exit 2 ;;
+esac
+export KUBECONFIG="${CP_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
+if [ ! -r "$KUBECONFIG" ]; then
+  printf '%s\n' '{"action":"invalid","job":"failed","result":null}'
+  exit 2
+fi
+CP_WORK_DIR="${CP_WORK_DIR:-$PWD}"
+if ! mkdir -p -- "$CP_WORK_DIR" || ! chmod 700 -- "$CP_WORK_DIR"; then
+  printf '%s\n' '{"action":"invalid","job":"failed","result":null}'
+  exit 2
+fi
+cp_kubectl() { "${KUBECTL_COMMAND[@]}" "$@"; }
 work=""
 created_jobs=()
 cleanup_login_secrets=0
@@ -60,20 +75,22 @@ finish() {
   for job in "${created_jobs[@]}"; do
     namespace=tier-a-tests
     [ "$job" != "tier-a-committer-provisioning-${run}" ] || namespace=local-data
-    k3s kubectl -n "$namespace" delete job "$job" --ignore-not-found >/dev/null 2>&1
+    cp_kubectl -n "$namespace" delete job "$job" --ignore-not-found >/dev/null 2>&1
   done
   if [ "$cleanup_login_secrets" -eq 1 ]; then
-    k3s kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
+    cp_kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
       >/dev/null 2>&1
-    k3s kubectl -n tier-a-tests delete secret tier-a-sample-committer --ignore-not-found \
+    cp_kubectl -n tier-a-tests delete secret tier-a-sample-committer --ignore-not-found \
       >/dev/null 2>&1
   fi
-  [ -z "$work" ] || rm -rf "$work"
+  [ -z "$work" ] || rm -rf -- "$work"
   emit_result
   exit "$exit_code"
 }
 trap finish EXIT
-work="$(mktemp -d)"
+work="$CP_WORK_DIR/sample-commit-${run}"
+mkdir -p -- "$work"
+chmod 700 -- "$work"
 
 new_password() {
   python3 - "$1" 2>/dev/null <<'PY'
@@ -101,7 +118,7 @@ wait_for_job() {
   local namespace="$1" job="$2" timeout="$3" started="$SECONDS" status
   while (( SECONDS - started < timeout )); do
     status="$(
-      k3s kubectl -n "$namespace" get job "$job" -o json 2>/dev/null |
+      cp_kubectl -n "$namespace" get job "$job" -o json 2>/dev/null |
         python3 -c '
 import json
 import sys
@@ -134,17 +151,17 @@ else:
 replace_secret() {
   local namespace="$1"
   local file_key=password
-  k3s kubectl -n "$namespace" create secret generic tier-a-sample-committer \
+  cp_kubectl -n "$namespace" create secret generic tier-a-sample-committer \
     --from-file="$file_key=$work/password" --dry-run=client -o yaml 2>/dev/null |
-    k3s kubectl -n "$namespace" apply -f - >/dev/null 2>&1
-  k3s kubectl -n "$namespace" label secret tier-a-sample-committer \
+    cp_kubectl -n "$namespace" apply -f - >/dev/null 2>&1
+  cp_kubectl -n "$namespace" label secret tier-a-sample-committer \
     critical-path/test-only=true --overwrite >/dev/null 2>&1
 }
 
 if [ "$action" = remove ]; then
-  k3s kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
+  cp_kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
     >/dev/null 2>&1
-  k3s kubectl -n tier-a-tests delete secret tier-a-sample-committer --ignore-not-found \
+  cp_kubectl -n tier-a-tests delete secret tier-a-sample-committer --ignore-not-found \
     >/dev/null 2>&1
   for job in \
     "tier-a-committer-provisioning-${run}" \
@@ -152,7 +169,7 @@ if [ "$action" = remove ]; then
     "sample-commit-${run}-commit"; do
     namespace=tier-a-tests
     [ "$job" != "tier-a-committer-provisioning-${run}" ] || namespace=local-data
-    k3s kubectl -n "$namespace" delete job "$job" --ignore-not-found >/dev/null 2>&1
+    cp_kubectl -n "$namespace" delete job "$job" --ignore-not-found >/dev/null 2>&1
   done
   job_state=removed
   exit 0
@@ -165,12 +182,12 @@ if [ "$action" = login ]; then
   replace_secret tier-a-tests
   job_name="tier-a-committer-provisioning-${run}"
   created_jobs+=("$job_name")
-  k3s kubectl -n local-data create job --from=cronjob/tier-a-committer-provisioning \
+  cp_kubectl -n local-data create job --from=cronjob/tier-a-committer-provisioning \
     "$job_name" >/dev/null 2>&1
   if ! wait_for_job local-data "$job_name" 600; then
     exit 1
   fi
-  k3s kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
+  cp_kubectl -n local-data delete secret tier-a-sample-committer --ignore-not-found \
     >/dev/null 2>&1
   cleanup_login_secrets=0
   job_state=complete
@@ -179,7 +196,7 @@ fi
 
 job_name="sample-commit-${run}-${action}"
 created_jobs+=("$job_name")
-k3s kubectl -n tier-a-tests get cronjob sample-commit -o json \
+cp_kubectl -n tier-a-tests get cronjob sample-commit -o json \
   >"$work/cronjob.json" 2>/dev/null
 python3 - "$work/cronjob.json" "$work/job.json" "$job_name" "$action" "$run" \
   "$decision_id" "$handoff_id" 2>/dev/null <<'PY'
@@ -213,14 +230,14 @@ environment["SAMPLE_COMMIT_HANDOFF_ID"]["value"] = handoff_id
 with open(target, "w", encoding="utf-8") as file:
     json.dump(job, file, separators=(",", ":"))
 PY
-k3s kubectl -n tier-a-tests create -f "$work/job.json" >/dev/null 2>&1
+cp_kubectl -n tier-a-tests create -f "$work/job.json" >/dev/null 2>&1
 
 wait_status=0
 wait_for_job tier-a-tests "$job_name" 300 || wait_status=$?
-pod_name="$(k3s kubectl -n tier-a-tests get pods -l "job-name=$job_name" \
+pod_name="$(cp_kubectl -n tier-a-tests get pods -l "job-name=$job_name" \
   -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
 if [ -n "$pod_name" ]; then
-  runner_line="$(k3s kubectl -n tier-a-tests logs "$pod_name" -c sample-commit \
+  runner_line="$(cp_kubectl -n tier-a-tests logs "$pod_name" -c sample-commit \
     2>/dev/null || true)"
 fi
 if [ "$wait_status" -eq 0 ]; then

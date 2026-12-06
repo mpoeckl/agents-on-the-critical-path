@@ -42,6 +42,9 @@ def rendered() -> dict[str, list[dict[str, Any]]]:
     return {
         "tier-a-tests": _render(kustomize, TIER_A),
         "local-data": _render(kustomize, LOCAL_DATA),
+        "local-data-external": _render(
+            kustomize, ROOT / "deploy/overlays/cloud/local-data-external"
+        ),
     }
 
 
@@ -179,6 +182,73 @@ def test_committer_provisioning_is_single_unit_and_fits_local_data_quota(
         assert total <= _quantities(quota[f"{resource}.{quota_key}"])
 
 
+def test_external_local_data_includes_test_committer_provisioning(
+    rendered: dict[str, list[dict[str, Any]]],
+) -> None:
+    resources = rendered["local-data-external"]
+    job = _cronjob(resources, "tier-a-committer-provisioning")
+    assert job["metadata"]["namespace"] == "local-data"
+    assert job["spec"]["suspend"] is True
+    pod = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    _security(pod)
+    assert {container["image"] for container in pod["initContainers"] + pod["containers"]} == {
+        "${SITE_REGISTRY}/decision-service"
+    }
+    main = next(
+        container for container in pod["containers"] if container["name"] == "provision-committer"
+    )
+    environment = {entry["name"]: entry for entry in main["env"]}
+    assert environment["PROVISIONING_ADMIN_CONNECTION_STRING"]["valueFrom"]["secretKeyRef"] == {
+        "name": "sql-admin",
+        "key": "connection-string",
+    }
+    assert environment["SSL_CERT_FILE"]["value"] == "/var/run/trust/ca-bundle.pem"
+    volumes = {volume["name"]: volume for volume in pod["volumes"]}
+    assert volumes["sql-tls"]["secret"]["secretName"] == "sql-tls"
+    assert volumes["committer-password"]["secret"]["secretName"] == "tier-a-sample-committer"
+    specification = next(
+        item
+        for item in resources
+        if item["kind"] == "ConfigMap"
+        and item["metadata"]["name"] == "tier-a-committer-provisioning-spec"
+    )
+    document = json.loads(specification["data"]["tier-a-committer.json"])
+    assert document["units"][0]["principal"]["login"] == "tier-a-committer"
+    assert document["units"][0]["principal"]["passwordFile"] == (
+        "/var/run/secrets/committer/password"
+    )
+
+
+def test_azure_local_test_admits_committer_provisioning() -> None:
+    policy_path = ROOT / "deploy/platform/sites/azure-local-test/policies"
+    if not policy_path.is_dir():
+        pytest.skip("The Azure Local test layout is supplied by its platform change.")
+    kustomize = require_tool("kustomize")
+    policies = _render(kustomize, policy_path)
+    policy = next(
+        item
+        for item in policies
+        if item["kind"] == "NetworkPolicy"
+        and item["metadata"]
+        == {"name": "allow-committer-provisioning-egress", "namespace": "local-data"}
+    )
+    cronjob = _cronjob(
+        _render(kustomize, ROOT / "deploy/overlays/cloud/local-data-external"),
+        "tier-a-committer-provisioning",
+    )
+    labels = cronjob["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["labels"]
+    selector = {"app.kubernetes.io/name": "tier-a-committer-provisioning"}
+    assert labels["app.kubernetes.io/name"] == selector["app.kubernetes.io/name"]
+    assert policy["spec"]["podSelector"]["matchLabels"] == selector
+    assert policy["spec"]["policyTypes"] == ["Egress"]
+    assert policy["spec"]["egress"] == [
+        {
+            "to": [{"ipBlock": {"cidr": "${SITE_SQL_SERVER_PREFIX}"}}],
+            "ports": [{"protocol": "TCP", "port": 1433}],
+        }
+    ]
+
+
 def test_only_test_overlays_contain_committer_resources(
     rendered: dict[str, list[dict[str, Any]]],
 ) -> None:
@@ -217,6 +287,7 @@ def _fake_k3s(directory: Path) -> tuple[Path, Path, Path]:
     executable.write_text(
         """#!/usr/bin/env bash
 set -euo pipefail
+printf 'HOME=%s\\n' "$HOME" >>"$K3S_LOG"
 printf '%s\\n' "$*" >>"$K3S_LOG"
 case "$*" in
   *"get cronjob sample-commit"*)
@@ -257,6 +328,9 @@ esac
 """
     )
     executable.chmod(0o755)
+    kubectl = binary_directory / "kubectl"
+    kubectl.write_text('#!/usr/bin/env bash\nexec k3s kubectl "$@"\n', encoding="utf-8")
+    kubectl.chmod(0o755)
     return binary_directory, log, capture
 
 
@@ -268,6 +342,8 @@ def _run_script(
     *arguments: str,
     fail_wait: bool = False,
 ) -> subprocess.CompletedProcess[str]:
+    kubeconfig = directory / "runner.kubeconfig"
+    kubeconfig.write_text("test\n", encoding="utf-8")
     environment = {
         **os.environ,
         "PATH": f"{binary_directory}:{os.environ['PATH']}",
@@ -275,6 +351,9 @@ def _run_script(
         "K3S_CAPTURE": str(capture),
         "K3S_FAIL_WAIT": "1" if fail_wait else "0",
         "TMPDIR": str(directory),
+        "HOME": str(directory / "runner-home"),
+        "CP_KUBECONFIG": str(kubeconfig),
+        "CP_WORK_DIR": str(directory / "work"),
     }
     return subprocess.run(  # noqa: S603, S607
         ["bash", str(SCRIPT), *arguments],  # noqa: S607
@@ -342,6 +421,7 @@ def test_sample_commit_script_renders_job_arguments_and_collects_result(
         assert environment["SAMPLE_COMMIT_DECISION_ID"] == decision_id
         assert environment["SAMPLE_COMMIT_HANDOFF_ID"] == handoff_id
         assert "create -f" in log.read_text(encoding="utf-8")
+        assert f"HOME={directory / 'runner-home'}" in log.read_text(encoding="utf-8")
 
 
 def test_sample_commit_script_login_replaces_and_cleans_secrets() -> None:
@@ -393,4 +473,6 @@ def test_sample_commit_script_cleans_a_failed_job() -> None:
         calls = log.read_text(encoding="utf-8")
         assert "get job sample-commit-t1a2b3c-prepare -o json" in calls
         assert "delete job sample-commit-t1a2b3c-prepare" in calls
-        assert not any(path.is_dir() for path in directory.iterdir() if path.name != "bin")
+        assert (directory / "work").is_dir()
+        assert (directory / "work").stat().st_mode & 0o777 == 0o700
+        assert not list((directory / "work").iterdir())

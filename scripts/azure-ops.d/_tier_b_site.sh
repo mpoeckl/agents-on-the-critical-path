@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared implementation for the nested Azure Local site commands.
 # shellcheck shell=bash
+# shellcheck source=scripts/azure-ops.d/_tier_b.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b.sh"
 
 # shellcheck disable=SC2034
@@ -692,14 +693,126 @@ tier_b_site_cleanup_import_disk() {
 }
 
 tier_b_site_start_proxy() {
-  local kubeconfig="$1" log="$2"
-  az connectedk8s proxy --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+  local kubeconfig="$1" log="$2" pgid=""
+  setsid az connectedk8s proxy --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     --file "$kubeconfig" --only-show-errors >"$log" 2>&1 &
   TIER_B_SITE_PROXY_PID=$!
   export TIER_B_SITE_PROXY_PID
+  for _ in {1..20}; do
+    pgid="$(ps -o pgid= -p "$TIER_B_SITE_PROXY_PID" | tr -d '[:space:]' || true)"
+    [ "$pgid" = "$TIER_B_SITE_PROXY_PID" ] && return 0
+    kill -0 "$TIER_B_SITE_PROXY_PID" 2>/dev/null || break
+    /bin/sleep 0.05
+  done
+  echo "The Tier B cluster-connect proxy could not start in its own process group."
+  kill "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
+  wait "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
+  TIER_B_SITE_PROXY_PID=""
+  return 1
 }
 
 tier_b_site_proxy_ready() {
   local kubeconfig="$1"
   KUBECONFIG="$kubeconfig" kubectl get --raw=/readyz >/dev/null 2>&1
+}
+
+tier_b_site_proxy_group_exists() {
+  ps -eo pgid=,stat= | awk -v group="$1" '$1 == group { found=1 } END { exit !found }'
+}
+
+tier_b_site_proxy_group_running() {
+  ps -eo pgid=,stat= |
+    awk -v group="$1" '$1 == group && $2 !~ /^Z/ { found=1 } END { exit !found }'
+}
+
+tier_b_site_stop_proxy() {
+  local pid="${TIER_B_SITE_PROXY_PID:-}" deadline
+  [ -n "$pid" ] || return 0
+  kill -TERM -- "-$pid" >/dev/null 2>&1 || true
+  deadline=$((SECONDS + 10))
+  while tier_b_site_proxy_group_running "$pid" && (( SECONDS < deadline )); do
+    /bin/sleep 0.1
+  done
+  if tier_b_site_proxy_group_running "$pid"; then
+    kill -KILL -- "-$pid" >/dev/null 2>&1 || true
+  fi
+  while tier_b_site_proxy_group_running "$pid"; do
+    /bin/sleep 0.1
+  done
+  wait "$pid" >/dev/null 2>&1 || true
+  while tier_b_site_proxy_group_exists "$pid"; do
+    /bin/sleep 0.1
+  done
+  TIER_B_SITE_PROXY_PID=""
+}
+
+tier_b_site_renew_proxy() {
+  local kubeconfig="$1" log="$2" started age
+  if [ -n "${TIER_B_SITE_PROXY_PID:-}" ]; then
+    started="${TIER_B_SITE_PROXY_STARTED_AT:-$SECONDS}"
+    age=$((SECONDS - started))
+    if kill -0 "$TIER_B_SITE_PROXY_PID" 2>/dev/null &&
+      (( age < 2400 )) && tier_b_site_proxy_ready "$kubeconfig"; then
+      TIER_B_SITE_PROXY_LAST_CHECKED_AT=$SECONDS
+      return 0
+    fi
+    tier_b_site_stop_proxy
+  fi
+  cp_keep_signed_in
+  tier_b_site_start_proxy "$kubeconfig" "$log" || return 1
+  TIER_B_SITE_PROXY_STARTED_AT=$SECONDS
+  cp_wait "cluster-connect proxy" 120 tier_b_site_proxy_ready "$kubeconfig" || return 1
+  # shellcheck disable=SC2034
+  TIER_B_SITE_PROXY_LAST_CHECKED_AT=$SECONDS
+}
+
+tier_b_site_any_cloud_site_configured() {
+  local stacks names name configured
+  stacks="$(az stack group list --resource-group "$RG_SITE" -o json \
+    --only-show-errors 2>/dev/null)" || return 2
+  jq -e 'type == "array"' <<<"$stacks" >/dev/null || return 2
+  names="$(jq -r '.[] | .name | select(type == "string" and startswith("cp-site-"))' \
+    <<<"$stacks")" || return 2
+  [ -n "$names" ] || return 1
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    configured="$(cp_stack_output "$name" "$RG_SITE" clusterConfigurationApplied)" || return 2
+    if jq -e 'if . == true or . == "true" then true else false end' \
+      <<<"$configured" >/dev/null; then
+      return 0
+    fi
+  done <<<"$names"
+  return 1
+}
+
+tier_b_site_test_configuration_compliant() {
+  local configuration
+  configuration="$(az k8s-configuration flux show --cluster-name "$TIER_B_SITE_CLUSTER" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters \
+    --name release-tier-a-tests -o json --only-show-errors 2>/dev/null)" || return 1
+  jq -e '(.complianceState // .properties.complianceState // "") == "Compliant"' \
+    <<<"$configuration" >/dev/null
+}
+
+tier_b_site_set_extra_namespace_variables() {
+  local variables="$1" parameters="$2" root="$3" key_vault_id="$4" current remaining
+  current="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters -o json --only-show-errors 2>/dev/null)" || return 1
+  jq -e --argjson variables "$variables" --arg vault "$key_vault_id" \
+    --arg secret "tierb-${CP_RUN_ID}-sql" '
+    (if has("parameters") then .parameters else . end)
+    | .extraNamespaceVariables = {value: $variables}
+    | .sqlAdminPassword = {
+        reference: {keyVault: {id: $vault}, secretName: $secret}
+      }
+    | {parameters: .}
+  ' <<<"$current" >"$parameters" || return 1
+  chmod 600 "$parameters"
+  CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
+    "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
+  remaining="$(cp_remaining)"
+  if (( remaining > 1 )); then
+    cp_wait "Tier B test Flux configuration" "$remaining" tier_b_site_stack_finished || return 1
+    tier_b_site_stack_succeeded || return 1
+  fi
 }

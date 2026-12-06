@@ -11,6 +11,20 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/tier-a/ledger_verification.sh"
 
 
+def _runner_settings(tmp_path: Path) -> dict[str, str]:
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text('#!/usr/bin/env bash\nexec k3s kubectl "$@"\n', encoding="utf-8")
+    kubectl.chmod(0o755)
+    kubeconfig = tmp_path / "runner.kubeconfig"
+    kubeconfig.write_text("test\n", encoding="utf-8")
+    return {
+        "CP_KUBECONFIG": str(kubeconfig),
+        "CP_WORK_DIR": str(tmp_path / "work"),
+        "HOME": str(tmp_path / "runner-home"),
+        "HOME_LOG": str(tmp_path / "home-used"),
+    }
+
+
 @pytest.mark.parametrize(
     ("condition", "expected", "exit_code"),
     [("Complete", "complete", 0), ("Failed", "failed", 1), ("", "timeout", 1)],
@@ -22,6 +36,7 @@ def test_job_result_and_cleanup(
     fake.write_text(
         """#!/usr/bin/env bash
 echo "$*" >>"$FAKE_CALLS"
+printf '%s\\n' "$HOME" >>"$HOME_LOG"
 case " $* " in
   *" get jobs "*) echo '{"items":[]}' ;;
   *" create job "*) echo '{"metadata":{"name":"ledger-verification-test1"}}' ;;
@@ -44,6 +59,7 @@ esac
     result = subprocess.run(  # noqa: S603
         ["/bin/bash", str(SCRIPT), "test1"],
         env=os.environ
+        | _runner_settings(tmp_path)
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "BASH_ENV": str(bash_env),
@@ -57,6 +73,7 @@ esac
     )
     assert result.returncode == exit_code
     assert result.stderr == ""
+    assert (tmp_path / "home-used").read_text().splitlines()[-1] == str(tmp_path / "runner-home")
     assert len(result.stdout.splitlines()) == 1
     assert json.loads(result.stdout) == {
         "job": expected,
@@ -99,6 +116,7 @@ esac
     result = subprocess.run(  # noqa: S603
         ["/bin/bash", str(SCRIPT), "test1"],
         env=os.environ
+        | _runner_settings(tmp_path)
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "FAKE_CALLS": str(calls),
@@ -147,6 +165,7 @@ esac
     result = subprocess.run(  # noqa: S603
         ["/bin/bash", str(SCRIPT), "test1"],
         env=os.environ
+        | _runner_settings(tmp_path)
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "BASH_ENV": str(bash_env),

@@ -1,0 +1,535 @@
+"""Precondition tests for the Tier B end-to-end command."""
+
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/azure-ops.d/tier-b-e2e.sh"
+RUN = "r1a2b3c"
+
+
+@pytest.fixture
+def environment(tmp_path: Path) -> dict[str, str]:
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    (fakebin / "timeout").write_text(
+        """#!/usr/bin/env bash
+if [[ "$*" == *"tier-b-status.sh"* ]]; then
+  if [[ "${FAIL_PRECONDITION:-}" == host ]]; then echo deploying; else echo deployed; fi
+  exit 0
+fi
+exec /usr/bin/timeout "$@"
+""",
+        encoding="utf-8",
+    )
+    (fakebin / "timeout").chmod(0o755)
+    (fakebin / "az").write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+fail = os.environ.get("FAIL_PRECONDITION", "")
+def option(name, default=""):
+    return args[args.index(name) + 1] if name in args else default
+def emit(value):
+    print(value if isinstance(value, str) else json.dumps(value))
+
+if args[:2] == ["account", "show"]:
+    emit("subscription")
+elif args[:3] == ["stack", "group", "show"]:
+    name, query = option("--name"), option("--query")
+    if query == "provisioningState":
+        value = "Failed" if fail == name.removeprefix("cp-") else "Succeeded"
+        if fail == "site" and name.startswith("cp-tierb-site-"): value = "Failed"
+        if fail == "platform" and name == "cp-platform": value = "Failed"
+        if fail == "cloud" and name == "cp-cloud": value = "Failed"
+        emit(value)
+    elif query == "parameters.configureCluster.value":
+        emit("false" if fail == "unconfigured" else "true")
+    elif query == "parameters.releasesSuspended.value":
+        emit("true" if fail == "suspended" else "false")
+    elif query == "tags.generation":
+        emit("generation-1")
+    elif query and query.startswith("outputs."):
+        key = query.removeprefix("outputs.").removesuffix(".value")
+        values = {
+            "clusterConfigurationApplied": fail != "unconfigured",
+            "platformVnetId": "/subscriptions/sub/resourceGroups/rg-test/vnet",
+            "resolverInboundIp": "10.40.0.4",
+            "keyVaultId": "/subscriptions/sub/resourceGroups/rg-test/vaults/test",
+            "logAnalyticsWorkspaceId": "/subscriptions/sub/resourceGroups/rg-test/workspaces/logs",
+            "keyVaultName": "test-vault",
+            "privateEndpointPrefix": "10.40.0.0/24",
+            "serviceBusHost": "bus.servicebus.windows.net",
+            "queueIds": {"queue": "/subscriptions/sub/queues/test"},
+            "registryLoginServer": "registry.azurecr.io",
+            "registryDataHost": "registry.data.azurecr.io",
+            "pullTokenName": "pull-token",
+            "buildMachineName": "buildmachine",
+            "buildIdentityPrincipalId": "11111111-2222-4333-8444-555555555555",
+        }
+        print(json.dumps(values[key]))
+    else:
+        emit({"tags": {"createdAt": "2026-12-01T00:00:00Z"}})
+elif args[:3] == ["stack", "group", "list"]:
+    if fail == "site-list-error": raise SystemExit(1)
+    emit([{"name": "cp-site-r0a0b0c"}] if fail == "other-site" else [])
+elif args[:2] == ["group", "show"]:
+    emit({"cpAzureLocalProviderObjectId": "11111111-2222-4333-8444-555555555555",
+          "cpKubernetesRuntimeObjectId": "66666666-7777-4888-8999-aaaaaaaaaaaa"})
+elif args[:2] == ["connectedk8s", "show"]:
+    emit("Connected")
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    compliance = "NonCompliant" if fail == "flux" else "Compliant"
+    emit([{"name": "platform", "complianceState": compliance}])
+else:
+    emit({})
+""",
+        encoding="utf-8",
+    )
+    (fakebin / "az").chmod(0o755)
+    return os.environ | {
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "westeurope",
+    }
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("host", "must report deployed"),
+        ("site", "site stack must have succeeded"),
+        ("unconfigured", "must have its release configuration"),
+        ("suspended", "releases must be resumed"),
+        ("platform", "platform stack must have succeeded"),
+        ("cloud", "cloud-zone stack must have succeeded"),
+        ("flux", "Flux configuration must be Compliant"),
+        ("other-site", "queues are shared"),
+        ("site-list-error", "release configurations could not be checked"),
+    ],
+)
+def test_refuses_unmet_preconditions(
+    environment: dict[str, str],
+    failure: str,
+    message: str,
+) -> None:
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment | {"FAIL_PRECONDITION": failure},
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert message in result.stdout
+    assert result.stderr == ""
+
+
+def _full_environment(
+    environment: dict[str, str],
+    tmp_path: Path,
+    *,
+    fail_submission: bool = False,
+    fail_flow: bool = False,
+    stall_flow: bool = False,
+    fail_test_configuration: str = "",
+    submission_failures: int = 0,
+    sleep_advance: int = 600,
+) -> tuple[dict[str, str], Path]:
+    fakebin = Path(environment["PATH"].split(":")[0])
+    state_file = tmp_path / "e2e-state.json"
+    state_file.write_text(
+        '{"updates":[],"assignments":[],"build_running":false,"proxy_stopped":false,'
+        '"e2e_created":false,"test_run":"","submission_attempts":0}',
+        encoding="utf-8",
+    )
+    (fakebin / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (fakebin / "sleep").chmod(0o755)
+    bash_env = tmp_path / "bash-env"
+    bash_env.write_text(
+        f"sleep() {{ SECONDS=$((SECONDS + {sleep_advance})); }}\n", encoding="utf-8"
+    )
+    (fakebin / "kubectl").write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+state_file = Path(os.environ["FAKE_STATE"])
+state = json.loads(state_file.read_text())
+def save():
+    state_file.write_text(json.dumps(state))
+def emit(value):
+    print(value if isinstance(value, str) else json.dumps(value))
+
+if "get --raw=/readyz" in " ".join(args):
+    pass
+elif "get cronjob tier-a-e2e" in " ".join(args):
+    emit({"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[
+        {"name":"e2e","env":[
+            {"name":"SITE_TEST_RUN","value":""},
+            {"name":"TIER_A_E2E_STARTED_AT","value":""},
+            {"name":"TIER_A_E2E_RECORD_ID","value":""}
+        ]}
+    ]}}}}}})
+elif "get cronjob sample-commit" in " ".join(args):
+    emit({"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[
+        {"name":"sample-commit","env":[
+            {"name":"SAMPLE_COMMIT_RUN","value":""},
+            {"name":"SAMPLE_COMMIT_DECISION_ID","value":""},
+            {"name":"SAMPLE_COMMIT_HANDOFF_ID","value":""}
+        ]}
+    ]}}}}}})
+elif "get jobs" in " ".join(args):
+    emit({"items":[]})
+elif "get job tier-a-e2e-" in " ".join(args) and not state["e2e_created"]:
+    raise SystemExit(1)
+elif "get job ledger-verification-" in " ".join(args) and "jsonpath" in " ".join(args):
+    print("Complete")
+elif "get job" in " ".join(args):
+    emit({"status":{"succeeded":1}})
+elif "get pods" in " ".join(args):
+    emit("e2e-pod" if "tier-a-e2e-" in " ".join(args) else "fake-pod")
+elif "logs" in " ".join(args) and "-c e2e" in " ".join(args):
+    run = state["test_run"]
+    if os.environ.get("FAIL_FLOW") == "1":
+        print(json.dumps({"run":run,"step":"proposal","outcome":"failed","code":"failed"}))
+    elif os.environ.get("STALL_FLOW") == "1":
+        events = [
+            {"run":run,"step":"proposal","outcome":"passed",
+             "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"approved","outcome":"passed",
+             "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"handed-off","outcome":"passed",
+             "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS",
+             "handoffId":"ho-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"closed","outcome":"passed"},
+            {"run":run,"step":"summary","outcome":"passed","passed":1,"failed":0},
+        ]
+        for event in events: print(json.dumps(event))
+    else:
+        events = [
+            {"run":run,"step":"proposal","outcome":"passed",
+             "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"approved","outcome":"passed",
+             "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"handed-off","outcome":"passed",
+             "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS",
+             "handoffId":"ho-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"closed","outcome":"passed"},
+            {"run":run,"step":"ledger","outcome":"passed"},
+            {"run":run,"step":"summary","outcome":"passed","passed":1,"failed":0},
+        ]
+        for event in events: print(json.dumps(event))
+elif "logs" in " ".join(args) and "ledger-verification" in " ".join(args):
+    emit({"verification":"ledger","passed":True,"records":1,"chains":1,
+          "digests":1,"failureCodes":[]})
+elif "logs" in " ".join(args):
+    emit({"run":"t000000","step":"sample-commit","outcome":"prepared","code":None})
+elif "create job" in " ".join(args) and "--from=cronjob" in " ".join(args):
+    if "--dry-run=client" in " ".join(args):
+        emit({"metadata":{"name":"ledger-verification-t000000"},"spec":{}})
+elif "create -f" in " ".join(args):
+    content = sys.stdin.read()
+    if "tier-a-e2e-" in content:
+        job = json.loads(content)
+        state["e2e_created"] = True
+        state["test_run"] = job["metadata"]["labels"]["critical-path/test-run"]
+        save()
+elif "create secret generic" in " ".join(args):
+    print("apiVersion: v1")
+elif "label --local" in " ".join(args):
+    sys.stdout.write(sys.stdin.read())
+elif "apply -f -" in " ".join(args):
+    sys.stdin.read()
+""",
+        encoding="utf-8",
+    )
+    (fakebin / "kubectl").chmod(0o755)
+    kubeconfig = tmp_path / "proxy.kubeconfig"
+    az_path = fakebin / "az"
+    az_path.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+state_file = Path(os.environ["FAKE_STATE"])
+state = json.loads(state_file.read_text())
+def save():
+    state_file.write_text(json.dumps(state))
+def option(name, default=""):
+    return args[args.index(name) + 1] if name in args else default
+def emit(value):
+    print(value if isinstance(value, str) else json.dumps(value))
+
+if args[:2] == ["account", "show"]:
+    emit("subscription")
+elif args[:3] == ["stack", "group", "show"]:
+    query = option("--query")
+    if query == "provisioningState": emit("Succeeded")
+    elif query == "tags.generation": emit("generation-1")
+    elif query == "parameters.configureCluster.value": emit("true")
+    elif query == "parameters.releasesSuspended.value": emit("false")
+    elif query == "parameters":
+        emit({"extraNamespaceVariables":{"value":{}},
+              "sqlAdminPassword":{"value":None},
+              "releasesSuspended":{"value":False}})
+    elif query and query.startswith("outputs."):
+        key = query.removeprefix("outputs.").removesuffix(".value")
+        values = {
+            "clusterConfigurationApplied":True,
+            "platformVnetId":"/subscriptions/sub/resourceGroups/rg-test/vnet",
+            "resolverInboundIp":"10.40.0.4",
+            "keyVaultId":"/subscriptions/sub/resourceGroups/rg-test/vaults/test",
+            "logAnalyticsWorkspaceId":"/subscriptions/sub/resourceGroups/rg-test/workspaces/logs",
+            "keyVaultName":"test-vault","privateEndpointPrefix":"10.40.0.0/24",
+            "serviceBusHost":"bus.servicebus.windows.net","queueIds":{"queue":"/subscriptions/sub/queues/test"},
+            "registryLoginServer":"registry.azurecr.io","registryDataHost":"registry.data.azurecr.io",
+            "pullTokenName":"pull-token","buildMachineName":"buildmachine",
+            "buildIdentityPrincipalId":"11111111-2222-4333-8444-555555555555",
+            "partnerGatewayHost":"partner.example.org"
+        }
+        print(json.dumps(values[key]))
+    else: emit({"tags":{"createdAt":"2026-12-01T00:00:00Z"}})
+elif args[:3] == ["stack", "group", "list"]:
+    emit([])
+elif args[:3] == ["stack", "group", "create"]:
+    filename = option("--parameters").removeprefix("@")
+    parameters = json.loads(Path(filename).read_text())["parameters"]
+    state["updates"].append({
+        "variables":parameters["extraNamespaceVariables"]["value"],
+        "password":parameters["sqlAdminPassword"]
+    })
+    save()
+elif args[:2] == ["group", "show"]:
+    emit({"cpAzureLocalProviderObjectId":"11111111-2222-4333-8444-555555555555",
+          "cpKubernetesRuntimeObjectId":"66666666-7777-4888-8999-aaaaaaaaaaaa"})
+elif args[:2] == ["connectedk8s", "show"]:
+    emit("Connected")
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    emit([{"name":"platform","complianceState":"Compliant"},
+          {"name":"release-tier-a-tests","complianceState":"Compliant"}])
+elif args[:3] == ["k8s-configuration", "flux", "show"]:
+    state = os.environ.get("FAIL_TEST_CONFIGURATION", "")
+    if state:
+        emit({"complianceState":state,"statuses":[{"statusConditions":[
+            {"type":"Ready","reason":"VerificationFailed","message":"secret-canary"}
+        ]}]})
+    else:
+        emit({"complianceState":"Compliant"})
+elif args[:2] == ["connectedk8s", "proxy"]:
+    Path(option("--file")).write_text("apiVersion: v1\\n", encoding="utf-8")
+    state["proxy_started"] = True
+    save()
+    def stop(signum, frame):
+        state.update(json.loads(state_file.read_text()))
+        state["proxy_stopped"] = True
+        save()
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    while True: time.sleep(1)
+elif args[:2] == ["vm", "get-instance-view"]:
+    emit("PowerState/running" if state["build_running"] else "PowerState/deallocated")
+elif args[:2] == ["vm", "start"]:
+    state["build_running"] = True
+    save()
+elif args[:2] == ["vm", "deallocate"]:
+    state["build_running"] = False
+    save()
+elif args[:3] == ["role", "assignment", "create"]:
+    state["assignments"].append(option("--scope"))
+    save()
+    emit({"id":"/roleAssignments/temporary"})
+elif args[:3] == ["role", "assignment", "delete"]:
+    state["assignments"].clear()
+    save()
+elif args[:3] == ["vm", "run-command", "invoke"]:
+    if option("--command-id") == "RunShellScript":
+        state["submission_attempts"] += 1
+        save()
+        failures = int(os.environ.get("SUBMISSION_FAILURES", "0"))
+        status = 500 if os.environ.get("FAIL_SUBMISSION") == "1" or (
+            state["submission_attempts"] <= failures
+        ) else 202
+        body = json.dumps({"httpStatus":status,"messageId":"m1","status":"accepted"})
+        emit({"value":[{"code":"ProvisioningState/succeeded",
+          "message":"[stdout]\\n"+body+"\\n[stderr]\\n"}]})
+    else:
+        emit({"value":[{"code":"ProvisioningState/succeeded",
+          "message":"[stdout]\\n\\n[stderr]\\n"}]})
+elif args[:2] == ["resource", "list"]:
+    emit([])
+else:
+    emit({})
+""",
+        encoding="utf-8",
+    )
+    az_path.chmod(0o755)
+    kubeconfig.write_text("test\n", encoding="utf-8")
+    return (
+        environment
+        | {
+            "CP_KUBECTL": "kubectl",
+            "CP_KUBECONFIG": str(kubeconfig),
+            "CP_WORK_DIR": str(tmp_path / "work"),
+            "FAKE_STATE": str(state_file),
+            "AZ_LOG": str(tmp_path / "az.log"),
+            "FAKE_KUBECTL": str(fakebin / "kubectl"),
+            "BASH_FUNC_kubectl%%": '() { "$FAKE_KUBECTL" "$@"; }',
+            "FAIL_SUBMISSION": "1" if fail_submission else "0",
+            "FAIL_FLOW": "1" if fail_flow else "0",
+            "STALL_FLOW": "1" if stall_flow else "0",
+            "FAIL_TEST_CONFIGURATION": fail_test_configuration,
+            "SUBMISSION_FAILURES": str(submission_failures),
+            "BASH_ENV": str(bash_env),
+        },
+        state_file,
+    )
+
+
+@pytest.mark.parametrize("failure", ["submission", "flow"])
+def test_cleanup_after_submission_or_flow_failure(
+    environment: dict[str, str], tmp_path: Path, failure: str
+) -> None:
+    configured, state_file = _full_environment(
+        environment,
+        tmp_path,
+        fail_submission=failure == "submission",
+        fail_flow=failure == "flow",
+    )
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["updates"][0]["variables"]["tier-a-tests"]["SITE_TEST_RUN"].startswith("t")
+    assert state["updates"][-1]["variables"] == {}
+    assert state["updates"][-1]["password"]["reference"]["secretName"] == f"tierb-{RUN}-sql"
+    assert state["assignments"] == []
+    assert state["build_running"] is False
+    assert state["proxy_started"] is True
+    assert state["proxy_stopped"] is True
+    assert "secret" not in result.stdout.lower()
+    assert "PRIVATE KEY" not in result.stdout
+    assert "sample-report" not in result.stdout
+
+
+def test_success_prints_content_free_step_table(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    configured, state_file = _full_environment(environment, tmp_path)
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout
+    for step in (
+        "test release",
+        "test keys",
+        "committer login",
+        "sample record prepared",
+        "partner message submitted",
+        "proposal on site",
+        "approved",
+        "handed off",
+        "committed",
+        "closed and reconciled",
+        "ledger verification run",
+        "latest verification read",
+    ):
+        assert step in result.stdout
+    assert result.stdout.count("passed") >= 12
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["updates"][-1]["variables"] == {}
+    assert state["assignments"] == []
+    assert state["build_running"] is False
+    assert state["proxy_stopped"] is True
+    assert "PRIVATE KEY" not in result.stdout
+    assert "sample-report" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"), [("NonCompliant", "noncompliant"), ("Failed", "failed")]
+)
+def test_terminal_test_release_state_reports_only_state_and_reason(
+    environment: dict[str, str], tmp_path: Path, state: str, expected: str
+) -> None:
+    configured, state_file = _full_environment(environment, tmp_path, fail_test_configuration=state)
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert f"Tier B test configuration: {expected} (reason: VerificationFailed)" in result.stdout
+    assert "secret-canary" not in result.stdout
+    current = json.loads(state_file.read_text(encoding="utf-8"))
+    assert current["updates"][-1]["variables"] == {}
+    assert "complianceState" not in result.stdout
+
+
+def test_stalled_flow_stops_with_release_cleanup_reserve(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    configured, state_file = _full_environment(
+        environment,
+        tmp_path,
+        stall_flow=True,
+        submission_failures=1,
+        sleep_advance=300,
+    )
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "The flow stopped to reserve time for test release removal." in result.stdout
+    current = json.loads(state_file.read_text(encoding="utf-8"))
+    assert current["updates"][-1]["variables"] == {}
+    assert current["assignments"] == []
+    assert current["build_running"] is False
+    assert current["proxy_stopped"] is True

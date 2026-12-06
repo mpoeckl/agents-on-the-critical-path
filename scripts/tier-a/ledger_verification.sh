@@ -1,14 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export HOME=/root
+export HOME="${HOME:-/root}"
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"$PATH"
-export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-
 if [[ $# != 1 || ! "$1" =~ ^[a-z0-9]{1,20}$ ]]; then
   printf '%s\n' '{"job":"failed","result":null}'
   exit 1
 fi
+case "${CP_KUBECTL:-k3s kubectl}" in
+  "k3s kubectl") KUBECTL_COMMAND=(k3s kubectl) ;;
+  kubectl) KUBECTL_COMMAND=(kubectl) ;;
+  *) printf '%s\n' '{"job":"failed","result":null}'; exit 2 ;;
+esac
+export KUBECONFIG="${CP_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
+if [ ! -r "$KUBECONFIG" ]; then
+  printf '%s\n' '{"job":"failed","result":null}'
+  exit 2
+fi
+CP_WORK_DIR="${CP_WORK_DIR:-$PWD}"
+if ! mkdir -p -- "$CP_WORK_DIR" || ! chmod 700 -- "$CP_WORK_DIR"; then
+  printf '%s\n' '{"job":"failed","result":null}'
+  exit 2
+fi
+cp_kubectl_timeout() {
+  local duration="$1"
+  shift
+  timeout "$duration" bash -c '"$@"' -- "${KUBECTL_COMMAND[@]}" "$@"
+}
 
 deadline=$((SECONDS + 300))
 while :; do
@@ -18,7 +36,7 @@ while :; do
     exit 1
   fi
   (( remaining > 5 )) && remaining=5
-  jobs="$(timeout "${remaining}s" k3s kubectl -n decision-service get jobs -o json \
+  jobs="$(cp_kubectl_timeout "${remaining}s" -n decision-service get jobs -o json \
     2>/dev/null)" || {
     if (( SECONDS >= deadline )); then
       printf '%s\n' '{"job":"busy","result":null}'
@@ -58,7 +76,7 @@ done
 
 name="ledger-verification-$1"
 owner="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
-template="$(timeout 30s k3s kubectl -n decision-service create job "$name" \
+template="$(cp_kubectl_timeout 30s -n decision-service create job "$name" \
   --from=cronjob/ledger-verification --dry-run=client -o json 2>/dev/null)" || {
   printf '%s\n' '{"job":"failed","result":null}'
   exit 1
@@ -74,16 +92,16 @@ json.dump(job, sys.stdout)
 }
 cleanup() {
   local actual
-  actual="$(timeout 30s k3s kubectl -n decision-service get job "$name" \
+  actual="$(cp_kubectl_timeout 30s -n decision-service get job "$name" \
     -o 'jsonpath={.metadata.labels.critical-path/verification-owner}' 2>/dev/null || true)"
   if [[ "$actual" == "$owner" ]]; then
-    timeout 30s k3s kubectl -n decision-service delete job "$name" --ignore-not-found \
+    cp_kubectl_timeout 30s -n decision-service delete job "$name" --ignore-not-found \
       --wait=false >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
-if ! timeout 30s k3s kubectl -n decision-service create -f - \
+if ! cp_kubectl_timeout 30s -n decision-service create -f - \
   >/dev/null 2>&1 <<<"$manifest"; then
   printf '%s\n' '{"job":"failed","result":null}'
   exit 1
@@ -94,7 +112,7 @@ state=timeout
 for ((attempt=0; attempt<120 && SECONDS<600; attempt++)); do
   remaining=$((600 - SECONDS))
   (( remaining > 5 )) && remaining=5
-  conditions="$(timeout "${remaining}s" k3s kubectl -n decision-service get job "$name" \
+  conditions="$(cp_kubectl_timeout "${remaining}s" -n decision-service get job "$name" \
     -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{"\n"}{end}' \
     2>/dev/null || true)"
   if grep -qx Complete <<<"$conditions"; then
@@ -111,7 +129,7 @@ for ((attempt=0; attempt<120 && SECONDS<600; attempt++)); do
   fi
 done
 
-logs="$(timeout 30s k3s kubectl -n decision-service logs "job/$name" \
+logs="$(cp_kubectl_timeout 30s -n decision-service logs "job/$name" \
   -c ledger-verification 2>/dev/null || true)"
 python3 - "$state" "$logs" <<'PY'
 import json
