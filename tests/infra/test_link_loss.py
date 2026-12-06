@@ -850,7 +850,7 @@ node_tool() {
   case "$1" in
     link_loss.sh) NODE_OUTPUT='{"action":"remove","run":"t123abc","outcome":"removed"}' ;;
     sample_commit.sh) NODE_OUTPUT='{"action":"remove","job":"removed"}' ;;
-    user_token_keys.sh) NODE_OUTPUT='{"keys":"removed","restarted":true,"ready":true}' ;;
+    user_token_keys.sh) NODE_OUTPUT='{"keys":"removed","mounted":true,"ready":true}' ;;
   esac
 }
 phase_start() { echo "restore:$2"; SECONDS=$((SECONDS + NODE_TIMEOUT)); }
@@ -931,12 +931,12 @@ node_tool() {
         commit-job) NODE_OUTPUT='{"action":"remove","job":"running"}' ;;
       esac ;;
     user_token_keys.sh:remove)
-      NODE_OUTPUT='{"keys":"removed","restarted":true,"ready":true}'
+      NODE_OUTPUT='{"keys":"removed","mounted":true,"ready":true}'
       case "$FAILURE" in
         keys-missing) NODE_OUTPUT='{}' ;;
-        keys-result) NODE_OUTPUT='{"keys":"present","restarted":true,"ready":true}' ;;
+        keys-result) NODE_OUTPUT='{"keys":"present","mounted":true,"ready":true}' ;;
         keys-restarted) NODE_OUTPUT='{"keys":"removed","restarted":false,"ready":true}' ;;
-        keys-ready) NODE_OUTPUT='{"keys":"removed","restarted":true,"ready":false}' ;;
+        keys-ready) NODE_OUTPUT='{"keys":"removed","mounted":true,"ready":false}' ;;
       esac ;;
   esac
 }
@@ -1478,7 +1478,7 @@ node_tool() {
     sample_commit.sh:prepare) NODE_OUTPUT='{"action":"prepare","job":"complete",
       "result":{"outcome":"prepared"}}' ;;
     sample_commit.sh:remove) NODE_OUTPUT='{"action":"remove","job":"removed"}' ;;
-    user_token_keys.sh:remove) NODE_OUTPUT='{"keys":"removed","restarted":true,"ready":true}' ;;
+    user_token_keys.sh:remove) NODE_OUTPUT='{"keys":"removed","mounted":true,"ready":true}' ;;
     *) NODE_OUTPUT='{}' ;;
   esac
 }
