@@ -1229,6 +1229,21 @@ def test_cloud_zone_up_lists_resources_of_its_generation(
     assert "previous" not in result.stdout
 
 
+def test_cloud_zone_up_waits_for_the_collector_with_the_workers() -> None:
+    script = UP.read_text(encoding="utf-8")
+    apps = script.split("CLOUD_APPS=(", 1)[1].split(")", 1)[0].split()
+    assert apps == [
+        "workflow-host",
+        "exchange-relay",
+        "notification-service",
+        "partner-exchange",
+        "telemetry-collector",
+    ]
+    for function in ("apps_healthy() {", "report_app_states() {"):
+        body = script.split(function, 1)[1].split("\n}\n", 1)[0]
+        assert 'for unit in "${CLOUD_APPS[@]}"; do' in body
+
+
 def test_existing_resources_are_not_read_before_the_deployment_creates_them() -> None:
     # A template compiled with symbolic names reads an existing resource as soon as its
     # runtime properties are used, before the module that creates the resource has run.
