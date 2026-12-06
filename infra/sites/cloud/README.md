@@ -84,23 +84,22 @@ references for [OTelSpans](https://learn.microsoft.com/en-us/azure/azure-monitor
 [OTelEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelevents)
 and [OTelResources](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelresources).
 
-Prometheus controls use
-`{__name__="cp.count_total", cp.run_id="<run-id>"}`. The check queries each
-metric name with an exact `__name__` matcher and accepts the allowlisted
-attribute labels as written, including dots, plus Azure's documented
-`job` and `instance` target labels and the histogram `le` label. The
+Prometheus controls select `cp.count` or `cp.count_total` from the metric
+names returned by Azure Monitor, then query
+`{__name__="<selected name>", "cp.run_id"="<run-id>"}`. The quotes around
+`cp.run_id` are required for dotted label names. The scan queries each metric
+name with an exact `__name__` matcher and accepts each allowlisted metric's
+original name and its `_total`, `_sum`, `_count` and `_bucket` forms. The
 [OpenTelemetry PromQL guidance](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-opentelemetry-best-practices)
-preserves dots in metric and label names and says suffixes follow instrument
-type. The documented target labels `job` and `instance` are described in the
-[Azure Monitor Prometheus overview](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-metrics-overview).
-The current instruments therefore map counters to `_total` and the
-`cp.cost` histogram to `_bucket`, `_count` and `_sum`; `cp.duration` and
-`cp.size` are allowlisted but are not emitted as instruments by the current
-framework and have no accepted Prometheus series. Azure's guidance does not
-specify whether the instrument units `USD` and `{token}` add suffixes to
-Prometheus names. The check expects the names above without unit suffixes and
-fails on any different name so that the first environment run establishes the
-translation rather than silently accepting an undocumented variant.
+queries counters by their original names and histograms through their
+`_sum`, `_count` and `_bucket` series. It also shows
+`Microsoft.resourceid` as an Azure Monitor label. The documented target labels
+`job` and `instance` are described in the
+[Azure Monitor Prometheus overview](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-metrics-overview),
+and histogram buckets use `le`. Only these Azure labels and the allowlisted
+attribute labels are accepted. The guidance does not specify whether the
+instrument units `USD` and `{token}` add further metric-name suffixes. Such
+names are not accepted and make the check fail visibly.
 
 1. Write a random join token as `site-<run>-join` in the platform Key Vault
    through Azure Resource Manager. It expires after one day. For `fidelity`,

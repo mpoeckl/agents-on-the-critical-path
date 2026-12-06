@@ -6,6 +6,7 @@ import shutil
 import subprocess  # noqa: S404
 import textwrap
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -29,6 +30,8 @@ def _environment(
     invalid_field: str = "",
     unknown_metric: bool = False,
     unknown_label: bool = False,
+    control_metric: str = "cp.count_total",
+    scan_metric: str | None = None,
 ) -> dict[str, str]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -180,27 +183,27 @@ def _environment(
                 url = args[args.index("--url") + 1]
                 if "/api/v1/query?" in url:
                     query = unquote(url.split("query=", 1)[1])
-                    run_id = query.split('cp.run_id="', 1)[1].split('"', 1)[0]
+                    run_id = query.split('"cp.run_id"="', 1)[1].split('"', 1)[0]
+                    metric_name = query.split('__name__="', 1)[1].split('"', 1)[0]
                     emit({
                         "status": "success",
                         "data": {"result": [{
-                            "metric": {"__name__": "cp.count_total", "cp.run_id": run_id}
+                            "metric": {"__name__": metric_name, "cp.run_id": run_id}
                         }]},
                     })
                 elif "/label/__name__/values" in url:
-                    names = ["cp.count_total"]
+                    names = json.loads(os.environ["PROM_NAMES"])
                     if os.environ.get("UNKNOWN_METRIC") == "1":
                         names.append("unexpected.metric")
                     emit({"status": "success", "data": names})
                 elif "/api/v1/series?" in url:
+                    query = unquote(url.split("match%5B%5D=", 1)[1].split("&", 1)[0])
+                    metric_name = query.split('__name__="', 1)[1].split('"', 1)[0]
                     labels = {
-                        "__name__": (
-                            "unexpected.metric"
-                            if os.environ.get("UNKNOWN_METRIC") == "1"
-                            else "cp.count_total"
-                        ),
+                        "__name__": metric_name,
                         "cp.run_id": state["site_library"],
                         "job": "azure-monitor",
+                        "Microsoft.resourceid": "/subscriptions/sub/resourceGroups/rg",
                     }
                     if os.environ.get("CANARY_METRIC") == "1":
                         labels["unlisted"] = state["token"]
@@ -271,6 +274,9 @@ def _environment(
         "EXECUTION_STATUS": "",
         "UNKNOWN_METRIC": "1" if unknown_metric else "",
         "UNKNOWN_LABEL": "1" if unknown_label else "",
+        "PROM_NAMES": json.dumps(list(dict.fromkeys(
+            name for name in (control_metric, scan_metric or control_metric) if name
+        ))),
     }
     if missing_control:
         env["MISSING_CONTROL"] = "run-will-not-match"
@@ -309,6 +315,14 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     forbidden = ("canary.", "run-", "unlisted_key", "unexpected status", "workflow-host")
     assert not any(item in result.stdout + result.stderr for item in forbidden)
     commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    urls = [
+        args[args.index("--url") + 1]
+        for args in commands
+        if "--url" in args and "/api/v1/query?" in args[args.index("--url") + 1]
+    ]
+    assert urls
+    assert all("%22cp.run_id%22%3D%22" in url for url in urls)
+    assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
     flux_index = next(
         i for i, args in enumerate(commands) if args[:3] == ["k8s-configuration", "flux", "list"]
     )
@@ -327,6 +341,7 @@ def test_missing_control_fails_without_reporting_scans_as_passed(tmp_path: Path)
     environment["MISSING_CONTROL"] = "run-"
     result = _run(environment, RUN)
     assert result.returncode == 1
+    assert "site library control | spans=1 logs=0 metrics=1 | Failed" in result.stdout
     assert "canary in logs and traces | 0 | Not run" in result.stdout
     assert "canary in metrics | 0 | Not run" in result.stdout
     assert "canary in logs and traces | 0 | Passed" not in result.stdout
@@ -384,6 +399,48 @@ def test_unlisted_attributes_and_status_messages_fail(tmp_path: Path, invalid_fi
 
 def test_accepted_azure_prometheus_label_passes(tmp_path: Path) -> None:
     result = _run(_environment(tmp_path), RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "metric names and labels | 0 | Passed" in result.stdout
+
+
+@pytest.mark.parametrize("control_metric", ["cp.count", "cp.count_total"])
+def test_control_metric_is_selected_from_returned_names(
+    tmp_path: Path, control_metric: str
+) -> None:
+    result = _run(
+        _environment(tmp_path, control_metric=control_metric),
+        RUN,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
+    commands = [json.loads(line) for line in (tmp_path / "az.jsonl").read_text().splitlines()]
+    selectors = [
+        unquote(args[args.index("--url") + 1].split("query=", 1)[1])
+        for args in commands
+        if "--url" in args and "/api/v1/query?" in args[args.index("--url") + 1]
+    ]
+    assert selectors
+    assert all(f'__name__="{control_metric}"' in selector for selector in selectors)
+    assert all('"cp.run_id"="' in selector for selector in selectors)
+
+def test_missing_control_metric_name_fails_before_scans(tmp_path: Path) -> None:
+    result = _run(_environment(tmp_path, control_metric=""), RUN)
+    assert result.returncode == 1
+    assert "site library control | spans=1 logs=1 metrics=0 | Failed" in result.stdout
+    assert "canary in logs and traces | 0 | Not run" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "metric_name",
+    ["cp.count", "cp.count_total", "cp.count_sum", "cp.count_count", "cp.count_bucket"],
+)
+def test_allowlisted_metric_suffixes_pass(
+    tmp_path: Path, metric_name: str
+) -> None:
+    result = _run(
+        _environment(tmp_path, control_metric="cp.count_total", scan_metric=metric_name),
+        RUN,
+    )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "metric names and labels | 0 | Passed" in result.stdout
 

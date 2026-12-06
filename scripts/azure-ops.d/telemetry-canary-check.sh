@@ -19,6 +19,8 @@ TELEMETRY_ROLE_PRINCIPAL=""
 TELEMETRY_ROLE_SCOPE=""
 TELEMETRY_ROLE_STARTED=false
 TELEMETRY_ROLE_ID="b0d8363b-8ddd-447d-831f-62ca05bff136"
+TELEMETRY_CONTROL_METRIC=""
+TELEMETRY_CONTROL_COUNTS=()
 TELEMETRY_NAMES="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/collector-names.json"
 TELEMETRY_ALLOWLIST="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/allowlist.yaml"
 
@@ -189,35 +191,56 @@ telemetry_prom_query() {
 }
 
 telemetry_controls_arrived() {
-  local query response prom id table count index
+  local query response prom id table count index names metric_count span_count log_count arrived
   query="union isfuzzy=true withsource=SourceTable OTelSpans, OTelLogs
 | where TimeGenerated >= datetime(${TELEMETRY_START})
 | extend RunId = tostring(column_ifexists('Attributes', dynamic({}))['cp.run_id'])
 | where RunId in (${TELEMETRY_RUNS_KQL})
 | summarize Records = count() by SourceTable, RunId"
   response="$(telemetry_workspace_query "$query")" || return 1
+  names="$(telemetry_prom_query "/api/v1/label/__name__/values?start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" ||
+    return 1
+  jq -e '.status == "success" and (.data | type == "array")' <<<"$names" >/dev/null || return 1
+  TELEMETRY_CONTROL_METRIC="$(jq -r '
+    if (.data | index("cp.count")) != null then "cp.count"
+    elif (.data | index("cp.count_total")) != null then "cp.count_total"
+    else "" end
+  ' <<<"$names")" || return 1
+  arrived=true
   for index in 0 1 2 3; do
     id="${TELEMETRY_RUN_IDS[$index]}"
+    span_count=0
+    log_count=0
     for table in OTelSpans OTelLogs; do
       count="$(jq -r --arg id "$id" --arg table "$table" '
         [.tables[]?.rows[]? | select(.[0] == $table and .[1] == $id) | .[2] |
           numbers] | add // 0
       ' <<<"$response")" || return 1
-      if [ "$count" -lt 1 ]; then return 1; fi
+      if [ "$table" = OTelSpans ]; then
+        span_count="$count"
+      else
+        log_count="$count"
+      fi
     done
+    metric_count=0
+    if [ -n "$TELEMETRY_CONTROL_METRIC" ]; then
+      local selector
+      selector="$(jq -rn --arg name "$TELEMETRY_CONTROL_METRIC" --arg id "$id" \
+        '"{__name__=" + ($name | @json) + ", " + ("cp.run_id" | @json) + "=" + ($id | @json) + "}" | @uri')" ||
+        return 1
+      prom="$(telemetry_prom_query "/api/v1/query?query=${selector}")" || return 1
+      metric_count="$(jq -r --arg name "$TELEMETRY_CONTROL_METRIC" --arg id "$id" '
+        if .status != "success" or (.data.result | type) != "array" then 0
+        else [.data.result[] | select(.metric.__name__ == $name and
+          .metric["cp.run_id"] == $id)] | length end
+      ' <<<"$prom")" || return 1
+    fi
+    TELEMETRY_CONTROL_COUNTS[index]="spans=${span_count} logs=${log_count} metrics=${metric_count}"
+    if [ "$span_count" -lt 1 ] || [ "$log_count" -lt 1 ] || [ "$metric_count" -lt 1 ]; then
+      arrived=false
+    fi
   done
-  for id in "${TELEMETRY_RUN_IDS[@]}"; do
-    local selector
-    selector="$(jq -rn --arg id "$id" \
-      '"{__name__=\"cp.count_total\", cp.run_id=\"" + $id + "\"}" | @uri')" || return 1
-    prom="$(telemetry_prom_query "/api/v1/query?query=${selector}")" || return 1
-    jq -e --arg id "$id" '
-      .status == "success" and
-      any(.data.result[]?; .metric.__name__ == "cp.count_total" and
-        .metric["cp.run_id"] == $id)
-    ' <<<"$prom" >/dev/null || return 1
-  done
-  return 0
+  [ "$arrived" = true ]
 }
 
 telemetry_wait_controls() {
@@ -252,14 +275,24 @@ telemetry_canary_scan() {
 telemetry_metric_scan() {
   local names name encoded series token_found=0 outside=0
   local allowed_keys
-  # The Azure Monitor managed Prometheus ingestion layer adds these target labels. The
-  # Prometheus data model documents job and instance as target labels:
+  # Azure documents Microsoft.resourceid as an OpenTelemetry metric label and job and
+  # instance as Prometheus target labels:
+  # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-opentelemetry-best-practices
   # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-metrics-overview
   names="$(telemetry_prom_query "/api/v1/label/__name__/values?start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" || return 1
   jq -e '.status == "success" and (.data | type == "array")' <<<"$names" >/dev/null || return 1
   allowed_keys="$(jq -c '.attributes | keys' "$TELEMETRY_NAMES")"
   local allowed_metric_names
-  allowed_metric_names="$(jq -c '[.prometheus_metric_names[] | .[]]' "$TELEMETRY_NAMES")"
+  allowed_metric_names="$(jq -c '
+    [.metric_names[] as $name |
+      [$name, ($name + "_total"), ($name + "_sum"), ($name + "_count"),
+        ($name + "_bucket")]] | flatten | unique
+  ' "$TELEMETRY_NAMES")"
+  if jq -e --arg token "$TELEMETRY_TOKEN" '
+    any(.data[]?; ascii_downcase | contains($token | ascii_downcase))
+  ' <<<"$names" >/dev/null; then
+    token_found=1
+  fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     encoded="$(jq -rn --arg name "$name" '"{__name__=" + ($name | @json) + "}" | @uri')"
@@ -276,7 +309,8 @@ telemetry_metric_scan() {
           ($allowed_metrics | index($metric)) != null)
         and all($series | keys[]; . as $label |
           $label == "__name__" or $label == "job" or $label == "instance" or
-          $label == "le" or ($allowed | index($label)) != null)
+          $label == "le" or $label == "Microsoft.resourceid" or
+          ($allowed | index($label)) != null)
       )))
     ' <<<"$series" >/dev/null || outside=1
     if jq -e --arg token "$TELEMETRY_TOKEN" '
@@ -533,6 +567,7 @@ except Exception:
 
   TELEMETRY_TOKEN="canary.$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
   local -a TELEMETRY_RUN_IDS=()
+  local -a TELEMETRY_RUN_LABELS=("site library" "site raw" "cloud library" "cloud raw")
   local index id
   for index in 0 1 2 3; do
     id="$(python3 -c '
@@ -565,10 +600,10 @@ print("run-" + "".join(alphabet[(number >> shift) & 31] for shift in range(125, 
     return 1
   fi
   if ! telemetry_wait_controls; then
-    telemetry_add_result "site library control" 0 Failed
-    telemetry_add_result "site raw control" 0 Failed
-    telemetry_add_result "cloud library control" 0 Failed
-    telemetry_add_result "cloud raw control" 0 Failed
+    for index in 0 1 2 3; do
+      telemetry_add_result "${TELEMETRY_RUN_LABELS[$index]} control" \
+        "${TELEMETRY_CONTROL_COUNTS[$index]:-spans=0 logs=0 metrics=0}" Failed
+    done
     telemetry_add_result "canary in logs and traces" 0 "Not run"
     telemetry_add_result "canary in metrics" 0 "Not run"
     telemetry_add_result "fields outside allowlist" 0 "Not run"
@@ -576,10 +611,10 @@ print("run-" + "".join(alphabet[(number >> shift) & 31] for shift in range(125, 
     echo "Positive telemetry controls did not arrive before the deadline."
     return 1
   fi
-  telemetry_add_result "site library control" 1 Passed
-  telemetry_add_result "site raw control" 1 Passed
-  telemetry_add_result "cloud library control" 1 Passed
-  telemetry_add_result "cloud raw control" 1 Passed
+  for index in 0 1 2 3; do
+    telemetry_add_result "${TELEMETRY_RUN_LABELS[$index]} control" \
+      "${TELEMETRY_CONTROL_COUNTS[$index]}" Passed
+  done
   sleep "${TELEMETRY_SETTLE_SECONDS:-300}"
   TELEMETRY_NOW_EPOCH="$(date -u +%s)"
   telemetry_canary_scan || return 1
