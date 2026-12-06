@@ -50,6 +50,10 @@ _INVALID_MESSAGE = "Telemetry canary settings are invalid."
 _FAILED_MESSAGE = "Telemetry canary failed."
 _ALLOWLIST_DEFAULT = Path("config/telemetry/allowlist.yaml")
 _ENDPOINT_DEFAULT = "http://127.0.0.1:4318"
+# The export pipeline converts cumulative sums to delta and sends the first point of a series
+# only when its start time is known and earlier than its time, so the raw metric points start
+# one second before their time, as the points of an SDK counter do.
+_RAW_METRIC_START_OFFSET_NANOSECONDS = 1_000_000_000
 
 
 def _attribute(name: str, value: str | int) -> KeyValue:
@@ -70,6 +74,7 @@ def _resource(token: str) -> Resource:
 def _raw_requests(token: str, run_id: str) -> dict[str, bytes]:
     """Build raw OTLP/HTTP protobuf bodies for every canary field in section 9.10."""
     now = time.time_ns()
+    metric_start = now - _RAW_METRIC_START_OFFSET_NANOSECONDS
     trace_id = secrets.token_bytes(16)
     span_id = secrets.token_bytes(8)
     link_trace_id = secrets.token_bytes(16)
@@ -224,7 +229,7 @@ def _raw_requests(token: str, run_id: str) -> dict[str, bytes]:
         sum=Sum(
             data_points=[
                 NumberDataPoint(
-                    start_time_unix_nano=now,
+                    start_time_unix_nano=metric_start,
                     time_unix_nano=now,
                     as_int=1,
                     attributes=[_attribute("cp.case_id", token), _attribute(token, token)],
@@ -240,7 +245,7 @@ def _raw_requests(token: str, run_id: str) -> dict[str, bytes]:
         sum=Sum(
             data_points=[
                 NumberDataPoint(
-                    start_time_unix_nano=now,
+                    start_time_unix_nano=metric_start,
                     time_unix_nano=now,
                     as_int=1,
                     attributes=[_attribute("cp.count", token)],
@@ -257,7 +262,7 @@ def _raw_requests(token: str, run_id: str) -> dict[str, bytes]:
         sum=Sum(
             data_points=[
                 NumberDataPoint(
-                    start_time_unix_nano=now,
+                    start_time_unix_nano=metric_start,
                     time_unix_nano=now,
                     as_int=1,
                     attributes=[_attribute("cp.run_id", run_id)],
@@ -273,7 +278,7 @@ def _raw_requests(token: str, run_id: str) -> dict[str, bytes]:
         sum=Sum(
             data_points=[
                 NumberDataPoint(
-                    start_time_unix_nano=now,
+                    start_time_unix_nano=metric_start,
                     time_unix_nano=now,
                     as_int=1,
                     attributes=[_attribute("cp.run_id", run_id)],

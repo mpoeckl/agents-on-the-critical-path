@@ -195,6 +195,23 @@ def test_https_raw_requests_use_configured_certificate(
     assert all(call["headers"]["Content-Type"] == "application/x-protobuf" for call in calls)
 
 
+def test_raw_metric_points_start_before_their_time() -> None:
+    from critical_path.telemetry import canary
+
+    request = ExportMetricsServiceRequest.FromString(
+        canary._raw_requests(TOKEN, new_id(IdPrefix.RUN))["metrics"]
+    )
+    points = [
+        point
+        for resource in request.resource_metrics
+        for scope in resource.scope_metrics
+        for metric in scope.metrics
+        for point in metric.sum.data_points
+    ]
+    assert len(points) == 4
+    assert all(0 < point.start_time_unix_nano < point.time_unix_nano for point in points)
+
+
 def test_raw_requests_and_library_filter_controls(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
