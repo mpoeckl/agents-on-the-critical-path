@@ -693,16 +693,57 @@ tier_b_site_cleanup_import_disk() {
 }
 
 tier_b_site_start_proxy() {
-  local kubeconfig="$1" log="$2"
-  az connectedk8s proxy --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+  local kubeconfig="$1" log="$2" pgid="" attempt
+  setsid az connectedk8s proxy --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     --file "$kubeconfig" --only-show-errors >"$log" 2>&1 &
   TIER_B_SITE_PROXY_PID=$!
   export TIER_B_SITE_PROXY_PID
+  for attempt in {1..20}; do
+    pgid="$(ps -o pgid= -p "$TIER_B_SITE_PROXY_PID" | tr -d '[:space:]' || true)"
+    [ "$pgid" = "$TIER_B_SITE_PROXY_PID" ] && return 0
+    kill -0 "$TIER_B_SITE_PROXY_PID" 2>/dev/null || break
+    /bin/sleep 0.05
+  done
+  echo "The Tier B cluster-connect proxy could not start in its own process group."
+  kill "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
+  wait "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
+  TIER_B_SITE_PROXY_PID=""
+  return 1
 }
 
 tier_b_site_proxy_ready() {
   local kubeconfig="$1"
   KUBECONFIG="$kubeconfig" kubectl get --raw=/readyz >/dev/null 2>&1
+}
+
+tier_b_site_proxy_group_exists() {
+  ps -eo pgid=,stat= | awk -v group="$1" '$1 == group { found=1 } END { exit !found }'
+}
+
+tier_b_site_proxy_group_running() {
+  ps -eo pgid=,stat= |
+    awk -v group="$1" '$1 == group && $2 !~ /^Z/ { found=1 } END { exit !found }'
+}
+
+tier_b_site_stop_proxy() {
+  local pid="${TIER_B_SITE_PROXY_PID:-}" deadline
+  [ -n "$pid" ] || return 0
+  kill -TERM -- "-$pid" >/dev/null 2>&1 || true
+  deadline=$((SECONDS + 10))
+  while tier_b_site_proxy_group_running "$pid" && (( SECONDS < deadline )); do
+    /bin/sleep 0.1
+  done
+  if tier_b_site_proxy_group_running "$pid"; then
+    kill -KILL -- "-$pid" >/dev/null 2>&1 || true
+  fi
+  while tier_b_site_proxy_group_running "$pid"; do
+    /bin/sleep 0.1
+  done
+  wait "$pid" >/dev/null 2>&1 || true
+  while tier_b_site_proxy_group_exists "$pid"; do
+    /bin/sleep 0.1
+  done
+  TIER_B_SITE_PROXY_PID=""
 }
 
 tier_b_site_renew_proxy() {
@@ -715,10 +756,8 @@ tier_b_site_renew_proxy() {
       TIER_B_SITE_PROXY_LAST_CHECKED_AT=$SECONDS
       return 0
     fi
-    kill "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
-    wait "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
+    tier_b_site_stop_proxy
   fi
-  TIER_B_SITE_PROXY_PID=""
   cp_keep_signed_in
   tier_b_site_start_proxy "$kubeconfig" "$log" || return 1
   TIER_B_SITE_PROXY_STARTED_AT=$SECONDS

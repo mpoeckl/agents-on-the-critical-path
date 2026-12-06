@@ -14,10 +14,7 @@ TIER_B_SITE_SUBSCRIPTION_ID=""
 
 tier_b_site_cleanup() {
   local status="$1"
-  if [ -n "$TIER_B_SITE_PROXY_PID" ]; then
-    kill "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
-    wait "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
-  fi
+  tier_b_site_stop_proxy || status=1
   [ -z "$TIER_B_SITE_TEMP_DIR" ] || rm -rf -- "$TIER_B_SITE_TEMP_DIR"
   return "$status"
 }

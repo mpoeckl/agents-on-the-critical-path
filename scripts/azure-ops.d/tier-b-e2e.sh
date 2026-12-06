@@ -343,10 +343,7 @@ cleanup() {
   fi
   remove_test_release || status=1
   remove_role_assignments || status=1
-  if [ -n "$TIER_B_SITE_PROXY_PID" ]; then
-    kill "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
-    wait "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
-  fi
+  tier_b_site_stop_proxy || status=1
   if [ "$BUILD_MACHINE_STARTED" = true ]; then
     az vm deallocate --resource-group "$RG_PLATFORM" --name "$BUILD_MACHINE_NAME" \
       --only-show-errors >/dev/null 2>&1 || status=1

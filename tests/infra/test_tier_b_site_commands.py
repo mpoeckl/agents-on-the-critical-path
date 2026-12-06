@@ -1496,24 +1496,82 @@ else:
 def test_cluster_connect_proxy_renews_before_steps(
     tmp_path: Path, mode: str, starts: int, expected_renewals: int, step_runs: bool
 ) -> None:
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
     checks = tmp_path / "proxy-checks"
     starts_log = tmp_path / "proxy-starts"
     stops_log = tmp_path / "proxy-stops"
+    children_log = tmp_path / "proxy-children"
     renewal_log = tmp_path / "sign-in-renewals"
     kubeconfig = tmp_path / "proxy.kubeconfig"
     kubeconfig.write_text("test\n", encoding="utf-8")
+    fake_az = fakebin / "az"
+    fake_az.write_text(
+        """#!/usr/bin/env python3
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+starts = Path(os.environ["PROXY_STARTS"])
+stops = Path(os.environ["PROXY_STOPS"])
+children = Path(os.environ["PROXY_CHILDREN"])
+args = sys.argv[1:]
+if args[:2] != ["connectedk8s", "proxy"]:
+    raise SystemExit(90)
+if children.exists():
+    child_pid, old_group, stopped = children.read_text().splitlines()[-1].split()
+    if not Path(stopped).exists():
+        raise SystemExit(91)
+    processes = subprocess.check_output(["ps", "-eo", "pgid="], text=True).split()
+    if old_group in processes:
+        raise SystemExit(92)
+group = str(os.getpgrp())
+start_count = len(starts.read_text().splitlines()) if starts.exists() else 0
+stopped = str(children.parent / f"child-stopped-{start_count + 1}")
+ready = str(children.parent / f"child-ready-{start_count + 1}")
+child_source = '''
+import signal
+import sys
+import time
+from pathlib import Path
+def stop(signum, frame):
+    Path(sys.argv[1]).touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+Path(sys.argv[2]).touch()
+while True:
+    time.sleep(1)
+'''
+child = subprocess.Popen([sys.executable, "-c", child_source, stopped, ready])
+deadline = time.monotonic() + 5
+while not Path(ready).exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+if not Path(ready).exists():
+    raise SystemExit(93)
+with children.open("a") as stream:
+    stream.write(f"{child.pid} {group} {stopped}\\n")
+with starts.open("a") as stream:
+    stream.write(f"{group}\\n")
+def stop(signum, frame):
+    child.wait(timeout=5)
+    with stops.open("a") as stream:
+        stream.write("stop\\n")
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+while True:
+    time.sleep(1)
+""",
+        encoding="utf-8",
+    )
+    fake_az.chmod(0o755)
     command = """
 source "$TIER_B_SITE_SOURCE"
 TIER_B_SITE_CLUSTER=aks-test
 RG_SITE=rg-test
 TIER_B_SITE_PROXY_PID=""
-az() {
-  if [[ "$1 $2" == "connectedk8s proxy" ]]; then
-    trap 'printf "stop\\n" >>"$PROXY_STOPS"; exit 0' TERM
-    printf 'start\\n' >>"$PROXY_STARTS"
-    while true; do /bin/sleep 0.01; done
-  fi
-}
 kubectl() {
   local checks
   checks="$(cat "$PROXY_CHECKS" 2>/dev/null || printf 0)"
@@ -1533,10 +1591,7 @@ kubectl() {
 sleep() { SECONDS=$((SECONDS + 120)); }
 cp_keep_signed_in() { printf 'renew\\n' >>"$SIGN_IN_RENEWALS"; }
 cleanup_proxy() {
-  if [[ -n "$TIER_B_SITE_PROXY_PID" ]]; then
-    kill "$TIER_B_SITE_PROXY_PID" 2>/dev/null || true
-    wait "$TIER_B_SITE_PROXY_PID" 2>/dev/null || true
-  fi
+  tier_b_site_stop_proxy
 }
 trap cleanup_proxy EXIT
 if [[ "$PROXY_MODE" == unavailable ]]; then
@@ -1557,10 +1612,12 @@ fi
         cwd=ROOT,
         env=os.environ
         | {
+            "PATH": f"{fakebin}:{os.environ['PATH']}",
             "TIER_B_SITE_SOURCE": str(ROOT / "scripts/azure-ops.d/_tier_b_site.sh"),
             "PROXY_CHECKS": str(checks),
             "PROXY_STARTS": str(starts_log),
             "PROXY_STOPS": str(stops_log),
+            "PROXY_CHILDREN": str(children_log),
             "SIGN_IN_RENEWALS": str(renewal_log),
             "PROXY_LOG": str(tmp_path / "proxy.log"),
             "KUBECONFIG": str(kubeconfig),
@@ -1576,3 +1633,9 @@ fi
     assert len(starts_log.read_text().splitlines()) == starts
     assert len(renewal_log.read_text().splitlines()) == expected_renewals
     assert len(stops_log.read_text().splitlines()) == starts
+    children = [line.split() for line in children_log.read_text().splitlines()]
+    assert len(children) == starts
+    for _child_pid, group, stopped in children:
+        assert Path(stopped).exists()
+        processes = subprocess.check_output(["ps", "-eo", "pgid="], text=True).split()
+        assert group not in processes
