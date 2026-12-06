@@ -281,6 +281,17 @@ cp_az_extension() {
   az extension add --name "$name" --version "$version" --yes --only-show-errors
 }
 
+# Prints the step and code of a failed step line of a test job. The node tools pass only fixed
+# step names and codes of lower-case letters, digits and hyphens; any other value is withheld.
+cp_failed_step_message() {
+  local step code
+  step="$(jq -r '.step // empty' <<<"$1" 2>/dev/null || true)"
+  code="$(jq -r '.code // empty' <<<"$1" 2>/dev/null || true)"
+  [[ "$step" =~ ^[a-z-]{1,32}$ ]] || step=withheld
+  if [ -n "$code" ] && [[ ! "$code" =~ ^[a-z0-9-]{1,64}$ ]]; then code=withheld; fi
+  printf 'The test job reported the step %s as failed (%s).\n' "$step" "${code:-no code}"
+}
+
 cp_section() {
   printf '\n## %s\n\n' "$1"
 }

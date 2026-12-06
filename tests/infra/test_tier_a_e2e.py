@@ -380,6 +380,31 @@ def test_configuration_removal_loads_the_site_settings_first() -> None:
         assert body.index('site_prepare "$CP_RUN_ID"') < body.index("site_build_parameters")
 
 
+def test_failed_job_steps_print_only_the_step_and_code() -> None:
+    library = ROOT / "scripts/azure-ops.d/lib.sh"
+    script = f"""
+source '{library}'
+cp_failed_step_message '{{"run":"t1a2b3c","step":"proposal","outcome":"failed","code":"http-401"}}'
+cp_failed_step_message '{{"run":"t1a2b3c","step":"handed-off","outcome":"failed"}}'
+cp_failed_step_message '{{"step":"Secret canary","outcome":"failed","code":"Bearer secret-canary"}}'
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.stdout.splitlines() == [
+        "The test job reported the step proposal as failed (http-401).",
+        "The test job reported the step handed-off as failed (no code).",
+        "The test job reported the step withheld as failed (withheld).",
+    ]
+    for command in ("tier-a-e2e.sh", "tier-b-e2e.sh"):
+        source = (ROOT / "scripts/azure-ops.d" / command).read_text(encoding="utf-8")
+        assert 'cp_failed_step_message "$line"' in source
+
+
 def test_node_tool_results_decide_the_setup_steps() -> None:
     script = f"""
 source '{ROOT / "scripts/azure-ops.d/_site.sh"}'

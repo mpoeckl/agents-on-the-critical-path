@@ -196,6 +196,7 @@ run_flow() {
       outcome="$(jq -r '.outcome // empty' <<<"$line")"
       [ -n "$step" ] || continue
       if [ "$outcome" = failed ]; then
+        cp_failed_step_message "$line"
         record_step "$CURRENT_STEP" failed "$((SECONDS - CURRENT_STEP_STARTED))"
         return 1
       fi
