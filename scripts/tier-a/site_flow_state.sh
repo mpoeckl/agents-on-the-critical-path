@@ -2,9 +2,10 @@
 # Runs on a cloud site node through Run Command. Prints the newest inbox entries, decision log
 # records and workflow cases of the site database as message types, statuses, event types,
 # outcome codes and times, the senders of the newest candidate events and the permitted
-# reporters of the sample records, which are partner partition names. It also prints the probe
-# failures of the decision service as probe and failure kind, without the event message, and the
-# counts of the service's own failure lines, which name only a check or an error type. Any value
+# reporters of the sample records, which are partner partition names. It also prints the newest
+# events of the decision service namespace as object kind and reason, with probe failures as
+# probe and failure kind but never the event message, and the counts of the service's own failure
+# lines, which name only a check or an error type. Any value
 # in another form, such as message content, is withheld, and the SQL administrator password stays
 # inside the SQL Server container.
 set -uo pipefail
@@ -64,24 +65,28 @@ run_query senders "SELECT TOP 3 CONVERT(varchar(19), received_at, 126), JSON_VAL
 run_query records "SELECT object_id, version, (SELECT STRING_AGG(CONVERT(nvarchar(64), value), ',')
   FROM OPENJSON(fields, '\$.reporters')) FROM sample.record ORDER BY object_id;"
 
-k3s kubectl -n decision-service get events --field-selector type=Warning \
-  -o jsonpath='{range .items[*]}{.lastTimestamp}{"\t"}{.reason}{"\t"}{.count}{"\t"}{.message}{"\n"}{end}' \
+k3s kubectl -n decision-service get events --sort-by=.lastTimestamp \
+  -o jsonpath='{range .items[*]}{.lastTimestamp}{"\t"}{.involvedObject.kind}{"\t"}{.reason}{"\t"}{.count}{"\t"}{.message}{"\n"}{end}' \
   </dev/null 2>/dev/null |
   awk -F '\t' '
-    NF >= 4 {
+    NF >= 5 {
       probe = "-"
-      if ($4 ~ /^Readiness probe/) probe = "readiness"
-      else if ($4 ~ /^Liveness probe/) probe = "liveness"
-      else if ($4 ~ /^Startup probe/) probe = "startup"
-      kind = "other"
-      if ($4 ~ /deadline exceeded|Timeout/) kind = "timeout"
-      else if ($4 ~ /connection refused/) kind = "connection-refused"
-      else if (match($4, /statuscode: [0-9][0-9][0-9]/)) kind = "status-" substr($4, RSTART + 12, 3)
-      reason = ($2 ~ /^[A-Za-z]+$/ && length($2) <= 40) ? $2 : "(withheld)"
-      count = ($3 ~ /^[0-9]+$/ && length($3) <= 6) ? $3 : "-"
+      if ($5 ~ /^Readiness probe/) probe = "readiness"
+      else if ($5 ~ /^Liveness probe/) probe = "liveness"
+      else if ($5 ~ /^Startup probe/) probe = "startup"
+      kind = "-"
+      if (probe != "-") {
+        kind = "other"
+        if ($5 ~ /deadline exceeded|Timeout/) kind = "timeout"
+        else if ($5 ~ /connection refused/) kind = "connection-refused"
+        else if (match($5, /statuscode: [0-9][0-9][0-9]/)) kind = "status-" substr($5, RSTART + 12, 3)
+      }
+      object = ($2 ~ /^[A-Za-z]+$/ && length($2) <= 40) ? $2 : "(withheld)"
+      reason = ($3 ~ /^[A-Za-z]+$/ && length($3) <= 40) ? $3 : "(withheld)"
+      count = ($4 ~ /^[0-9]+$/ && length($4) <= 6) ? $4 : "-"
       time = ($1 ~ /^[0-9T:-]+Z?$/) ? substr($1, 1, 19) : "-"
-      print "probes\t" time "\t" reason "\t" count "\t" probe "\t" kind
-    }' | tail -n 6
+      print "events\t" time "\t" object "\t" reason "\t" count "\t" probe "\t" kind
+    }' | tail -n 12
 service_pod="$(k3s kubectl -n decision-service get pods -l app.kubernetes.io/name=decision-service \
   -o jsonpath='{.items[0].metadata.name}' </dev/null 2>/dev/null)"
 if [ -n "$service_pod" ]; then
