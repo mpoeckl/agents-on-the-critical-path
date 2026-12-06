@@ -153,12 +153,14 @@ def test_staged_configuration_and_identity_defaults(template: dict[str, Any]) ->
     assert parameters["identityMode"]["defaultValue"] == "certificate"
     assert parameters["identityMode"]["allowedValues"] == ["certificate", "workload-identity"]
     assert parameters["configureCluster"]["defaultValue"] is True
+    assert parameters["platformPath"]["defaultValue"] == "./azure-local"
     assert parameters["modelServingReleasePath"]["defaultValue"] == "./model-serving"
     assert parameters["localDataReleasePath"]["defaultValue"] == "./local-data"
     assert template["resources"]["clusterConfiguration"]["condition"] == (
         "[parameters('configureCluster')]"
     )
     configuration = _module_params(template, "clusterConfiguration")
+    assert configuration["platformPath"] == "[parameters('platformPath')]"
     assert configuration["modelServingReleasePath"] == "[parameters('modelServingReleasePath')]"
     assert configuration["localDataReleasePath"] == "[parameters('localDataReleasePath')]"
     assert template["variables"]["site"]["identityMode"] == "[parameters('identityMode')]"

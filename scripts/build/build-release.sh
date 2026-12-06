@@ -356,38 +356,38 @@ platform_artifact() {
     "$platform_dir/egress/direct" "$platform_dir/egress/proxy" || return 1
   cp "$work/release-public-key.pem" "$platform_dir/policies/admission/release-public-key.pem" ||
     return 1
-  rm -rf "$platform_dir/sites" || return 1
+  rm -rf "$platform_dir/sites" "$platform_dir/components" || return 1
 }
 
 publish_platform() {
-  local reference="$registry/releases/platform:$version" descriptor digest
-  kustomize build --load-restrictor LoadRestrictionsNone \
-    "$platform_source/sites/cloud/infrastructure" >"$platform_dir/infrastructure/resources.yaml" ||
-    return 1
-  kustomize build --load-restrictor LoadRestrictionsNone \
-    "$platform_source/sites/cloud/policies" >"$platform_dir/policies/resources.yaml" || return 1
-  for directory in egress/direct egress/proxy; do
-    kustomize build --load-restrictor LoadRestrictionsNone \
-      "$platform_source/sites/cloud/$directory" >"$platform_dir/$directory/resources.yaml" ||
-      return 1
-  done
-  for directory in infrastructure policies egress/direct egress/proxy; do
-    if [ ! -s "$platform_dir/$directory/resources.yaml" ]; then
-      cat >"$platform_dir/$directory/kustomization.yaml" <<'YAML'
+  local reference="$registry/releases/platform:$version" descriptor digest site destination directory
+  for site in cloud azure-local azure-local-test; do
+    destination="$platform_dir"
+    if [ "$site" != cloud ]; then
+      destination="$platform_dir/$site"
+    fi
+    for directory in infrastructure policies egress/direct egress/proxy; do
+      mkdir -p "$destination/$directory" || return 1
+      kustomize build --load-restrictor LoadRestrictionsNone \
+        "$platform_source/sites/$site/$directory" >"$destination/$directory/resources.yaml" ||
+        return 1
+      if [ ! -s "$destination/$directory/resources.yaml" ]; then
+        cat >"$destination/$directory/kustomization.yaml" <<'YAML'
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources: []
 YAML
-      [ "$?" -eq 0 ] || return 1
-      continue
-    fi
-    cat >"$platform_dir/$directory/kustomization.yaml" <<'YAML'
+        [ "$?" -eq 0 ] || return 1
+        continue
+      fi
+      cat >"$destination/$directory/kustomization.yaml" <<'YAML'
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
 - resources.yaml
 YAML
-    [ "$?" -eq 0 ] || return 1
+      [ "$?" -eq 0 ] || return 1
+    done
   done
   flux push artifact "oci://$reference" --path="$platform_dir" \
     --source="$repository_url" --revision="$commit" || return 1

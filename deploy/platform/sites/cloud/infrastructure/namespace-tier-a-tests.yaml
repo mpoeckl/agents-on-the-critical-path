@@ -1,6 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: tier-a-tests
-  annotations:
-    critical-path/images: tier-a-tests

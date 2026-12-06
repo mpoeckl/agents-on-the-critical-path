@@ -82,6 +82,8 @@ param platformArtefact artefactReference
 param releaseArtefact artefactReference
 param platformPublicKey string
 param releasePublicKey string
+@description('Root path of the platform configuration within the signed platform source.')
+param platformPath string = './azure-local'
 @description('Release path for the model-serving namespace.')
 param modelServingReleasePath string = './model-serving'
 @description('Release path for the local-data namespace.')
@@ -420,6 +422,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
     releaseArtefact: releaseArtefact
     platformPublicKey: platformPublicKey
     releasePublicKey: releasePublicKey
+    platformPath: platformPath
     releasesSuspended: releasesSuspended
     applicationNamespaces: applicationNamespaces
     containerLogNamespaces: containerLogNamespaces

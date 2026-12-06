@@ -20,6 +20,7 @@ EXPECTED_PARAMETERS = {
     "releaseArtefact",
     "platformPublicKey",
     "releasePublicKey",
+    "platformPath",
     "releasesSuspended",
     "applicationNamespaces",
     "extraNamespaceVariables",
@@ -195,8 +196,10 @@ def test_module_parameters_and_defaults(bicep: str, template: dict[str, Any]) ->
         "localDataReleasePath",
         "dataCollectionEndpointId",
         "releasesSuspended",
+        "platformPath",
     }
     assert parameters["releasesSuspended"]["defaultValue"] is False
+    assert parameters["platformPath"]["defaultValue"] == "."
     assert parameters["policyExcludedNamespaces"]["defaultValue"] == EXPECTED_POLICY_EXCLUSIONS
     assert parameters["extraNamespaceVariables"]["defaultValue"] == {}
     assert parameters["releaseArtefactOverrides"]["defaultValue"] == {}
@@ -293,12 +296,10 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
 
     kustomizations = platform_properties["kustomizations"]
     assert set(kustomizations) == {"infrastructure", "policies", "egress"}
-    assert kustomizations["infrastructure"]["path"] == "./infrastructure"
-    assert kustomizations["policies"]["path"] == "./policies"
     assert kustomizations["policies"]["dependsOn"] == ["infrastructure"]
     assert kustomizations["egress"]["dependsOn"] == ["policies"]
-    assert "./egress/proxy" in kustomizations["egress"]["path"]
-    assert "./egress/direct" in kustomizations["egress"]["path"]
+    assert "/egress/proxy" in kustomizations["egress"]["path"]
+    assert "/egress/direct" in kustomizations["egress"]["path"]
     assert "parameters('site').egress.mode" in kustomizations["egress"]["path"]
 
     release = _one_resource(
@@ -342,6 +343,64 @@ def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     assert set(example_parameters["applicationNamespaces"]) == EXPECTED_NAMESPACES
     assert example_parameters["platformArtefact"]["digest"].startswith("sha256:")
     assert example_parameters["releaseArtefact"]["digest"] is None
+
+
+@pytest.mark.parametrize(
+    ("platform_path", "expected_paths"),
+    [
+        (".", ("./infrastructure", "./policies", "./egress/proxy", "./egress/direct")),
+        (
+            "./azure-local",
+            (
+                "./azure-local/infrastructure",
+                "./azure-local/policies",
+                "./azure-local/egress/proxy",
+                "./azure-local/egress/direct",
+            ),
+        ),
+        (
+            "./azure-local-test",
+            (
+                "./azure-local-test/infrastructure",
+                "./azure-local-test/policies",
+                "./azure-local-test/egress/proxy",
+                "./azure-local-test/egress/direct",
+            ),
+        ),
+    ],
+)
+def test_platform_paths_use_validated_prefix(
+    template: dict[str, Any], platform_path: str, expected_paths: tuple[str, ...]
+) -> None:
+    module = template["resources"]["fluxConfigurations"]["properties"]
+    flux = module["template"]
+    assert module["parameters"]["platformPath"]["value"] == "[variables('checkedPlatformPath')]"
+    assert flux["parameters"]["platformPath"]["defaultValue"] == "."
+    paths = flux["resources"]["platform"]["properties"]["kustomizations"]
+    formats = []
+    for name in ("infrastructure", "policies"):
+        assert paths[name]["path"] == (
+            f"[format('{{0}}/{name}', variables('checkedPlatformPath'))]"
+        )
+        formats.extend(re.findall(r"format\('([^']+)'", paths[name]["path"]))
+    assert paths["egress"]["path"] == (
+        "[if(equals(parameters('site').egress.mode, 'proxy'), "
+        "format('{0}/egress/proxy', variables('checkedPlatformPath')), "
+        "format('{0}/egress/direct', variables('checkedPlatformPath')))]"
+    )
+    formats.extend(re.findall(r"format\('([^']+)'", paths["egress"]["path"]))
+    assert tuple(path.format(platform_path) for path in formats) == expected_paths
+
+
+def test_platform_path_rejects_other_values(template: dict[str, Any]) -> None:
+    flux = template["resources"]["fluxConfigurations"]["properties"]["template"]
+    expected = (
+        "[if(contains(createArray('.', './azure-local', './azure-local-test'), "
+        "parameters('platformPath')), parameters('platformPath'), "
+        "fail('platformPath must be ., ./azure-local or ./azure-local-test'))]"
+    )
+    assert template["variables"]["checkedPlatformPath"] == expected
+    assert flux["variables"]["checkedPlatformPath"] == expected
 
 
 def test_policy_assignment_and_container_insights_collection(
