@@ -52,6 +52,7 @@ class FakeService:
         decision_after: float = 0,
         awaiting_after: float = 0,
         closing_delay: float = 0,
+        stale_reads: int = 0,
     ) -> None:
         self.case_count = case_count
         self.stale = stale
@@ -63,6 +64,7 @@ class FakeService:
         self.decision_after = decision_after
         self.awaiting_after = awaiting_after
         self.closing_delay = closing_delay
+        self.stale_reads = stale_reads
         self.stale_sent = False
         self.approved = False
         self.handoff_seen = False
@@ -162,6 +164,9 @@ class FakeService:
             )
             if self.verification == "failed":
                 verified_at = "2099-01-01T00:00:00Z"
+            if self.stale_reads > 0:
+                self.stale_reads -= 1
+                verified_at = "2000-01-01T00:00:00Z"
             return FakeResponse(200, {"passed": passed, "verifiedAt": verified_at})
         pytest.fail(f"Unexpected request: {method} {path}")
 
@@ -430,6 +435,20 @@ def test_flow_failures_have_content_free_codes(
     assert failed == 1
     assert results[-1]["code"] == expected
     assert expected in output
+
+
+def test_ledger_read_waits_for_the_verification_after_the_closure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeService(stale_reads=2)
+
+    results, failed, _ = _run(tmp_path, fake, capsys)
+
+    assert failed == 0
+    assert results[-1]["step"] == "ledger"
+    assert results[-1]["outcome"] == "passed"
+    reads = [item for item in fake.requests if item[0].endswith("/log/verifications/latest")]
+    assert len(reads) == 3
 
 
 def test_cleanup_closes_open_cases_across_pages_with_owner_scope(
