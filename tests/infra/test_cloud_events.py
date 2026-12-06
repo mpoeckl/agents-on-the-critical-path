@@ -84,6 +84,15 @@ def test_lists_the_platform_events_of_an_app(tmp_path: Path) -> None:
     assert "ago(2h)" in query
 
 
+def test_lists_the_platform_events_of_the_telemetry_collector(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    result = _run("/azure cloud-events telemetry-collector", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    query = json.loads((tmp_path / "query.json").read_text(encoding="utf-8"))["query"]
+    assert "ContainerAppName == 'cp-telemetry-collector'" in query
+    assert "ago(6h)" in query
+
+
 @pytest.mark.parametrize(
     "command",
     [

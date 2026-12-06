@@ -108,6 +108,9 @@ execution_finished() {
   [[ "$status" == Succeeded || "$status" == Failed || "$status" == Stopped ]]
 }
 
+# The worker apps and the telemetry collector; each must report a healthy latest revision.
+CLOUD_APPS=(workflow-host exchange-relay notification-service partner-exchange telemetry-collector)
+
 revision() {
   local app="$1" latest
   latest="$(az containerapp show --name "$app" --resource-group "$RG_CLOUD" \
@@ -119,7 +122,7 @@ revision() {
 
 apps_healthy() {
   local unit state
-  for unit in workflow-host exchange-relay notification-service partner-exchange; do
+  for unit in "${CLOUD_APPS[@]}"; do
     state="$(revision "cp-$unit")" || return 1
     jq -e '.properties.healthState == "Healthy"' <<<"$state" >/dev/null || return 1
   done
@@ -127,7 +130,7 @@ apps_healthy() {
 
 report_app_states() {
   local unit state
-  for unit in workflow-host exchange-relay notification-service partner-exchange; do
+  for unit in "${CLOUD_APPS[@]}"; do
     state="$(revision "cp-$unit" 2>/dev/null || printf '{}')"
     jq -r --arg name "cp-$unit" \
       '[$name, (.properties.provisioningState // "unknown"), (.properties.runningState // "unknown"), (.properties.healthState // "unknown")] | @tsv' \
