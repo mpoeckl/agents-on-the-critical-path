@@ -20,6 +20,8 @@ def _runner_settings(tmp_path: Path) -> dict[str, str]:
     return {
         "CP_KUBECONFIG": str(kubeconfig),
         "CP_WORK_DIR": str(tmp_path / "work"),
+        "HOME": str(tmp_path / "runner-home"),
+        "HOME_LOG": str(tmp_path / "home-used"),
     }
 
 
@@ -34,6 +36,7 @@ def test_job_result_and_cleanup(
     fake.write_text(
         """#!/usr/bin/env bash
 echo "$*" >>"$FAKE_CALLS"
+printf '%s\\n' "$HOME" >>"$HOME_LOG"
 case " $* " in
   *" get jobs "*) echo '{"items":[]}' ;;
   *" create job "*) echo '{"metadata":{"name":"ledger-verification-test1"}}' ;;
@@ -70,6 +73,7 @@ esac
     )
     assert result.returncode == exit_code
     assert result.stderr == ""
+    assert (tmp_path / "home-used").read_text().splitlines()[-1] == str(tmp_path / "runner-home")
     assert len(result.stdout.splitlines()) == 1
     assert json.loads(result.stdout) == {
         "job": expected,

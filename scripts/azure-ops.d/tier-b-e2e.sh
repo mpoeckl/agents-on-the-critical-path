@@ -26,12 +26,18 @@ PARTITION=""
 APPLICATION=""
 KEY_VAULT_ID=""
 GATEWAY=""
+TIER_TEST_CONFIGURATION_STATE=""
+TIER_TEST_CONFIGURATION_REASON=""
 
 new_run_id() {
   printf 't%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 }
 
 begin_step() {
+  tier_b_site_renew_proxy "$TEMP_DIR/kubeconfig" "$TEMP_DIR/proxy.log" || {
+    echo "The Tier B cluster-connect proxy is unavailable."
+    return 1
+  }
   CURRENT_STEP="$1"
   CURRENT_STEP_STARTED=$SECONDS
 }
@@ -127,7 +133,7 @@ run_build_script() {
 
 submit_partner_message() {
   local body script_file delimiter vault_name response status start
-  begin_step "partner message submitted"
+  begin_step "partner message submitted" || return 1
   body="$(jq -cn --arg reference "$RECORD_ID" \
     '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' |
     base64 -w0)"
@@ -161,7 +167,7 @@ submit_partner_message() {
       record_step "partner message submitted" passed "$((SECONDS - CURRENT_STEP_STARTED))"
       return 0
     fi
-    sleep 15
+    cp_sleep 15
   done
   record_step "partner message submitted" failed "$((SECONDS - CURRENT_STEP_STARTED))"
   return 1
@@ -171,14 +177,18 @@ run_flow() {
   local started_at loop_start step outcome line decision_id="" handoff_id=""
   local proposal_seen=false approved_seen=false handoff_seen=false closed_seen=false
   local ledger_started=false proposal_started handoff_started closure_started ledger_started_at
+  local remaining interval
   started_at="$FLOW_STARTED_AT"
   proposal_started=$SECONDS
-  begin_step "proposal on site"
+  begin_step "proposal on site" || return 1
   E2E_JOB_STARTED=true
   run_tool tier_a_e2e.sh start "$RUN_ID" "$started_at" "$RECORD_ID" >/dev/null || return 1
   loop_start=$SECONDS
-  while (( SECONDS - loop_start < 4800 )); do
+  while (( SECONDS - loop_start < 4800 )) && (( $(cp_remaining) > 1500 )); do
     local logs
+    if (( SECONDS - ${TIER_B_SITE_PROXY_LAST_CHECKED_AT:-0} >= 600 )); then
+      tier_b_site_renew_proxy "$TEMP_DIR/kubeconfig" "$TEMP_DIR/proxy.log" || return 1
+    fi
     logs="$(run_tool tier_a_e2e.sh status "$RUN_ID")" || return 1
     while IFS= read -r line; do
       [ -n "$line" ] || continue
@@ -195,7 +205,7 @@ run_flow() {
             proposal_seen=true
             decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
             record_step "proposal on site" passed "$((SECONDS - CURRENT_STEP_STARTED))"
-            begin_step "approved"
+            begin_step "approved" || return 1
           fi
           ;;
         approved)
@@ -203,7 +213,7 @@ run_flow() {
             approved_seen=true
             handoff_started=$SECONDS
             record_step "approved" passed "$((SECONDS - CURRENT_STEP_STARTED))"
-            begin_step "handed off"
+            begin_step "handed off" || return 1
           fi
           [ -n "$decision_id" ] || decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
           ;;
@@ -213,12 +223,12 @@ run_flow() {
             decision_id="$(jq -er '.decisionId' <<<"$line")" || return 1
             handoff_id="$(jq -er '.handoffId' <<<"$line")" || return 1
             record_step "handed off" passed "$((SECONDS - CURRENT_STEP_STARTED))"
-            begin_step "committed"
+            begin_step "committed" || return 1
             local commit_started=$SECONDS
             run_tool sample_commit.sh commit "$RUN_ID" "$decision_id" "$handoff_id" >/dev/null ||
               return 1
             record_step "committed" passed "$((SECONDS - commit_started))"
-            begin_step "closed and reconciled"
+            begin_step "closed and reconciled" || return 1
             closure_started=$SECONDS
           fi
           ;;
@@ -226,7 +236,7 @@ run_flow() {
           if [ "$closed_seen" = false ]; then
             closed_seen=true
             record_step "closed and reconciled" passed "$((SECONDS - CURRENT_STEP_STARTED))"
-            begin_step "ledger verification run"
+            begin_step "ledger verification run" || return 1
             ledger_started_at=$SECONDS
             local result
             result="$(run_tool ledger_verification.sh "$RUN_ID" 2>/dev/null)" || result='{}'
@@ -237,7 +247,7 @@ run_flow() {
               <<<"$result" >/dev/null || return 1
             ledger_started=true
             record_step "ledger verification run" passed "$((SECONDS - CURRENT_STEP_STARTED))"
-            begin_step "latest verification read"
+            begin_step "latest verification read" || return 1
           fi
           ;;
         ledger)
@@ -268,10 +278,43 @@ run_flow() {
       record_step "ledger verification run" failed "$((SECONDS - ledger_started_at))"
       return 1
     fi
-    sleep 10
+    remaining="$(cp_remaining)"
+    interval=10
+    if (( remaining - 1500 < interval )); then
+      interval=$((remaining - 1500))
+    fi
+    (( interval > 0 )) && cp_sleep "$interval"
   done
+  if (( $(cp_remaining) <= 1500 )); then
+    echo "The flow stopped to reserve time for test release removal."
+  fi
   record_step "$CURRENT_STEP" failed "$((SECONDS - CURRENT_STEP_STARTED))"
   return 1
+}
+
+tier_b_test_configuration_terminal() {
+  local configuration state reason
+  configuration="$(az k8s-configuration flux show --cluster-name "$TIER_B_SITE_CLUSTER" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters \
+    --name release-tier-a-tests -o json --only-show-errors 2>/dev/null)" || return 1
+  state="$(jq -r '(.complianceState // .properties.complianceState // "unknown")
+    | tostring | ascii_downcase' <<<"$configuration")" || return 1
+  [[ "$state" =~ ^[a-z-]{1,30}$ ]] || state=unknown
+  reason="$(jq -r '
+    [
+      ((.statusConditions // .properties.statusConditions // [])[]?),
+      ((.statuses // .properties.statuses // [])[]?.statusConditions[]?)
+    ]
+    | map(select(.type == "Ready") | .reason // empty)
+    | map(select(type == "string" and test("^[A-Za-z0-9._-]{1,80}$")))
+    | first // "unknown"
+  ' <<<"$configuration")" || reason=unknown
+  TIER_TEST_CONFIGURATION_STATE="$state"
+  TIER_TEST_CONFIGURATION_REASON="$reason"
+  case "$state" in
+    compliant|noncompliant|non-compliant|failed) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 remove_test_release() {
@@ -338,7 +381,7 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   cp_init || return 1
-  cp_deadline 120 || return 1
+  cp_deadline 110 || return 1
 
   local state parameters variables registry_data site_check
   tier_b_site_require_deployed_host || return 1
@@ -404,8 +447,7 @@ main() {
     return 1
 
   TIER_B_SITE_PROXY_PID=""
-  tier_b_site_start_proxy "$TEMP_DIR/kubeconfig" "$TEMP_DIR/proxy.log" || return 1
-  cp_wait "cluster-connect proxy" 120 tier_b_site_proxy_ready "$TEMP_DIR/kubeconfig" || {
+  tier_b_site_renew_proxy "$TEMP_DIR/kubeconfig" "$TEMP_DIR/proxy.log" || {
     echo "The Tier B cluster-connect proxy did not become ready."
     return 1
   }
@@ -414,25 +456,30 @@ main() {
   parameters="$TEMP_DIR/site-parameters.json"
   variables="$(jq -cn --arg run "$RUN_ID" --arg registry "$registry_data" \
     '{"tier-a-tests":{"SITE_TEST_RUN":$run,"SITE_REGISTRY_DATA_HOST":$registry}}')" || return 1
-  begin_step "test release"
+  begin_step "test release" || return 1
   tier_b_site_set_extra_namespace_variables "$variables" "$parameters" "$SCRIPT_ROOT" \
     "$KEY_VAULT_ID" ||
     return 1
-  cp_wait "Tier B test Flux configuration" 900 tier_b_site_test_configuration_compliant || {
-    echo "The Tier B test release did not become Compliant."
+  if ! cp_wait "Tier B test Flux configuration" 900 tier_b_test_configuration_terminal; then
+    echo "The Tier B test release did not become terminal."
+    printf 'Tier B test configuration: %s (reason: %s)\n' \
+      "${TIER_TEST_CONFIGURATION_STATE:-unknown}" "${TIER_TEST_CONFIGURATION_REASON:-unknown}"
     return 1
-  }
+  fi
+  printf 'Tier B test configuration: %s (reason: %s)\n' \
+    "$TIER_TEST_CONFIGURATION_STATE" "$TIER_TEST_CONFIGURATION_REASON"
+  [ "$TIER_TEST_CONFIGURATION_STATE" = compliant ] || return 1
   record_step "test release" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
-  begin_step "test keys"
+  begin_step "test keys" || return 1
   TOKEN_KEYS_STARTED=true
   COMMITTER_STARTED=true
   run_tool user_token_keys.sh create >/dev/null || return 1
   record_step "test keys" passed "$((SECONDS - CURRENT_STEP_STARTED))"
-  begin_step "committer login"
+  begin_step "committer login" || return 1
   run_tool sample_commit.sh login "$RUN_ID" >/dev/null || return 1
   record_step "committer login" passed "$((SECONDS - CURRENT_STEP_STARTED))"
-  begin_step "sample record prepared"
+  begin_step "sample record prepared" || return 1
   run_tool sample_commit.sh prepare "$RUN_ID" >/dev/null || return 1
   record_step "sample record prepared" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 

@@ -1487,3 +1487,92 @@ else:
     assert not any(call[:2] == ["disk", "grant-access"] for call in calls)
     assert not any(call[:2] == ["rest", "--method"] for call in calls)
     assert any(call[:2] == ["disk", "delete"] for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("mode", "starts", "expected_renewals", "step_runs"),
+    [("age", 2, 2, True), ("readiness", 2, 2, True), ("unavailable", 1, 2, False)],
+)
+def test_cluster_connect_proxy_renews_before_steps(
+    tmp_path: Path, mode: str, starts: int, expected_renewals: int, step_runs: bool
+) -> None:
+    checks = tmp_path / "proxy-checks"
+    starts_log = tmp_path / "proxy-starts"
+    stops_log = tmp_path / "proxy-stops"
+    renewal_log = tmp_path / "sign-in-renewals"
+    kubeconfig = tmp_path / "proxy.kubeconfig"
+    kubeconfig.write_text("test\n", encoding="utf-8")
+    command = """
+source "$TIER_B_SITE_SOURCE"
+TIER_B_SITE_CLUSTER=aks-test
+RG_SITE=rg-test
+TIER_B_SITE_PROXY_PID=""
+az() {
+  if [[ "$1 $2" == "connectedk8s proxy" ]]; then
+    trap 'printf "stop\\n" >>"$PROXY_STOPS"; exit 0' TERM
+    printf 'start\\n' >>"$PROXY_STARTS"
+    while true; do /bin/sleep 0.01; done
+  fi
+}
+kubectl() {
+  local checks
+  checks="$(cat "$PROXY_CHECKS" 2>/dev/null || printf 0)"
+  checks=$((checks + 1))
+  printf '%s\\n' "$checks" >"$PROXY_CHECKS"
+  if (( checks == 1 )); then
+    while [[ ! -s "$PROXY_STARTS" ]]; do /bin/sleep 0.01; done
+  elif (( checks >= 3 )) || [[ "$PROXY_MODE" == age && "$checks" == 2 ]]; then
+    while (( $(wc -l <"$PROXY_STARTS") < 2 )); do /bin/sleep 0.01; done
+  fi
+  if [[ "$PROXY_MODE" == unavailable ]] ||
+    [[ "$PROXY_MODE" == readiness && "$checks" == 2 ]]; then
+    return 1
+  fi
+  return 0
+}
+sleep() { SECONDS=$((SECONDS + 120)); }
+cp_keep_signed_in() { printf 'renew\\n' >>"$SIGN_IN_RENEWALS"; }
+cleanup_proxy() {
+  if [[ -n "$TIER_B_SITE_PROXY_PID" ]]; then
+    kill "$TIER_B_SITE_PROXY_PID" 2>/dev/null || true
+    wait "$TIER_B_SITE_PROXY_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup_proxy EXIT
+if [[ "$PROXY_MODE" == unavailable ]]; then
+  if tier_b_site_renew_proxy "$KUBECONFIG" "$PROXY_LOG"; then
+    echo step-ran
+  fi
+else
+  tier_b_site_renew_proxy "$KUBECONFIG" "$PROXY_LOG" || exit 1
+  if [[ "$PROXY_MODE" == age ]]; then
+    TIER_B_SITE_PROXY_STARTED_AT=$((SECONDS - 2400))
+  fi
+  tier_b_site_renew_proxy "$KUBECONFIG" "$PROXY_LOG" || exit 1
+  echo step-ran
+fi
+"""
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=os.environ
+        | {
+            "TIER_B_SITE_SOURCE": str(ROOT / "scripts/azure-ops.d/_tier_b_site.sh"),
+            "PROXY_CHECKS": str(checks),
+            "PROXY_STARTS": str(starts_log),
+            "PROXY_STOPS": str(stops_log),
+            "SIGN_IN_RENEWALS": str(renewal_log),
+            "PROXY_LOG": str(tmp_path / "proxy.log"),
+            "KUBECONFIG": str(kubeconfig),
+            "PROXY_MODE": mode,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert result.stdout.count("step-ran") == int(step_runs)
+    assert len(starts_log.read_text().splitlines()) == starts
+    assert len(renewal_log.read_text().splitlines()) == expected_renewals
+    assert len(stops_log.read_text().splitlines()) == starts

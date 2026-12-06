@@ -680,6 +680,7 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
     ]
     assert {(item["kind"], item["metadata"]["namespace"]) for item in external_data} == {
         ("ConfigMap", "local-data"),
+        ("CronJob", "local-data"),
         ("Job", "local-data"),
     }
     external_job = next(item for item in external_data if item["kind"] == "Job")
@@ -690,7 +691,7 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
 
     references = {
         container["image"]
-        for document in local_data
+        for document in local_data + external_data
         if document
         for pod_spec in (
             document.get("spec", {}).get("template", {}).get("spec", {}),
@@ -707,6 +708,21 @@ def test_release_renders_namespaces_digest_pins_and_job_annotation(
             assert image.rsplit("@", 1)[-1] in {
                 reference.rsplit("@", 1)[-1] for reference in references
             }
+    external_images = {
+        container["image"]
+        for document in external_data
+        for pod_spec in (
+            document.get("spec", {}).get("template", {}).get("spec", {}),
+            document.get("spec", {})
+            .get("jobTemplate", {})
+            .get("spec", {})
+            .get("template", {})
+            .get("spec", {}),
+        )
+        for container in pod_spec.get("containers", []) + pod_spec.get("initContainers", [])
+    }
+    assert external_images
+    assert all("@sha256:" in image for image in external_images)
     assert all(
         "@sha256:" in image
         for image in references

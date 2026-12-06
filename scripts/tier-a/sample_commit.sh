@@ -45,7 +45,7 @@ if [ "$usage_error" -ne 0 ]; then
   exit 2
 fi
 
-export HOME=/root
+export HOME="${HOME:-/root}"
 case "${CP_KUBECTL:-k3s kubectl}" in
   "k3s kubectl") KUBECTL_COMMAND=(k3s kubectl) ;;
   kubectl) KUBECTL_COMMAND=(kubectl) ;;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export HOME=/root
+export HOME="${HOME:-/root}"
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"$PATH"
 if [[ $# != 1 || ! "$1" =~ ^[a-z0-9]{1,20}$ ]]; then
   printf '%s\n' '{"job":"failed","result":null}'

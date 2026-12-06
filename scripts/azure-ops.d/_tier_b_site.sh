@@ -705,6 +705,28 @@ tier_b_site_proxy_ready() {
   KUBECONFIG="$kubeconfig" kubectl get --raw=/readyz >/dev/null 2>&1
 }
 
+tier_b_site_renew_proxy() {
+  local kubeconfig="$1" log="$2" started age
+  if [ -n "${TIER_B_SITE_PROXY_PID:-}" ]; then
+    started="${TIER_B_SITE_PROXY_STARTED_AT:-$SECONDS}"
+    age=$((SECONDS - started))
+    if kill -0 "$TIER_B_SITE_PROXY_PID" 2>/dev/null &&
+      (( age < 2400 )) && tier_b_site_proxy_ready "$kubeconfig"; then
+      TIER_B_SITE_PROXY_LAST_CHECKED_AT=$SECONDS
+      return 0
+    fi
+    kill "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
+    wait "$TIER_B_SITE_PROXY_PID" >/dev/null 2>&1 || true
+  fi
+  TIER_B_SITE_PROXY_PID=""
+  cp_keep_signed_in
+  tier_b_site_start_proxy "$kubeconfig" "$log" || return 1
+  TIER_B_SITE_PROXY_STARTED_AT=$SECONDS
+  cp_wait "cluster-connect proxy" 120 tier_b_site_proxy_ready "$kubeconfig" || return 1
+  # shellcheck disable=SC2034
+  TIER_B_SITE_PROXY_LAST_CHECKED_AT=$SECONDS
+}
+
 tier_b_site_any_cloud_site_configured() {
   local stacks names name configured
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json \

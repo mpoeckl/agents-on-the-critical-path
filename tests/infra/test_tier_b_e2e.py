@@ -144,18 +144,24 @@ def _full_environment(
     *,
     fail_submission: bool = False,
     fail_flow: bool = False,
+    stall_flow: bool = False,
+    fail_test_configuration: str = "",
+    submission_failures: int = 0,
+    sleep_advance: int = 600,
 ) -> tuple[dict[str, str], Path]:
     fakebin = Path(environment["PATH"].split(":")[0])
     state_file = tmp_path / "e2e-state.json"
     state_file.write_text(
         '{"updates":[],"assignments":[],"build_running":false,"proxy_stopped":false,'
-        '"e2e_created":false,"test_run":""}',
+        '"e2e_created":false,"test_run":"","submission_attempts":0}',
         encoding="utf-8",
     )
     (fakebin / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (fakebin / "sleep").chmod(0o755)
     bash_env = tmp_path / "bash-env"
-    bash_env.write_text("sleep() { SECONDS=$((SECONDS + 600)); }\n", encoding="utf-8")
+    bash_env.write_text(
+        f"sleep() {{ SECONDS=$((SECONDS + {sleep_advance})); }}\n", encoding="utf-8"
+    )
     (fakebin / "kubectl").write_text(
         """#!/usr/bin/env python3
 import json
@@ -205,6 +211,19 @@ elif "logs" in " ".join(args) and "-c e2e" in " ".join(args):
     run = state["test_run"]
     if os.environ.get("FAIL_FLOW") == "1":
         print(json.dumps({"run":run,"step":"proposal","outcome":"failed","code":"failed"}))
+    elif os.environ.get("STALL_FLOW") == "1":
+        events = [
+            {"run":run,"step":"proposal","outcome":"passed",
+             "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"approved","outcome":"passed",
+             "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"handed-off","outcome":"passed",
+             "decisionId":"dec-0123456789ABCDEFGHJKMNPQRS",
+             "handoffId":"ho-0123456789ABCDEFGHJKMNPQRS"},
+            {"run":run,"step":"closed","outcome":"passed"},
+            {"run":run,"step":"summary","outcome":"passed","passed":1,"failed":0},
+        ]
+        for event in events: print(json.dumps(event))
     else:
         events = [
             {"run":run,"step":"proposal","outcome":"passed",
@@ -315,7 +334,13 @@ elif args[:3] == ["k8s-configuration", "flux", "list"]:
     emit([{"name":"platform","complianceState":"Compliant"},
           {"name":"release-tier-a-tests","complianceState":"Compliant"}])
 elif args[:3] == ["k8s-configuration", "flux", "show"]:
-    emit({"complianceState":"Compliant"})
+    state = os.environ.get("FAIL_TEST_CONFIGURATION", "")
+    if state:
+        emit({"complianceState":state,"statuses":[{"statusConditions":[
+            {"type":"Ready","reason":"VerificationFailed","message":"secret-canary"}
+        ]}]})
+    else:
+        emit({"complianceState":"Compliant"})
 elif args[:2] == ["connectedk8s", "proxy"]:
     Path(option("--file")).write_text("apiVersion: v1\\n", encoding="utf-8")
     state["proxy_started"] = True
@@ -344,7 +369,12 @@ elif args[:3] == ["role", "assignment", "delete"]:
     save()
 elif args[:3] == ["vm", "run-command", "invoke"]:
     if option("--command-id") == "RunShellScript":
-        status = 500 if os.environ.get("FAIL_SUBMISSION") == "1" else 202
+        state["submission_attempts"] += 1
+        save()
+        failures = int(os.environ.get("SUBMISSION_FAILURES", "0"))
+        status = 500 if os.environ.get("FAIL_SUBMISSION") == "1" or (
+            state["submission_attempts"] <= failures
+        ) else 202
         body = json.dumps({"httpStatus":status,"messageId":"m1","status":"accepted"})
         emit({"value":[{"code":"ProvisioningState/succeeded",
           "message":"[stdout]\\n"+body+"\\n[stderr]\\n"}]})
@@ -372,6 +402,9 @@ else:
             "BASH_FUNC_kubectl%%": '() { "$FAKE_KUBECTL" "$@"; }',
             "FAIL_SUBMISSION": "1" if fail_submission else "0",
             "FAIL_FLOW": "1" if fail_flow else "0",
+            "STALL_FLOW": "1" if stall_flow else "0",
+            "FAIL_TEST_CONFIGURATION": fail_test_configuration,
+            "SUBMISSION_FAILURES": str(submission_failures),
             "BASH_ENV": str(bash_env),
         },
         state_file,
@@ -448,3 +481,55 @@ def test_success_prints_content_free_step_table(
     assert state["proxy_stopped"] is True
     assert "PRIVATE KEY" not in result.stdout
     assert "sample-report" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"), [("NonCompliant", "noncompliant"), ("Failed", "failed")]
+)
+def test_terminal_test_release_state_reports_only_state_and_reason(
+    environment: dict[str, str], tmp_path: Path, state: str, expected: str
+) -> None:
+    configured, state_file = _full_environment(environment, tmp_path, fail_test_configuration=state)
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert f"Tier B test configuration: {expected} (reason: VerificationFailed)" in result.stdout
+    assert "secret-canary" not in result.stdout
+    current = json.loads(state_file.read_text(encoding="utf-8"))
+    assert current["updates"][-1]["variables"] == {}
+    assert "complianceState" not in result.stdout
+
+
+def test_stalled_flow_stops_with_release_cleanup_reserve(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    configured, state_file = _full_environment(
+        environment,
+        tmp_path,
+        stall_flow=True,
+        submission_failures=1,
+        sleep_advance=300,
+    )
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "The flow stopped to reserve time for test release removal." in result.stdout
+    current = json.loads(state_file.read_text(encoding="utf-8"))
+    assert current["updates"][-1]["variables"] == {}
+    assert current["assignments"] == []
+    assert current["build_running"] is False
+    assert current["proxy_stopped"] is True

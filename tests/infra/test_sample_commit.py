@@ -206,6 +206,47 @@ def test_external_local_data_includes_test_committer_provisioning(
     volumes = {volume["name"]: volume for volume in pod["volumes"]}
     assert volumes["sql-tls"]["secret"]["secretName"] == "sql-tls"
     assert volumes["committer-password"]["secret"]["secretName"] == "tier-a-sample-committer"
+    specification = next(
+        item
+        for item in resources
+        if item["kind"] == "ConfigMap"
+        and item["metadata"]["name"] == "tier-a-committer-provisioning-spec"
+    )
+    document = json.loads(specification["data"]["tier-a-committer.json"])
+    assert document["units"][0]["principal"]["login"] == "tier-a-committer"
+    assert document["units"][0]["principal"]["passwordFile"] == (
+        "/var/run/secrets/committer/password"
+    )
+
+
+def test_azure_local_test_admits_committer_provisioning() -> None:
+    policy_path = ROOT / "deploy/platform/sites/azure-local-test/policies"
+    if not policy_path.is_dir():
+        pytest.skip("The Azure Local test layout is supplied by its platform change.")
+    kustomize = require_tool("kustomize")
+    policies = _render(kustomize, policy_path)
+    policy = next(
+        item
+        for item in policies
+        if item["kind"] == "NetworkPolicy"
+        and item["metadata"]
+        == {"name": "allow-committer-provisioning-egress", "namespace": "local-data"}
+    )
+    cronjob = _cronjob(
+        _render(kustomize, ROOT / "deploy/overlays/cloud/local-data-external"),
+        "tier-a-committer-provisioning",
+    )
+    labels = cronjob["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["labels"]
+    selector = {"app.kubernetes.io/name": "tier-a-committer-provisioning"}
+    assert labels["app.kubernetes.io/name"] == selector["app.kubernetes.io/name"]
+    assert policy["spec"]["podSelector"]["matchLabels"] == selector
+    assert policy["spec"]["policyTypes"] == ["Egress"]
+    assert policy["spec"]["egress"] == [
+        {
+            "to": [{"ipBlock": {"cidr": "${SITE_SQL_SERVER_PREFIX}"}}],
+            "ports": [{"protocol": "TCP", "port": 1433}],
+        }
+    ]
 
 
 def test_only_test_overlays_contain_committer_resources(
@@ -246,6 +287,7 @@ def _fake_k3s(directory: Path) -> tuple[Path, Path, Path]:
     executable.write_text(
         """#!/usr/bin/env bash
 set -euo pipefail
+printf 'HOME=%s\\n' "$HOME" >>"$K3S_LOG"
 printf '%s\\n' "$*" >>"$K3S_LOG"
 case "$*" in
   *"get cronjob sample-commit"*)
@@ -309,6 +351,7 @@ def _run_script(
         "K3S_CAPTURE": str(capture),
         "K3S_FAIL_WAIT": "1" if fail_wait else "0",
         "TMPDIR": str(directory),
+        "HOME": str(directory / "runner-home"),
         "CP_KUBECONFIG": str(kubeconfig),
         "CP_WORK_DIR": str(directory / "work"),
     }
@@ -378,6 +421,7 @@ def test_sample_commit_script_renders_job_arguments_and_collects_result(
         assert environment["SAMPLE_COMMIT_DECISION_ID"] == decision_id
         assert environment["SAMPLE_COMMIT_HANDOFF_ID"] == handoff_id
         assert "create -f" in log.read_text(encoding="utf-8")
+        assert f"HOME={directory / 'runner-home'}" in log.read_text(encoding="utf-8")
 
 
 def test_sample_commit_script_login_replaces_and_cleans_secrets() -> None:
