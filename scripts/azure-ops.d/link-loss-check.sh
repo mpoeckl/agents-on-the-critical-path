@@ -603,7 +603,7 @@ cleanup() {
       keys_result="removed"
       if ! cleanup_budget 180 20 ||
         ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool user_token_keys.sh remove >/dev/null; } ||
-        ! jq -e '.keys == "removed" and .restarted == true and .ready == true' \
+        ! jq -e '.keys == "removed" and .mounted == true and .ready == true' \
           <<<"$NODE_OUTPUT" >/dev/null; then
         keys_result="not removed"
         status=1

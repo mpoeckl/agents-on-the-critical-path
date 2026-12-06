@@ -59,7 +59,7 @@ run_node_script() {
 run_node_tool() {
   test_log "node-tool $*"
   case "$1 ${2:-}" in
-    "user_token_keys.sh create") printf '{"keys":"created","restarted":true,"ready":true}\n' ;;
+    "user_token_keys.sh create") printf '{"keys":"created","mounted":true,"ready":true}\n' ;;
     "sample_commit.sh login") printf '{"action":"login","job":"complete","result":null}\n' ;;
     "sample_commit.sh prepare")
       printf '{"action":"prepare","job":"complete","result":{"outcome":"prepared","code":null}}\n'

@@ -73,13 +73,38 @@ PY
     --dry-run=client -o yaml |
     cp_kubectl label --local -f - critical-path/test-only=true -o yaml |
     cp_kubectl apply -f - >/dev/null
+  expected="$(cat "$work/kid")"
   result=created
 else
   cp_kubectl -n decision-service delete secret tier-a-user-token-keys --ignore-not-found >/dev/null
   cp_kubectl -n tier-a-tests delete secret tier-a-user-token-signing --ignore-not-found >/dev/null
   rm -rf -- "$CP_WORK_DIR"/user-token-keys.*
+  expected=absent
   result=removed
 fi
-cp_kubectl -n decision-service rollout restart deployment/decision-service >/dev/null
-cp_kubectl -n decision-service rollout status deployment/decision-service --timeout=240s >/dev/null
-printf '{"keys":"%s","restarted":true,"ready":true}\n' "$result"
+
+# The decision service reads the test key set from its optional Secret volume and reloads it when
+# the file changes, so the keys take effect without a restart. A restart would change the pod
+# template, which Flux reverts at its next reconciliation with a second rollout that replaces the
+# service's only pod during a test. The tool waits until the mounted file shows the change.
+mounted_keys() {
+  cp_kubectl -n decision-service exec deploy/decision-service -c decision-service -- \
+    python -c '
+import json
+
+try:
+    with open("/var/run/secrets/user-token-keys/jwks.json", encoding="utf-8") as handle:
+        keys = json.load(handle)["keys"]
+    print(",".join(sorted(str(key["kid"]) for key in keys)) or "none")
+except FileNotFoundError:
+    print("absent")
+except Exception:
+    print("invalid")
+'
+}
+deadline=$((SECONDS + ${CP_KEY_WAIT_SECONDS:-180}))
+until [ "$(mounted_keys || true)" = "$expected" ]; do
+  (( SECONDS < deadline )) || exit 1
+  sleep "${CP_KEY_POLL_SECONDS:-5}"
+done
+printf '{"keys":"%s","mounted":true,"ready":true}\n' "$result"
