@@ -65,11 +65,13 @@ run_query senders "SELECT TOP 3 CONVERT(varchar(19), received_at, 126), JSON_VAL
 run_query records "SELECT object_id, version, (SELECT STRING_AGG(CONVERT(nvarchar(64), value), ',')
   FROM OPENJSON(fields, '\$.reporters')) FROM sample.record ORDER BY object_id;"
 
+# Only the events of the service's Deployment, ReplicaSets and their pods; job pods are left out.
 k3s kubectl -n decision-service get events --sort-by=.lastTimestamp \
-  -o jsonpath='{range .items[*]}{.lastTimestamp}{"\t"}{.involvedObject.kind}{"\t"}{.reason}{"\t"}{.count}{"\t"}{.message}{"\n"}{end}' \
+  -o jsonpath='{range .items[*]}{.lastTimestamp}{"\t"}{.involvedObject.kind}{"\t"}{.reason}{"\t"}{.count}{"\t"}{.message}{"\t"}{.involvedObject.name}{"\n"}{end}' \
   </dev/null 2>/dev/null |
   awk -F '\t' '
-    NF >= 5 {
+    NF >= 6 && ($2 == "Deployment" || $2 == "ReplicaSet" ||
+      ($2 == "Pod" && $6 ~ /^decision-service-[a-z0-9]+-[a-z0-9]+$/)) {
       probe = "-"
       if ($5 ~ /^Readiness probe/) probe = "readiness"
       else if ($5 ~ /^Liveness probe/) probe = "liveness"
@@ -89,6 +91,14 @@ k3s kubectl -n decision-service get events --sort-by=.lastTimestamp \
     }' | tail -n 12
 service_pod="$(k3s kubectl -n decision-service get pods -l app.kubernetes.io/name=decision-service \
   -o jsonpath='{.items[0].metadata.name}' </dev/null 2>/dev/null)"
+k3s kubectl -n decision-service get pods -l app.kubernetes.io/name=decision-service \
+  -o jsonpath='{range .items[*]}{.metadata.creationTimestamp}{"\t"}{.status.containerStatuses[0].state.running.startedAt}{"\t"}{.status.containerStatuses[0].restartCount}{"\n"}{end}' \
+  </dev/null 2>/dev/null |
+  awk -F '\t' '$1 ~ /^[0-9T:-]+Z?$/ {
+    started = ($2 ~ /^[0-9T:-]+Z?$/) ? substr($2, 1, 19) : "-"
+    restarts = ($3 ~ /^[0-9]+$/) ? $3 : "-"
+    print "pods\t" substr($1, 1, 19) "\t" started "\t" restarts
+  }'
 if [ -n "$service_pod" ]; then
   k3s kubectl -n decision-service logs "$service_pod" -c decision-service --since=6h \
     </dev/null 2>/dev/null |

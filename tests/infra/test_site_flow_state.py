@@ -102,10 +102,13 @@ def test_node_script_prints_event_kinds_and_failure_line_counts(tmp_path: Path) 
     environment = _fake_k3s(tmp_path) | {
         "FAKE_EVENTS": (
             "2026-12-06T20:31:30Z\\tPod\\tUnhealthy\\t4\\tReadiness probe failed: Get "
-            '\\"https://10.42.0.7:8443/readyz\\": context deadline exceeded\\n'
+            '\\"https://10.42.0.7:8443/readyz\\": context deadline exceeded'
+            "\\tdecision-service-5d8f9c7b6-abcde\\n"
             "2026-12-06T20:31:50Z\\tPod\\tUnhealthy\\t2\\tReadiness probe failed: HTTP probe "
-            "failed with statuscode: 503\\n"
-            "2026-12-06T20:32:00Z\\tPod\\tKilling\\t1\\tStopping container secret-canary\\n"
+            "failed with statuscode: 503\\tdecision-service-5d8f9c7b6-abcde\\n"
+            "2026-12-06T20:32:00Z\\tPod\\tKilling\\t1\\tStopping container secret-canary"
+            "\\tdecision-service-5d8f9c7b6-abcde\\n"
+            "2026-12-06T20:33:00Z\\tPod\\tStarted\\t1\\tStarted container\\tledger-29999-xyz12\\n"
         ),
         "FAKE_LOGS": (
             "Readiness failed: database\\n"
@@ -126,6 +129,7 @@ def test_node_script_prints_event_kinds_and_failure_line_counts(tmp_path: Path) 
     assert "events\t2026-12-06T20:31:30\tPod\tUnhealthy\t4\treadiness\ttimeout" in lines
     assert "events\t2026-12-06T20:31:50\tPod\tUnhealthy\t2\treadiness\tstatus-503" in lines
     assert "events\t2026-12-06T20:32:00\tPod\tKilling\t1\t-\t-" in lines
+    assert not any(line.startswith("events\t2026-12-06T20:33:00") for line in lines)
     assert "service\t2\tReadiness failed: database" in lines
     assert "service\t1\tBackground operation failed: KeyError secret-canary" in lines
     assert "10.42.0.7" not in result.stdout
