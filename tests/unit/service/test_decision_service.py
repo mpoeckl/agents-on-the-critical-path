@@ -282,7 +282,6 @@ def test_decision_recheck_pass_selects_at_most_100_ordered_decisions(
     application.state.connection_factory = Mock(return_value=connection)
     application.state.connector_client = Mock()
     application.state.rule_evaluator = Mock()
-    application.state.releases_ready = True
     recheck = Mock()
     monkeypatch.setattr(app.recheck, "recheck_and_hand_off", recheck)
 
@@ -296,25 +295,11 @@ def test_decision_recheck_pass_selects_at_most_100_ordered_decisions(
     connection.close.assert_called_once()
 
 
-@pytest.mark.parametrize("operation", ["decision-recheck", "readback"])
-def test_decision_background_passes_wait_for_released_configuration(
-    operation: str,
-) -> None:
-    application = app.create()
-    connection_factory = Mock()
-    application.state.connection_factory = connection_factory
-
-    app._run_background_pass(application, operation)
-
-    connection_factory.assert_not_called()
-
-
 def test_readback_pass_receives_loaded_decision_types(monkeypatch: pytest.MonkeyPatch) -> None:
     connection = Mock()
     application = app.create()
     application.state.connection_factory = Mock(return_value=connection)
     application.state.connector_client = Mock()
-    application.state.releases_ready = True
     poll_due = Mock()
     monkeypatch.setattr(app.readback, "poll_due", poll_due)
 

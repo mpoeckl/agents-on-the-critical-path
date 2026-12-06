@@ -70,8 +70,6 @@ def _run_background_pass(app: FastAPI, operation: str) -> None:
     if operation == "audit-export":
         audit_export_pass(app)
         return
-    if operation in {"decision-recheck", "readback"} and not app.state.releases_ready:
-        return
     connector_client = app.state.connector_client
     rule_evaluator = app.state.rule_evaluator
     if operation in {"decision-recheck", "readback"} and connector_client is None:
