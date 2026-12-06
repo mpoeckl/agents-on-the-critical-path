@@ -22,4 +22,5 @@ PLATFORM_DENY_SETTINGS_EXCLUDED_ACTIONS=(
   Microsoft.KeyVault/vaults/deploy/action
   Microsoft.KeyVault/vaults/keys/write
   Microsoft.OperationalInsights/workspaces/sharedKeys/action
+  Microsoft.Insights/dataCollectionEndpoints/write
 )

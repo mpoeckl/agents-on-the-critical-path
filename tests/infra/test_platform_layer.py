@@ -862,8 +862,11 @@ def test_platform_up_assigns_only_missing_roles_and_hides_identifiers(
         "Microsoft.KeyVault/vaults/deploy/action",
         "Microsoft.KeyVault/vaults/keys/write",
         "Microsoft.OperationalInsights/workspaces/sharedKeys/action",
+        "Microsoft.Insights/dataCollectionEndpoints/write",
     ):
         assert action in excluded
+    # Deleting the shared data collection endpoint stays denied.
+    assert "Microsoft.Insights/dataCollectionEndpoints/delete" not in excluded
     # Azure defines no join action for virtual network gateways; an action that does not exist
     # must not be part of the deny settings.
     assert "Microsoft.Network/virtualNetworkGateways/join/action" not in excluded
