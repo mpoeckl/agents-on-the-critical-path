@@ -173,14 +173,13 @@ values = {item["name"]: item for item in container["env"]}
 values["SITE_TEST_RUN"]["value"] = run
 values["TIER_A_E2E_MODE"]["value"] = "close-open-cases"
 json.dump(job, sys.stdout, separators=(",", ":"))
-' "$run" 2>/dev/null |
+' "$run" |
     cp_kubectl -n tier-a-tests create -f - >/dev/null 2>&1
   delete_job() {
     cp_kubectl -n tier-a-tests delete job "$job" --ignore-not-found >/dev/null 2>&1 || true
   }
   trap delete_job EXIT
   SECONDS=0
-  printf 'start=%s\\n' "$SECONDS" >>"/tmp/tier-a-close-${run}.log"
   deadline=$((SECONDS + 300))
   state=""
   while (( SECONDS < deadline )); do
@@ -202,8 +201,6 @@ elif any(item.get("type") == "Complete" and item.get("status") == "True" for ite
     print("complete")
 ' 2>/dev/null
     )" || state=""
-    printf 'poll=%s remaining=%s state=%s\\n' "$SECONDS" "$remaining" "$state" \
-      >>"/tmp/tier-a-close-${run}.log"
     case "$state" in
       complete|failed) break ;;
     esac
