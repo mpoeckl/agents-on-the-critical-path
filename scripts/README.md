@@ -44,6 +44,7 @@ Actions the renewal does nothing.
 | `/azure exchange-public-check` | Checks that Service Bus refuses public endpoint requests with and without a pipeline token. | No | 5 |
 | `/azure extension-versions <extension> [<extension> ...] \| --site <run>` | Lists published Azure CLI extension versions and package digests for the bill of materials; a name with dots, such as `microsoft.flux`, is a cluster extension type, listed with its versions on the stable release train in the region; `--site <run>` lists the extensions installed on the site's connected cluster with their pinned and installed versions. | No | |
 | `/azure file-digests <https URL> [<https URL> ...]` | Downloads release files on the runner and prints their size and SHA-256 digest. | No | |
+| `/azure flow-diagnostics <minutes>` | Locates where a message flow stopped, without content: the message counts and last access of each exchange queue and the allowlisted spans and log events of the units in the platform workspace for the last 5 to 1440 minutes. | No | 15 |
 | `/azure image-digests <image reference> [<image reference> ...]` | Prints image index and platform image digests on the runner. | No | |
 | `/azure incident-drill <run>` | Records a synthetic near miss, contains the agent step, preserves the case, gates reinstatement and cleans up the test run. | Yes | 100 |
 | `/azure link-loss-check <run>` | Verifies that local work continues during exchange link loss and delivery resumes without duplicates after restoration. | Yes | 120 |
