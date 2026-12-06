@@ -58,8 +58,9 @@ a quota and default-deny network policies. It adds service accounts
 namespaces. Only `decision-service`, `tool-gateway` and `connector-host`
 receive the `system:auth-delegator` ClusterRoleBinding in the shared source;
 the cloud model proxy receives its own binding.
-The Azure Local test overlay uses a separate model proxy binding and admits
-only the CPU model and proxy images in its model-serving namespace.
+The Azure Local test overlay reuses the cloud model proxy binding and the
+`model-caller` Role and RoleBinding, and admits only the CPU model and proxy
+images in its model-serving namespace.
 
 The cloud `model-serving` Role `model-caller` allows `get` and `create` on
 `services/proxy` only for `model-reasoning` and `model-embedding`: the
