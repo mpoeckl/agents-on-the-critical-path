@@ -85,7 +85,9 @@ run_node_script() {
     (( remaining < limit )) && limit=$remaining
   fi
   REMOTE_BOOTSTRAP="$TEMP_DIR/run-command.sh"
-  printf '%s\n' "$script" >"$REMOTE_BOOTSTRAP"
+  # Run Command runs a script without an interpreter line with /bin/sh, which refuses
+  # `set -o pipefail`, so every script starts with the bash interpreter line.
+  printf '#!/usr/bin/env bash\n%s\n' "$script" >"$REMOTE_BOOTSTRAP"
   response="$(timeout "$limit" az vm run-command invoke --resource-group "$RG_SITE" \
     --name "$(site_node_name)" --command-id RunShellScript \
     --scripts "@$REMOTE_BOOTSTRAP" --output json --only-show-errors 2>/dev/null)" || return 1

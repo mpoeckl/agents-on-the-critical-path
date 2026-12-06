@@ -100,7 +100,9 @@ telemetry_node_probe() {
   local token="$1" library="$2" raw="$3" response message result
   TELEMETRY_REMOTE_SCRIPT="$(mktemp)"
   chmod 600 "$TELEMETRY_REMOTE_SCRIPT"
-  printf 'set -- %q %q %q\n' "$token" "$library" "$raw" >"$TELEMETRY_REMOTE_SCRIPT"
+  # The interpreter line comes first: Run Command runs a script without one with /bin/sh.
+  printf '#!/usr/bin/env bash\nset -- %q %q %q\n' "$token" "$library" "$raw" \
+    >"$TELEMETRY_REMOTE_SCRIPT"
   cat "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/tier-a/telemetry_canary.sh" \
     >>"$TELEMETRY_REMOTE_SCRIPT"
   response="$(az vm run-command invoke --resource-group "$RG_SITE" --name "$(site_node_name)" \

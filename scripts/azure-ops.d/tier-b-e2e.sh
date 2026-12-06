@@ -142,7 +142,7 @@ submit_partner_message() {
   delimiter="CP_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   {
     # shellcheck disable=SC2016
-    printf 'set -euo pipefail\nwork="$(mktemp -d)"\nchmod 700 "$work"\n'
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nwork="$(mktemp -d)"\nchmod 700 "$work"\n'
     # shellcheck disable=SC2016
     printf 'trap '\''rm -rf -- "$work"'\'' EXIT\n'
     # shellcheck disable=SC2016
