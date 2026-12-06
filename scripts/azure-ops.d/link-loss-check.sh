@@ -41,7 +41,7 @@ PARTNER_GATEWAY=""
 PARTITION=""
 APPLICATION=""
 STEP_NAMES=(
-  "Tier A checks" "test keys" "exchange reachable before" "intake paused"
+  "Tier A checks" "test keys" "open test cases closed" "exchange reachable before" "intake paused"
   "partner message submitted" "message received on site" "kill switch on"
   "exchange blocked" "gateway connections closed" "proposal during the fault"
   "no delivery during the fault" "fault ended" "kill switch off"
@@ -307,7 +307,7 @@ partner_preflight() {
 
 install_tools() {
   local script="set -euo pipefail; install -d -m 700 $REMOTE_DIR" path encoded
-  for path in link_loss.sh user_token_keys.sh sample_commit.sh partner_message.sh; do
+  for path in link_loss.sh tier_a_e2e.sh user_token_keys.sh sample_commit.sh partner_message.sh; do
     encoded="$(base64 -w0 "$SCRIPT_ROOT/scripts/tier-a/$path")"
     script+="; printf %s '$encoded' | base64 -d > $REMOTE_DIR/$path; chmod 700 $REMOTE_DIR/$path"
   done
@@ -918,6 +918,17 @@ main() {
   jq -e '.action == "prepare" and .job == "complete" and
     (.result.outcome == "prepared" or .result.outcome == "unchanged")' <<<"$result" >/dev/null
   RECORD_ID=sample-record:R-17
+  record_step passed
+  begin_step "open test cases closed"
+  NODE_OUTPUT=""
+  node_tool tier_a_e2e.sh close "$RUN_ID" >/dev/null || true
+  if ! jq -e --arg run "$RUN_ID" '
+    .run == $run and .step == "cleanup" and .outcome == "passed" and
+    (.closedCases | type == "number" and floor == . and . >= 0)
+  ' <<<"$NODE_OUTPUT" >/dev/null 2>&1; then
+    record_step failed
+    return 1
+  fi
   record_step passed
   begin_step "exchange reachable before"
   wait_probe open

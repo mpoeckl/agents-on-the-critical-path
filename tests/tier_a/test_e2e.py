@@ -165,6 +165,47 @@ class FakeService:
         pytest.fail(f"Unexpected request: {method} {path}")
 
 
+class CleanupService:
+    def __init__(
+        self,
+        pages: list[list[dict[str, Any]]],
+        *,
+        closure_codes: dict[str, str] | None = None,
+    ) -> None:
+        self.pages = pages
+        self.closure_codes = closure_codes or {}
+        self.requests: list[tuple[str, str, str, dict[str, Any] | None, str]] = []
+        self.tokens: list[str] = []
+        self.clock: FakeClock | None = None
+
+    def __call__(self, request: Any, **_kwargs: Any) -> FakeResponse:
+        path = urlsplit(request.full_url).path
+        method = request.get_method()
+        token = (request.get_header("Authorization") or "").removeprefix("Bearer ")
+        self.tokens.append(token)
+        body = json.loads(request.data) if request.data else None
+        self.requests.append(
+            (method, path, request.full_url, body, request.get_header("Idempotency-key") or "")
+        )
+        if method == "GET" and path.endswith("/cases"):
+            query = urlsplit(request.full_url).query
+            cursor = int(query.split("cursor=", 1)[1]) if "cursor=" in query else 0
+            payload: dict[str, Any] = {"items": self.pages[cursor]}
+            if cursor + 1 < len(self.pages):
+                payload["next"] = (
+                    f"/api/v1/cases?decisionType=hello-decision%401&limit=50&cursor={cursor + 1}"
+                )
+            return FakeResponse(200, payload)
+        if method == "POST" and "/closures" in path:
+            case_id = path.rsplit("/", 2)[-2]
+            code = self.closure_codes.get(case_id)
+            if code:
+                status = 412 if code == "state-conflict" else 403
+                return FakeResponse(status, {"code": code, "detail": MARKER})
+            return FakeResponse(200, {"caseId": case_id, "state": "Closed"})
+        pytest.fail(f"Unexpected request: {method} {path}")
+
+
 def _environment(tmp_path: Path) -> dict[str, str]:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     key_dir = tmp_path / "keys"
@@ -221,6 +262,34 @@ def _run(
         monkeypatch.setattr(e2e.ssl, "create_default_context", lambda **_kwargs: object())
         results, failed = e2e.run(
             _environment(tmp_path),
+            opener=fake,
+            sleep=clock.sleep,
+            clock=clock.now,
+            token_minter=mint_token,
+        )
+    return results, failed, capsys.readouterr().out
+
+
+def _run_cleanup(
+    tmp_path: Path,
+    fake: CleanupService,
+    capsys: pytest.CaptureFixture[str],
+) -> tuple[list[dict[str, Any]], int, str]:
+    clock = FakeClock()
+    fake.clock = clock
+    environment = _environment(tmp_path) | {"TIER_A_E2E_MODE": "close-open-cases"}
+    issued: list[tuple[str, str, str]] = []
+
+    def mint_token(
+        _key_dir: Path, *, subject: str, roles: list[str], unit: str, clearance: str
+    ) -> str:
+        issued.append((roles[0], unit, clearance))
+        return f"token-{len(issued)}"
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(e2e.ssl, "create_default_context", lambda **_kwargs: object())
+        results, failed = e2e.run(
+            environment,
             opener=fake,
             sleep=clock.sleep,
             clock=clock.now,
@@ -360,3 +429,65 @@ def test_flow_failures_have_content_free_codes(
     assert failed == 1
     assert results[-1]["code"] == expected
     assert expected in output
+
+
+def test_cleanup_closes_open_cases_across_pages_with_owner_scope(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    closed_case = "case-1123456789ABCDEFGHJKMNPQRS"
+    other_open_case = "case-2123456789ABCDEFGHJKMNPQRS"
+    fake = CleanupService(
+        [
+            [
+                {"caseId": CASE_ID, "decisionType": "hello-decision@1", "state": "Escalated"},
+                {"caseId": closed_case, "decisionType": "hello-decision@1", "state": "Closed"},
+            ],
+            [{"caseId": other_open_case, "decisionType": "hello-decision@1", "state": "Open"}],
+        ],
+        closure_codes={other_open_case: "state-conflict"},
+    )
+
+    results, failed, output = _run_cleanup(tmp_path, fake, capsys)
+
+    closures = [request for request in fake.requests if request[0] == "POST"]
+    assert failed == 0
+    assert results == [{"step": "cleanup", "outcome": "passed", "code": None, "closedCases": 2}]
+    assert len([request for request in fake.requests if request[0] == "GET"]) == 2
+    assert [request[1].rsplit("/", 2)[-2] for request in closures] == [
+        CASE_ID,
+        other_open_case,
+    ]
+    assert all(
+        request[3] == {"reason": "Closed before a new Tier A test run"} for request in closures
+    )
+    keys = [request[4] for request in closures]
+    assert all(key.startswith("tier-a-e2e-") for key in keys)
+    assert len(set(keys)) == 2
+    assert {token for token in fake.tokens} == {"token-1"}
+    assert MARKER not in output
+    assert "HelloOwner" not in output
+    assert json.loads(output)["closedCases"] == 2
+
+
+def test_cleanup_refusal_reports_only_its_code(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = CleanupService(
+        [[{"caseId": CASE_ID, "decisionType": "hello-decision@1", "state": "Escalated"}]],
+        closure_codes={CASE_ID: "forbidden"},
+    )
+
+    results, failed, output = _run_cleanup(tmp_path, fake, capsys)
+
+    assert failed == 1
+    assert results == [
+        {"step": "cleanup", "outcome": "failed", "code": "forbidden", "closedCases": 0}
+    ]
+    assert json.loads(output) == {
+        "run": RUN_ID,
+        "step": "cleanup",
+        "outcome": "failed",
+        "code": "forbidden",
+        "closedCases": 0,
+    }
+    assert MARKER not in output

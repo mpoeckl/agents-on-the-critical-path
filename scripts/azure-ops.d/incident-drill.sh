@@ -59,6 +59,7 @@ declare -A STEP_RECORDED=()
 STEP_NAMES=(
   "Tier A checks"
   "test keys"
+  "open test cases closed"
   "partner message submitted"
   "record: near miss with owner and severity"
   "contain: agent step off"
@@ -101,7 +102,7 @@ run_node_script() {
 install_node_tools() {
   local path encoded script
   script="set -euo pipefail; install -d -m 700 $(printf '%q' "$REMOTE_DIR")"
-  for path in incident_drill.sh user_token_keys.sh sample_commit.sh partner_message.sh; do
+  for path in incident_drill.sh tier_a_e2e.sh user_token_keys.sh sample_commit.sh partner_message.sh; do
     encoded="$(base64 -w0 "$SCRIPT_ROOT/scripts/tier-a/$path")"
     script+="; printf '%s' '$encoded' | base64 -d > $(printf '%q' "$REMOTE_DIR/$path")"
     script+="; chmod 700 $(printf '%q' "$REMOTE_DIR/$path")"
@@ -581,6 +582,13 @@ main() {
   site_node_result_ok "$node_result" '.action == "prepare" and .job == "complete" and
     (.result.outcome == "prepared" or .result.outcome == "unchanged")' || return 1
   record_step "test keys" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+
+  begin_step "open test cases closed"
+  node_result="$(run_node_tool tier_a_e2e.sh close "$RUN_ID")" || node_result=''
+  site_node_result_ok "$node_result" \
+    '.step == "cleanup" and .outcome == "passed" and
+    (.closedCases | type == "number" and floor == . and . >= 0)' || return 1
+  record_step "open test cases closed" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
   STARTED_AT="$(run_node_script "date -u +%Y-%m-%dT%H:%M:%SZ")" || return 1
   [[ "$STARTED_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||

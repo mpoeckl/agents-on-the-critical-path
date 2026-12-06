@@ -153,7 +153,8 @@ def _full_environment(
     state_file = tmp_path / "e2e-state.json"
     state_file.write_text(
         '{"updates":[],"assignments":[],"build_running":false,"proxy_stopped":false,'
-        '"e2e_created":false,"test_run":"","submission_attempts":0}',
+        '"e2e_created":false,"cleanup_created":false,"cleanup_logs":false,'
+        '"test_run":"","submission_attempts":0}',
         encoding="utf-8",
     )
     (fakebin / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -185,6 +186,7 @@ elif "get cronjob tier-a-e2e" in " ".join(args):
     emit({"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[
         {"name":"e2e","env":[
             {"name":"SITE_TEST_RUN","value":""},
+            {"name":"TIER_A_E2E_MODE","value":"flow"},
             {"name":"TIER_A_E2E_STARTED_AT","value":""},
             {"name":"TIER_A_E2E_RECORD_ID","value":""}
         ]}
@@ -199,6 +201,10 @@ elif "get cronjob sample-commit" in " ".join(args):
     ]}}}}}})
 elif "get jobs" in " ".join(args):
     emit({"items":[]})
+elif "get job tier-a-e2e-" in " ".join(args) and "-close" in " ".join(args):
+    if not state["cleanup_created"]:
+        raise SystemExit(1)
+    emit({"status":{"conditions":[{"type":"Complete","status":"True"}]}})
 elif "get job tier-a-e2e-" in " ".join(args) and not state["e2e_created"]:
     raise SystemExit(1)
 elif "get job ledger-verification-" in " ".join(args) and "jsonpath" in " ".join(args):
@@ -206,10 +212,15 @@ elif "get job ledger-verification-" in " ".join(args) and "jsonpath" in " ".join
 elif "get job" in " ".join(args):
     emit({"status":{"succeeded":1}})
 elif "get pods" in " ".join(args):
+    if "-l" in args:
+        state["cleanup_logs"] = "-close" in args[args.index("-l") + 1]
+        save()
     emit("e2e-pod" if "tier-a-e2e-" in " ".join(args) else "fake-pod")
 elif "logs" in " ".join(args) and "-c e2e" in " ".join(args):
     run = state["test_run"]
-    if os.environ.get("FAIL_FLOW") == "1":
+    if state["cleanup_logs"]:
+        print(json.dumps({"run":run,"step":"cleanup","outcome":"passed","closedCases":0}))
+    elif os.environ.get("FAIL_FLOW") == "1":
         print(json.dumps({"run":run,"step":"proposal","outcome":"failed","code":"failed"}))
     elif os.environ.get("STALL_FLOW") == "1":
         events = [
@@ -250,7 +261,10 @@ elif "create -f" in " ".join(args):
     content = sys.stdin.read()
     if "tier-a-e2e-" in content:
         job = json.loads(content)
-        state["e2e_created"] = True
+        if job["metadata"]["name"].endswith("-close"):
+            state["cleanup_created"] = True
+        else:
+            state["e2e_created"] = True
         state["test_run"] = job["metadata"]["labels"]["critical-path/test-run"]
         save()
 elif "create secret generic" in " ".join(args):
@@ -263,6 +277,15 @@ elif "apply -f -" in " ".join(args):
         encoding="utf-8",
     )
     (fakebin / "kubectl").chmod(0o755)
+    (fakebin / "k3s").write_text(
+        """#!/usr/bin/env bash
+[[ "$1" == kubectl ]] || exit 2
+shift
+exec "$FAKE_KUBECTL" "$@"
+""",
+        encoding="utf-8",
+    )
+    (fakebin / "k3s").chmod(0o755)
     kubeconfig = tmp_path / "proxy.kubeconfig"
     az_path = fakebin / "az"
     az_path.write_text(
@@ -393,12 +416,12 @@ else:
     return (
         environment
         | {
-            "CP_KUBECTL": "kubectl",
             "CP_KUBECONFIG": str(kubeconfig),
             "CP_WORK_DIR": str(tmp_path / "work"),
             "FAKE_STATE": str(state_file),
             "AZ_LOG": str(tmp_path / "az.log"),
             "FAKE_KUBECTL": str(fakebin / "kubectl"),
+            "CP_KUBECTL": "k3s kubectl",
             "BASH_FUNC_kubectl%%": '() { "$FAKE_KUBECTL" "$@"; }',
             "FAIL_SUBMISSION": "1" if fail_submission else "0",
             "FAIL_FLOW": "1" if fail_flow else "0",
@@ -463,6 +486,7 @@ def test_success_prints_content_free_step_table(
         "test keys",
         "committer login",
         "sample record prepared",
+        "open test cases closed",
         "partner message submitted",
         "proposal on site",
         "approved",

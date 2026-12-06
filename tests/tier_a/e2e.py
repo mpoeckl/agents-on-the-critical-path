@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import uuid4
 
 from .user_tokens import mint_user_token, new_subject
@@ -24,6 +24,8 @@ Clock = Callable[[], float]
 TokenMinter = Callable[..., str]
 DECISION_ID = re.compile(r"^dec-[0-9A-HJKMNP-TV-Z]{26}$")
 HANDOFF_ID = re.compile(r"^ho-[0-9A-HJKMNP-TV-Z]{26}$")
+CASE_ID = re.compile(r"^case-[0-9A-HJKMNP-TV-Z]{26}$")
+MAX_CLEANUP_CASE_PAGES = 20
 
 
 class E2EError(Exception):
@@ -269,6 +271,117 @@ def _case(
         raise
 
 
+def _close_open_cases(client: DecisionClient, token: TestUserToken) -> int:
+    """Close open cases as handled outside under sections 5.6 and 10.3."""
+    base_path = urlsplit(client.base_url).path.rstrip("/")
+    page_path = "/cases?" + urlencode({"decisionType": "hello-decision@1"})
+    closed = 0
+    for page_number in range(MAX_CLEANUP_CASE_PAGES):
+        response, _ = client.request("GET", page_path, token)
+        items = response.get("items")
+        if not isinstance(items, list):
+            raise E2EError("case-response-invalid")
+        for item in items:
+            if (
+                not isinstance(item, dict)
+                or item.get("decisionType") != "hello-decision@1"
+                or not isinstance(item.get("state"), str)
+                or not isinstance(item.get("caseId"), str)
+                or not CASE_ID.fullmatch(item["caseId"])
+            ):
+                raise E2EError("case-response-invalid")
+            if item["state"] == "Closed":
+                continue
+            try:
+                client.request(
+                    "POST",
+                    f"/cases/{quote(item['caseId'], safe='')}/closures",
+                    token,
+                    body={"reason": "Closed before a new Tier A test run"},
+                    headers={"Idempotency-Key": f"tier-a-e2e-{uuid4().hex}"},
+                )
+            except E2EError as error:
+                if error.code != "state-conflict":
+                    raise
+            closed += 1
+
+        next_link = response.get("next")
+        if next_link is None:
+            return closed
+        if not isinstance(next_link, str):
+            raise E2EError("case-response-invalid")
+        parsed = urlsplit(next_link)
+        if (
+            parsed.scheme
+            or parsed.netloc
+            or parsed.fragment
+            or parsed.path != f"{base_path}/cases"
+            or not parsed.query
+        ):
+            raise E2EError("case-response-invalid")
+        if page_number + 1 == MAX_CLEANUP_CASE_PAGES:
+            raise E2EError("case-response-invalid")
+        page_path = f"/cases?{parsed.query}"
+    raise E2EError("case-response-invalid")
+
+
+def _cleanup_open_cases(
+    values: Mapping[str, str],
+    run_id: str,
+    *,
+    opener: UrlOpen | None,
+    clock: Clock,
+    token_minter: TokenMinter,
+) -> tuple[list[dict[str, Any]], int]:
+    """Run the bounded case cleanup under sections 5.6, 10.3 and 12.5."""
+    closed = 0
+    try:
+        if (
+            len(run_id) != 7
+            or not run_id.startswith("t")
+            or any(character not in "0123456789abcdef" for character in run_id[1:])
+        ):
+            raise E2EError("arguments")
+        client = DecisionClient(
+            values.get("DECISION_SERVICE_URL", ""),
+            values.get("TIER_A_CA_FILE", ""),
+            _open_without_redirects if opener is None else opener,
+        )
+        key_dir = Path(
+            values.get("TIER_A_USER_TOKEN_KEY_DIR", "/var/run/secrets/tier-a-user-token-signing")
+        )
+        unit = values.get("TIER_A_E2E_UNIT", "sample")
+        clearance = values.get("TIER_A_E2E_CLEARANCE", "DC2")
+        if not unit or clearance not in {"DC1", "DC2", "DC3", "DC4"}:
+            raise E2EError("approver-scope-invalid")
+        owner = TestUserToken(
+            key_dir,
+            role="HelloOwner",
+            unit=unit,
+            clearance=clearance,
+            clock=clock,
+            minter=token_minter,
+        )
+        closed = _close_open_cases(client, owner)
+    except E2EError as error:
+        code = error.code if re.fullmatch(r"[a-z0-9-]{1,64}", error.code) else "invalid-response"
+        result = {"step": "cleanup", "outcome": "failed", "code": code, "closedCases": closed}
+        _emit(run_id, "cleanup", code=code, closedCases=closed)
+        return [result], 1
+    except (OSError, ValueError, TypeError):
+        result = {
+            "step": "cleanup",
+            "outcome": "failed",
+            "code": "invalid-response",
+            "closedCases": closed,
+        }
+        _emit(run_id, "cleanup", code="invalid-response", closedCases=closed)
+        return [result], 1
+    result = {"step": "cleanup", "outcome": "passed", "code": None, "closedCases": closed}
+    _emit(run_id, "cleanup", closedCases=closed)
+    return [result], 0
+
+
 def _approval_details(
     client: DecisionClient,
     decision_id: str,
@@ -352,13 +465,26 @@ def run(
     sleep: Sleep = time.sleep,
     clock: Clock = time.monotonic,
     token_minter: TokenMinter = mint_user_token,
-) -> tuple[list[dict[str, str | None]], int]:
+) -> tuple[list[dict[str, Any]], int]:
     """Run proposal, approval, hand-off, reconciliation and verification under section 15.7."""
     values = os.environ if environment is None else environment
     run_id = values.get("SITE_TEST_RUN", "")
+    mode = values.get("TIER_A_E2E_MODE", "")
+    if mode == "close-open-cases":
+        return _cleanup_open_cases(
+            values,
+            run_id,
+            opener=opener,
+            clock=clock,
+            token_minter=token_minter,
+        )
+    if mode not in {"", "flow"}:
+        result = {"step": "cleanup", "outcome": "failed", "code": "arguments", "closedCases": 0}
+        _emit(run_id, "cleanup", code="arguments", closedCases=0)
+        return [result], 1
     started_at = values.get("TIER_A_E2E_STARTED_AT", "")
     record_id = values.get("TIER_A_E2E_RECORD_ID", "")
-    results: list[dict[str, str | None]] = []
+    results: list[dict[str, Any]] = []
     steps = ("proposal", "approved", "handed-off", "closed", "ledger")
 
     def record(step: str, code: str | None = None, **identifiers: str) -> None:

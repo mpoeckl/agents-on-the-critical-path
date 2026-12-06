@@ -60,7 +60,7 @@ print_step_table() {
 run_tool() {
   local tool="$1"
   shift
-  CP_KUBECTL=kubectl CP_KUBECONFIG="$TEMP_DIR/kubeconfig" \
+  CP_KUBECTL="${CP_KUBECTL:-kubectl}" CP_KUBECONFIG="$TEMP_DIR/kubeconfig" \
     CP_WORK_DIR="$TEMP_DIR/work" "$SCRIPT_ROOT/scripts/tier-a/$tool" "$@"
 }
 
@@ -381,7 +381,7 @@ main() {
   cp_init || return 1
   cp_deadline 110 || return 1
 
-  local state parameters variables registry_data site_check
+  local state parameters variables registry_data site_check node_result
   tier_b_site_require_deployed_host || return 1
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || {
@@ -480,6 +480,17 @@ main() {
   begin_step "sample record prepared" || return 1
   run_tool sample_commit.sh prepare "$RUN_ID" >/dev/null || return 1
   record_step "sample record prepared" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+
+  begin_step "open test cases closed" || return 1
+  node_result="$(run_tool tier_a_e2e.sh close "$RUN_ID" 2>/dev/null)" || node_result=''
+  if ! jq -e --arg run "$RUN_ID" '
+    .run == $run and .step == "cleanup" and .outcome == "passed" and
+    (.closedCases | type == "number" and floor == . and . >= 0)
+  ' <<<"$node_result" >/dev/null 2>&1; then
+    record_step "open test cases closed" failed "$((SECONDS - CURRENT_STEP_STARTED))"
+    return 1
+  fi
+  record_step "open test cases closed" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
   FLOW_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   grant_partner_secret_access || return 1
