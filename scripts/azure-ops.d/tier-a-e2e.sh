@@ -208,7 +208,7 @@ partner_submission() {
       record_step "partner message submitted" passed "$((SECONDS - CURRENT_STEP_STARTED))"
       return 0
     fi
-    sleep 15
+    cp_sleep 15
   done
   record_step "partner message submitted" failed "$((SECONDS - CURRENT_STEP_STARTED))"
   return 1
@@ -323,7 +323,7 @@ run_flow() {
       record_step "ledger verification run" failed "$((SECONDS - ledger_started_at))"
       return 1
     fi
-    sleep 10
+    cp_sleep 10
   done
   record_step "$CURRENT_STEP" failed "$((SECONDS - CURRENT_STEP_STARTED))"
   return 1

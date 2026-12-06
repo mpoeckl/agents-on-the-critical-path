@@ -55,9 +55,9 @@ admission_report_state() {
 admission_sleep() {
   local remaining="$1"
   if (( remaining >= 30 )); then
-    sleep 30
+    cp_sleep 30
   else
-    sleep "$remaining"
+    cp_sleep "$remaining"
   fi
 }
 

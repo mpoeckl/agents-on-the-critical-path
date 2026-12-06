@@ -459,3 +459,82 @@ def test_stack_up_passes_deny_mode_and_excluded_actions(
     ]
     assert args[args.index("--output", args.index("create")) + 1] == "none"
     assert "layer=platform" in args
+
+
+def _sign_in_fakes(tmp_path: Path) -> dict[str, str]:
+    calls = tmp_path / "calls.txt"
+    curl = tmp_path / "curl"
+    curl.write_text(
+        """#!/usr/bin/env bash
+printf 'curl %s\\n' "$*" >> "$CALLS"
+for ((index = 1; index <= $#; index++)); do
+  if [ "${!index}" = "-o" ]; then
+    next=$((index + 1))
+    output="${!next}"
+  fi
+done
+printf '%s' '{"value":"assertion-value"}' > "$output"
+""",
+        encoding="utf-8",
+    )
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env bash
+printf 'az %s\\n' "$*" >> "$CALLS"
+for argument in "$@"; do
+  case "$argument" in
+    @*) printf 'file %s\\n' "$(cat "${argument#@}")" >> "$CALLS" ;;
+  esac
+done
+""",
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    az.chmod(0o755)
+    env = os.environ | {
+        "CALLS": str(calls),
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "AZURE_CLIENT_ID": "client",
+        "AZURE_TENANT_ID": "tenant",
+        "AZURE_SUBSCRIPTION_ID": "subscription",
+        "CP_SIGN_IN_RENEW_SECONDS": "0",
+        "CP_WAIT_INTERVAL": "1",
+    }
+    env.pop("ACTIONS_ID_TOKEN_REQUEST_URL", None)
+    env.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN", None)
+    return env
+
+
+def test_wait_renews_the_sign_in_with_a_new_assertion(tmp_path: Path) -> None:
+    env = _sign_in_fakes(tmp_path) | {
+        "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example/request?api-version=1",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-secret",  # noqa: S105
+    }
+    subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; cp_wait condition 2 false"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    calls = (tmp_path / "calls.txt").read_text(encoding="utf-8").splitlines()
+    assert any("audience=api://AzureADTokenExchange" in call for call in calls)
+    assert any(
+        call.startswith("az login --service-principal --username client --tenant tenant")
+        for call in calls
+    )
+    assert "file assertion-value" in calls
+    assert "az account set --subscription subscription --only-show-errors" in calls
+    assert not any("request-secret" in call for call in calls)
+    assert not any(call.startswith("az ") and "assertion-value" in call for call in calls)
+
+
+def test_wait_does_not_sign_in_outside_github_actions(tmp_path: Path) -> None:
+    subprocess.run(
+        ["bash", "-c", f"source '{LIBRARY}'; cp_wait condition 2 false"],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=_sign_in_fakes(tmp_path),
+    )
+    assert not (tmp_path / "calls.txt").exists()

@@ -12,6 +12,13 @@ through Azure Resource Manager before they are applied. Teardown follows every
 Tier A run, also after a failure, and `/azure sweep` removes what a cancelled job
 leaves behind.
 
+The workflow signs in to Azure with a GitHub OIDC token as federated credential.
+That assertion is valid for five minutes and the first access tokens for about an
+hour, so commands renew the sign-in between the polls of their waits and before
+each deployment: the shared library requests a new OIDC token and signs in again,
+passing the token only through a file in a private directory. Outside GitHub
+Actions the renewal does nothing.
+
 ## Azure operations command table
 
 | Command | Purpose | Changes Azure | Deadline (minutes) |

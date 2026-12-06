@@ -72,6 +72,56 @@ cp_remaining() {
   printf '%s\n' "$remaining"
 }
 
+# The workflow signs in with a GitHub OIDC token as federated assertion. The assertion is valid
+# for five minutes and the first access tokens for about an hour, so later in a long command no
+# token for a new audience could be obtained and no expired token renewed. cp_keep_signed_in
+# signs in again with a new assertion once the last sign-in is older than
+# CP_SIGN_IN_RENEW_SECONDS; cp_wait calls it between polls and cp_stack_up before each
+# deployment. The request token and the assertion pass through files in a private directory,
+# never through command lines. Outside GitHub Actions the function does nothing.
+CP_SIGN_IN_AT="${CP_SIGN_IN_AT:-$SECONDS}"
+CP_SIGN_IN_WARNED="${CP_SIGN_IN_WARNED:-false}"
+
+cp_keep_signed_in() {
+  if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] ||
+    [ -z "${AZURE_CLIENT_ID:-}" ] || [ -z "${AZURE_TENANT_ID:-}" ]; then
+    return 0
+  fi
+  local renew="${CP_SIGN_IN_RENEW_SECONDS:-150}" directory renewed=false
+  (( SECONDS - CP_SIGN_IN_AT >= renew )) || return 0
+  # After a failed attempt, the next one follows a minute later.
+  CP_SIGN_IN_AT=$((SECONDS - renew + 60))
+  directory="$(mktemp -d)" || return 0
+  if chmod 700 "$directory" &&
+    printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" >"$directory/header" &&
+    curl -fsS --max-time 30 -H "@$directory/header" -o "$directory/response.json" \
+      "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange" >/dev/null 2>&1 &&
+    jq -j '.value | strings | select(length > 0)' "$directory/response.json" \
+      >"$directory/assertion" 2>/dev/null &&
+    [ -s "$directory/assertion" ] &&
+    az login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID" \
+      --federated-token "@$directory/assertion" --allow-no-subscriptions \
+      -o none --only-show-errors >/dev/null 2>&1 &&
+    { [ -z "${AZURE_SUBSCRIPTION_ID:-}" ] ||
+      az account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors >/dev/null 2>&1; }
+  then
+    renewed=true
+    CP_SIGN_IN_AT=$SECONDS
+  fi
+  rm -rf -- "$directory"
+  if [ "$renewed" = false ] && [ "$CP_SIGN_IN_WARNED" = false ]; then
+    CP_SIGN_IN_WARNED=true
+    echo "Could not renew the Azure sign-in; later token requests may fail."
+  fi
+  return 0
+}
+
+# Sleeps for a poll interval of a long command, renewing the sign-in first when it is due.
+cp_sleep() {
+  cp_keep_signed_in
+  sleep "$@"
+}
+
 cp_wait() {
   local description="$1" timeout="$2"
   shift 2
@@ -90,6 +140,7 @@ cp_wait() {
       echo "Waiting for $description (${elapsed}s elapsed)."
       next_progress=$((next_progress + 60))
     fi
+    cp_keep_signed_in
     remaining=$((stop - SECONDS))
     if [ "${CP_DEADLINE:-0}" -gt 0 ] && (( CP_DEADLINE - SECONDS < remaining )); then
       remaining=$((CP_DEADLINE - SECONDS))
@@ -103,6 +154,7 @@ cp_stack_up() {
   [ "$#" -ge 5 ] || { echo "cp_stack_up requires a name, group, template, parameters file and deny mode."; return 1; }
   local name="$1" resource_group="$2" template="$3" parameters="$4" deny_mode="$5"
   shift 5
+  cp_keep_signed_in
   local generation layer
   local -a excluded=() overrides=() tags args
   case "$name" in
