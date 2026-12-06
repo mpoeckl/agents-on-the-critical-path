@@ -21,6 +21,9 @@ TELEMETRY_ROLE_STARTED=false
 TELEMETRY_ROLE_ID="b0d8363b-8ddd-447d-831f-62ca05bff136"
 TELEMETRY_CONTROL_METRIC=""
 TELEMETRY_CONTROL_COUNTS=()
+TELEMETRY_CONTROL_SPAN_COUNTS=()
+TELEMETRY_CONTROL_LOG_COUNTS=()
+TELEMETRY_CONTROL_METRIC_COUNTS=()
 TELEMETRY_NAMES="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/collector-names.json"
 TELEMETRY_ALLOWLIST="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/allowlist.yaml"
 
@@ -192,6 +195,7 @@ telemetry_prom_query() {
 
 telemetry_controls_arrived() {
   local query response prom id table count index names metric_count span_count log_count arrived
+  TELEMETRY_NOW_EPOCH="$(date -u +%s)"
   query="union isfuzzy=true withsource=SourceTable OTelSpans, OTelLogs
 | where TimeGenerated >= datetime(${TELEMETRY_START})
 | extend RunId = tostring(column_ifexists('Attributes', dynamic({}))['cp.run_id'])
@@ -228,13 +232,25 @@ telemetry_controls_arrived() {
       selector="$(jq -rn --arg name "$TELEMETRY_CONTROL_METRIC" --arg id "$id" \
         '"{__name__=" + ($name | @json) + ", " + ("cp.run_id" | @json) + "=" + ($id | @json) + "}" | @uri')" ||
         return 1
-      prom="$(telemetry_prom_query "/api/v1/query?query=${selector}")" || return 1
+      prom="$(telemetry_prom_query "/api/v1/series?match%5B%5D=${selector}&start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" ||
+        return 1
       metric_count="$(jq -r --arg name "$TELEMETRY_CONTROL_METRIC" --arg id "$id" '
-        if .status != "success" or (.data.result | type) != "array" then 0
-        else [.data.result[] | select(.metric.__name__ == $name and
-          .metric["cp.run_id"] == $id)] | length end
+        if .status != "success" or (.data | type) != "array" then 0
+        else [.data[] | select(.__name__ == $name and .["cp.run_id"] == $id)] | length end
       ' <<<"$prom")" || return 1
     fi
+    if [ "$span_count" -gt "${TELEMETRY_CONTROL_SPAN_COUNTS[index]}" ]; then
+      TELEMETRY_CONTROL_SPAN_COUNTS[index]="$span_count"
+    fi
+    if [ "$log_count" -gt "${TELEMETRY_CONTROL_LOG_COUNTS[index]}" ]; then
+      TELEMETRY_CONTROL_LOG_COUNTS[index]="$log_count"
+    fi
+    if [ "$metric_count" -gt "${TELEMETRY_CONTROL_METRIC_COUNTS[index]}" ]; then
+      TELEMETRY_CONTROL_METRIC_COUNTS[index]="$metric_count"
+    fi
+    span_count="${TELEMETRY_CONTROL_SPAN_COUNTS[index]}"
+    log_count="${TELEMETRY_CONTROL_LOG_COUNTS[index]}"
+    metric_count="${TELEMETRY_CONTROL_METRIC_COUNTS[index]}"
     TELEMETRY_CONTROL_COUNTS[index]="spans=${span_count} logs=${log_count} metrics=${metric_count}"
     if [ "$span_count" -lt 1 ] || [ "$log_count" -lt 1 ] || [ "$metric_count" -lt 1 ]; then
       arrived=false
@@ -569,6 +585,11 @@ except Exception:
   local -a TELEMETRY_RUN_IDS=()
   local -a TELEMETRY_RUN_LABELS=("site library" "site raw" "cloud library" "cloud raw")
   local index id
+  for index in 0 1 2 3; do
+    TELEMETRY_CONTROL_SPAN_COUNTS[index]=0
+    TELEMETRY_CONTROL_LOG_COUNTS[index]=0
+    TELEMETRY_CONTROL_METRIC_COUNTS[index]=0
+  done
   for index in 0 1 2 3; do
     id="$(python3 -c '
 import secrets

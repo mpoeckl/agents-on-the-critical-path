@@ -6,7 +6,7 @@ import shutil
 import subprocess  # noqa: S404
 import textwrap
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote
 
 import pytest
 
@@ -32,6 +32,7 @@ def _environment(
     unknown_label: bool = False,
     control_metric: str = "cp.count_total",
     scan_metric: str | None = None,
+    delayed_controls: bool = False,
 ) -> dict[str, str]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -181,17 +182,7 @@ def _environment(
                 emit(os.environ.get("EXECUTION_STATUS") or "Succeeded")
             elif args[:2] == ["rest", "--method"] and args[2] == "get":
                 url = args[args.index("--url") + 1]
-                if "/api/v1/query?" in url:
-                    query = unquote(url.split("query=", 1)[1])
-                    run_id = query.split('"cp.run_id"="', 1)[1].split('"', 1)[0]
-                    metric_name = query.split('__name__="', 1)[1].split('"', 1)[0]
-                    emit({
-                        "status": "success",
-                        "data": {"result": [{
-                            "metric": {"__name__": metric_name, "cp.run_id": run_id}
-                        }]},
-                    })
-                elif "/label/__name__/values" in url:
+                if "/label/__name__/values" in url:
                     names = json.loads(os.environ["PROM_NAMES"])
                     if os.environ.get("UNKNOWN_METRIC") == "1":
                         names.append("unexpected.metric")
@@ -199,9 +190,23 @@ def _environment(
                 elif "/api/v1/series?" in url:
                     query = unquote(url.split("match%5B%5D=", 1)[1].split("&", 1)[0])
                     metric_name = query.split('__name__="', 1)[1].split('"', 1)[0]
+                    is_control = '"cp.run_id"="' in query
+                    run_id = (
+                        query.split('"cp.run_id"="', 1)[1].split('"', 1)[0]
+                        if is_control
+                        else ""
+                    )
+                    if is_control and os.environ.get("DELAYED_CONTROLS") == "1":
+                        data = (
+                            [{"__name__": metric_name, "cp.run_id": run_id}]
+                            if state.get("control_polls") == 1
+                            else []
+                        )
+                        emit({"status": "success", "data": data})
+                        raise SystemExit(0)
                     labels = {
                         "__name__": metric_name,
-                        "cp.run_id": state["site_library"],
+                        "cp.run_id": run_id if is_control else state["site_library"],
                         "job": "azure-monitor",
                         "Microsoft.resourceid": "/subscriptions/sub/resourceGroups/rg",
                     }
@@ -212,24 +217,32 @@ def _environment(
                     if os.environ.get("UNKNOWN_LABEL") == "1":
                         labels["unexpected.label"] = "unexpected"
                     emit({"status": "success", "data": [labels]})
+                elif "/api/v1/query?" in url:
+                    raise SystemExit("instant Prometheus query must not be used")
             elif args[:2] == ["rest", "--method"] and args[2] == "post":
                 body_arg = args[args.index("--body") + 1]
                 query = json.loads(Path(body_arg[1:]).read_text())["query"]
                 if "RunId in (" in query:
+                    state["control_polls"] = state.get("control_polls", 0) + 1
+                    state_path.write_text(json.dumps(state))
                     ids = [
                         state["site_library"], state["site_raw"],
                         state["cloud_library"], state["cloud_raw"],
                     ]
                     rows = []
-                    for table in ("OTelSpans", "OTelLogs"):
-                        for run in ids:
-                            if (
-                                os.environ.get("MISSING_CONTROL")
-                                and run == ids[0]
-                                and table == "OTelLogs"
-                            ):
-                                continue
-                            rows.append([table, run, 1])
+                    if not (
+                        os.environ.get("DELAYED_CONTROLS") == "1"
+                        and state["control_polls"] == 1
+                    ):
+                        for table in ("OTelSpans", "OTelLogs"):
+                            for run in ids:
+                                if (
+                                    os.environ.get("MISSING_CONTROL")
+                                    and run == ids[0]
+                                    and table == "OTelLogs"
+                                ):
+                                    continue
+                                rows.append([table, run, 1])
                     emit({"tables": [{"columns": [], "rows": rows}]})
                 elif "summarize Matches" in query:
                     match = 1 if os.environ.get("CANARY_TABLE") == "1" else 0
@@ -274,6 +287,7 @@ def _environment(
         "EXECUTION_STATUS": "",
         "UNKNOWN_METRIC": "1" if unknown_metric else "",
         "UNKNOWN_LABEL": "1" if unknown_label else "",
+        "DELAYED_CONTROLS": "1" if delayed_controls else "",
         "PROM_NAMES": json.dumps(
             list(
                 dict.fromkeys(
@@ -322,10 +336,13 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     urls = [
         args[args.index("--url") + 1]
         for args in commands
-        if "--url" in args and "/api/v1/query?" in args[args.index("--url") + 1]
+        if "--url" in args
+        and "/api/v1/series?" in args[args.index("--url") + 1]
+        and '"cp.run_id"' in unquote(args[args.index("--url") + 1])
     ]
     assert urls
     assert all("%22cp.run_id%22%3D%22" in url for url in urls)
+    assert all("start=" in url and "end=" in url for url in urls)
     assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
     flux_index = next(
         i for i, args in enumerate(commands) if args[:3] == ["k8s-configuration", "flux", "list"]
@@ -419,9 +436,11 @@ def test_control_metric_is_selected_from_returned_names(
     assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
     commands = [json.loads(line) for line in (tmp_path / "az.jsonl").read_text().splitlines()]
     selectors = [
-        unquote(args[args.index("--url") + 1].split("query=", 1)[1])
+        unquote(args[args.index("--url") + 1].split("match%5B%5D=", 1)[1].split("&", 1)[0])
         for args in commands
-        if "--url" in args and "/api/v1/query?" in args[args.index("--url") + 1]
+        if "--url" in args
+        and "/api/v1/series?" in args[args.index("--url") + 1]
+        and '"cp.run_id"' in unquote(args[args.index("--url") + 1])
     ]
     assert selectors
     assert all(f'__name__="{control_metric}"' in selector for selector in selectors)
@@ -433,6 +452,38 @@ def test_missing_control_metric_name_fails_before_scans(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "site library control | spans=1 logs=1 metrics=0 | Failed" in result.stdout
     assert "canary in logs and traces | 0 | Not run" in result.stdout
+
+
+def test_control_metric_survives_until_logs_arrive(tmp_path: Path) -> None:
+    environment = _environment(tmp_path, delayed_controls=True)
+    environment["TELEMETRY_CONTROL_WAIT_SECONDS"] = "2"
+    environment["TELEMETRY_POLL_INTERVAL"] = "1"
+    result = _run(environment, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
+    commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    controls = [
+        args[args.index("--url") + 1]
+        for args in commands
+        if "--url" in args
+        and "/api/v1/series?" in args[args.index("--url") + 1]
+        and '"cp.run_id"' in unquote(args[args.index("--url") + 1])
+    ]
+    assert len(controls) >= 8
+    assert all("start=" in url and "end=" in url for url in controls)
+    windows = [parse_qs(url.split("?", 1)[1]) for url in controls]
+    assert len({window["end"][0] for window in windows}) >= 2
+    assert len({window["start"][0] for window in windows}) == 1
+
+
+def test_missing_control_metric_retains_zero_count(tmp_path: Path) -> None:
+    environment = _environment(tmp_path, delayed_controls=True)
+    environment["TELEMETRY_CONTROL_WAIT_SECONDS"] = "2"
+    environment["TELEMETRY_POLL_INTERVAL"] = "1"
+    environment["PROM_NAMES"] = "[]"
+    result = _run(environment, RUN)
+    assert result.returncode == 1
+    assert "site library control | spans=1 logs=1 metrics=0 | Failed" in result.stdout
 
 
 @pytest.mark.parametrize(
