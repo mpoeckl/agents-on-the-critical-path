@@ -106,6 +106,12 @@ elif "logs" in a:
     (tmp_path / "sitecustomize.py").write_text(
         """import os, socket, time
 if os.environ.get("FAKE_CLOCK"):
+    import subprocess, types
+    # Child processes are awaited with the real clock: a fake sleep inside subprocess would
+    # advance the fake clock while a child exits and end the wait before the child has exited.
+    subprocess.time = types.SimpleNamespace(
+        **{name: getattr(time, name) for name in dir(time) if not name.startswith("__")}
+    )
     ticks = [0]
     time.monotonic = lambda: ticks[0]
     def sleep(seconds):
