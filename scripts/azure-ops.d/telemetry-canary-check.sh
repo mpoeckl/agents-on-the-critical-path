@@ -176,7 +176,11 @@ telemetry_cloud_probe() {
 }
 
 telemetry_query_command() {
-  local error status
+  local error status workspace_details=false
+  if [ "${1:-}" = "--workspace-error-details" ]; then
+    workspace_details=true
+    shift
+  fi
   error="$(mktemp)"
   chmod 600 "$error"
   if "$@" 2>"$error"; then
@@ -186,10 +190,43 @@ telemetry_query_command() {
     status=$?
   fi
   python3 -c '
+import json
 import re
 import sys
 
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+if sys.argv[3] == "true":
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", text):
+        try:
+            data, _ = decoder.raw_decode(text[match.start():])
+        except ValueError:
+            continue
+        error = data.get("error") if isinstance(data, dict) else None
+        if not isinstance(error, dict):
+            continue
+        code = error.get("code")
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{0,63}", code):
+            continue
+        if "canary." in code.lower():
+            continue
+        details = error.get("details")
+        inner_codes = []
+        if isinstance(details, list):
+            for detail in details:
+                if not isinstance(detail, dict):
+                    continue
+                inner = detail.get("innererror")
+                inner_code = inner.get("code") if isinstance(inner, dict) else None
+                if inner_code is None:
+                    inner_code = detail.get("code")
+                if (isinstance(inner_code, str)
+                    and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", inner_code)
+                    and "canary." not in inner_code.lower()
+                    and inner_code not in inner_codes):
+                    inner_codes.append(inner_code)
+        print(code + (": " + ", ".join(inner_codes[:3]) if inner_codes else ""), file=sys.stderr)
+        sys.exit(0)
 patterns = (
     r"\"code\"\s*:\s*\"([A-Za-z][A-Za-z0-9._-]{0,63})\"",
     r"ERROR:\s*\(([A-Za-z][A-Za-z0-9._-]{0,63})\)",
@@ -211,7 +248,7 @@ else:
     code = next((str(status) for reason, status in reasons.items()
                  if re.search(r"ERROR:\s*" + re.escape(reason) + r"(?:\s|\(|$)", text)), None)
     print(code or "CLI-" + sys.argv[2], file=sys.stderr)
-' "$error" "$status"
+' "$error" "$status" "$workspace_details"
   rm -f "$error"
   return "$status"
 }
@@ -224,7 +261,7 @@ telemetry_workspace_query() {
   TELEMETRY_BODY="$(mktemp)"
   chmod 600 "$TELEMETRY_BODY"
   jq -cn --arg query "$query" '{query:$query,timespan:"P1D"}' >"$TELEMETRY_BODY"
-  response="$(telemetry_query_command az rest --method post \
+  response="$(telemetry_query_command --workspace-error-details az rest --method post \
     --url "https://api.loganalytics.io/v1/workspaces/${customer}/query" \
     --resource https://api.loganalytics.io --body "@$TELEMETRY_BODY" \
     -o json --only-show-errors)" || {

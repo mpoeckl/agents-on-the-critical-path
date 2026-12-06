@@ -294,6 +294,17 @@ def _environment(
                         ],
                     }})
                     raise SystemExit(0)
+                if (
+                    "RunId in (" not in query
+                    and os.environ.get("QUERY_FAILURE") == "scan_partial_stderr"
+                ):
+                    raise SystemExit("ERROR: " + json.dumps({"error": {
+                        "code": "PartialError", "message": "private message",
+                        "details": [
+                            {"innererror": {"code": "EngineError"}},
+                            {"code": "SEM0100", "message": "private detail"},
+                        ],
+                    }}))
                 if "RunId in (" in query:
                     if os.environ.get("QUERY_FAILURE") == "workspace":
                         raise SystemExit("ERROR: (BadRequest) private query details")
@@ -661,6 +672,10 @@ def test_query_failure_reports_code_and_preserves_other_counts(
         (
             "scan_partial_details",
             "workspace scan query: failed (PartialError: EngineError, SEM0100, Third-code)",
+        ),
+        (
+            "scan_partial_stderr",
+            "workspace scan query: failed (PartialError: EngineError, SEM0100)",
         ),
         ("scan_names", "metric names query: failed (Forbidden)"),
         ("scan_series", "metric series query: failed (TooManyRequests)"),
