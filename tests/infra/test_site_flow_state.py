@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -19,6 +20,10 @@ def _fake_k3s(tmp_path: Path, *, pod: str = "sql-0") -> dict[str, str]:
         """#!/usr/bin/env bash
 if [[ " $* " == *" get pods "* ]]; then
   printf '%s' "$FAKE_POD"
+  exit 0
+fi
+if [[ " $* " == *" get replicasets "* ]]; then
+  printf '%s' "${FAKE_REPLICASETS:-}"
   exit 0
 fi
 if [[ " $* " == *" get events "* ]]; then
@@ -134,3 +139,53 @@ def test_node_script_prints_event_kinds_and_failure_line_counts(tmp_path: Path) 
     assert "service\t1\tBackground operation failed: KeyError secret-canary" in lines
     assert "10.42.0.7" not in result.stdout
     assert "/value" not in result.stdout
+
+
+def test_node_script_names_the_template_fields_of_the_newest_revision(tmp_path: Path) -> None:
+    def replica_set(revision: str, created: str, value: str) -> dict[str, object]:
+        return {
+            "metadata": {
+                "creationTimestamp": created,
+                "annotations": {"deployment.kubernetes.io/revision": revision},
+            },
+            "status": {"replicas": 1 if revision == "8" else 0},
+            "spec": {
+                "template": {
+                    "metadata": {
+                        "labels": {"pod-template-hash": revision},
+                        "annotations": {"example.test/applied-at": value},
+                    },
+                    "spec": {
+                        "containers": [
+                            {"name": "decision-service", "env": [{"name": "A", "value": "1"}]}
+                        ]
+                    },
+                }
+            },
+        }
+
+    environment = _fake_k3s(tmp_path) | {
+        "FAKE_REPLICASETS": json.dumps(
+            {
+                "items": [
+                    replica_set("8", "2026-12-06T20:39:52Z", "secret-canary-2"),
+                    replica_set("7", "2026-12-06T20:31:40Z", "secret-canary-1"),
+                ]
+            }
+        )
+    }
+    result = subprocess.run(
+        ["bash", str(NODE_SCRIPT)],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert "replicasets\t2026-12-06T20:31:40\t7\t0" in lines
+    assert "replicasets\t2026-12-06T20:39:52\t8\t1" in lines
+    assert "template\tmetadata.annotations.example.test/applied-at" in lines
+    assert not any("pod-template-hash" in line for line in lines)
+    assert "secret-canary" not in result.stdout

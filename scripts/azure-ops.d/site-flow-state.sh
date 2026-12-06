@@ -48,6 +48,10 @@ main() {
   cp_section "Decision service events"
   flow_state_rows events <<<"$output" |
     cp_table "Last seen (UTC)" "Object" "Reason" "Count" "Probe" "Failure"
+  cp_section "Decision service revisions"
+  flow_state_rows replicasets <<<"$output" | cp_table "Created (UTC)" "Revision" "Replicas"
+  cp_section "Pod template fields changed by the newest revision"
+  flow_state_rows template <<<"$output" | cp_table "Field"
   cp_section "Decision service pods"
   flow_state_rows pods <<<"$output" | cp_table "Created (UTC)" "Container started (UTC)" "Restarts"
   cp_section "Decision service failure lines"

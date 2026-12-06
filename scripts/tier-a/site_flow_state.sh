@@ -89,6 +89,57 @@ k3s kubectl -n decision-service get events --sort-by=.lastTimestamp \
       time = ($1 ~ /^[0-9T:-]+Z?$/) ? substr($1, 1, 19) : "-"
       print "events\t" time "\t" object "\t" reason "\t" count "\t" probe "\t" kind
     }' | tail -n 12
+# The newest revisions of the service's ReplicaSets and the names of the pod template fields that
+# differ between the newest two, so that a repeated rollout shows its cause; values are not printed.
+k3s kubectl -n decision-service get replicasets -l app.kubernetes.io/name=decision-service \
+  -o json </dev/null 2>/dev/null |
+  python3 -c '
+import json
+import re
+import sys
+
+try:
+    items = json.load(sys.stdin).get("items", [])
+except (ValueError, AttributeError):
+    raise SystemExit(0)
+
+
+def revision(item):
+    value = item.get("metadata", {}).get("annotations", {}).get("deployment.kubernetes.io/revision")
+    return int(value) if isinstance(value, str) and value.isdigit() else 0
+
+
+def flat(value, prefix=""):
+    fields = {}
+    if isinstance(value, dict):
+        for key, item in value.items():
+            fields.update(flat(item, prefix + "." + key if prefix else key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            name = item.get("name") if isinstance(item, dict) else None
+            label = name if isinstance(name, str) else str(index)
+            fields.update(flat(item, prefix + "[" + label + "]"))
+    else:
+        fields[prefix] = value
+    return fields
+
+
+items = sorted((item for item in items if isinstance(item, dict)), key=revision)
+for item in items[-4:]:
+    created = str(item.get("metadata", {}).get("creationTimestamp", "-"))[:19]
+    replicas = item.get("status", {}).get("replicas", 0)
+    print("replicasets\t%s\t%d\t%s" % (created, revision(item), replicas))
+if len(items) >= 2:
+    older = flat(items[-2].get("spec", {}).get("template", {}))
+    newer = flat(items[-1].get("spec", {}).get("template", {}))
+    names = sorted(
+        name for name in set(older) | set(newer)
+        if older.get(name) != newer.get(name) and not name.endswith("pod-template-hash")
+    )
+    for name in names[:10]:
+        if re.fullmatch(r"[A-Za-z0-9_./\[\]-]{1,160}", name):
+            print("template\t" + name)
+' 2>/dev/null
 service_pod="$(k3s kubectl -n decision-service get pods -l app.kubernetes.io/name=decision-service \
   -o jsonpath='{.items[0].metadata.name}' </dev/null 2>/dev/null)"
 k3s kubectl -n decision-service get pods -l app.kubernetes.io/name=decision-service \
