@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Usage: /azure site-flow-state <run>
+# Prints the newest inbox entries, decision log records and workflow cases of a cloud site's
+# database as codes and times only, to locate where a message flow stopped on the site.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
+
+flow_state_rows() {
+  local section="$1"
+  awk -F '\t' -v section="$section" '$1 == section' | cut -f2-
+}
+
+main() {
+  if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
+    echo "Usage: /azure site-flow-state <run>"
+    return 1
+  fi
+  cp_init || return 1
+  cp_deadline 15 || return 1
+  SITE_STACK="cp-site-$1"
+  CP_RUN_ID="$1"
+  export CP_RUN_ID
+  local state output
+  state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
+  [ "$state" = succeeded ] || {
+    echo "The site stack must have succeeded."
+    return 1
+  }
+  site_load_stack_settings || return 1
+  output="$(site_node_script "$(site_node_name)" \
+    "$(dirname "${BASH_SOURCE[0]}")/../tier-a/site_flow_state.sh")" || {
+    echo "The site node did not answer."
+    return 1
+  }
+  flow_state_rows error <<<"$output" | sed 's/^/Site database: /'
+  cp_section "Inbox entries"
+  flow_state_rows inbox <<<"$output" |
+    cp_table "Received (UTC)" "Message type" "Status" "Attempts" "Data class"
+  cp_section "Decision log records"
+  flow_state_rows audit <<<"$output" | cp_table "Recorded (UTC)" "Event type" "Outcome"
+  cp_section "Workflow cases"
+  flow_state_rows cases <<<"$output" | cp_table "Created (UTC)" "Workflow"
+}
+
+main "$@" 2>&1 | cp_sanitise
