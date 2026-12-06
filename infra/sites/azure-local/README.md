@@ -106,7 +106,10 @@ cluster ([ADR-0013](../../../docs/adr/ADR-0013-local-workload-identity.md)).
 
 The shared module also receives the signed platform and release repositories,
 artefact references, cosign public keys, namespaces, workspace and extension
-versions as parameters.
+versions as parameters. `platformPath` defaults to `./azure-local`, selecting
+the production Azure Local layout in the signed platform artefact. The shared
+configuration also accepts `.` and `./azure-local-test`; the latter is for
+Tier B, not production sites.
 
 ## Secrets
 
@@ -191,7 +194,9 @@ the SQL configuration attempt, then resumes the same site stack with
 become `Compliant`. It uses `./model-serving` for CPU model serving and
 `./local-data-external` for the provisioning job against the SQL Server VM.
 These release paths are built from the `cloud` overlays and are passed to the
-shared cluster configuration module.
+shared cluster configuration module. Tier B selects `./azure-local-test` for
+the platform, which adds the test namespace and CPU model serving
+prerequisites to the Azure Local configuration.
 
 The Tier B SQL VM uses a single-address entry in the logical network IP pool.
 The SQL network interface is created before the AKS cluster, reserving that

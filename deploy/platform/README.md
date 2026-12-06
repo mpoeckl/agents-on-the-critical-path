@@ -14,9 +14,26 @@ cluster configuration applies the three roots in order:
    after `policies/`. The direct root is empty; the proxy root permits the
    relevant workloads to reach the site's proxy address range and port.
 
-The `sites/cloud/` and `sites/azure-local/` overlays each provide an
-`infrastructure/`, `policies/`, and direct and proxy `egress/` roots. Apply
-them in that order. The shared roots are identical at every site.
+The `sites/cloud/`, `sites/azure-local/` and `sites/azure-local-test/`
+overlays each provide infrastructure, policies and direct and proxy egress
+roots. They use the shared bases with site-specific additions. The signed
+platform artefact contains all three rendered layouts:
+
+| Site | Artefact prefix | Purpose |
+| --- | --- | --- |
+| Cloud | `.` | Cloud site and Tier A |
+| Azure Local | `./azure-local` | Production Azure Local sites |
+| Azure Local test | `./azure-local-test` | Tier B only |
+
+Under each prefix, the paths are `infrastructure`, `policies`, `egress/direct`
+and `egress/proxy`. The cluster configuration applies them in that order,
+selecting the egress path from the site contract. The direct path is an empty
+Kustomization. The `components/tier-a-tests/` components supply the test
+namespace, service account, quota, image annotation and test network rules
+to the cloud and Azure Local test overlays, not to production Azure Local.
+The Azure Local test overlay also supplies the namespace, identity, quota,
+permissions and network policies for the CPU model release used by Tier B.
+It does not install the GPU device plugin.
 
 ## Namespaces and identities
 
@@ -41,6 +58,8 @@ a quota and default-deny network policies. It adds service accounts
 namespaces. Only `decision-service`, `tool-gateway` and `connector-host`
 receive the `system:auth-delegator` ClusterRoleBinding in the shared source;
 the cloud model proxy receives its own binding.
+The Azure Local test overlay uses a separate model proxy binding and admits
+only the CPU model and proxy images in its model-serving namespace.
 
 The cloud `model-serving` Role `model-caller` allows `get` and `create` on
 `services/proxy` only for `model-reasoning` and `model-embedding`: the
@@ -70,8 +89,9 @@ ingress rules.
 | Critical Path application namespaces | `telemetry-collector` | 4318 | OTLP receiver ingress |
 | `telemetry-collector` | `${SITE_PRIVATE_ENDPOINT_PREFIX}` and public addresses outside private IPv4 ranges | 443 | Azure Monitor and Microsoft Entra ID |
 | Each of the seven shared units with a database login | `local-data` (cloud site) | 1433 | Respective unit |
-| `tier-a-tests` | All seven shared unit namespaces and `model-serving` (cloud site) | 8443 | Tier A checks |
+| `tier-a-tests` | All seven shared unit namespaces and test `model-serving` | 8443 | Test checks |
 | `tier-a-tests` | `local-data` (cloud site) | 1433 | Tier A checks |
+| `tier-a-tests` | `${SITE_SQL_SERVER_PREFIX}` | 1433 | Test checks against external SQL Server |
 | `local-data` | `local-data` (cloud site) | 1433 | SQL Server provisioning job |
 | Cloud units, provisioning job and `tier-a-tests` | `${SITE_SQL_SERVER_PREFIX}` | 1433 | External SQL Server |
 | `boundary-gateway` | `${SITE_PRIVATE_ENDPOINT_PREFIX}` | 5671, 443 | `boundary-gateway` |
@@ -91,18 +111,19 @@ engine does not support FQDN rules; the site firewall and egress path remain
 responsible for restricting destinations, as described in
 [section 9.4](../../docs/09-security.md#94-network-security).
 
-The cloud overlay supplies the `local-data` and Tier A flows, including TCP
+The cloud overlay supplies the `local-data` and test flows, including TCP
 1433 from the provisioning job to SQL Server in the same namespace or the
-site SQL range. Azure
-Local's site policies instead target its SQL Server VM prefix and the
-operator-installed model-serving namespace. Those additions allow only TCP
-1433 to the SQL prefix and TCP 443 to the model namespace; the optional vLLM
-fallback requires an adopter-specific address-range rule. The permission
-matrix is in
+site SQL range. Azure Local's site policies instead target its SQL Server VM
+prefix and the operator-installed model-serving namespace. Those additions
+allow only TCP 1433 to the SQL prefix and TCP 443 to the model namespace; the
+optional vLLM fallback requires an adopter-specific address-range rule. The
+Azure Local test overlay also permits test traffic to the SQL prefix and uses
+the in-cluster CPU model on TCP 8443. The permission matrix is in
 [section 9.3](../../docs/09-security.md#93-permission-matrix).
 
-The cloud model-serving namespace grants the `model-fetch` job TCP 443
-egress to public addresses and, in proxy mode, TCP to the proxy range and port.
+The cloud and Azure Local test model-serving namespaces grant the `model-fetch`
+job TCP 443 egress to public addresses and, in proxy mode, TCP to the proxy
+range and port.
 The public policy excludes private IPv4, shared address, link-local and Azure
 platform addresses. The two vLLM pods retain only DNS and
 Kubernetes API egress for TokenReview and SubjectAccessReview.
