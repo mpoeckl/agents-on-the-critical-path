@@ -112,6 +112,9 @@ configuration also accepts `.` and `./azure-local-test`; the latter is for
 Tier B, not production sites. Before applying the new default to an existing
 site, build and select a release whose platform artefact contains the Azure
 Local layout. Earlier platform artefacts contain only the cloud layout.
+`extraNamespaceVariables`, empty by default, adds post-build variables for
+namespace releases that are added on demand; Tier B uses it for its test
+release during the end-to-end check.
 
 ## Secrets
 

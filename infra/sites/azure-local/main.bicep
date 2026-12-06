@@ -90,6 +90,8 @@ param modelServingReleasePath string = './model-serving'
 param localDataReleasePath string = './local-data'
 @description('Suspend reconciliation of workload release configurations.')
 param releasesSuspended bool = false
+@description('Additional post-build variables keyed by on-demand namespace releases.')
+param extraNamespaceVariables object = {}
 param applicationNamespaces array
 param containerLogNamespaces array
 param logAnalyticsWorkspaceId string
@@ -424,6 +426,7 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
     releasePublicKey: releasePublicKey
     platformPath: platformPath
     releasesSuspended: releasesSuspended
+    extraNamespaceVariables: extraNamespaceVariables
     applicationNamespaces: applicationNamespaces
     containerLogNamespaces: containerLogNamespaces
     modelServingReleasePath: modelServingReleasePath
