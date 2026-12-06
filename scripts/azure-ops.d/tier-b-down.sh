@@ -150,16 +150,17 @@ main() {
       echo "Could not read resources managed by the host stack."
       return 1
     }
-    skipped_ids="$(jq -cn --argjson stack_ids "$stack_resource_ids" \
-      --argjson resources "$resources_json" '
+    # The resource list of the group exceeds the size limit of a single command-line argument,
+    # so jq reads it from standard input.
+    skipped_ids="$(jq -c --argjson stack_ids "$stack_resource_ids" '
       ($stack_ids | map(strings | ascii_downcase)) as $ids
-      | [$resources[]? as $resource
+      | [.[]? as $resource
         | select(
             ($ids | index(($resource.id // "") | ascii_downcase)) != null
             or ($ids | index(($resource.managedBy // "") | ascii_downcase)) != null
           )
         | $resource.id // empty]
-    ')" || return 1
+    ' <<<"$resources_json")" || return 1
   fi
   local -a targets=()
   targets_json="$(tier_b_cleanup_targets "$run")" || return 1

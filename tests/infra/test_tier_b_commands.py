@@ -1007,15 +1007,17 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
             properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
         ),
     ]
-    resources[14]["managedBy"] = resources[12]["id"]
+    # The host stack manages the host machine and its network interface; the disk is managed by
+    # the machine, and a one-by-one deletion of the interface would be refused.
+    resources[15]["managedBy"] = resources[13]["id"]
     env = _environment(
         tmp_path,
         resources=resources,
         stack_state="Succeeded",
         secret_exists=True,
     )
-    env["AZ_STACK_RESOURCE_IDS"] = json.dumps([resources[12]["id"], resources[13]["id"]])
-    env["AZ_DELETE_FAIL_ID"] = resources[13]["id"]
+    env["AZ_STACK_RESOURCE_IDS"] = json.dumps([resources[13]["id"], resources[14]["id"]])
+    env["AZ_DELETE_FAIL_ID"] = resources[14]["id"]
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(env)
@@ -1033,7 +1035,7 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     stack_delete = next(
         i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
     )
-    assert not {resources[12]["id"], resources[13]["id"], resources[14]["id"]} & set(removed_ids)
+    assert not {resources[13]["id"], resources[14]["id"], resources[15]["id"]} & set(removed_ids)
     last_local_delete = max(i for i, call in enumerate(calls) if call[:2] == ["resource", "delete"])
     assert last_local_delete < stack_delete
     role_deletes = [
