@@ -1,5 +1,6 @@
 """Tests for the decision service readiness check in section 15.5."""
 
+import ast
 import asyncio
 import shutil
 from datetime import UTC, datetime, timedelta
@@ -281,6 +282,7 @@ def test_decision_recheck_pass_selects_at_most_100_ordered_decisions(
     application.state.connection_factory = Mock(return_value=connection)
     application.state.connector_client = Mock()
     application.state.rule_evaluator = Mock()
+    application.state.releases_ready = True
     recheck = Mock()
     monkeypatch.setattr(app.recheck, "recheck_and_hand_off", recheck)
 
@@ -290,7 +292,62 @@ def test_decision_recheck_pass_selects_at_most_100_ordered_decisions(
     assert "SELECT TOP (100)" in query
     assert "ORDER BY d.deadline, d.decision_id" in query
     assert recheck.call_count == 100
+    assert recheck.call_args.kwargs["decision_types"] is application.state.decision_types
     connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize("operation", ["decision-recheck", "readback"])
+def test_decision_background_passes_wait_for_released_configuration(
+    operation: str,
+) -> None:
+    application = app.create()
+    connection_factory = Mock()
+    application.state.connection_factory = connection_factory
+
+    app._run_background_pass(application, operation)
+
+    connection_factory.assert_not_called()
+
+
+def test_readback_pass_receives_loaded_decision_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    connection = Mock()
+    application = app.create()
+    application.state.connection_factory = Mock(return_value=connection)
+    application.state.connector_client = Mock()
+    application.state.releases_ready = True
+    poll_due = Mock()
+    monkeypatch.setattr(app.readback, "poll_due", poll_due)
+
+    app._run_background_pass(application, "readback")
+
+    assert poll_due.call_args.kwargs["decision_types"] is application.state.decision_types
+    connection.close.assert_called_once()
+
+
+def test_source_modules_do_not_derive_config_or_contract_paths_from_file_location() -> None:
+    source = Path(__file__).resolve().parents[3] / "src"
+    for module in source.rglob("*.py"):
+        tree = ast.parse(module.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.BinOp) or not isinstance(node.op, ast.Div):
+                continue
+            uses_file_path = any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Name)
+                and child.func.id == "Path"
+                and child.args
+                and isinstance(child.args[0], ast.Name)
+                and child.args[0].id == "__file__"
+                for child in ast.walk(node)
+            )
+            path_parts = {
+                child.value
+                for child in ast.walk(node)
+                if isinstance(child, ast.Constant) and child.value in {"config", "contracts"}
+            }
+            assert not (uses_file_path and path_parts), (
+                f"{module} derives a configuration path from __file__"
+            )
 
 
 def test_internal_registration_requires_service_authorisation() -> None:

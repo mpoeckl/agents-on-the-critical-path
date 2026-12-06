@@ -806,6 +806,7 @@ def test_actor_reference_resolution_uses_auditor_approver_and_handoff_roles(
         readback.poll_due(
             handoff_connection,
             AuditWriter(SystemClock()),
+            decision_types=client.app.state.decision_types,
             connectors=protocol_connectors,
             cancellations=cancellations,
             now=poll_time,

@@ -1120,6 +1120,7 @@ def _approve_and_hand_off(
     submission: dict[str, Any],
     connectors: ConnectorClient,
     rules: ProtocolRules | None = None,
+    recheck_decision_types: dict[tuple[str, int], dict[str, Any]] | None = None,
 ) -> tuple[str, str, dict[str, Any], dict[str, Any], Cancellations]:
     case_id, decision_id = _queued_decision(
         unit_sql_connections, decision_types, submission=submission, now=now
@@ -1139,6 +1140,9 @@ def _approve_and_hand_off(
         connection,
         AuditWriter(ManualClock(now)),
         decision_id,
+        decision_types=(
+            decision_types if recheck_decision_types is None else recheck_decision_types
+        ),
         connectors=connectors,
         rules=rules or ProtocolRules(),
         cancellations=cancellations,
@@ -1146,6 +1150,30 @@ def _approve_and_hand_off(
     )
     assert handoff is not None
     return case_id, decision_id, proposal, handoff, cancellations
+
+
+def test_recheck_uses_supplied_decision_type_for_handoff_validity(
+    unit_sql_connections: dict[str, Callable[[], mssql_python.Connection]],
+    sql_connections: Callable[[], mssql_python.Connection],
+    decision_types: dict[tuple[str, int], dict[str, Any]],
+    protocol_connectors: ConnectorClient,
+) -> None:
+    now = datetime.now(UTC)
+    object_id = f"m25:{uuid4().hex}"
+    seed_protocol_record(sql_connections, object_id)
+    supplied_types = copy.deepcopy(decision_types)
+    supplied_types[("hello-decision", 1)]["handoffValiditySeconds"] = 123
+    _, _, _, handoff, _ = _approve_and_hand_off(
+        unit_sql_connections,
+        decision_types,
+        object_id=object_id,
+        now=now,
+        submission=_protocol_submission(object_id),
+        connectors=protocol_connectors,
+        recheck_decision_types=supplied_types,
+    )
+
+    assert datetime.fromisoformat(str(handoff["validUntil"])) == now + timedelta(seconds=123)
 
 
 @pytest.mark.parametrize(
@@ -1217,6 +1245,7 @@ def test_recheck_readback_and_reconciliation_use_committer_evidence(
     processed = readback.poll_due(
         connection,
         AuditWriter(clock),
+        decision_types=decision_types,
         connectors=protocol_connectors,
         cancellations=cancellations,
         now=clock.now(),
@@ -1238,6 +1267,7 @@ def test_recheck_readback_and_reconciliation_use_committer_evidence(
         readback.poll_due(
             connection,
             AuditWriter(clock),
+            decision_types=decision_types,
             connectors=protocol_connectors,
             cancellations=cancellations,
             now=clock.now() + timedelta(minutes=1),
@@ -1324,6 +1354,7 @@ def test_recheck_failure_supersedes_or_leaves_approval_pending(
             connection,
             AuditWriter(ManualClock(now)),
             decision_id,
+            decision_types=decision_types,
             connectors=connectors,
             rules=rules,
             cancellations=Cancellations(),
@@ -1379,6 +1410,7 @@ def test_correction_creates_a_new_version_after_deviation(
     readback.poll_due(
         connection,
         AuditWriter(clock),
+        decision_types=decision_types,
         connectors=protocol_connectors,
         cancellations=cancellations,
         now=clock.now(),
@@ -1485,6 +1517,7 @@ def test_committer_confirmation_schedules_one_readback(
     readback.poll_due(
         connection,
         AuditWriter(clock),
+        decision_types=decision_types,
         connectors=protocol_connectors,
         cancellations=cancellations,
         now=clock.now(),
@@ -1521,6 +1554,7 @@ def test_committer_confirmation_schedules_one_readback(
         readback.poll_due(
             connection,
             AuditWriter(clock),
+            decision_types=decision_types,
             connectors=protocol_connectors,
             cancellations=cancellations,
             now=clock.now(),
@@ -1537,6 +1571,7 @@ def test_committer_confirmation_schedules_one_readback(
         readback.poll_due(
             connection,
             AuditWriter(clock),
+            decision_types=decision_types,
             connectors=protocol_connectors,
             cancellations=cancellations,
             now=clock.now() + timedelta(minutes=1),
@@ -1585,6 +1620,7 @@ def test_observed_commit_supersedes_dependent_open_decision(
         readback.poll_due(
             connection,
             AuditWriter(clock),
+            decision_types=decision_types,
             connectors=protocol_connectors,
             cancellations=cancellations,
             now=clock.now(),
@@ -1613,7 +1649,6 @@ def test_late_commit_conflicts_with_superseded_handoff_and_supersedes_current_ve
     sample_committer_sql_connections: Callable[[], mssql_python.Connection],
     decision_types: dict[tuple[str, int], dict[str, Any]],
     protocol_connectors: ConnectorClient,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime.now(UTC)
     object_id = f"m25:{uuid4().hex}"
@@ -1673,6 +1708,7 @@ def test_late_commit_conflicts_with_superseded_handoff_and_supersedes_current_ve
         connection,
         AuditWriter(ManualClock(now)),
         decision_id,
+        decision_types=decision_types,
         connectors=protocol_connectors,
         rules=ProtocolRules(),
         cancellations=cancellations,
@@ -1700,10 +1736,12 @@ def test_late_commit_conflicts_with_superseded_handoff_and_supersedes_current_ve
         "pollingIntervalSeconds": 60,
         "deadlineSeconds": 7200,
     }
-    monkeypatch.setattr(readback, "_configuration", lambda _proposal: window_config)
+    window_types = copy.deepcopy(decision_types)
+    window_types[("hello-decision", 1)] = window_config
     assert readback.poll_due(
         connection,
         AuditWriter(ManualClock(poll_time)),
+        decision_types=window_types,
         connectors=protocol_connectors,
         cancellations=cancellations,
         now=poll_time,

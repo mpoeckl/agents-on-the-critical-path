@@ -4,7 +4,6 @@ import json
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any, cast
 
 from critical_path.connectors import CommittedChange, ConnectorClient, MatchRule
@@ -16,7 +15,6 @@ from critical_path.decision_log._database import Connection, Cursor
 from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import cases, events
-from critical_path.decisions.config import load_decision_types
 from critical_path.decisions.handoffs import invalidate
 from critical_path.decisions.interfaces import ActionCancellations
 from critical_path.decisions.reconciliation import (
@@ -47,16 +45,16 @@ def _handed_off_guard(_cursor: Cursor, locked: LockedDecision) -> None:
         raise ContentFreeError("state-conflict")
 
 
-def _configuration(proposal: dict[str, Any]) -> dict[str, Any]:
+def _configuration(
+    proposal: dict[str, Any], *, decision_types: Mapping[tuple[str, int], dict[str, Any]]
+) -> dict[str, Any]:
     reference = proposal.get("versions", {}).get("decisionType")
     if not isinstance(reference, str):
         raise ContentFreeError("refused:database-error")
     name, separator, raw_version = reference.rpartition("@")
     if not separator or not raw_version.isdigit():
         raise ContentFreeError("refused:database-error")
-    root = Path(__file__).resolve().parents[4]
-    configs = load_decision_types(root / "config" / "decision-types", root / "contracts")
-    config = configs.get((name, int(raw_version)))
+    config = decision_types.get((name, int(raw_version)))
     if config is None:
         raise ContentFreeError("refused:database-error")
     return config
@@ -429,6 +427,7 @@ def poll_due(
     connection: Connection,
     writer: AuditWriter,
     *,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
     connectors: ConnectorClient,
     now: datetime,
     cancellations: ActionCancellations | None = None,
@@ -492,7 +491,7 @@ def poll_due(
             raise ContentFreeError("refused:database-error")
         proposal = proposal_item.content
         handoff = handoff_item.content
-        config = _configuration(proposal)
+        config = _configuration(proposal, decision_types=decision_types)
         readback_config = config["readBack"]
         object_ids = tuple(item["object"] for item in handoff["baseVersions"])
         confirmed = (
@@ -613,7 +612,7 @@ def poll_due(
                     objects=prior_objects,
                     candidates=[parsed_candidate],
                     proposal=prior_proposal,
-                    config=_configuration(prior_proposal),
+                    config=_configuration(prior_proposal, decision_types=decision_types),
                     now=now,
                 )
                 if not saved:
