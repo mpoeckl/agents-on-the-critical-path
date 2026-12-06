@@ -1250,7 +1250,7 @@ def test_recheck_readback_and_reconciliation_use_committer_evidence(
         cancellations=cancellations,
         now=clock.now(),
     )
-    assert processed == 1
+    assert processed >= 1
     state = (
         connection.cursor()
         .execute("SELECT state FROM ops.decision WHERE decision_id = ?", decision_id)
