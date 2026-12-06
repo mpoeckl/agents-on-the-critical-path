@@ -114,6 +114,23 @@ main() {
 | take 120")" || rows="unavailable"
   printf '%s\n' "$rows" |
     cp_table "Unit" "Zone" "Severity" "Body" "Event" "Outcome" "Records" "First" "Last"
+
+  # The attribute keys of the telemetry canary's records show whether the positive controls
+  # carry their run ID; a key that holds a canary token and every value are withheld.
+  cp_section "Attribute keys of telemetry canary records, last ${FLOW_MINUTES} minutes"
+  rows="$(flow_query "union withsource=SourceTable OTelSpans, OTelLogs
+| extend Service = coalesce(tostring(column_ifexists('ServiceName', '')), tostring(ResourceAttributes['service.name']))
+| where Service == 'telemetry-canary'
+| extend Record = coalesce(tostring(column_ifexists('Name', '')), tostring(column_ifexists('Body', '')))
+| mv-expand Key = bag_keys(Attributes) to typeof(string)
+| extend RunId = iff(Key == 'cp.run_id',
+    iff(tostring(Attributes['cp.run_id']) matches regex '^run-[0-9A-HJKMNP-TV-Z]{26}\$', 'run ID', 'other value'), ''),
+    Key = iff(Key startswith 'canary.', 'canary token', Key)
+| summarize Records = count() by SourceTable, Record, Key, RunId
+| order by SourceTable asc, Record asc, Key asc
+| take 120")" || rows="unavailable"
+  printf '%s\n' "$rows" |
+    cp_table "Table" "Record" "Attribute key" "Run ID value" "Records"
 }
 
 main "$@" 2>&1 | cp_sanitise

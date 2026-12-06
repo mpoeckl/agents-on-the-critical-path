@@ -57,7 +57,13 @@ elif args[:1] == ["rest"] and option("--method") == "get":
 elif args[:1] == ["rest"] and option("--method") == "post":
     body = json.loads(Path(option("--body")[1:]).read_text(encoding="utf-8"))
     Path(os.environ["QUERY_LOG"]).open("a", encoding="utf-8").write(body["timespan"] + "\\n")
-    if body["query"].startswith("OTelSpans"):
+    if body["query"].startswith("union"):
+        rows = [
+            ["OTelSpans", "cp.operation", "cp.run_id", "run ID", 3],
+            ["OTelLogs", "cp.event", "canary token", "", 1],
+            ["OTelLogs", "cp.event", "secret-canary=payload!", "", 1],
+        ]
+    elif body["query"].startswith("OTelSpans"):
         rows = [
             ["workflow-host", "cloud", "cp.http.request", "POST /partner/v1/messages", "",
              3, 0, "07:30:01", "07:31:00"],
@@ -109,9 +115,12 @@ def test_flow_diagnostics_prints_queue_counts_spans_and_log_events(tmp_path: Pat
     )
     assert "| boundary-gateway | local | cp.operation |  | (withheld) | 1 | 1 |" in result.stdout
     assert "| exchange-relay | cloud | INFO | cp.event | signal.received |  | 2 |" in result.stdout
+    assert "| OTelSpans | cp.operation | cp.run_id | run ID | 3 |" in result.stdout
+    assert "| OTelLogs | cp.event | canary token |  | 1 |" in result.stdout
+    assert "| OTelLogs | cp.event | (withheld) |  | 1 |" in result.stdout
     assert "secret-canary" not in result.stdout
     timespans = (tmp_path / "queries.log").read_text(encoding="utf-8").splitlines()
-    assert timespans == ["PT90M", "PT90M"]
+    assert timespans == ["PT90M", "PT90M", "PT90M"]
     calls = [json.loads(line) for line in (tmp_path / "az.log").read_text().splitlines()]
     assert calls[0][:2] == ["account", "get-access-token"]
     assert not any(
