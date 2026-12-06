@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import subprocess  # noqa: S404
 from pathlib import Path
@@ -77,6 +79,12 @@ EXPECTED_IMAGES = {
         "sha256:c8c1225bb2fe8ab37a330b77f0d8c2ee6a41210fcb54fc07ca606ab9a022b8b7",
     ),
 }
+EXPECTED_CLOUD_RENDER_DIGESTS = {
+    "infrastructure": (57, "6bbf7b741e6af7d29b5f3342ac8d00d61b235beada910912c20429009ae72d02"),
+    "policies": (79, "feaac9764f268dac924b9bb321734be15750b1cded59550dc401efed81172650"),
+    "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
+    "egress/proxy": (3, "63d4863e38a45a1eb8cab88f4b10f41bcdeb5cac15ac9530953de7c9771f02fd"),
+}
 
 
 def render(kustomize: str, path: Path) -> list[dict[str, Any]]:
@@ -112,6 +120,24 @@ def azure_local(kustomize: str) -> list[dict[str, Any]]:
 
 def by_kind(resources: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     return [resource for resource in resources if resource["kind"] == kind]
+
+
+@pytest.mark.parametrize(("path", "expected"), EXPECTED_CLOUD_RENDER_DIGESTS.items())
+def test_cloud_render_preserves_all_resources(
+    kustomize: str, path: str, expected: tuple[int, str]
+) -> None:
+    resources = render(kustomize, PLATFORM / "sites/cloud" / path)
+    ordered = sorted(
+        resources,
+        key=lambda resource: (
+            resource["apiVersion"],
+            resource["kind"],
+            resource["metadata"].get("namespace", ""),
+            resource["metadata"]["name"],
+        ),
+    )
+    canonical = json.dumps(ordered, sort_keys=True, separators=(",", ":"))
+    assert (len(resources), hashlib.sha256(canonical.encode()).hexdigest()) == expected
 
 
 @pytest.mark.parametrize(

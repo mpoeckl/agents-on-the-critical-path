@@ -34,6 +34,3 @@ subjects:
   - kind: ServiceAccount
     name: evaluation-runner
     namespace: evaluation-runner
-  - kind: ServiceAccount
-    name: tier-a-tests
-    namespace: tier-a-tests

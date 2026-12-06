@@ -23,17 +23,6 @@ metadata:
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: tier-a-tests
-  labels:
-    app.kubernetes.io/part-of: critical-path
-    critical-path/unit: tier-a-tests
-    pod-security.kubernetes.io/enforce: restricted
-    pod-security.kubernetes.io/audit: restricted
-    pod-security.kubernetes.io/warn: restricted
----
-apiVersion: v1
-kind: Namespace
-metadata:
   name: release-check
   labels:
     app.kubernetes.io/part-of: critical-path
