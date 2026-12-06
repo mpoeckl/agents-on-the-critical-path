@@ -278,7 +278,7 @@ remove_test_release() {
   local parameters="$TEMP_DIR/remove-site-parameters.json" root
   [ "$TIER_B_SITE_CONFIGURATION_STARTED" = true ] || return 0
   root="$SCRIPT_ROOT"
-  tier_b_site_set_extra_namespace_variables '{}' "$parameters" "$root" || return 1
+  tier_b_site_set_extra_namespace_variables '{}' "$parameters" "$root" "$KEY_VAULT_ID" || return 1
   cp_wait "Tier B Flux configurations to settle" 600 tier_b_site_flux_settled || return 1
   TIER_B_SITE_CONFIGURATION_STARTED=false
 }
@@ -415,7 +415,8 @@ main() {
   variables="$(jq -cn --arg run "$RUN_ID" --arg registry "$registry_data" \
     '{"tier-a-tests":{"SITE_TEST_RUN":$run,"SITE_REGISTRY_DATA_HOST":$registry}}')" || return 1
   begin_step "test release"
-  tier_b_site_set_extra_namespace_variables "$variables" "$parameters" "$SCRIPT_ROOT" ||
+  tier_b_site_set_extra_namespace_variables "$variables" "$parameters" "$SCRIPT_ROOT" \
+    "$KEY_VAULT_ID" ||
     return 1
   cp_wait "Tier B test Flux configuration" 900 tier_b_site_test_configuration_compliant || {
     echo "The Tier B test release did not become Compliant."

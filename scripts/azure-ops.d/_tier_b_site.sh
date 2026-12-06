@@ -708,14 +708,14 @@ tier_b_site_proxy_ready() {
 tier_b_site_any_cloud_site_configured() {
   local stacks names name configured
   stacks="$(az stack group list --resource-group "$RG_SITE" -o json \
-    --only-show-errors 2>/dev/null)" || return 1
+    --only-show-errors 2>/dev/null)" || return 2
   jq -e 'type == "array"' <<<"$stacks" >/dev/null || return 2
   names="$(jq -r '.[] | .name | select(type == "string" and startswith("cp-site-"))' \
     <<<"$stacks")" || return 2
   [ -n "$names" ] || return 1
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    configured="$(cp_stack_output "$name" "$RG_SITE" clusterConfigurationApplied)" || return 1
+    configured="$(cp_stack_output "$name" "$RG_SITE" clusterConfigurationApplied)" || return 2
     if jq -e 'if . == true or . == "true" then true else false end' \
       <<<"$configured" >/dev/null; then
       return 0
@@ -734,12 +734,16 @@ tier_b_site_test_configuration_compliant() {
 }
 
 tier_b_site_set_extra_namespace_variables() {
-  local variables="$1" parameters="$2" root="$3" current remaining
+  local variables="$1" parameters="$2" root="$3" key_vault_id="$4" current remaining
   current="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query parameters -o json --only-show-errors 2>/dev/null)" || return 1
-  jq -e --argjson variables "$variables" '
+  jq -e --argjson variables "$variables" --arg vault "$key_vault_id" \
+    --arg secret "tierb-${CP_RUN_ID}-sql" '
     (if has("parameters") then .parameters else . end)
     | .extraNamespaceVariables = {value: $variables}
+    | .sqlAdminPassword = {
+        reference: {keyVault: {id: $vault}, secretName: $secret}
+      }
     | {parameters: .}
   ' <<<"$current" >"$parameters" || return 1
   chmod 600 "$parameters"
