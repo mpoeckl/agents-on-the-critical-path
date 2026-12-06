@@ -118,6 +118,49 @@ def test_tier_a_sample_commit_cronjob_security_environment_and_image(
     assert any(
         "emptyDir" in volume and volume["name"] == "committer-token" for volume in pod["volumes"]
     )
+    # The SQL Server certificate is issued by the local CA. Its secret exists only in the
+    # namespace of the server, so the trust bundle takes the same CA from the certificate of
+    # this namespace.
+    trust = next(
+        container for container in pod["initContainers"] if container["name"] == "trust-bundle"
+    )
+    assert "/var/run/local-ca/ca.crt" in trust["command"][-1]
+    mounts = {mount["name"]: mount for mount in trust["volumeMounts"]}
+    assert mounts["local-ca"]["mountPath"] == "/var/run/local-ca"
+    volumes = {volume["name"]: volume for volume in pod["volumes"]}
+    assert volumes["local-ca"]["secret"]["secretName"] == "tier-a-tests-ca"
+    certificate = next(
+        item
+        for item in resources
+        if item["kind"] == "Certificate" and item["spec"]["secretName"] == "tier-a-tests-ca"
+    )
+    assert certificate["spec"]["issuerRef"] == {"name": "local-ca", "kind": "ClusterIssuer"}
+
+
+def test_tier_a_test_jobs_mount_only_secrets_of_their_namespace(
+    rendered: dict[str, list[dict[str, Any]]],
+) -> None:
+    # The secrets of the namespace are the certificates of the release and the secrets that the
+    # node tools create for a run. A secret volume that names any other secret keeps its pod
+    # from starting until the job reaches its deadline.
+    assert "replace_secret tier-a-tests" in SCRIPT.read_text(encoding="utf-8")
+    keys = (ROOT / "scripts/tier-a/user_token_keys.sh").read_text(encoding="utf-8")
+    assert "-n tier-a-tests create secret generic tier-a-user-token-signing" in keys
+    available = {"tier-a-sample-committer", "tier-a-user-token-signing"}
+    templates: list[tuple[str, dict[str, Any]]] = []
+    for item in rendered["tier-a-tests"]:
+        if item["kind"] == "Certificate":
+            available.add(item["spec"]["secretName"])
+        elif item["kind"] == "CronJob":
+            template = item["spec"]["jobTemplate"]["spec"]["template"]
+            templates.append((item["metadata"]["name"], template))
+        elif item["kind"] == "Job":
+            templates.append((item["metadata"]["name"], item["spec"]["template"]))
+    assert len(templates) >= 5
+    for name, template in templates:
+        for volume in template["spec"].get("volumes", []):
+            if "secret" in volume:
+                assert volume["secret"]["secretName"] in available, (name, volume["name"])
 
 
 def test_committer_provisioning_is_single_unit_and_fits_local_data_quota(

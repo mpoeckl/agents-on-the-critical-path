@@ -74,7 +74,7 @@ spec:
             command:
             - /bin/sh
             - -c
-            - cat /etc/ssl/certs/ca-certificates.crt /var/run/sql-tls/ca.crt > /var/run/trust/ca-bundle.pem
+            - cat /etc/ssl/certs/ca-certificates.crt /var/run/local-ca/ca.crt > /var/run/trust/ca-bundle.pem
             resources:
               requests:
                 cpu: 100m
@@ -89,8 +89,8 @@ spec:
                 drop:
                 - ALL
             volumeMounts:
-            - name: sql-tls
-              mountPath: /var/run/sql-tls
+            - name: local-ca
+              mountPath: /var/run/local-ca
               readOnly: true
             - name: sql-trust
               mountPath: /var/run/trust
@@ -175,9 +175,9 @@ spec:
                 path: private.pem
               - key: kid
                 path: kid
-          - name: sql-tls
+          - name: local-ca
             secret:
-              secretName: sql-tls
+              secretName: tier-a-tests-ca
               defaultMode: 288
               items:
               - key: ca.crt
