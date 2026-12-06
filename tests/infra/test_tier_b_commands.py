@@ -114,6 +114,8 @@ if args[:3] == ["stack", "group", "show"]:
     ):
         if query == "provisioningState":
             print(os.environ["AZ_STACK_STATE"])
+        elif query == "resources[].id":
+            print(os.environ["AZ_STACK_RESOURCE_IDS"])
         elif query:
             print("2026-12-05T00:00:00Z")
         else:
@@ -138,7 +140,8 @@ elif args[:3] == ["stack", "group", "create"]:
 elif args[:3] == ["stack", "group", "delete"]:
     value = [r for r in resources()
              if not ((r.get("tags") or {}).get("layer") == "tier-b"
-                     and (r.get("tags") or {}).get("run") == os.environ["AZ_RUN"])]
+                     and (r.get("tags") or {}).get("run") == os.environ["AZ_RUN"]
+                     and r.get("id", "").lower() != os.environ["AZ_STACK_KEEP_ID"].lower())]
     save_resources(value)
     Path(os.environ["AZ_STACK_REMOVED"]).write_text("yes", encoding="utf-8")
 elif args[:2] == ["group", "show"]:
@@ -197,6 +200,7 @@ elif args[:2] == ["resource", "show"]:
 elif args[:2] == ["resource", "delete"]:
     resource_id = option("--ids").lower()
     if resource_id == os.environ["AZ_DELETE_FAIL_ID"].lower():
+        print(os.environ["AZ_DELETE_FAIL_ERROR"], file=sys.stderr)
         raise SystemExit(1)
     save_resources([r for r in resources() if r.get("id", "").lower() != resource_id])
 elif args[:2] == ["vm", "get-instance-view"]:
@@ -277,6 +281,8 @@ else:
         "AZ_STACKS": json.dumps(stacks or []),
         "AZ_PLATFORM_STATE": platform_state,
         "AZ_STACK_STATE": stack_state,
+        "AZ_STACK_RESOURCE_IDS": "[]",
+        "AZ_STACK_KEEP_ID": "",
         "AZ_STACK_SAW_SECRET": str(tmp_path / "stack-saw-secret"),
         "AZ_PARAMETERS_AT_STACK": str(tmp_path / "parameters-at-stack.json"),
         "AZ_STACK_REMOVED": str(tmp_path / "stack-removed"),
@@ -314,6 +320,7 @@ else:
         "AZ_ACTIVITY": json.dumps(activity or []),
         "AZ_POLICY_ASSIGNMENTS": json.dumps(policy_assignments or []),
         "AZ_DELETE_FAIL_ID": "",
+        "AZ_DELETE_FAIL_ERROR": "ERROR: (Conflict) deletion refused with diagnostic-canary",
         "AZ_RUN": RUN,
         "AZURE_RESOURCE_GROUP": "rg",
         "PLATFORM_RESOURCE_GROUP": "rg",
@@ -975,6 +982,24 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
             tags={"layer": "tier-b", "run": RUN},
         ),
         _resource(
+            "Microsoft.Compute/virtualMachines",
+            "tierb-host",
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/tierb-host",
+            tags={"layer": "tier-b", "run": RUN},
+        ),
+        _resource(
+            "Microsoft.Network/networkInterfaces",
+            "tierb-host-nic",
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/networkInterfaces/tierb-host-nic",
+            tags={"layer": "tier-b", "run": RUN},
+        ),
+        _resource(
+            "Microsoft.Compute/disks",
+            "tierb-host-disk",
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/disks/tierb-host-disk",
+            tags={"layer": "tier-b", "run": RUN},
+        ),
+        _resource(
             "Microsoft.AzureStackHCI/virtualMachines",
             "other-layer",
             "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/virtualMachines/other-layer",
@@ -982,12 +1007,15 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
             properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
         ),
     ]
+    resources[14]["managedBy"] = resources[12]["id"]
     env = _environment(
         tmp_path,
         resources=resources,
         stack_state="Succeeded",
         secret_exists=True,
     )
+    env["AZ_STACK_RESOURCE_IDS"] = json.dumps([resources[12]["id"], resources[13]["id"]])
+    env["AZ_DELETE_FAIL_ID"] = resources[13]["id"]
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(env)
@@ -1005,6 +1033,9 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     stack_delete = next(
         i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
     )
+    assert not {resources[12]["id"], resources[13]["id"], resources[14]["id"]} & set(
+        removed_ids
+    )
     last_local_delete = max(i for i, call in enumerate(calls) if call[:2] == ["resource", "delete"])
     assert last_local_delete < stack_delete
     role_deletes = [
@@ -1019,6 +1050,51 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     assert Path(env["AZ_SECRET_STATE"]).read_text(encoding="utf-8") == "disabled"
     assert not any(call[:3] == ["keyvault", "secret", "show"] for call in calls)
     assert not any(call[:3] == ["keyvault", "secret", "delete"] for call in calls)
+
+
+def test_tier_b_down_removes_host_resource_left_by_stack_after_stack_deletion(
+    tmp_path: Path,
+) -> None:
+    host = _resource(
+        "Microsoft.Compute/virtualMachines",
+        "tierb-host",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/tierb-host",
+        tags={"layer": "tier-b", "run": RUN},
+    )
+    env = _environment(tmp_path, resources=[host], stack_state="Succeeded")
+    env["AZ_STACK_RESOURCE_IDS"] = json.dumps([host["id"]])
+    env["AZ_STACK_KEEP_ID"] = host["id"]
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = _calls(env)
+    stack_delete = next(
+        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
+    )
+    host_delete = next(
+        i
+        for i, call in enumerate(calls)
+        if call[:2] == ["resource", "delete"] and host["id"] in call
+    )
+    assert stack_delete < host_delete
+    assert "Tier B resources removed." in result.stdout
+
+
+def test_tier_b_down_reports_only_the_code_of_a_refused_deletion(tmp_path: Path) -> None:
+    resource = _resource(
+        "Microsoft.KeyVault/vaults",
+        "localbox-kv-a1b2c",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/localbox-kv-a1b2c",
+    )
+    env = _environment(tmp_path, resources=[resource], stack_state="missing")
+    env["AZ_DELETE_FAIL_ID"] = resource["id"]
+    env["AZ_DELETE_FAIL_ERROR"] = "ERROR: (Forbidden) confidential diagnostic-canary"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert f"Could not remove resource: {resource['type']} {resource['name']} [Forbidden]" in (
+        result.stdout
+    )
+    assert "diagnostic-canary" not in result.stdout
+    assert "ERROR:" not in result.stdout
 
 
 def test_tier_b_down_removes_role_assignments_for_localbox_principals(tmp_path: Path) -> None:

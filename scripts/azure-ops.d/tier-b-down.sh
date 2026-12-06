@@ -80,17 +80,28 @@ tier_b_resource_absent_id() {
 }
 
 tier_b_remove_resource() {
-  local type="$1" name="$2" id="$3" remaining wait_for
+  local type="$1" name="$2" id="$3" remaining wait_for response status code
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || {
-    printf 'Could not remove resource before the deadline: %s %s\n' "$type" "$name"
+    printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
     return 1
   }
   wait_for="${TIER_B_DELETE_WAIT_SECONDS:-300}"
   (( wait_for <= remaining )) || wait_for="$remaining"
-  if ! timeout "$wait_for" az resource delete --ids "$id" --only-show-errors \
-    >/dev/null 2>&1; then
-    printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
+  if response="$(timeout "$wait_for" az resource delete --ids "$id" --only-show-errors 2>&1)"; then
+    :
+  else
+    status=$?
+    if [ "$status" -eq 124 ]; then
+      printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
+      return 1
+    fi
+    code="$(grep -Eo '\([A-Za-z0-9]+\)' <<<"$response" | head -n 1 || true)"
+    if [ -n "$code" ]; then
+      printf 'Could not remove resource: %s %s [%s]\n' "$type" "$name" "${code:1:${#code}-2}"
+    else
+      printf 'Could not remove resource: %s %s\n' "$type" "$name"
+    fi
     return 1
   fi
   if cp_wait "resource deletion" "$wait_for" tier_b_resource_absent_id "$id"; then
@@ -116,7 +127,9 @@ main() {
   }
   cp_init
   cp_deadline 60
-  local run="$1" target type name id remaining removed=0 failed=0 targets_json site_stack stacks
+  local run="$1" target type name id removed=0 failed=0 targets_json site_stack stacks
+  local stack_state stack_resource_ids='[]' resources_json='[]' skipped_ids='[]'
+  local stack_removed=false post_stack_resources='[]'
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   CP_RUN_ID="$run"
   export CP_RUN_ID
@@ -126,12 +139,38 @@ main() {
     bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-site-down.sh" "$run" || return 1
   fi
   tier_b_read_localbox_principals || return 1
+  stack_state="$(cp_stack_state "$TIER_B_STACK" "$RG_SITE")" || return 1
+  if [ "$stack_state" != not-found ]; then
+    stack_resource_ids="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
+      --query 'resources[].id' -o json --only-show-errors)" || {
+      echo "Could not read resources managed by the host stack."
+      return 1
+    }
+    resources_json="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || {
+      echo "Could not read resources managed by the host stack."
+      return 1
+    }
+    skipped_ids="$(jq -cn --argjson stack_ids "$stack_resource_ids" \
+      --argjson resources "$resources_json" '
+      ($stack_ids | map(strings | ascii_downcase)) as $ids
+      | [$resources[]? as $resource
+        | select(
+            ($ids | index(($resource.id // "") | ascii_downcase)) != null
+            or ($ids | index(($resource.managedBy // "") | ascii_downcase)) != null
+          )
+        | $resource.id // empty]
+    ')" || return 1
+  fi
   local -a targets=()
   targets_json="$(tier_b_cleanup_targets "$run")" || return 1
   mapfile -t targets <<<"$targets_json"
   for target in "${targets[@]}"; do
     IFS=$'\t' read -r type name id <<<"$target"
     [ -n "$id" ] || continue
+    if jq -e --arg id "${id,,}" 'any(.[]; ascii_downcase == $id)' \
+      <<<"$skipped_ids" >/dev/null; then
+      continue
+    fi
     if tier_b_remove_resource "$type" "$name" "$id"; then
       removed=1
     else
@@ -139,14 +178,36 @@ main() {
     fi
   done
 
-  if [ "$(cp_stack_state "$TIER_B_STACK" "$RG_SITE")" != not-found ]; then
+  if [ "$stack_state" != not-found ]; then
     if cp_stack_down "$TIER_B_STACK" "$RG_SITE"; then
       printf 'Removed resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
       removed=1
+      stack_removed=true
     else
       printf 'Could not remove resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
       failed=1
     fi
+  fi
+
+  if [ "$stack_removed" = true ] && [ "$skipped_ids" != '[]' ]; then
+    post_stack_resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || {
+      echo "Could not verify host stack resources after removal."
+      failed=1
+      post_stack_resources='[]'
+    }
+    for target in "${targets[@]}"; do
+      IFS=$'\t' read -r type name id <<<"$target"
+      [ -n "$id" ] || continue
+      jq -e --arg id "${id,,}" 'any(.[]; ascii_downcase == $id)' \
+        <<<"$skipped_ids" >/dev/null || continue
+      jq -e --arg id "${id,,}" 'any(.[]; (.id // "" | ascii_downcase) == $id)' \
+        <<<"$post_stack_resources" >/dev/null || continue
+      if tier_b_remove_resource "$type" "$name" "$id"; then
+        removed=1
+      else
+        failed=1
+      fi
+    done
   fi
 
   tier_b_remove_localbox_roles || failed=1
