@@ -15,7 +15,7 @@ import mssql_python
 import pytest
 from connector_host.app import create as create_connector_app
 from critical_path.connectors import ConnectorClient
-from critical_path.core.clock import ManualClock
+from critical_path.core.clock import ManualClock, utc_timestamp
 from critical_path.core.errors import ContentFreeError
 from critical_path.core.ids import new_id
 from critical_path.decision_log import evidence
@@ -1173,7 +1173,7 @@ def test_recheck_uses_supplied_decision_type_for_handoff_validity(
         recheck_decision_types=supplied_types,
     )
 
-    assert datetime.fromisoformat(str(handoff["validUntil"])) == now + timedelta(seconds=123)
+    assert handoff["validUntil"] == utc_timestamp(now + timedelta(seconds=123))
 
 
 @pytest.mark.parametrize(
