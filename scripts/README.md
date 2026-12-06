@@ -66,7 +66,7 @@ its script prints, not by the state of the Run Command call.
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
 | `/azure site-diagnostics <run>` | Reports the stack and connection state, the compliance of every Flux configuration, the Azure state of the monitoring extension and the node diagnostics of an existing cloud-site run, without changing it. | No | 20 |
 | `/azure site-down <run>` | Removes every resource belonging to a cloud-site run. | Yes | 25 |
-| `/azure site-flow-state <run>` | Prints the newest inbox entries, decision log records and workflow cases of a cloud site's database as message types, statuses, event types, outcome codes and times, withholding any other value, to locate where a flow stopped on the site. | No | 15 |
+| `/azure site-flow-state <run>` | Prints the newest inbox entries, decision log records and workflow cases of a cloud site's database as message types, statuses, event types, outcome codes and times, withholding any other value, to locate where a flow stopped on the site, and the probe failures of the decision service as probe and failure kind and the counts of its failure lines. | No | 15 |
 | `/azure site-isolation-check <run>` | Checks that the cloud site's network security group drops connections from the cloud zone. | Yes | 15 |
 | `/azure site-up <run> [<release version>] [<profile>]` | Creates a cloud site for a Tier A run. | Yes | 80 |
 | `/azure site-whatif <lean\|fidelity\|gpu>` | Summarises cloud-site changes without deploying them. | No | 55 |

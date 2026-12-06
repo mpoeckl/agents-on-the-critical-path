@@ -21,6 +21,14 @@ if [[ " $* " == *" get pods "* ]]; then
   printf '%s' "$FAKE_POD"
   exit 0
 fi
+if [[ " $* " == *" get events "* ]]; then
+  printf '%b' "${FAKE_EVENTS:-}"
+  exit 0
+fi
+if [[ " $* " == *" logs "* ]]; then
+  printf '%b' "${FAKE_LOGS:-}"
+  exit 0
+fi
 sql="$(cat)"
 printf '%s\\n' "$*" >>"$FAKE_LOG"
 case "$sql" in
@@ -88,3 +96,35 @@ def test_command_refuses_invalid_run_before_any_azure_call(tmp_path: Path) -> No
     )
     assert result.returncode != 0
     assert "Usage: /azure site-flow-state <run>" in result.stdout
+
+
+def test_node_script_prints_probe_kinds_and_failure_line_counts(tmp_path: Path) -> None:
+    environment = _fake_k3s(tmp_path) | {
+        "FAKE_EVENTS": (
+            "2026-12-06T20:31:30Z\\tUnhealthy\\t4\\tReadiness probe failed: Get "
+            '\\"https://10.42.0.7:8443/readyz\\": context deadline exceeded\\n'
+            "2026-12-06T20:31:50Z\\tUnhealthy\\t2\\tReadiness probe failed: HTTP probe "
+            "failed with statuscode: 503\\n"
+        ),
+        "FAKE_LOGS": (
+            "Readiness failed: database\\n"
+            '{"message": "Readiness failed: database"}\\n'
+            "Background operation failed: KeyError secret-canary/value\\n"
+        ),
+    }
+    result = subprocess.run(
+        ["bash", str(NODE_SCRIPT)],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert "probes\t2026-12-06T20:31:30\tUnhealthy\t4\treadiness\ttimeout" in lines
+    assert "probes\t2026-12-06T20:31:50\tUnhealthy\t2\treadiness\tstatus-503" in lines
+    assert "service\t2\tReadiness failed: database" in lines
+    assert "service\t1\tBackground operation failed: KeyError secret-canary" in lines
+    assert "10.42.0.7" not in result.stdout
+    assert "/value" not in result.stdout

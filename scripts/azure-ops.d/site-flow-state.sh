@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: /azure site-flow-state <run>
 # Prints the newest inbox entries, decision log records and workflow cases of a cloud site's
-# database as codes and times only, to locate where a message flow stopped on the site.
+# database as codes and times only, to locate where a message flow stopped on the site, and the
+# probe failures and failure lines of the decision service as kinds and counts.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
 
@@ -44,6 +45,11 @@ main() {
   flow_state_rows senders <<<"$output" | cp_table "Received (UTC)" "Sender"
   cp_section "Sample records"
   flow_state_rows records <<<"$output" | cp_table "Record" "Version" "Permitted reporters"
+  cp_section "Decision service probe failures"
+  flow_state_rows probes <<<"$output" |
+    cp_table "Last seen (UTC)" "Reason" "Count" "Probe" "Failure"
+  cp_section "Decision service failure lines"
+  flow_state_rows service <<<"$output" | cp_table "Count" "Line"
 }
 
 main "$@" 2>&1 | cp_sanitise
