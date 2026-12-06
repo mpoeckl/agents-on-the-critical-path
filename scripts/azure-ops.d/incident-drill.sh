@@ -229,13 +229,19 @@ grant_partner_secret_access() {
 remove_site_configuration() {
   local parameters status
   [ "$SITE_CONFIGURATION_STARTED" = true ] || return 0
+  # The Tier A test applied the configuration in its own process; building the site parameters
+  # here needs the platform values that site_prepare loads into this process.
+  site_prepare "$CP_RUN_ID" || {
+    echo "The site settings for removing the test configuration could not be prepared."
+    return 1
+  }
   parameters="$(mktemp)"
   CP_EXTRA_NAMESPACE_VARIABLES='{}'
   export CP_EXTRA_NAMESPACE_VARIABLES
   site_build_parameters true "${CP_OIDC_ISSUER_URL:-}" "$SITE_RELEASE_JSON" "$parameters" &&
     cp_stack_up "$SITE_STACK" "$RG_SITE" infra/sites/cloud/main.bicep "$parameters" none
   status=$?
-  rm -f "$parameters"
+  rm -f "$parameters" "${SITE_CUSTOM_DATA:-}"
   if [ "$status" -eq 0 ]; then SITE_CONFIGURATION_STARTED=false; fi
   return "$status"
 }

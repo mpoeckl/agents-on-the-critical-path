@@ -371,3 +371,10 @@ site_bootstrap_principal cp-site-r123abc
         source = (ROOT / "scripts/azure-ops.d" / command).read_text(encoding="utf-8")
         assert "bootstrapPrincipalId" not in source
         assert 'site_bootstrap_principal "$SITE_STACK"' in source
+
+
+def test_configuration_removal_loads_the_site_settings_first() -> None:
+    for command in ("tier-a-e2e.sh", "incident-drill.sh"):
+        source = (ROOT / "scripts/azure-ops.d" / command).read_text(encoding="utf-8")
+        body = source.split("remove_site_configuration() {", 1)[1].split("\n}\n", 1)[0]
+        assert body.index('site_prepare "$CP_RUN_ID"') < body.index("site_build_parameters")
