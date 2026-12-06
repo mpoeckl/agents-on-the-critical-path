@@ -78,6 +78,24 @@
     "cp.telemetry.dropped",
     "cp.tokens"
   ],
+  "prometheus_metric_names": {
+    "cp.count": [
+      "cp.count_total"
+    ],
+    "cp.cost": [
+      "cp.cost_bucket",
+      "cp.cost_count",
+      "cp.cost_sum"
+    ],
+    "cp.duration": [],
+    "cp.size": [],
+    "cp.telemetry.dropped": [
+      "cp.telemetry.dropped_total"
+    ],
+    "cp.tokens": [
+      "cp.tokens_total"
+    ]
+  },
   "attributes": {
     "cp.action_id": {
       "type": "string",

@@ -69,11 +69,26 @@ if ! printf '%s\n' "$manifest" | k3s kubectl create -f - >/dev/null 2>&1; then
 fi
 admitted=true
 
-if k3s kubectl wait --for=condition=complete "job/$job" -n "$namespace" \
-  --timeout=300s >/dev/null 2>&1; then
-  succeeded=true
-fi
+deadline=$((SECONDS + 300))
+while (( SECONDS < deadline )); do
+  condition="$(k3s kubectl get job "$job" -n "$namespace" -o json 2>/dev/null |
+    jq -r '[.status.conditions[]? | select(.status == "True") | .type] |
+      if index("Failed") != null then "Failed"
+      elif index("Complete") != null then "Complete"
+      else "Running" end')" || exit 1
+  case "$condition" in
+    Complete)
+      succeeded=true
+      break
+      ;;
+    Failed)
+      exit 1
+      ;;
+  esac
+  sleep 2
+done
 
+[ "$succeeded" = true ] || exit 1
 logs="$(k3s kubectl logs "job/$job" -n "$namespace" 2>/dev/null || true)"
 raw="$(CANARY_EXPECTED_TOKEN="$token" CANARY_EXPECTED_LIBRARY="$library_run_id" \
   CANARY_EXPECTED_RAW="$raw_run_id" python3 -c '
@@ -82,14 +97,18 @@ import os
 import sys
 
 try:
-    records = [json.loads(line) for line in sys.stdin if line.startswith("{")]
-    result = next(
-        item
-        for item in reversed(records)
-        if item.get("token") == os.environ["CANARY_EXPECTED_TOKEN"]
-        and item.get("libraryRunId") == os.environ["CANARY_EXPECTED_LIBRARY"]
-        and item.get("rawRunId") == os.environ["CANARY_EXPECTED_RAW"]
-    )
+    records = [
+        json.loads(line)
+        for line in sys.stdin
+        if line.startswith("{") and line.endswith("}")
+    ]
+    result = records[-1]
+    if (
+        result.get("token") != os.environ["CANARY_EXPECTED_TOKEN"]
+        or result.get("libraryRunId") != os.environ["CANARY_EXPECTED_LIBRARY"]
+        or result.get("rawRunId") != os.environ["CANARY_EXPECTED_RAW"]
+    ):
+        raise ValueError
     raw = result.get("raw", {})
     statuses = {
         key: value if isinstance(value, int) and 100 <= value <= 599 else None

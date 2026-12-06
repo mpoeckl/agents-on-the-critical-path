@@ -27,6 +27,8 @@ def _environment(
     missing_control: bool = False,
     canary: str = "",
     invalid_field: str = "",
+    unknown_metric: bool = False,
+    unknown_label: bool = False,
 ) -> dict[str, str]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -41,10 +43,13 @@ def _environment(
             import os
             import shlex
             import sys
+            import base64
             from pathlib import Path
             from urllib.parse import unquote
 
             args = sys.argv[1:]
+            if args[:2] == ["ad", "sp"] or "--assignee" in args:
+                raise SystemExit("directory lookup is unavailable")
             state_path = Path(os.environ["AZ_STATE"])
             state = json.loads(state_path.read_text()) if state_path.exists() else {}
             with Path(os.environ["AZ_LOG"]).open("a", encoding="utf-8") as log:
@@ -72,7 +77,15 @@ def _environment(
                 }
                 return values[name]
 
-            if args[:3] == ["stack", "group", "show"]:
+            if args[:2] == ["extension", "show"]:
+                name = args[args.index("--name") + 1]
+                emit("1.11.6" if name == "connectedk8s" else "2.3.0")
+            elif args[:2] == ["account", "get-access-token"]:
+                payload = base64.urlsafe_b64encode(
+                    json.dumps({"oid": "22222222-3333-4444-5555-666666666666"}).encode()
+                ).decode().rstrip("=")
+                emit("header." + payload + ".signature")
+            elif args[:3] == ["stack", "group", "show"]:
                 query = args[args.index("--query") + 1]
                 if query == "provisioningState":
                     emit("Succeeded")
@@ -106,8 +119,6 @@ def _environment(
                     })
             elif args[:2] == ["account", "show"]:
                 emit("test-application")
-            elif args[:3] == ["ad", "sp", "show"]:
-                emit("22222222-3333-4444-5555-666666666666")
             elif args[:3] == ["role", "assignment", "list"]:
                 emit([])
             elif args[:3] == ["role", "assignment", "create"]:
@@ -139,8 +150,10 @@ def _environment(
                 }
                 message = (
                     "Enable succeeded: \\n[stdout]\\n"
+                    "node warning before result\\n"
                     + json.dumps(result)
-                    + "\\n\\n[stderr]\\n"
+                    + "\\n\\n[stderr]\\nprivate canary token canary."
+                    + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 )
                 emit({"value": [{"code": "ProvisioningState/succeeded", "message": message}]})
             elif (
@@ -162,39 +175,39 @@ def _environment(
                 state_path.write_text(json.dumps(state))
                 emit({"name": "execution-1"})
             elif args[:4] == ["containerapp", "job", "execution", "show"]:
-                emit("Succeeded")
-            elif args[:4] == ["containerapp", "job", "logs", "show"]:
-                print(json.dumps({
-                    "token": state["token"],
-                    "libraryRunId": state["cloud_library"],
-                    "rawRunId": state["cloud_raw"],
-                    "raw": {"traces": 200, "logs": 200, "metrics": 200},
-                }))
+                emit(os.environ.get("EXECUTION_STATUS") or "Succeeded")
             elif args[:2] == ["rest", "--method"] and args[2] == "get":
                 url = args[args.index("--url") + 1]
                 if "/api/v1/query?" in url:
+                    query = unquote(url.split("query=", 1)[1])
+                    run_id = query.split('cp.run_id="', 1)[1].split('"', 1)[0]
                     emit({
                         "status": "success",
-                        "data": {"result": [
-                            {"metric": {"__name__": "cp_count", "cp_run_id": run}}
-                            for run in (
-                                state["site_library"], state["site_raw"],
-                                state["cloud_library"], state["cloud_raw"],
-                            )
-                        ]},
+                        "data": {"result": [{
+                            "metric": {"__name__": "cp.count_total", "cp.run_id": run_id}
+                        }]},
                     })
                 elif "/label/__name__/values" in url:
-                    emit({"status": "success", "data": ["cp_count"]})
+                    names = ["cp.count_total"]
+                    if os.environ.get("UNKNOWN_METRIC") == "1":
+                        names.append("unexpected.metric")
+                    emit({"status": "success", "data": names})
                 elif "/api/v1/series?" in url:
                     labels = {
-                        "__name__": "cp_count",
-                        "cp_run_id": state["site_library"],
+                        "__name__": (
+                            "unexpected.metric"
+                            if os.environ.get("UNKNOWN_METRIC") == "1"
+                            else "cp.count_total"
+                        ),
+                        "cp.run_id": state["site_library"],
                         "job": "azure-monitor",
                     }
                     if os.environ.get("CANARY_METRIC") == "1":
                         labels["unlisted"] = state["token"]
                     else:
                         labels["instance"] = "collector"
+                    if os.environ.get("UNKNOWN_LABEL") == "1":
+                        labels["unexpected.label"] = "unexpected"
                     emit({"status": "success", "data": [labels]})
             elif args[:2] == ["rest", "--method"] and args[2] == "post":
                 body_arg = args[args.index("--body") + 1]
@@ -219,12 +232,24 @@ def _environment(
                     match = 1 if os.environ.get("CANARY_TABLE") == "1" else 0
                     emit({"tables": [{"columns": [], "rows": [[match]]}]})
                 else:
-                    row = {"Attributes": {"cp.run_id": state["site_library"]}}
+                    row = {
+                        "Name": "cp.operation",
+                        "Attributes": {"cp.run_id": state["site_library"]},
+                        "ResourceAttributes": {"cp.zone": "local"},
+                    }
                     if os.environ.get("INVALID_FIELD") == "attribute":
                         row["Attributes"]["unlisted_key"] = "unexpected"
                     if os.environ.get("INVALID_FIELD") == "status":
                         row["StatusMessage"] = "unexpected status"
-                    emit({"tables": [{"columns": [], "rows": [["OTelSpans", row]]}]})
+                    if os.environ.get("INVALID_FIELD") == "column":
+                        row["UndocumentedColumn"] = "unexpected"
+                    emit({"tables": [{
+                        "columns": [
+                            {"name": "SourceTable", "type": "string"},
+                            {"name": "Row", "type": "dynamic"},
+                        ],
+                        "rows": [["OTelSpans", row]],
+                    }]})
             else:
                 raise SystemExit("unexpected fake az invocation")
             """
@@ -243,6 +268,9 @@ def _environment(
         "CANARY_TABLE": "1" if canary in {"table", "console"} else "",
         "CANARY_METRIC": "1" if canary == "metric" else "",
         "INVALID_FIELD": invalid_field,
+        "EXECUTION_STATUS": "",
+        "UNKNOWN_METRIC": "1" if unknown_metric else "",
+        "UNKNOWN_LABEL": "1" if unknown_label else "",
     }
     if missing_control:
         env["MISSING_CONTROL"] = "run-will-not-match"
@@ -279,7 +307,19 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     ):
         assert label in result.stdout
     forbidden = ("canary.", "run-", "unlisted_key", "unexpected status", "workflow-host")
-    assert not any(item in result.stdout for item in forbidden)
+    assert not any(item in result.stdout + result.stderr for item in forbidden)
+    commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    flux_index = next(
+        i for i, args in enumerate(commands) if args[:3] == ["k8s-configuration", "flux", "list"]
+    )
+    extension_index = next(
+        i
+        for i, args in enumerate(commands)
+        if args[:2] == ["extension", "show"]
+        and args[args.index("--name") + 1] == "k8s-configuration"
+    )
+    assert extension_index < flux_index
+    assert not any(args[:2] == ["ad", "sp"] or "--assignee" in args for args in commands)
 
 
 def test_missing_control_fails_without_reporting_scans_as_passed(tmp_path: Path) -> None:
@@ -302,7 +342,40 @@ def test_canary_in_exported_data_fails(tmp_path: Path, location: str) -> None:
         assert "canary in logs and traces | 1 | Failed" in result.stdout
 
 
-@pytest.mark.parametrize("invalid_field", ["attribute", "status"])
+@pytest.mark.parametrize("execution_status", ["Failed", "Stopped"])
+def test_failed_cloud_execution_stops_without_reading_logs(
+    tmp_path: Path, execution_status: str
+) -> None:
+    environment = _environment(tmp_path)
+    environment["EXECUTION_STATUS"] = execution_status
+    result = _run(environment, RUN)
+    assert result.returncode == 1
+    assert "cloud probe | 0 | Failed" in result.stdout
+    commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert not any(args[:4] == ["containerapp", "job", "logs", "show"] for args in commands)
+    assert any(
+        args[:3] == ["role", "assignment", "create"]
+        and args[args.index("--role") + 1] == "b0d8363b-8ddd-447d-831f-62ca05bff136"
+        for args in commands
+    )
+
+
+@pytest.mark.parametrize(
+    ("unknown_metric", "unknown_label"),
+    [(True, False), (False, True)],
+)
+def test_undocumented_prometheus_names_fail(
+    tmp_path: Path, unknown_metric: bool, unknown_label: bool
+) -> None:
+    result = _run(
+        _environment(tmp_path, unknown_metric=unknown_metric, unknown_label=unknown_label),
+        RUN,
+    )
+    assert result.returncode == 1
+    assert "metric names and labels | 1 | Failed" in result.stdout
+
+
+@pytest.mark.parametrize("invalid_field", ["attribute", "status", "column"])
 def test_unlisted_attributes_and_status_messages_fail(tmp_path: Path, invalid_field: str) -> None:
     result = _run(_environment(tmp_path, invalid_field=invalid_field), RUN)
     assert result.returncode == 1
@@ -349,6 +422,10 @@ def test_node_probe_deletes_job_after_failed_execution(tmp_path: Path) -> None:
                 }}}}))
             elif args[:2] == ["kubectl", "create"]:
                 sys.exit(0)
+            elif args[:2] == ["kubectl", "get"] and args[2] == "job":
+                print(json.dumps({"status": {"conditions": [
+                    {"type": "Failed", "status": "True"}
+                ]}}))
             elif args[:2] == ["kubectl", "wait"]:
                 sys.exit(1)
             elif args[:2] == ["kubectl", "logs"]:
@@ -383,3 +460,5 @@ def test_node_probe_deletes_job_after_failed_execution(tmp_path: Path) -> None:
     assert "Kubernetes private message" not in result.stdout + result.stderr
     commands = [json.loads(line) for line in calls.read_text().splitlines()]
     assert any(command[:2] == ["kubectl", "delete"] for command in commands)
+    assert not any(command[:2] == ["kubectl", "logs"] for command in commands)
+    assert not any(command[:2] == ["kubectl", "wait"] for command in commands)

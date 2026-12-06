@@ -18,6 +18,7 @@ TELEMETRY_PROM_ENDPOINT=""
 TELEMETRY_ROLE_PRINCIPAL=""
 TELEMETRY_ROLE_SCOPE=""
 TELEMETRY_ROLE_STARTED=false
+TELEMETRY_ROLE_ID="b0d8363b-8ddd-447d-831f-62ca05bff136"
 TELEMETRY_NAMES="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/collector-names.json"
 TELEMETRY_ALLOWLIST="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/allowlist.yaml"
 
@@ -28,18 +29,26 @@ telemetry_add_result() {
 }
 
 telemetry_on_exit() {
-  local status=$? id
+  local status=$? id assignments
   trap - EXIT
   if [ "$TELEMETRY_ROLE_STARTED" = true ] && [ -z "$TELEMETRY_ROLE_ASSIGNMENT" ] &&
     [ -n "$TELEMETRY_ROLE_PRINCIPAL" ] && [ -n "$TELEMETRY_ROLE_SCOPE" ]; then
-    while IFS= read -r id; do
-      [ -n "$id" ] || continue
-      if ! az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1; then
-        status=1
-      fi
-    done < <(az role assignment list --scope "$TELEMETRY_ROLE_SCOPE" \
-      --assignee "$TELEMETRY_ROLE_PRINCIPAL" -o json --only-show-errors 2>/dev/null |
-      jq -r '.[] | select(.roleDefinitionName == "Monitoring Data Reader") | .id // empty')
+    if assignments="$(az role assignment list --scope "$TELEMETRY_ROLE_SCOPE" \
+      -o json --only-show-errors 2>/dev/null)"; then
+      while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        if ! az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1; then
+          status=1
+        fi
+      done < <(jq -r --arg principal "$TELEMETRY_ROLE_PRINCIPAL" \
+        --arg role "$TELEMETRY_ROLE_ID" '
+        .[] | select((.principalId | ascii_downcase) == ($principal | ascii_downcase) and
+          (.roleDefinitionId | ascii_downcase | endswith($role | ascii_downcase))) |
+        .id // empty
+      ' <<<"$assignments")
+    else
+      status=1
+    fi
   fi
   if [ -n "$TELEMETRY_ROLE_ASSIGNMENT" ]; then
     if az role assignment delete --ids "$TELEMETRY_ROLE_ASSIGNMENT" \
@@ -64,15 +73,19 @@ telemetry_execution_status() {
     --job-execution-name "$2" --query properties.status -o tsv --only-show-errors \
     2>/dev/null)" || return 1
   [[ "$status" =~ ^(Succeeded|Failed|Stopped|Running|Processing)$ ]] || return 1
-  [ "$status" = Succeeded ]
+  printf '%s\n' "$status"
 }
 
 telemetry_wait_execution() {
-  local job="$1" execution="$2" stop=$((SECONDS + 300)) interval
+  local job="$1" execution="$2" stop=$((SECONDS + 300)) interval status
   interval="${TELEMETRY_POLL_INTERVAL:-60}"
   [[ "$interval" =~ ^[0-9]+$ ]] || interval=60
   while true; do
-    telemetry_execution_status "$job" "$execution" && return 0
+    status="$(telemetry_execution_status "$job" "$execution")" || return 1
+    case "$status" in
+      Succeeded) return 0 ;;
+      Failed|Stopped) return 1 ;;
+    esac
     (( SECONDS < stop )) || return 1
     sleep "$interval"
   done
@@ -91,7 +104,8 @@ telemetry_node_probe() {
   message="$(jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
-    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n\\[stderr\\]\\n\\s*\\z") | .out
+    capture("\\A(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[\\s\\S]*?)(?:\\n\\[stderr\\]\\n|\\z)") |
+    .out | split("\n") | map(select(length > 0)) | last
   ' <<<"$response")" || return 1
   result="$(jq -ce '
     select(type == "object" and .admitted == true and .succeeded == true and
@@ -102,7 +116,7 @@ telemetry_node_probe() {
 }
 
 telemetry_cloud_probe() {
-  local token="$1" library="$2" raw="$3" name definition execution response logs result
+  local token="$1" library="$2" raw="$3" name definition execution response
   name="${CP_NAME_PREFIX:-cp}-telemetry-canary"
   definition="$(az containerapp job show --name "$name" --resource-group "$RG_CLOUD" \
     --query "{id:id,container:properties.template.containers[0]}" -o json \
@@ -144,31 +158,6 @@ telemetry_cloud_probe() {
   rm -f "$TELEMETRY_BODY"
   TELEMETRY_BODY=""
   telemetry_wait_execution "$name" "$execution" || return 1
-  logs="$(az containerapp job logs show --name "$name" --resource-group "$RG_CLOUD" \
-    --execution "$execution" --container telemetry-canary --only-show-errors \
-    2>/dev/null)" || return 1
-  result="$(CANARY_EXPECTED_TOKEN="$token" CANARY_EXPECTED_LIBRARY="$library" \
-    CANARY_EXPECTED_RAW="$raw" python3 -c '
-import json
-import os
-import sys
-
-try:
-    records = [json.loads(line) for line in sys.stdin if line.startswith("{")]
-    item = next(
-        record for record in reversed(records)
-        if record.get("token") == os.environ["CANARY_EXPECTED_TOKEN"]
-        and record.get("libraryRunId") == os.environ["CANARY_EXPECTED_LIBRARY"]
-        and record.get("rawRunId") == os.environ["CANARY_EXPECTED_RAW"]
-    )
-    statuses = item.get("raw", {})
-    if not all(statuses.get(key) == 200 for key in ("traces", "logs", "metrics")):
-        raise ValueError
-    print("{\"valid\":true}")
-except Exception:
-    print("{\"valid\":false}")
-' <<<"$logs")"
-  jq -e '.valid == true' <<<"$result" >/dev/null || return 1
 }
 
 telemetry_workspace_query() {
@@ -217,14 +206,18 @@ telemetry_controls_arrived() {
       if [ "$count" -lt 1 ]; then return 1; fi
     done
   done
-  prom="$(telemetry_prom_query "/api/v1/query?query=cp_count")" || return 1
   for id in "${TELEMETRY_RUN_IDS[@]}"; do
+    local selector
+    selector="$(jq -rn --arg id "$id" \
+      '"{__name__=\"cp.count_total\", cp.run_id=\"" + $id + "\"}" | @uri')" || return 1
+    prom="$(telemetry_prom_query "/api/v1/query?query=${selector}")" || return 1
     jq -e --arg id "$id" '
       .status == "success" and
-      any(.data.result[]?; any(.metric | to_entries[]?; .value == $id))
+      any(.data.result[]?; .metric.__name__ == "cp.count_total" and
+        .metric["cp.run_id"] == $id)
     ' <<<"$prom" >/dev/null || return 1
   done
-  jq -e '.status == "success"' <<<"$prom" >/dev/null
+  return 0
 }
 
 telemetry_wait_controls() {
@@ -257,31 +250,33 @@ telemetry_canary_scan() {
 }
 
 telemetry_metric_scan() {
-  local names names_json name encoded series token_found=0 outside=0
+  local names name encoded series token_found=0 outside=0
   local allowed_keys
   # The Azure Monitor managed Prometheus ingestion layer adds these target labels. The
   # Prometheus data model documents job and instance as target labels:
   # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-metrics-overview
   names="$(telemetry_prom_query "/api/v1/label/__name__/values?start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" || return 1
   jq -e '.status == "success" and (.data | type == "array")' <<<"$names" >/dev/null || return 1
-  names_json="$(jq -c '.' "$TELEMETRY_NAMES")"
   allowed_keys="$(jq -c '.attributes | keys' "$TELEMETRY_NAMES")"
+  local allowed_metric_names
+  allowed_metric_names="$(jq -c '[.prometheus_metric_names[] | .[]]' "$TELEMETRY_NAMES")"
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     encoded="$(jq -rn --arg name "$name" '"{__name__=" + ($name | @json) + "}" | @uri')"
     series="$(telemetry_prom_query "/api/v1/series?match%5B%5D=${encoded}&start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" ||
       return 1
-    jq -e --arg token "$TELEMETRY_TOKEN" --argjson names "$names_json" \
+    jq -e --arg token "$TELEMETRY_TOKEN" \
+      --argjson allowed_metrics "$allowed_metric_names" \
       --argjson allowed "$allowed_keys" '
       .status == "success" and (.data | type == "array") and
       all(.data[]; ((. as $series |
         all([($series | keys[]), ($series | to_entries[] | .value)][]; type == "string" and
           (ascii_downcase | contains($token | ascii_downcase) | not))
         and ($series.__name__ as $metric |
-          (($names.metric_names | map(gsub("\\."; "_")) | index($metric)) != null))
+          ($allowed_metrics | index($metric)) != null)
         and all($series | keys[]; . as $label |
           $label == "__name__" or $label == "job" or $label == "instance" or
-          ($allowed | map(gsub("\\."; "_")) | index($label)) != null)
+          $label == "le" or ($allowed | index($label)) != null)
       )))
     ' <<<"$series" >/dev/null || outside=1
     if jq -e --arg token "$TELEMETRY_TOKEN" '
@@ -314,6 +309,46 @@ allow = json.load(open(os.environ["CANARY_ALLOWLIST"], encoding="utf-8"))
 attributes = allow["attributes"]
 violations = 0
 
+columns = {
+    "OTelSpans": {
+        "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes",
+        "ClientBrowser", "ClientCity", "ClientCountryOrRegion", "ClientIP", "ClientModel",
+        "ClientOS", "ClientStateOrProvince", "DependencyType", "DroppedAttributesCount",
+        "DroppedEventsCount", "DroppedLinksCount", "DurationMs", "EndTime", "Name",
+        "EndUserId", "OperationName", "ParentSpanId", "ResourceAttributes", "ResourceAttributesId",
+        "RoleName", "ScopeName", "ScopeVersion", "ServiceInstanceId", "ServiceName",
+        "ServiceNamespace", "SpanId", "SpanKind",
+        "SourceSystem", "StartTime", "StatusCode", "StatusMessage", "Success", "TenantId",
+        "TimeGenerated", "TraceId", "TraceState", "Type", "UserAccountId", "UserId",
+    },
+    "OTelLogs": {
+        "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes",
+        "Body", "ClientBrowser", "ClientCity", "ClientCountryOrRegion", "ClientIP",
+        "ClientModel", "ClientOS", "ClientStateOrProvince", "DroppedAttributesCount",
+        "EndUserId", "EventName", "ExceptionMessage", "ExceptionStackTrace", "ExceptionType",
+        "ResourceAttributes", "ResourceAttributesId",
+        "RoleName", "ScopeName", "ScopeVersion", "ServiceInstanceId", "ServiceName",
+        "ServiceNamespace", "SeverityLevel",
+        "SeverityNumber", "SeverityText", "SpanId", "TenantId", "TimeGenerated", "TraceId",
+        "SourceSystem", "Type", "UserAccountId", "UserId",
+    },
+    "OTelEvents": {
+        "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes",
+        "ClientBrowser", "ClientCity", "ClientCountryOrRegion", "ClientIP", "ClientModel",
+        "ClientOS", "ClientStateOrProvince", "DroppedAttributesCount", "EndUserId",
+        "ExceptionMessage", "ExceptionProblem", "ExceptionStackTrace", "ExceptionType",
+        "Measurements", "Name", "OperationName", "ParentId", "ReferencedItemId",
+        "ResourceAttributes", "RoleName", "ScopeName", "ScopeVersion", "ServiceInstanceId",
+        "ServiceName", "ServiceNamespace", "SourceSystem", "SpanId", "TenantId",
+        "TimeGenerated", "TraceId", "Type", "UserAccountId", "UserId",
+    },
+    "OTelResources": {
+        "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes", "Id",
+        "RoleName", "ServiceInstanceId", "ServiceName", "ServiceNamespace", "TenantId",
+        "SourceSystem", "TimeGenerated", "Type",
+    },
+}
+
 def permitted(name, value):
     rule = attributes.get(name)
     if rule is None:
@@ -334,34 +369,48 @@ def permitted(name, value):
         )
     return False
 
-def inspect(value, parent=""):
+def inspect_attributes(value):
     global violations
-    if isinstance(value, dict):
-        for key, child in value.items():
-            lower = key.lower()
-            if lower in {"attributes", "resourceattributes"} and isinstance(child, dict):
-                violations += sum(not permitted(name, item) for name, item in child.items())
-            if lower in {"operationname", "spanname"} and child not in allow["span_names"]:
+    if not isinstance(value, dict):
+        violations += 1
+        return
+    violations += sum(not permitted(name, item) for name, item in value.items())
+
+def inspect_row(table_name, row):
+    global violations
+    if table_name not in columns or not isinstance(row, dict):
+        violations += 1
+        return
+    violations += sum(name not in columns[table_name] for name in row)
+    for key in ("Attributes", "ResourceAttributes"):
+        if key in row:
+            inspect_attributes(row[key])
+    if table_name == "OTelSpans":
+        for key in ("Name", "OperationName", "SpanName"):
+            if key in row and row[key] not in allow["span_names"]:
                 violations += 1
-            elif lower in {"eventname"} and child not in allow["event_names"]:
-                violations += 1
-            elif lower in {"body"} and child not in allow["log_bodies"]:
-                violations += 1
-            elif lower in {"statusmessage", "statusdescription"} and child not in (None, ""):
-                violations += 1
-            if lower == "name" and parent == "events" and child not in allow["event_names"]:
-                violations += 1
-            inspect(child, lower)
-    elif isinstance(value, list):
-        for child in value:
-            inspect(child, parent)
+    elif table_name == "OTelEvents":
+        if "Name" in row and row["Name"] not in allow["event_names"]:
+            violations += 1
+    elif table_name == "OTelLogs":
+        if "Body" in row and row["Body"] not in allow["log_bodies"]:
+            violations += 1
+        if "EventName" in row and row["EventName"] not in allow["event_names"]:
+            violations += 1
+    if "StatusMessage" in row and row["StatusMessage"] not in (None, ""):
+        violations += 1
 
 try:
     result = json.load(sys.stdin)
     for table in result.get("tables", []):
+        result_columns = [column.get("name") for column in table.get("columns", [])]
+        if result_columns != ["SourceTable", "Row"]:
+            violations += 1
         for row in table.get("rows", []):
-            for value in row:
-                inspect(value)
+            if not isinstance(row, list) or len(row) != 2:
+                violations += 1
+                continue
+            inspect_row(row[0], row[1])
     print(violations)
 except Exception:
     print("-1")
@@ -385,7 +434,7 @@ main() {
   export CP_RUN_ID CP_NAME_PREFIX
   SITE_STACK="cp-site-$1"
 
-  local state configured configs customer principal principal_id assignment existing_assignment
+  local state configured configs customer principal_id assignment existing_assignment
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || { echo "The site run stack must have succeeded."; return 1; }
   configured="$(cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied)" || return 1
@@ -398,6 +447,7 @@ main() {
     echo "The telemetry check requires workload identity mode."
     return 1
   }
+  site_install_extensions || return 1
   configs="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
     --only-show-errors 2>/dev/null)" || return 1
@@ -424,8 +474,13 @@ main() {
   jq -e 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))' \
     <<<"$customer" >/dev/null || { echo "The Log Analytics workspace is unavailable."; return 1; }
   TELEMETRY_WORKSPACE="$(cp_stack_output cp-platform "$RG_PLATFORM" azureMonitorWorkspaceId)" || return 1
-  jq -e 'select(type == "string" and test("^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.Monitor/accounts/[^/]+$"))' \
-    <<<"$TELEMETRY_WORKSPACE" >/dev/null || { echo "The Azure Monitor workspace is unavailable."; return 1; }
+  TELEMETRY_WORKSPACE="$(jq -er '
+    select(type == "string" and
+      test("^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.Monitor/accounts/[^/]+$"))
+  ' <<<"$TELEMETRY_WORKSPACE")" || {
+    echo "The Azure Monitor workspace is unavailable."
+    return 1
+  }
   TELEMETRY_PROM_ENDPOINT="$(
     cp_stack_output cp-platform "$RG_PLATFORM" azureMonitorWorkspaceQueryEndpoint
   )" || return 1
@@ -434,20 +489,44 @@ main() {
   [ -f "$TELEMETRY_NAMES" ] || { echo "The telemetry allowlist names are unavailable."; return 1; }
   [ -f "$TELEMETRY_ALLOWLIST" ] || { echo "The telemetry allowlist is unavailable."; return 1; }
 
-  principal="$(az account show --query user.name -o tsv --only-show-errors)" || return 1
-  principal_id="$(az ad sp show --id "$principal" --query id -o tsv --only-show-errors)" || return 1
-  TELEMETRY_ROLE_SCOPE="$(jq -r '.' <<<"$TELEMETRY_WORKSPACE")"
+  principal_id="$(az account get-access-token --resource https://management.azure.com/ \
+    --query accessToken -o tsv --only-show-errors |
+    python3 -c '
+import base64
+import json
+import re
+import sys
+
+try:
+    parts = sys.stdin.read().strip().split(".")
+    claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    oid = claims.get("oid", "")
+    if not isinstance(oid, str) or re.fullmatch(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+        r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        oid,
+    ) is None:
+        raise ValueError
+    print(oid)
+except Exception:
+    raise SystemExit(1)
+')" || return 1
+  TELEMETRY_ROLE_SCOPE="$TELEMETRY_WORKSPACE"
   existing_assignment="$(az role assignment list --scope "$TELEMETRY_ROLE_SCOPE" \
-    --assignee "$principal_id" -o json --only-show-errors 2>/dev/null |
-    jq -r '.[] | select(.roleDefinitionName == "Monitoring Data Reader") | .id' | head -n 1)"
+    -o json --only-show-errors 2>/dev/null |
+    jq -r --arg principal "$principal_id" --arg role "$TELEMETRY_ROLE_ID" '
+      .[] | select((.principalId | ascii_downcase) == ($principal | ascii_downcase) and
+        (.roleDefinitionId | ascii_downcase | endswith($role | ascii_downcase))) |
+      .id // empty
+    ' | head -n 1)"
   if [ -n "$existing_assignment" ]; then
     TELEMETRY_ROLE_SCOPE=""
   else
-    assignment="$(az role assignment create --assignee-object-id "$principal_id" \
-      --assignee-principal-type ServicePrincipal --role "Monitoring Data Reader" \
-      --scope "$TELEMETRY_WORKSPACE" -o json --only-show-errors)" || return 1
-    TELEMETRY_ROLE_STARTED=true
     TELEMETRY_ROLE_PRINCIPAL="$principal_id"
+    TELEMETRY_ROLE_STARTED=true
+    assignment="$(az role assignment create --assignee-object-id "$principal_id" \
+      --assignee-principal-type ServicePrincipal --role "$TELEMETRY_ROLE_ID" \
+      --scope "$TELEMETRY_WORKSPACE" -o json --only-show-errors)" || return 1
     TELEMETRY_ROLE_ASSIGNMENT="$(jq -er '.id | strings | select(length > 0)' \
       <<<"$assignment")" || return 1
   fi
@@ -467,8 +546,8 @@ print("run-" + "".join(alphabet[(number >> shift) & 31] for shift in range(125, 
   TELEMETRY_RUNS_KQL="$(printf "'%s'," "${TELEMETRY_RUN_IDS[@]}")"
   TELEMETRY_RUNS_KQL="${TELEMETRY_RUNS_KQL%,}"
   TELEMETRY_START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  TELEMETRY_SCAN_START="$(date -u -d "$TELEMETRY_START -5 minutes" +%Y-%m-%dT%H:%M:%SZ)"
   TELEMETRY_START_EPOCH="$(date -u -d "$TELEMETRY_START" +%s)"
+  TELEMETRY_SCAN_START="$(date -u -d "@$((TELEMETRY_START_EPOCH - 300))" +%Y-%m-%dT%H:%M:%SZ)"
   TELEMETRY_NOW_EPOCH="$(date -u +%s)"
 
   if telemetry_node_probe "$TELEMETRY_TOKEN" \
@@ -507,4 +586,6 @@ print("run-" + "".join(alphabet[(number >> shift) & 31] for shift in range(125, 
   telemetry_field_scan || return 1
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@" 2>&1 | cp_sanitise
+fi

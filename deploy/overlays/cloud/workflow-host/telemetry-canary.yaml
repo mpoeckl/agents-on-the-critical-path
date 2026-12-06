@@ -24,6 +24,8 @@ spec:
           restartPolicy: Never
           automountServiceAccountToken: false
           enableServiceLinks: false
+          nodeSelector:
+            ${SITE_NODE_POOL_LABELS_APP_KEY}: ${SITE_QUOTE}${SITE_NODE_POOL_LABELS_APP_VALUE}${SITE_QUOTE}
           imagePullSecrets:
           - name: registry-pull
           securityContext:
@@ -66,8 +68,12 @@ spec:
             - name: tls
               mountPath: /var/run/tls
               readOnly: true
+            - name: scratch
+              mountPath: /tmp
           volumes:
           - name: tls
             secret:
               secretName: workflow-host-tls
               defaultMode: 288
+          - name: scratch
+            emptyDir: {}

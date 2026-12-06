@@ -437,6 +437,11 @@ def test_telemetry_canary_is_suspended_and_cloud_only(
     assert job["ttlSecondsAfterFinished"] == 300
     pod = job["template"]["spec"]
     assert pod["automountServiceAccountToken"] is False
+    assert pod["nodeSelector"] == {
+        "${SITE_NODE_POOL_LABELS_APP_KEY}": (
+            "${SITE_QUOTE}${SITE_NODE_POOL_LABELS_APP_VALUE}${SITE_QUOTE}"
+        )
+    }
     assert pod["securityContext"]["runAsNonRoot"] is True
     container = pod["containers"][0]
     assert container["image"] == "${SITE_REGISTRY}/workflow-host"
@@ -446,6 +451,8 @@ def test_telemetry_canary_is_suspended_and_cloud_only(
         "readOnlyRootFilesystem": True,
         "capabilities": {"drop": ["ALL"]},
     }
+    assert {"name": "scratch", "mountPath": "/tmp"} in container["volumeMounts"]  # noqa: S108
+    assert {"name": "scratch", "emptyDir": {}} in pod["volumes"]
     assert {item["name"]: item.get("value") for item in container["env"]} == {
         "DEPLOYMENT_ENVIRONMENT": "tier-a",
         "DEPLOYMENT_ZONE": "local",

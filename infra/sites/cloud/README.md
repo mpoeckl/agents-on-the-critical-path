@@ -73,6 +73,35 @@ Apps monitoring tables. It allows up to 25 minutes for delivery, then waits a
 further five minutes before scanning. One run ingests a few kilobytes, well
 inside the workspace's daily cap.
 
+The check uses `union isfuzzy=true` for controls in `OTelSpans` and
+`OTelLogs`, then scans `OTelSpans`, `OTelLogs`, `OTelEvents` and `OTelResources`
+with `pack_all()` so every documented table column is checked. The scan maps
+span `Name` and `OperationName`, `OTelEvents.Name`, `OTelLogs.EventName`,
+log `Body`, `Attributes`, `ResourceAttributes` and span `StatusMessage`
+explicitly; an undocumented column fails the check. The accepted schemas come from the Azure Monitor
+references for [OTelSpans](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelspans),
+[OTelLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otellogs),
+[OTelEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelevents)
+and [OTelResources](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/otelresources).
+
+Prometheus controls use
+`{__name__="cp.count_total", cp.run_id="<run-id>"}`. The check queries each
+metric name with an exact `__name__` matcher and accepts the allowlisted
+attribute labels as written, including dots, plus Azure's documented
+`job` and `instance` target labels and the histogram `le` label. The
+[OpenTelemetry PromQL guidance](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-opentelemetry-best-practices)
+preserves dots in metric and label names and says suffixes follow instrument
+type. The documented target labels `job` and `instance` are described in the
+[Azure Monitor Prometheus overview](https://learn.microsoft.com/en-us/azure/azure-monitor/metrics/prometheus-metrics-overview).
+The current instruments therefore map counters to `_total` and the
+`cp.cost` histogram to `_bucket`, `_count` and `_sum`; `cp.duration` and
+`cp.size` are allowlisted but are not emitted as instruments by the current
+framework and have no accepted Prometheus series. Azure's guidance does not
+specify whether the instrument units `USD` and `{token}` add suffixes to
+Prometheus names. The check expects the names above without unit suffixes and
+fails on any different name so that the first environment run establishes the
+translation rather than silently accepting an undocumented variant.
+
 1. Write a random join token as `site-<run>-join` in the platform Key Vault
    through Azure Resource Manager. It expires after one day. For `fidelity`,
    also write `site-<run>-sql` and `site-<run>-vpn` with that expiry. These
