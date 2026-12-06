@@ -453,12 +453,21 @@ def test_telemetry_collector_environment_overlays(environment: str, expected: st
 
 
 def test_callers_and_projected_tokens(rendered: dict[str, list[dict[str, Any]]]) -> None:
-    policies = []
-    for path in (
-        "deploy/platform/policies/network-policies.yaml",
-        "deploy/platform/sites/cloud/policies/network-policies.yaml",
-    ):
-        policies.extend(yaml.safe_load_all((ROOT / path).read_text()))
+    output = subprocess.run(  # noqa: S603
+        [
+            require_tool("kustomize"),
+            "build",
+            "--load-restrictor",
+            "LoadRestrictionsNone",
+            str(ROOT / "deploy/platform/sites/cloud/policies"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    policies = [
+        item for item in yaml.safe_load_all(output) if item and item["kind"] == "NetworkPolicy"
+    ]
     for unit, callers in CALLERS.items():
         ingress_callers = {
             peer["namespaceSelector"]["matchLabels"]["critical-path/unit"]
