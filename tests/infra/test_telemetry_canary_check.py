@@ -182,6 +182,8 @@ def _environment(
                 emit(os.environ.get("EXECUTION_STATUS") or "Succeeded")
             elif args[:2] == ["rest", "--method"] and args[2] == "get":
                 url = args[args.index("--url") + 1]
+                if not url.startswith("https://monitor.example.test/api/v1/"):
+                    raise SystemExit("ERROR: No connection adapters were found")
                 if "/label/__name__/values" in url:
                     state["names_queries"] = state.get("names_queries", 0) + 1
                     state_path.write_text(json.dumps(state))
@@ -395,6 +397,13 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     assert urls
     assert all("%22cp.run_id%22%3D%22" in url for url in urls)
     assert all("start=" in url and "end=" in url for url in urls)
+    prometheus_urls = [
+        args[args.index("--url") + 1]
+        for args in commands
+        if args[:3] == ["rest", "--method", "get"]
+    ]
+    assert prometheus_urls
+    assert all(url.startswith("https://monitor.example.test/api/v1/") for url in prometheus_urls)
     assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
     flux_index = next(
         i for i, args in enumerate(commands) if args[:3] == ["k8s-configuration", "flux", "list"]

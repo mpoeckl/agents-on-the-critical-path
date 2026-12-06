@@ -665,8 +665,9 @@ main() {
   TELEMETRY_PROM_ENDPOINT="$(
     cp_stack_output cp-platform "$RG_PLATFORM" azureMonitorWorkspaceQueryEndpoint
   )" || return 1
-  jq -e 'select(type == "string" and test("^https://[A-Za-z0-9.-]+/?$"))' \
-    <<<"$TELEMETRY_PROM_ENDPOINT" >/dev/null || { echo "The Prometheus endpoint is unavailable."; return 1; }
+  # The stack output is a JSON string; the queries need the URL without its quotes.
+  TELEMETRY_PROM_ENDPOINT="$(jq -er 'select(type == "string" and test("^https://[A-Za-z0-9.-]+/?$"))' \
+    <<<"$TELEMETRY_PROM_ENDPOINT")" || { echo "The Prometheus endpoint is unavailable."; return 1; }
   [ -f "$TELEMETRY_NAMES" ] || { echo "The telemetry allowlist names are unavailable."; return 1; }
   [ -f "$TELEMETRY_ALLOWLIST" ] || { echo "The telemetry allowlist is unavailable."; return 1; }
 
