@@ -291,6 +291,7 @@ case "$MODE" in
   ok) printf '93a7dbc-398' ;;
   missing) echo 'Error from server (NotFound): configmaps "release-marker" not found' >&2; exit 1 ;;
   refused) echo 'The connection to the server localhost:8080 was refused' >&2; exit 1 ;;
+  empty) ;;
 esac
 """,
         encoding="utf-8",
@@ -305,7 +306,7 @@ read_release_version() {{
 read_release_version
 """
     results = {}
-    for mode in ("ok", "missing", "refused"):
+    for mode in ("ok", "missing", "refused", "empty"):
         results[mode] = subprocess.run(
             ["bash", "-c", script],
             capture_output=True,
@@ -320,6 +321,8 @@ read_release_version
     assert "release marker on the site node failed (not-found)" in results["missing"].stderr
     assert results["refused"].returncode == 1
     assert "(connection-refused)" in results["refused"].stderr
+    assert results["empty"].returncode == 1
+    assert "(empty)" in results["empty"].stderr
     for result in results.values():
         assert "configmaps" not in result.stdout + result.stderr
         assert "localhost" not in result.stdout + result.stderr
