@@ -183,6 +183,8 @@ def _environment(
             elif args[:2] == ["rest", "--method"] and args[2] == "get":
                 url = args[args.index("--url") + 1]
                 if "/label/__name__/values" in url:
+                    if os.environ.get("QUERY_FAILURE") == "names":
+                        raise SystemExit("ERROR: (Forbidden) private query details")
                     names = json.loads(os.environ["PROM_NAMES"])
                     if os.environ.get("UNKNOWN_METRIC") == "1":
                         names.append("unexpected.metric")
@@ -190,15 +192,27 @@ def _environment(
                 elif "/api/v1/series?" in url:
                     query = unquote(url.split("match%5B%5D=", 1)[1].split("&", 1)[0])
                     metric_name = query.split('__name__="', 1)[1].split('"', 1)[0]
-                    is_control = '"cp.run_id"="' in query
+                    label = "cp_run_id" if '"cp_run_id"="' in query else "cp.run_id"
+                    is_control = f'"{label}"="' in query
+                    if is_control and os.environ.get("QUERY_FAILURE") == "series":
+                        raise SystemExit("ERROR: (TooManyRequests) private query details")
+                    if (
+                        is_control
+                        and os.environ.get("PROM_CONTROL_METRIC", metric_name) != metric_name
+                    ):
+                        emit({"status": "success", "data": []})
+                        raise SystemExit(0)
                     run_id = (
-                        query.split('"cp.run_id"="', 1)[1].split('"', 1)[0]
+                        query.split(f'"{label}"="', 1)[1].split('"', 1)[0]
                         if is_control
                         else ""
                     )
+                    if is_control and label != os.environ.get("PROM_LABEL", "cp.run_id"):
+                        emit({"status": "success", "data": []})
+                        raise SystemExit(0)
                     if is_control and os.environ.get("DELAYED_CONTROLS") == "1":
                         data = (
-                            [{"__name__": metric_name, "cp.run_id": run_id}]
+                            [{"__name__": metric_name, label: run_id}]
                             if state.get("control_polls") == 1
                             else []
                         )
@@ -206,7 +220,9 @@ def _environment(
                         raise SystemExit(0)
                     labels = {
                         "__name__": metric_name,
-                        "cp.run_id": run_id if is_control else state["site_library"],
+                        os.environ.get("PROM_LABEL", "cp.run_id"): (
+                            run_id if is_control else state["site_library"]
+                        ),
                         "job": "azure-monitor",
                         "Microsoft.resourceid": "/subscriptions/sub/resourceGroups/rg",
                     }
@@ -223,6 +239,10 @@ def _environment(
                 body_arg = args[args.index("--body") + 1]
                 query = json.loads(Path(body_arg[1:]).read_text())["query"]
                 if "RunId in (" in query:
+                    if not query.startswith("union withsource=SourceTable isfuzzy=true"):
+                        raise SystemExit("ERROR: (BadQuery) private query details")
+                    if os.environ.get("QUERY_FAILURE") == "workspace":
+                        raise SystemExit("ERROR: (BadRequest) private query details")
                     state["control_polls"] = state.get("control_polls", 0) + 1
                     state_path.write_text(json.dumps(state))
                     ids = [
@@ -288,6 +308,8 @@ def _environment(
         "UNKNOWN_METRIC": "1" if unknown_metric else "",
         "UNKNOWN_LABEL": "1" if unknown_label else "",
         "DELAYED_CONTROLS": "1" if delayed_controls else "",
+        "QUERY_FAILURE": "",
+        "PROM_LABEL": "cp.run_id",
         "PROM_NAMES": json.dumps(
             list(
                 dict.fromkeys(
@@ -438,14 +460,16 @@ def test_accepted_azure_prometheus_label_passes(tmp_path: Path) -> None:
     assert "metric names and labels | 0 | Passed" in result.stdout
 
 
-@pytest.mark.parametrize("control_metric", ["cp.count", "cp.count_total"])
+@pytest.mark.parametrize(
+    "control_metric", ["cp.count", "cp.count_total", "cp_count", "cp_count_total"]
+)
+@pytest.mark.parametrize("label", ["cp.run_id", "cp_run_id"])
 def test_control_metric_is_selected_from_returned_names(
-    tmp_path: Path, control_metric: str
+    tmp_path: Path, control_metric: str, label: str
 ) -> None:
-    result = _run(
-        _environment(tmp_path, control_metric=control_metric),
-        RUN,
-    )
+    environment = _environment(tmp_path, control_metric=control_metric)
+    environment["PROM_LABEL"] = label
+    result = _run(environment, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
     commands = [json.loads(line) for line in (tmp_path / "az.jsonl").read_text().splitlines()]
@@ -454,11 +478,68 @@ def test_control_metric_is_selected_from_returned_names(
         for args in commands
         if "--url" in args
         and "/api/v1/series?" in args[args.index("--url") + 1]
-        and '"cp.run_id"' in unquote(args[args.index("--url") + 1])
+        and f'"{label}"' in unquote(args[args.index("--url") + 1])
     ]
     assert selectors
     assert all(f'__name__="{control_metric}"' in selector for selector in selectors)
-    assert all('"cp.run_id"="' in selector for selector in selectors)
+    assert all(f'"{label}"="' in selector for selector in selectors)
+
+
+@pytest.mark.parametrize(
+    ("failure", "message", "counts"),
+    [
+        (
+            "names",
+            "metric names query: failed (last failure: Forbidden)",
+            "spans=1 logs=1 metrics=0",
+        ),
+        (
+            "workspace",
+            "workspace query: failed (last failure: BadRequest)",
+            "spans=0 logs=0 metrics=1",
+        ),
+        (
+            "series",
+            "metric series query: failed (last failure: TooManyRequests)",
+            "spans=1 logs=1 metrics=0",
+        ),
+    ],
+)
+def test_query_failure_reports_code_and_preserves_other_counts(
+    tmp_path: Path, failure: str, message: str, counts: str
+) -> None:
+    environment = _environment(tmp_path)
+    environment["QUERY_FAILURE"] = failure
+    result = _run(environment, RUN)
+    assert result.returncode == 1
+    assert message in result.stdout
+    assert f"site library control | {counts} | Failed" in result.stdout
+    assert "private query details" not in result.stdout + result.stderr
+
+
+def test_controls_search_all_returned_metric_names(tmp_path: Path) -> None:
+    environment = _environment(tmp_path, control_metric="cp.count", scan_metric="cp_count_total")
+    environment["PROM_CONTROL_METRIC"] = "cp_count_total"
+    environment["PROM_LABEL"] = "cp_run_id"
+    result = _run(environment, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "site library control | spans=1 logs=1 metrics=1 | Passed" in result.stdout
+
+
+def test_failed_controls_report_only_safe_bounded_metric_names(tmp_path: Path) -> None:
+    environment = _environment(tmp_path, missing_control=True)
+    environment["PROM_NAMES"] = json.dumps(
+        ["cp.count_total", *(f"cp.metric{i:02}" for i in range(25)), "other.metric", "cp\nprivate"]
+    )
+    result = _run(environment, RUN)
+    assert result.returncode == 1
+    assert "workspace query: succeeded (last failure: none)" in result.stdout
+    assert "metric names query: succeeded (last failure: none)" in result.stdout
+    assert "metric series query: succeeded (last failure: none)" in result.stdout
+    names = next(line for line in result.stdout.splitlines() if line.startswith("cp metric names"))
+    assert len(names.split(": ", 1)[1].split(", ")) == 20
+    assert "other.metric" not in result.stdout
+    assert "private" not in result.stdout
 
 
 def test_missing_control_metric_name_fails_before_scans(tmp_path: Path) -> None:
@@ -502,7 +583,18 @@ def test_missing_control_metric_retains_zero_count(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "metric_name",
-    ["cp.count", "cp.count_total", "cp.count_sum", "cp.count_count", "cp.count_bucket"],
+    [
+        "cp.count",
+        "cp.count_total",
+        "cp.count_sum",
+        "cp.count_count",
+        "cp.count_bucket",
+        "cp_count",
+        "cp_count_total",
+        "cp_count_sum",
+        "cp_count_count",
+        "cp_count_bucket",
+    ],
 )
 def test_allowlisted_metric_suffixes_pass(tmp_path: Path, metric_name: str) -> None:
     result = _run(
