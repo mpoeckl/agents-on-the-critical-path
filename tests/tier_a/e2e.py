@@ -516,7 +516,8 @@ def run(
         key_dir = Path(
             values.get("TIER_A_USER_TOKEN_KEY_DIR", "/var/run/secrets/tier-a-user-token-signing")
         )
-        # The prepared sample record is in `sample` at DC1; DC2 meets the decision mapping.
+        # The prepared sample record is in `sample` at DC1 and the partner's candidate message
+        # at DC2, so the proposal carries DC2 and its approver needs that clearance.
         unit = values.get("TIER_A_E2E_UNIT", "sample")
         clearance = values.get("TIER_A_E2E_CLEARANCE", "DC2")
         if not unit or clearance not in {"DC1", "DC2", "DC3", "DC4"}:

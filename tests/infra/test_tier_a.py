@@ -228,7 +228,7 @@ def test_tier_a_e2e_and_committer_templates_mount_test_signing_keys(kustomize: s
         "--unit",
         "sample",
         "--clearance",
-        "DC1",
+        "DC2",
         "--out",
         "/var/run/secrets/tokens/committer/token",
     ]

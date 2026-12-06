@@ -90,7 +90,10 @@ record's `reporters` from the partner partitions, its documented `options`, and
 `hello-limits` assesses a record confirmed at most 30 days earlier, so a fixed
 date would leave every option not assessed. It leaves the record unchanged when
 those fields already match. The `commit` mode reads the approved hand-off and
-commits its changes with the hand-off ID.
+commits its changes with the hand-off ID. It reads the hand-off with a test token of
+the committer role at clearance DC2: the partner's candidate message is DC2, and a
+proposal carries the highest class of its inputs, so a lower clearance would receive
+the hand-off values withheld, which the job reports as `handoff-withheld`.
 
 ---
 

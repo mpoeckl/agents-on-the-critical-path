@@ -38,13 +38,15 @@ spec:
             - python
             - -m
             - tier_a.user_tokens
+            # The partner's candidate message is DC2, so the proposal and its hand-off carry
+            # DC2; a committer with a lower clearance receives the hand-off values withheld.
             args:
             - --role
             - HelloCommitter
             - --unit
             - sample
             - --clearance
-            - DC1
+            - DC2
             - --out
             - /var/run/secrets/tokens/committer/token
             env:
