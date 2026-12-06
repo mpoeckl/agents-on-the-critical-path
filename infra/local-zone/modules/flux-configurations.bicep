@@ -16,6 +16,8 @@ param releaseArtefact artefactReference
 param platformPublicKey string
 @description('Cosign public key for workload releases.')
 param releasePublicKey string
+@description('Root path of the platform configuration within the signed platform source.')
+param platformPath string = '.'
 @description('Suspend reconciliation of workload release configurations.')
 param releasesSuspended bool = false
 @description('Application namespaces that receive workload releases.')
@@ -36,6 +38,9 @@ var postBuildSubstitution = siteVariables(site)
 var platformDigest = platformArtefact.?digest ?? ''
 var releaseDigest = releaseArtefact.?digest ?? ''
 var releaseNamespaces = concat(applicationNamespaces, map(items(extraNamespaceVariables), entry => entry.key))
+var checkedPlatformPath = contains(['.', './azure-local', './azure-local-test'], platformPath)
+  ? platformPath
+  : fail('platformPath must be ., ./azure-local or ./azure-local-test')
 
 resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-01' = {
   scope: connectedCluster
@@ -64,7 +69,7 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
     }
     kustomizations: {
       infrastructure: {
-        path: './infrastructure'
+        path: '${checkedPlatformPath}/infrastructure'
         prune: true
         wait: true
         postBuild: {
@@ -72,7 +77,7 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
         }
       }
       policies: {
-        path: './policies'
+        path: '${checkedPlatformPath}/policies'
         dependsOn: [
           'infrastructure'
         ]
@@ -83,7 +88,7 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
         }
       }
       egress: {
-        path: site.egress.mode == 'proxy' ? './egress/proxy' : './egress/direct'
+        path: site.egress.mode == 'proxy' ? '${checkedPlatformPath}/egress/proxy' : '${checkedPlatformPath}/egress/direct'
         dependsOn: [
           'policies'
         ]

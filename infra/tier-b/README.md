@@ -65,7 +65,14 @@ After the host deployment succeeds, `/azure tier-b-site-up <run> <release
 version>` requires a deployed host, succeeded platform and cloud-zone stacks,
 an existing release, and a platform vault that allows template deployment. It
 checks the release and the pinned Kubernetes and extension versions before
-making Azure changes. The adapter runs in resumable stages:
+making Azure changes.
+
+Tier B selects `./azure-local-test` in the signed platform artefact. This
+layout combines the Azure Local configuration with the test namespace and
+the resources needed for the CPU model release. Production Azure Local sites
+select `./azure-local` and do not receive those test resources. Build a release
+containing the test layout before deploying the site; earlier platform
+artefacts contain only the cloud layout.
 
 In production, the operator configures SQL Server inside the Azure Local VM
 before workload releases are resumed. The Tier B command takes the operator's
@@ -73,6 +80,8 @@ role for this setup because the local-data provisioning job needs a configured
 SQL login, network access and a trusted server certificate. It performs the
 configuration through Run command on Azure Arc-enabled servers, which is in
 preview.
+
+The adapter runs in resumable stages:
 
 1. Create the logical network, connected cluster, load balancer and SQL VM
    with `configureCluster` set to `false`.

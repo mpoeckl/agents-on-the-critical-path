@@ -16,6 +16,8 @@ param releaseArtefact artefactReference
 param platformPublicKey string
 @description('Cosign public key for workload releases.')
 param releasePublicKey string
+@description('Root path of the platform configuration within the signed platform source.')
+param platformPath string = '.'
 @description('Suspend reconciliation of workload release configurations.')
 param releasesSuspended bool = false
 @description('Application namespaces that receive workload releases.')
@@ -92,6 +94,9 @@ var invalidReleaseArtefactOverrides = filter(items(releaseArtefactOverrides), en
 var checkedReleaseArtefactOverrides = empty(invalidReleaseArtefactOverrides)
   ? releaseArtefactOverrides
   : fail('releaseArtefactOverrides must map application namespaces to an object containing only a non-empty tag')
+var checkedPlatformPath = contains(['.', './azure-local', './azure-local-test'], platformPath)
+  ? platformPath
+  : fail('platformPath must be ., ./azure-local or ./azure-local-test')
 
 module extensions './modules/extensions.bicep' = {
   name: 'localZoneExtensions'
@@ -114,6 +119,7 @@ module fluxConfigurations './modules/flux-configurations.bicep' = {
     releaseArtefact: checkedReleaseArtefact
     platformPublicKey: platformPublicKey
     releasePublicKey: releasePublicKey
+    platformPath: checkedPlatformPath
     releasesSuspended: releasesSuspended
     applicationNamespaces: checkedApplicationNamespaces
     extraNamespaceVariables: extraNamespaceVariables

@@ -13,9 +13,13 @@ the mirrored third-party images referenced by the rendered cloud overlays.
 Run `/azure mirror-images` before `/azure build-release` so all third-party
 images are present in the private registry and can be signed.
 The platform source is rendered with the release public key and signed with
-the separate platform key. Rendered workload manifests are published with
-digest-pinned unit images, the migration provisioning job is annotated with
-the release version, and each namespace selected by the cloud site has a
+the separate platform key. One signed platform artefact contains the cloud
+layout at `./infrastructure`, `./policies`, `./egress/direct` and
+`./egress/proxy`, and the corresponding Azure Local and Azure Local test
+layouts under `./azure-local` and `./azure-local-test`. Empty roots are
+published as empty Kustomizations. Rendered workload manifests are published
+with digest-pinned unit images, the migration provisioning job is annotated
+with the release version, and each namespace selected by the cloud site has a
 directory in the release artefact. The `release-check` namespace contains a
 `release-marker` ConfigMap whose version is replaced during preparation.
 Alongside the signed release, the build publishes an invalid copy tagged

@@ -591,6 +591,45 @@ def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
             if mode == "proxy"
             else set()
         )
+    for site, prefix in (
+        ("cloud", platform),
+        ("azure-local", platform / "azure-local"),
+        ("azure-local-test", platform / "azure-local-test"),
+    ):
+        rendered: dict[str, list[dict[str, Any]]] = {}
+        for directory in ("infrastructure", "policies", "egress/direct", "egress/proxy"):
+            path = prefix / directory
+            kustomization = yaml.safe_load((path / "kustomization.yaml").read_text())
+            result = subprocess.run(  # noqa: S603
+                [require_tool("kustomize"), "build", str(path)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            rendered[directory] = [item for item in yaml.safe_load_all(result.stdout) if item]
+            assert kustomization["resources"] == (["resources.yaml"] if rendered[directory] else [])
+        infrastructure = rendered["infrastructure"]
+        gateway = next(
+            item
+            for item in infrastructure
+            if item["kind"] == "HelmRelease" and item["metadata"]["name"] == "istio-ingressgateway"
+        )
+        service = gateway["spec"]["values"]["service"]
+        if site == "cloud":
+            assert "loadBalancerClass" not in service
+        else:
+            assert service["loadBalancerClass"] == "${SITE_LOAD_BALANCER_CLASS}"
+        namespaces = {
+            item["metadata"]["name"] for item in infrastructure if item["kind"] == "Namespace"
+        }
+        assert ("tier-a-tests" in namespaces) == (site != "azure-local")
+        if site == "azure-local":
+            assert "tier-a-tests" not in json.dumps(rendered)
+            assert "model-serving" not in namespaces
+        image_policy = next(
+            item for item in rendered["policies"] if item["kind"] == "ImageValidatingPolicy"
+        )
+        assert image_policy["spec"]["attestors"][0]["cosign"]["key"]["data"] == PUBLIC_KEY
     assert any(
         call["tool"] == "cosign"
         and call["args"][0] == "sign"

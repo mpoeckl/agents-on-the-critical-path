@@ -4,3 +4,6 @@ resources:
   - ../../../policies
   - network-policies.yaml
   - issuers.yaml
+components:
+  - ../../../components/tier-a-tests/policies
+  - ../../../components/tier-a-tests/cloud/policies

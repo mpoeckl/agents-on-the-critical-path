@@ -111,6 +111,7 @@ def test_tier_b_adapter_uses_localbox_contract_values(template: dict[str, Any]) 
     assert values["sqlIpAddress"] == "[parameters('sqlIpAddress')]"
     assert values["identityMode"] == "workload-identity"
     assert values["configureCluster"] == "[parameters('configureCluster')]"
+    assert values["platformPath"] == "./azure-local-test"
     assert values["modelServingReleasePath"] == "./model-serving"
     assert values["localDataReleasePath"] == "./local-data-external"
     assert values["releasesSuspended"] == "[parameters('releasesSuspended')]"
