@@ -3,5 +3,6 @@ kind: Kustomization
 resources:
   - ../../azure-local/policies
   - model-serving.yaml
+  - local-data.yaml
 components:
   - ../../../components/tier-a-tests/policies

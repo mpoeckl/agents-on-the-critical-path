@@ -93,6 +93,7 @@ ingress rules.
 | `tier-a-tests` | All seven shared unit namespaces and test `model-serving` | 8443 | Test checks |
 | `tier-a-tests` | `local-data` (cloud site) | 1433 | Tier A checks |
 | `tier-a-tests` | `${SITE_SQL_SERVER_PREFIX}` | 1433 | Test checks against external SQL Server |
+| Test committer provisioning job in `local-data` (Azure Local test layout) | `${SITE_SQL_SERVER_PREFIX}` | 1433 | Test committer login |
 | `local-data` | `local-data` (cloud site) | 1433 | SQL Server provisioning job |
 | Cloud units, provisioning job and `tier-a-tests` | `${SITE_SQL_SERVER_PREFIX}` | 1433 | External SQL Server |
 | `boundary-gateway` | `${SITE_PRIVATE_ENDPOINT_PREFIX}` | 5671, 443 | `boundary-gateway` |
@@ -118,8 +119,9 @@ site SQL range. Azure Local's site policies instead target its SQL Server VM
 prefix and the operator-installed model-serving namespace. Those additions
 allow only TCP 1433 to the SQL prefix and TCP 443 to the model namespace; the
 optional vLLM fallback requires an adopter-specific address-range rule. The
-Azure Local test overlay also permits test traffic to the SQL prefix and uses
-the in-cluster CPU model on TCP 8443. The permission matrix is in
+Azure Local test overlay also permits test traffic and the test committer
+provisioning job to reach the SQL prefix, and uses the in-cluster CPU model on
+TCP 8443. The permission matrix is in
 [section 9.3](../../docs/09-security.md#93-permission-matrix).
 
 The cloud and Azure Local test model-serving namespaces grant the `model-fetch`

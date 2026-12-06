@@ -201,6 +201,7 @@ def resource_key(resource: dict[str, Any]) -> tuple[str, str, str, str]:
                         "deny-all",
                     )
                 ),
+                ("NetworkPolicy", "local-data", "allow-committer-provisioning-egress"),
             },
         ),
         ("egress/direct", set()),
@@ -236,6 +237,8 @@ def test_azure_local_test_renders_only_expected_additions(
             expected["metadata"]["annotations"] = test[key]["metadata"]["annotations"]
             assert test[key] == expected
             continue
+        if key[1:] == ("NetworkPolicy", "local-data", "allow-committer-provisioning-egress"):
+            continue
         assert test[key] == cloud[key]
 
 
@@ -263,6 +266,15 @@ def test_azure_local_test_sql_and_model_access(kustomize: str) -> None:
             )
             for item in policies
         )
+    name = "allow-committer-provisioning-egress"
+    committer = next(item for item in policies if item["metadata"]["name"] == name)
+    assert committer["metadata"]["namespace"] == "local-data"
+    labels = committer["spec"]["podSelector"]["matchLabels"]
+    assert labels == {"app.kubernetes.io/name": "tier-a-committer-provisioning"}
+    assert committer["spec"]["policyTypes"] == ["Egress"]
+    sql_prefix = {"ipBlock": {"cidr": "${SITE_SQL_SERVER_PREFIX}"}}
+    sql_port = {"protocol": "TCP", "port": 1433}
+    assert committer["spec"]["egress"] == [{"to": [sql_prefix], "ports": [sql_port]}]
 
 
 @pytest.mark.parametrize("site", ["azure-local", "azure-local-test"])
