@@ -258,6 +258,7 @@ module azureLocalSite '../sites/azure-local/main.bicep' = {
     releaseArtefact: release.releaseArtefact
     platformPublicKey: release.platformPublicKey
     releasePublicKey: release.releasePublicKey
+    platformPath: './azure-local-test'
     identityMode: 'workload-identity'
     configureCluster: configureCluster
     modelServingReleasePath: './model-serving'
