@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -1639,3 +1640,41 @@ fi
         assert Path(stopped).exists()
         processes = subprocess.check_output(["ps", "-eo", "pgid="], text=True).split()
         assert group not in processes
+
+
+def test_cluster_connect_proxy_stop_is_bounded_when_group_does_not_disappear() -> None:
+    command = """
+source "$TIER_B_SITE_SOURCE"
+TIER_B_SITE_PROXY_PID=12345
+KILLED=false
+kill() {
+  if [[ "$1" == -KILL ]]; then KILLED=true; fi
+}
+tier_b_site_proxy_group_running() {
+  SECONDS=$((SECONDS + 10))
+  [[ "$KILLED" == false ]]
+}
+tier_b_site_proxy_group_exists() {
+  SECONDS=$((SECONDS + 10))
+  return 0
+}
+if ! tier_b_site_stop_proxy; then exit 1; fi
+printf 'pid=%s\\n' "$TIER_B_SITE_PROXY_PID"
+"""
+    started = time.monotonic()
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=os.environ
+        | {"TIER_B_SITE_SOURCE": str(ROOT / "scripts/azure-ops.d/_tier_b_site.sh")},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=2,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert time.monotonic() - started < 2
+    assert result.stdout.splitlines() == [
+        "The cluster-connect proxy did not stop.",
+        "pid=",
+    ]

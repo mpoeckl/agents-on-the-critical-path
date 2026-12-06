@@ -852,7 +852,7 @@ main() {
     return 1
   }
   cp_init
-  cp_deadline 120
+  cp_deadline 110
   FLOW_DEADLINE=$((CP_DEADLINE - 1200))
   trap cleanup EXIT
   trap 'exit 129' HUP
