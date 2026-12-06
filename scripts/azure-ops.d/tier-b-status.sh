@@ -181,6 +181,100 @@ tier_b_shutdown_policy_rows() {
   ' <<<"$assignments" 2>/dev/null || true
 }
 
+# Classifies the detail of each failed validation or deployment step, nested steps included,
+# into a fixed category. The detail text itself is never printed.
+tier_b_failed_step_categories() {
+  jq -r '
+    def all_steps: (.steps // [])[] | (., all_steps);
+    (.properties.reportedProperties // {}) as $reported
+    | [($reported.validationStatus // {}), ($reported.deploymentStatus // {})][]
+    | all_steps
+    | select((.status // .provisioningState // "" | ascii_downcase) as $state
+        | $state == "error" or $state == "failed")
+    | ([(.exception // []), (.errorMessage // ""), (.message // "")] | flatten
+        | map(tostring) | join(" ")) as $detail
+    | [ (.name // "unknown"
+          | if type == "string" and test("^[A-Za-z0-9._ /(),:\u0027-]{1,120}$") then . else "unknown" end),
+        (if ($detail | test("SharedKey|shared key|KeyBasedAuthentication|key based authentication"; "i"))
+           then "shared key access"
+         elif ($detail | test("AuthorizationPermissionMismatch|AuthorizationFailure|Forbidden|\\b403\\b"; "i"))
+           then "authorization"
+         elif ($detail | test("PublicNetworkAccess|public network access"; "i")) then "public network access"
+         elif ($detail | test("could not be resolved|name resolution|\\bDNS\\b"; "i")) then "name resolution"
+         elif ($detail | test("timed out|timeout"; "i")) then "timeout"
+         elif ($detail | test("certificate|\\bTLS\\b|\\bSSL\\b"; "i")) then "certificate or TLS"
+         elif ($detail | test("^\\s*$")) then "no detail"
+         else "other" end) ]
+    | @tsv
+  ' 2>/dev/null || true
+}
+
+# Prints the settings of the LocalBox staging storage account, which holds the cloud witness of
+# the two-node instance; the witness validation connects with the account key.
+tier_b_witness_storage_rows() {
+  local resources="$1" id account
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    account="$(az storage account show --ids "$id" -o json --only-show-errors 2>/dev/null ||
+      printf '{}')"
+    jq -r '
+      [ (.name // "unknown" | if test("^[a-z0-9]{3,24}$") then . else "unknown" end),
+        (.allowSharedKeyAccess | if . == null then "not set (allowed)" else tostring end),
+        (.publicNetworkAccess // "not set" | tostring),
+        (.networkRuleSet.defaultAction // "not set" | tostring),
+        (.minimumTlsVersion // "not set" | tostring) ]
+      | map(if test("^[A-Za-z0-9 ._()-]{1,40}$") then . else "unknown" end)
+      | @tsv
+    ' <<<"$account" 2>/dev/null || true
+  done < <(jq -r '
+    .[] | select((.type | ascii_downcase) == "microsoft.storage/storageaccounts")
+    | select(.name | test("^localbox")) | .id // empty
+  ' <<<"$resources" 2>/dev/null)
+}
+
+# Lists the writes to the LocalBox storage accounts in the last day, with the kind of caller,
+# to show changes made after creation by automation outside the deployment.
+tier_b_storage_write_rows() {
+  local resources="$1" id events
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    events="$(az monitor activity-log list --resource-id "$id" --offset 1d -o json \
+      --only-show-errors 2>/dev/null || echo '[]')"
+    jq -r '
+      (if type == "array" then .[] else empty end)
+      | select((.operationName.value // "" | ascii_downcase)
+          == "microsoft.storage/storageaccounts/write")
+      | select((.status.value // "") as $status | $status == "Succeeded" or $status == "Failed")
+      | [ ((.eventTimestamp // "unknown") | tostring | .[0:19]),
+          (.status.value // "unknown"),
+          (if ((.claims // {}).appid // "") != "" and ((.claims // {}).idtyp // "") == "app"
+             then "application" elif ((.claims // {}).idtyp // "") == "user" then "user"
+             elif ((.caller // "") | test("@")) then "user" else "application" end) ]
+      | @tsv
+    ' <<<"$events" 2>/dev/null || true
+  done < <(jq -r '
+    .[] | select((.type | ascii_downcase) == "microsoft.storage/storageaccounts")
+    | select(.name | test("^localbox")) | .id // empty
+  ' <<<"$resources" 2>/dev/null)
+}
+
+# Lists policy assignments that refer to storage or key-based access, including inherited ones.
+tier_b_storage_policy_rows() {
+  local assignments
+  assignments="$(az policy assignment list --resource-group "$RG_SITE" \
+    --disable-scope-strict-match -o json --only-show-errors 2>/dev/null || echo '[]')"
+  jq -r '
+    (if type == "array" then .[] else empty end)
+    | ((.displayName // .name // "") | tostring) as $name
+    | select($name | test("storage|shared.?key|key.?(based|access)|local.?auth"; "i"))
+    | [ (if ($name | test("^[A-Za-z0-9 ._()/,:\\[\\]-]{1,120}$")) then $name else "(name withheld)" end),
+        (.enforcementMode // "Default"),
+        ((.scope // "") | if test("/managementGroups/"; "i") then "management group"
+          elif test("/resourceGroups/"; "i") then "resource group" else "subscription" end) ]
+    | @tsv
+  ' <<<"$assignments" 2>/dev/null || true
+}
+
 main() {
   [ "$#" -eq 1 ] || {
     echo "Usage: /azure tier-b-status <run>"
@@ -315,6 +409,34 @@ main() {
     settings_json='{}'
     echo "Instance: unavailable"
     echo "Deployment steps: unavailable"
+  fi
+
+  cp_section "Failed step details and witness storage"
+  local detail_rows witness_rows write_rows storage_policy_rows
+  detail_rows="$(tier_b_failed_step_categories <<<"$settings_json")"
+  if [ -n "$detail_rows" ]; then
+    printf '%s\n' "$detail_rows" | cp_table "Failed step" "Detail category"
+  else
+    echo "Failed step details: none"
+  fi
+  witness_rows="$(tier_b_witness_storage_rows "$resources")"
+  if [ -n "$witness_rows" ]; then
+    printf '%s\n' "$witness_rows" | cp_table "Storage account" "Shared key access" \
+      "Public network access" "Default network rule" "Minimum TLS"
+  else
+    echo "Witness storage: none"
+  fi
+  write_rows="$(tier_b_storage_write_rows "$resources")"
+  if [ -n "$write_rows" ]; then
+    printf '%s\n' "$write_rows" | cp_table "Storage write (UTC)" "Status" "Caller"
+  else
+    echo "Storage writes: none"
+  fi
+  storage_policy_rows="$(tier_b_storage_policy_rows)"
+  if [ -n "$storage_policy_rows" ]; then
+    printf '%s\n' "$storage_policy_rows" | cp_table "Storage policy assignment" "Enforcement" "Scope"
+  else
+    echo "Storage policy assignments: none"
   fi
 
   cp_section "Arc resource bridge and custom location"

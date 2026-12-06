@@ -54,6 +54,13 @@ uses fixed Azure Local resource names.
    auto-shutdown schedules in the resource group and the policy assignments
    whose names refer to shutting down machines, because the nested build
    stops when the host is deallocated.
+   For failed validation and deployment steps it prints a fixed category of
+   the step's detail, never the detail itself. It also lists the shared key
+   access, public network access, default network rule and minimum TLS
+   version of the LocalBox storage account, which holds the cloud witness of
+   the two-node instance, the writes to that account in the last day with
+   the kind of caller, and the policy assignments that refer to storage or
+   key-based access.
 3. `/azure tier-b-down <run>` removes the LocalBox resources, the host stack
    and role assignments for the LocalBox principals, then disables the
    temporary password secret. If the update of the secret is refused, it

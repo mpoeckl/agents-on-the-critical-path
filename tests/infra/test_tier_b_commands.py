@@ -248,6 +248,8 @@ elif args[:3] == ["monitor", "activity-log", "list"]:
     print(os.environ["AZ_ACTIVITY"])
 elif args[:3] == ["policy", "assignment", "list"]:
     print(os.environ["AZ_POLICY_ASSIGNMENTS"])
+elif args[:3] == ["storage", "account", "show"]:
+    print(os.environ.get("AZ_STORAGE_ACCOUNT", "{}"))
 else:
     print("{}")
 """,
@@ -1171,3 +1173,79 @@ def test_tier_b_down_fails_if_the_secret_cannot_be_disabled(tmp_path: Path) -> N
     assert result.returncode != 0
     assert "Could not disable the Tier B administrator secret." in result.stdout
     assert "Key Vault secret update error code: Forbidden" in result.stdout
+
+
+def test_tier_b_status_reports_witness_storage_and_failure_categories(tmp_path: Path) -> None:
+    account = f"localbox{RUN}x1"
+    account_id = (
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Storage/"
+        f"storageAccounts/{account}"
+    )
+    resources = [
+        _resource(
+            "Microsoft.AzureStackHCI/clusters",
+            "localboxcluster",
+            "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/clusters/localboxcluster",
+            properties={"provisioningState": "Succeeded"},
+        ),
+        _resource("Microsoft.Storage/storageAccounts", account, account_id),
+    ]
+    activity = [
+        {
+            "eventTimestamp": "2026-12-06T04:10:00.1Z",
+            "operationName": {"value": "Microsoft.Storage/storageAccounts/write"},
+            "status": {"value": "Succeeded"},
+            "caller": "0f0e0d0c-0b0a-0908-0706-050403020100",
+            "claims": {"appid": "0f0e0d0c-0b0a-0908-0706-050403020100", "idtyp": "app"},
+        }
+    ]
+    policies = [
+        {
+            "name": "storage-assignment",
+            "displayName": "Storage accounts should prevent shared key access",
+            "enforcementMode": "Default",
+            "scope": "/subscriptions/sub",
+        }
+    ]
+    env = _environment(
+        tmp_path,
+        resources=resources,
+        stack_state="Succeeded",
+        validation_steps=[
+            {
+                "name": "Azure Local Cluster Witness",
+                "status": "Error",
+                "exception": [
+                    "Key based authentication is not permitted on this account secret-canary"
+                ],
+            },
+            {
+                "name": "Azure Local DNS",
+                "status": "Success",
+                "steps": [{"name": "Nested check", "status": "Failed", "exception": []}],
+            },
+        ],
+        activity=activity,
+        policy_assignments=policies,
+    )
+    env["AZ_STORAGE_ACCOUNT"] = json.dumps(
+        {
+            "name": account,
+            "allowSharedKeyAccess": False,
+            "publicNetworkAccess": "Enabled",
+            "networkRuleSet": {"defaultAction": "Allow"},
+            "minimumTlsVersion": "TLS1_2",
+        }
+    )
+    result = _run(f"tier-b-status {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| Azure Local Cluster Witness | shared key access |" in result.stdout
+    assert "| Nested check | no detail |" in result.stdout
+    assert f"| {account} | false | Enabled | Allow | TLS1_2 |" in result.stdout
+    assert "| 2026-12-06T04:10:00 | Succeeded | application |" in result.stdout
+    assert (
+        "| Storage accounts should prevent shared key access | Default | subscription |"
+        in result.stdout
+    )
+    assert "secret-canary" not in result.stdout
+    assert "0f0e0d0c-0b0a-0908-0706-050403020100" not in result.stdout
