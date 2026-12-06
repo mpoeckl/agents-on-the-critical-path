@@ -171,8 +171,6 @@ import sys
 from pathlib import Path
 
 args = sys.argv[1:]
-with Path(os.environ["KUBE_LOG"]).open("a") as log:
-    log.write(json.dumps(args) + "\\n")
 with Path(os.environ["AZ_LOG"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
 state_file = Path(os.environ["FAKE_STATE"])
@@ -279,6 +277,15 @@ elif "apply -f -" in " ".join(args):
         encoding="utf-8",
     )
     (fakebin / "kubectl").chmod(0o755)
+    (fakebin / "k3s").write_text(
+        """#!/usr/bin/env bash
+[[ "$1" == kubectl ]] || exit 2
+shift
+exec "$FAKE_KUBECTL" "$@"
+""",
+        encoding="utf-8",
+    )
+    (fakebin / "k3s").chmod(0o755)
     kubeconfig = tmp_path / "proxy.kubeconfig"
     az_path = fakebin / "az"
     az_path.write_text(
@@ -409,13 +416,12 @@ else:
     return (
         environment
         | {
-            "CP_KUBECTL": "kubectl",
             "CP_KUBECONFIG": str(kubeconfig),
             "CP_WORK_DIR": str(tmp_path / "work"),
             "FAKE_STATE": str(state_file),
-            "KUBE_LOG": str(tmp_path / "kubectl.log"),
             "AZ_LOG": str(tmp_path / "az.log"),
             "FAKE_KUBECTL": str(fakebin / "kubectl"),
+            "CP_KUBECTL": "k3s kubectl",
             "BASH_FUNC_kubectl%%": '() { "$FAKE_KUBECTL" "$@"; }',
             "FAIL_SUBMISSION": "1" if fail_submission else "0",
             "FAIL_FLOW": "1" if fail_flow else "0",

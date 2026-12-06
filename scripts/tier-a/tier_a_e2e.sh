@@ -173,7 +173,7 @@ values = {item["name"]: item for item in container["env"]}
 values["SITE_TEST_RUN"]["value"] = run
 values["TIER_A_E2E_MODE"]["value"] = "close-open-cases"
 json.dump(job, sys.stdout, separators=(",", ":"))
-' "$run" |
+' "$run" 2>/dev/null |
     cp_kubectl -n tier-a-tests create -f - >/dev/null 2>&1
   delete_job() {
     cp_kubectl -n tier-a-tests delete job "$job" --ignore-not-found >/dev/null 2>&1 || true

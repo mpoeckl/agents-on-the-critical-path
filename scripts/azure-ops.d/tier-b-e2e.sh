@@ -60,7 +60,7 @@ print_step_table() {
 run_tool() {
   local tool="$1"
   shift
-  CP_KUBECTL=kubectl CP_KUBECONFIG="$TEMP_DIR/kubeconfig" \
+  CP_KUBECTL="${CP_KUBECTL:-kubectl}" CP_KUBECONFIG="$TEMP_DIR/kubeconfig" \
     CP_WORK_DIR="$TEMP_DIR/work" "$SCRIPT_ROOT/scripts/tier-a/$tool" "$@"
 }
 
