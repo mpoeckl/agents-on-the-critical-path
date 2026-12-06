@@ -255,6 +255,9 @@ def _environment(
                 if "RunId in (" in query:
                     if os.environ.get("QUERY_FAILURE") == "workspace":
                         raise SystemExit("ERROR: (BadRequest) private query details")
+                    if os.environ.get("QUERY_FAILURE") == "workspace_invalid":
+                        emit({"tables": [{"rows": "invalid"}]})
+                        raise SystemExit(0)
                     state["control_polls"] = state.get("control_polls", 0) + 1
                     state_path.write_text(json.dumps(state))
                     ids = [
@@ -514,6 +517,11 @@ def test_control_metric_is_selected_from_returned_names(
             "series",
             "metric series query: failed (last failure: TooManyRequests)",
             "spans=1 logs=1 metrics=0",
+        ),
+        (
+            "workspace_invalid",
+            "workspace query: failed (last failure: InvalidResponse)",
+            "spans=0 logs=0 metrics=1",
         ),
     ],
 )

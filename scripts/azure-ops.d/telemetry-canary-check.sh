@@ -195,7 +195,7 @@ patterns = (
 )
 for pattern in patterns:
     match = re.search(pattern, text)
-    if match:
+    if match and "canary." not in match.group(1).lower():
         print(match.group(1), file=sys.stderr)
         break
 else:
@@ -260,7 +260,13 @@ telemetry_controls_arrived() {
 | where RunId in (${TELEMETRY_RUNS_KQL})
 | summarize Records = count() by SourceTable, RunId"
   if response="$(telemetry_workspace_query "$query" 2>"$error")"; then
-    if jq -e '.tables | type == "array"' <<<"$response" >/dev/null 2>&1; then
+    if jq -e '
+      (.tables | type == "array") and
+      all(.tables[]; (.rows | type == "array") and
+        all(.rows[]; type == "array" and length == 3 and
+          (.[0] | type == "string") and (.[1] | type == "string") and
+          (.[2] | type == "number" and . >= 0 and floor == .)))
+    ' <<<"$response" >/dev/null 2>&1; then
       TELEMETRY_WORKSPACE_STATUS="succeeded"
     else
       TELEMETRY_WORKSPACE_STATUS="failed"
