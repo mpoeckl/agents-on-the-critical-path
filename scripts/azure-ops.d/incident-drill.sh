@@ -186,9 +186,10 @@ preconditions() {
     echo "The site's exchange namespace does not match the platform Service Bus host."
     return 1
   }
-  principal="$(cp_stack_output "$SITE_STACK" "$RG_SITE" bootstrapPrincipalId | jq -er 'strings')" ||
+  principal="$(site_bootstrap_principal "$SITE_STACK")" || {
+    echo "The site's bootstrap identity could not be read."
     return 1
-  [[ "$principal" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+  }
   PARTNER_PRINCIPAL="$principal"
   cp_partner_directory || return 1
   PARTITION="${CP_PARTNER_PARTITIONS[0]}"

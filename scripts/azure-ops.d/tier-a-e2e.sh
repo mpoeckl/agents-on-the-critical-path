@@ -418,14 +418,24 @@ main() {
   RUN_ID="$(new_run_id)"
   REMOTE_DIR="/var/tmp/tier-a-e2e-${RUN_ID}"
   RECORD_ID=sample-record:R-17
-  KEY_VAULT_ID="$(cp_stack_output cp-platform "$RG_PLATFORM" keyVaultId | jq -er 'strings')" || return 1
-  principal="$(cp_stack_output "$SITE_STACK" "$RG_SITE" bootstrapPrincipalId | jq -er 'strings')" ||
+  KEY_VAULT_ID="$(cp_stack_output cp-platform "$RG_PLATFORM" keyVaultId | jq -er 'strings')" || {
+    echo "The platform Key Vault ID could not be read."
     return 1
-  [[ "$principal" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-  cp_partner_directory || return 1
+  }
+  principal="$(site_bootstrap_principal "$SITE_STACK")" || {
+    echo "The site's bootstrap identity could not be read."
+    return 1
+  }
+  cp_partner_directory || {
+    echo "The partner test directory could not be read."
+    return 1
+  }
   PARTITION="${CP_PARTNER_PARTITIONS[0]}"
   APPLICATION="${CP_PARTNER_APPLICATIONS[0]}"
-  [[ -n "$PARTITION" && "$APPLICATION" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+  [[ -n "$PARTITION" && "$APPLICATION" =~ ^[0-9a-fA-F-]{36}$ ]] || {
+    echo "The partner test directory has no valid partition and application."
+    return 1
+  }
   export PARTITION APPLICATION KEY_VAULT_ID
 
   SITE_CONFIGURATION_STARTED=true

@@ -23,6 +23,18 @@ site_cluster_name() {
   printf '%s\n' "${CP_SITE_CLUSTER_NAME:-arc-${CP_NAME_PREFIX}-${CP_RUN_ID}}"
 }
 
+# Prints the principal ID of the site's bootstrap identity, which the node tools use. The site
+# stack outputs the identity's name, so the ID is read from the identity itself.
+site_bootstrap_principal() {
+  local stack="$1" name principal
+  name="$(cp_stack_output "$stack" "$RG_SITE" bootstrapIdentityName | jq -er 'strings')" ||
+    return 1
+  principal="$(az identity show --resource-group "$RG_SITE" --name "$name" \
+    --query principalId -o tsv --only-show-errors)" || return 1
+  [[ "$principal" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+  printf '%s\n' "$principal"
+}
+
 site_node_name() {
   printf '%s\n' "${CP_SITE_NODE_NAME:-vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-0}"
 }
