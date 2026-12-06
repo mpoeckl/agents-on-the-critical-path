@@ -23,18 +23,37 @@ new_run_id() {
   printf 't%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 }
 
+# Runs a script on the site node through Run Command and prints its standard output. A failure
+# prints only the Azure error code or the shape of the response, never the script's output.
 run_node_script() {
-  local script="$1" response
+  local script="$1" response status=0 code
   REMOTE_BOOTSTRAP="$TEMP_DIR/run-command.sh"
   printf '%s\n' "$script" >"$REMOTE_BOOTSTRAP"
   response="$(timeout "${NODE_TIMEOUT:-1200}" az vm run-command invoke --resource-group "$RG_SITE" \
     --name "$(site_node_name)" --command-id RunShellScript \
-    --scripts "@$REMOTE_BOOTSTRAP" --output json --only-show-errors 2>/dev/null)" || return 1
+    --scripts "@$REMOTE_BOOTSTRAP" --output json --only-show-errors \
+    2>"$TEMP_DIR/run-command.err")" || status=$?
+  if [ "$status" -ne 0 ]; then
+    code=timed-out
+    if [ "$status" -ne 124 ]; then
+      code="$(grep -oE '\([A-Za-z]+\)|Code: [A-Za-z]+' "$TEMP_DIR/run-command.err" 2>/dev/null |
+        head -n 1 | sed -E 's/^Code: //; s/[()]//g' || true)"
+    fi
+    rm -f "$TEMP_DIR/run-command.err"
+    printf 'Run Command on the site node failed (%s).\n' "${code:-unknown}" >&2
+    return 1
+  fi
+  rm -f "$TEMP_DIR/run-command.err"
   jq -er '
     .value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
     capture("(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out
-  ' <<<"$response"
+  ' <<<"$response" || {
+    printf 'Run Command on the site node returned an unexpected response (%s).\n' \
+      "$(jq -r '[((.value // []) | length | tostring), ((.value // [])[0].code // "no code")]
+        | join(", ")' <<<"$response" 2>/dev/null || printf 'unreadable')" >&2
+    return 1
+  }
 }
 
 install_node_tools() {
@@ -67,12 +86,35 @@ run_node_tool() {
   run_node_script "$command"
 }
 
+# Reads the version of the site's release marker. The node script prints the version or a
+# fixed error code, never a Kubernetes message.
 read_release_version() {
   local output
-  output="$(run_node_script \
-    "set -euo pipefail; k3s kubectl -n release-check get configmap release-marker -o 'jsonpath={.data.version}'")" ||
+  output="$(run_node_script "$(cat <<'NODE'
+set -uo pipefail
+if marker="$(k3s kubectl -n release-check get configmap release-marker \
+  -o 'jsonpath={.data.version}' 2>&1)"; then
+  printf '%s\n' "$marker"
+else
+  case "$marker" in
+    *"command not found"*) printf 'error:k3s-missing\n' ;;
+    *NotFound*|*"not found"*) printf 'error:not-found\n' ;;
+    *Forbidden*) printf 'error:forbidden\n' ;;
+    *refused*) printf 'error:connection-refused\n' ;;
+    *) printf 'error:other\n' ;;
+  esac
+fi
+NODE
+)")" || return 1
+  output="$(printf '%s' "$output" | tr -d '[:space:]')"
+  if [[ "$output" =~ ^error:([a-z0-9-]+)$ ]]; then
+    printf 'Reading the release marker on the site node failed (%s).\n' "${BASH_REMATCH[1]}" >&2
     return 1
-  [[ "$output" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || return 1
+  fi
+  [[ "$output" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || {
+    printf 'The release marker has an unexpected value (%s characters).\n' "${#output}" >&2
+    return 1
+  }
   printf '%s\n' "$output"
 }
 

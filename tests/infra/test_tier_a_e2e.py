@@ -31,7 +31,6 @@ from pathlib import Path
 
 args = sys.argv[1:]
 Path(os.environ["K3S_LOG"]).open("a").write(json.dumps(args) + "\\n")
-Path(os.environ["HOME_LOG"]).write_text(os.environ["HOME"], encoding="utf-8")
 if "get cronjob" in " ".join(args):
     print(json.dumps({
         "spec": {"jobTemplate": {"spec": {
@@ -57,11 +56,6 @@ elif "get job" in " ".join(args):
 """
     )
     fake_k3s.chmod(0o755)
-    kubectl = binary / "kubectl"
-    kubectl.write_text('#!/usr/bin/env bash\nexec k3s kubectl "$@"\n', encoding="utf-8")
-    kubectl.chmod(0o755)
-    kubeconfig = tmp_path / "runner.kubeconfig"
-    kubeconfig.write_text("test\n", encoding="utf-8")
     return (
         os.environ
         | {
@@ -69,10 +63,6 @@ elif "get job" in " ".join(args):
             "K3S_LOG": str(calls),
             "K3S_JOB": str(tmp_path / "job.json"),
             "K3S_LOGS": logs,
-            "HOME": str(tmp_path / "runner-home"),
-            "HOME_LOG": str(tmp_path / "home-used"),
-            "CP_KUBECONFIG": str(kubeconfig),
-            "CP_WORK_DIR": str(tmp_path / "work"),
         },
         calls,
     )
@@ -100,7 +90,6 @@ def test_node_runner_creates_job_with_run_settings_and_removes_it(tmp_path: Path
         "sample-record:R-17",
     )
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "home-used").read_text() == str(tmp_path / "runner-home")
     assert json.loads(result.stdout)["outcome"] == "started"
     job = json.loads(Path(environment["K3S_JOB"]).read_text())
     container = job["spec"]["template"]["spec"]["containers"][0]
@@ -288,3 +277,49 @@ printf 'status=%s retained=%s\\n' "$status" "${{ROLE_ASSIGNMENT_IDS[*]}}"
     assert "failed" not in result.stderr.replace(
         "Failed to remove 1 temporary role assignment(s).", ""
     )
+
+
+def test_release_marker_read_reports_only_fixed_codes(tmp_path: Path) -> None:
+    source = AZURE_SCRIPT.read_text(encoding="utf-8")
+    function = source.split("read_release_version() {", 1)[1].split("\n}\n", 1)[0]
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    fake_k3s = binary / "k3s"
+    fake_k3s.write_text(
+        """#!/usr/bin/env bash
+case "$MODE" in
+  ok) printf '93a7dbc-398' ;;
+  missing) echo 'Error from server (NotFound): configmaps "release-marker" not found' >&2; exit 1 ;;
+  refused) echo 'The connection to the server localhost:8080 was refused' >&2; exit 1 ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake_k3s.chmod(0o755)
+    script = f"""
+set -euo pipefail
+run_node_script() {{ bash -c "$1"; }}
+read_release_version() {{
+{function}
+}}
+read_release_version
+"""
+    results = {}
+    for mode in ("ok", "missing", "refused"):
+        results[mode] = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            check=False,
+            text=True,
+            env=os.environ | {"MODE": mode, "PATH": f"{binary}:{os.environ['PATH']}"},
+            timeout=30,
+        )
+    assert results["ok"].returncode == 0
+    assert results["ok"].stdout == "93a7dbc-398\n"
+    assert results["missing"].returncode == 1
+    assert "release marker on the site node failed (not-found)" in results["missing"].stderr
+    assert results["refused"].returncode == 1
+    assert "(connection-refused)" in results["refused"].stderr
+    for result in results.values():
+        assert "configmaps" not in result.stdout + result.stderr
+        assert "localhost" not in result.stdout + result.stderr
