@@ -119,7 +119,8 @@ and proposal submission until the service is restarted with valid configuration.
 
 Background passes run event sequencing, decision expiry, hand-off expiry,
 read-back and, when a rule evaluator is configured, decision re-check and
-hand-off. `RECHECK_INTERVAL_SECONDS` (default `10`),
+hand-off. The background passes use the decision types loaded at start.
+`RECHECK_INTERVAL_SECONDS` (default `10`),
 `HANDOFF_EXPIRY_INTERVAL_SECONDS` (default `30`) and
 `READBACK_INTERVAL_SECONDS` (default `30`) set the protocol pass intervals.
 `CONNECTOR_HOST_URL` and `CONNECTOR_HOST_TOKEN_FILE` configure the connector

@@ -1,8 +1,7 @@
 """Re-check approved proposal inputs before hand-off under sections 4.6 and 5.2."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from critical_path.connectors import ConnectorClient, Query, SourceRecord
@@ -15,7 +14,6 @@ from critical_path.decision_log.records import AuditRecord
 from critical_path.decision_log.writer import AuditWriter
 from critical_path.decisions import events, runs
 from critical_path.decisions.approvals import _requirements_met
-from critical_path.decisions.config import load_decision_types
 from critical_path.decisions.interfaces import ActionCancellations, RuleEvaluator
 from critical_path.decisions.transitions import DecisionState, LockedDecision, transition_command
 from critical_path.security.scope import AccessScope, can_see
@@ -275,6 +273,7 @@ def recheck_and_hand_off(
     writer: AuditWriter,
     decision_id: str,
     *,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
     connectors: ConnectorClient,
     rules: RuleEvaluator,
     cancellations: ActionCancellations,
@@ -304,8 +303,6 @@ def recheck_and_hand_off(
         config_name, separator, raw_config_version = config_ref.rpartition("@")
         if not separator or not raw_config_version.isdigit():
             raise ContentFreeError("refused:database-error")
-        root = Path(__file__).resolve().parents[4]
-        decision_types = load_decision_types(root / "config" / "decision-types", root / "contracts")
         config = decision_types.get((config_name, int(raw_config_version)))
         if config is None:
             raise ContentFreeError("refused:database-error")

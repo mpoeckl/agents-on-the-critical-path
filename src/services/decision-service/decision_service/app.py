@@ -116,6 +116,7 @@ def _run_background_pass(app: FastAPI, operation: str) -> None:
                         connection,
                         writer,
                         str(row[0]),
+                        decision_types=app.state.decision_types,
                         connectors=connector_client,
                         rules=rule_evaluator,
                         cancellations=cancellations,
@@ -128,6 +129,7 @@ def _run_background_pass(app: FastAPI, operation: str) -> None:
             readback.poll_due(
                 connection,
                 writer,
+                decision_types=app.state.decision_types,
                 connectors=connector_client,
                 now=now,
                 cancellations=cancellations,

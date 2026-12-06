@@ -958,6 +958,7 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
                 connection,
                 AuditWriter(clock),
                 decision_id,
+                decision_types=services.decision_types,
                 connectors=decision_connector,
                 rules=_CurrentRules(),
                 cancellations=DecisionActionCancellations(AuditWriter(clock)),
@@ -985,6 +986,7 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
                 readback.poll_due(
                     connection,
                     AuditWriter(clock),
+                    decision_types=services.decision_types,
                     connectors=decision_connector,
                     now=clock.now(),
                     cancellations=DecisionActionCancellations(AuditWriter(clock)),
