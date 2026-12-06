@@ -85,6 +85,12 @@ EXPECTED_CLOUD_RENDER_DIGESTS = {
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (3, "63d4863e38a45a1eb8cab88f4b10f41bcdeb5cac15ac9530953de7c9771f02fd"),
 }
+EXPECTED_AZURE_LOCAL_RENDER_DIGESTS = {
+    "infrastructure": (44, "d3ec9d72f2026b9b79af43f578fe229ba2dbd876f9b2d24850a7a4cf936e2f93"),
+    "policies": (60, "29c56529df50b214982cb50418ee4ce944b3675b6eac2b375af7bd37af57b115"),
+    "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
+    "egress/proxy": (2, "81d99e68664e465a2899ca43c40be0970f8203e26e60135a3f78253cd1448bc2"),
+}
 
 
 def render(kustomize: str, path: Path) -> list[dict[str, Any]]:
@@ -122,11 +128,21 @@ def by_kind(resources: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     return [resource for resource in resources if resource["kind"] == kind]
 
 
-@pytest.mark.parametrize(("path", "expected"), EXPECTED_CLOUD_RENDER_DIGESTS.items())
-def test_cloud_render_preserves_all_resources(
-    kustomize: str, path: str, expected: tuple[int, str]
+@pytest.mark.parametrize(
+    ("site", "path", "expected"),
+    [
+        (site, path, expected)
+        for site, digests in (
+            ("cloud", EXPECTED_CLOUD_RENDER_DIGESTS),
+            ("azure-local", EXPECTED_AZURE_LOCAL_RENDER_DIGESTS),
+        )
+        for path, expected in digests.items()
+    ],
+)
+def test_site_render_preserves_all_resources(
+    kustomize: str, site: str, path: str, expected: tuple[int, str]
 ) -> None:
-    resources = render(kustomize, PLATFORM / "sites/cloud" / path)
+    resources = render(kustomize, PLATFORM / "sites" / site / path)
     ordered = sorted(
         resources,
         key=lambda resource: (
@@ -138,6 +154,115 @@ def test_cloud_render_preserves_all_resources(
     )
     canonical = json.dumps(ordered, sort_keys=True, separators=(",", ":"))
     assert (len(resources), hashlib.sha256(canonical.encode()).hexdigest()) == expected
+
+
+def resource_key(resource: dict[str, Any]) -> tuple[str, str, str, str]:
+    metadata = resource["metadata"]
+    return resource["apiVersion"], resource["kind"], metadata.get("namespace", ""), metadata["name"]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_additions"),
+    [
+        (
+            "infrastructure",
+            {
+                ("ClusterRoleBinding", "", "model-proxy-auth-delegator"),
+                ("Role", "model-serving", "model-caller"),
+                ("RoleBinding", "model-serving", "model-caller"),
+                ("Namespace", "", "model-serving"),
+                ("Namespace", "", "tier-a-tests"),
+                ("ResourceQuota", "model-serving", "application"),
+                ("ResourceQuota", "tier-a-tests", "application"),
+                ("ServiceAccount", "model-serving", "model-proxy"),
+                ("ServiceAccount", "tier-a-tests", "tier-a-tests"),
+            },
+        ),
+        (
+            "policies",
+            {
+                *(("NetworkPolicy", unit, "allow-tier-a-ingress") for unit in BASE_UNITS),
+                *(
+                    ("NetworkPolicy", "model-serving", name)
+                    for name in (
+                        "allow-api-egress",
+                        "allow-dns",
+                        "allow-model-fetch-egress",
+                        "allow-service-ingress",
+                        "allow-tier-a-ingress",
+                        "deny-all",
+                    )
+                ),
+                *(
+                    ("NetworkPolicy", "tier-a-tests", name)
+                    for name in (
+                        "allow-dns",
+                        "allow-tier-a-egress",
+                        "deny-all",
+                    )
+                ),
+            },
+        ),
+        ("egress/direct", set()),
+        ("egress/proxy", {("NetworkPolicy", "model-serving", "allow-proxy-egress")}),
+    ],
+)
+def test_azure_local_test_renders_only_expected_additions(
+    kustomize: str, path: str, expected_additions: set[tuple[str, str, str]]
+) -> None:
+    production = {
+        resource_key(item): item
+        for item in render(kustomize, PLATFORM / "sites/azure-local" / path)
+    }
+    test = {
+        resource_key(item): item
+        for item in render(kustomize, PLATFORM / "sites/azure-local-test" / path)
+    }
+    cloud = {
+        resource_key(item): item for item in render(kustomize, PLATFORM / "sites/cloud" / path)
+    }
+    assert production.keys() <= test.keys()
+    assert all(test[key] == value for key, value in production.items())
+    additions = test.keys() - production.keys()
+    assert {(kind, namespace, name) for _, kind, namespace, name in additions} == (
+        expected_additions
+    )
+    for key in additions:
+        if key[1:] == ("Namespace", "", "model-serving"):
+            assert test[key]["metadata"]["annotations"]["critical-path/images"] == (
+                "thirdparty/vllm-openai-cpu,thirdparty/kube-rbac-proxy"
+            )
+            expected = json.loads(json.dumps(cloud[key]))
+            expected["metadata"]["annotations"] = test[key]["metadata"]["annotations"]
+            assert test[key] == expected
+            continue
+        assert test[key] == cloud[key]
+
+
+def test_azure_local_test_sql_and_model_access(kustomize: str) -> None:
+    resources = render(kustomize, PLATFORM / "sites/azure-local-test/policies")
+    policies = by_kind(resources, "NetworkPolicy")
+    sql = next(
+        item
+        for item in policies
+        if item["metadata"] == {"name": "allow-tier-a-egress", "namespace": "tier-a-tests"}
+    )
+    assert any(
+        {"ipBlock": {"cidr": "${SITE_SQL_SERVER_PREFIX}"}} in rule.get("to", [])
+        and {"protocol": "TCP", "port": 1433} in rule.get("ports", [])
+        for rule in sql["spec"]["egress"]
+    )
+    for unit in ("workflow-host", "tool-gateway", "evaluation-runner"):
+        assert any(
+            item["metadata"].get("namespace") == unit
+            and any(
+                {"namespaceSelector": {"matchLabels": {"critical-path/unit": "model-serving"}}}
+                in rule.get("to", [])
+                and {"protocol": "TCP", "port": 8443} in rule.get("ports", [])
+                for rule in item["spec"].get("egress", [])
+            )
+            for item in policies
+        )
 
 
 @pytest.mark.parametrize(

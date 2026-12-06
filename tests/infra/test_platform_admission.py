@@ -477,3 +477,122 @@ def test_both_site_infrastructure_roots_render(
         if resource["metadata"]["name"] == "tier-a-tests"
     )
     assert cloud_tier_a_tests["metadata"]["annotations"]["critical-path/images"] == ("tier-a-tests")
+
+
+def test_azure_local_test_namespaces_match_admission_and_cpu_release(kustomize: str) -> None:
+    resources = [
+        *render(kustomize, PLATFORM / "sites/azure-local-test/infrastructure"),
+        *render(kustomize, PLATFORM / "sites/azure-local-test/policies"),
+    ]
+    namespaces = {item["metadata"]["name"]: item for item in by_kind(resources, "Namespace")}
+    policies = [item for item in resources if item["apiVersion"] == "policies.kyverno.io/v1"]
+    assert len(policies) == 4
+    for name in ("tier-a-tests", "model-serving"):
+        namespace = namespaces[name]
+        labels = namespace["metadata"]["labels"]
+        assert labels["app.kubernetes.io/part-of"] == "critical-path"
+        assert labels["critical-path/unit"] == name
+        for mode in ("enforce", "audit", "warn"):
+            assert labels[f"pod-security.kubernetes.io/{mode}"] == "restricted"
+        for policy in policies:
+            assert policy["spec"]["matchConstraints"]["namespaceSelector"] == {
+                "matchLabels": {"app.kubernetes.io/part-of": "critical-path"},
+                "matchExpressions": [{"key": "critical-path/unit", "operator": "Exists"}],
+            }
+
+    approved = set(
+        namespaces["model-serving"]["metadata"]["annotations"]["critical-path/images"].split(",")
+    )
+    assert approved == {"thirdparty/vllm-openai-cpu", "thirdparty/kube-rbac-proxy"}
+    release = render(kustomize, ROOT / "deploy/overlays/cloud/model-serving")
+    workloads = [item for item in release if item["kind"] in {"Deployment", "Job"}]
+    assert {item["metadata"]["name"] for item in workloads} == {
+        "model-embedding",
+        "model-reasoning",
+        "model-fetch",
+    }
+    used = set()
+    for workload in workloads:
+        pod_spec = workload["spec"]["template"]["spec"]
+        assert pod_spec["automountServiceAccountToken"] is False
+        assert not any(
+            pod_spec.get(field, False) for field in ("hostNetwork", "hostPID", "hostIPC")
+        )
+        assert not any("hostPath" in volume for volume in pod_spec.get("volumes", []))
+        for container in pod_spec.get("containers", []) + pod_spec.get("initContainers", []):
+            assert container.get("securityContext", {}).get("privileged", False) is False
+            image = container["image"]
+            assert image.startswith("${SITE_REGISTRY}/")
+            repository, digest = image.removeprefix("${SITE_REGISTRY}/").split("@", 1)
+            assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+            assert repository in approved
+            used.add(repository)
+    assert used == approved
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "decision-service",
+        "workflow-host",
+        "tool-gateway",
+        "connector-host",
+        "action-executor",
+        "boundary-gateway",
+        "telemetry-collector",
+        "local-data-external",
+        "tier-a-tests",
+    ],
+)
+def test_azure_local_admission_allows_shared_workload_configuration(
+    kustomize: str, unit: str
+) -> None:
+    site = "azure-local-test" if unit == "tier-a-tests" else "azure-local"
+    resources = [
+        *render(kustomize, PLATFORM / "sites" / site / "infrastructure"),
+        *render(kustomize, PLATFORM / "sites" / site / "policies"),
+    ]
+    namespace_name = "local-data" if unit == "local-data-external" else unit
+    namespace = next(
+        item
+        for item in by_kind(resources, "Namespace")
+        if item["metadata"]["name"] == namespace_name
+    )
+    labels = namespace["metadata"]["labels"]
+    approved = {
+        namespace_name,
+        *namespace["metadata"].get("annotations", {}).get("critical-path/images", "").split(","),
+    }
+    policies = {item["metadata"]["name"]: item for item in by_kind(resources, "ValidatingPolicy")}
+    assert (
+        "critical-path/images"
+        in policies["restrict-unit-images"]["spec"]["validations"][0]["expression"]
+    )
+    assert (
+        "automountServiceAccountToken == false"
+        in (policies["restrict-pod-privileges"]["spec"]["validations"][0]["expression"])
+    )
+    assert labels["app.kubernetes.io/part-of"] == "critical-path"
+    assert labels["critical-path/unit"] == namespace_name
+    workloads = [
+        item
+        for item in render(kustomize, ROOT / "deploy/overlays/cloud" / unit)
+        if item["kind"] in {"Deployment", "Job"}
+    ]
+    assert workloads
+    for workload in workloads:
+        pod_spec = workload["spec"]["template"]["spec"]
+        assert pod_spec["automountServiceAccountToken"] is False
+        assert not any(
+            pod_spec.get(field, False) for field in ("hostNetwork", "hostPID", "hostIPC")
+        )
+        assert not any("hostPath" in volume for volume in pod_spec.get("volumes", []))
+        for group in ("containers", "initContainers", "ephemeralContainers"):
+            for container in pod_spec.get(group, []):
+                assert container.get("securityContext", {}).get("privileged", False) is False
+                image = container["image"]
+                assert image.startswith("${SITE_REGISTRY}/")
+                repository, _, digest = image.removeprefix("${SITE_REGISTRY}/").partition("@")
+                assert repository in approved
+                if digest:
+                    assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
