@@ -341,8 +341,14 @@ JSON
   *"get cronjob tier-a-committer-provisioning"*)
     printf '%s\\n' '{"spec":{"jobTemplate":{"spec":{"template":{"metadata":{},"spec":{}}}}}}'
     ;;
+  *"get pods"*" -o json")
+    cat "${K3S_PODS_FILE:-/nonexistent}" 2>/dev/null || printf '%s\\n' '{"items":[]}'
+    ;;
   *"get pods"*)
     printf '%s' fake-pod
+    ;;
+  *"get events"*)
+    cat "${K3S_EVENTS_FILE:-/nonexistent}" 2>/dev/null || printf '%s\\n' '{"items":[]}'
     ;;
   *"apply -f -"*)
     cat >/dev/null
@@ -384,6 +390,7 @@ def _run_script(
     capture: Path,
     *arguments: str,
     fail_wait: bool = False,
+    pod_files: tuple[Path, Path] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     kubeconfig = directory / "runner.kubeconfig"
     kubeconfig.write_text("test\n", encoding="utf-8")
@@ -398,6 +405,9 @@ def _run_script(
         "CP_KUBECONFIG": str(kubeconfig),
         "CP_WORK_DIR": str(directory / "work"),
     }
+    if pod_files is not None:
+        environment["K3S_PODS_FILE"] = str(pod_files[0])
+        environment["K3S_EVENTS_FILE"] = str(pod_files[1])
     return subprocess.run(  # noqa: S603, S607
         ["bash", str(SCRIPT), *arguments],  # noqa: S607
         check=False,
@@ -521,6 +531,65 @@ def test_sample_commit_script_cleans_a_failed_job() -> None:
         assert not list((directory / "work").iterdir())
 
 
+def test_sample_commit_script_reports_the_pod_state_of_a_failed_job() -> None:
+    pod_name = "sample-commit-t1a2b3c-prepare-x1"
+    completed = {"terminated": {"reason": "Completed", "exitCode": 0}}
+    initializing = {"waiting": {"reason": "PodInitializing", "message": "secret-canary"}}
+    pod = {
+        "metadata": {"name": pod_name, "creationTimestamp": "2026-12-06T10:00:00Z"},
+        "status": {
+            "phase": "Pending",
+            "initContainerStatuses": [
+                {"name": "committer-token", "state": completed},
+                {"name": "trust-bundle", "state": initializing},
+            ],
+            "containerStatuses": [{"name": "sample-commit", "state": initializing}],
+        },
+    }
+    events = [
+        {"type": "Warning", "reason": "FailedMount", "involvedObject": {"name": pod_name}},
+        {"type": "Warning", "reason": "BackOff", "involvedObject": {"name": "other-pod"}},
+        {"type": "Normal", "reason": "Scheduled", "involvedObject": {"name": pod_name}},
+        {
+            "type": "Warning",
+            "reason": "DeadlineExceeded",
+            "message": "secret-canary",
+            "involvedObject": {"name": "sample-commit-t1a2b3c-prepare"},
+        },
+    ]
+    with TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        binary_directory, log, capture = _fake_k3s(directory)
+        pods_file = directory / "pods.json"
+        pods_file.write_text(json.dumps({"items": [pod]}), encoding="utf-8")
+        events_file = directory / "events.json"
+        events_file.write_text(json.dumps({"items": events}), encoding="utf-8")
+        result = _run_script(
+            directory,
+            binary_directory,
+            log,
+            capture,
+            "prepare",
+            "t1a2b3c",
+            fail_wait=True,
+            pod_files=(pods_file, events_file),
+        )
+        assert result.returncode != 0
+        output = json.loads(result.stdout)
+        assert output["job"] == "failed"
+        assert output["pod"] == (
+            "Pending committer-token:terminated:Completed:0 trust-bundle:waiting:PodInitializing "
+            "sample-commit:waiting:PodInitializing events:DeadlineExceeded:FailedMount"
+        )
+        assert "secret-canary" not in result.stdout
+        assert not list((directory / "work").iterdir())
+
+        no_pod = _run_script(
+            directory, binary_directory, log, capture, "prepare", "t1a2b3c", fail_wait=True
+        )
+        assert json.loads(no_pod.stdout)["pod"] == "no-pod"
+
+
 def test_failed_login_reports_the_provisioning_diagnostic_only() -> None:
     source = (ROOT / "scripts/tier-a/sample_commit.sh").read_text(encoding="utf-8")
     function = source.split("provisioning_result() {", 1)[1].split("\n}\n", 1)[0]
@@ -547,3 +616,4 @@ provisioning_result local-data tier-a-committer-provisioning-t1a2b3c
     }
     assert "secret-canary" not in result.stdout
     assert 'runner_line="$(provisioning_result local-data "$job_name")"' in source
+    assert 'pod_state="$(job_pod_state local-data "$job_name")"' in source

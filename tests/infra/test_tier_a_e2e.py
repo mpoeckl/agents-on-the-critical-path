@@ -392,6 +392,9 @@ site_node_result_ok 'not json secret-canary' '.job == "complete"' || echo third-
 login='{{"action":"login","job":"failed","result":{{"outcome":"failed",'
 login+='"code":"refused:principal-role","step":"role","error":"ProgrammingError","sql":"15151"}}}}'
 site_node_result_ok "$login" '.job == "complete"' || echo fourth-refused
+pod='{{"action":"prepare","job":"failed","result":null,'
+pod+='"pod":"Pending trust-bundle:waiting:PodInitializing events:FailedMount"}}'
+site_node_result_ok "$pod" '.job == "complete"' || echo fifth-refused
 """
     result = subprocess.run(
         ["bash", "-c", script],
@@ -410,6 +413,11 @@ site_node_result_ok "$login" '.job == "complete"' || echo fourth-refused
         "ProgrammingError, 15151" in result.stdout
     )
     assert "fourth-refused" in result.stdout
+    assert (
+        "Node tool result: prepare, failed, -, -, Pending trust-bundle:waiting:PodInitializing "
+        "events:FailedMount" in result.stdout
+    )
+    assert "fifth-refused" in result.stdout
     assert "secret-canary" not in result.stdout
     source = AZURE_SCRIPT.read_text(encoding="utf-8")
     for action in ("create)", "login", "prepare", "start", "commit"):
