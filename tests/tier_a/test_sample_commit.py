@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -136,6 +137,29 @@ def test_prepare_is_unchanged_when_the_documented_fields_match(tmp_path: Path) -
     )
     assert result["outcome"] == "unchanged"
     assert not connection.committed
+
+
+def test_prepared_record_is_confirmed_at_the_start_of_the_current_day() -> None:
+    fields = sample_commit._prepared_fields()
+    confirmed = datetime.fromisoformat(fields["asOf"])
+    now = datetime.now(UTC)
+    assert confirmed.utcoffset() == timedelta(0)
+    assert (confirmed.hour, confirmed.minute, confirmed.second) == (0, 0, 0)
+    # hello-limits assesses a sample record confirmed at most 30 days earlier.
+    assert timedelta(0) <= now - confirmed < timedelta(days=1, minutes=5)
+
+
+def test_prepare_refreshes_a_record_confirmed_on_an_earlier_day(tmp_path: Path) -> None:
+    environment = _environment(tmp_path)
+    expected = sample_commit._prepared_fields()
+    connection = FakeConnection(
+        {"plannedEffort": 5, **expected, "asOf": "2026-01-01T00:00:00+00:00"}
+    )
+    result = sample_commit.run(
+        "prepare", environment=environment, connection_factory=lambda *_args, **_kwargs: connection
+    )
+    assert result["outcome"] == "prepared"
+    assert connection.committed
 
 
 def test_commit_reads_handoff_and_never_prints_its_values(

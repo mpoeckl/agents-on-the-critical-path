@@ -85,8 +85,10 @@ The suspended `sample-commit` CronJob is used as a template for an individual Jo
 Its runner loads this document's `commit_sample_change` function and commits using
 the test login, not a workload identity. It refuses to run unless
 `DEPLOYMENT_ENVIRONMENT` is exactly `tier-a`. The `prepare` mode sets the sample
-record's `reporters` from the partner partitions and its documented `options` and
-`asOf` fields, without creating a hand-off. It leaves the record unchanged when
+record's `reporters` from the partner partitions, its documented `options`, and
+`asOf` to the start of the current UTC day, without creating a hand-off;
+`hello-limits` assesses a record confirmed at most 30 days earlier, so a fixed
+date would leave every option not assessed. It leaves the record unchanged when
 those fields already match. The `commit` mode reads the approved hand-off and
 commits its changes with the hand-off ID.
 

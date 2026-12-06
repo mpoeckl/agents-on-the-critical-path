@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -71,6 +72,16 @@ def _load_commit_sample() -> Callable[..., str]:
     return module.commit_sample_change
 
 
+def _confirmed_today() -> str:
+    """Return the start of the current UTC day as the record's confirmation time.
+
+    `hello-limits` assesses a sample record only while its `asOf` is at most 30 days old, so
+    a fixed date would leave every option not assessed once that time has passed.
+    """
+    today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return today.isoformat()
+
+
 def _prepared_fields() -> dict[str, Any]:
     source = yaml.safe_load(_repository_file("config/exchange/partners.yaml").read_text())
     partners = source.get("partners") if isinstance(source, dict) else None
@@ -85,7 +96,7 @@ def _prepared_fields() -> dict[str, Any]:
             {"optionId": "OPT-1", "effortHours": 6},
             {"optionId": "OPT-2", "effortHours": 9},
         ],
-        "asOf": "2026-01-01T00:00:00+00:00",
+        "asOf": _confirmed_today(),
     }
 
 
