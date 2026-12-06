@@ -5,6 +5,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
 
 TIER_B_SITE_TEMP_DIR=""
+# shellcheck disable=SC2034
 TIER_B_SITE_PROXY_PID=""
 TIER_B_SITE_KEY_VAULT_NAME=""
 TIER_B_SITE_SQL_VM_NAME=""

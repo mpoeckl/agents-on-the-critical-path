@@ -693,12 +693,12 @@ tier_b_site_cleanup_import_disk() {
 }
 
 tier_b_site_start_proxy() {
-  local kubeconfig="$1" log="$2" pgid="" attempt
+  local kubeconfig="$1" log="$2" pgid=""
   setsid az connectedk8s proxy --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     --file "$kubeconfig" --only-show-errors >"$log" 2>&1 &
   TIER_B_SITE_PROXY_PID=$!
   export TIER_B_SITE_PROXY_PID
-  for attempt in {1..20}; do
+  for _ in {1..20}; do
     pgid="$(ps -o pgid= -p "$TIER_B_SITE_PROXY_PID" | tr -d '[:space:]' || true)"
     [ "$pgid" = "$TIER_B_SITE_PROXY_PID" ] && return 0
     kill -0 "$TIER_B_SITE_PROXY_PID" 2>/dev/null || break
