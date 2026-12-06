@@ -1,5 +1,41 @@
 #!/usr/bin/env bash
-# Subscription owner setup, read-only inspection and removal of the test environment.
+# Prepare or retire a test subscription. Run from the root of a repository clone in
+# Azure Cloud Shell (Bash), or a Linux or WSL shell.
+#
+# Prerequisites: subscription Owner, or Contributor together with User Access
+# Administrator or Role Based Access Control Administrator; directory read access
+# to service principals; az, jq and curl; and the GitHub CLI signed in with
+# repository administration rights, or use --skip-github.
+#
+# Setup registers the deployment providers, creates the resource group with project,
+# purpose and Azure Local and Kubernetes runtime service principal object ID tags,
+# and creates a user-assigned managed identity. It trusts two GitHub Actions
+# federated credentials for main only: one subject uses names, the other immutable
+# owner and repository IDs, because GitHub can issue either form. It assigns
+# Contributor and Role Based Access Control Administrator on the group, with a
+# condition preventing assignment or removal of Owner, User Access Administrator
+# and Role Based Access Control Administrator, and Reader on the subscription.
+# It sets five repository variables and, if both webhook options are supplied,
+# the optional supervisor webhook secrets. --skip-github prints the variables.
+# A second setup run changes nothing when the existing setup is correct.
+#
+# --check changes nothing and reports the setup and capabilities. --remove previews
+# removal; --remove --yes removes the identity's role assignments and resource
+# group after deployments have been removed. --force also permits other resources
+# in that group to be deleted. Removal never changes GitHub and lists soft-deleted
+# resources and purge commands without purging them.
+# Every mode reports capabilities; the table never requests quota.
+#
+#   bash scripts/bootstrap-test-subscription.sh --subscription <id>
+#   bash scripts/bootstrap-test-subscription.sh --subscription <id> --check
+#   bash scripts/bootstrap-test-subscription.sh --subscription <id> --remove --yes
+#
+# Exit 0 on success (setup may report capability gaps, and removal may be a
+# preview); exit 1 on an error, a refused removal, or gaps in --check.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+  echo "Bash 4 or newer is required. Run this script in Azure Cloud Shell, Linux or WSL." >&2
+  exit 1
+fi
 set -euo pipefail
 
 SUBSCRIPTION=""
@@ -19,6 +55,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 usage() {
   echo "Usage: $0 --subscription <id> [--location <region>] [--resource-group <name>] [--repo <owner/repo>] [--webhook-url <url> --webhook-secret <secret>] [--skip-github] [--check | --remove [--yes] [--force]]"
+  echo "Default: set up the subscription. --check: inspect without changes. --remove: preview removal; add --yes to remove."
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -75,6 +112,9 @@ OWNER_NAME=${REPO%%/*}
 REPO_NAME=${REPO#*/}
 
 # Keep this literal loop as the source for scripts/azure-ops.d/providers.sh.
+# Microsoft.Web supports outbound virtual network integration of API Management.
+# Microsoft.SqlVirtualMachine supports the fidelity site profile.
+# Microsoft.KubernetesRuntime supports the AKS on Azure Local load balancer extension.
 providers=()
 for ns in Microsoft.ManagedIdentity Microsoft.Network Microsoft.Compute Microsoft.Storage \
   Microsoft.KeyVault Microsoft.ContainerRegistry Microsoft.ServiceBus Microsoft.Sql \
@@ -95,10 +135,25 @@ report() {
 }
 
 preflight() {
-  local user assignments
-  user=$(jq -er '.user.name | select(type == "string" and length > 0)' <<<"$account") || return 1
-  assignments=$(az role assignment list --assignee "$user" --include-groups \
-    --include-inherited --scope "$SUB_ID" --subscription "$SUBSCRIPTION" -o json) || return 1
+  local principal type app_id assignments
+  type=$(jq -r '.user.type // ""' <<<"$account")
+  case "$type" in
+    user) principal=$(az ad signed-in-user show --query id -o tsv) || principal="" ;;
+    servicePrincipal)
+      app_id=$(jq -r '.user.name // ""' <<<"$account")
+      principal=$(az ad sp show --id "$app_id" --query id -o tsv) || principal="" ;;
+    *) principal="" ;;
+  esac
+  if [[ ! "$principal" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    echo "Could not read the signed-in principal object ID." >&2; return 1
+  fi
+  assignments=$(az role assignment list --assignee "$principal" --include-groups \
+    --include-inherited --scope "$SUB_ID" --subscription "$SUBSCRIPTION" -o json) || {
+    echo "Could not read subscription role assignments for the signed-in principal." >&2; return 1
+  }
+  if ! jq -e 'type == "array"' <<<"$assignments" >/dev/null 2>&1; then
+    echo "Could not read subscription role assignments for the signed-in principal." >&2; return 1
+  fi
   if ! jq -e --arg scope "${SUB_ID,,}" '
     [.[] | select((.condition // "") == "")
       | select(((.scope // "") | ascii_downcase) as $s |
@@ -116,9 +171,15 @@ preflight() {
 
 get_repo_subjects() {
   local repo_json repo_id owner_id
-  repo_json=$(curl --silent --show-error --fail "https://api.github.com/repos/${REPO}") || return 1
-  repo_id=$(jq -er '.id | select(type == "number" and . > 0)' <<<"$repo_json") || return 1
-  owner_id=$(jq -er '.owner.id | select(type == "number" and . > 0)' <<<"$repo_json") || return 1
+  if github_available; then
+    repo_json=$(gh api "repos/$REPO") || repo_json=""
+  else
+    repo_json=$(curl --silent --show-error --fail "https://api.github.com/repos/${REPO}") || repo_json=""
+  fi
+  if ! repo_id=$(jq -er '.id | select(type == "number" and . > 0)' <<<"$repo_json" 2>/dev/null) ||
+     ! owner_id=$(jq -er '.owner.id | select(type == "number" and . > 0)' <<<"$repo_json" 2>/dev/null); then
+    echo "Could not read repository IDs for $REPO. Sign in to the GitHub CLI and retry." >&2; return 1
+  fi
   SUBJECT_MAIN="repo:${REPO}:ref:refs/heads/main"
   SUBJECT_IDS="repo:${OWNER_NAME}@${owner_id}/${REPO_NAME}@${repo_id}:ref:refs/heads/main"
 }
@@ -142,7 +203,8 @@ object_id() {
     fi
     [ "$attempt" -eq 6 ] || sleep "${BOOTSTRAP_RETRY_SECONDS:-20}"
   done
-  echo "Service principal $app_id was not found or cannot be read." >&2; return 1
+  echo "Service principal $app_id was not found or cannot be read. Provider registration may not have created it yet; run the script again in a few minutes. The signed-in account may lack directory read access to service principals; external guest accounts often cannot read them, so use an account with directory read access." >&2
+  return 1
 }
 
 credential_correct() {
@@ -175,7 +237,7 @@ capability() {
 }
 
 capabilities() {
-  local build node host local_location model version sku capacity skus usage data size count row family cores restricted
+  local build node host local_location model version sku capacity skus usage data size count row family cores restricted zones
   local models model_usage local_provider total=0 families='{}' current need limit free complete=1 advice=""
   printf '\n| Capability | Needed | Available | Result |\n| --- | --- | --- | --- |\n'
   if ! build=$(parameter infra/platform/test.bicepparam buildMachineSize) ||
@@ -194,16 +256,23 @@ capabilities() {
     row=$(jq -r --arg size "$size" '
       [.[] | select((.name | ascii_downcase) == ($size | ascii_downcase))
        | [(.family // ""), ([.capabilities[]? | select(.name == "vCPUs") | .value][0] // ""),
-          (if (.restrictions // [] | length) > 0 then "restricted" else "offered" end)] | @tsv][0] // empty
+          ([.restrictions[]? | select((.type // "" | ascii_downcase) == "location") | .reasonCode // "unknown"] | join(", ")),
+          ([.restrictions[]? | select((.type // "" | ascii_downcase) == "zone") |
+            (.restrictionInfo.zones // .values // [])[]] | unique | join(", "))] | @json][0] // empty
     ' <<<"$skus" 2>/dev/null) || row=""
-    IFS=$'\t' read -r family cores restricted <<<"$row"
+    family=$(jq -r '.[0] // ""' <<<"${row:-null}")
+    cores=$(jq -r '.[1] // ""' <<<"${row:-null}")
+    restricted=$(jq -r '.[2] // ""' <<<"${row:-null}")
+    zones=$(jq -r '.[3] // ""' <<<"${row:-null}")
     if [ -z "$family" ] || [[ ! "$cores" =~ ^[0-9]+$ ]] || [ "$cores" -eq 0 ]; then
       capability "VM $size in $LOCATION" "$count instances" "${restricted:-unknown}" unavailable
       complete=0
       continue
     fi
-    if [ "$restricted" = restricted ]; then
-      capability "VM $size in $LOCATION ($family)" "$count instances" "$cores vCPUs each; restricted" restricted
+    if [ -n "$restricted" ]; then
+      capability "VM $size in $LOCATION ($family)" "$count instances" "$cores vCPUs each; location restriction: $restricted" restricted
+    elif [ -n "$zones" ]; then
+      capability "VM $size in $LOCATION ($family)" "$count instances" "$cores vCPUs each; excluded zones: $zones" OK
     else capability "VM $size in $LOCATION ($family)" "$count instances" "$cores vCPUs each" OK; fi
     need=$((cores * count)); total=$((total + need))
     families=$(jq -cn --argjson f "$families" --arg family "${family,,}" --argjson n "$need" '$f + {($family): (($f[$family] // 0) + $n)}')

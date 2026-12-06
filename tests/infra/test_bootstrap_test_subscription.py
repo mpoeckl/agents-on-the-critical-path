@@ -137,10 +137,17 @@ local_id = "11111111-2222-4333-8444-555555555555"
 runtime_id = "66666666-7777-4888-9999-aaaaaaaaaaaa"
 
 if command == "curl":
+    if state.get("repo_read_fails"):
+        sys.exit(1)
     emit({"id": 456, "owner": {"id": 123}})
     sys.exit(0)
 if command == "gh":
     if args[:2] == ["auth", "status"]:
+        sys.exit(1 if state.get("gh_signed_out") else 0)
+    if args[:1] == ["api"]:
+        if state.get("repo_read_fails"):
+            sys.exit(1)
+        emit({"id": 456, "owner": {"id": 123}})
         sys.exit(0)
     if args[:2] == ["variable", "set"]:
         state.setdefault("variables", {})[args[2]] = option("--body")
@@ -168,7 +175,8 @@ if args[:2] == ["vm", "list-skus"]:
         sizes = {option("--size"): sizes[option("--size")]}
     emit([{"name": size, "family": family, "resourceType": "virtualMachines",
            "capabilities": [{"name": "vCPUs", "value": str(cores)}],
-           "restrictions": []} for size, (family, cores) in sizes.items()])
+           "restrictions": state.get("restrictions", [])}
+          for size, (family, cores) in sizes.items()])
     sys.exit(0)
 if args[:2] == ["vm", "list-usage"]:
     emit([
@@ -193,12 +201,21 @@ if args[:2] == ["account", "show"]:
         emit(tenant)
     else:
         emit({"id": "test-subscription", "tenantId": tenant,
-              "user": {"name": "owner@example.test"}})
+              "user": {"name": state.get("sign_in_name", "owner@example.test"),
+                       "type": state.get("principal_type", "user")}})
+elif args[:3] == ["ad", "signed-in-user", "show"] or args[:3] == ["ad", "sp", "show"]:
+    if state.get("principal_read_fails"):
+        sys.exit(1)
+    emit("dddddddd-dddd-4ddd-8ddd-dddddddddddd")
 elif args[:3] == ["role", "assignment", "list"]:
     if "--all" in args and "--scope" in args:
         print("--all and --scope cannot be used together", file=sys.stderr)
         sys.exit(2)
     if option("--assignee"):
+        if state.get("assignment_read_fails"):
+            sys.exit(1)
+        if option("--assignee") != "dddddddd-dddd-4ddd-8ddd-dddddddddddd":
+            sys.exit(1)
         emit([{"roleDefinitionName": "Owner", "scope": "/subscriptions/test-subscription"}]
              if state.get("owner", True) else [])
     else:
@@ -253,6 +270,8 @@ elif args[:2] == ["group", "delete"]:
     state["identity"] = False
     save()
 elif args[:3] == ["ad", "sp", "list"]:
+    if state.get("service_principal_missing"):
+        sys.exit(1)
     emit(local_id if "1412d89f" in option("--filter") else runtime_id)
 elif args[:2] == ["identity", "show"]:
     if state.get("identity_read_fails"):
@@ -442,6 +461,110 @@ def test_skip_github_prints_variables_without_calling_gh(environment: dict[str, 
     ):
         assert name in result.stdout
     assert not _calls(environment, "gh")
+    assert _calls(environment, "curl")
+
+
+@pytest.mark.parametrize("principal_type", ["user", "servicePrincipal"])
+def test_preflight_resolves_principal_object_id(
+    environment: dict[str, str], principal_type: str
+) -> None:
+    _update_state(environment, principal_type=principal_type, sign_in_name="external@example.test")
+    result = _run(environment)
+    assert result.returncode == 0, _output(result)
+    calls = _calls(environment, "az")
+    if principal_type == "user":
+        assert any(call[:3] == ["ad", "signed-in-user", "show"] for call in calls)
+    else:
+        assert any(
+            call[:3] == ["ad", "sp", "show"]
+            and call[call.index("--id") + 1] == "external@example.test"
+            for call in calls
+        )
+    assignment = next(call for call in calls if "--assignee" in call)
+    assert assignment[assignment.index("--assignee") + 1] == "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    assert "--include-groups" in assignment
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("principal_read_fails", "principal object ID"),
+        ("assignment_read_fails", "role assignments"),
+    ],
+)
+def test_preflight_read_failure_stops_before_changes(
+    environment: dict[str, str], failure: str, message: str
+) -> None:
+    _update_state(environment, **{failure: True})
+    result = _run(environment)
+    assert result.returncode != 0
+    assert message in _output(result)
+    assert not _mutations(_calls(environment, "az"))
+    assert not _calls(environment, "gh")
+
+
+def test_repository_ids_use_authenticated_github(environment: dict[str, str]) -> None:
+    result = _run(environment)
+    assert result.returncode == 0, _output(result)
+    assert ["api", f"repos/{REPO}"] in _calls(environment, "gh")
+    assert not _calls(environment, "curl")
+
+
+def test_repository_ids_use_curl_when_signed_out(environment: dict[str, str]) -> None:
+    _update_state(environment, gh_signed_out=True)
+    result = _run(environment, "--check")
+    assert result.returncode == 1
+    assert _calls(environment, "curl")
+    assert not any(call[:1] == ["api"] for call in _calls(environment, "gh"))
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_repository_read_failure_explains_how_to_retry(
+    environment: dict[str, str], skip: bool
+) -> None:
+    _update_state(environment, repo_read_fails=True)
+    result = _run(environment, *(["--skip-github"] if skip else []))
+    assert result.returncode != 0
+    assert REPO in _output(result)
+    assert "Sign in to the GitHub CLI" in _output(result)
+    assert not _mutations(_calls(environment, "az"))
+    if skip:
+        assert not _calls(environment, "gh")
+
+
+def test_missing_service_principal_explains_likely_causes(environment: dict[str, str]) -> None:
+    _update_state(environment, service_principal_missing=True)
+    result = _run(environment)
+    assert result.returncode != 0
+    assert "Provider registration" in _output(result)
+    assert "few minutes" in _output(result)
+    assert "directory read access" in _output(result)
+    assert "external guest" in _output(result)
+
+
+@pytest.mark.parametrize(
+    ("restriction", "expected", "status"),
+    [
+        (
+            {"type": "Location", "reasonCode": "NotAvailableForSubscription"},
+            "NotAvailableForSubscription",
+            1,
+        ),
+        ({"type": "Zone", "restrictionInfo": {"zones": ["1", "3"]}}, "excluded zones: 1, 3", 0),
+    ],
+)
+def test_vm_restrictions(
+    environment: dict[str, str], restriction: dict[str, object], expected: str, status: int
+) -> None:
+    result = _run(environment)
+    assert result.returncode == 0, _output(result)
+    _update_state(environment, restrictions=[restriction])
+    result = _run(environment, "--check")
+    assert result.returncode == status, _output(result)
+    rows = [line for line in result.stdout.splitlines() if line.startswith("| VM ")]
+    assert len(rows) == 3
+    assert all(expected in row for row in rows)
+    assert all(("| OK |" in row) == (status == 0) for row in rows)
 
 
 def test_vm_family_quota_gap_reports_needed_and_available(environment: dict[str, str]) -> None:
@@ -449,7 +572,7 @@ def test_vm_family_quota_gap_reports_needed_and_available(environment: dict[str,
     result = _run(environment, "--check")
     output = _output(result)
     assert result.returncode == 1
-    row = next(line for line in output.splitlines() if "standarddsv6family" in line.lower())
+    row = next(line for line in output.splitlines() if "| quota standarddsv6family" in line.lower())
     assert "20" in row
     assert "12" in row
 
