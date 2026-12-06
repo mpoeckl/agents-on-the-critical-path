@@ -491,11 +491,13 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     assert "https://prometheus.monitor.azure.com" in tokens
 
 
-def test_scans_use_only_workspace_tables(tmp_path: Path) -> None:
+@pytest.mark.parametrize("include_controls", [True, False])
+def test_scans_use_only_workspace_tables(tmp_path: Path, include_controls: bool) -> None:
     environment = _environment(tmp_path)
-    environment["WORKSPACE_TABLES"] = json.dumps(
-        ["otelspans", "OTELLOGS", "otelevents", "APPTRACES", "UnrelatedTable"]
-    )
+    tables = ["otelevents", "APPTRACES", "UnrelatedTable"]
+    if include_controls:
+        tables += ["otelspans", "OTELLOGS"]
+    environment["WORKSPACE_TABLES"] = json.dumps(tables)
     result = _run(environment, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     queries = json.loads(Path(environment["AZ_STATE"]).read_text())["workspace_queries"]
@@ -512,6 +514,18 @@ def test_scans_use_only_workspace_tables(tmp_path: Path) -> None:
     assert "OTelResources" in line
     assert "UnrelatedTable" not in result.stdout + result.stderr
     assert "APPTRACES" not in line
+    commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert any(
+        args[:3] == ["rest", "--method", "get"]
+        and args[args.index("--url") + 1]
+        == (
+            "https://management.azure.com/subscriptions/sub/resourceGroups/rg/"
+            "providers/Microsoft.OperationalInsights/workspaces/logs/"
+            "tables?api-version=2022-10-01"
+        )
+        for args in commands
+        if "--url" in args
+    )
 
 
 def test_workspace_table_list_failure_stops_before_scans(tmp_path: Path) -> None:
