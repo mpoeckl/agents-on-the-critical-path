@@ -177,11 +177,18 @@ def _full_environment(
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 args = sys.argv[1:]
 with Path(os.environ["AZ_LOG"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
+if "get --raw=/readyz" in " ".join(args):
+    ready = Path(os.environ["FAKE_PROXY_READY"])
+    deadline = time.monotonic() + 60
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    raise SystemExit(0 if ready.exists() else 1)
 state_file = Path(os.environ["FAKE_STATE"])
 state = json.loads(state_file.read_text())
 def save():
@@ -189,9 +196,7 @@ def save():
 def emit(value):
     print(value if isinstance(value, str) else json.dumps(value))
 
-if "get --raw=/readyz" in " ".join(args):
-    pass
-elif "get cronjob tier-a-e2e" in " ".join(args):
+if "get cronjob tier-a-e2e" in " ".join(args):
     emit({"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[
         {"name":"e2e","env":[
             {"name":"SITE_TEST_RUN","value":""},
@@ -392,11 +397,13 @@ elif args[:2] == ["connectedk8s", "proxy"]:
     state["proxy_started"] = True
     save()
     def stop(signum, frame):
+        Path(os.environ["FAKE_PROXY_READY"]).unlink(missing_ok=True)
         state.update(json.loads(state_file.read_text()))
         state["proxy_stopped"] = True
         save()
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
+    Path(os.environ["FAKE_PROXY_READY"]).touch()
     while True: time.sleep(1)
 elif args[:2] == ["vm", "get-instance-view"]:
     emit("PowerState/running" if state["build_running"] else "PowerState/deallocated")
@@ -442,6 +449,7 @@ else:
             "CP_KUBECONFIG": str(kubeconfig),
             "CP_WORK_DIR": str(tmp_path / "work"),
             "FAKE_STATE": str(state_file),
+            "FAKE_PROXY_READY": str(tmp_path / "proxy-ready"),
             "FAKE_MOUNTED_KEY": str(tmp_path / "mounted-key"),
             "CP_KEY_WAIT_SECONDS": "180",
             "CP_KEY_POLL_SECONDS": "0.1",

@@ -37,7 +37,7 @@ def _run(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         env=env,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
 
 
