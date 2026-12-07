@@ -268,7 +268,17 @@ elif "create -f" in " ".join(args):
         state["test_run"] = job["metadata"]["labels"]["critical-path/test-run"]
         save()
 elif "create secret generic" in " ".join(args):
+    if "tier-a-user-token-keys" in args:
+        jwks_arg = next(arg for arg in args if arg.startswith("--from-file=jwks.json="))
+        jwks = json.loads(Path(jwks_arg.split("=", 2)[2]).read_text())
+        state["mounted_key"] = jwks["keys"][0]["kid"]
+        save()
     print("apiVersion: v1")
+elif "exec deploy/decision-service" in " ".join(args):
+    emit(state.get("mounted_key", "absent"))
+elif "delete secret tier-a-user-token-keys" in " ".join(args):
+    state.pop("mounted_key", None)
+    save()
 elif "label --local" in " ".join(args):
     sys.stdout.write(sys.stdin.read())
 elif "apply -f -" in " ".join(args):
@@ -454,6 +464,8 @@ def test_cleanup_after_submission_or_flow_failure(
         timeout=30,
     )
     assert result.returncode != 0
+    expected_step = "partner message submitted" if failure == "submission" else "proposal on site"
+    assert f"| {expected_step} | failed |" in result.stdout
     state = json.loads(state_file.read_text(encoding="utf-8"))
     assert state["updates"][0]["variables"]["tier-a-tests"]["SITE_TEST_RUN"].startswith("t")
     assert state["updates"][-1]["variables"] == {}
@@ -462,6 +474,7 @@ def test_cleanup_after_submission_or_flow_failure(
     assert state["build_running"] is False
     assert state["proxy_started"] is True
     assert state["proxy_stopped"] is True
+    assert "mounted_key" not in state
     assert "secret" not in result.stdout.lower()
     assert "PRIVATE KEY" not in result.stdout
     assert "sample-report" not in result.stdout
@@ -503,6 +516,12 @@ def test_success_prints_content_free_step_table(
     assert state["assignments"] == []
     assert state["build_running"] is False
     assert state["proxy_stopped"] is True
+    assert "mounted_key" not in state
+    commands = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
+    assert (
+        sum("exec" in command and "deploy/decision-service" in command for command in commands) >= 2
+    )
+    assert any("tier-a-user-token-keys" in command and "delete" in command for command in commands)
     assert "PRIVATE KEY" not in result.stdout
     assert "sample-report" not in result.stdout
 
