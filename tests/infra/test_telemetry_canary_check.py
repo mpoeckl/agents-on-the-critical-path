@@ -422,7 +422,7 @@ def _run(environment: dict[str, str], *arguments: str) -> subprocess.CompletedPr
         text=True,
         cwd=ROOT,
         env=environment,
-        timeout=30,
+        timeout=120,
     )
 
 

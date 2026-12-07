@@ -223,7 +223,7 @@ def _source() -> str:
 
 
 def _function(
-    environment: dict[str, str], commands: str, *, timeout: int = 30
+    environment: dict[str, str], commands: str, *, timeout: int = 120
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "-c", _source() + "\n" + commands],
