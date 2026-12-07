@@ -780,6 +780,34 @@ def test_accepted_azure_prometheus_label_passes(tmp_path: Path) -> None:
     assert "metric names and labels | 0 | Passed" in result.stdout
 
 
+@pytest.mark.parametrize("label", ["microsoft.amwresourceid", "MICROSOFT.APPRESOURCEID"])
+@pytest.mark.parametrize("groups", ["resourceGroups", "resourcegroups"])
+def test_ingestion_resource_id_labels_pass(label: str, groups: str) -> None:
+    resource_id = f"/subscriptions/sub/{groups}/rg/providers/Microsoft.Example/resource"
+    output = _run_scan(
+        "telemetry_metric_scan",
+        {"status": "success", "data": [{"__name__": "cp.count_total", label: resource_id}]},
+        ["cp.count_total"],
+    )
+    assert "metric names and labels\t0\tPassed" in output
+    assert "Metric finding" not in output
+
+
+@pytest.mark.parametrize("label", ["microsoft.amwresourceid", "MICROSOFT.APPRESOURCEID"])
+@pytest.mark.parametrize(
+    "value", ["distinctive_private_value", "/subscriptions//resourceGroups/rg", 42]
+)
+def test_ingestion_labels_with_invalid_values_are_findings(label: str, value: str | int) -> None:
+    output = _run_scan(
+        "telemetry_metric_scan",
+        {"status": "success", "data": [{"__name__": "cp.count_total", label: value}]},
+        ["cp.count_total"],
+    )
+    assert f"label {label} on cp.count_total | 1" in output
+    assert "metric names and labels\t1\tFailed" in output
+    assert str(value) not in output
+
+
 @pytest.mark.parametrize(
     "control_metric", ["cp.count", "cp.count_total", "cp_count", "cp_count_total"]
 )

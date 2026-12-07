@@ -515,6 +515,8 @@ telemetry_metric_scan() {
   # instance as Prometheus target labels:
   # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-opentelemetry-best-practices
   # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-metrics-overview
+  # Azure Monitor OTLP ingestion adds microsoft.amwresourceid and microsoft.appresourceid
+  # with the resource IDs of the destination workspace and Application Insights resource.
   names="$(telemetry_named_query "metric names" telemetry_prom_query "/api/v1/label/__name__/values?start=${TELEMETRY_START_EPOCH}&end=${TELEMETRY_NOW_EPOCH}")" || return 1
   jq -e '.status == "success" and (.data | type == "array")' <<<"$names" >/dev/null 2>&1 || {
     echo "metric names query: failed (InvalidResponse)" >&2
@@ -553,6 +555,11 @@ telemetry_metric_scan() {
         and all($series | keys[]; . as $label |
           $label == "__name__" or $label == "job" or $label == "instance" or
           $label == "le" or $label == "Microsoft.resourceid" or
+          ((["microsoft.amwresourceid", "microsoft.appresourceid"] |
+            index($label | ascii_downcase)) != null and
+            ($series[$label] | if type == "string" then
+              test("\\A/subscriptions/[^/]+/resource[Gg]roups/.+\\z")
+              else false end)) or
           ($allowed | index($label)) != null)
       )))
     ' <<<"$series" >/dev/null || outside=1
@@ -572,6 +579,11 @@ telemetry_metric_scan() {
         ($series | keys[] | . as $label |
           select($label != "__name__" and $label != "job" and $label != "instance" and
             $label != "le" and $label != "Microsoft.resourceid" and
+            ((["microsoft.amwresourceid", "microsoft.appresourceid"] |
+              index($label | ascii_downcase)) == null or
+              ($series[$label] | if type == "string" then
+                test("\\A/subscriptions/[^/]+/resource[Gg]roups/.+\\z") | not
+                else true end)) and
             ($allowed | index($label)) == null) |
           "label " + ($label | safe_name) + " on " + ($metric | safe_name))]
     ' <<<"$series")" || return 1
