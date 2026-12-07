@@ -571,12 +571,13 @@ telemetry_metric_scan() {
 }
 
 telemetry_field_scan() {
-  local query response scan
+  local query response scan details
   query="union withsource=SourceTable isfuzzy=true ${TELEMETRY_FIELD_TABLES}
 | where TimeGenerated >= datetime(${TELEMETRY_START})
 | project SourceTable, Row = pack_all()"
   response="$(telemetry_named_query "workspace scan" telemetry_workspace_query "$query")" || return 1
-  scan="$(CANARY_ALLOWLIST="$TELEMETRY_NAMES" python3 -c '
+  details="$(CANARY_ALLOWLIST="$TELEMETRY_NAMES" CANARY_TOKEN="$TELEMETRY_TOKEN" python3 -c '
+from collections import Counter
 import json
 import os
 import re
@@ -585,6 +586,17 @@ import sys
 allow = json.load(open(os.environ["CANARY_ALLOWLIST"], encoding="utf-8"))
 attributes = allow["attributes"]
 violations = 0
+findings = Counter()
+token = os.environ["CANARY_TOKEN"].lower()
+
+def safe_name(name):
+    if not isinstance(name, str):
+        return "<invalid name>"
+    if token and token in name.lower():
+        return "<canary>"
+    if re.fullmatch(r"[A-Za-z0-9_.:/@-]{1,64}", name) is None:
+        return "<invalid name>"
+    return name
 
 columns = {
     "OTelSpans": {
@@ -646,36 +658,53 @@ def permitted(name, value):
         )
     return False
 
-def inspect_attributes(value):
+def inspect_attributes(value, kind, found):
     global violations
     if not isinstance(value, dict):
         violations += 1
+        found.add("row shape")
         return
-    violations += sum(not permitted(name, item) for name, item in value.items())
+    for name, item in value.items():
+        if not permitted(name, item):
+            violations += 1
+            category = kind if name not in attributes else kind + " value"
+            found.add(category + " " + safe_name(name))
 
 def inspect_row(table_name, row):
     global violations
+    found = set()
     if table_name not in columns or not isinstance(row, dict):
         violations += 1
+        findings[("row shape", safe_name(table_name))] += 1
         return
-    violations += sum(name not in columns[table_name] for name in row)
-    for key in ("Attributes", "ResourceAttributes"):
+    for name in row:
+        if name not in columns[table_name]:
+            violations += 1
+            found.add("column " + safe_name(name))
+    for key, kind in (("Attributes", "attribute"), ("ResourceAttributes", "resource attribute")):
         if key in row:
-            inspect_attributes(row[key])
+            inspect_attributes(row[key], kind, found)
     if table_name == "OTelSpans":
         for key in ("Name", "OperationName", "SpanName"):
             if key in row and row[key] not in allow["span_names"]:
                 violations += 1
+                found.add("span name")
     elif table_name == "OTelEvents":
         if "Name" in row and row["Name"] not in allow["event_names"]:
             violations += 1
+            found.add("event name")
     elif table_name == "OTelLogs":
         if "Body" in row and row["Body"] not in allow["log_bodies"]:
             violations += 1
+            found.add("log body")
         if "EventName" in row and row["EventName"] not in allow["event_names"]:
             violations += 1
+            found.add("event name")
     if "StatusMessage" in row and row["StatusMessage"] not in (None, ""):
         violations += 1
+        found.add("status message")
+    for finding in found:
+        findings[(finding, table_name)] += 1
 
 try:
     result = json.load(sys.stdin)
@@ -683,16 +712,28 @@ try:
         result_columns = [column.get("name") for column in table.get("columns", [])]
         if result_columns != ["SourceTable", "Row"]:
             violations += 1
+            findings[("row shape", "<invalid name>")] += 1
         for row in table.get("rows", []):
             if not isinstance(row, list) or len(row) != 2:
                 violations += 1
+                findings[("row shape", "<invalid name>")] += 1
                 continue
             inspect_row(row[0], row[1])
     print(violations)
+    if violations:
+        print("Field outside allowlist | Table | Rows")
+        for (finding, table_name), count in sorted(
+            findings.items(), key=lambda item: (-item[1], item[0])
+        )[:30]:
+            print(f"{finding} | {table_name} | {count}")
 except Exception:
     print("-1")
  ' <<<"$response")" || return 1
+  scan="${details%%$'\n'*}"
   [[ "$scan" =~ ^[0-9]+$ ]] || return 1
+  if [ "$scan" -ne 0 ]; then
+    printf '%s\n' "${details#*$'\n'}"
+  fi
   telemetry_add_result "fields outside allowlist" "$scan" \
     "$([ "$scan" -eq 0 ] && echo Passed || echo Failed)"
 }
