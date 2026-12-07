@@ -563,7 +563,7 @@ telemetry_metric_scan() {
         if type != "string" then "<invalid name>"
         elif ($token | length) > 0 and
           (ascii_downcase | contains($token | ascii_downcase)) then "<canary>"
-        elif test("^[A-Za-z0-9_.:/@-]{1,64}$") then .
+        elif test("\\A[A-Za-z0-9_.:/@-]{1,64}\\z") then .
         else "<invalid name>" end;
       [.data[] | . as $series | $series.__name__ as $metric |
         (if ($allowed_metrics | index($metric)) == null then

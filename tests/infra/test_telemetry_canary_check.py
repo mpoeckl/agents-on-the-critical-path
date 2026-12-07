@@ -600,6 +600,153 @@ def test_unlisted_attributes_and_status_messages_fail(tmp_path: Path, invalid_fi
     assert "fields outside allowlist | 1 | Failed" in result.stdout
 
 
+def _run_scan(scan: str, response: dict, names: list[str] | None = None) -> str:
+    environment = os.environ | {
+        "SCAN_RESPONSE": json.dumps(response),
+        "SCAN_NAMES": json.dumps({"status": "success", "data": names or []}),
+    }
+    script = """
+        source "$1"
+        TELEMETRY_TOKEN="canary.exampletoken"
+        TELEMETRY_START="2026-01-01"
+        TELEMETRY_START_EPOCH=1
+        TELEMETRY_NOW_EPOCH=2
+        TELEMETRY_FIELD_TABLES=OTelSpans
+        telemetry_named_query() {
+            if [ "$1" = "metric names" ]; then
+                printf '%s' "$SCAN_NAMES"
+            else
+                printf '%s' "$SCAN_RESPONSE"
+            fi
+        }
+        "$2"
+        printf '%s' "$TELEMETRY_ROWS"
+    """
+    result = subprocess.run(  # noqa: S603
+        [BASH, "-c", script, "scan", str(COMMAND), scan],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env=environment,
+        timeout=30,
+        check=True,
+    )
+    return result.stdout + result.stderr
+
+
+def _field_response(rows: list) -> dict:
+    return {"tables": [{"columns": [{"name": "SourceTable"}, {"name": "Row"}], "rows": rows}]}
+
+
+def test_field_findings_name_keys_but_never_values() -> None:
+    marker = "distinctive_private_value"
+    row = {
+        "UnexpectedColumn": marker,
+        "Attributes": {
+            "unexpected.key": marker,
+            "cp.zone": marker,
+            "key.canary.exampletoken": marker,
+            "invalid key\n": marker,
+        },
+        "ResourceAttributes": {"unexpected.resource": marker, "cp.zone": marker},
+        "Name": marker,
+        "OperationName": marker,
+        "StatusMessage": marker,
+    }
+    logs = {"Body": marker, "EventName": marker}
+    output = _run_scan(
+        "telemetry_field_scan",
+        _field_response([["OTelSpans", row], ["OTelSpans", row], ["OTelLogs", logs]]),
+    )
+    for finding in (
+        "column UnexpectedColumn",
+        "attribute unexpected.key",
+        "resource attribute unexpected.resource",
+        "attribute value cp.zone",
+        "resource attribute value cp.zone",
+        "attribute <canary>",
+        "attribute <invalid name>",
+        "span name",
+        "status message",
+    ):
+        assert f"{finding} | OTelSpans | 2" in output
+    assert "log body | OTelLogs | 1" in output
+    assert "event name | OTelLogs | 1" in output
+    assert marker not in output
+    assert "canary.exampletoken" not in output
+    assert "invalid key" not in output
+    assert "fields outside allowlist\t22\tFailed" in output
+
+
+def test_field_findings_are_sorted_and_limited() -> None:
+    rows = [["OTelLogs", {f"extra{i:02}": "private" for i in range(35)}]]
+    rows.append(["OTelLogs", {"extra34": "private"}])
+    output = _run_scan("telemetry_field_scan", _field_response(rows))
+    lines = output.splitlines()
+    start = lines.index("Field outside allowlist | Table | Rows")
+    findings = lines[start + 1 : start + 31]
+    assert len(findings) == 30
+    assert findings[0] == "column extra34 | OTelLogs | 2"
+    assert all(line.startswith("column ") for line in findings)
+    assert "column extra29 | OTelLogs | 1" not in output
+    assert "private" not in output
+
+
+def test_metric_findings_name_metrics_and_labels_without_values() -> None:
+    marker = "distinctive_private_value"
+    metric = "unexpected.metric"
+    series = {
+        "__name__": metric,
+        "unexpected.label": marker,
+        "label.canary.exampletoken": marker,
+        "invalid label\n": marker,
+    }
+    output = _run_scan(
+        "telemetry_metric_scan",
+        {"status": "success", "data": [series, series]},
+        [metric],
+    )
+    assert "Metric finding | Count" in output
+    assert "metric unexpected.metric | 2" in output
+    assert "label unexpected.label on unexpected.metric | 2" in output
+    assert "label <canary> on unexpected.metric | 2" in output
+    assert "label <invalid name> on unexpected.metric | 2" in output
+    assert "metric names and labels\t1\tFailed" in output
+    assert marker not in output
+    assert "canary.exampletoken" not in output
+    assert "invalid label" not in output
+
+
+@pytest.mark.parametrize(
+    ("metric", "expected"),
+    [("metric.canary.exampletoken", "<canary>"), ("invalid metric", "<invalid name>")],
+)
+def test_metric_finding_sanitises_metric_names(metric: str, expected: str) -> None:
+    output = _run_scan(
+        "telemetry_metric_scan",
+        {"status": "success", "data": [{"__name__": metric, "extra": "private"}]},
+        [metric],
+    )
+    assert f"metric {expected} | 1" in output
+    assert f"label extra on {expected} | 1" in output
+    assert metric not in output
+    assert "private" not in output
+
+
+def test_metric_findings_are_limited() -> None:
+    series = {"__name__": "cp.count_total", **{f"label{i:02}": "private" for i in range(35)}}
+    output = _run_scan(
+        "telemetry_metric_scan",
+        {"status": "success", "data": [series]},
+        ["cp.count_total"],
+    )
+    lines = output.splitlines()
+    start = lines.index("Metric finding | Count")
+    assert len([line for line in lines[start + 1 :] if line.startswith("label ")]) == 30
+    assert "label label30 on cp.count_total" not in output
+    assert "private" not in output
+
+
 def test_accepted_azure_prometheus_label_passes(tmp_path: Path) -> None:
     result = _run(_environment(tmp_path), RUN)
     assert result.returncode == 0, result.stdout + result.stderr
