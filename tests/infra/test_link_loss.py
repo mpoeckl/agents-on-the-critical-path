@@ -336,6 +336,20 @@ printf '%s %s\\n' "$status" "$CALL_ERROR"
     assert list(tmp_path.iterdir()) == []
 
 
+def test_partner_vault_preflight_preserves_probe_status() -> None:
+    result = _function(
+        os.environ,
+        """
+partner_vault_probe() { CALL_ERROR=CLI-124; return 124; }
+status=0
+partner_vault_preflight || status=$?
+printf '%s %s\\n' "$status" "$CALL_ERROR"
+""",
+    )
+    assert result.returncode == 0
+    assert result.stdout == "124 CLI-124\n"
+
+
 @pytest.mark.parametrize(
     ("scenario", "label", "status", "code"),
     [

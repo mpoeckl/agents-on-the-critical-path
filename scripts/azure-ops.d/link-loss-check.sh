@@ -407,7 +407,7 @@ rule_set() {
     (( remaining > 0 )) || break
     local delay=$((remaining < 5 ? remaining : 5))
     cp_keep_signed_in
-    bounded_call "$((delay + 1))" sleep "$delay" || return 1
+    bounded_call "$((delay + 1))" sleep "$delay" || return $?
   done
   return 1
 }
@@ -826,7 +826,7 @@ partner_vault_preflight() {
     attempt=$((attempt + 1))
     remaining=$((deadline - SECONDS))
     NODE_TIMEOUT=$((remaining < 45 ? remaining : 45))
-    partner_vault_probe || return 1
+    partner_vault_probe || return $?
     status="$(jq -er 'select(type == "object" and (keys == ["status"])) |
       .status | select(. == "ready" or . == "rbac-forbidden" or . == "unavailable")' \
       <<<"$NODE_OUTPUT")" || return 1
@@ -836,7 +836,7 @@ partner_vault_preflight() {
     (( remaining > 0 && attempt < 8 )) || break
     local delay=$((remaining < 10 ? remaining : 10))
     cp_keep_signed_in
-    bounded_call "$((delay + 1))" sleep "$delay" || return 1
+    bounded_call "$((delay + 1))" sleep "$delay" || return $?
   done
   return 1
 }
