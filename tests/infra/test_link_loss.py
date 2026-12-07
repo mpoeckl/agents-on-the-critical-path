@@ -673,6 +673,35 @@ bounded_call 2 read_cleanup_parameters
     assert list(tmp_path.iterdir()) == []
 
 
+def test_bounded_sleeps_leave_a_margin() -> None:
+    source = COMMAND.read_text(encoding="utf-8")
+    assert re.search(r'bounded_call "\$\(\([a-z_]+ \+ 1\)\)" sleep', source) is None
+    result = _function(
+        os.environ,
+        """
+bounded_call() { echo "$*"; }
+bounded_sleep 10
+""",
+    )
+    assert result.stdout.strip() == "15 sleep 10"
+
+
+def test_bounded_sleep_started_late_in_a_second_completes(tmp_path: Path) -> None:
+    # SECONDS counts whole wall-clock seconds; a sleep that starts late in a second must not
+    # reach the limit of its bounded call.
+    result = _function(
+        os.environ | {"TMPDIR": str(tmp_path)},
+        """
+for attempt in 1 2 3; do
+  while (( 10#$(date +%N) < 950000000 )); do :; done
+  bounded_sleep 1 || exit "$?"
+done
+""",
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_default_release_artefact_overrides_are_valid_json() -> None:
     checked = 0
     for path in sorted((ROOT / "scripts/azure-ops.d").glob("*.sh")):
