@@ -681,7 +681,12 @@ def test_field_scan_ignores_empty_names_and_attribute_values(value: object) -> N
     rows = [
         [
             "OTelSpans",
-            {"Name": value, "OperationName": value, "Attributes": {"cp.zone": value}},
+            {
+                "Name": value,
+                "OperationName": value,
+                "EnrichedName": value,
+                "Attributes": {"cp.zone": value},
+            },
         ],
         ["OTelEvents", {"Name": value}],
         ["OTelLogs", {"Body": value, "EventName": value, "StatusMessage": value}],
@@ -760,7 +765,37 @@ def test_field_findings_name_keys_but_never_values() -> None:
     assert marker not in output
     assert "canary.exampletoken" not in output
     assert "invalid key" not in output
-    assert "fields outside allowlist\t22\tFailed" in output
+    assert "fields outside allowlist\t20\tFailed" in output
+
+
+@pytest.mark.parametrize("key", ["OperationName", "EnrichedName"])
+def test_field_scan_classifies_derived_names_without_values(key: str) -> None:
+    marker = "distinctive_private_value"
+    rows = [
+        ["OTelSpans", {"Name": "cp.operation", key: "cp.operation"}],
+        ["OTelSpans", {"Name": "cp.operation", key: "cp.tool.call"}],
+        ["OTelSpans", {"Name": "cp.operation", key: f"cp.operation {marker}"}],
+        ["OTelSpans", {"Name": "cp.operation", key: marker}],
+        ["OTelSpans", {"Name": marker, key: marker}],
+    ]
+    output = _run_scan("telemetry_field_scan", _field_response(rows))
+    assert f"derived name {key} extends Name | OTelSpans | 1" in output
+    assert f"derived name {key} other | OTelSpans | 1" in output
+    assert "span name | OTelSpans | 1" in output
+    assert "fields outside allowlist\t3\tFailed" in output
+    assert marker not in output
+
+
+@pytest.mark.parametrize("table", ["OTelSpans", "OTelLogs", "OTelEvents", "OTelResources"])
+def test_field_scan_checks_operation_name_in_each_table(table: str) -> None:
+    rows = [
+        [table, {"OperationName": "cp.operation"}],
+        [table, {"OperationName": "distinctive_private_value"}],
+    ]
+    output = _run_scan("telemetry_field_scan", _field_response(rows))
+    assert f"derived name OperationName other | {table} | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
+    assert "distinctive_private_value" not in output
 
 
 def test_field_findings_are_sorted_and_limited() -> None:
