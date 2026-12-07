@@ -25,6 +25,7 @@ COMMITTER_STARTED=false
 TOOLS_STARTED=false
 CONFIGURATION_STARTED=false
 CLEANUP_PARAMETERS=""
+CLEANUP_PARAMETER_DIR=""
 SITE_RELEASE_JSON=""
 NODE_TIMEOUT=1200
 NODE_PID=""
@@ -555,10 +556,20 @@ remove_roles() {
   return "$failed"
 }
 
-restore_configuration() {
-  local deadline=$((SECONDS + $1)) remaining
+restore_configuration() (
+  local deadline=$((SECONDS + $1)) remaining parameters=""
+  trap 'rm -f -- "$parameters"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ -n "$CLEANUP_PARAMETER_DIR" ]; then
+    TMPDIR="$CLEANUP_PARAMETER_DIR"
+    export TMPDIR
+  fi
+  parameters="$(mktemp)" || return 1
+  printf '%s\n' "$CLEANUP_PARAMETERS" >"$parameters" || return 1
   bounded_call "$1" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
-    --template-file infra/sites/cloud/main.bicep --parameters "$CLEANUP_PARAMETERS" \
+    --template-file infra/sites/cloud/main.bicep --parameters "@$parameters" \
     --action-on-unmanage deleteAll --deny-settings-mode none \
     --tags project=agents-on-the-critical-path layer=site "generation=$CP_GENERATION" \
     "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none || return 1
@@ -573,7 +584,7 @@ restore_configuration() {
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors || return 1
   jq -e 'type == "array" and all(.[]; (.name | type == "string") and .name != "release-tier-a-tests")' \
     <<<"$CALL_OUTPUT" >/dev/null
-}
+)
 
 cleanup_budget() {
   local maximum="$1" reserve="$2"
@@ -716,58 +727,8 @@ cleanup() {
   print_step_table
   [ -z "$RUN_ID" ] || echo "Run: $RUN_ID"
   if (( original_status >= 128 )); then status=$original_status; fi
+  [ -z "$CLEANUP_PARAMETER_DIR" ] || rm -rf -- "$CLEANUP_PARAMETER_DIR"
   exit "$status"
-}
-
-prepare_cleanup_parameters() {
-  local subscription tenant renderer
-  # The test parameter file describes the lean profile; refuse other site shapes.
-  [ "$(site_required_output "$SITE_STACK" "$RG_SITE" serverAddress)" = 10.44.0.4 ] || return 1
-  cp_stack_output "$SITE_STACK" "$RG_SITE" agentNodeNames |
-    jq -e 'type == "array" and length == 0' >/dev/null || return 1
-  [ "$CP_IDENTITY_MODE" = workload-identity ] || return 1
-  renderer="${CP_FIRST_BOOT_RENDERER:-infra/sites/cloud/first-boot/render.sh}"
-  [ -x "$renderer" ] || return 1
-  subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
-  tenant="$(az account show --query tenantId -o tsv --only-show-errors)" || return 1
-  CP_CUSTOM_DATA="$(env -i "PATH=$PATH" \
-    "SITE_RUN=$CP_RUN_ID" "SITE_CLUSTER_NAME=$(site_cluster_name)" \
-    "SITE_RESOURCE_GROUP=$RG_SITE" "SITE_LOCATION=$CP_LOCATION" \
-    "SITE_SUBSCRIPTION_ID=$subscription" "SITE_TENANT_ID=$tenant" \
-    "SITE_REGISTRY=$CP_REGISTRY_LOGIN_SERVER" "SITE_REGISTRY_TOKEN=$CP_PULL_TOKEN_NAME" \
-    "SITE_KEY_VAULT_NAME=$CP_KEY_VAULT_NAME" "SITE_REGISTRY_SECRET=registry-pull-password" \
-    "SITE_IDENTITY_MODE=$CP_IDENTITY_MODE" "SITE_EXCHANGE_CERTIFICATE_SECRET=" \
-    "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" \
-    "SITE_NODE_ROLE=server" "SITE_SERVER_ADDRESS=10.44.0.4" \
-    "SITE_NODE_SUBNET_PREFIX=10.44.0.0/24" "SITE_NODE_COUNT=1" \
-    "SITE_NODE_POOL_LABELS=critical-path/system=true,critical-path/app=true" \
-    "SITE_NODE_POOL_TAINTS=" "SITE_JOIN_SECRET=site-${CP_RUN_ID}-join" \
-    "SITE_EGRESS_PROXY=" "SITE_EGRESS_NO_PROXY=" \
-    "SITE_SQL_ENDPOINT=sql.local-data.svc.cluster.local,1433" "SITE_SQL_ADMIN_SECRET=" \
-    "SITE_EXCHANGE_NAMESPACE=$CP_SERVICE_BUS_HOST" \
-    "SITE_PRIVATE_ENDPOINT_PREFIX=$CP_PRIVATE_ENDPOINT_PREFIX" \
-    "SITE_GATEWAY_CLIENT_ID=" "SITE_GATEWAY_TENANT_ID=" "$renderer")" || return 1
-  [ -n "$CP_CUSTOM_DATA" ] || return 1
-  CP_EXISTING_NODE_NAMES="$(site_existing_node_names)"
-  CP_EXTRA_NAMESPACE_VARIABLES='{}'
-  CP_CONFIGURE_CLUSTER=true
-  CP_RELEASE_JSON="$SITE_RELEASE_JSON"
-  # A default of the form ${VAR:-\{\}} keeps a backslash; the bicepparam file needs JSON.
-  if [ -z "${CP_RELEASE_ARTEFACT_OVERRIDES:-}" ]; then
-    CP_RELEASE_ARTEFACT_OVERRIDES='{}'
-  fi
-  export CP_EXTRA_NAMESPACE_VARIABLES CP_CONFIGURE_CLUSTER CP_RELEASE_JSON CP_RELEASE_ARTEFACT_OVERRIDES CP_CUSTOM_DATA
-  export CP_EXISTING_NODE_NAMES
-  CLEANUP_PARAMETERS="$(bicep build-params infra/sites/cloud/test.bicepparam --stdout |
-    jq -er '.parametersJson | select(type == "string" and length > 0)')" || return 1
-  CLEANUP_PARAMETERS="$(jq -c --arg vault "$CP_KEY_VAULT_ID" --arg run "$CP_RUN_ID" '
-    def secret_ref($name): {reference: {keyVault: {id: $vault}, secretName: $name}};
-    if (.parameters.profile.value // .profile // "") == "fidelity" then
-      if .parameters then .parameters.sqlAdminPassword = secret_ref("site-" + $run + "-sql") |
-        .parameters.vpnSharedKey = secret_ref("site-" + $run + "-vpn")
-      else .sqlAdminPassword = secret_ref("site-" + $run + "-sql") |
-        .vpnSharedKey = secret_ref("site-" + $run + "-vpn") end
-    else . end' <<<"$CLEANUP_PARAMETERS")"
 }
 
 partner_vault_probe() {
@@ -908,10 +869,24 @@ read_settings() {
       queues:$queues,registry_id:$registry_id,registry_data:$registry_data}'
 }
 
-read_cleanup_parameters() {
-  prepare_cleanup_parameters || return 1
-  printf '%s\n' "$CLEANUP_PARAMETERS"
-}
+read_cleanup_parameters() (
+  local parameters="" SITE_CUSTOM_DATA=""
+  trap 'rm -f -- "$parameters" "$SITE_CUSTOM_DATA"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ -n "$CLEANUP_PARAMETER_DIR" ]; then
+    TMPDIR="$CLEANUP_PARAMETER_DIR"
+    export TMPDIR
+  fi
+  CP_EXTRA_NAMESPACE_VARIABLES='{}'
+  export CP_EXTRA_NAMESPACE_VARIABLES
+  site_prepare "$CP_RUN_ID" >&2 || return 1
+  parameters="$(mktemp)" || return 1
+  site_build_parameters true "${CP_OIDC_ISSUER_URL:-}" "$SITE_RELEASE_JSON" "$parameters" >&2 ||
+    return 1
+  jq -c . "$parameters"
+)
 
 load_settings() {
   checkpoint "settings read"
@@ -994,7 +969,15 @@ main() {
   checkpoint "generation"
   bounded_call 1200 cp_generation "$SITE_STACK" "$RG_SITE" || return $?
   CP_GENERATION="$CALL_OUTPUT"
+  checkpoint "site profile"
+  bounded_call 1200 az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters.profile.value -o json --only-show-errors || return $?
+  jq -e '. == "lean"' <<<"$CALL_OUTPUT" >/dev/null || return 1
+  checkpoint "agent nodes"
+  bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" agentNodeNames || return $?
+  jq -e 'type == "array" and length == 0' <<<"$CALL_OUTPUT" >/dev/null || return 1
   checkpoint "cleanup parameters"
+  CLEANUP_PARAMETER_DIR="$(mktemp -d)" || return 1
   bounded_call 1200 read_cleanup_parameters || return $?
   CLEANUP_PARAMETERS="$CALL_OUTPUT"
   checkpoint "run ID"

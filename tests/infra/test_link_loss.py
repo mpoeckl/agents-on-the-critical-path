@@ -74,6 +74,10 @@ if os.environ.get("AZ_BLOCK_LIST") and (
 if args[:3] == ["stack", "group", "show"]:
     name = option("--name")
     query = option("--query")
+    outputs = json.loads(os.environ.get("AZ_SITE_OUTPUTS", "{}"))
+    if query in outputs:
+        print(json.dumps(outputs[query]))
+        raise SystemExit(0)
     if query == "provisioningState":
         print(os.environ.get("AZ_SITE_STATE" if name.startswith("cp-site-")
                              else "AZ_CLOUD_STATE", "Succeeded"))
@@ -86,6 +90,12 @@ if args[:3] == ["stack", "group", "show"]:
         print(json.dumps("example.servicebus.windows.net"))
     elif query == "outputs.privateEndpointPrefix.value":
         print(json.dumps("10.40.3.0/24"))
+    elif query == "parameters.profile.value":
+        print(json.dumps(os.environ.get("AZ_PROFILE", "lean")))
+    elif query == "outputs.agentNodeNames.value":
+        print(os.environ.get("AZ_AGENT_NODES", "[]"))
+    elif query == "outputs.serverAddress.value":
+        print(json.dumps("10.44.0.5"))
     else:
         print("null")
 elif args[:3] == ["network", "private-endpoint", "list"]:
@@ -119,6 +129,12 @@ elif args[:3] == ["role", "assignment", "list"]:
     print("[]")
 elif args[:3] == ["stack", "group", "create"]:
     pass
+elif args[:2] == ["account", "show"]:
+    print("00000000-0000-0000-0000-000000000001")
+elif args[:2] == ["vm", "list"]:
+    print('["vm-cp-site-r123abc-0"]')
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    print("[]")
 elif args[:3] == ["vm", "run-command", "invoke"]:
     if os.environ.get("AZ_RUN_FAIL") == "true":
         raise SystemExit(1)
@@ -397,6 +413,7 @@ cp_stack_state() {
 cp_stack_output() {
   case "$3" in
     clusterConfigurationApplied) echo true ;;
+    agentNodeNames) echo '[]' ;;
     siteContract) echo '{"exchangeNamespace":"bus.example"}' ;;
   esac
 }
@@ -423,6 +440,7 @@ node_script() { NODE_OUTPUT=abcdef0-1; }
 cp_release_images() { echo '{"workflow-host":"expected"}'; }
 az() {
   case "$1 $2 $3" in
+    'stack group show') echo '"lean"' ;;
     'network private-endpoint list')
       if [ "$SCENARIO" = endpoint-call ]; then
         echo 'ERROR: (AuthorizationFailed) private-marker' >&2
@@ -447,6 +465,158 @@ main r123abc
     assert f"Step failed: Tier A checks at {label} (status {status}){code}" in result.stdout
     assert "private-marker" not in result.stdout + result.stderr
     assert result.stdout.index("Step failed:") < result.stdout.index("Cleanup")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("profile", "nodes", "label"),
+    [
+        ("lean", [], "cleanup parameters"),
+        ("gpu", [], "site profile"),
+        ("fidelity", [], "site profile"),
+        ("lean", ["agent-0"], "agent nodes"),
+    ],
+)
+def test_site_shape_checks_before_changes(
+    fake_az: tuple[dict[str, str], Path], profile: str, nodes: list[str], label: str
+) -> None:
+    environment, log = fake_az
+    result = _function(
+        environment | {"AZ_PROFILE": profile, "AZ_AGENT_NODES": json.dumps(nodes)},
+        """
+load_settings() { :; }
+site_read_release() { echo '{}'; }
+cp_generation() { echo g123abc; }
+read_cleanup_parameters() { return 1; }
+main r123abc
+""",
+    )
+    assert result.returncode == 1
+    assert f"Tier A checks at {label} (status 1)" in result.stdout
+    calls = _calls(log)
+    assert all(call[:3] == ["stack", "group", "show"] for call in calls)
+    assert not any("outputs.serverAddress.value" in call for call in calls)
+    assert any("outputs.agentNodeNames.value" in call for call in calls) == (profile == "lean")
+
+
+def test_cleanup_parameters_use_platform_telemetry(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    environment, _ = fake_az
+    outputs = {
+        "platformVnetId": "/platform-vnet",
+        "resolverInboundIp": "10.40.2.4",
+        "keyVaultId": "/vault",
+        "keyVaultName": "test-vault",
+        "logAnalyticsWorkspaceId": "/workspace",
+        "telemetryDataCollectionEndpointId": "/data-collection-endpoint",
+        "telemetryDataCollectionRuleId": "/data-collection-rule",
+        "telemetryLogsEndpoint": "https://logs.example",
+        "telemetryTracesEndpoint": "https://traces.example",
+        "telemetryMetricsEndpoint": "https://metrics.example",
+        "registryDataHost": "example.swedencentral.data.azurecr.io",
+        "queueIds": {"sample": "/queue"},
+        "registryId": "/registry",
+        "registryLoginServer": "example.azurecr.io",
+        "pullTokenName": "site-pull",
+        "cloudVnetId": "/cloud-vnet",
+    }
+    result = _function(
+        environment
+        | {
+            "AZ_SITE_OUTPUTS": json.dumps(
+                {f"outputs.{key}.value": value for key, value in outputs.items()}
+            ),
+            "PATH": f"{environment['PATH']}:{ROOT / '.tools/bin'}",
+            "CP_EXTRA_NAMESPACE_VARIABLES": '{"test":{"marker":"remove"}}',
+        },
+        """
+cp_init
+CP_RUN_ID=r123abc
+SITE_RELEASE_JSON='{"version":"abcdef0-1"}'
+CP_OIDC_ISSUER_URL=https://issuer.example
+read_cleanup_parameters
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    parameters = json.loads(result.stdout)["parameters"]
+    for name in (
+        "telemetryDataCollectionRuleId",
+        "telemetryLogsEndpoint",
+        "telemetryTracesEndpoint",
+        "telemetryMetricsEndpoint",
+    ):
+        assert parameters[name]["value"] == outputs[name]
+    assert (
+        parameters["dataCollectionEndpointId"]["value"]
+        == outputs["telemetryDataCollectionEndpointId"]
+    )
+    assert parameters["configureCluster"]["value"] is True
+    assert parameters["extraNamespaceVariables"]["value"] == {}
+    assert parameters["release"]["value"] == {"version": "abcdef0-1"}
+    assert parameters["oidcIssuerUrl"]["value"] == "https://issuer.example"
+    assert result.stdout == json.dumps(json.loads(result.stdout), separators=(",", ":")) + "\n"
+    assert "Existing node machines" in result.stderr
+    assert sorted(
+        path.name for path in Path(environment["TMPDIR"]).iterdir() if path.name != ".bicep"
+    ) == [
+        "az.jsonl",
+        "bin",
+    ]
+
+
+@pytest.mark.parametrize("failure", ["prepare", "build", "json", "signal"])
+def test_cleanup_parameter_files_removed_on_failure(tmp_path: Path, failure: str) -> None:
+    result = _function(
+        os.environ | {"TMPDIR": str(tmp_path), "FAILURE": failure},
+        """
+CP_RUN_ID=r123abc
+SITE_RELEASE_JSON='{}'
+site_prepare() {
+  SITE_CUSTOM_DATA="$(mktemp)"
+  echo custom-data >"$SITE_CUSTOM_DATA"
+  echo preparation >&2
+  [[ "$FAILURE" != prepare ]]
+}
+site_build_parameters() {
+  [[ "$(stat -c %a "$4")" == 600 ]] || return 1
+  echo invalid >"$4"
+  echo building
+  if [[ "$FAILURE" == signal ]]; then kill -TERM "$BASHPID"; fi
+  [[ "$FAILURE" != build ]]
+}
+read_cleanup_parameters
+""",
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("phase", ["prepare", "build"])
+def test_bounded_cleanup_parameters_remove_worker_files(tmp_path: Path, phase: str) -> None:
+    result = _function(
+        os.environ | {"TMPDIR": str(tmp_path), "PHASE": phase},
+        """
+CP_RUN_ID=r123abc
+SITE_RELEASE_JSON='{}'
+CLEANUP_PARAMETER_DIR="$(mktemp -d)"
+site_prepare() {
+  SITE_CUSTOM_DATA="$(mktemp)"
+  echo custom-data >"$SITE_CUSTOM_DATA"
+  if [[ "$PHASE" == prepare ]]; then
+    bash -c 'trap "" TERM; sleep 30'
+  fi
+}
+site_build_parameters() {
+  echo '{}' >"$4"
+  bash -c 'trap "" TERM; sleep 30'
+}
+trap cleanup EXIT
+bounded_call 2 read_cleanup_parameters
+""",
+    )
+    assert result.returncode == 124
     assert list(tmp_path.iterdir()) == []
 
 
@@ -477,7 +647,7 @@ def test_default_release_artefact_overrides_are_valid_json() -> None:
             assert result.returncode == 0, (path.name, assignment)
             assert isinstance(json.loads(result.stdout), dict), (path.name, assignment)
             checked += 1
-    assert checked >= 4
+    assert checked >= 3
 
 
 @pytest.mark.parametrize("arguments", [(), ("bad",), (RUN, "extra")])
@@ -1468,11 +1638,13 @@ if remove_roles 120; then exit 9; fi
 
 
 @pytest.mark.parametrize("failure", ["create", "state", "missing", "invalid", "present", "none"])
-def test_configuration_restoration_requires_readback(failure: str) -> None:
+def test_configuration_restoration_requires_readback(tmp_path: Path, failure: str) -> None:
     environment = os.environ | {
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "FAILURE": failure,
+        "TMPDIR": str(tmp_path),
+        "PARAMETER_PATH": str(tmp_path / "parameter-path"),
     }
     result = _function(
         environment,
@@ -1488,7 +1660,13 @@ timeout() {
   shift 3
   echo "attempt:$*" >&3
   case "$*" in
-    *'stack group create'*) [[ "$FAILURE" != create ]] ;;
+    *'stack group create'*)
+      while [[ "$1" != --parameters ]]; do shift; done
+      local parameters="${2#@}"
+      [[ "$2" == @* && -f "$parameters" && "$(stat -c %a "$parameters")" == 600 ]] || return 1
+      [[ "$(cat "$parameters")" == '{}' ]] || return 1
+      printf '%s' "$parameters" >"$PARAMETER_PATH"
+      [[ "$FAILURE" != create ]] ;;
     *'stack group show'*)
       if [[ "$FAILURE" == state ]]; then echo Updating; else echo Succeeded; fi ;;
     *'k8s-configuration flux list'*)
@@ -1505,6 +1683,8 @@ restore_configuration 120
     )
     assert (result.returncode == 0) == (failure == "none")
     assert "stack group create" in result.stderr
+    assert not Path(Path(environment["PARAMETER_PATH"]).read_text()).exists()
+    assert list(tmp_path.iterdir()) == [Path(environment["PARAMETER_PATH"])]
     if failure not in {"create", "state"}:
         assert "k8s-configuration flux list" in result.stderr
 
@@ -1672,12 +1852,15 @@ bounded_call() {
     cp_stack_output)
       case "$5" in
         clusterConfigurationApplied) CALL_OUTPUT=true ;;
+        agentNodeNames) CALL_OUTPUT='[]' ;;
         siteContract) CALL_OUTPUT='{"exchangeNamespace":"bus.example"}' ;;
       esac ;;
     site_read_release) CALL_OUTPUT='{}' ;;
     cp_generation) CALL_OUTPUT=g123abc ;;
     read_cleanup_parameters) CALL_OUTPUT='{}' ;;
-    az) CALL_OUTPUT='{"access":"Allow","direction":"Outbound","priority":100,
+    az)
+      if [[ "$*" == *parameters.profile.value* ]]; then CALL_OUTPUT='"lean"'; return 0; fi
+      CALL_OUTPUT='{"access":"Allow","direction":"Outbound","priority":100,
       "provisioningState":"Succeeded","destinationAddressPrefix":"10.40.3.0/24"}' ;;
   esac
 }
