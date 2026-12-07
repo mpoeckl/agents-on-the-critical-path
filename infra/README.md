@@ -62,9 +62,11 @@ only `/azure site-up`, and the node tools of the commands come from the
 repository without a release.
 
 In the reference implementation's test subscription, a new platform took about
-12 minutes, an update of the cloud zone about 23 minutes, a new site about 45
-minutes and an update of an existing site about 20 minutes; `/azure tier-a-e2e`
-took about 35 minutes and `/azure telemetry-canary-check` about 10 minutes. The
+12 minutes, an update of the cloud zone about 23 minutes, a new site 45 to 70
+minutes (up to half of it until the workload releases are compliant) and an
+update of an existing site about 20 minutes; `/azure tier-a-e2e` and
+`/azure incident-drill` took about 35 minutes each and
+`/azure telemetry-canary-check` about 10 minutes. The
 [command table](../scripts/README.md#azure-operations-command-table) lists the
 deadline of every command. A site whose node was stopped, for example by
 subscription automation, is removed with `/azure site-down <run>` and deployed

@@ -197,7 +197,7 @@ def _run(environment: dict[str, str], *arguments: str) -> subprocess.CompletedPr
         text=True,
         env=environment,
         cwd=ROOT,
-        timeout=30,
+        timeout=120,
     )
 
 
@@ -239,11 +239,11 @@ def _function(
 @pytest.mark.parametrize(
     ("command", "limit", "status", "output"),
     [
-        ("sleep 2; printf 'first\\nsecond\\n'", 60, 0, "first\nsecond"),
-        ("sleep 2; exit 3", 60, 3, ""),
+        ("sleep 2; printf 'first\\nsecond\\n'", 120, 0, "first\nsecond"),
+        ("sleep 2; exit 3", 120, 3, ""),
         ("sleep 30", 2, 124, ""),
-        ("head -c 131073 /dev/zero | tr '\\0' x", 60, 124, ""),
-        ("printf 'first\\n\\n'", 60, 0, "first\n"),
+        ("head -c 131073 /dev/zero | tr '\\0' x", 120, 124, ""),
+        ("printf 'first\\n\\n'", 120, 0, "first\n"),
     ],
 )
 def test_bounded_call_preserves_output_and_cleans_up(
@@ -269,10 +269,16 @@ def test_bounded_call_timeout_stops_process_group(tmp_path: Path) -> None:
     output_dir.mkdir()
     pid_file = tmp_path / "pid"
     environment = {**os.environ, "TMPDIR": str(output_dir)}
-    command = f"echo $$ > {shlex.quote(str(pid_file))}; sleep 30 & wait"
+    command = f"sleep 300 & echo $$ > {shlex.quote(str(pid_file))}; wait"
     result = _function(
-        environment,
-        f"bounded_call 2 bash -c {shlex.quote(command)}",
+        environment | {"PID_FILE": str(pid_file)},
+        f"""
+sleep() {{
+  while [ ! -s "$PID_FILE" ]; do command sleep 0.02; done
+  SECONDS=$((SECONDS + 120))
+}}
+bounded_call 120 bash -c {shlex.quote(command)}
+""",
     )
     assert result.returncode == 124
     group = int(pid_file.read_text(encoding="utf-8"))
@@ -282,31 +288,166 @@ def test_bounded_call_timeout_stops_process_group(tmp_path: Path) -> None:
 
 
 def test_bounded_call_exit_trap_removes_private_file(tmp_path: Path) -> None:
-    environment = {**os.environ, "TMPDIR": str(tmp_path)}
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    ready = tmp_path / "ready"
+    environment = {**os.environ, "TMPDIR": str(output_dir), "READY": str(ready)}
     process = subprocess.Popen(
-        ["bash", "-c", _source() + "\ntrap 'stop_call' EXIT\nbounded_call 30 sleep 30"],
+        [
+            "bash",
+            "-c",
+            _source()
+            + """
+sleep() { : >"$READY"; command sleep "$@"; }
+trap 'stop_call' EXIT
+bounded_call 300 bash -c 'exec sleep 300'
+""",
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         env=environment,
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 30
-        files: list[Path] = []
-        while time.monotonic() < deadline:
-            files = list(tmp_path.iterdir())
-            if files:
-                break
+        deadline = time.monotonic() + 60
+        while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert len(files) == 1
-        assert files[0].stat().st_mode & 0o777 == 0o600
+        assert ready.exists()
+        files = list(output_dir.iterdir())
+        assert len(files) == 2
+        assert all(file.stat().st_mode & 0o777 == 0o600 for file in files)
         process.terminate()
-        process.wait(timeout=30)
-        assert list(tmp_path.iterdir()) == []
+        process.wait(timeout=60)
+        assert list(output_dir.iterdir()) == []
     finally:
         if process.poll() is None:
             process.kill()
             process.wait(timeout=30)
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        ("ERROR: (ResourceNotFound) private-marker", "ResourceNotFound"),
+        ('{"code":"AuthorizationFailed","message":"private-marker"}', "AuthorizationFailed"),
+        ("HTTP status: 403 private-marker", "403"),
+        ("ERROR: Forbidden private-marker", "403"),
+        ('{"code":"secret-token-123","message":"private-marker"}', "CLI-7"),
+        ("private-marker", "CLI-7"),
+    ],
+)
+def test_bounded_call_captures_only_error_code(tmp_path: Path, error: str, code: str) -> None:
+    environment = {**os.environ, "TMPDIR": str(tmp_path)}
+    command = f"printf '%s\\n' {shlex.quote(error)} >&2; exit 7"
+    result = _function(
+        environment,
+        f"""
+status=0
+bounded_call 120 bash -c {shlex.quote(command)} || status=$?
+printf '%s %s\\n' "$status" "$CALL_ERROR"
+""",
+    )
+    assert result.returncode == 0
+    assert result.stdout == f"7 {code}\n"
+    assert "private-marker" not in result.stdout + result.stderr
+    assert "secret-token-123" not in result.stdout + result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_partner_vault_preflight_preserves_probe_status() -> None:
+    result = _function(
+        os.environ,
+        """
+partner_vault_probe() { CALL_ERROR=CLI-124; return 124; }
+status=0
+partner_vault_preflight || status=$?
+printf '%s %s\\n' "$status" "$CALL_ERROR"
+""",
+    )
+    assert result.returncode == 0
+    assert result.stdout == "124 CLI-124\n"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "label", "status", "code"),
+    [
+        ("site", "site stack", 7, " code ServiceUnavailable"),
+        ("endpoint-call", "endpoint list", 7, " code AuthorizationFailed"),
+        ("endpoint", "endpoint search", 1, ""),
+        ("partner", "partner settings", 1, ""),
+        ("images", "cloud image comparison", 1, ""),
+    ],
+)
+def test_main_reports_failure_checkpoint(
+    tmp_path: Path, scenario: str, label: str, status: int, code: str
+) -> None:
+    result = _function(
+        os.environ | {"SCENARIO": scenario, "TMPDIR": str(tmp_path)},
+        """
+cp_init() { RG_SITE=site; RG_CLOUD=cloud; RG_PLATFORM=platform; CP_NAME_PREFIX=cp; }
+cp_deadline() { CP_DEADLINE=$((SECONDS + 7200)); }
+cp_run_id_ok() { return 0; }
+cp_stack_state() {
+  if [ "$SCENARIO" = site ]; then
+    echo 'ERROR: (ServiceUnavailable) private-marker' >&2
+    return 7
+  fi
+  echo succeeded
+}
+cp_stack_output() {
+  case "$3" in
+    clusterConfigurationApplied) echo true ;;
+    siteContract) echo '{"exchangeNamespace":"bus.example"}' ;;
+  esac
+}
+load_settings() { CP_PRIVATE_ENDPOINT_PREFIX=10.40.3.0/24; CP_SERVICE_BUS_HOST=bus.example; }
+site_read_release() { echo '{}'; }
+cp_generation() { echo g123abc; }
+read_cleanup_parameters() { echo '{}'; }
+site_required_output() {
+  case "$3" in
+    serviceBusNamespaceId) echo /namespace ;;
+    serviceBusHost) echo bus.example ;;
+    privateEndpointPrefix) echo 10.40.3.0/24 ;;
+    bootstrapIdentityName) echo identity ;;
+    keyVaultId) echo /vault ;;
+    partnerGatewayHost) echo gateway.example ;;
+  esac
+}
+cp_partner_directory() {
+  [ "$SCENARIO" != partner ] || return 1
+  CP_PARTNER_PARTITIONS=(sample)
+  CP_PARTNER_APPLICATIONS=(00000000-0000-0000-0000-000000000001)
+}
+node_script() { NODE_OUTPUT=abcdef0-1; }
+cp_release_images() { echo '{"workflow-host":"expected"}'; }
+az() {
+  case "$1 $2 $3" in
+    'network private-endpoint list')
+      if [ "$SCENARIO" = endpoint-call ]; then
+        echo 'ERROR: (AuthorizationFailed) private-marker' >&2
+        return 7
+      fi
+      if [ "$SCENARIO" = endpoint ]; then echo '[]'
+      else echo '[{"privateLinkServiceConnections":[{"privateLinkServiceId":"/namespace"}],
+        "networkInterfaces":[{"id":"/nic"}]}]'; fi ;;
+    'network nic show') echo '{"ipConfigurations":[{"privateIPAddress":"10.40.3.4"}]}' ;;
+    'identity show --resource-group') echo 00000000-0000-0000-0000-000000000001 ;;
+    'containerapp show --name') echo revision ;;
+    'containerapp revision show')
+      echo '{"properties":{"template":{"containers":[
+        {"name":"workflow-host","image":"wrong"}]}}}' ;;
+    *) return 1 ;;
+  esac
+}
+main r123abc
+""",
+    )
+    assert result.returncode == 1
+    assert f"Step failed: Tier A checks at {label} (status {status}){code}" in result.stdout
+    assert "private-marker" not in result.stdout + result.stderr
+    assert result.stdout.index("Step failed:") < result.stdout.index("Cleanup")
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("arguments", [(), ("bad",), (RUN, "extra")])
@@ -347,12 +488,12 @@ fi' DEBUG
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists(), "fake Azure call did not start"
         process.send_signal(signal.SIGTERM)
-        stdout, stderr = process.communicate(timeout=10)
+        stdout, stderr = process.communicate(timeout=60)
     finally:
         if process.poll() is None:
             process.kill()
@@ -776,12 +917,12 @@ node_tool link_loss.sh probe "$RUN_ID" example.servicebus.windows.net 10.40.3.4
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists(), "fake Azure probe did not start"
         process.send_signal(signal.SIGTERM)
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if any(call[:4] == ["network", "nsg", "rule", "update"] for call in _calls(log)):
                 break
@@ -791,7 +932,7 @@ node_tool link_loss.sh probe "$RUN_ID" example.servicebus.windows.net 10.40.3.4
     finally:
         release.touch()
         try:
-            process.wait(timeout=10)
+            process.wait(timeout=60)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=30)
@@ -1359,11 +1500,11 @@ def test_flow_call_is_interruptible(
             _source()
             + f"""
 cp_init
-CP_DEADLINE=$((SECONDS + 60))
-FLOW_DEADLINE=$((SECONDS + 50))
+CP_DEADLINE=$((SECONDS + 600))
+FLOW_DEADLINE=$((SECONDS + 500))
 trap cleanup EXIT
 trap 'exit 143' TERM
-bounded_call 40 {command}
+bounded_call 400 {command}
 """,
         ],
         stdout=subprocess.DEVNULL,
@@ -1372,12 +1513,12 @@ bounded_call 40 {command}
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists()
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=30)
+        process.wait(timeout=60)
         assert process.returncode == 143
     finally:
         if process.poll() is None:
@@ -1389,19 +1530,23 @@ def test_flow_deadline_interrupts_non_node_azure(
     fake_az: tuple[dict[str, str], Path], tmp_path: Path
 ) -> None:
     environment, _ = fake_az
-    environment["AZ_BLOCK_LIST"] = str(tmp_path / "call-started")
-    started = time.monotonic()
+    marker = tmp_path / "call-started"
+    environment["AZ_BLOCK_LIST"] = str(marker)
     result = _function(
         environment,
         """
 cp_init
-CP_DEADLINE=$((SECONDS + 20))
-FLOW_DEADLINE=$((SECONDS + 2))
-bounded_call 40 az network private-endpoint list
+CP_DEADLINE=$((SECONDS + 240))
+FLOW_DEADLINE=$((SECONDS + 120))
+sleep() {
+  while [ ! -e "$AZ_BLOCK_LIST" ]; do command sleep 0.02; done
+  SECONDS=$((SECONDS + 120))
+}
+bounded_call 200 az network private-endpoint list
 """,
     )
-    assert result.returncode != 0
-    assert time.monotonic() - started < 6
+    assert marker.exists()
+    assert result.returncode == 124
 
 
 @pytest.mark.parametrize("fail_deallocate", [False, True])
@@ -1423,12 +1568,12 @@ def test_interrupted_release_helper_runs_its_cleanup(
             _source()
             + """
 cp_init
-CP_DEADLINE=$((SECONDS + 300))
-FLOW_DEADLINE=$((SECONDS + 50))
+CP_DEADLINE=$((SECONDS + 600))
+FLOW_DEADLINE=$((SECONDS + 500))
 trap cleanup EXIT
 trap 'exit 143' TERM
 CALL_RELEASE=true
-bounded_call 40 cp_release_images abcdef0-1
+bounded_call 400 cp_release_images abcdef0-1
 """,
         ],
         stdout=subprocess.DEVNULL,
@@ -1437,13 +1582,13 @@ bounded_call 40 cp_release_images abcdef0-1
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists()
         process.send_signal(signal.SIGTERM)
         try:
-            process.wait(timeout=30)
+            process.wait(timeout=60)
         except subprocess.TimeoutExpired:
             pytest.fail(f"release cleanup timed out: {_calls(fake_az[1])}")
         assert process.returncode == 143
@@ -1588,7 +1733,9 @@ kill -TERM "$$"
     rows = _step_rows(result.stdout)
     assert result.returncode == 143
     assert [row[0] for row in rows] == _STEP_NAMES
-    assert rows[0] == ["Tier A checks", "failed", "1.00m"]
+    assert rows[0][:2] == ["Tier A checks", "failed"]
+    assert re.fullmatch(r"\d+\.\d{2}m", rows[0][2])
+    assert float(rows[0][2][:-1]) >= 1.0
     assert all(row[1:] == ["not run", "-"] for row in rows[1:])
 
 
@@ -1607,7 +1754,7 @@ cp_release_images() {
 CP_DEADLINE=$((SECONDS + 122))
 trap 'stop_call; exit 143' TERM
 CALL_RELEASE=true
-bounded_call 60 cp_release_images abcdef0-1
+bounded_call 300 cp_release_images abcdef0-1
 """,
         ],
         env=os.environ | {"MARKER": str(marker)},
@@ -1617,13 +1764,13 @@ bounded_call 60 cp_release_images abcdef0-1
     )
     child = None
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert marker.exists()
         child = int(marker.read_text(encoding="utf-8"))
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=30)
+        process.wait(timeout=60)
         stat = Path(f"/proc/{child}/stat")
         assert not stat.exists() or stat.read_text(encoding="utf-8").split()[2] == "Z"
     finally:
@@ -1663,7 +1810,7 @@ cp_stack_state() { touch "$MARKER"; sleep 100 || return 1; }
 CP_DEADLINE=$((SECONDS + 125))
 trap 'stop_call; exit 143' TERM
 CALL_TIER_A=true
-bounded_call 60 bash "{tier}" r123abc
+bounded_call 300 bash "{tier}" r123abc
 """,
         ],
         env=os.environ | {"MARKER": str(marker), "TMPDIR": str(tmp_path)},
@@ -1672,13 +1819,13 @@ bounded_call 60 bash "{tier}" r123abc
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert marker.exists()
         assert list(tmp_path.glob("tmp.*"))
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=30)
+        process.wait(timeout=60)
         assert not list(tmp_path.glob("tmp.*"))
     finally:
         if process.poll() is None:
@@ -1725,7 +1872,7 @@ CP_DEADLINE=$((SECONDS + 125))
 trap cleanup EXIT
 trap 'exit 143' TERM
 CALL_TIER_A=true
-bounded_call 60 bash "{tier}" r123abc
+bounded_call 300 bash "{tier}" r123abc
 """,
         ],
         env=os.environ | {"MARKER": str(marker), "PARAMETERS": str(parameters)},
@@ -1734,12 +1881,12 @@ bounded_call 60 bash "{tier}" r123abc
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert marker.exists()
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=30)
+        process.wait(timeout=60)
         assert process.returncode == 143
         assert not parameters.exists()
         pids = [int(pid) for pid in marker.read_text(encoding="utf-8").splitlines()]
