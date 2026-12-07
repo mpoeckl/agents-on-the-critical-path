@@ -1668,8 +1668,9 @@ if remove_roles 120; then exit 9; fi
     assert result.returncode == 0, result.stderr
     assert "assignment delete" in result.stderr
     assert "role-one" in result.stderr and "role-two" in result.stderr
-    # A deletion can take a moment to show, so each read-back is repeated up to three times.
-    assert result.stderr.count("assignment list") == 6
+    # A deletion can take a moment to show, so a read-back that still lists the assignment or
+    # fails is repeated up to three times; role-two is absent from the list in "present".
+    assert result.stderr.count("assignment list") == (4 if readback == "present" else 6)
 
 
 def test_role_deletion_accepts_empty_readbacks() -> None:
