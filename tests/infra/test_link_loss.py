@@ -295,11 +295,11 @@ def test_bounded_call_exit_trap_removes_private_file(tmp_path: Path) -> None:
         files: list[Path] = []
         while time.monotonic() < deadline:
             files = list(tmp_path.iterdir())
-            if files:
+            if len(files) == 2:
                 break
             time.sleep(0.02)
-        assert len(files) == 1
-        assert files[0].stat().st_mode & 0o777 == 0o600
+        assert len(files) == 2
+        assert all(file.stat().st_mode & 0o777 == 0o600 for file in files)
         process.terminate()
         process.wait(timeout=5)
         assert list(tmp_path.iterdir()) == []
@@ -307,6 +307,115 @@ def test_bounded_call_exit_trap_removes_private_file(tmp_path: Path) -> None:
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        ("ERROR: (ResourceNotFound) private-marker", "ResourceNotFound"),
+        ('{"code":"AuthorizationFailed","message":"private-marker"}', "AuthorizationFailed"),
+        ("HTTP status: 403 private-marker", "403"),
+        ("ERROR: Forbidden private-marker", "403"),
+        ("private-marker", "CLI-7"),
+    ],
+)
+def test_bounded_call_captures_only_error_code(tmp_path: Path, error: str, code: str) -> None:
+    environment = {**os.environ, "TMPDIR": str(tmp_path)}
+    command = f"printf '%s\\n' {shlex.quote(error)} >&2; exit 7"
+    result = _function(
+        environment,
+        f"""
+status=0
+bounded_call 10 bash -c {shlex.quote(command)} || status=$?
+printf '%s %s\\n' "$status" "$CALL_ERROR"
+""",
+    )
+    assert result.returncode == 0
+    assert result.stdout == f"7 {code}\n"
+    assert "private-marker" not in result.stdout + result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("scenario", "label", "status", "code"),
+    [
+        ("site", "site stack", 7, " code StackUnavailable"),
+        ("endpoint-call", "endpoint list", 7, " code AccessDenied"),
+        ("endpoint", "endpoint search", 1, ""),
+        ("partner", "partner settings", 1, ""),
+        ("images", "cloud image comparison", 1, ""),
+    ],
+)
+def test_main_reports_failure_checkpoint(
+    tmp_path: Path, scenario: str, label: str, status: int, code: str
+) -> None:
+    result = _function(
+        os.environ | {"SCENARIO": scenario, "TMPDIR": str(tmp_path)},
+        """
+cp_init() { RG_SITE=site; RG_CLOUD=cloud; RG_PLATFORM=platform; CP_NAME_PREFIX=cp; }
+cp_deadline() { CP_DEADLINE=$((SECONDS + 7200)); }
+cp_run_id_ok() { return 0; }
+cp_stack_state() {
+  if [ "$SCENARIO" = site ]; then
+    echo 'ERROR: (StackUnavailable) private-marker' >&2
+    return 7
+  fi
+  echo succeeded
+}
+cp_stack_output() {
+  case "$3" in
+    clusterConfigurationApplied) echo true ;;
+    siteContract) echo '{"exchangeNamespace":"bus.example"}' ;;
+  esac
+}
+load_settings() { CP_PRIVATE_ENDPOINT_PREFIX=10.40.3.0/24; CP_SERVICE_BUS_HOST=bus.example; }
+site_read_release() { echo '{}'; }
+cp_generation() { echo g123abc; }
+read_cleanup_parameters() { echo '{}'; }
+site_required_output() {
+  case "$3" in
+    serviceBusNamespaceId) echo /namespace ;;
+    serviceBusHost) echo bus.example ;;
+    privateEndpointPrefix) echo 10.40.3.0/24 ;;
+    bootstrapIdentityName) echo identity ;;
+    keyVaultId) echo /vault ;;
+    partnerGatewayHost) echo gateway.example ;;
+  esac
+}
+cp_partner_directory() {
+  [ "$SCENARIO" != partner ] || return 1
+  CP_PARTNER_PARTITIONS=(sample)
+  CP_PARTNER_APPLICATIONS=(00000000-0000-0000-0000-000000000001)
+}
+node_script() { NODE_OUTPUT=abcdef0-1; }
+cp_release_images() { echo '{"workflow-host":"expected"}'; }
+az() {
+  case "$1 $2 $3" in
+    'network private-endpoint list')
+      if [ "$SCENARIO" = endpoint-call ]; then
+        echo 'ERROR: (AccessDenied) private-marker' >&2
+        return 7
+      fi
+      if [ "$SCENARIO" = endpoint ]; then echo '[]'
+      else echo '[{"privateLinkServiceConnections":[{"privateLinkServiceId":"/namespace"}],
+        "networkInterfaces":[{"id":"/nic"}]}]'; fi ;;
+    'network nic show') echo '{"ipConfigurations":[{"privateIPAddress":"10.40.3.4"}]}' ;;
+    'identity show --resource-group') echo 00000000-0000-0000-0000-000000000001 ;;
+    'containerapp show --name') echo revision ;;
+    'containerapp revision show')
+      echo '{"properties":{"template":{"containers":[
+        {"name":"workflow-host","image":"wrong"}]}}}' ;;
+    *) return 1 ;;
+  esac
+}
+main r123abc
+""",
+    )
+    assert result.returncode == 1
+    assert f"Step failed: Tier A checks at {label} (status {status}){code}" in result.stdout
+    assert "private-marker" not in result.stdout + result.stderr
+    assert result.stdout.index("Step failed:") < result.stdout.index("Cleanup")
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("arguments", [(), ("bad",), (RUN, "extra")])

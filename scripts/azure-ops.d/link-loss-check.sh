@@ -264,7 +264,7 @@ node_script() {
   bounded_call "$NODE_TIMEOUT" az vm run-command invoke --resource-group "$RG_SITE" \
     --name "$(site_node_name)" --command-id RunShellScript \
     --scripts "$(printf '#!/usr/bin/env bash\n%s' "$1")" \
-    --output json --only-show-errors 2>/dev/null || return 1
+    --output json --only-show-errors 2>/dev/null || return $?
   result="$(jq -er '.value | select(type == "array" and length == 1) | .[0] |
     select(.code == "ProvisioningState/succeeded") | .message | strings |
     capture("(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' \
@@ -285,7 +285,7 @@ probe() {
   encoded="$(base64 -w0 "$SCRIPT_ROOT/scripts/tier-a/link_loss.sh")"
   printf -v script 'printf %%s %q | base64 -d | bash -s -- probe %q %q %q' \
     "$encoded" "$RUN_ID" "$CP_SERVICE_BUS_HOST" "$SERVICE_BUS_IP"
-  node_script "$script" >/dev/null || return 1
+  node_script "$script" >/dev/null || return $?
   output="$NODE_OUTPUT"
   jq -e --arg run "$RUN_ID" '.action == "probe" and .run == $run and .outcome == "ok" and
     .dns == "match" and (.ports["5671"] == "open" or .ports["5671"] == "blocked") and
@@ -299,7 +299,7 @@ wait_probe() {
   while (( SECONDS < deadline )); do
     remaining=$((deadline - SECONDS))
     NODE_TIMEOUT=$((remaining < 60 ? remaining : 60))
-    probe || return 1
+    probe || return $?
     output="$PROBE_OUTPUT"
     if jq -e --arg wanted "$wanted" '.ports["5671"] == $wanted' <<<"$output" >/dev/null; then
       return 0
@@ -308,7 +308,7 @@ wait_probe() {
     (( remaining > 0 )) || break
     local delay=$((remaining < 15 ? remaining : 15))
     cp_keep_signed_in
-    bounded_call "$((delay + 1))" sleep "$delay" || return 1
+    bounded_call "$((delay + 1))" sleep "$delay" || return $?
   done
   return 1
 }
@@ -371,7 +371,7 @@ partner_preflight() {
 install_tools() {
   local script="set -euo pipefail; install -d -m 700 $REMOTE_DIR" path encoded
   for path in link_loss.sh tier_a_e2e.sh user_token_keys.sh sample_commit.sh partner_message.sh; do
-    encoded="$(base64 -w0 "$SCRIPT_ROOT/scripts/tier-a/$path")"
+    encoded="$(base64 -w0 "$SCRIPT_ROOT/scripts/tier-a/$path")" || return $?
     script+="; printf %s '$encoded' | base64 -d > $REMOTE_DIR/$path; chmod 700 $REMOTE_DIR/$path"
   done
   script+="; printf '{\"installed\":true}\\n'"
@@ -449,7 +449,7 @@ phase_start() {
   local phase="$1" budget="${2:-0}" result
   node_tool link_loss.sh start "$RUN_ID" "$phase" "$STARTED_AT" "$CLOSED_AT" \
     hello-decision "$DECISION_ID" 300 sample DC2 "$ENDED_AT" "$RECEIVED" 480 \
-    "$budget" "$CORRELATION_ID" >/dev/null || return 1
+    "$budget" "$CORRELATION_ID" >/dev/null || return $?
   result="$NODE_OUTPUT"
   jq -e --arg run "$RUN_ID" --arg phase "$phase" \
     '.action == "start" and .run == $run and .phase == $phase and .outcome == "started"' \
@@ -462,7 +462,7 @@ phase_wait() {
   while (( SECONDS - started < limit )); do
     remaining=$((limit - (SECONDS - started)))
     NODE_TIMEOUT=$((remaining < previous_timeout ? remaining : previous_timeout))
-    node_tool link_loss.sh status "$RUN_ID" "$phase" >/dev/null || return 1
+    node_tool link_loss.sh status "$RUN_ID" "$phase" >/dev/null || return $?
     result="$NODE_OUTPUT"
     jq -e --arg run "$RUN_ID" --arg phase "$phase" \
       '.action == "status" and .run == $run and .phase == $phase and .outcome == "ok" and
@@ -484,6 +484,7 @@ phase_wait() {
           .step == "proposal" and .outcome == "passed")' <<<"$result" >/dev/null; then
       record_step passed
       begin_step "no delivery during the fault"
+      checkpoint "resume wait"
     fi
     state="$(jq -r '.state' <<<"$result")"
     if [ "$state" = succeeded ]; then
@@ -514,7 +515,7 @@ phase_wait() {
     (( remaining > 0 )) || break
     local delay=$((remaining < 10 ? remaining : 10))
     cp_keep_signed_in
-    bounded_call "$((delay + 1))" sleep "$delay" || return 1
+    bounded_call "$((delay + 1))" sleep "$delay" || return $?
   done
   echo "$phase: timed out" >&2
   return 1
@@ -843,27 +844,36 @@ partner_vault_preflight() {
 partner_submit() {
   local secret assignment assignment_name body response
   for secret in partner-test-issuer "partner-test-client-${PARTITION}" partner-gateway-tls; do
+    checkpoint "partner role name"
     assignment_name="$(python3 -c 'from uuid import uuid4; print(uuid4())')" || return 1
     ROLE_ASSIGNMENT_IDS+=("$KEY_VAULT_ID/secrets/$secret/providers/Microsoft.Authorization/roleAssignments/$assignment_name")
+    checkpoint "partner role assignment"
     bounded_call 1200 az role assignment create --assignee-object-id "$PARTNER_PRINCIPAL" \
       --assignee-principal-type ServicePrincipal --role "Key Vault Secrets User" \
       --name "$assignment_name" \
-      --scope "$KEY_VAULT_ID/secrets/$secret" -o json --only-show-errors 2>/dev/null || return 1
+      --scope "$KEY_VAULT_ID/secrets/$secret" -o json --only-show-errors 2>/dev/null || return $?
     assignment="$CALL_OUTPUT"
+    checkpoint "partner role confirmation"
     jq -e --arg id "${ROLE_ASSIGNMENT_IDS[-1]}" \
       '(.id | ascii_downcase) == ($id | ascii_downcase)' <<<"$assignment" >/dev/null || return 1
   done
+  checkpoint "partner message"
   body="$(jq -cn --arg reference "$RECORD_ID" \
-    '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' | base64 -w0)"
-  partner_vault_preflight || return 1
+    '{type:"sample-report",references:[$reference],text:"Please update the sample record."}' | base64 -w0)" ||
+    return $?
+  checkpoint "partner vault preflight"
+  partner_vault_preflight || return $?
   RECEIVED=may
+  checkpoint "partner message submission"
   node_tool partner_message.sh "${KEY_VAULT_ID##*/}" "$PARTNER_GATEWAY" "$PARTITION" \
     "$APPLICATION" "$CP_PARTNER_TOKEN_ISSUER" "$CP_PARTNER_TOKEN_AUDIENCE" "$body" >/dev/null ||
-    return 1
+    return $?
   response="$NODE_OUTPUT"
+  checkpoint "partner message response"
   jq -e '.httpStatus == 202 and (.messageId | type == "string") and
     (.status | type == "string")' <<<"$response" >/dev/null || return 1
-  remove_roles || return 1
+  checkpoint "partner role removal"
+  remove_roles || return $?
   ROLE_ASSIGNMENT_IDS=()
 }
 
@@ -895,24 +905,41 @@ load_settings() {
   checkpoint "settings read"
   bounded_call 1200 read_settings || return $?
   local settings="$CALL_OUTPUT"
-  checkpoint "settings values"
+  checkpoint "settings identity mode"
   CP_IDENTITY_MODE="$(jq -er '.mode' <<<"$settings")" || return $?
+  checkpoint "settings issuer"
   CP_OIDC_ISSUER_URL="$(jq -r '.issuer' <<<"$settings")" || return $?
+  checkpoint "settings creation time"
   CP_CREATED_AT="$(jq -r '.created' <<<"$settings")" || return $?
+  checkpoint "settings cluster"
   CP_SITE_CLUSTER_NAME="$(jq -er '.cluster' <<<"$settings")" || return $?
+  checkpoint "settings node"
   CP_SITE_NODE_NAME="$(jq -er '.node' <<<"$settings")" || return $?
+  checkpoint "settings endpoint prefix"
   CP_PRIVATE_ENDPOINT_PREFIX="$(jq -er '.prefix' <<<"$settings")" || return $?
+  checkpoint "settings vault ID"
   CP_KEY_VAULT_ID="$(jq -er '.vault_id' <<<"$settings")" || return $?
+  checkpoint "settings vault name"
   CP_KEY_VAULT_NAME="$(jq -er '.vault_name' <<<"$settings")" || return $?
+  checkpoint "settings registry"
   CP_REGISTRY_LOGIN_SERVER="$(jq -er '.registry' <<<"$settings")" || return $?
+  checkpoint "settings pull token name"
   CP_PULL_TOKEN_NAME="$(jq -er '.token' <<<"$settings")" || return $?
+  checkpoint "settings bus host"
   CP_SERVICE_BUS_HOST="$(jq -er '.bus' <<<"$settings")" || return $?
+  checkpoint "settings platform network"
   CP_PLATFORM_VNET_ID="$(jq -er '.platform_vnet' <<<"$settings")" || return $?
+  checkpoint "settings cloud network"
   CP_CLOUD_VNET_ID="$(jq -er '.cloud_vnet' <<<"$settings")" || return $?
+  checkpoint "settings resolver"
   CP_RESOLVER_INBOUND_IP="$(jq -er '.resolver' <<<"$settings")" || return $?
+  checkpoint "settings workspace"
   CP_LOG_ANALYTICS_WORKSPACE_ID="$(jq -er '.workspace' <<<"$settings")" || return $?
+  checkpoint "settings queues"
   CP_QUEUE_IDS="$(jq -ec '.queues' <<<"$settings")" || return $?
+  checkpoint "settings registry ID"
   CP_REGISTRY_ID="$(jq -er '.registry_id' <<<"$settings")" || return $?
+  checkpoint "settings registry data host"
   CP_REGISTRY_DATA_HOST="$(jq -er '.registry_data' <<<"$settings")" || return $?
   export CP_IDENTITY_MODE CP_OIDC_ISSUER_URL CP_CREATED_AT CP_SITE_CLUSTER_NAME CP_SITE_NODE_NAME
   export CP_PRIVATE_ENDPOINT_PREFIX CP_KEY_VAULT_ID CP_KEY_VAULT_NAME CP_REGISTRY_LOGIN_SERVER
@@ -958,7 +985,8 @@ main() {
   checkpoint "cleanup parameters"
   bounded_call 1200 read_cleanup_parameters || return $?
   CLEANUP_PARAMETERS="$CALL_OUTPUT"
-  RUN_ID="t$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  checkpoint "run ID"
+  RUN_ID="t$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')" || return $?
   REMOTE_DIR="/root/tier-a-link-loss-$RUN_ID"
   NSG="nsg-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-nodes"
   find_endpoint || return $?
