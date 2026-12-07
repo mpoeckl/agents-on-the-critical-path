@@ -30,6 +30,9 @@ from pathlib import Path
 a = sys.argv[1:]
 with Path(os.environ["CALLS"]).open("a") as f:
     f.write(json.dumps(a) + "\\n")
+# Like the real k3s binary, only the kubectl subcommand accepts kubectl arguments.
+if not a or a[0] != "kubectl":
+    sys.exit(1)
 if "cronjob" in a:
     print(Path(os.environ["CRON"]).read_text())
 elif "create" in a:
@@ -122,6 +125,7 @@ def test_start_clones_phase_job_with_ids_and_switch_settings(node: dict[str, str
     completed, result = invoke(node, "start", RUN, "reinstate", *settings("reinstate"))
     assert completed.returncode == 0
     assert result == {"action": "start", "outcome": "started", "phase": "reinstate", "run": RUN}
+    assert calls(node) and all(call[0] == "kubectl" for call in calls(node))
     job = json.loads(Path(node["JOB"]).read_text())
     assert job["metadata"]["name"] == f"tier-a-incident-drill-{RUN}-reinstate"
     assert job["metadata"]["labels"]["critical-path/test-kind"] == "incident-drill"
@@ -176,6 +180,7 @@ def test_status_drops_unexpected_lines_and_bounds_output(node: dict[str, str]) -
     assert completed.returncode == 0
     assert result["state"] == "running"
     assert result["lines"] == [valid]
+    assert all(call[0] == "kubectl" for call in calls(node))
     assert "sensitive" not in completed.stdout
     assert len(completed.stdout.encode()) <= 4096
 
