@@ -131,7 +131,7 @@ def test_refuses_unmet_preconditions(
         text=True,
         env=environment | {"FAIL_PRECONDITION": failure},
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode != 0
     assert message in result.stdout
@@ -161,7 +161,16 @@ def _full_environment(
     (fakebin / "sleep").chmod(0o755)
     bash_env = tmp_path / "bash-env"
     bash_env.write_text(
-        f"sleep() {{ SECONDS=$((SECONDS + {sleep_advance})); }}\n", encoding="utf-8"
+        "sleep() {\n"
+        '  if [[ "$0" == */user_token_keys.sh ]]; then\n'
+        '    /bin/sleep "$@"\n'
+        '  elif [[ "${STALL_FLOW:-0}" == 1 && " ${FUNCNAME[*]} " == *" run_flow "* ]]; then\n'
+        "    CP_DEADLINE=$((SECONDS + 1500))\n"
+        "  else\n"
+        f"    SECONDS=$((SECONDS + {sleep_advance}))\n"
+        "  fi\n"
+        "}\n",
+        encoding="utf-8",
     )
     (fakebin / "kubectl").write_text(
         """#!/usr/bin/env python3
@@ -271,14 +280,13 @@ elif "create secret generic" in " ".join(args):
     if "tier-a-user-token-keys" in args:
         jwks_arg = next(arg for arg in args if arg.startswith("--from-file=jwks.json="))
         jwks = json.loads(Path(jwks_arg.split("=", 2)[2]).read_text())
-        state["mounted_key"] = jwks["keys"][0]["kid"]
-        save()
+        Path(os.environ["FAKE_MOUNTED_KEY"]).write_text(jwks["keys"][0]["kid"])
     print("apiVersion: v1")
 elif "exec deploy/decision-service" in " ".join(args):
-    emit(state.get("mounted_key", "absent"))
+    key_file = Path(os.environ["FAKE_MOUNTED_KEY"])
+    emit(key_file.read_text() if key_file.exists() else "absent")
 elif "delete secret tier-a-user-token-keys" in " ".join(args):
-    state.pop("mounted_key", None)
-    save()
+    Path(os.environ["FAKE_MOUNTED_KEY"]).unlink(missing_ok=True)
 elif "label --local" in " ".join(args):
     sys.stdout.write(sys.stdin.read())
 elif "apply -f -" in " ".join(args):
@@ -429,6 +437,9 @@ else:
             "CP_KUBECONFIG": str(kubeconfig),
             "CP_WORK_DIR": str(tmp_path / "work"),
             "FAKE_STATE": str(state_file),
+            "FAKE_MOUNTED_KEY": str(tmp_path / "mounted-key"),
+            "CP_KEY_WAIT_SECONDS": "180",
+            "CP_KEY_POLL_SECONDS": "0.1",
             "AZ_LOG": str(tmp_path / "az.log"),
             "FAKE_KUBECTL": str(fakebin / "kubectl"),
             "CP_KUBECTL": "k3s kubectl",
@@ -461,7 +472,7 @@ def test_cleanup_after_submission_or_flow_failure(
         text=True,
         env=configured,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode != 0
     expected_step = "partner message submitted" if failure == "submission" else "proposal on site"
@@ -491,7 +502,7 @@ def test_success_prints_content_free_step_table(
         text=True,
         env=configured,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode == 0, result.stdout
     for step in (
@@ -540,7 +551,7 @@ def test_terminal_test_release_state_reports_only_state_and_reason(
         text=True,
         env=configured,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode != 0
     assert f"Tier B test configuration: {expected} (reason: VerificationFailed)" in result.stdout
@@ -567,7 +578,7 @@ def test_stalled_flow_stops_with_release_cleanup_reserve(
         text=True,
         env=configured,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode != 0
     assert "The flow stopped to reserve time for test release removal." in result.stdout
