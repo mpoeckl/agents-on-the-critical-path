@@ -721,10 +721,6 @@ cleanup() {
 
 prepare_cleanup_parameters() {
   local subscription tenant renderer
-  # The test parameter file describes the lean profile; refuse other site shapes.
-  [ "$(site_required_output "$SITE_STACK" "$RG_SITE" serverAddress)" = 10.44.0.4 ] || return 1
-  cp_stack_output "$SITE_STACK" "$RG_SITE" agentNodeNames |
-    jq -e 'type == "array" and length == 0' >/dev/null || return 1
   [ "$CP_IDENTITY_MODE" = workload-identity ] || return 1
   renderer="${CP_FIRST_BOOT_RENDERER:-infra/sites/cloud/first-boot/render.sh}"
   [ -x "$renderer" ] || return 1
@@ -994,6 +990,13 @@ main() {
   checkpoint "generation"
   bounded_call 1200 cp_generation "$SITE_STACK" "$RG_SITE" || return $?
   CP_GENERATION="$CALL_OUTPUT"
+  checkpoint "site profile"
+  bounded_call 1200 az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters.profile.value -o json --only-show-errors || return $?
+  jq -e '. == "lean"' <<<"$CALL_OUTPUT" >/dev/null || return 1
+  checkpoint "agent nodes"
+  bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" agentNodeNames || return $?
+  jq -e 'type == "array" and length == 0' <<<"$CALL_OUTPUT" >/dev/null || return 1
   checkpoint "cleanup parameters"
   bounded_call 1200 read_cleanup_parameters || return $?
   CLEANUP_PARAMETERS="$CALL_OUTPUT"

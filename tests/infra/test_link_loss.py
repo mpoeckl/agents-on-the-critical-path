@@ -86,6 +86,12 @@ if args[:3] == ["stack", "group", "show"]:
         print(json.dumps("example.servicebus.windows.net"))
     elif query == "outputs.privateEndpointPrefix.value":
         print(json.dumps("10.40.3.0/24"))
+    elif query == "parameters.profile.value":
+        print(json.dumps(os.environ.get("AZ_PROFILE", "lean")))
+    elif query == "outputs.agentNodeNames.value":
+        print(os.environ.get("AZ_AGENT_NODES", "[]"))
+    elif query == "outputs.serverAddress.value":
+        print(json.dumps("10.44.0.5"))
     else:
         print("null")
 elif args[:3] == ["network", "private-endpoint", "list"]:
@@ -397,6 +403,7 @@ cp_stack_state() {
 cp_stack_output() {
   case "$3" in
     clusterConfigurationApplied) echo true ;;
+    agentNodeNames) echo '[]' ;;
     siteContract) echo '{"exchangeNamespace":"bus.example"}' ;;
   esac
 }
@@ -423,6 +430,7 @@ node_script() { NODE_OUTPUT=abcdef0-1; }
 cp_release_images() { echo '{"workflow-host":"expected"}'; }
 az() {
   case "$1 $2 $3" in
+    'stack group show') echo '"lean"' ;;
     'network private-endpoint list')
       if [ "$SCENARIO" = endpoint-call ]; then
         echo 'ERROR: (AuthorizationFailed) private-marker' >&2
@@ -448,6 +456,37 @@ main r123abc
     assert "private-marker" not in result.stdout + result.stderr
     assert result.stdout.index("Step failed:") < result.stdout.index("Cleanup")
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("profile", "nodes", "label"),
+    [
+        ("lean", [], "cleanup parameters"),
+        ("gpu", [], "site profile"),
+        ("fidelity", [], "site profile"),
+        ("lean", ["agent-0"], "agent nodes"),
+    ],
+)
+def test_site_shape_checks_before_changes(
+    fake_az: tuple[dict[str, str], Path], profile: str, nodes: list[str], label: str
+) -> None:
+    environment, log = fake_az
+    result = _function(
+        environment | {"AZ_PROFILE": profile, "AZ_AGENT_NODES": json.dumps(nodes)},
+        """
+load_settings() { :; }
+site_read_release() { echo '{}'; }
+cp_generation() { echo g123abc; }
+read_cleanup_parameters() { return 1; }
+main r123abc
+""",
+    )
+    assert result.returncode == 1
+    assert f"Tier A checks at {label} (status 1)" in result.stdout
+    calls = _calls(log)
+    assert all(call[:3] == ["stack", "group", "show"] for call in calls)
+    assert not any("outputs.serverAddress.value" in call for call in calls)
+    assert any("outputs.agentNodeNames.value" in call for call in calls) == (profile == "lean")
 
 
 def test_default_release_artefact_overrides_are_valid_json() -> None:
@@ -1672,12 +1711,15 @@ bounded_call() {
     cp_stack_output)
       case "$5" in
         clusterConfigurationApplied) CALL_OUTPUT=true ;;
+        agentNodeNames) CALL_OUTPUT='[]' ;;
         siteContract) CALL_OUTPUT='{"exchangeNamespace":"bus.example"}' ;;
       esac ;;
     site_read_release) CALL_OUTPUT='{}' ;;
     cp_generation) CALL_OUTPUT=g123abc ;;
     read_cleanup_parameters) CALL_OUTPUT='{}' ;;
-    az) CALL_OUTPUT='{"access":"Allow","direction":"Outbound","priority":100,
+    az)
+      if [[ "$*" == *parameters.profile.value* ]]; then CALL_OUTPUT='"lean"'; return 0; fi
+      CALL_OUTPUT='{"access":"Allow","direction":"Outbound","priority":100,
       "provisioningState":"Succeeded","destinationAddressPrefix":"10.40.3.0/24"}' ;;
   esac
 }
