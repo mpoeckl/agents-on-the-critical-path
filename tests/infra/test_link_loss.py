@@ -1613,6 +1613,7 @@ def test_role_deletion_requires_empty_readback_and_continues(readback: str) -> N
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "READBACK": readback,
+        "CP_ROLE_READBACK_PAUSE": "1",
     }
     result = _function(
         environment,
@@ -1638,7 +1639,8 @@ if remove_roles 120; then exit 9; fi
     assert result.returncode == 0, result.stderr
     assert "assignment delete" in result.stderr
     assert "role-one" in result.stderr and "role-two" in result.stderr
-    assert result.stderr.count("assignment list") >= 2
+    # A deletion can take a moment to show, so each read-back is repeated up to three times.
+    assert result.stderr.count("assignment list") == 6
 
 
 def test_role_deletion_accepts_empty_readbacks() -> None:
@@ -1663,6 +1665,9 @@ remove_roles 120
     assert result.returncode == 0, result.stderr
     assert result.stderr.count("assignment delete") == 2
     assert result.stderr.count("assignment list") == 2
+    # The CLI refuses --all together with --scope, and principal names would need Microsoft Graph.
+    assert "--all" not in result.stderr
+    assert result.stderr.count("--fill-principal-name false") == 2
 
 
 def test_role_deletion_timeout_cannot_starve_later_roles() -> None:
