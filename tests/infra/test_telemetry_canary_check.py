@@ -665,6 +665,30 @@ def test_field_scan_rejects_non_object_attribute_strings(value: str) -> None:
     assert "fields outside allowlist\t1\tFailed" in output
 
 
+def test_field_scan_ignores_empty_unexpected_columns_and_source_table() -> None:
+    row = {
+        "NullColumn": None,
+        "EmptyString": "",
+        "EmptyObject": {},
+        "EmptyArray": [],
+        "SourceTable": "OTelSpans",
+    }
+    output = _run_scan("telemetry_field_scan", _field_response([["OTelSpans", row]]))
+    assert "Field outside allowlist" not in output
+    assert "fields outside allowlist\t0\tPassed" in output
+
+
+@pytest.mark.parametrize("value", ["private", 0, False, {"key": "private"}, ["private"]])
+def test_field_scan_reports_populated_unexpected_columns(value: object) -> None:
+    output = _run_scan(
+        "telemetry_field_scan",
+        _field_response([["OTelSpans", {"UnexpectedColumn": value}]]),
+    )
+    assert "column UnexpectedColumn | OTelSpans | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
+    assert "private" not in output
+
+
 def test_field_findings_name_keys_but_never_values() -> None:
     marker = "distinctive_private_value"
     row = {

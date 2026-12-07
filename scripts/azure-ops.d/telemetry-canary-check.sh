@@ -724,8 +724,8 @@ def inspect_row(table_name, row):
         violations += 1
         findings[("row shape", safe_name(table_name))] += 1
         return
-    for name in row:
-        if name not in columns[table_name]:
+    for name, value in row.items():
+        if name != "SourceTable" and name not in columns[table_name] and value not in (None, "", {}, []):
             violations += 1
             found.add("column " + safe_name(name))
     for key, kind in (("Attributes", "attribute"), ("ResourceAttributes", "resource attribute")):
