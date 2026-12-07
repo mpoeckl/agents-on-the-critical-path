@@ -1793,8 +1793,11 @@ bounded_call() {
       echo "show:$SHOWS" >&2
       case "$SCENARIO" in
         timeout-create|conflict|operation-in-progress)
-          if (( SHOWS == 1 )); then CALL_OUTPUT=Updating
-          else CALL_OUTPUT=Succeeded; fi ;;
+          case "$SHOWS" in
+            1) CALL_OUTPUT=Deploying ;;
+            2) CALL_OUTPUT=UpdatingDenyAssignments ;;
+            *) CALL_OUTPUT=Succeeded ;;
+          esac ;;
         failed) CALL_OUTPUT=Failed ;;
         timeout) CALL_OUTPUT=Updating ;;
         *) CALL_OUTPUT=Succeeded ;;
@@ -1814,7 +1817,7 @@ exit 0
     _assert_cleanup_row(result.stdout + result.stderr, "site configuration", expected)
     if scenario in {"timeout-create", "conflict", "operation-in-progress"}:
         assert "create:780" in result.stderr
-        assert "show:1" in result.stderr and "show:2" in result.stderr
+        assert all(f"show:{count}" in result.stderr for count in (1, 2, 3))
         assert "readback" in result.stderr
     if scenario in {"failed", "timeout", "error"}:
         assert "readback" not in result.stderr

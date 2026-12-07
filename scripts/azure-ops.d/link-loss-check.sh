@@ -597,7 +597,8 @@ restore_configuration() (
     state="${CALL_OUTPUT,,}"
     case "$state" in
       succeeded) break ;;
-      creating|updating|deleting|accepted|running|inprogress)
+      creating|updating|deleting|accepted|running|inprogress|validating|waiting|deploying|\
+      canceling|updatingdenyassignments|deletingresources|initializing)
         remaining=$((deadline - SECONDS))
         if (( remaining <= 0 )); then echo "not restored (time limit)"; return 1; fi
         delay=$((remaining < 10 ? remaining : 10))
