@@ -510,7 +510,7 @@ telemetry_canary_scan() {
 
 telemetry_metric_scan() {
   local names name encoded series token_found=0 outside=0
-  local allowed_keys
+  local allowed_keys findings="" metric_findings
   # Azure documents Microsoft.resourceid as an OpenTelemetry metric label and job and
   # instance as Prometheus target labels:
   # https://learn.microsoft.com/azure/azure-monitor/metrics/prometheus-opentelemetry-best-practices
@@ -556,6 +556,26 @@ telemetry_metric_scan() {
           ($allowed | index($label)) != null)
       )))
     ' <<<"$series" >/dev/null || outside=1
+    metric_findings="$(jq -c --arg token "$TELEMETRY_TOKEN" \
+      --argjson allowed_metrics "$allowed_metric_names" \
+      --argjson allowed "$allowed_keys" '
+      def safe_name:
+        if type != "string" then "<invalid name>"
+        elif ($token | length) > 0 and
+          (ascii_downcase | contains($token | ascii_downcase)) then "<canary>"
+        elif test("^[A-Za-z0-9_.:/@-]{1,64}$") then .
+        else "<invalid name>" end;
+      [.data[] | . as $series | $series.__name__ as $metric |
+        (if ($allowed_metrics | index($metric)) == null then
+          "metric " + ($metric | safe_name)
+        else empty end),
+        ($series | keys[] | . as $label |
+          select($label != "__name__" and $label != "job" and $label != "instance" and
+            $label != "le" and $label != "Microsoft.resourceid" and
+            ($allowed | index($label)) == null) |
+          "label " + ($label | safe_name) + " on " + ($metric | safe_name))]
+    ' <<<"$series")" || return 1
+    findings+="${metric_findings}"$'\n'
     if jq -e --arg token "$TELEMETRY_TOKEN" '
       any(.data[]?; . as $series |
         any([($series | keys[]), ($series | to_entries[] | .value)][]; type == "string" and
@@ -564,6 +584,11 @@ telemetry_metric_scan() {
       token_found=1
     fi
   done < <(jq -r '.data[]? | strings' <<<"$names")
+  if [ "$outside" -ne 0 ]; then
+    printf 'Metric finding | Count\n'
+    jq -rs 'add // [] | group_by(.) | map({finding: .[0], count: length}) |
+      sort_by(-.count, .finding) | .[:30][] | "\(.finding) | \(.count)"' <<<"$findings"
+  fi
   telemetry_add_result "canary in metrics" "$token_found" \
     "$([ "$token_found" -eq 0 ] && echo Passed || echo Failed)"
   telemetry_add_result "metric names and labels" "$outside" \
