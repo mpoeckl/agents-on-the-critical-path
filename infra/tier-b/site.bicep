@@ -136,7 +136,7 @@ resource sqlDnsRecord 'Microsoft.Network/privateDnsZones/A@2024-06-01' = {
   }
 }
 
-resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
+resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' existing = {
   name: clusterName
 }
 

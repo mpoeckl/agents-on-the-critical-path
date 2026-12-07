@@ -5,6 +5,7 @@ param location string
 param namePrefix string
 
 @description('Required. Generation-specific resource suffix.')
+@minLength(3)
 param suffix string
 
 @description('Required. Resource tags.')

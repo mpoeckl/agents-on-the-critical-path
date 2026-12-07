@@ -263,7 +263,7 @@ module apps 'modules/apps.bicep' = {
     apiManagementSubnetPrefix: apiManagementSubnetPrefix
     partnerTokenIssuer: partnerTokenIssuer
     partnerTokenAudience: partnerTokenAudience
-    apiManagementGatewayHost: deployPartnerPath ? partnerPath.outputs.apiManagementGatewayHost : ''
+    apiManagementGatewayHost: deployPartnerPath ? partnerPath!.outputs.apiManagementGatewayHost : ''
     tags: tags
   }
   dependsOn: [cloudRoles, platformRoles]
@@ -298,6 +298,6 @@ output appsEnvironmentName string = appsEnvironment.outputs.appsEnvironmentName
 output appsEnvironmentDefaultDomain string = appsEnvironment.outputs.appsEnvironmentDefaultDomain
 output appsEnvironmentStaticIp string = appsEnvironment.outputs.appsEnvironmentStaticIp
 output unitIdentities object = identities.outputs.unitIdentities
-output partnerGatewayHost string = deployPartnerPath ? partnerPath.outputs.partnerGatewayHost : ''
-output apiManagementName string = deployPartnerPath ? partnerPath.outputs.apiManagementName : ''
-output apiManagementGatewayHost string = deployPartnerPath ? partnerPath.outputs.apiManagementGatewayHost : ''
+output partnerGatewayHost string = deployPartnerPath ? partnerPath!.outputs.partnerGatewayHost : ''
+output apiManagementName string = deployPartnerPath ? partnerPath!.outputs.apiManagementName : ''
+output apiManagementGatewayHost string = deployPartnerPath ? partnerPath!.outputs.apiManagementGatewayHost : ''
