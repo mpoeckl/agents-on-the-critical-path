@@ -252,6 +252,58 @@ def _function(
     )
 
 
+@pytest.mark.parametrize("wait", ["probe", "phase"])
+def test_wait_keeps_later_node_tool_limits(wait: str) -> None:
+    result = _function(
+        os.environ | {"WAIT": wait},
+        """
+RUN_ID=t123abc
+probe() {
+  echo "probe:$NODE_TIMEOUT"
+  PROBE_OUTPUT='{"ports":{"5671":"open"}}'
+}
+node_tool() {
+  echo "$1:$2:$NODE_TIMEOUT" >&2
+  NODE_OUTPUT='{"action":"status","run":"t123abc","phase":"idle","outcome":"ok",
+    "state":"succeeded","lines":[{"run":"t123abc","phase":"idle",
+    "step":"phase","outcome":"passed"}]}'
+}
+if [ "$WAIT" = probe ]; then wait_probe open 180; else phase_wait idle 90; fi
+node_tool user_token_keys.sh create
+node_tool sample_commit.sh login
+node_tool sample_commit.sh prepare
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    if wait == "probe":
+        assert "probe:60" in result.stdout
+    else:
+        assert "link_loss.sh:status:90" in result.stderr
+    for tool, action in (
+        ("user_token_keys.sh", "create"),
+        ("sample_commit.sh", "login"),
+        ("sample_commit.sh", "prepare"),
+    ):
+        assert f"{tool}:{action}:1200" in result.stderr
+
+
+def test_ended_process_reads_are_quiet() -> None:
+    result = _function(
+        os.environ,
+        """
+ps() { if [ "$4" = 1 ]; then echo 999999999; fi; }
+DESCENDANTS=()
+LEAVES=()
+capture_descendants 1
+signal_leaves 999999999
+kill_recorded 999999999:1
+""",
+    )
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert result.stderr == ""
+
+
 @pytest.mark.parametrize(
     ("command", "limit", "status", "output"),
     [
@@ -345,6 +397,7 @@ bounded_call 300 bash -c 'exec sleep 300'
     ("error", "code"),
     [
         ("ERROR: (ResourceNotFound) private-marker", "ResourceNotFound"),
+        ("ERROR: (AnotherOperationInProgress) private-marker", "AnotherOperationInProgress"),
         ('{"code":"AuthorizationFailed","message":"private-marker"}', "AuthorizationFailed"),
         ("HTTP status: 403 private-marker", "403"),
         ("ERROR: Forbidden private-marker", "403"),
@@ -1203,7 +1256,10 @@ exit 1
     index = next(i for i, word in enumerate(words) if word.endswith("link_loss.sh"))
     assert 0 < int(words[index + 14]) <= 480
     removals = [call for call, script in scripts if " remove" in script]
-    assert removals and all(0 < int(call[2]) <= 180 for call in removals)
+    assert removals and all(0 < int(call[2]) <= 1200 for call in removals)
+    for tool in ("link_loss.sh", "sample_commit.sh", "user_token_keys.sh"):
+        limits = [int(call[2]) for call, script in scripts if f"{tool} remove" in script]
+        assert limits and all(limit >= 300 for limit in limits)
     assert all("date -u" not in script for _, script in scripts)
 
 
@@ -1249,7 +1305,7 @@ def test_cleanup_reserves_attempts_after_full_step_budgets(
         environment,
         """
 cp_init
-CP_DEADLINE=$((SECONDS + 1200))
+CP_DEADLINE=$((SECONDS + 1800))
 RUN_ID=t123abc
 REMOTE_DIR=/node
 FAULT_STARTED=true
@@ -1278,7 +1334,7 @@ node_script() {
   SECONDS=$((SECONDS + NODE_TIMEOUT))
   NODE_OUTPUT='{"removed":true}'
 }
-restore_configuration() { echo "stack:$1"; SECONDS=$((SECONDS + $1)); }
+restore_configuration() { echo "stack:$1" >&2; SECONDS=$((SECONDS + $1)); }
 CP_GENERATION=g123abc
 CP_RUN_ID=r123abc
 CP_CREATED_AT=2026-12-04T00:00:00Z
@@ -1300,6 +1356,7 @@ exit 0
     ):
         assert any(line.startswith(step) and int(line.split(":")[1]) > 0 for line in lines)
     assert sum(line.startswith("link_loss.sh:") for line in lines) == 2
+    assert "stack:900" in lines
 
 
 _CLEANUP_CONFIRMATION_SCRIPT = """
@@ -1484,7 +1541,7 @@ if rule_set Allow 10.40.3.0/24 30; then exit 9; fi
         ("keys-ready", "user token keys", "not removed"),
         ("directory-missing", "node tools", "not removed"),
         ("directory-wrong", "node tools", "not removed"),
-        ("configuration", "site configuration", "not restored"),
+        ("configuration", "site configuration", "not restored (stack unknown)"),
     ],
 )
 def test_cleanup_reports_unconfirmed_steps_and_continues(
@@ -1668,7 +1725,7 @@ timeout() {
       printf '%s' "$parameters" >"$PARAMETER_PATH"
       [[ "$FAILURE" != create ]] ;;
     *'stack group show'*)
-      if [[ "$FAILURE" == state ]]; then echo Updating; else echo Succeeded; fi ;;
+      if [[ "$FAILURE" == state ]]; then echo Failed; else echo Succeeded; fi ;;
     *'k8s-configuration flux list'*)
       case "$FAILURE" in
         missing) return 1 ;;
@@ -1687,6 +1744,83 @@ restore_configuration 120
     assert list(tmp_path.iterdir()) == [Path(environment["PARAMETER_PATH"])]
     if failure not in {"create", "state"}:
         assert "k8s-configuration flux list" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("timeout-create", "restored"),
+        ("conflict", "restored"),
+        ("operation-in-progress", "restored"),
+        ("failed", "not restored (stack failed)"),
+        ("present", "not restored (test configuration present)"),
+        ("timeout", "not restored (time limit)"),
+        ("error", "not restored (stack AuthorizationFailed)"),
+    ],
+)
+def test_cleanup_configuration_reports_stack_outcome(scenario: str, expected: str) -> None:
+    result = _function(
+        os.environ
+        | {
+            "AZURE_RESOURCE_GROUP": "rg-test",
+            "AZURE_LOCATION": "swedencentral",
+            "SCENARIO": scenario,
+        },
+        """
+cp_init
+CP_DEADLINE=$((SECONDS + 1800))
+CP_GENERATION=g123abc
+CP_RUN_ID=r123abc
+CP_CREATED_AT=2026-12-04T00:00:00Z
+SITE_STACK=cp-site-r123abc
+CONFIGURATION_STARTED=true
+CLEANUP_PARAMETERS='{}'
+SHOWS=0
+bounded_call() {
+  local limit="$1"
+  shift
+  case "$*" in
+    *'stack group create'*)
+      echo "create:$limit" >&2
+      case "$SCENARIO" in
+        timeout-create) SECONDS=$((SECONDS + limit)); CALL_ERROR=CLI-124; return 124 ;;
+        conflict) CALL_ERROR=Conflict; return 1 ;;
+        operation-in-progress) CALL_ERROR=AnotherOperationInProgress; return 1 ;;
+        error) CALL_ERROR=AuthorizationFailed; return 1 ;;
+      esac ;;
+    *'stack group show'*)
+      SHOWS=$((SHOWS + 1))
+      echo "show:$SHOWS" >&2
+      case "$SCENARIO" in
+        timeout-create|conflict|operation-in-progress)
+          case "$SHOWS" in
+            1) CALL_OUTPUT=Deploying ;;
+            2) CALL_OUTPUT=UpdatingDenyAssignments ;;
+            *) CALL_OUTPUT=Succeeded ;;
+          esac ;;
+        failed) CALL_OUTPUT=Failed ;;
+        timeout) CALL_OUTPUT=Updating ;;
+        *) CALL_OUTPUT=Succeeded ;;
+      esac ;;
+    *'k8s-configuration flux list'*)
+      echo readback >&2
+      if [ "$SCENARIO" = present ]; then CALL_OUTPUT='[{"name":"release-tier-a-tests"}]'
+      else CALL_OUTPUT='[]'; fi ;;
+  esac
+}
+sleep() { SECONDS=$((SECONDS + $1)); }
+trap cleanup EXIT
+exit 0
+""",
+    )
+    assert (result.returncode == 0) == (expected == "restored")
+    _assert_cleanup_row(result.stdout + result.stderr, "site configuration", expected)
+    if scenario in {"timeout-create", "conflict", "operation-in-progress"}:
+        assert "create:780" in result.stderr
+        assert all(f"show:{count}" in result.stderr for count in (1, 2, 3))
+        assert "readback" in result.stderr
+    if scenario in {"failed", "timeout", "error"}:
+        assert "readback" not in result.stderr
 
 
 @pytest.mark.parametrize(

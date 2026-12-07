@@ -96,7 +96,7 @@ capture_descendants() {
   local pid="$1" child stat IFS=$' \t\n'
   for child in $(ps -o pid= --ppid "$pid"); do
     capture_descendants "$child"
-    if read -r stat <"/proc/$child/stat"; then
+    if { read -r stat <"/proc/$child/stat"; } 2>/dev/null; then
       stat="${stat##*) }"
       set -- $stat
       DESCENDANTS+=("$child:${20}")
@@ -108,7 +108,7 @@ signal_leaves() {
   local pid="$1" child children stat IFS=$' \t\n'
   children="$(ps -o pid= --ppid "$pid" || true)"
   if [ -z "$children" ]; then
-    if read -r stat <"/proc/$pid/stat" 2>/dev/null; then
+    if { read -r stat <"/proc/$pid/stat"; } 2>/dev/null; then
       stat="${stat##*) }"
       set -- $stat
       LEAVES+=("$pid:${20}")
@@ -124,7 +124,7 @@ kill_recorded() {
   for entry in "$@"; do
     pid="${entry%%:*}"
     started="${entry#*:}"
-    if read -r stat <"/proc/$pid/stat" 2>/dev/null; then
+    if { read -r stat <"/proc/$pid/stat"; } 2>/dev/null; then
       stat="${stat##*) }"
       set -- $stat
       [ "${20:-}" != "$started" ] || kill -KILL "$pid" 2>/dev/null || true
@@ -235,8 +235,8 @@ patterns = (
     r"\"errorType\"\s*:\s*\"([A-Za-z][A-Za-z0-9._-]{0,63})\"",
 )
 known_codes = {
-    "AuthorizationFailed", "BadGateway", "BadRequest", "Conflict", "DeploymentFailed",
-    "DeploymentStackNotFound", "Forbidden", "GatewayTimeout", "InternalServerError",
+    "AnotherOperationInProgress", "AuthorizationFailed", "BadGateway", "BadRequest", "Conflict", "DeploymentFailed",
+    "DeploymentStackNotFound", "DeploymentStackOperationInProgress", "Forbidden", "GatewayTimeout", "InternalServerError",
     "InvalidAuthenticationToken", "InvalidParameter", "InvalidRequestContent", "InvalidTemplate",
     "LinkedAuthorizationFailed", "MissingSubscriptionRegistration", "NotFound",
     "OperationNotAllowed", "RequestTimeout", "ResourceExists", "ResourceGroupNotFound",
@@ -304,7 +304,7 @@ probe() {
 }
 
 wait_probe() {
-  local wanted="$1" limit="${2:-180}" remaining output
+  local wanted="$1" limit="${2:-180}" remaining output NODE_TIMEOUT
   local deadline=$((SECONDS + limit))
   while (( SECONDS < deadline )); do
     remaining=$((deadline - SECONDS))
@@ -469,6 +469,7 @@ phase_start() {
 phase_wait() {
   local phase="$1" limit="$2" started=$SECONDS result state line remaining
   local previous_timeout="$NODE_TIMEOUT"
+  local NODE_TIMEOUT
   while (( SECONDS - started < limit )); do
     remaining=$((limit - (SECONDS - started)))
     NODE_TIMEOUT=$((remaining < previous_timeout ? remaining : previous_timeout))
@@ -557,7 +558,7 @@ remove_roles() {
 }
 
 restore_configuration() (
-  local deadline=$((SECONDS + $1)) remaining parameters=""
+  local deadline=$((SECONDS + $1)) remaining parameters="" create_budget result state delay
   trap 'rm -f -- "$parameters"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -566,24 +567,63 @@ restore_configuration() (
     TMPDIR="$CLEANUP_PARAMETER_DIR"
     export TMPDIR
   fi
-  parameters="$(mktemp)" || return 1
-  printf '%s\n' "$CLEANUP_PARAMETERS" >"$parameters" || return 1
-  bounded_call "$1" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
+  parameters="$(mktemp)" || { echo "not restored (stack local-error)"; return 1; }
+  printf '%s\n' "$CLEANUP_PARAMETERS" >"$parameters" || {
+    echo "not restored (stack local-error)"; return 1;
+  }
+  create_budget=$(($1 > 120 ? $1 - 120 : ($1 > 1 ? $1 / 2 : 1)))
+  result=0
+  bounded_call "$create_budget" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
     --template-file infra/sites/cloud/main.bicep --parameters "@$parameters" \
     --action-on-unmanage deleteAll --deny-settings-mode none \
     --tags project=agents-on-the-critical-path layer=site "generation=$CP_GENERATION" \
-    "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none || return 1
+    "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none || result=$?
+  if (( result != 0 )); then
+    case "$CALL_ERROR" in
+      CLI-124|Conflict|409|OperationNotAllowed|AnotherOperationInProgress|DeploymentStackOperationInProgress) ;;
+      *) echo "not restored (stack ${CALL_ERROR:-CLI-$result})"; return 1 ;;
+    esac
+  fi
+  while true; do
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then echo "not restored (time limit)"; return 1; fi
+    if ! bounded_call "$((remaining < 30 ? remaining : 30))" az stack group show \
+      --name "$SITE_STACK" --resource-group "$RG_SITE" \
+      --query provisioningState -o tsv --only-show-errors; then
+      if (( SECONDS >= deadline )); then echo "not restored (time limit)"
+      else echo "not restored (stack ${CALL_ERROR:-unknown})"; fi
+      return 1
+    fi
+    state="${CALL_OUTPUT,,}"
+    case "$state" in
+      succeeded) break ;;
+      creating|updating|deleting|accepted|running|inprogress|validating|waiting|deploying|\
+      canceling|updatingdenyassignments|deletingresources|initializing)
+        remaining=$((deadline - SECONDS))
+        if (( remaining <= 0 )); then echo "not restored (time limit)"; return 1; fi
+        delay=$((remaining < 10 ? remaining : 10))
+        sleep "$delay"
+        ;;
+      failed|canceled|cancelled) echo "not restored (stack $state)"; return 1 ;;
+      *) echo "not restored (stack unknown)"; return 1 ;;
+    esac
+  done
   remaining=$((deadline - SECONDS))
-  (( remaining > 0 )) || return 1
-  bounded_call "$remaining" az stack group show --name "$SITE_STACK" --resource-group "$RG_SITE" \
-    --query provisioningState -o tsv --only-show-errors || return 1
-  [ "${CALL_OUTPUT,,}" = succeeded ] || return 1
-  remaining=$((deadline - SECONDS))
-  (( remaining > 0 )) || return 1
-  bounded_call "$remaining" az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
-    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors || return 1
-  jq -e 'type == "array" and all(.[]; (.name | type == "string") and .name != "release-tier-a-tests")' \
-    <<<"$CALL_OUTPUT" >/dev/null
+  if (( remaining <= 0 )); then echo "not restored (time limit)"; return 1; fi
+  if ! bounded_call "$remaining" az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors; then
+    if (( SECONDS >= deadline )); then echo "not restored (time limit)"
+    else echo "not restored (stack ${CALL_ERROR:-unknown})"; fi
+    return 1
+  fi
+  if ! jq -e 'type == "array" and all(.[]; .name | type == "string")' \
+    <<<"$CALL_OUTPUT" >/dev/null; then
+    echo "not restored (stack invalid-readback)"; return 1
+  fi
+  if jq -e 'any(.[]; .name == "release-tier-a-tests")' <<<"$CALL_OUTPUT" >/dev/null; then
+    echo "not restored (test configuration present)"; return 1
+  fi
+  echo "restored"
 )
 
 cleanup_budget() {
@@ -595,6 +635,8 @@ cleanup_budget() {
 
 cleanup() {
   local status=$? original_status=$? stop remaining restore_budget start_budget quiescent=true
+  local NODE_TIMEOUT="$NODE_TIMEOUT"
+  local configuration_reserve=0
   local rule_result="not required" link_result="not required" intake_result="not required"
   local decision_result="not required"
   local roles_result="not required" committer_result="not required" keys_result="not required"
@@ -608,11 +650,12 @@ cleanup() {
     status=1
   fi
   CLEANUP_MODE=true
-  if (( ${CP_DEADLINE:-0} == 0 )); then CP_DEADLINE=$((SECONDS + 1200)); fi
+  if (( ${CP_DEADLINE:-0} == 0 )); then CP_DEADLINE=$((SECONDS + 1800)); fi
+  if [ "$CONFIGURATION_STARTED" = true ]; then configuration_reserve=900; fi
   stop_call
   if [ "$FAULT_STARTED" = true ]; then
     rule_result="restored"
-    if ! cleanup_budget 300 80 || ! rule_set Allow "$RULE_ORIGINAL" "$CLEANUP_BUDGET"; then
+    if ! cleanup_budget 300 "$((80 + configuration_reserve))" || ! rule_set Allow "$RULE_ORIGINAL" "$CLEANUP_BUDGET"; then
       rule_result="not restored"
       echo "Failed to restore the kill-switch rule; manual restoration is required." >&2
       status=1
@@ -622,7 +665,7 @@ cleanup() {
   fi
   if [ "$TOOLS_STARTED" = true ]; then
     link_result="removed"
-    if ! cleanup_budget 180 70 ||
+    if ! cleanup_budget 1200 "$((70 + configuration_reserve))" ||
       ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool link_loss.sh remove "$RUN_ID" >/dev/null; } ||
       ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
         .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
@@ -635,7 +678,7 @@ cleanup() {
   if [ "$PAUSE_STARTED" = true ]; then
     intake_result="restored"
     decision_result="not removed"
-    if cleanup_budget 480 60 && (( CLEANUP_BUDGET > 2 )); then
+    if cleanup_budget 480 "$((60 + configuration_reserve))" && (( CLEANUP_BUDGET > 2 )); then
       stop=$((SECONDS + CLEANUP_BUDGET))
       start_budget=$((CLEANUP_BUDGET > 46 ? 45 : CLEANUP_BUDGET - 2))
       NODE_TIMEOUT=$start_budget
@@ -670,13 +713,13 @@ cleanup() {
   fi
   if [ "${#ROLE_ASSIGNMENT_IDS[@]}" -gt 0 ]; then
     roles_result="removed"
-    if ! cleanup_budget 120 50 || ! remove_roles "$CLEANUP_BUDGET"; then
+    if ! cleanup_budget 120 "$((50 + configuration_reserve))" || ! remove_roles "$CLEANUP_BUDGET"; then
       roles_result="not removed"
       status=1
     fi
   fi
   if [ "$TOOLS_STARTED" = true ]; then
-    if ! cleanup_budget 180 40 ||
+    if ! cleanup_budget 1200 "$((40 + configuration_reserve))" ||
       ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool link_loss.sh remove "$RUN_ID" >/dev/null; } ||
       ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
         .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
@@ -685,7 +728,7 @@ cleanup() {
     fi
     if [ "$COMMITTER_STARTED" = true ]; then
       committer_result="removed"
-      if ! cleanup_budget 180 30 ||
+      if ! cleanup_budget 1200 "$((30 + configuration_reserve))" ||
         ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool sample_commit.sh remove "$RUN_ID" >/dev/null; } ||
         ! jq -e '.action == "remove" and .job == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
         committer_result="not removed"
@@ -694,7 +737,7 @@ cleanup() {
     fi
     if [ "$KEYS_STARTED" = true ]; then
       keys_result="removed"
-      if ! cleanup_budget 180 20 ||
+      if ! cleanup_budget 1200 "$((20 + configuration_reserve))" ||
         ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool user_token_keys.sh remove >/dev/null; } ||
         ! jq -e '.keys == "removed" and .mounted == true and .ready == true' \
           <<<"$NODE_OUTPUT" >/dev/null; then
@@ -703,7 +746,7 @@ cleanup() {
       fi
     fi
     tools_result="removed"
-    if ! cleanup_budget 180 10 ||
+    if ! cleanup_budget 1200 "$((10 + configuration_reserve))" ||
       ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_script "rm -rf -- '$REMOTE_DIR'; printf '{\"removed\":true}\\n'" >/dev/null; } ||
       ! jq -e '.removed == true' <<<"$NODE_OUTPUT" >/dev/null; then
       tools_result="not removed"
@@ -711,11 +754,17 @@ cleanup() {
     fi
   fi
   if [ "$CONFIGURATION_STARTED" = true ]; then
-    configuration_result="restored"
-    if [ -z "$CLEANUP_PARAMETERS" ] || ! cleanup_budget 240 0 ||
-      ! restore_configuration "$CLEANUP_BUDGET"; then
-      configuration_result="not restored"
+    configuration_result="not restored (stack invalid-parameters)"
+    if [ -z "$CLEANUP_PARAMETERS" ]; then
       status=1
+    elif ! cleanup_budget 900 0; then
+      configuration_result="not restored (time limit)"
+      status=1
+    elif ! configuration_result="$(restore_configuration "$CLEANUP_BUDGET")"; then
+      configuration_result="${configuration_result:-not restored (stack unknown)}"
+      status=1
+    else
+      configuration_result="restored"
     fi
   fi
   printf '%s\t%s\n' \
@@ -941,7 +990,7 @@ main() {
   }
   cp_init
   cp_deadline 110
-  FLOW_DEADLINE=$((CP_DEADLINE - 1200))
+  FLOW_DEADLINE=$((CP_DEADLINE - 1800))
   trap cleanup EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -1003,7 +1052,6 @@ main() {
      ((.destinationAddressPrefixes // []) == [] or .destinationAddressPrefixes == [$prefix]) and
      (.destinationAddressPrefix == $prefix or .destinationAddressPrefixes == [$prefix])' \
     <<<"$rule" >/dev/null || return 1
-  NODE_TIMEOUT=180
   checkpoint "probe before"
   wait_probe open || return $?
   CONFIGURATION_STARTED=true
