@@ -87,6 +87,8 @@ spec:
               key: connection-string
         - name: CONFIG_DIRECTORY
           value: /app/config
+        - name: NOTIFICATIONS_ENABLED
+          value: 'true'
         - name: DECISION_TYPES_DIRECTORY
           value: /app/config/decision-types
         - name: TOOL_GATEWAY_URL

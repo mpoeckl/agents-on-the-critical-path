@@ -166,6 +166,35 @@ def _env(container: dict[str, Any]) -> dict[str, Any]:
     return {entry["name"]: entry.get("value", entry.get("valueFrom")) for entry in container["env"]}
 
 
+@pytest.mark.parametrize("environment", ["cloud", "pre-production", "production"])
+def test_decision_notifications_configuration(environment: str) -> None:
+    output = subprocess.run(  # noqa: S603
+        [
+            require_tool("kustomize"),
+            "build",
+            "--load-restrictor",
+            "LoadRestrictionsNone",
+            str(ROOT / "deploy/overlays" / environment / "decision-service"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    resources = list(yaml.safe_load_all(output))
+    pod = _object(resources, "Deployment")["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    assert _env(container)["NOTIFICATIONS_ENABLED"] == "true"
+    maps = {item["metadata"]["name"] for item in resources if item["kind"] == "ConfigMap"}
+    for folder in ("exchange", "release-contracts"):
+        volume = next(item for item in pod["volumes"] if item["name"] == f"config-{folder}")
+        assert volume["configMap"]["name"] in maps
+        assert {
+            "name": f"config-{folder}",
+            "mountPath": f"/app/config/{folder}",
+            "readOnly": True,
+        } in container["volumeMounts"]
+
+
 def _quantity(value: str) -> float:
     if value.endswith("m"):
         return int(value[:-1]) / 1000

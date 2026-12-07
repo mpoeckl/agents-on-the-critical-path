@@ -473,6 +473,23 @@ phase_start() {
     <<<"$result" >/dev/null
 }
 
+phase_failure() {
+  local phase="$1" result="$2" code
+  code="$(jq -r '
+    [.lines[] | select(.outcome == "failed")] | last | .code //
+    "unknown" | if IN(
+      "arguments", "configuration", "trust-unavailable", "service-unavailable",
+      "timestamp-invalid", "invalid-response", "intake-already-off",
+      "case-opened-while-paused", "no-received", "no-case", "multiple-cases",
+      "decision-count", "terminal-state", "delivered-during-fault", "no-delivery",
+      "duplicate-delivery", "queue-record-invalid", "queue-before-fault",
+      "record-invalid", "pagination-invalid", "case-response-invalid",
+      "etag-missing", "version-invalid", "timeout", "service-error",
+      "site-not-idle", "unexpected-traffic", "ambiguous", "correlation-mismatch"
+    ) then . else "unknown" end' <<<"$result")"
+  printf '%s failed: %s\n' "$phase" "$code"
+}
+
 phase_wait() {
   local phase="$1" limit="$2" started=$SECONDS result state line remaining
   local previous_timeout="$NODE_TIMEOUT"
@@ -524,11 +541,15 @@ phase_wait() {
           ([.lines[] | select(.step == "proposal" and .outcome == "passed")] | length == 1) and
           ([.lines[] | select(.step == "hold" and .outcome == "passed" and .count == 0)] | length == 1)
         else true end)' \
-        <<<"$result" >/dev/null || return 1
+        <<<"$result" >/dev/null || { phase_failure "$phase" "$result"; return 1; }
       printf '%s: passed\n' "$phase"
       return 0
     fi
-    [ "$state" != failed ] && [ "$state" != missing ] || return 1
+    if [ "$state" = failed ]; then
+      phase_failure "$phase" "$result"
+      return 1
+    fi
+    [ "$state" != missing ] || return 1
     remaining=$((limit - (SECONDS - started)))
     (( remaining > 0 )) || break
     local delay=$((remaining < 10 ? remaining : 10))
