@@ -267,6 +267,13 @@ else:
   CALL_OUTPUT="${response%$'\n'}"
 }
 
+# Sleeps in a bounded call, so that a signal can interrupt the wait. SECONDS counts whole
+# seconds of the wall clock, so a limit of the delay plus one second can run out before a sleep
+# that started late in a second has been seen to end; the limit leaves five seconds of margin.
+bounded_sleep() {
+  bounded_call "$(($1 + 5))" sleep "$1"
+}
+
 # Run Command runs a script without an interpreter line with /bin/sh, which refuses
 # `set -o pipefail`, so every script starts with the bash interpreter line.
 node_script() {
@@ -318,7 +325,7 @@ wait_probe() {
     (( remaining > 0 )) || break
     local delay=$((remaining < 15 ? remaining : 15))
     cp_keep_signed_in
-    bounded_call "$((delay + 1))" sleep "$delay" || return $?
+    bounded_sleep "$delay" || return $?
   done
   return 1
 }
@@ -417,7 +424,7 @@ rule_set() {
     (( remaining > 0 )) || break
     local delay=$((remaining < 5 ? remaining : 5))
     cp_keep_signed_in
-    bounded_call "$((delay + 1))" sleep "$delay" || return $?
+    bounded_sleep "$delay" || return $?
   done
   return 1
 }
@@ -526,7 +533,7 @@ phase_wait() {
     (( remaining > 0 )) || break
     local delay=$((remaining < 10 ? remaining : 10))
     cp_keep_signed_in
-    bounded_call "$((delay + 1))" sleep "$delay" || return $?
+    bounded_sleep "$delay" || return $?
   done
   echo "$phase: timed out" >&2
   return 1
@@ -566,7 +573,7 @@ remove_roles() {
       fi
       remaining=$((read_deadline - SECONDS))
       (( attempt < 3 && remaining > pause )) || break
-      bounded_call "$((pause + 1))" sleep "$pause" || break
+      bounded_sleep "$pause" || break
     done
     [ "$absent" = true ] || failed=1
     count=$((count - 1))
@@ -875,7 +882,7 @@ partner_vault_preflight() {
     (( remaining > 0 && attempt < 8 )) || break
     local delay=$((remaining < 10 ? remaining : 10))
     cp_keep_signed_in
-    bounded_call "$((delay + 1))" sleep "$delay" || return $?
+    bounded_sleep "$delay" || return $?
   done
   return 1
 }
