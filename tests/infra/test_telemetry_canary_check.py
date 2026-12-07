@@ -357,7 +357,7 @@ def _environment(
                             {"name": "SourceTable", "type": "string"},
                             {"name": "Row", "type": "dynamic"},
                         ],
-                        "rows": [["OTelSpans", row]],
+                        "rows": [["OTelSpans", json.dumps(row)]],
                     }]})
             else:
                 raise SystemExit("unexpected fake az invocation")
@@ -638,6 +638,33 @@ def _field_response(rows: list) -> dict:
     return {"tables": [{"columns": [{"name": "SourceTable"}, {"name": "Row"}], "rows": rows}]}
 
 
+@pytest.mark.parametrize("row", ["not json", "null", "[]", '"text"'])
+def test_field_scan_rejects_non_object_row_strings(row: str) -> None:
+    output = _run_scan("telemetry_field_scan", _field_response([["OTelSpans", row]]))
+    assert "row shape | OTelSpans | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
+
+
+@pytest.mark.parametrize("key", ["Attributes", "ResourceAttributes"])
+def test_field_scan_decodes_attribute_strings(key: str) -> None:
+    row = {key: json.dumps({"cp.zone": "local", "unexpected.key": "private"})}
+    output = _run_scan("telemetry_field_scan", _field_response([["OTelSpans", json.dumps(row)]]))
+    kind = "attribute" if key == "Attributes" else "resource attribute"
+    assert f"{kind} unexpected.key | OTelSpans | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
+    assert "private" not in output
+
+
+@pytest.mark.parametrize("value", ["not json", "[]", "null"])
+def test_field_scan_rejects_non_object_attribute_strings(value: str) -> None:
+    output = _run_scan(
+        "telemetry_field_scan",
+        _field_response([["OTelSpans", json.dumps({"Attributes": value})]]),
+    )
+    assert "row shape | OTelSpans | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
+
+
 def test_field_findings_name_keys_but_never_values() -> None:
     marker = "distinctive_private_value"
     row = {
@@ -751,6 +778,34 @@ def test_accepted_azure_prometheus_label_passes(tmp_path: Path) -> None:
     result = _run(_environment(tmp_path), RUN)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "metric names and labels | 0 | Passed" in result.stdout
+
+
+@pytest.mark.parametrize("label", ["microsoft.amwresourceid", "MICROSOFT.APPRESOURCEID"])
+@pytest.mark.parametrize("groups", ["resourceGroups", "resourcegroups"])
+def test_ingestion_resource_id_labels_pass(label: str, groups: str) -> None:
+    resource_id = f"/subscriptions/sub/{groups}/rg/providers/Microsoft.Example/resource"
+    output = _run_scan(
+        "telemetry_metric_scan",
+        {"status": "success", "data": [{"__name__": "cp.count_total", label: resource_id}]},
+        ["cp.count_total"],
+    )
+    assert "metric names and labels\t0\tPassed" in output
+    assert "Metric finding" not in output
+
+
+@pytest.mark.parametrize("label", ["microsoft.amwresourceid", "MICROSOFT.APPRESOURCEID"])
+@pytest.mark.parametrize(
+    "value", ["distinctive_private_value", "/subscriptions//resourceGroups/rg", 42]
+)
+def test_ingestion_labels_with_invalid_values_are_findings(label: str, value: str | int) -> None:
+    output = _run_scan(
+        "telemetry_metric_scan",
+        {"status": "success", "data": [{"__name__": "cp.count_total", label: value}]},
+        ["cp.count_total"],
+    )
+    assert f"label {label} on cp.count_total | 1" in output
+    assert "metric names and labels\t1\tFailed" in output
+    assert str(value) not in output
 
 
 @pytest.mark.parametrize(
