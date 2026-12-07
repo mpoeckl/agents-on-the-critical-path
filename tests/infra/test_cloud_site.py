@@ -1178,8 +1178,13 @@ def test_existing_nodes_keep_their_custom_data() -> None:
             "param existingNodeNames = "
             "json(readEnvironmentVariable('CP_EXISTING_NODE_NAMES', '[]'))"
         ) in parameters
+    site = (ROOT / "scripts/azure-ops.d/_site.sh").read_text(encoding="utf-8")
+    assert 'CP_EXISTING_NODE_NAMES="$(site_existing_node_names)"' in site
+    # The link-loss check restores the site configuration through the shared site functions,
+    # which leave out the custom data of existing machines.
     link_loss = (ROOT / "scripts/azure-ops.d/link-loss-check.sh").read_text(encoding="utf-8")
-    assert 'CP_EXISTING_NODE_NAMES="$(site_existing_node_names)"' in link_loss
+    assert 'site_prepare "$CP_RUN_ID"' in link_loss
+    assert "site_build_parameters true" in link_loss
 
 
 def test_site_up_passes_custom_data_for_new_nodes(
