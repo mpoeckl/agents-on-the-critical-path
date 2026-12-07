@@ -1284,7 +1284,7 @@ def test_cleanup_reserves_attempts_after_full_step_budgets(
         environment,
         """
 cp_init
-CP_DEADLINE=$((SECONDS + 1200))
+CP_DEADLINE=$((SECONDS + 1800))
 RUN_ID=t123abc
 REMOTE_DIR=/node
 FAULT_STARTED=true
@@ -1313,7 +1313,7 @@ node_script() {
   SECONDS=$((SECONDS + NODE_TIMEOUT))
   NODE_OUTPUT='{"removed":true}'
 }
-restore_configuration() { echo "stack:$1"; SECONDS=$((SECONDS + $1)); }
+restore_configuration() { echo "stack:$1" >&2; SECONDS=$((SECONDS + $1)); }
 CP_GENERATION=g123abc
 CP_RUN_ID=r123abc
 CP_CREATED_AT=2026-12-04T00:00:00Z
@@ -1335,6 +1335,7 @@ exit 0
     ):
         assert any(line.startswith(step) and int(line.split(":")[1]) > 0 for line in lines)
     assert sum(line.startswith("link_loss.sh:") for line in lines) == 2
+    assert "stack:900" in lines
 
 
 _CLEANUP_CONFIRMATION_SCRIPT = """
@@ -1519,7 +1520,7 @@ if rule_set Allow 10.40.3.0/24 30; then exit 9; fi
         ("keys-ready", "user token keys", "not removed"),
         ("directory-missing", "node tools", "not removed"),
         ("directory-wrong", "node tools", "not removed"),
-        ("configuration", "site configuration", "not restored"),
+        ("configuration", "site configuration", "not restored (stack unknown)"),
     ],
 )
 def test_cleanup_reports_unconfirmed_steps_and_continues(
@@ -1703,7 +1704,7 @@ timeout() {
       printf '%s' "$parameters" >"$PARAMETER_PATH"
       [[ "$FAILURE" != create ]] ;;
     *'stack group show'*)
-      if [[ "$FAILURE" == state ]]; then echo Updating; else echo Succeeded; fi ;;
+      if [[ "$FAILURE" == state ]]; then echo Failed; else echo Succeeded; fi ;;
     *'k8s-configuration flux list'*)
       case "$FAILURE" in
         missing) return 1 ;;
@@ -1722,6 +1723,77 @@ restore_configuration 120
     assert list(tmp_path.iterdir()) == [Path(environment["PARAMETER_PATH"])]
     if failure not in {"create", "state"}:
         assert "k8s-configuration flux list" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("timeout-create", "restored"),
+        ("conflict", "restored"),
+        ("failed", "not restored (stack failed)"),
+        ("present", "not restored (test configuration present)"),
+        ("timeout", "not restored (time limit)"),
+        ("error", "not restored (stack AuthorizationFailed)"),
+    ],
+)
+def test_cleanup_configuration_reports_stack_outcome(scenario: str, expected: str) -> None:
+    result = _function(
+        os.environ
+        | {
+            "AZURE_RESOURCE_GROUP": "rg-test",
+            "AZURE_LOCATION": "swedencentral",
+            "SCENARIO": scenario,
+        },
+        """
+cp_init
+CP_DEADLINE=$((SECONDS + 1800))
+CP_GENERATION=g123abc
+CP_RUN_ID=r123abc
+CP_CREATED_AT=2026-12-04T00:00:00Z
+SITE_STACK=cp-site-r123abc
+CONFIGURATION_STARTED=true
+CLEANUP_PARAMETERS='{}'
+SHOWS=0
+bounded_call() {
+  local limit="$1"
+  shift
+  case "$*" in
+    *'stack group create'*)
+      echo "create:$limit" >&2
+      case "$SCENARIO" in
+        timeout-create) SECONDS=$((SECONDS + limit)); CALL_ERROR=CLI-124; return 124 ;;
+        conflict) CALL_ERROR=Conflict; return 1 ;;
+        error) CALL_ERROR=AuthorizationFailed; return 1 ;;
+      esac ;;
+    *'stack group show'*)
+      SHOWS=$((SHOWS + 1))
+      echo "show:$SHOWS" >&2
+      case "$SCENARIO" in
+        timeout-create|conflict) if (( SHOWS == 1 )); then CALL_OUTPUT=Updating
+          else CALL_OUTPUT=Succeeded; fi ;;
+        failed) CALL_OUTPUT=Failed ;;
+        timeout) CALL_OUTPUT=Updating ;;
+        *) CALL_OUTPUT=Succeeded ;;
+      esac ;;
+    *'k8s-configuration flux list'*)
+      echo readback >&2
+      if [ "$SCENARIO" = present ]; then CALL_OUTPUT='[{"name":"release-tier-a-tests"}]'
+      else CALL_OUTPUT='[]'; fi ;;
+  esac
+}
+sleep() { SECONDS=$((SECONDS + $1)); }
+trap cleanup EXIT
+exit 0
+""",
+    )
+    assert (result.returncode == 0) == (expected == "restored")
+    _assert_cleanup_row(result.stdout + result.stderr, "site configuration", expected)
+    if scenario in {"timeout-create", "conflict"}:
+        assert "create:780" in result.stderr
+        assert "show:1" in result.stderr and "show:2" in result.stderr
+        assert "readback" in result.stderr
+    if scenario in {"failed", "timeout", "error"}:
+        assert "readback" not in result.stderr
 
 
 @pytest.mark.parametrize(
