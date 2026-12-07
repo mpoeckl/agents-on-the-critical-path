@@ -1074,8 +1074,12 @@ main() {
   record_step passed
   begin_step "partner message submitted"
   checkpoint "partner submission"
-  partner_submit || return $?
-  record_step passed
+  if partner_submit
+  then
+    record_step passed
+  else
+    return $?
+  fi
   begin_step "message received on site"
   checkpoint "received start"
   phase_start received || return $?
