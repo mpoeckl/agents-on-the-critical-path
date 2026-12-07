@@ -75,7 +75,7 @@ def command(*args, input=None, timeout=45):
 
 def kjson(*args):
     try:
-        value = json.loads(command(*args))
+        value = json.loads(command("kubectl", *args))
     except (ValueError, TypeError):
         raise Failure() from None
     if not isinstance(value, dict):
