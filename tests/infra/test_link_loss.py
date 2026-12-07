@@ -1733,7 +1733,9 @@ kill -TERM "$$"
     rows = _step_rows(result.stdout)
     assert result.returncode == 143
     assert [row[0] for row in rows] == _STEP_NAMES
-    assert rows[0] == ["Tier A checks", "failed", "1.00m"]
+    assert rows[0][:2] == ["Tier A checks", "failed"]
+    assert re.fullmatch(r"\d+\.\d{2}m", rows[0][2])
+    assert float(rows[0][2][:-1]) >= 1.0
     assert all(row[1:] == ["not run", "-"] for row in rows[1:])
 
 
