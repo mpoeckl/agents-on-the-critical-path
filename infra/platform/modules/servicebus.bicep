@@ -5,6 +5,7 @@ param location string
 param namePrefix string
 
 @description('Required. Generation-specific resource suffix.')
+@minLength(3)
 param suffix string
 
 @description('Required. Resource tags.')
@@ -74,12 +75,14 @@ module serviceBus 'br/public:avm/res/service-bus/namespace:0.17.2' = {
   }
 }
 
+// This existing resource is used only as a parent, so its API version makes no request.
+#disable-next-line use-recent-api-versions
 resource namespaceResource 'Microsoft.ServiceBus/namespaces@2024-01-01' existing = {
   name: namespaceName
 }
 
 // The AVM omits these network rule properties when public access is disabled.
-resource networkRuleSet 'Microsoft.ServiceBus/namespaces/networkRuleSets@2024-01-01' = {
+resource networkRuleSet 'Microsoft.ServiceBus/namespaces/networkRuleSets@2026-01-01' = {
   parent: namespaceResource
   name: 'default'
   properties: {

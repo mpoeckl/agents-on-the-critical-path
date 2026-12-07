@@ -61,7 +61,7 @@ module gatewayCertificateRole 'role-assignment.bicep' = if (deployPartnerPath) {
   scope: resourceGroup(split(keyVaultId, '/')[2], split(keyVaultId, '/')[4])
   params: {
     keyVaultName: vault.name
-    principalId: gatewayIdentity.outputs.principalId
+    principalId: gatewayIdentity!.outputs.principalId
   }
 }
 
@@ -107,7 +107,7 @@ module appGateway 'br:mcr.microsoft.com/bicep/avm/res/network/application-gatewa
     location: location
     tags: tags
     managedIdentities: {
-      userAssignedResourceIds: [gatewayIdentity.outputs.resourceId]
+      userAssignedResourceIds: [gatewayIdentity!.outputs.resourceId]
     }
     sku: 'WAF_v2'
     autoscaleMinCapacity: 0
@@ -128,7 +128,7 @@ module appGateway 'br:mcr.microsoft.com/bicep/avm/res/network/application-gatewa
       {
         name: 'public'
         properties: {
-          publicIPAddress: { id: gatewayPublicIp.outputs.resourceId }
+          publicIPAddress: { id: gatewayPublicIp!.outputs.resourceId }
         }
       }
     ]

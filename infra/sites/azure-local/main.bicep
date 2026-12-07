@@ -242,12 +242,14 @@ module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-i
   ]
 }
 
+// This existing resource is used only as a scope, so its API version makes no request.
+#disable-next-line use-recent-api-versions
 resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
   name: 'aks-${namePrefix}'
 }
 
 // The extension AVM does not expose an explicit autoUpgradeMinorVersion setting.
-resource arcNetworking 'Microsoft.KubernetesConfiguration/extensions@2024-11-01' = {
+resource arcNetworking 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
   scope: connectedCluster
   name: 'arcnetworking'
   identity: {
@@ -308,7 +310,7 @@ module sqlNetworkInterface 'br/public:avm/res/azure-stack-hci/network-interface:
 }
 
 // The Arc machine and VM instance are declared separately for explicit control.
-resource sqlMachine 'Microsoft.HybridCompute/machines@2024-07-10' = {
+resource sqlMachine 'Microsoft.HybridCompute/machines@2025-01-13' = {
   name: 'sql-${namePrefix}'
   location: location
   tags: tags

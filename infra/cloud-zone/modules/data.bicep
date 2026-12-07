@@ -2,6 +2,7 @@ targetScope = 'resourceGroup'
 
 param location string
 param namePrefix string
+@minLength(3)
 param suffix string
 param privateEndpointSubnetId string
 param privateDnsZoneIds object
@@ -198,6 +199,8 @@ resource blobDnsGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2
   }
 }
 
+// The suggested stable version is older than this preview version.
+#disable-next-line use-recent-api-versions
 resource sqlDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   scope: database
   name: 'metrics-only'
@@ -213,6 +216,8 @@ resource sqlDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-previe
   }
 }
 
+// The suggested stable version is older than this preview version.
+#disable-next-line use-recent-api-versions
 resource blobDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   scope: blobService
   name: 'metrics-only'

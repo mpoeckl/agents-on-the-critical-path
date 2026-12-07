@@ -149,7 +149,7 @@ module gatewayQueueRoles './queue-role.bicep' = [for queue in items(queueIds): i
   scope: resourceGroup(split(queue.value, '/')[2], split(queue.value, '/')[4])
   params: {
     queueId: queue.value
-    principalId: identityMode == 'workload-identity' ? gateway.outputs.?principalId ?? '' : gatewayPrincipalId
+    principalId: identityMode == 'workload-identity' ? gateway!.outputs.?principalId ?? '' : gatewayPrincipalId
     principalName: identityMode == 'workload-identity' ? gatewayName : gatewayPrincipalId
     roleDefinitionGuid: startsWith(queue.key, 'l2c-') ? serviceBusSenderRole : serviceBusReceiverRole
     run: run
@@ -160,7 +160,7 @@ output bootstrapIdentityName string = bootstrapName
 output bootstrapIdentityResourceId string = bootstrap.outputs.resourceId
 output bootstrapPrincipalId string = bootstrap.outputs.principalId
 output gatewayIdentityName string = identityMode == 'workload-identity' ? gatewayName : ''
-output gatewayPrincipalId string = identityMode == 'workload-identity' ? gateway.outputs.?principalId ?? '' : ''
-output gatewayClientId string = identityMode == 'workload-identity' ? gateway.outputs.?clientId ?? '' : ''
-output telemetryPrincipalId string = identityMode == 'workload-identity' ? telemetry.outputs.?principalId ?? '' : ''
-output telemetryClientId string = identityMode == 'workload-identity' ? telemetry.outputs.?clientId ?? '' : ''
+output gatewayPrincipalId string = identityMode == 'workload-identity' ? gateway!.outputs.?principalId ?? '' : ''
+output gatewayClientId string = identityMode == 'workload-identity' ? gateway!.outputs.?clientId ?? '' : ''
+output telemetryPrincipalId string = identityMode == 'workload-identity' ? telemetry!.outputs.?principalId ?? '' : ''
+output telemetryClientId string = identityMode == 'workload-identity' ? telemetry!.outputs.?clientId ?? '' : ''

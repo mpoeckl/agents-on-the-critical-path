@@ -35,6 +35,17 @@ run_part() {
   fi
 }
 
+run_bicep() {
+  local output status=0
+  output="$(bicep "$@" 2>&1)" || status=$?
+  if [ -n "$output" ]; then
+    printf 'Bicep %s: %s\n%s\n' "$1" "$2" "$output"
+  fi
+  if [ "$status" -ne 0 ] || grep -Eiq '(^|[[:space:]:])warning([[:space:]:]|$)' <<<"$output"; then
+    return 1
+  fi
+}
+
 check_bicep() {
   local -a mains=() params=()
   mapfile -d '' mains < <(find infra -type f -name main.bicep -print0)
@@ -44,14 +55,15 @@ check_bicep() {
     return
   fi
   command -v bicep >/dev/null
-  local file
+  local file failed=0
   for file in "${mains[@]}"; do
-    bicep build --stdout "$file" >/dev/null
-    bicep lint "$file"
+    run_bicep build "$file" --outfile /dev/null || failed=1
+    run_bicep lint "$file" || failed=1
   done
   for file in "${params[@]}"; do
-    bicep build-params "$file" --stdout >/dev/null
+    run_bicep build-params "$file" --outfile /dev/null || failed=1
   done
+  return "$failed"
 }
 
 check_kustomize() {
@@ -89,9 +101,8 @@ check_shell() {
     while IFS= read -r -d '' file; do files+=("$file"); done \
       < <(find "$directory" -type f -name '*.sh' -print0)
   done
-  for file in scripts/azure-ops.sh scripts/install-tools.sh scripts/check-infra.sh; do
-    [ ! -f "$file" ] || files+=("$file")
-  done
+  while IFS= read -r -d '' file; do files+=("$file"); done \
+    < <(find scripts -maxdepth 1 -type f -name '*.sh' -print0)
   if [ "${#files[@]}" -eq 0 ]; then
     echo "skipped: ShellCheck"
     return
