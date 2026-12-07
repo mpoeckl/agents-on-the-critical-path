@@ -14,7 +14,7 @@ run_part() {
   shift
   : > "$log_file"
   if "$@" >"$log_file" 2>&1; then
-    if grep -q '^skipped:' "$log_file"; then
+    if [ "$name" = "Infrastructure tests" ] || grep -q '^skipped:' "$log_file"; then
       cat "$log_file"
     else
       printf 'passed: %s\n' "$name"
@@ -102,6 +102,7 @@ check_shell() {
 run_part "Bicep build and lint" check_bicep
 run_part "Kustomize build and kubeconform" check_kustomize
 run_part "ShellCheck" check_shell
-run_part "Infrastructure tests" env INFRA_TOOLS_REQUIRED=1 uv run pytest tests/infra -q
+run_part "Infrastructure tests" env INFRA_TOOLS_REQUIRED=1 uv run pytest tests/infra -q \
+  -n auto --dist loadgroup --durations=15
 
 exit "$failures"
