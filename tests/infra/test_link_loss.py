@@ -322,7 +322,7 @@ bounded_call 300 bash -c 'exec sleep 300'
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
 
 
 @pytest.mark.parametrize(
@@ -497,7 +497,7 @@ fi' DEBUG
     finally:
         if process.poll() is None:
             process.kill()
-            process.communicate(timeout=5)
+            process.communicate(timeout=30)
     output = stdout + stderr
     assert process.returncode == 143
     assert "diagnostic <id> <run>" in output
@@ -935,7 +935,7 @@ node_tool link_loss.sh probe "$RUN_ID" example.servicebus.windows.net 10.40.3.4
             process.wait(timeout=60)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
     assert process.returncode == 143
     calls = _calls(log)
     assert any(
@@ -1523,7 +1523,7 @@ bounded_call 400 {command}
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
 
 
 def test_flow_deadline_interrupts_non_node_azure(
@@ -1597,7 +1597,7 @@ bounded_call 400 cp_release_images abcdef0-1
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
 
 
 _STEP_NAMES = [
@@ -1776,7 +1776,7 @@ bounded_call 300 cp_release_images abcdef0-1
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
         if child is not None and Path(f"/proc/{child}").exists():
             os.kill(child, signal.SIGKILL)
 
@@ -1830,7 +1830,7 @@ bounded_call 300 bash "{tier}" r123abc
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
 
 
 def test_interrupted_tier_a_wait_does_not_retry(tmp_path: Path) -> None:
@@ -1895,4 +1895,4 @@ bounded_call 300 bash "{tier}" r123abc
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)

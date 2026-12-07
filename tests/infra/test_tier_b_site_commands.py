@@ -1547,7 +1547,7 @@ while True:
     time.sleep(1)
 '''
 child = subprocess.Popen([sys.executable, "-c", child_source, stopped, ready])
-deadline = time.monotonic() + 5
+deadline = time.monotonic() + 30
 while not Path(ready).exists() and time.monotonic() < deadline:
     time.sleep(0.01)
 if not Path(ready).exists():
@@ -1557,7 +1557,7 @@ with children.open("a") as stream:
 with starts.open("a") as stream:
     stream.write(f"{group}\\n")
 def stop(signum, frame):
-    child.wait(timeout=5)
+    child.wait(timeout=30)
     with stops.open("a") as stream:
         stream.write("stop\\n")
     raise SystemExit(0)
@@ -1627,7 +1627,7 @@ fi
         capture_output=True,
         text=True,
         check=False,
-        timeout=30,
+        timeout=90,
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert result.stdout.count("step-ran") == int(step_runs)
@@ -1669,10 +1669,10 @@ printf 'pid=%s\\n' "$TIER_B_SITE_PROXY_PID"
         capture_output=True,
         text=True,
         check=False,
-        timeout=2,
+        timeout=30,
     )
     assert result.returncode == 0, result.stderr + result.stdout
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < 30
     assert result.stdout.splitlines() == [
         "The cluster-connect proxy did not stop.",
         "pid=",

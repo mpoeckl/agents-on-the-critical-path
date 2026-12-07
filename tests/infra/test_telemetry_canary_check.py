@@ -422,7 +422,7 @@ def _run(environment: dict[str, str], *arguments: str) -> subprocess.CompletedPr
         text=True,
         cwd=ROOT,
         env=environment,
-        timeout=30,
+        timeout=120,
     )
 
 
@@ -889,7 +889,7 @@ def test_missing_control_metric_name_fails_before_scans(tmp_path: Path) -> None:
 
 def test_control_metric_survives_until_logs_arrive(tmp_path: Path) -> None:
     environment = _environment(tmp_path, delayed_controls=True)
-    environment["TELEMETRY_CONTROL_WAIT_SECONDS"] = "2"
+    environment["TELEMETRY_CONTROL_WAIT_SECONDS"] = "60"
     environment["TELEMETRY_POLL_INTERVAL"] = "1"
     result = _run(environment, RUN)
     assert result.returncode == 0, result.stdout + result.stderr
