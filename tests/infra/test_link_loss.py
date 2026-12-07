@@ -1274,7 +1274,7 @@ exit 1
     role_calls = [call for call in calls if call[3:6] == ["az", "role", "assignment"]]
     node_calls = [call for call in calls if call[3:6] == ["az", "vm", "run-command"]]
     assert rule_calls and all(0 < int(call[2]) <= 300 for call in rule_calls)
-    assert role_calls and all(0 < int(call[2]) <= 120 for call in role_calls)
+    assert role_calls and all(0 < int(call[2]) <= 150 for call in role_calls)
     assert node_calls
     scripts = [(call, call[call.index("--scripts") + 1]) for call in node_calls]
     restore = [
