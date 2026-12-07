@@ -53,10 +53,18 @@ STEP_DURATIONS=()
 STEP_INDEX=0
 CURRENT_STEP=""
 CURRENT_STEP_STARTED=0
+CURRENT_CHECKPOINT=""
+CALL_ERROR=""
 
 begin_step() {
   CURRENT_STEP="$1"
   CURRENT_STEP_STARTED=$SECONDS
+  checkpoint "$1"
+}
+
+checkpoint() {
+  CURRENT_CHECKPOINT="$1"
+  CALL_ERROR=""
 }
 
 record_step() {
@@ -266,22 +274,28 @@ wait_probe() {
 
 check_cloud_images() {
   local version expected unit revision current
+  checkpoint "release marker"
   node_script \
     "k3s kubectl -n release-check get configmap release-marker -o 'jsonpath={.data.version}'" >/dev/null ||
-    return 1
+    return $?
   version="$NODE_OUTPUT"
+  checkpoint "release version"
   [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || return 1
+  checkpoint "release images"
   CALL_RELEASE=true
-  bounded_call 1200 cp_release_images "$version" || return 1
+  bounded_call 1200 cp_release_images "$version" || return $?
   expected="$CALL_OUTPUT"
   for unit in workflow-host exchange-relay notification-service partner-exchange; do
+    checkpoint "cloud revision"
     bounded_call 1200 az containerapp show --name "cp-$unit" --resource-group "$RG_CLOUD" \
-      --query properties.latestRevisionName -o tsv --only-show-errors 2>/dev/null || return 1
+      --query properties.latestRevisionName -o tsv --only-show-errors 2>/dev/null || return $?
     revision="$CALL_OUTPUT"
     [[ -n "$revision" && "$revision" != None ]] || return 1
+    checkpoint "cloud revision images"
     bounded_call 1200 az containerapp revision show --name "cp-$unit" --resource-group "$RG_CLOUD" \
-      --revision "$revision" -o json --only-show-errors 2>/dev/null || return 1
+      --revision "$revision" -o json --only-show-errors 2>/dev/null || return $?
     current="$CALL_OUTPUT"
+    checkpoint "cloud image comparison"
     jq -e --arg unit "$unit" --argjson expected "$expected" '
       [.properties.template.containers[]? | select(.name == $unit) | .image] as $images |
       ($images | length == 1) and $images[0] == $expected[$unit]' <<<"$current" >/dev/null ||
@@ -291,16 +305,22 @@ check_cloud_images() {
 
 partner_preflight() {
   local name
-  bounded_call 1200 site_required_output "$SITE_STACK" "$RG_SITE" bootstrapIdentityName || return 1
+  checkpoint "partner identity name"
+  bounded_call 1200 site_required_output "$SITE_STACK" "$RG_SITE" bootstrapIdentityName || return $?
   name="$CALL_OUTPUT"
+  checkpoint "partner identity"
   bounded_call 1200 az identity show --resource-group "$RG_SITE" --name "$name" \
-    --query principalId -o tsv --only-show-errors 2>/dev/null || return 1
+    --query principalId -o tsv --only-show-errors 2>/dev/null || return $?
   PARTNER_PRINCIPAL="$CALL_OUTPUT"
+  checkpoint "partner principal"
   [[ "$PARTNER_PRINCIPAL" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
-  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" keyVaultId || return 1
+  checkpoint "partner vault"
+  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" keyVaultId || return $?
   KEY_VAULT_ID="$CALL_OUTPUT"
-  bounded_call 1200 site_required_output cp-cloud "$RG_CLOUD" partnerGatewayHost || return 1
+  checkpoint "partner gateway"
+  bounded_call 1200 site_required_output cp-cloud "$RG_CLOUD" partnerGatewayHost || return $?
   PARTNER_GATEWAY="$CALL_OUTPUT"
+  checkpoint "partner settings"
   cp_partner_directory || return 1
   PARTITION="${CP_PARTNER_PARTITIONS[0]}"
   APPLICATION="${CP_PARTNER_APPLICATIONS[0]}"
@@ -353,20 +373,27 @@ rule_set() {
 
 find_endpoint() {
   local namespace endpoints nic address prefix
-  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" serviceBusNamespaceId || return 1
+  checkpoint "bus namespace"
+  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" serviceBusNamespaceId || return $?
   namespace="$CALL_OUTPUT"
-  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" serviceBusHost || return 1
+  checkpoint "bus host"
+  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" serviceBusHost || return $?
   CP_SERVICE_BUS_HOST="$CALL_OUTPUT"
-  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" privateEndpointPrefix || return 1
+  checkpoint "endpoint prefix"
+  bounded_call 1200 site_required_output cp-platform "$RG_PLATFORM" privateEndpointPrefix || return $?
   prefix="$CALL_OUTPUT"
+  checkpoint "endpoint list"
   bounded_call 1200 az network private-endpoint list --resource-group "$RG_PLATFORM" \
-    -o json --only-show-errors 2>/dev/null || return 1
+    -o json --only-show-errors 2>/dev/null || return $?
   endpoints="$CALL_OUTPUT"
+  checkpoint "endpoint search"
   nic="$(jq -er --arg ns "$namespace" '
     [.[] | select(any((.privateLinkServiceConnections // [])[];
       (.privateLinkServiceId | ascii_downcase) == ($ns | ascii_downcase))) |
       .networkInterfaces[]?.id] | select(length == 1) | .[0] | strings' <<<"$endpoints")" || return 1
-  bounded_call 1200 az network nic show --ids "$nic" -o json --only-show-errors 2>/dev/null || return 1
+  checkpoint "endpoint network interface"
+  bounded_call 1200 az network nic show --ids "$nic" -o json --only-show-errors 2>/dev/null || return $?
+  checkpoint "endpoint address"
   address="$(jq -er '[.ipConfigurations[]?.privateIPAddress] | select(length == 1) | .[0] | strings' \
     <<<"$CALL_OUTPUT")" || return 1
   python3 -c 'import ipaddress,sys
@@ -513,6 +540,8 @@ cleanup() {
   trap - EXIT HUP INT TERM
   set +e
   if [ -n "$CURRENT_STEP" ]; then
+    printf 'Step failed: %s at %s (status %s)%s\n' "$CURRENT_STEP" "$CURRENT_CHECKPOINT" \
+      "$original_status" "${CALL_ERROR:+ code $CALL_ERROR}"
     record_step failed
     status=1
   fi
@@ -822,26 +851,28 @@ read_cleanup_parameters() {
 }
 
 load_settings() {
-  bounded_call 1200 read_settings || return 1
+  checkpoint "settings read"
+  bounded_call 1200 read_settings || return $?
   local settings="$CALL_OUTPUT"
-  CP_IDENTITY_MODE="$(jq -er '.mode' <<<"$settings")"
-  CP_OIDC_ISSUER_URL="$(jq -r '.issuer' <<<"$settings")"
-  CP_CREATED_AT="$(jq -r '.created' <<<"$settings")"
-  CP_SITE_CLUSTER_NAME="$(jq -er '.cluster' <<<"$settings")"
-  CP_SITE_NODE_NAME="$(jq -er '.node' <<<"$settings")"
-  CP_PRIVATE_ENDPOINT_PREFIX="$(jq -er '.prefix' <<<"$settings")"
-  CP_KEY_VAULT_ID="$(jq -er '.vault_id' <<<"$settings")"
-  CP_KEY_VAULT_NAME="$(jq -er '.vault_name' <<<"$settings")"
-  CP_REGISTRY_LOGIN_SERVER="$(jq -er '.registry' <<<"$settings")"
-  CP_PULL_TOKEN_NAME="$(jq -er '.token' <<<"$settings")"
-  CP_SERVICE_BUS_HOST="$(jq -er '.bus' <<<"$settings")"
-  CP_PLATFORM_VNET_ID="$(jq -er '.platform_vnet' <<<"$settings")"
-  CP_CLOUD_VNET_ID="$(jq -er '.cloud_vnet' <<<"$settings")"
-  CP_RESOLVER_INBOUND_IP="$(jq -er '.resolver' <<<"$settings")"
-  CP_LOG_ANALYTICS_WORKSPACE_ID="$(jq -er '.workspace' <<<"$settings")"
-  CP_QUEUE_IDS="$(jq -ec '.queues' <<<"$settings")"
-  CP_REGISTRY_ID="$(jq -er '.registry_id' <<<"$settings")"
-  CP_REGISTRY_DATA_HOST="$(jq -er '.registry_data' <<<"$settings")"
+  checkpoint "settings values"
+  CP_IDENTITY_MODE="$(jq -er '.mode' <<<"$settings")" || return $?
+  CP_OIDC_ISSUER_URL="$(jq -r '.issuer' <<<"$settings")" || return $?
+  CP_CREATED_AT="$(jq -r '.created' <<<"$settings")" || return $?
+  CP_SITE_CLUSTER_NAME="$(jq -er '.cluster' <<<"$settings")" || return $?
+  CP_SITE_NODE_NAME="$(jq -er '.node' <<<"$settings")" || return $?
+  CP_PRIVATE_ENDPOINT_PREFIX="$(jq -er '.prefix' <<<"$settings")" || return $?
+  CP_KEY_VAULT_ID="$(jq -er '.vault_id' <<<"$settings")" || return $?
+  CP_KEY_VAULT_NAME="$(jq -er '.vault_name' <<<"$settings")" || return $?
+  CP_REGISTRY_LOGIN_SERVER="$(jq -er '.registry' <<<"$settings")" || return $?
+  CP_PULL_TOKEN_NAME="$(jq -er '.token' <<<"$settings")" || return $?
+  CP_SERVICE_BUS_HOST="$(jq -er '.bus' <<<"$settings")" || return $?
+  CP_PLATFORM_VNET_ID="$(jq -er '.platform_vnet' <<<"$settings")" || return $?
+  CP_CLOUD_VNET_ID="$(jq -er '.cloud_vnet' <<<"$settings")" || return $?
+  CP_RESOLVER_INBOUND_IP="$(jq -er '.resolver' <<<"$settings")" || return $?
+  CP_LOG_ANALYTICS_WORKSPACE_ID="$(jq -er '.workspace' <<<"$settings")" || return $?
+  CP_QUEUE_IDS="$(jq -ec '.queues' <<<"$settings")" || return $?
+  CP_REGISTRY_ID="$(jq -er '.registry_id' <<<"$settings")" || return $?
+  CP_REGISTRY_DATA_HOST="$(jq -er '.registry_data' <<<"$settings")" || return $?
   export CP_IDENTITY_MODE CP_OIDC_ISSUER_URL CP_CREATED_AT CP_SITE_CLUSTER_NAME CP_SITE_NODE_NAME
   export CP_PRIVATE_ENDPOINT_PREFIX CP_KEY_VAULT_ID CP_KEY_VAULT_NAME CP_REGISTRY_LOGIN_SERVER
   export CP_PULL_TOKEN_NAME CP_SERVICE_BUS_HOST CP_PLATFORM_VNET_ID CP_CLOUD_VNET_ID
@@ -864,32 +895,41 @@ main() {
   CP_RUN_ID="$1"
   export CP_RUN_ID
   SITE_STACK="cp-site-$1"
-  bounded_call 1200 cp_stack_state "$SITE_STACK" "$RG_SITE" || return 1
+  checkpoint "site stack"
+  bounded_call 1200 cp_stack_state "$SITE_STACK" "$RG_SITE" || return $?
   [ "$CALL_OUTPUT" = succeeded ] || return 1
-  bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied || return 1
+  checkpoint "cluster configuration"
+  bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" clusterConfigurationApplied || return $?
   jq -e '. == true or . == "true"' <<<"$CALL_OUTPUT" >/dev/null || return 1
-  bounded_call 1200 cp_stack_state cp-cloud "$RG_CLOUD" || return 1
+  checkpoint "cloud stack"
+  bounded_call 1200 cp_stack_state cp-cloud "$RG_CLOUD" || return $?
   [ "$CALL_OUTPUT" = succeeded ] || return 1
-  bounded_call 1200 cp_stack_state cp-platform "$RG_PLATFORM" || return 1
+  checkpoint "platform stack"
+  bounded_call 1200 cp_stack_state cp-platform "$RG_PLATFORM" || return $?
   [ "$CALL_OUTPUT" = succeeded ] || return 1
-  load_settings || return 1
-  bounded_call 1200 site_read_release || return 1
+  load_settings || return $?
+  checkpoint "site release"
+  bounded_call 1200 site_read_release || return $?
   SITE_RELEASE_JSON="$CALL_OUTPUT"
-  bounded_call 1200 cp_generation "$SITE_STACK" "$RG_SITE" || return 1
+  checkpoint "generation"
+  bounded_call 1200 cp_generation "$SITE_STACK" "$RG_SITE" || return $?
   CP_GENERATION="$CALL_OUTPUT"
-  bounded_call 1200 read_cleanup_parameters || return 1
+  checkpoint "cleanup parameters"
+  bounded_call 1200 read_cleanup_parameters || return $?
   CLEANUP_PARAMETERS="$CALL_OUTPUT"
   RUN_ID="t$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   REMOTE_DIR="/root/tier-a-link-loss-$RUN_ID"
   NSG="nsg-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-nodes"
-  find_endpoint
+  find_endpoint || return $?
   local rule closed result
-  bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" siteContract || return 1
+  checkpoint "site contract"
+  bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" siteContract || return $?
   jq -e --arg host "$CP_SERVICE_BUS_HOST" '.exchangeNamespace == $host' <<<"$CALL_OUTPUT" >/dev/null || return 1
-  partner_preflight
-  check_cloud_images
+  partner_preflight || return $?
+  check_cloud_images || return $?
+  checkpoint "kill switch rule"
   bounded_call 1200 az network nsg rule show --resource-group "$RG_SITE" --nsg-name "$NSG" \
-    --name kill-switch -o json --only-show-errors 2>/dev/null || return 1
+    --name kill-switch -o json --only-show-errors 2>/dev/null || return $?
   rule="$CALL_OUTPUT"
   RULE_ORIGINAL="$CP_PRIVATE_ENDPOINT_PREFIX"
   jq -e --arg prefix "$CP_PRIVATE_ENDPOINT_PREFIX" \
@@ -900,93 +940,119 @@ main() {
      (.destinationAddressPrefix == $prefix or .destinationAddressPrefixes == [$prefix])' \
     <<<"$rule" >/dev/null || return 1
   NODE_TIMEOUT=180
-  wait_probe open || return 1
+  checkpoint "probe before"
+  wait_probe open || return $?
   CONFIGURATION_STARTED=true
   CALL_TIER_A=true
+  checkpoint "tier A test"
   TIER_A_TEST_KEEP_CONFIGURATION=true TIER_A_TEST_RUN="$RUN_ID" \
-    bounded_call 1800 bash "$SCRIPT_ROOT/scripts/azure-ops.d/tier-a-test.sh" "$1"
+    bounded_call 1800 bash "$SCRIPT_ROOT/scripts/azure-ops.d/tier-a-test.sh" "$1" || return $?
   record_step passed
   begin_step "test keys"
   TOOLS_STARTED=true
-  install_tools
+  checkpoint "install tools"
+  install_tools || return $?
   KEYS_STARTED=true
-  node_tool user_token_keys.sh create >/dev/null
+  checkpoint "create keys"
+  node_tool user_token_keys.sh create >/dev/null || return $?
   COMMITTER_STARTED=true
-  node_tool sample_commit.sh login "$RUN_ID" >/dev/null
+  checkpoint "committer login"
+  node_tool sample_commit.sh login "$RUN_ID" >/dev/null || return $?
   result="$NODE_OUTPUT"
-  jq -e '.action == "login" and .job == "complete"' <<<"$result" >/dev/null
-  node_tool sample_commit.sh prepare "$RUN_ID" >/dev/null
+  jq -e '.action == "login" and .job == "complete"' <<<"$result" >/dev/null || return $?
+  checkpoint "committer prepare"
+  node_tool sample_commit.sh prepare "$RUN_ID" >/dev/null || return $?
   result="$NODE_OUTPUT"
   jq -e '.action == "prepare" and .job == "complete" and
-    (.result.outcome == "prepared" or .result.outcome == "unchanged")' <<<"$result" >/dev/null
+    (.result.outcome == "prepared" or .result.outcome == "unchanged")' <<<"$result" >/dev/null || return $?
   RECORD_ID=sample-record:R-17
   record_step passed
   begin_step "open test cases closed"
   NODE_OUTPUT=""
+  checkpoint "close test cases"
   node_tool tier_a_e2e.sh close "$RUN_ID" >/dev/null || true
   if ! jq -e --arg run "$RUN_ID" '
     .run == $run and .step == "cleanup" and .outcome == "passed" and
     (.closedCases | type == "number" and floor == . and . >= 0)
   ' <<<"$NODE_OUTPUT" >/dev/null 2>&1; then
-    record_step failed
     return 1
   fi
   record_step passed
   begin_step "exchange reachable before"
-  wait_probe open
-  STARTED_AT="$(jq -er '.time' <<<"$PROBE_OUTPUT")"
+  checkpoint "probe before"
+  wait_probe open || return $?
+  STARTED_AT="$(jq -er '.time' <<<"$PROBE_OUTPUT")" || return $?
   record_step passed
   begin_step "intake paused"
   PAUSE_STARTED=true
-  phase_start pause
-  phase_wait pause 300
-  phase_start idle
-  phase_wait idle 300
+  checkpoint "pause start"
+  phase_start pause || return $?
+  checkpoint "pause wait"
+  phase_wait pause 300 || return $?
+  checkpoint "idle start"
+  phase_start idle || return $?
+  checkpoint "idle wait"
+  phase_wait idle 300 || return $?
   record_step passed
   begin_step "partner message submitted"
-  partner_submit
+  checkpoint "partner submission"
+  partner_submit || return $?
   record_step passed
   begin_step "message received on site"
-  phase_start received
-  phase_wait received 1020
+  checkpoint "received start"
+  phase_start received || return $?
+  checkpoint "received wait"
+  phase_wait received 1020 || return $?
   [ -n "$CORRELATION_ID" ] || return 1
   record_step passed
   begin_step "kill switch on"
   FAULT_STARTED=true
-  rule_set Deny "$SERVICE_BUS_IP/32"
+  checkpoint "deny rule"
+  rule_set Deny "$SERVICE_BUS_IP/32" || return $?
   record_step passed
   begin_step "exchange blocked"
-  wait_probe blocked
+  checkpoint "blocked probe"
+  wait_probe blocked || return $?
   record_step passed
   begin_step "gateway connections closed"
-  node_tool link_loss.sh close-connections "$RUN_ID" >/dev/null
+  checkpoint "close connections"
+  node_tool link_loss.sh close-connections "$RUN_ID" >/dev/null || return $?
   closed="$NODE_OUTPUT"
   CLOSED_AT="$(jq -er --arg run "$RUN_ID" 'select(.action == "close-connections" and
     .run == $run and .outcome == "closed" and .state == "running" and .after > .before) |
-    .closedAt | strings' <<<"$closed")"
-  probe
-  jq -e '.ports["5671"] == "blocked"' <<<"$PROBE_OUTPUT" >/dev/null
+    .closedAt | strings' <<<"$closed")" || return $?
+  checkpoint "closed probe"
+  probe || return $?
+  jq -e '.ports["5671"] == "blocked"' <<<"$PROBE_OUTPUT" >/dev/null || return $?
   record_step passed
   begin_step "proposal during the fault"
-  phase_start resume
-  phase_wait resume 2400
+  checkpoint "resume start"
+  phase_start resume || return $?
+  checkpoint "resume wait"
+  phase_wait resume 2400 || return $?
+  checkpoint "decision"
   [ -n "$DECISION_ID" ] || return 1
   record_step passed
   begin_step "fault ended"
-  probe
-  jq -e '.ports["5671"] == "blocked"' <<<"$PROBE_OUTPUT" >/dev/null
-  ENDED_AT="$(jq -er '.time' <<<"$PROBE_OUTPUT")"
+  checkpoint "fault end probe"
+  probe || return $?
+  jq -e '.ports["5671"] == "blocked"' <<<"$PROBE_OUTPUT" >/dev/null || return $?
+  ENDED_AT="$(jq -er '.time' <<<"$PROBE_OUTPUT")" || return $?
   record_step passed
   begin_step "kill switch off"
-  rule_set Allow "$RULE_ORIGINAL"
+  checkpoint "allow rule"
+  rule_set Allow "$RULE_ORIGINAL" || return $?
   FAULT_STARTED=false
   record_step passed
   begin_step "exchange reachable after"
-  wait_probe open 120
+  checkpoint "probe after"
+  wait_probe open 120 || return $?
   record_step passed
   begin_step "delivered once"
-  phase_start delivery
-  phase_wait delivery 1080
+  checkpoint "delivery start"
+  phase_start delivery || return $?
+  checkpoint "delivery wait"
+  phase_wait delivery 1080 || return $?
   record_step passed
 }
 
