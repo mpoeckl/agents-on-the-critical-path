@@ -96,7 +96,7 @@ capture_descendants() {
   local pid="$1" child stat IFS=$' \t\n'
   for child in $(ps -o pid= --ppid "$pid"); do
     capture_descendants "$child"
-    if read -r stat <"/proc/$child/stat"; then
+    if { read -r stat <"/proc/$child/stat"; } 2>/dev/null; then
       stat="${stat##*) }"
       set -- $stat
       DESCENDANTS+=("$child:${20}")
@@ -108,7 +108,7 @@ signal_leaves() {
   local pid="$1" child children stat IFS=$' \t\n'
   children="$(ps -o pid= --ppid "$pid" || true)"
   if [ -z "$children" ]; then
-    if read -r stat <"/proc/$pid/stat" 2>/dev/null; then
+    if { read -r stat <"/proc/$pid/stat"; } 2>/dev/null; then
       stat="${stat##*) }"
       set -- $stat
       LEAVES+=("$pid:${20}")
@@ -124,7 +124,7 @@ kill_recorded() {
   for entry in "$@"; do
     pid="${entry%%:*}"
     started="${entry#*:}"
-    if read -r stat <"/proc/$pid/stat" 2>/dev/null; then
+    if { read -r stat <"/proc/$pid/stat"; } 2>/dev/null; then
       stat="${stat##*) }"
       set -- $stat
       [ "${20:-}" != "$started" ] || kill -KILL "$pid" 2>/dev/null || true

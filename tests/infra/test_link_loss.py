@@ -287,6 +287,23 @@ node_tool sample_commit.sh prepare
         assert f"{tool}:{action}:1200" in result.stderr
 
 
+def test_ended_process_reads_are_quiet() -> None:
+    result = _function(
+        os.environ,
+        """
+ps() { if [ "$4" = 1 ]; then echo 999999999; fi; }
+DESCENDANTS=()
+LEAVES=()
+capture_descendants 1
+signal_leaves 999999999
+kill_recorded 999999999:1
+""",
+    )
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert result.stderr == ""
+
+
 @pytest.mark.parametrize(
     ("command", "limit", "status", "output"),
     [
