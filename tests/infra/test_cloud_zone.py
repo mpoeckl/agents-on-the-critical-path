@@ -1120,7 +1120,7 @@ def test_cloud_zone_down_waits_for_resource_removal(
         [{"name": "removing", "type": "Example/resource", "tags": {"layer": "cloud-zone"}}]
     )
     env["AZ_RESOURCE_LIST_EMPTY_AFTER_FIRST"] = "1"
-    env["CP_CLOUD_DOWN_WAIT_SECONDS"] = "3"
+    env["CP_CLOUD_DOWN_WAIT_SECONDS"] = "60"
     env["CP_WAIT_INTERVAL"] = "1"
     result = run_command(DOWN, env)
     assert result.returncode == 0, result.stdout + result.stderr

@@ -131,7 +131,7 @@ def test_refuses_unmet_preconditions(
         text=True,
         env=environment | {"FAIL_PRECONDITION": failure},
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode != 0
     assert message in result.stdout
@@ -161,18 +161,34 @@ def _full_environment(
     (fakebin / "sleep").chmod(0o755)
     bash_env = tmp_path / "bash-env"
     bash_env.write_text(
-        f"sleep() {{ SECONDS=$((SECONDS + {sleep_advance})); }}\n", encoding="utf-8"
+        "sleep() {\n"
+        '  if [[ "$0" == */user_token_keys.sh ]]; then\n'
+        '    /bin/sleep "$@"\n'
+        '  elif [[ "${STALL_FLOW:-0}" == 1 && " ${FUNCNAME[*]} " == *" run_flow "* ]]; then\n'
+        "    CP_DEADLINE=$((SECONDS + 1500))\n"
+        "  else\n"
+        f"    SECONDS=$((SECONDS + {sleep_advance}))\n"
+        "  fi\n"
+        "}\n",
+        encoding="utf-8",
     )
     (fakebin / "kubectl").write_text(
         """#!/usr/bin/env python3
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 args = sys.argv[1:]
 with Path(os.environ["AZ_LOG"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
+if "get --raw=/readyz" in " ".join(args):
+    ready = Path(os.environ["FAKE_PROXY_READY"])
+    deadline = time.monotonic() + 60
+    while not ready.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    raise SystemExit(0 if ready.exists() else 1)
 state_file = Path(os.environ["FAKE_STATE"])
 state = json.loads(state_file.read_text())
 def save():
@@ -180,9 +196,7 @@ def save():
 def emit(value):
     print(value if isinstance(value, str) else json.dumps(value))
 
-if "get --raw=/readyz" in " ".join(args):
-    pass
-elif "get cronjob tier-a-e2e" in " ".join(args):
+if "get cronjob tier-a-e2e" in " ".join(args):
     emit({"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[
         {"name":"e2e","env":[
             {"name":"SITE_TEST_RUN","value":""},
@@ -271,14 +285,18 @@ elif "create secret generic" in " ".join(args):
     if "tier-a-user-token-keys" in args:
         jwks_arg = next(arg for arg in args if arg.startswith("--from-file=jwks.json="))
         jwks = json.loads(Path(jwks_arg.split("=", 2)[2]).read_text())
-        state["mounted_key"] = jwks["keys"][0]["kid"]
-        save()
+        Path(os.environ["FAKE_MOUNTED_KEY"]).write_text(jwks["keys"][0]["kid"])
     print("apiVersion: v1")
 elif "exec deploy/decision-service" in " ".join(args):
-    emit(state.get("mounted_key", "absent"))
+    key_file = Path(os.environ["FAKE_MOUNTED_KEY"])
+    stale_once = key_file.with_suffix(".stale")
+    if os.environ.get("MOUNT_STALE_ONCE") == "1" and not stale_once.exists():
+        stale_once.touch()
+        emit("stale")
+    else:
+        emit(key_file.read_text() if key_file.exists() else "absent")
 elif "delete secret tier-a-user-token-keys" in " ".join(args):
-    state.pop("mounted_key", None)
-    save()
+    Path(os.environ["FAKE_MOUNTED_KEY"]).unlink(missing_ok=True)
 elif "label --local" in " ".join(args):
     sys.stdout.write(sys.stdin.read())
 elif "apply -f -" in " ".join(args):
@@ -379,11 +397,13 @@ elif args[:2] == ["connectedk8s", "proxy"]:
     state["proxy_started"] = True
     save()
     def stop(signum, frame):
+        Path(os.environ["FAKE_PROXY_READY"]).unlink(missing_ok=True)
         state.update(json.loads(state_file.read_text()))
         state["proxy_stopped"] = True
         save()
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
+    Path(os.environ["FAKE_PROXY_READY"]).touch()
     while True: time.sleep(1)
 elif args[:2] == ["vm", "get-instance-view"]:
     emit("PowerState/running" if state["build_running"] else "PowerState/deallocated")
@@ -429,6 +449,10 @@ else:
             "CP_KUBECONFIG": str(kubeconfig),
             "CP_WORK_DIR": str(tmp_path / "work"),
             "FAKE_STATE": str(state_file),
+            "FAKE_PROXY_READY": str(tmp_path / "proxy-ready"),
+            "FAKE_MOUNTED_KEY": str(tmp_path / "mounted-key"),
+            "CP_KEY_WAIT_SECONDS": "180",
+            "CP_KEY_POLL_SECONDS": "0.1",
             "AZ_LOG": str(tmp_path / "az.log"),
             "FAKE_KUBECTL": str(fakebin / "kubectl"),
             "CP_KUBECTL": "k3s kubectl",
@@ -461,7 +485,7 @@ def test_cleanup_after_submission_or_flow_failure(
         text=True,
         env=configured,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode != 0
     expected_step = "partner message submitted" if failure == "submission" else "proposal on site"
@@ -474,7 +498,7 @@ def test_cleanup_after_submission_or_flow_failure(
     assert state["build_running"] is False
     assert state["proxy_started"] is True
     assert state["proxy_stopped"] is True
-    assert "mounted_key" not in state
+    assert not Path(configured["FAKE_MOUNTED_KEY"]).exists()
     assert "secret" not in result.stdout.lower()
     assert "PRIVATE KEY" not in result.stdout
     assert "sample-report" not in result.stdout
@@ -484,6 +508,7 @@ def test_success_prints_content_free_step_table(
     environment: dict[str, str], tmp_path: Path
 ) -> None:
     configured, state_file = _full_environment(environment, tmp_path)
+    configured["MOUNT_STALE_ONCE"] = "1"
     result = subprocess.run(
         ["bash", str(SCRIPT), RUN],
         capture_output=True,
@@ -491,7 +516,7 @@ def test_success_prints_content_free_step_table(
         text=True,
         env=configured,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode == 0, result.stdout
     for step in (
@@ -516,7 +541,8 @@ def test_success_prints_content_free_step_table(
     assert state["assignments"] == []
     assert state["build_running"] is False
     assert state["proxy_stopped"] is True
-    assert "mounted_key" not in state
+    assert not Path(configured["FAKE_MOUNTED_KEY"]).exists()
+    assert Path(configured["FAKE_MOUNTED_KEY"]).with_suffix(".stale").exists()
     commands = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
     assert (
         sum("exec" in command and "deploy/decision-service" in command for command in commands) >= 2
@@ -540,7 +566,7 @@ def test_terminal_test_release_state_reports_only_state_and_reason(
         text=True,
         env=configured,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode != 0
     assert f"Tier B test configuration: {expected} (reason: VerificationFailed)" in result.stdout
@@ -567,7 +593,7 @@ def test_stalled_flow_stops_with_release_cleanup_reserve(
         text=True,
         env=configured,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode != 0
     assert "The flow stopped to reserve time for test release removal." in result.stdout

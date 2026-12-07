@@ -37,6 +37,7 @@ from critical_path.models import (
 )
 from critical_path.rules.releases import load_rule_sets
 from critical_path.security.run_tokens import LocalRunTokenKeys
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import (
     RSAPrivateKey,
     generate_private_key,
@@ -198,10 +199,25 @@ def workflow_services(
             trace_path: Path | None = None,
         ) -> WorkflowServices:
             config_root = configuration_directory or rules_only_configuration
+            key_id, private_key = run_token_keys.signing_key()
+            key_file = tmp_path / f"run-key-{uuid4().hex}.pem"
+            descriptor = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(
+                    private_key.private_bytes(
+                        serialization.Encoding.PEM,
+                        serialization.PrivateFormat.PKCS8,
+                        serialization.NoEncryption(),
+                    )
+                )
+            stack.callback(key_file.unlink, missing_ok=True)
             environment = {
                 "CONFIG_DIRECTORY": str(config_root),
                 "DECISION_TYPES_DIRECTORY": str(config_root / "decision-types"),
                 "CONTRACTS_DIRECTORY": str(contracts),
+                "RUN_TOKEN_PRIVATE_KEY_FILE": str(key_file),
+                "RUN_TOKEN_ENVIRONMENT": run_token_keys.environment,
+                "RUN_TOKEN_KEY_ID": key_id,
             }
             with patch.dict(os.environ, environment):
                 decision_types = load_decision_types(config_root / "decision-types", contracts)
@@ -277,9 +293,9 @@ def workflow_services(
                 stack.callback(gateway_test_client.close)
 
                 decision_app = create_decision_service_app()
+                assert decision_app.state.run_token_keys is not None
                 decision_app.state.connection_factory = unit_sql_connections["decision-service"]
                 decision_app.state.service_validator = UnitServiceValidator()
-                decision_app.state.run_token_keys = run_token_keys
                 decision_app.state.decision_types = decision_types
                 decision_app.state.workflows = definitions
                 decision_app.state.agents = agents

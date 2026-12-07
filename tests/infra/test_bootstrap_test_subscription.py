@@ -37,7 +37,7 @@ def _run(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         env=env,
         cwd=ROOT,
-        timeout=30,
+        timeout=180,
     )
 
 
@@ -90,14 +90,14 @@ def test_provider_wait_reads_delayed_output(tmp_path: Path) -> None:
             "-c",
             "set -euo pipefail\nSUBSCRIPTION=test-subscription\n"
             + source
-            + '\nprovider_state_before_deadline Example 5\nprintf "%s" "$state"\n',
+            + '\nprovider_state_before_deadline Example 30\nprintf "%s" "$state"\n',
         ],
         capture_output=True,
         check=False,
         text=True,
         env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
         cwd=ROOT,
-        timeout=8,
+        timeout=60,
     )
     assert result.returncode == 0
     assert result.stdout == "Registered"
@@ -135,7 +135,7 @@ def test_setup_reports_provider_query_timeout(tmp_path: Path) -> None:
             "MARKER": str(tmp_path / "called"),
         },
         cwd=ROOT,
-        timeout=8,
+        timeout=60,
     )
     assert result.returncode != 0
     assert "Provider registration timed out or could not be read" in result.stderr

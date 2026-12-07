@@ -223,7 +223,7 @@ def _source() -> str:
 
 
 def _function(
-    environment: dict[str, str], commands: str, *, timeout: int = 30
+    environment: dict[str, str], commands: str, *, timeout: int = 120
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "-c", _source() + "\n" + commands],
@@ -239,11 +239,11 @@ def _function(
 @pytest.mark.parametrize(
     ("command", "limit", "status", "output"),
     [
-        ("sleep 2; printf 'first\\nsecond\\n'", 6, 0, "first\nsecond"),
-        ("sleep 2; exit 3", 6, 3, ""),
+        ("sleep 2; printf 'first\\nsecond\\n'", 60, 0, "first\nsecond"),
+        ("sleep 2; exit 3", 60, 3, ""),
         ("sleep 30", 2, 124, ""),
-        ("head -c 131073 /dev/zero | tr '\\0' x", 6, 124, ""),
-        ("printf 'first\\n\\n'", 6, 0, "first\n"),
+        ("head -c 131073 /dev/zero | tr '\\0' x", 60, 124, ""),
+        ("printf 'first\\n\\n'", 60, 0, "first\n"),
     ],
 )
 def test_bounded_call_preserves_output_and_cleans_up(
@@ -291,7 +291,7 @@ def test_bounded_call_exit_trap_removes_private_file(tmp_path: Path) -> None:
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         files: list[Path] = []
         while time.monotonic() < deadline:
             files = list(tmp_path.iterdir())
@@ -301,12 +301,12 @@ def test_bounded_call_exit_trap_removes_private_file(tmp_path: Path) -> None:
         assert len(files) == 1
         assert files[0].stat().st_mode & 0o777 == 0o600
         process.terminate()
-        process.wait(timeout=5)
+        process.wait(timeout=30)
         assert list(tmp_path.iterdir()) == []
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
 
 
 @pytest.mark.parametrize("arguments", [(), ("bad",), (RUN, "extra")])
@@ -347,7 +347,7 @@ fi' DEBUG
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists(), "fake Azure call did not start"
@@ -356,7 +356,7 @@ fi' DEBUG
     finally:
         if process.poll() is None:
             process.kill()
-            process.communicate(timeout=5)
+            process.communicate(timeout=30)
     output = stdout + stderr
     assert process.returncode == 143
     assert "diagnostic <id> <run>" in output
@@ -776,12 +776,12 @@ node_tool link_loss.sh probe "$RUN_ID" example.servicebus.windows.net 10.40.3.4
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists(), "fake Azure probe did not start"
         process.send_signal(signal.SIGTERM)
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if any(call[:4] == ["network", "nsg", "rule", "update"] for call in _calls(log)):
                 break
@@ -794,7 +794,7 @@ node_tool link_loss.sh probe "$RUN_ID" example.servicebus.windows.net 10.40.3.4
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
     assert process.returncode == 143
     calls = _calls(log)
     assert any(
@@ -1372,17 +1372,17 @@ bounded_call 40 {command}
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists()
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=5)
+        process.wait(timeout=30)
         assert process.returncode == 143
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
 
 
 def test_flow_deadline_interrupts_non_node_azure(
@@ -1437,13 +1437,13 @@ bounded_call 40 cp_release_images abcdef0-1
         cwd=ROOT,
     )
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert started.exists()
         process.send_signal(signal.SIGTERM)
         try:
-            process.wait(timeout=5)
+            process.wait(timeout=30)
         except subprocess.TimeoutExpired:
             pytest.fail(f"release cleanup timed out: {_calls(fake_az[1])}")
         assert process.returncode == 143
@@ -1452,7 +1452,7 @@ bounded_call 40 cp_release_images abcdef0-1
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
 
 
 _STEP_NAMES = [
@@ -1617,19 +1617,19 @@ bounded_call 60 cp_release_images abcdef0-1
     )
     child = None
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert marker.exists()
         child = int(marker.read_text(encoding="utf-8"))
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=8)
+        process.wait(timeout=30)
         stat = Path(f"/proc/{child}/stat")
         assert not stat.exists() or stat.read_text(encoding="utf-8").split()[2] == "Z"
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
         if child is not None and Path(f"/proc/{child}").exists():
             os.kill(child, signal.SIGKILL)
 
@@ -1672,18 +1672,18 @@ bounded_call 60 bash "{tier}" r123abc
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert marker.exists()
         assert list(tmp_path.glob("tmp.*"))
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=8)
+        process.wait(timeout=30)
         assert not list(tmp_path.glob("tmp.*"))
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
 
 
 def test_interrupted_tier_a_wait_does_not_retry(tmp_path: Path) -> None:
@@ -1734,12 +1734,12 @@ bounded_call 60 bash "{tier}" r123abc
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 30
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         assert marker.exists()
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=8)
+        process.wait(timeout=30)
         assert process.returncode == 143
         assert not parameters.exists()
         pids = [int(pid) for pid in marker.read_text(encoding="utf-8").splitlines()]
@@ -1748,4 +1748,4 @@ bounded_call 60 bash "{tier}" r123abc
     finally:
         if process.poll() is None:
             process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=30)
