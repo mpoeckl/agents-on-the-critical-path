@@ -136,7 +136,9 @@ resource sqlDnsRecord 'Microsoft.Network/privateDnsZones/A@2024-06-01' = {
   }
 }
 
-resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' existing = {
+// This existing resource is used only for its ID and scope, so its API version makes no request.
+#disable-next-line use-recent-api-versions
+resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
   name: clusterName
 }
 

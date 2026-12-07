@@ -536,9 +536,9 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
         "secureBootEnabled": True,
         "vTpmEnabled": True,
     }
-    assert vm["properties"]["osProfile"]["adminUsername"] == "[variables('adminLogin')]"
+    assert vm["properties"]["osProfile"]["adminUsername"] == "[parameters('adminLogin')]"
     assert vm["properties"]["osProfile"]["computerName"] == "[format('sql-{0}', parameters('run'))]"
-    assert sql_vm["variables"]["adminLogin"] == "cpadmin"
+    assert sql_vm["parameters"]["adminLogin"]["defaultValue"] == "cpadmin"
     for run in ("r000000", "r123abc", "rffffff"):
         assert len(f"sql-{run}") <= 15
     assert vm["properties"]["diagnosticsProfile"]["bootDiagnostics"]["enabled"] is True
@@ -557,7 +557,7 @@ def test_fidelity_sql_vm_and_contract(bicep: str) -> None:
     ]
     assert connectivity["connectivityType"] == "PRIVATE"
     assert connectivity["port"] == 1433
-    assert connectivity["sqlAuthUpdateUserName"] == "[variables('adminLogin')]"
+    assert connectivity["sqlAuthUpdateUserName"] == "[parameters('adminLogin')]"
     assert connectivity["sqlAuthUpdatePassword"] == "[parameters('adminPassword')]"
     assert sql["properties"]["storageConfigurationSettings"]["sqlDataSettings"]["luns"] == [0]
     assert sql["properties"]["storageConfigurationSettings"]["sqlLogSettings"]["luns"] == [1]
