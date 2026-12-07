@@ -28,6 +28,7 @@ CLEANUP_PARAMETERS=""
 SITE_RELEASE_JSON=""
 NODE_TIMEOUT=1200
 NODE_PID=""
+NODE_OUTPUT_FILE=""
 NODE_OUTPUT=""
 CALL_OUTPUT=""
 CALL_RELEASE=false
@@ -124,7 +125,10 @@ kill_recorded() {
 stop_call() {
   local child deadline entry IFS=$' \t\n'
   local -a DESCENDANTS=() LEAVES=()
-  [ -n "$NODE_PID" ] || return 0
+  if [ -z "$NODE_PID" ]; then
+    if [ -n "$NODE_OUTPUT_FILE" ]; then rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; fi
+    return 0
+  fi
   capture_descendants "$NODE_PID"
   if [ "$CALL_RELEASE" = true ]; then
     # Let the release helper unwind and deallocate a machine it started.
@@ -153,55 +157,53 @@ stop_call() {
     done
   fi
   capture_descendants "$NODE_PID"
-  # The coprocess may have exited while descendants still occupy its process group.
+  # The job may have exited while descendants still occupy its process group.
   kill -KILL -- "-$NODE_PID" 2>/dev/null || true
   kill_recorded "${DESCENDANTS[@]}"
   wait "$NODE_PID" 2>/dev/null || true
   NODE_PID=""
+  if [ -n "$NODE_OUTPUT_FILE" ]; then rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; fi
   CALL_RELEASE=false
   CALL_TIER_A=false
 }
 
 bounded_call() {
-  local limit="$1" response="" line="" read_status=0 fd pid deadline result
+  local limit="$1" response pid deadline result size
   shift
   deadline=$((SECONDS + limit))
   if [ "$CLEANUP_MODE" = false ] && (( FLOW_DEADLINE > 0 && deadline > FLOW_DEADLINE )); then
     deadline=$FLOW_DEADLINE
   fi
   (( deadline > SECONDS )) || return 124
+  NODE_OUTPUT_FILE="$(mktemp)" || return 1
   set -m
-  coproc BOUNDED_COMMAND { CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT; "$@"; }
-  pid=$BOUNDED_COMMAND_PID
+  ( CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT; "$@" ) >"$NODE_OUTPUT_FILE" &
+  pid=$!
   NODE_PID=$pid
-  fd=${BOUNDED_COMMAND[0]}
   set +m
   while true; do
-    line=""
-    IFS= read -r -t 1 line <&"$fd" || read_status=$?
-    response+="$line"
-    if (( ${#response} > 131072 || SECONDS >= deadline )); then
+    size="$(wc -c <"$NODE_OUTPUT_FILE")"
+    if (( size > 131072 || SECONDS >= deadline )); then
       stop_call
       return 124
     fi
-    if [ "$read_status" -eq 0 ]; then
-      response+=$'\n'
-    elif [ "$read_status" -gt 128 ]; then
-      read_status=0
-      continue
-    else
-      break
-    fi
-  done
-  while kill -0 "$pid" 2>/dev/null; do
-    if (( SECONDS >= deadline )); then stop_call; return 124; fi
-    sleep 1
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.2
   done
   result=0
   wait "$pid" || result=$?
+  size="$(wc -c <"$NODE_OUTPUT_FILE")"
+  if (( size > 131072 || SECONDS >= deadline )); then
+    stop_call
+    return 124
+  fi
   NODE_PID=""
   CALL_RELEASE=false
   CALL_TIER_A=false
+  response="$(cat "$NODE_OUTPUT_FILE"; printf '.')"
+  response="${response%.}"
+  rm -f -- "$NODE_OUTPUT_FILE"
+  NODE_OUTPUT_FILE=""
   (( result == 0 )) || return "$result"
   CALL_OUTPUT="${response%$'\n'}"
 }
