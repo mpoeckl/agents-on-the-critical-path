@@ -719,53 +719,6 @@ cleanup() {
   exit "$status"
 }
 
-prepare_cleanup_parameters() {
-  local subscription tenant renderer
-  [ "$CP_IDENTITY_MODE" = workload-identity ] || return 1
-  renderer="${CP_FIRST_BOOT_RENDERER:-infra/sites/cloud/first-boot/render.sh}"
-  [ -x "$renderer" ] || return 1
-  subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
-  tenant="$(az account show --query tenantId -o tsv --only-show-errors)" || return 1
-  CP_CUSTOM_DATA="$(env -i "PATH=$PATH" \
-    "SITE_RUN=$CP_RUN_ID" "SITE_CLUSTER_NAME=$(site_cluster_name)" \
-    "SITE_RESOURCE_GROUP=$RG_SITE" "SITE_LOCATION=$CP_LOCATION" \
-    "SITE_SUBSCRIPTION_ID=$subscription" "SITE_TENANT_ID=$tenant" \
-    "SITE_REGISTRY=$CP_REGISTRY_LOGIN_SERVER" "SITE_REGISTRY_TOKEN=$CP_PULL_TOKEN_NAME" \
-    "SITE_KEY_VAULT_NAME=$CP_KEY_VAULT_NAME" "SITE_REGISTRY_SECRET=registry-pull-password" \
-    "SITE_IDENTITY_MODE=$CP_IDENTITY_MODE" "SITE_EXCHANGE_CERTIFICATE_SECRET=" \
-    "SITE_NODE_LABELS=critical-path/system=true,critical-path/app=true" \
-    "SITE_NODE_ROLE=server" "SITE_SERVER_ADDRESS=10.44.0.4" \
-    "SITE_NODE_SUBNET_PREFIX=10.44.0.0/24" "SITE_NODE_COUNT=1" \
-    "SITE_NODE_POOL_LABELS=critical-path/system=true,critical-path/app=true" \
-    "SITE_NODE_POOL_TAINTS=" "SITE_JOIN_SECRET=site-${CP_RUN_ID}-join" \
-    "SITE_EGRESS_PROXY=" "SITE_EGRESS_NO_PROXY=" \
-    "SITE_SQL_ENDPOINT=sql.local-data.svc.cluster.local,1433" "SITE_SQL_ADMIN_SECRET=" \
-    "SITE_EXCHANGE_NAMESPACE=$CP_SERVICE_BUS_HOST" \
-    "SITE_PRIVATE_ENDPOINT_PREFIX=$CP_PRIVATE_ENDPOINT_PREFIX" \
-    "SITE_GATEWAY_CLIENT_ID=" "SITE_GATEWAY_TENANT_ID=" "$renderer")" || return 1
-  [ -n "$CP_CUSTOM_DATA" ] || return 1
-  CP_EXISTING_NODE_NAMES="$(site_existing_node_names)"
-  CP_EXTRA_NAMESPACE_VARIABLES='{}'
-  CP_CONFIGURE_CLUSTER=true
-  CP_RELEASE_JSON="$SITE_RELEASE_JSON"
-  # A default of the form ${VAR:-\{\}} keeps a backslash; the bicepparam file needs JSON.
-  if [ -z "${CP_RELEASE_ARTEFACT_OVERRIDES:-}" ]; then
-    CP_RELEASE_ARTEFACT_OVERRIDES='{}'
-  fi
-  export CP_EXTRA_NAMESPACE_VARIABLES CP_CONFIGURE_CLUSTER CP_RELEASE_JSON CP_RELEASE_ARTEFACT_OVERRIDES CP_CUSTOM_DATA
-  export CP_EXISTING_NODE_NAMES
-  CLEANUP_PARAMETERS="$(bicep build-params infra/sites/cloud/test.bicepparam --stdout |
-    jq -er '.parametersJson | select(type == "string" and length > 0)')" || return 1
-  CLEANUP_PARAMETERS="$(jq -c --arg vault "$CP_KEY_VAULT_ID" --arg run "$CP_RUN_ID" '
-    def secret_ref($name): {reference: {keyVault: {id: $vault}, secretName: $name}};
-    if (.parameters.profile.value // .profile // "") == "fidelity" then
-      if .parameters then .parameters.sqlAdminPassword = secret_ref("site-" + $run + "-sql") |
-        .parameters.vpnSharedKey = secret_ref("site-" + $run + "-vpn")
-      else .sqlAdminPassword = secret_ref("site-" + $run + "-sql") |
-        .vpnSharedKey = secret_ref("site-" + $run + "-vpn") end
-    else . end' <<<"$CLEANUP_PARAMETERS")"
-}
-
 partner_vault_probe() {
   local script
   printf -v script 'python3 - %q %q <<'"'"'PY'"'"'\n' "${KEY_VAULT_ID##*/}" "$PARTITION"
@@ -904,10 +857,20 @@ read_settings() {
       queues:$queues,registry_id:$registry_id,registry_data:$registry_data}'
 }
 
-read_cleanup_parameters() {
-  prepare_cleanup_parameters || return 1
-  printf '%s\n' "$CLEANUP_PARAMETERS"
-}
+read_cleanup_parameters() (
+  local parameters="" SITE_CUSTOM_DATA=""
+  trap 'rm -f -- "$parameters" "$SITE_CUSTOM_DATA"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  CP_EXTRA_NAMESPACE_VARIABLES='{}'
+  export CP_EXTRA_NAMESPACE_VARIABLES
+  site_prepare "$CP_RUN_ID" >&2 || return 1
+  parameters="$(mktemp)" || return 1
+  site_build_parameters true "${CP_OIDC_ISSUER_URL:-}" "$SITE_RELEASE_JSON" "$parameters" >&2 ||
+    return 1
+  jq -c . "$parameters"
+)
 
 load_settings() {
   checkpoint "settings read"

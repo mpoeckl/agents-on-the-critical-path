@@ -74,6 +74,10 @@ if os.environ.get("AZ_BLOCK_LIST") and (
 if args[:3] == ["stack", "group", "show"]:
     name = option("--name")
     query = option("--query")
+    outputs = json.loads(os.environ.get("AZ_SITE_OUTPUTS", "{}"))
+    if query in outputs:
+        print(json.dumps(outputs[query]))
+        raise SystemExit(0)
     if query == "provisioningState":
         print(os.environ.get("AZ_SITE_STATE" if name.startswith("cp-site-")
                              else "AZ_CLOUD_STATE", "Succeeded"))
@@ -125,6 +129,12 @@ elif args[:3] == ["role", "assignment", "list"]:
     print("[]")
 elif args[:3] == ["stack", "group", "create"]:
     pass
+elif args[:2] == ["account", "show"]:
+    print("00000000-0000-0000-0000-000000000001")
+elif args[:2] == ["vm", "list"]:
+    print('["vm-cp-site-r123abc-0"]')
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    print("[]")
 elif args[:3] == ["vm", "run-command", "invoke"]:
     if os.environ.get("AZ_RUN_FAIL") == "true":
         raise SystemExit(1)
@@ -487,6 +497,100 @@ main r123abc
     assert all(call[:3] == ["stack", "group", "show"] for call in calls)
     assert not any("outputs.serverAddress.value" in call for call in calls)
     assert any("outputs.agentNodeNames.value" in call for call in calls) == (profile == "lean")
+
+
+def test_cleanup_parameters_use_platform_telemetry(
+    fake_az: tuple[dict[str, str], Path],
+) -> None:
+    environment, _ = fake_az
+    outputs = {
+        "platformVnetId": "/platform-vnet",
+        "resolverInboundIp": "10.40.2.4",
+        "keyVaultId": "/vault",
+        "keyVaultName": "test-vault",
+        "logAnalyticsWorkspaceId": "/workspace",
+        "telemetryDataCollectionEndpointId": "/data-collection-endpoint",
+        "telemetryDataCollectionRuleId": "/data-collection-rule",
+        "telemetryLogsEndpoint": "https://logs.example",
+        "telemetryTracesEndpoint": "https://traces.example",
+        "telemetryMetricsEndpoint": "https://metrics.example",
+        "registryDataHost": "example.swedencentral.data.azurecr.io",
+        "queueIds": {"sample": "/queue"},
+        "registryId": "/registry",
+        "registryLoginServer": "example.azurecr.io",
+        "pullTokenName": "site-pull",
+        "cloudVnetId": "/cloud-vnet",
+    }
+    result = _function(
+        environment
+        | {
+            "AZ_SITE_OUTPUTS": json.dumps(
+                {f"outputs.{key}.value": value for key, value in outputs.items()}
+            ),
+            "PATH": f"{environment['PATH']}:{ROOT / '.tools/bin'}",
+            "CP_EXTRA_NAMESPACE_VARIABLES": '{"test":{"marker":"remove"}}',
+        },
+        """
+cp_init
+CP_RUN_ID=r123abc
+SITE_RELEASE_JSON='{"version":"abcdef0-1"}'
+CP_OIDC_ISSUER_URL=https://issuer.example
+read_cleanup_parameters
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    parameters = json.loads(result.stdout)["parameters"]
+    for name in (
+        "telemetryDataCollectionRuleId",
+        "telemetryLogsEndpoint",
+        "telemetryTracesEndpoint",
+        "telemetryMetricsEndpoint",
+    ):
+        assert parameters[name]["value"] == outputs[name]
+    assert (
+        parameters["dataCollectionEndpointId"]["value"]
+        == outputs["telemetryDataCollectionEndpointId"]
+    )
+    assert parameters["configureCluster"]["value"] is True
+    assert parameters["extraNamespaceVariables"]["value"] == {}
+    assert parameters["release"]["value"] == {"version": "abcdef0-1"}
+    assert parameters["oidcIssuerUrl"]["value"] == "https://issuer.example"
+    assert result.stdout == json.dumps(json.loads(result.stdout), separators=(",", ":")) + "\n"
+    assert "Existing node machines" in result.stderr
+    assert sorted(
+        path.name for path in Path(environment["TMPDIR"]).iterdir() if path.name != ".bicep"
+    ) == [
+        "az.jsonl",
+        "bin",
+    ]
+
+
+@pytest.mark.parametrize("failure", ["prepare", "build", "json", "signal"])
+def test_cleanup_parameter_files_removed_on_failure(tmp_path: Path, failure: str) -> None:
+    result = _function(
+        os.environ | {"TMPDIR": str(tmp_path), "FAILURE": failure},
+        """
+CP_RUN_ID=r123abc
+SITE_RELEASE_JSON='{}'
+site_prepare() {
+  SITE_CUSTOM_DATA="$(mktemp)"
+  echo custom-data >"$SITE_CUSTOM_DATA"
+  echo preparation >&2
+  [[ "$FAILURE" != prepare ]]
+}
+site_build_parameters() {
+  [[ "$(stat -c %a "$4")" == 600 ]] || return 1
+  echo invalid >"$4"
+  echo building
+  if [[ "$FAILURE" == signal ]]; then kill -TERM "$BASHPID"; fi
+  [[ "$FAILURE" != build ]]
+}
+read_cleanup_parameters
+""",
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_default_release_artefact_overrides_are_valid_json() -> None:
