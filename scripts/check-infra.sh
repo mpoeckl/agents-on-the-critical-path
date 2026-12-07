@@ -101,9 +101,8 @@ check_shell() {
     while IFS= read -r -d '' file; do files+=("$file"); done \
       < <(find "$directory" -type f -name '*.sh' -print0)
   done
-  for file in scripts/azure-ops.sh scripts/install-tools.sh scripts/check-infra.sh; do
-    [ ! -f "$file" ] || files+=("$file")
-  done
+  while IFS= read -r -d '' file; do files+=("$file"); done \
+    < <(find scripts -maxdepth 1 -type f -name '*.sh' -print0)
   if [ "${#files[@]}" -eq 0 ]; then
     echo "skipped: ShellCheck"
     return
