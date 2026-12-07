@@ -532,8 +532,14 @@ phase_wait() {
   return 1
 }
 
+# Deletes each temporary role assignment and confirms that the list of assignments at its scope
+# no longer contains it. The list leaves out principal names, which would need Microsoft Graph
+# that the pipeline identity cannot read, and does not use --all, which the CLI refuses together
+# with --scope. A deletion can take a moment to show in the list, so the read-back is repeated up
+# to three times within its budget.
 remove_roles() {
-  local id scope failed=0 deadline=$((SECONDS + ${1:-120})) remaining count=${#ROLE_ASSIGNMENT_IDS[@]} budget read_budget
+  local id scope failed=0 deadline=$((SECONDS + ${1:-300})) remaining count=${#ROLE_ASSIGNMENT_IDS[@]} budget read_budget
+  local read_deadline absent attempt pause="${CP_ROLE_READBACK_PAUSE:-5}"
   for id in "${ROLE_ASSIGNMENT_IDS[@]}"; do
     remaining=$((deadline - SECONDS))
     if (( remaining <= 0 )); then failed=1; continue; fi
@@ -545,13 +551,24 @@ remove_roles() {
       az role assignment delete --ids "$id" --only-show-errors >/dev/null 2>&1 ||
       failed=1
     scope="${id%/providers/Microsoft.Authorization/roleAssignments/*}"
-    if ! bounded_call "$read_budget" az role assignment list --scope "$scope" --all \
-      -o json --only-show-errors 2>/dev/null ||
-      ! jq -e --arg id "$id" 'type == "array" and
-        all(.[]; (.id | type == "string") and
-          ((.id | ascii_downcase) != ($id | ascii_downcase)))' <<<"$CALL_OUTPUT" >/dev/null; then
-      failed=1
-    fi
+    read_deadline=$((SECONDS + read_budget))
+    absent=false
+    for attempt in 1 2 3; do
+      remaining=$((read_deadline - SECONDS))
+      (( remaining > 0 )) || break
+      if bounded_call "$remaining" az role assignment list --scope "$scope" \
+        --fill-principal-name false -o json --only-show-errors 2>/dev/null &&
+        jq -e --arg id "$id" 'type == "array" and
+          all(.[]; (.id | type == "string") and
+            ((.id | ascii_downcase) != ($id | ascii_downcase)))' <<<"$CALL_OUTPUT" >/dev/null; then
+        absent=true
+        break
+      fi
+      remaining=$((read_deadline - SECONDS))
+      (( attempt < 3 && remaining > pause )) || break
+      bounded_call "$((pause + 1))" sleep "$pause" || break
+    done
+    [ "$absent" = true ] || failed=1
     count=$((count - 1))
   done
   return "$failed"
@@ -713,7 +730,7 @@ cleanup() {
   fi
   if [ "${#ROLE_ASSIGNMENT_IDS[@]}" -gt 0 ]; then
     roles_result="removed"
-    if ! cleanup_budget 120 "$((50 + configuration_reserve))" || ! remove_roles "$CLEANUP_BUDGET"; then
+    if ! cleanup_budget 300 "$((50 + configuration_reserve))" || ! remove_roles "$CLEANUP_BUDGET"; then
       roles_result="not removed"
       status=1
     fi
