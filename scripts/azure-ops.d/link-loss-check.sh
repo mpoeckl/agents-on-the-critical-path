@@ -304,7 +304,7 @@ probe() {
 }
 
 wait_probe() {
-  local wanted="$1" limit="${2:-180}" remaining output
+  local wanted="$1" limit="${2:-180}" remaining output NODE_TIMEOUT
   local deadline=$((SECONDS + limit))
   while (( SECONDS < deadline )); do
     remaining=$((deadline - SECONDS))
@@ -469,6 +469,7 @@ phase_start() {
 phase_wait() {
   local phase="$1" limit="$2" started=$SECONDS result state line remaining
   local previous_timeout="$NODE_TIMEOUT"
+  local NODE_TIMEOUT
   while (( SECONDS - started < limit )); do
     remaining=$((limit - (SECONDS - started)))
     NODE_TIMEOUT=$((remaining < previous_timeout ? remaining : previous_timeout))
@@ -685,7 +686,7 @@ cleanup() {
     fi
     if [ "$COMMITTER_STARTED" = true ]; then
       committer_result="removed"
-      if ! cleanup_budget 180 30 ||
+      if ! cleanup_budget 300 30 ||
         ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool sample_commit.sh remove "$RUN_ID" >/dev/null; } ||
         ! jq -e '.action == "remove" and .job == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
         committer_result="not removed"
@@ -694,7 +695,7 @@ cleanup() {
     fi
     if [ "$KEYS_STARTED" = true ]; then
       keys_result="removed"
-      if ! cleanup_budget 180 20 ||
+      if ! cleanup_budget 300 20 ||
         ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool user_token_keys.sh remove >/dev/null; } ||
         ! jq -e '.keys == "removed" and .mounted == true and .ready == true' \
           <<<"$NODE_OUTPUT" >/dev/null; then
@@ -1003,7 +1004,6 @@ main() {
      ((.destinationAddressPrefixes // []) == [] or .destinationAddressPrefixes == [$prefix]) and
      (.destinationAddressPrefix == $prefix or .destinationAddressPrefixes == [$prefix])' \
     <<<"$rule" >/dev/null || return 1
-  NODE_TIMEOUT=180
   checkpoint "probe before"
   wait_probe open || return $?
   CONFIGURATION_STARTED=true

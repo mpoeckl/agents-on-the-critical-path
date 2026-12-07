@@ -252,6 +252,41 @@ def _function(
     )
 
 
+@pytest.mark.parametrize("wait", ["probe", "phase"])
+def test_wait_keeps_later_node_tool_limits(wait: str) -> None:
+    result = _function(
+        os.environ | {"WAIT": wait},
+        """
+RUN_ID=t123abc
+probe() {
+  echo "probe:$NODE_TIMEOUT"
+  PROBE_OUTPUT='{"ports":{"5671":"open"}}'
+}
+node_tool() {
+  echo "$1:$2:$NODE_TIMEOUT" >&2
+  NODE_OUTPUT='{"action":"status","run":"t123abc","phase":"idle","outcome":"ok",
+    "state":"succeeded","lines":[{"run":"t123abc","phase":"idle",
+    "step":"phase","outcome":"passed"}]}'
+}
+if [ "$WAIT" = probe ]; then wait_probe open 180; else phase_wait idle 90; fi
+node_tool user_token_keys.sh create
+node_tool sample_commit.sh login
+node_tool sample_commit.sh prepare
+""",
+    )
+    assert result.returncode == 0, result.stderr
+    if wait == "probe":
+        assert "probe:60" in result.stdout
+    else:
+        assert "link_loss.sh:status:90" in result.stderr
+    for tool, action in (
+        ("user_token_keys.sh", "create"),
+        ("sample_commit.sh", "login"),
+        ("sample_commit.sh", "prepare"),
+    ):
+        assert f"{tool}:{action}:1200" in result.stderr
+
+
 @pytest.mark.parametrize(
     ("command", "limit", "status", "output"),
     [
@@ -1203,7 +1238,7 @@ exit 1
     index = next(i for i, word in enumerate(words) if word.endswith("link_loss.sh"))
     assert 0 < int(words[index + 14]) <= 480
     removals = [call for call, script in scripts if " remove" in script]
-    assert removals and all(0 < int(call[2]) <= 180 for call in removals)
+    assert removals and all(0 < int(call[2]) <= 300 for call in removals)
     assert all("date -u" not in script for _, script in scripts)
 
 
