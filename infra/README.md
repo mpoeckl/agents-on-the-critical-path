@@ -79,6 +79,18 @@ for example during an incident of GitHub Actions, and the command is posted
 again: the flow checks first close the open test cases of earlier runs, and
 their test credentials replace any that a lost run left behind.
 
+When a command fails, read-only commands locate the cause without changing
+Azure. `/azure status` lists the stacks, runs, machines and leftovers of the
+test environment. `/azure site-diagnostics <run>` reports a site's stack, its
+Arc connection, every Flux configuration, the monitoring extension and the
+node. `/azure site-flow-state <run>` prints the inbox, the decision log records
+and the cases of the site's database and the events of the decision service,
+and `/azure flow-diagnostics <minutes>` the exchange queues and the spans and
+log events of the units; both show types, states, counts and times, never
+message content. `/azure cloud-events <app or job>` and
+`/azure cloud-provision-logs` cover the cloud workers, and
+`/azure partner-path-logs` the partner path.
+
 For an on-demand Tier B verification, deploy the host with
 `/azure tier-b-up <run>` and wait until `/azure tier-b-status <run>` reports
 `deployed`; the nested build takes several hours. Then run
