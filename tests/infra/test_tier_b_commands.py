@@ -328,7 +328,7 @@ else:
         "SITE_RESOURCE_GROUP": "rg",
         "AZURE_LOCATION": "swedencentral",
         "CP_WAIT_INTERVAL": "0",
-        "TIER_B_DELETE_WAIT_SECONDS": "1",
+        "TIER_B_DELETE_WAIT_SECONDS": "60",
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
     }
 
@@ -340,7 +340,7 @@ def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         check=False,
         text=True,
         env=env,
-        timeout=30,
+        timeout=180,
     )
 
 

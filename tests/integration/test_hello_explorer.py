@@ -795,6 +795,7 @@ def test_hello_explorer_label_includes_uncited_guidance(
 
 def test_hello_explorer_budget_stop_submits_template_explanation(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     workflow_services: Callable[..., WorkflowServices],
     unit_sql_connections: Connections,
     sql_connections: Callable[[], mssql_python.Connection],
@@ -804,6 +805,15 @@ def test_hello_explorer_budget_stop_submits_template_explanation(
     model = ScriptedModel()
     config = _test_configuration(tmp_path, tokens=45)
     services = workflow_services("workflow-host", config, model)
+    open_run = services.registration.open_run
+
+    def require_open_run(**kwargs: Any) -> tuple[str, str]:
+        try:
+            return open_run(**kwargs)
+        except ContentFreeError as error:
+            pytest.fail(f"Run registration failed: {error.code}", pytrace=False)
+
+    monkeypatch.setattr(services.registration, "open_run", require_open_run)
     subject, guidance_id = f"explorer:{uuid4().hex}", f"guidance:{uuid4().hex}"
     unit, source = f"unit-{uuid4().hex}", f"urn:test:budget:{uuid4().hex}"
     connector = connector_client_for("tool-gateway")
