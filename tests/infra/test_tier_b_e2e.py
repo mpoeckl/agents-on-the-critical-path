@@ -284,7 +284,12 @@ elif "create secret generic" in " ".join(args):
     print("apiVersion: v1")
 elif "exec deploy/decision-service" in " ".join(args):
     key_file = Path(os.environ["FAKE_MOUNTED_KEY"])
-    emit(key_file.read_text() if key_file.exists() else "absent")
+    stale_once = key_file.with_suffix(".stale")
+    if os.environ.get("MOUNT_STALE_ONCE") == "1" and not stale_once.exists():
+        stale_once.touch()
+        emit("stale")
+    else:
+        emit(key_file.read_text() if key_file.exists() else "absent")
 elif "delete secret tier-a-user-token-keys" in " ".join(args):
     Path(os.environ["FAKE_MOUNTED_KEY"]).unlink(missing_ok=True)
 elif "label --local" in " ".join(args):
@@ -485,7 +490,7 @@ def test_cleanup_after_submission_or_flow_failure(
     assert state["build_running"] is False
     assert state["proxy_started"] is True
     assert state["proxy_stopped"] is True
-    assert "mounted_key" not in state
+    assert not Path(configured["FAKE_MOUNTED_KEY"]).exists()
     assert "secret" not in result.stdout.lower()
     assert "PRIVATE KEY" not in result.stdout
     assert "sample-report" not in result.stdout
@@ -495,6 +500,7 @@ def test_success_prints_content_free_step_table(
     environment: dict[str, str], tmp_path: Path
 ) -> None:
     configured, state_file = _full_environment(environment, tmp_path)
+    configured["MOUNT_STALE_ONCE"] = "1"
     result = subprocess.run(
         ["bash", str(SCRIPT), RUN],
         capture_output=True,
@@ -527,7 +533,8 @@ def test_success_prints_content_free_step_table(
     assert state["assignments"] == []
     assert state["build_running"] is False
     assert state["proxy_stopped"] is True
-    assert "mounted_key" not in state
+    assert not Path(configured["FAKE_MOUNTED_KEY"]).exists()
+    assert Path(configured["FAKE_MOUNTED_KEY"]).with_suffix(".stale").exists()
     commands = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
     assert (
         sum("exec" in command and "deploy/decision-service" in command for command in commands) >= 2
