@@ -639,9 +639,10 @@ columns = {
     "OTelSpans": {
         "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes",
         "ClientBrowser", "ClientCity", "ClientCountryOrRegion", "ClientIP", "ClientModel",
-        "ClientOS", "ClientStateOrProvince", "DependencyType", "DroppedAttributesCount",
-        "DroppedEventsCount", "DroppedLinksCount", "DurationMs", "EndTime", "Name",
-        "EndUserId", "OperationName", "ParentSpanId", "ResourceAttributes", "ResourceAttributesId",
+        "ClientOS", "ClientStateOrProvince", "ClientType", "DependencyType", "DroppedAttributesCount",
+        "DroppedEventsCount", "DroppedLinksCount", "DurationMs", "EndTime", "EnrichedName", "Name",
+        "EndUserId", "ItemCount", "Kind", "OperationName", "ParentSpanId", "PerformanceBucket",
+        "ResourceAttributes", "ResourceAttributesId", "ResultCode", "SDKVersion",
         "RoleName", "ScopeName", "ScopeVersion", "ServiceInstanceId", "ServiceName",
         "ServiceNamespace", "SpanId", "SpanKind",
         "SourceSystem", "StartTime", "StatusCode", "StatusMessage", "Success", "TenantId",
@@ -650,9 +651,10 @@ columns = {
     "OTelLogs": {
         "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes",
         "Body", "ClientBrowser", "ClientCity", "ClientCountryOrRegion", "ClientIP",
-        "ClientModel", "ClientOS", "ClientStateOrProvince", "DroppedAttributesCount",
-        "EndUserId", "EventName", "ExceptionMessage", "ExceptionStackTrace", "ExceptionType",
-        "ResourceAttributes", "ResourceAttributesId",
+        "ClientModel", "ClientOS", "ClientStateOrProvince", "ClientType",
+        "DeploymentEnvironmentName", "DroppedAttributesCount",
+        "EndUserId", "EventName", "ExceptionMessage", "ExceptionStackTrace", "ExceptionType", "OperationName",
+        "ItemCount", "ResourceAttributes", "ResourceAttributesId", "SDKVersion",
         "RoleName", "ScopeName", "ScopeVersion", "ServiceInstanceId", "ServiceName",
         "ServiceNamespace", "SeverityLevel",
         "SeverityNumber", "SeverityText", "SpanId", "TenantId", "TimeGenerated", "TraceId",
@@ -661,16 +663,16 @@ columns = {
     "OTelEvents": {
         "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes",
         "ClientBrowser", "ClientCity", "ClientCountryOrRegion", "ClientIP", "ClientModel",
-        "ClientOS", "ClientStateOrProvince", "DroppedAttributesCount", "EndUserId",
+        "ClientOS", "ClientStateOrProvince", "ClientType", "DroppedAttributesCount", "EndUserId",
         "ExceptionMessage", "ExceptionProblem", "ExceptionStackTrace", "ExceptionType",
-        "Measurements", "Name", "OperationName", "ParentId", "ReferencedItemId",
+        "ItemCount", "Name", "OperationName", "ParentId", "ReferencedItemId", "SDKVersion",
         "ResourceAttributes", "RoleName", "ScopeName", "ScopeVersion", "ServiceInstanceId",
         "ServiceName", "ServiceNamespace", "SourceSystem", "SpanId", "TenantId",
         "TimeGenerated", "TraceId", "Type", "UserAccountId", "UserId",
     },
     "OTelResources": {
         "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes", "Id",
-        "RoleName", "ServiceInstanceId", "ServiceName", "ServiceNamespace", "TenantId",
+        "OperationName", "RoleName", "ServiceInstanceId", "ServiceName", "ServiceNamespace", "TenantId",
         "SourceSystem", "TimeGenerated", "Type",
     },
 }
@@ -696,21 +698,29 @@ def permitted(name, value):
     return False
 
 def decode_object(value):
-    if isinstance(value, str):
+    for _ in range(2):
+        if not isinstance(value, str) or not value:
+            break
         try:
-            return json.loads(value)
+            value = json.loads(value)
         except ValueError:
-            return None
+            break
     return value
 
-def inspect_attributes(value, kind, found):
+def inspect_attributes(value, key, kind, found):
     global violations
+    if value in (None, "", {}, []):
+        return
     value = decode_object(value)
+    if value in (None, "", {}, []):
+        return
     if not isinstance(value, dict):
         violations += 1
-        found.add("row shape")
+        found.add("attribute shape " + key)
         return
     for name, item in value.items():
+        if item in (None, "", {}, []):
+            continue
         if not permitted(name, item):
             violations += 1
             category = kind if name not in attributes else kind + " value"
@@ -728,26 +738,54 @@ def inspect_row(table_name, row):
         if name != "SourceTable" and name not in columns[table_name] and value not in (None, "", {}, []):
             violations += 1
             found.add("column " + safe_name(name))
+        if name not in columns[table_name] or value in (None, "", {}, []):
+            continue
+        if name == "ItemCount":
+            valid = isinstance(value, int) and not isinstance(value, bool) and value >= 1
+        elif name == "Kind":
+            valid = value in ("Unspecified", "Internal", "Server", "Client", "Producer", "Consumer")
+        elif name in ("ClientType", "PerformanceBucket", "ResultCode", "SDKVersion"):
+            valid = isinstance(value, str) and len(value) <= 128
+        elif name == "DeploymentEnvironmentName":
+            valid = permitted("deployment.environment.name", value)
+        else:
+            continue
+        if not valid:
+            violations += 1
+            found.add("column value " + name)
     for key, kind in (("Attributes", "attribute"), ("ResourceAttributes", "resource attribute")):
         if key in row:
-            inspect_attributes(row[key], kind, found)
+            inspect_attributes(row[key], key, kind, found)
     if table_name == "OTelSpans":
-        for key in ("Name", "OperationName", "SpanName"):
-            if key in row and row[key] not in allow["span_names"]:
-                violations += 1
-                found.add("span name")
+        if "Name" in row and row["Name"] not in (None, "", {}, []) and row["Name"] not in allow["span_names"]:
+            violations += 1
+            found.add("span name")
     elif table_name == "OTelEvents":
-        if "Name" in row and row["Name"] not in allow["event_names"]:
+        if "Name" in row and row["Name"] not in (None, "", {}, []) and row["Name"] not in allow["event_names"]:
             violations += 1
             found.add("event name")
     elif table_name == "OTelLogs":
-        if "Body" in row and row["Body"] not in allow["log_bodies"]:
+        if "Body" in row and row["Body"] not in (None, "", {}, []) and row["Body"] not in allow["log_bodies"]:
             violations += 1
             found.add("log body")
-        if "EventName" in row and row["EventName"] not in allow["event_names"]:
+        if "EventName" in row and row["EventName"] not in (None, "", {}, []) and row["EventName"] not in allow["event_names"]:
             violations += 1
             found.add("event name")
-    if "StatusMessage" in row and row["StatusMessage"] not in (None, ""):
+    for key in ("OperationName", "EnrichedName"):
+        if key not in columns[table_name] or key not in row:
+            continue
+        value = row[key]
+        name = row.get("Name")
+        if value in (None, "", {}, []):
+            continue
+        if isinstance(value, str) and (value in allow["span_names"] or value == name):
+            continue
+        violations += 1
+        classification = "other"
+        if isinstance(value, str) and isinstance(name, str) and name and value.startswith(name):
+            classification = "extends Name"
+        found.add("derived name " + key + " " + classification)
+    if "StatusMessage" in row and row["StatusMessage"] not in (None, "", {}, []):
         violations += 1
         found.add("status message")
     for finding in found:

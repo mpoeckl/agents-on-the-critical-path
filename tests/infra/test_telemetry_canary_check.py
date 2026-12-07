@@ -655,14 +655,53 @@ def test_field_scan_decodes_attribute_strings(key: str) -> None:
     assert "private" not in output
 
 
-@pytest.mark.parametrize("value", ["not json", "[]", "null"])
-def test_field_scan_rejects_non_object_attribute_strings(value: str) -> None:
+@pytest.mark.parametrize("key", ["Attributes", "ResourceAttributes"])
+@pytest.mark.parametrize("value", ["not json", "[1]", "1", True])
+def test_field_scan_rejects_non_object_attribute_strings(key: str, value: object) -> None:
     output = _run_scan(
         "telemetry_field_scan",
-        _field_response([["OTelSpans", json.dumps({"Attributes": value})]]),
+        _field_response([["OTelSpans", json.dumps({key: value})]]),
     )
-    assert "row shape | OTelSpans | 1" in output
+    assert f"attribute shape {key} | OTelSpans | 1" in output
     assert "fields outside allowlist\t1\tFailed" in output
+
+
+@pytest.mark.parametrize("value", [None, "", {}, [], "null", "{}", "[]"])
+def test_field_scan_ignores_empty_attributes(value: object) -> None:
+    rows = [
+        ["OTelSpans", {"Attributes": value, "ResourceAttributes": value}],
+        ["OTelResources", {"Attributes": value}],
+    ]
+    output = _run_scan("telemetry_field_scan", _field_response(rows))
+    assert "fields outside allowlist\t0\tPassed" in output
+
+
+@pytest.mark.parametrize("value", [None, "", {}, []])
+def test_field_scan_ignores_empty_names_and_attribute_values(value: object) -> None:
+    rows = [
+        [
+            "OTelSpans",
+            {
+                "Name": value,
+                "OperationName": value,
+                "EnrichedName": value,
+                "Attributes": {"cp.zone": value},
+            },
+        ],
+        ["OTelEvents", {"Name": value}],
+        ["OTelLogs", {"Body": value, "EventName": value, "StatusMessage": value}],
+    ]
+    output = _run_scan("telemetry_field_scan", _field_response(rows))
+    assert "fields outside allowlist\t0\tPassed" in output
+
+
+def test_field_scan_decodes_twice_encoded_attributes() -> None:
+    attributes = json.dumps(json.dumps({"cp.zone": "local", "unexpected.key": "private"}))
+    output = _run_scan(
+        "telemetry_field_scan", _field_response([["OTelResources", {"Attributes": attributes}]])
+    )
+    assert "attribute unexpected.key | OTelResources | 1" in output
+    assert "private" not in output
 
 
 def test_field_scan_ignores_empty_unexpected_columns_and_source_table() -> None:
@@ -726,7 +765,111 @@ def test_field_findings_name_keys_but_never_values() -> None:
     assert marker not in output
     assert "canary.exampletoken" not in output
     assert "invalid key" not in output
-    assert "fields outside allowlist\t22\tFailed" in output
+    assert "fields outside allowlist\t20\tFailed" in output
+
+
+@pytest.mark.parametrize("key", ["OperationName", "EnrichedName"])
+def test_field_scan_classifies_derived_names_without_values(key: str) -> None:
+    marker = "distinctive_private_value"
+    rows = [
+        ["OTelSpans", {"Name": "cp.operation", key: "cp.operation"}],
+        ["OTelSpans", {"Name": "cp.operation", key: "cp.tool.call"}],
+        ["OTelSpans", {"Name": "cp.operation", key: f"cp.operation {marker}"}],
+        ["OTelSpans", {"Name": "cp.operation", key: marker}],
+        ["OTelSpans", {"Name": marker, key: marker}],
+    ]
+    output = _run_scan("telemetry_field_scan", _field_response(rows))
+    assert f"derived name {key} extends Name | OTelSpans | 1" in output
+    assert f"derived name {key} other | OTelSpans | 1" in output
+    assert "span name | OTelSpans | 1" in output
+    assert "fields outside allowlist\t3\tFailed" in output
+    assert marker not in output
+
+
+@pytest.mark.parametrize("table", ["OTelSpans", "OTelLogs", "OTelEvents", "OTelResources"])
+def test_field_scan_checks_operation_name_in_each_table(table: str) -> None:
+    rows = [
+        [table, {"OperationName": "cp.operation"}],
+        [table, {"OperationName": "distinctive_private_value"}],
+    ]
+    output = _run_scan("telemetry_field_scan", _field_response(rows))
+    assert f"derived name OperationName other | {table} | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
+    assert "distinctive_private_value" not in output
+
+
+@pytest.mark.parametrize("table", ["OTelSpans", "OTelLogs", "OTelEvents"])
+def test_field_scan_accepts_ingestion_derived_columns(table: str) -> None:
+    row: dict[str, object] = {"ClientType": "PC", "ItemCount": 1, "SDKVersion": "sdk/1.0"}
+    if table == "OTelSpans":
+        row.update(
+            {
+                "Name": "cp.operation",
+                "EnrichedName": "cp.operation",
+                "Kind": "Server",
+                "PerformanceBucket": "100ms-250ms",
+                "ResultCode": "200",
+            }
+        )
+    if table == "OTelLogs":
+        row["DeploymentEnvironmentName"] = "test"
+    output = _run_scan("telemetry_field_scan", _field_response([[table, row]]))
+    assert "fields outside allowlist\t0\tPassed" in output
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "value"),
+    [
+        ("OTelSpans", "ItemCount", 0),
+        ("OTelLogs", "ItemCount", True),
+        ("OTelEvents", "ItemCount", 1.5),
+        ("OTelSpans", "Kind", "unknown"),
+        ("OTelSpans", "Kind", 1),
+        ("OTelSpans", "ClientType", "x" * 129),
+        ("OTelLogs", "SDKVersion", 123),
+        ("OTelSpans", "PerformanceBucket", "x" * 129),
+        ("OTelSpans", "ResultCode", False),
+        ("OTelLogs", "DeploymentEnvironmentName", "Invalid Environment"),
+        ("OTelLogs", "DeploymentEnvironmentName", 1),
+    ],
+)
+def test_field_scan_rejects_invalid_derived_column_values(
+    table: str, column: str, value: object
+) -> None:
+    output = _run_scan("telemetry_field_scan", _field_response([[table, {column: value}]]))
+    assert f"column value {column} | {table} | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
+    if isinstance(value, str):
+        assert value not in output
+
+
+@pytest.mark.parametrize(
+    "kind", ["Unspecified", "Internal", "Server", "Client", "Producer", "Consumer"]
+)
+def test_field_scan_accepts_documented_span_kinds(kind: str) -> None:
+    output = _run_scan("telemetry_field_scan", _field_response([["OTelSpans", {"Kind": kind}]]))
+    assert "fields outside allowlist\t0\tPassed" in output
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        "Data",
+        "Target",
+        "Source",
+        "Links",
+        "Measurements",
+        "SessionId",
+        "ServiceVersion",
+        "K8sPodName",
+    ],
+)
+def test_field_scan_rejects_other_populated_columns(column: str) -> None:
+    output = _run_scan(
+        "telemetry_field_scan", _field_response([["OTelEvents", {column: "private"}]])
+    )
+    assert f"column {column} | OTelEvents | 1" in output
+    assert "private" not in output
 
 
 def test_field_findings_are_sorted_and_limited() -> None:
