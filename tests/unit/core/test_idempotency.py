@@ -91,7 +91,10 @@ def test_persistent_claim_creates_key_and_stores_response() -> None:
 
     assert claim(cursor, scope, digest) is None
     assert "SET LOCK_TIMEOUT 0" in cursor.calls[0][0]
+    assert "WITH (UPDLOCK, ROWLOCK)" in cursor.calls[1][0]
+    assert all("HOLDLOCK" not in statement for statement, _ in cursor.calls)
     assert "INSERT INTO ops.idempotency_key" in cursor.calls[2][0]
+    assert cursor.calls[-1][0] == "SET LOCK_TIMEOUT -1"
 
     store_response(cursor, scope, StoredResponse(201, '"etag"', {"caseId": "case-id"}))
     assert "UPDATE ops.idempotency_key" in cursor.calls[-1][0]
@@ -128,3 +131,31 @@ def test_persistent_claim_handles_existing_key(row: tuple[object, ...], expected
     else:
         with pytest.raises(ContentFreeError, match=expected):
             claim(cursor, scope, digest)
+    assert cursor.calls[-1][0] == "SET LOCK_TIMEOUT -1"
+
+
+@pytest.mark.parametrize(
+    ("statement", "error"),
+    [
+        ("SELECT", "1222"),
+        ("INSERT", "1222"),
+        ("INSERT", "2601"),
+        ("INSERT", "2627"),
+        ("SELECT", "Timeout expired"),
+    ],
+)
+def test_persistent_claim_maps_lock_and_duplicate_errors(statement: str, error: str) -> None:
+    class FailingCursor(_Cursor):
+        def execute(self, operation: str, *parameters: object) -> "_Cursor":
+            result = super().execute(operation, *parameters)
+            if operation.startswith(statement):
+                raise RuntimeError(error)
+            return result
+
+    cursor = FailingCursor()
+    scope = IdempotencyScope(caller_hash("service"), "/runs", "key-12345678")
+
+    with pytest.raises(ContentFreeError, match="request-in-progress"):
+        claim(cursor, scope, "sha256:" + "a" * 64)
+    assert all("HOLDLOCK" not in sql for sql, _ in cursor.calls)
+    assert cursor.calls[-1][0] == "SET LOCK_TIMEOUT -1"
