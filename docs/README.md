@@ -20,7 +20,7 @@ The guidance describes a reference architecture for bounded AI agents that suppo
 | 09 | [Security architecture](09-security.md) | Security zones, identities, permissions, data protection, AI-specific threats |
 | 10 | [API reference](10-api-reference.md) | Interfaces for client applications and partners |
 | 11 | [Extending the framework](11-extending-the-framework.md) | Extension points and the templates that come with them |
-| 12 | [Test environment](12-test-environment.md) | Testing the local zone without Azure Local hardware |
+| 12 | [Test environment](12-test-environment.md) | Testing the local zone without Azure Local hardware, and preparing a test subscription |
 | 13 | [Deployment and operations](13-deployment-and-operations.md) | Environments, delivery, resilience and day-two operations |
 | 14 | [Evaluation and governance](14-evaluation-and-governance.md) | Evaluation against the rules-only baseline, change control, regulatory considerations |
 | 15 | [Implementation plan](15-implementation-plan.md) | Scope of the deployable reference implementation |

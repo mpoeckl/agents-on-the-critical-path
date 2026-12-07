@@ -1,6 +1,6 @@
 # 12. Test environment
 
-The local zone runs on Azure Local, which requires validated physical hardware in the operator's data centres. Development teams still need a test environment for the local zone that can be created from code, run on demand and used in continuous integration. This document answers whether Azure Local can run in Azure, compares the options, and recommends a tiered test strategy with a cloud-only test site as the default.
+The local zone runs on Azure Local, which requires validated physical hardware in the operator's data centres. Development teams still need a test environment for the local zone that can be created from code, run on demand and used in continuous integration. This document answers whether Azure Local can run in Azure, compares the options, recommends a tiered test strategy with a cloud-only test site as the default, and describes how to prepare a test subscription.
 
 Product status, prices and limits in this document were checked in November 2026. Prices are indicative list prices in US dollars; check the [Azure pricing calculator](https://azure.microsoft.com/en-us/pricing/calculator/) before planning.
 
@@ -52,7 +52,7 @@ The workload, not the platform, changes with every commit. The everyday test env
 
 The reference implementation automates Tier A with the `cloud` site adapter and deploys the `azure-local` adapter in Tier B for each of its releases. In Tier B, LocalBox or the documented virtual deployment only provides a nested Azure Local instance; the `azure-local` adapter then deploys the local zone on it, so that the code that deploys production is exercised. Tier C belongs to each adopting organisation.
 
-In the reference implementation, Tier B uses LocalBox at a pinned commit with the repository's own host template ([`infra/tier-b`](../infra/tier-b/README.md)). The host's identity receives the deployment roles that Microsoft documents for Azure Local at resource group scope instead of Owner, the host has no public address, leaves through a NAT gateway and reaches the platform through peering and its DNS resolver, and the instance registers in `westeurope`, the European region that Azure Local supports. The subscription owner runs `scripts/bootstrap-tier-b.sh` once; `/azure tier-b-up`, `/azure tier-b-status` and `/azure tier-b-down` deploy, follow and remove a run, and every run ends with its removal.
+In the reference implementation, Tier B uses LocalBox at a pinned commit with the repository's own host template ([`infra/tier-b`](../infra/tier-b/README.md)). The host's identity receives the deployment roles that Microsoft documents for Azure Local at resource group scope instead of Owner, the host has no public address, leaves through a NAT gateway and reaches the platform through peering and its DNS resolver, and the instance registers in `westeurope`, the European region that Azure Local supports. The subscription owner prepares the subscription once ([section 12.9](#129-preparing-a-test-subscription)), which includes the Tier B prerequisites; `/azure tier-b-up`, `/azure tier-b-status` and `/azure tier-b-down` deploy, follow and remove a run, and every run ends with its removal.
 
 After LocalBox reports `deployed`, `/azure tier-b-site-up <run> <release version>` checks read-only prerequisites, creates the Azure Local adapter resources with the cluster configuration disabled, stages the operator secrets through Azure Arc cluster connect and applies the shared platform configuration with the workload releases suspended. Once the `platform` Flux configuration is `Compliant`, the command takes the operator's role for SQL Server: the `local-ca` issuer of the run's operator CA issues the server certificate, and a script in the repository configures the SQL login, TCP, the Windows firewall and the server certificate inside the Azure Local VM through Run command on Azure Arc-enabled servers. The command then resumes the workload releases and succeeds when every Flux configuration is `Compliant`; a rerun skips the steps that are complete, and the command prints a continuation line before its 110-minute deadline. The gateway uses workload identity because the test pipeline cannot register an application. Workload identity on AKS enabled by Azure Arc is a preview feature that must be enabled when the cluster is created, so Tier B does not exercise the default certificate credential.
 
@@ -160,6 +160,52 @@ The cloud site cannot prove everything that production depends on. The register 
 | Disconnected and semi-connected operation, HSM integration and ExpressRoute behave as designed | Azure Local, AKS and SQL Server documentation | Tier C | Open |
 | Flux verifies the signature of the release source (OCI artifact or Git commit) before it applies a release, through the Flux configuration of Azure Arc or a verified source object that the configuration delivers | [Flux configuration parameters](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/gitops-flux2-parameters) (`ociRepository.verify`, provider `cosign`) | Tier A; Tier B | Open |
 | Kubernetes audit events of AKS on Azure Local reach security tooling through the AKS Arc monitoring extension; the `cloud` site uses the audit policy of the K3s API server | [Monitor Kubernetes audit events](https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/kubernetes-monitor-audit-events) | Tier B | Open |
+
+## 12.9 Preparing a test subscription
+
+The test environment of the reference implementation lives in one resource group of a dedicated subscription. A subscription owner prepares the subscription once with [`scripts/bootstrap-test-subscription.sh`](../scripts/bootstrap-test-subscription.sh). Everything else is deployed, verified and removed by the Azure operations commands of the pipeline ([command table](../scripts/README.md#azure-operations-command-table)), which sign in with a managed identity that only workflows on the main branch of the repository can use.
+
+### Requirements
+
+| Requirement | Reason |
+| --- | --- |
+| The person who runs the setup holds Owner on the subscription, or Contributor together with User Access Administrator or Role Based Access Control Administrator, without conditions | The setup registers resource providers, creates the resource group and the identity, and grants the identity its roles |
+| The same person can read the service principals of the directory | The setup stores the object IDs of the Azure Local resource provider and of the Kubernetes runtime application as tags of the resource group, because the pipeline identity cannot read the directory |
+| Quota in the region of the test environment (`swedencentral` by default): 20 vCPUs of the Dsv6 family for the build machine and two site nodes (the second for a rebuild beside a running site), 32 vCPUs of the Esv6 family for the Tier B host, 52 regional vCPUs in total, and 10 capacity units of `gpt-5.4-mini` with the `DataZoneStandard` deployment type | The sizes and the model come from the test parameter files; the setup reports the free quota for each and what to request |
+| No subscription automation that disables shared key access or public network access of storage accounts, or that stops virtual machines on a schedule | The cloud witness of the nested Azure Local instance needs the storage account key and its public blob endpoint, and a stopped Tier B host cannot resume its build ([section 12.8](#128-risks-and-limits)); Tier A works under such automation, but a site whose node was stopped is deployed again |
+| A GitHub account with administration rights on the repository, signed in to the GitHub CLI | The setup writes the repository variables of the environment; with `--skip-github` it prints them for manual entry instead |
+
+### Running the setup
+
+The setup runs in Azure Cloud Shell (Bash), or in a Linux or WSL shell with the Azure CLI, `jq`, `curl` and Bash 4 or later, from the root of a clone of the repository:
+
+```bash
+git clone https://github.com/<owner>/<repository>.git
+cd <repository>
+az login --tenant <tenant ID>    # not needed in Cloud Shell
+az account set --subscription <subscription ID>
+gh auth login                    # or pass --skip-github
+bash scripts/bootstrap-test-subscription.sh --subscription <subscription ID> --repo <owner>/<repository>
+bash scripts/bootstrap-test-subscription.sh --subscription <subscription ID> --repo <owner>/<repository> --check
+```
+
+| Mode | Effect |
+| --- | --- |
+| Setup (no mode option) | Checks the roles of the signed-in account before any change; registers the resource providers and waits up to 15 minutes until all are registered; creates the resource group (`rg-critical-path-test` by default) with its tags, the identity `id-critical-path-github` with federated credentials for the main branch, and its role assignments (Contributor and a constrained Role Based Access Control Administrator on the group, Reader on the subscription); sets the repository variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` and `AZURE_LOCATION`; ends with the capability and quota table. A second run changes nothing |
+| `--check` | Changes nothing. Reports the state of every item that the setup creates, followed by the capability and quota table, and exits with status 1 when an item is missing or a capability is short, and with status 2 when the check cannot run to completion |
+| `--skip-github` | Prints the repository variables instead of setting them |
+| `--remove`, then `--remove --yes` | Retires an environment after the pipeline has removed its deployments. Without `--yes` it only shows what it would remove; with `--yes` it removes the identity's role assignments and the resource group, and a group that still holds other resources only with `--force`. It then lists the soft-deleted Key Vaults, Azure AI services accounts and API Management services of the region with the command that purges each, without purging. It never changes GitHub |
+
+The setup never requests quota. When the table shows a gap, request the named quota in the Azure portal (the **Quotas** page for vCPU families, the quota page of the Microsoft Foundry portal for the model) and run `--check` again until it exits with status 0. `/azure setup-check` runs the same check from the pipeline with the pipeline identity; there, the tags that hold the object IDs of the two service principals show as present but not verified, because the pipeline identity cannot read the directory.
+
+### Moving the test environment to another subscription
+
+The repository variables point at one subscription at a time. To move the environment:
+
+1. Remove every deployment from the current subscription with the pipeline: `/azure site-down <run>` for each site run, `/azure tier-b-down <run>` for a Tier B run, then `/azure cloud-zone-down` and `/azure platform-down`. Deleted Key Vaults, Azure AI services accounts and API Management services remain soft-deleted until their retention period ends; `/azure soft-deleted` lists them, and the owner can purge them with the listed commands.
+2. Optionally retire the setup of the current subscription with `--remove --yes`.
+3. Run the setup for the new subscription; it repoints the repository variables and keeps the webhook secrets of the repository.
+4. Deploy and verify the environment in the new subscription in the order of the [test session](../infra/README.md#test-session).
 
 ---
 

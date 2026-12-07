@@ -56,7 +56,7 @@ The full set of principles and the architecture decisions are in [Principles and
 | [Security architecture](docs/09-security.md) | Security zones, identities, permission matrix, data protection, AI-specific threats, supply chain |
 | [API reference](docs/10-api-reference.md) | Decision API, events, partner API and internal interfaces |
 | [Extending the framework](docs/11-extending-the-framework.md) | How to add workflows, agents, tools, rule sets, connectors, action adapters, message types, decision types and model roles |
-| [Test environment](docs/12-test-environment.md) | Cloud-only test environment for the local zone and the tiered validation strategy |
+| [Test environment](docs/12-test-environment.md) | Cloud-only test environment for the local zone, the tiered validation strategy and the preparation of a test subscription |
 | [Deployment and operations](docs/13-deployment-and-operations.md) | Environments, infrastructure as code, GitOps, release gates, resilience, degraded modes |
 | [Evaluation and governance](docs/14-evaluation-and-governance.md) | Evaluation against the rules-only baseline, change control, regulatory considerations |
 | [Implementation plan](docs/15-implementation-plan.md) | Scope and structure of the deployable reference implementation |

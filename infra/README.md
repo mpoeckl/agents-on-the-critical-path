@@ -25,28 +25,57 @@ deployment also needs the items listed in the
 
 ## Test session
 
-Use the commands in this order:
+The subscription owner prepares the subscription once, as described in
+[preparing a test subscription](../docs/12-test-environment.md#129-preparing-a-test-subscription).
+Then use the commands in this order:
 
-1. `/azure platform-up`
-2. `/azure mirror-images`, then `/azure registry-check`
-3. `/azure build-release`
-4. `/azure cloud-zone-up <release version>`, then `/azure cloud-smoke`
-5. Run `/azure tier-a-run <version>` for the complete Tier A flow, or use
-   `/azure site-up <run> [<release version>] [<profile>]`, followed by
-   `/azure tier-a-test <run>`, `/azure release-signature-check <run>` and
-   `/azure site-down <run>`.
-6. `/azure cancel-check <version>`
-7. `/azure status`, then `/azure sweep`
-8. `/azure cloud-zone-down`
-9. `/azure platform-down`
-10. `/azure soft-deleted`, or `/azure soft-deleted purge` when the pipeline
+1. `/azure setup-check`, which confirms the setup and the quotas from the
+   pipeline without changing anything
+2. `/azure platform-up`
+3. `/azure mirror-images`, then `/azure registry-check`
+4. `/azure build-release`
+5. `/azure cloud-zone-up <release version>`, then `/azure cloud-smoke`
+6. `/azure site-up <run> <release version> [<profile>]`
+7. The Tier A checks on the site: `/azure tier-a-test <run>`,
+   `/azure site-isolation-check <run>`, `/azure exchange-public-check`,
+   `/azure release-signature-check <run>`, `/azure release-admission-check <run>`,
+   `/azure tier-a-e2e <run>`, `/azure telemetry-canary-check <run>`,
+   `/azure link-loss-check <run>`, `/azure incident-drill <run>` and
+   `/azure extension-versions --site <run>`
+8. `/azure site-down <run>`
+9. `/azure cancel-check <version>`
+10. `/azure status`, then `/azure sweep`
+11. `/azure cloud-zone-down`
+12. `/azure platform-down`
+13. `/azure soft-deleted`, or `/azure soft-deleted purge` when the pipeline
     identity has the required subscription-level rights.
 
+`/azure tier-a-run <version>` replaces steps 6 to 8 when only the Tier A test
+job is needed: it deploys a site, runs the job and removes the site in one job.
+
+The site and the cloud zone run the same release. The flow checks
+`/azure tier-a-e2e`, `/azure link-loss-check` and `/azure incident-drill` refuse
+to start when the images of the cloud workers differ from the site's release, so
+a release that changes service code is deployed with `/azure cloud-zone-up` as
+well as `/azure site-up`. A release that changes only the test job image needs
+only `/azure site-up`, and the node tools of the commands come from the
+repository without a release.
+
+In the reference implementation's test subscription, a new platform took about
+12 minutes, an update of the cloud zone about 23 minutes, a new site about 45
+minutes and an update of an existing site about 20 minutes; `/azure tier-a-e2e`
+took about 35 minutes and `/azure telemetry-canary-check` about 10 minutes. The
+[command table](../scripts/README.md#azure-operations-command-table) lists the
+deadline of every command. A site whose node was stopped, for example by
+subscription automation, is removed with `/azure site-down <run>` and deployed
+again under a new run ID.
+
 For an on-demand Tier B verification, deploy the host with
-`/azure tier-b-up <run>`, wait for `/azure tier-b-status <run>` to report
-`deployed`, then run `/azure tier-b-site-up <run> <release version>`. That
-command stops after the platform Flux configuration is `Compliant`, before the
-workload releases are applied. Use
+`/azure tier-b-up <run>` and wait until `/azure tier-b-status <run>` reports
+`deployed`; the nested build takes several hours. Then run
+`/azure tier-b-site-up <run> <release version>`, which deploys the Azure Local
+site, configures its SQL Server and succeeds when every Flux configuration is
+`Compliant`, and `/azure tier-b-e2e <run>` for the hello-world flow. Use
 `/azure tier-b-site-down <run>` to remove only the nested site, or finish the
 run with `/azure tier-b-down <run>` to remove the site and host.
 
