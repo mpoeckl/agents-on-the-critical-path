@@ -45,6 +45,32 @@ def test_readiness_without_database(monkeypatch: pytest.MonkeyPatch) -> None:
     connect.assert_not_called()
 
 
+def test_notifications_ready_with_deployed_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(__file__).resolve().parents[3]
+    deployed = tmp_path / "app"
+    for folder in ("exchange", "release-contracts"):
+        shutil.copytree(root / "config" / folder, deployed / "config" / folder)
+    shutil.copytree(root / "contracts", deployed / "contracts")
+    monkeypatch.chdir(deployed)
+    monkeypatch.setenv("CONFIG_DIRECTORY", str(deployed / "config"))
+    monkeypatch.delenv("CONTRACTS_DIRECTORY", raising=False)
+    monkeypatch.setenv("NOTIFICATIONS_ENABLED", "true")
+    monkeypatch.setattr(app, "_database_ready", lambda: True)
+    monkeypatch.setattr(app, "_configuration_ready", lambda application: True)
+    _configure_run_token_keys(monkeypatch)
+
+    application = app.create()
+    assert application.state.notifications is not None
+    assert TestClient(application).get("/readyz").status_code == 200
+
+    (deployed / "contracts/exchange/notification-request.schema.json").unlink()
+    application = app.create()
+    assert application.state.notifications is None
+    assert TestClient(application).get("/readyz").status_code == 503
+
+
 def test_invalid_run_token_lifetime_logs_configuration_failure(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

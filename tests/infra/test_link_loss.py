@@ -252,6 +252,34 @@ def _function(
     )
 
 
+@pytest.mark.parametrize("state", ["failed", "succeeded"])
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("no-delivery", "no-delivery"),
+        ("unrecognised", "unknown"),
+        ("no-delivery private-marker", "unknown"),
+    ],
+)
+def test_phase_failure_reports_only_known_last_code(state: str, code: str, expected: str) -> None:
+    result = _function(
+        os.environ | {"STATE": state, "CODE": code},
+        """
+RUN_ID=t123abc
+node_tool() {
+  NODE_OUTPUT="$(jq -cn --arg state "$STATE" --arg code "$CODE" \
+    '{action:"status",run:"t123abc",phase:"delivery",outcome:"ok",state:$state,
+      lines:[{outcome:"failed",code:"timeout"},
+             {outcome:"failed",code:$code,detail:"private-marker"}]}')"
+}
+phase_wait delivery 90
+""",
+    )
+    assert result.returncode == 1
+    assert result.stdout == f"delivery failed: {expected}\n"
+    assert "private-marker" not in result.stderr
+
+
 @pytest.mark.parametrize("wait", ["probe", "phase"])
 def test_wait_keeps_later_node_tool_limits(wait: str) -> None:
     result = _function(
