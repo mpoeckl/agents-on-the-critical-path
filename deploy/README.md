@@ -121,10 +121,15 @@ documented in the
 The certificate path is `/var/run/tls/ca.crt`, mounted from the service's
 cert-manager Secret. The collector applies the generated field allowlist,
 buffers exports on a persistent volume and authenticates to Azure Monitor with
-its projected workload identity token. The evaluation runner, local data
-provisioning jobs and Tier A test workloads use batch or test entrypoints and
-do not initialise the HTTP service telemetry layer, so they do not export
-signals and receive no collector network access. A site in certificate
+its projected workload identity token. Its metrics pipeline converts cumulative
+sums and histograms to deltas with the `cumulativetodelta` processor in its
+default mode: the first point of a series is exported only when its start time
+is set, lies after the collector started and differs from the point's own time;
+otherwise that point only sets the baseline for the next delta. A probe that
+sends a single cumulative point therefore gives it a start time before its time.
+The evaluation runner, local data provisioning jobs and Tier A test workloads
+use batch or test entrypoints and do not initialise the HTTP service telemetry
+layer, so they do not export signals and receive no collector network access. A site in certificate
 identity mode does not deploy the collector; unit export attempts fail and
 are dropped. User token configuration, ledger verification and audit export
 settings are not configured in these overlays.
