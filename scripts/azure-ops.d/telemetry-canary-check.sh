@@ -639,9 +639,10 @@ columns = {
     "OTelSpans": {
         "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes",
         "ClientBrowser", "ClientCity", "ClientCountryOrRegion", "ClientIP", "ClientModel",
-        "ClientOS", "ClientStateOrProvince", "DependencyType", "DroppedAttributesCount",
+        "ClientOS", "ClientStateOrProvince", "ClientType", "DependencyType", "DroppedAttributesCount",
         "DroppedEventsCount", "DroppedLinksCount", "DurationMs", "EndTime", "EnrichedName", "Name",
-        "EndUserId", "OperationName", "ParentSpanId", "ResourceAttributes", "ResourceAttributesId",
+        "EndUserId", "ItemCount", "Kind", "OperationName", "ParentSpanId", "PerformanceBucket",
+        "ResourceAttributes", "ResourceAttributesId", "ResultCode", "SDKVersion",
         "RoleName", "ScopeName", "ScopeVersion", "ServiceInstanceId", "ServiceName",
         "ServiceNamespace", "SpanId", "SpanKind",
         "SourceSystem", "StartTime", "StatusCode", "StatusMessage", "Success", "TenantId",
@@ -650,9 +651,10 @@ columns = {
     "OTelLogs": {
         "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes",
         "Body", "ClientBrowser", "ClientCity", "ClientCountryOrRegion", "ClientIP",
-        "ClientModel", "ClientOS", "ClientStateOrProvince", "DroppedAttributesCount",
+        "ClientModel", "ClientOS", "ClientStateOrProvince", "ClientType",
+        "DeploymentEnvironmentName", "DroppedAttributesCount",
         "EndUserId", "EventName", "ExceptionMessage", "ExceptionStackTrace", "ExceptionType", "OperationName",
-        "ResourceAttributes", "ResourceAttributesId",
+        "ItemCount", "ResourceAttributes", "ResourceAttributesId", "SDKVersion",
         "RoleName", "ScopeName", "ScopeVersion", "ServiceInstanceId", "ServiceName",
         "ServiceNamespace", "SeverityLevel",
         "SeverityNumber", "SeverityText", "SpanId", "TenantId", "TimeGenerated", "TraceId",
@@ -661,9 +663,9 @@ columns = {
     "OTelEvents": {
         "_BilledSize", "_IsBillable", "_ResourceId", "_SubscriptionId", "Attributes",
         "ClientBrowser", "ClientCity", "ClientCountryOrRegion", "ClientIP", "ClientModel",
-        "ClientOS", "ClientStateOrProvince", "DroppedAttributesCount", "EndUserId",
+        "ClientOS", "ClientStateOrProvince", "ClientType", "DroppedAttributesCount", "EndUserId",
         "ExceptionMessage", "ExceptionProblem", "ExceptionStackTrace", "ExceptionType",
-        "Measurements", "Name", "OperationName", "ParentId", "ReferencedItemId",
+        "ItemCount", "Name", "OperationName", "ParentId", "ReferencedItemId", "SDKVersion",
         "ResourceAttributes", "RoleName", "ScopeName", "ScopeVersion", "ServiceInstanceId",
         "ServiceName", "ServiceNamespace", "SourceSystem", "SpanId", "TenantId",
         "TimeGenerated", "TraceId", "Type", "UserAccountId", "UserId",
@@ -736,6 +738,21 @@ def inspect_row(table_name, row):
         if name != "SourceTable" and name not in columns[table_name] and value not in (None, "", {}, []):
             violations += 1
             found.add("column " + safe_name(name))
+        if name not in columns[table_name] or value in (None, "", {}, []):
+            continue
+        if name == "ItemCount":
+            valid = isinstance(value, int) and not isinstance(value, bool) and value >= 1
+        elif name == "Kind":
+            valid = value in ("Unspecified", "Internal", "Server", "Client", "Producer", "Consumer")
+        elif name in ("ClientType", "PerformanceBucket", "ResultCode", "SDKVersion"):
+            valid = isinstance(value, str) and len(value) <= 128
+        elif name == "DeploymentEnvironmentName":
+            valid = permitted("deployment.environment.name", value)
+        else:
+            continue
+        if not valid:
+            violations += 1
+            found.add("column value " + name)
     for key, kind in (("Attributes", "attribute"), ("ResourceAttributes", "resource attribute")):
         if key in row:
             inspect_attributes(row[key], key, kind, found)
