@@ -692,30 +692,28 @@ def test_switch_is_read_before_each_model_call() -> None:
 
 
 @pytest.mark.parametrize(
-    ("budgets", "started_at"),
+    ("budgets", "expired"),
     [
-        (Budgets(8, 2, 240, 1), None),
-        (Budgets(8, 2, 1, 30000), utc_timestamp(datetime.now(UTC) - timedelta(seconds=2))),
+        (Budgets(8, 2, 240, 1), False),
+        (Budgets(8, 2, 1, 30000), True),
     ],
 )
-def test_exhausted_round_token_or_time_budget_stops_once(
-    budgets: Budgets, started_at: str | None
-) -> None:
+def test_exhausted_round_token_or_time_budget_stops_once(budgets: Budgets, expired: bool) -> None:
     model = ScriptedModel()
     model.queue(Content("done"))
     ports = _ports(model)
     ports = replace(ports, records=Records())
     specification = replace(SPECIFICATION, budgets=budgets)
     state = _state()
-    if started_at:
-        state["runStartedAt"] = started_at
+    if expired:
+        state["runStartedAt"] = utc_timestamp(datetime.now(UTC) - timedelta(seconds=2))
 
     with pytest.raises(AgentStepFailed, match="budget-exhausted"):
         explore(state, DEFINITION, specification, ports, data={})
 
     assert state["budgetStop"] == "budget-exhausted"
     assert ports.records.events == [("budget.exhausted", "budget-exhausted")]
-    assert len(model.requests) == (0 if started_at else 1)
+    assert len(model.requests) == (0 if expired else 1)
 
 
 def test_exhausted_round_budget_stops_before_a_second_round() -> None:
