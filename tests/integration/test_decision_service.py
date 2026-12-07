@@ -48,19 +48,31 @@ def _validate_contract(name: str, value: object) -> None:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("other_key", ["key-n000", "key-h000"])
 def test_idempotency_claim_replay_conflict_and_in_progress(
     decision_service_sql_connections: Callable[[], mssql_python.Connection],
+    other_key: str,
 ) -> None:
     scope = IdempotencyScope(
         caller_hash(f"workflow-host:{uuid4()}"),
         "/internal/v1/runs",
-        "key-" + uuid4().hex,
+        "key-m000",
     )
     digest = request_hash("POST", scope.resource, {"caseId": "case"})
     first = decision_service_sql_connections()
     concurrent = decision_service_sql_connections()
     try:
+        for key in ("key-a000", "key-z000"):
+            assert (
+                claim(first.cursor(), IdempotencyScope(scope.caller, scope.resource, key), digest)
+                is None
+            )
+        first.commit()
+
         assert claim(first.cursor(), scope, digest) is None
+        other_scope = IdempotencyScope(scope.caller, scope.resource, other_key)
+        assert claim(concurrent.cursor(), other_scope, digest) is None
+        concurrent.rollback()
         with pytest.raises(ContentFreeError, match="request-in-progress"):
             claim(concurrent.cursor(), scope, digest)
         concurrent.rollback()
@@ -85,9 +97,17 @@ def test_idempotency_claim_replay_conflict_and_in_progress(
         finally:
             conflict.close()
     finally:
-        first.rollback()
-        first.close()
         concurrent.close()
+        try:
+            first.rollback()
+            first.cursor().execute(
+                "DELETE FROM ops.idempotency_key WHERE caller_hash = ? AND resource = ?",
+                scope.caller,
+                scope.resource,
+            )
+            first.commit()
+        finally:
+            first.close()
 
 
 @pytest.mark.integration

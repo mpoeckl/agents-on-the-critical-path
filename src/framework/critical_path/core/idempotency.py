@@ -89,7 +89,7 @@ def claim(
         cursor.execute("SET LOCK_TIMEOUT 0")
         row = cursor.execute(
             "SELECT request_hash, response_status, response_etag, response_body "
-            "FROM ops.idempotency_key WITH (UPDLOCK, HOLDLOCK) "
+            "FROM ops.idempotency_key WITH (UPDLOCK, ROWLOCK) "
             "WHERE caller_hash = ? AND resource = ? AND idempotency_key = ?",
             scope.caller,
             scope.resource,
