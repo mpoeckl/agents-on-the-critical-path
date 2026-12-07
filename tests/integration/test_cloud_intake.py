@@ -582,4 +582,5 @@ def test_cloud_service_loads_only_cloud_configuration(
         assert set(app.state.settings.intake.specification.output_schemas) == {"extraction"}
         assert app.state.settings.intake.specification.agent == "hello-intake"
         assert app.state.settings.intake.role.zone == "cloud"
-    assert called == ["hello-intake"]
+    # The intake loop polls every 10 ms, so it can run more than once before shutdown.
+    assert called and all(agent == "hello-intake" for agent in called)
