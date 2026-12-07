@@ -10,9 +10,9 @@ the cloud site as a substitute.
 ## Prerequisites
 
 The subscription owner must run
-[`scripts/bootstrap-tier-b.sh`](../../scripts/bootstrap-tier-b.sh) once after
-the test subscription bootstrap. This registers every resource provider that
-the Tier B commands check and writes the Azure Local resource provider and
+[`scripts/bootstrap-test-subscription.sh`](../../scripts/bootstrap-test-subscription.sh).
+This registers every resource provider that the Tier B commands check and writes
+the Azure Local resource provider and
 Kubernetes runtime object IDs to the test resource group tags. The Tier B
 commands require both tags and do not query the tenant directory.
 

@@ -71,14 +71,14 @@ tier_b_prerequisite_ids() {
   tags="$(az group show --name "$RG_SITE" --query tags -o json --only-show-errors)" || return 1
   TIER_B_PROVIDER_OBJECT_ID="$(jq -er '.cpAzureLocalProviderObjectId |
     select(type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))' <<<"$tags")" || {
-    echo "Run scripts/bootstrap-tier-b.sh as the subscription owner first."
+    echo "Run scripts/bootstrap-test-subscription.sh as the subscription owner first."
     return 1
   }
   # shellcheck disable=SC2034
   TIER_B_K8S_RUNTIME_OBJECT_ID="$(jq -er '.cpKubernetesRuntimeObjectId |
     select(type == "string" and test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))' \
     <<<"$tags")" || {
-    echo "Run scripts/bootstrap-tier-b.sh as the subscription owner first."
+    echo "Run scripts/bootstrap-test-subscription.sh as the subscription owner first."
     return 1
   }
 }
