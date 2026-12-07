@@ -282,10 +282,11 @@ capabilities() {
     need=$((cores * count)); total=$((total + need))
     families=$(jq -cn --argjson f "$families" --arg family "${family,,}" --argjson n "$need" '$f + {($family): (($f[$family] // 0) + $n)}')
   done
+  # Usage values can be decimals, such as 170.0 for Azure OpenAI; they are compared as whole numbers.
   usage=$(az vm list-usage --location "$LOCATION" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || usage='[]'
   while IFS=$'\t' read -r family need; do
     [ -n "$family" ] || continue
-    row=$(jq -r --arg family "$family" '[.[] | select((.name.value | ascii_downcase) == $family) | [(.currentValue | tonumber), (.limit | tonumber)] | @tsv][0] // empty' <<<"$usage" 2>/dev/null) || row=""
+    row=$(jq -r --arg family "$family" '[.[] | select((.name.value | ascii_downcase) == $family) | [(.currentValue | tonumber | floor), (.limit | tonumber | floor)] | @tsv][0] // empty' <<<"$usage" 2>/dev/null) || row=""
     IFS=$'\t' read -r current limit <<<"$row"
     if [[ "$current" =~ ^[0-9]+$ && "$limit" =~ ^[0-9]+$ ]] && [ $((limit - current)) -ge "$need" ]; then
       capability "Quota $family" "$need vCPUs" "$((limit - current)) vCPUs" OK
@@ -297,7 +298,7 @@ capabilities() {
       advice+="Verify or request at least $need free $family vCPUs in $LOCATION."$'\n'
     fi
   done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<<"$families")
-  row=$(jq -r '[.[] | select((.name.value | ascii_downcase) == "cores") | [(.currentValue | tonumber), (.limit | tonumber)] | @tsv][0] // empty' <<<"$usage" 2>/dev/null) || row=""
+  row=$(jq -r '[.[] | select((.name.value | ascii_downcase) == "cores") | [(.currentValue | tonumber | floor), (.limit | tonumber | floor)] | @tsv][0] // empty' <<<"$usage" 2>/dev/null) || row=""
   IFS=$'\t' read -r current limit <<<"$row"
   if [[ "$current" =~ ^[0-9]+$ && "$limit" =~ ^[0-9]+$ ]]; then
     free=$((limit - current))
@@ -319,7 +320,7 @@ capabilities() {
   model_usage=$(az cognitiveservices usage list --location "$LOCATION" --subscription "$SUBSCRIPTION" -o json 2>/dev/null) || model_usage='[]'
   row=$(jq -r --arg name "OpenAI.$sku.$model" '
     [.[] | select((.name.value // "" | ascii_downcase) == ($name | ascii_downcase))
-      | [(.currentValue | tonumber), (.limit | tonumber)] | @tsv][0] // empty
+      | [(.currentValue | tonumber | floor), (.limit | tonumber | floor)] | @tsv][0] // empty
   ' <<<"$model_usage" 2>/dev/null) || row=""
   IFS=$'\t' read -r current limit <<<"$row"
   if [[ "$current" =~ ^[0-9]+$ && "$limit" =~ ^[0-9]+$ ]]; then

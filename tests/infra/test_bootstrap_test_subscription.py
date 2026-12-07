@@ -192,8 +192,10 @@ if args[:3] == ["cognitiveservices", "model", "list"]:
     emit([] if state.get("model_missing") else [model])
     sys.exit(0)
 if args[:3] == ["cognitiveservices", "usage", "list"]:
+    # Azure returns the usage of Azure OpenAI models as decimals.
     quota = {"name": {"value": "OpenAI.DataZoneStandard.gpt-5.4-mini"},
-             "currentValue": 0, "limit": 100}
+             "currentValue": float(state.get("ai_used", 0)),
+             "limit": float(state.get("ai_limit", 100))}
     emit([] if state.get("ai_quota_missing") else [quota])
     sys.exit(0)
 if args[:2] == ["account", "show"]:
@@ -656,6 +658,22 @@ def test_vm_family_quota_gap_reports_needed_and_available(environment: dict[str,
     row = next(line for line in output.splitlines() if "| quota standarddsv6family" in line.lower())
     assert "20" in row
     assert "12" in row
+
+
+def test_decimal_model_usage_is_compared_as_whole_numbers(environment: dict[str, str]) -> None:
+    _update_state(environment, ai_used=170, ai_limit=1000)
+    result = _run(environment, "--check")
+    row = next(
+        line
+        for line in result.stdout.splitlines()
+        if "OpenAI.DataZoneStandard.gpt-5.4-mini quota" in line
+    )
+    assert row.replace(" ", "") == "|OpenAI.DataZoneStandard.gpt-5.4-miniquota|10|830|OK|", row
+    _update_state(environment, ai_used=995.0, ai_limit=1000.0)
+    result = _run(environment, "--check")
+    output = _output(result)
+    assert result.returncode == 1
+    assert "Request at least 5 additional OpenAI.DataZoneStandard.gpt-5.4-mini quota" in output
 
 
 @pytest.mark.parametrize("gap", ["model_missing", "ai_quota_missing"])
