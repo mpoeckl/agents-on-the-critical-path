@@ -78,6 +78,70 @@ def _output(result: subprocess.CompletedProcess[str]) -> str:
     return result.stdout + result.stderr
 
 
+def test_provider_wait_reads_delayed_output(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text("#!/usr/bin/env bash\nsleep 2\nprintf 'Registered\\n'\n", encoding="utf-8")
+    az.chmod(0o755)
+    source = SCRIPT.read_text(encoding="utf-8").split("provider_state_before_deadline() {", 1)[1]
+    source = "provider_state_before_deadline() {" + source.split("\ninspect() {", 1)[0]
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "set -euo pipefail\nSUBSCRIPTION=test-subscription\n"
+            + source
+            + '\nprovider_state_before_deadline Example 5\nprintf "%s" "$state"\n',
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        cwd=ROOT,
+        timeout=8,
+    )
+    assert result.returncode == 0
+    assert result.stdout == "Registered"
+    assert "Bad file descriptor" not in result.stderr
+
+
+def test_setup_reports_provider_query_timeout(tmp_path: Path) -> None:
+    az = tmp_path / "az"
+    az.write_text(
+        '#!/usr/bin/env bash\nif [ ! -e "$MARKER" ]; then\n'
+        '  touch "$MARKER"\n  echo Registered\nelse\n  sleep 30\nfi\n',
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    source = SCRIPT.read_text(encoding="utf-8")
+    provider = source.split("provider_state_before_deadline() {", 1)[1].split("\ninspect() {", 1)[0]
+    setup = source.split("setup() {", 1)[1].split("\nsoft_deleted() {", 1)[0]
+    source = "provider_state_before_deadline() {" + provider + "\nsetup() {" + setup
+    source = source.replace("deadline=$((SECONDS + 900))", "deadline=$((SECONDS + 2))")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "set -euo pipefail\nSUBSCRIPTION=test-subscription\n"
+            + source
+            + "\npreflight() { :; }\nget_repo_subjects() { :; }\n"
+            + "role_condition() { :; }\nproviders=(Example)\nsetup\n",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "MARKER": str(tmp_path / "called"),
+        },
+        cwd=ROOT,
+        timeout=8,
+    )
+    assert result.returncode != 0
+    assert "Provider registration timed out or could not be read" in result.stderr
+    assert "Example" in result.stderr
+
+
 @pytest.fixture
 def environment(tmp_path: Path) -> dict[str, str]:
     # The stand-ins persist their resources between invocations of the setup script.
