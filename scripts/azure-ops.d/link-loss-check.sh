@@ -752,7 +752,10 @@ prepare_cleanup_parameters() {
   CP_EXTRA_NAMESPACE_VARIABLES='{}'
   CP_CONFIGURE_CLUSTER=true
   CP_RELEASE_JSON="$SITE_RELEASE_JSON"
-  CP_RELEASE_ARTEFACT_OVERRIDES="${CP_RELEASE_ARTEFACT_OVERRIDES:-\{\}}"
+  # A default of the form ${VAR:-\{\}} keeps a backslash; the bicepparam file needs JSON.
+  if [ -z "${CP_RELEASE_ARTEFACT_OVERRIDES:-}" ]; then
+    CP_RELEASE_ARTEFACT_OVERRIDES='{}'
+  fi
   export CP_EXTRA_NAMESPACE_VARIABLES CP_CONFIGURE_CLUSTER CP_RELEASE_JSON CP_RELEASE_ARTEFACT_OVERRIDES CP_CUSTOM_DATA
   export CP_EXISTING_NODE_NAMES
   CLEANUP_PARAMETERS="$(bicep build-params infra/sites/cloud/test.bicepparam --stdout |
