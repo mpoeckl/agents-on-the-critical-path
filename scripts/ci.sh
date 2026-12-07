@@ -105,11 +105,13 @@ if [ -f pyproject.toml ]; then
   if find infra -type f ! -name README.md -print -quit | grep -q . ||
     find deploy -type f ! -name README.md ! -path 'deploy/inner-loop/*' -print -quit | grep -q .; then
     # The infrastructure tests run once, in check-infra.sh, with the tools that they need.
-    uv run pytest -m "not integration and not model" -q --ignore=tests/infra
+    uv run pytest -m "not integration and not model" -q --ignore=tests/infra \
+      -n auto --dist loadgroup --durations=15
     bash scripts/install-tools.sh
     bash scripts/check-infra.sh
   else
-    uv run pytest -m "not integration and not model" -q
+    uv run pytest -m "not integration and not model" -q \
+      -n auto --dist loadgroup --durations=15
   fi
 
   if [ -n "$images_pid" ]; then
