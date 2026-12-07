@@ -555,10 +555,16 @@ remove_roles() {
   return "$failed"
 }
 
-restore_configuration() {
-  local deadline=$((SECONDS + $1)) remaining
+restore_configuration() (
+  local deadline=$((SECONDS + $1)) remaining parameters=""
+  trap 'rm -f -- "$parameters"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  parameters="$(mktemp)" || return 1
+  printf '%s\n' "$CLEANUP_PARAMETERS" >"$parameters" || return 1
   bounded_call "$1" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
-    --template-file infra/sites/cloud/main.bicep --parameters "$CLEANUP_PARAMETERS" \
+    --template-file infra/sites/cloud/main.bicep --parameters "@$parameters" \
     --action-on-unmanage deleteAll --deny-settings-mode none \
     --tags project=agents-on-the-critical-path layer=site "generation=$CP_GENERATION" \
     "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none || return 1
@@ -573,7 +579,7 @@ restore_configuration() {
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors || return 1
   jq -e 'type == "array" and all(.[]; (.name | type == "string") and .name != "release-tier-a-tests")' \
     <<<"$CALL_OUTPUT" >/dev/null
-}
+)
 
 cleanup_budget() {
   local maximum="$1" reserve="$2"

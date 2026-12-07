@@ -1611,11 +1611,13 @@ if remove_roles 120; then exit 9; fi
 
 
 @pytest.mark.parametrize("failure", ["create", "state", "missing", "invalid", "present", "none"])
-def test_configuration_restoration_requires_readback(failure: str) -> None:
+def test_configuration_restoration_requires_readback(tmp_path: Path, failure: str) -> None:
     environment = os.environ | {
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "swedencentral",
         "FAILURE": failure,
+        "TMPDIR": str(tmp_path),
+        "PARAMETER_PATH": str(tmp_path / "parameter-path"),
     }
     result = _function(
         environment,
@@ -1631,7 +1633,13 @@ timeout() {
   shift 3
   echo "attempt:$*" >&3
   case "$*" in
-    *'stack group create'*) [[ "$FAILURE" != create ]] ;;
+    *'stack group create'*)
+      while [[ "$1" != --parameters ]]; do shift; done
+      local parameters="${2#@}"
+      [[ "$2" == @* && -f "$parameters" && "$(stat -c %a "$parameters")" == 600 ]] || return 1
+      [[ "$(cat "$parameters")" == '{}' ]] || return 1
+      printf '%s' "$parameters" >"$PARAMETER_PATH"
+      [[ "$FAILURE" != create ]] ;;
     *'stack group show'*)
       if [[ "$FAILURE" == state ]]; then echo Updating; else echo Succeeded; fi ;;
     *'k8s-configuration flux list'*)
@@ -1648,6 +1656,9 @@ restore_configuration 120
     )
     assert (result.returncode == 0) == (failure == "none")
     assert "stack group create" in result.stderr
+    assert not Path(environment["PARAMETER_PATH"]).read_text().endswith("{}")
+    assert not Path(Path(environment["PARAMETER_PATH"]).read_text()).exists()
+    assert list(tmp_path.iterdir()) == [Path(environment["PARAMETER_PATH"])]
     if failure not in {"create", "state"}:
         assert "k8s-configuration flux list" in result.stderr
 
