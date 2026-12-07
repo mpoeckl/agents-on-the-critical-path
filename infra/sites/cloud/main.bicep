@@ -386,9 +386,6 @@ module platformRemotePeering 'modules/remote-peering.bicep' = if (checkedProfile
     remoteVnetId: platformVnetId
     peeringName: 'peer-platform-to-site-${checkedRun}'
   }
-  dependsOn: [
-    network
-  ]
 }
 
 module cloudRemotePeering 'modules/remote-peering.bicep' = {
@@ -399,9 +396,6 @@ module cloudRemotePeering 'modules/remote-peering.bicep' = {
     remoteVnetId: cloudVnetId
     peeringName: 'peer-cloud-to-site-${checkedRun}'
   }
-  dependsOn: [
-    network
-  ]
 }
 
 module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster) {
@@ -485,7 +479,6 @@ module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster
     tags: siteTags
   }
   dependsOn: [
-    identities
     platformPeering
     cloudPeering
     platformRemotePeering

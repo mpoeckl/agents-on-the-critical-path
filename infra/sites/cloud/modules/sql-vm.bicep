@@ -14,10 +14,10 @@ param image {
 }
 @secure()
 param adminPassword string
+param adminLogin string = 'cpadmin'
 param tags object
 
 var vmName = 'vm-${namePrefix}-site-${run}-sql'
-var adminLogin = 'cpadmin'
 
 resource nic 'Microsoft.Network/networkInterfaces@2025-01-01' = {
   name: 'nic-${namePrefix}-site-${run}-sql'
@@ -156,9 +156,6 @@ resource sqlVm 'Microsoft.SqlVirtualMachine/sqlVirtualMachines@2023-10-01' = {
     }
   }
   tags: tags
-  dependsOn: [
-    vm
-  ]
 }
 
 output vmName string = vm.name
