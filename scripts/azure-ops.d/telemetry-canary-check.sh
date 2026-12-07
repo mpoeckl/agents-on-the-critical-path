@@ -696,21 +696,29 @@ def permitted(name, value):
     return False
 
 def decode_object(value):
-    if isinstance(value, str):
+    for _ in range(2):
+        if not isinstance(value, str) or not value:
+            break
         try:
-            return json.loads(value)
+            value = json.loads(value)
         except ValueError:
-            return None
+            break
     return value
 
-def inspect_attributes(value, kind, found):
+def inspect_attributes(value, key, kind, found):
     global violations
+    if value in (None, "", {}, []):
+        return
     value = decode_object(value)
+    if value in (None, "", {}, []):
+        return
     if not isinstance(value, dict):
         violations += 1
-        found.add("row shape")
+        found.add("attribute shape " + key)
         return
     for name, item in value.items():
+        if item in (None, "", {}, []):
+            continue
         if not permitted(name, item):
             violations += 1
             category = kind if name not in attributes else kind + " value"
@@ -730,24 +738,24 @@ def inspect_row(table_name, row):
             found.add("column " + safe_name(name))
     for key, kind in (("Attributes", "attribute"), ("ResourceAttributes", "resource attribute")):
         if key in row:
-            inspect_attributes(row[key], kind, found)
+            inspect_attributes(row[key], key, kind, found)
     if table_name == "OTelSpans":
         for key in ("Name", "OperationName", "SpanName"):
-            if key in row and row[key] not in allow["span_names"]:
+            if key in row and row[key] not in (None, "", {}, []) and row[key] not in allow["span_names"]:
                 violations += 1
                 found.add("span name")
     elif table_name == "OTelEvents":
-        if "Name" in row and row["Name"] not in allow["event_names"]:
+        if "Name" in row and row["Name"] not in (None, "", {}, []) and row["Name"] not in allow["event_names"]:
             violations += 1
             found.add("event name")
     elif table_name == "OTelLogs":
-        if "Body" in row and row["Body"] not in allow["log_bodies"]:
+        if "Body" in row and row["Body"] not in (None, "", {}, []) and row["Body"] not in allow["log_bodies"]:
             violations += 1
             found.add("log body")
-        if "EventName" in row and row["EventName"] not in allow["event_names"]:
+        if "EventName" in row and row["EventName"] not in (None, "", {}, []) and row["EventName"] not in allow["event_names"]:
             violations += 1
             found.add("event name")
-    if "StatusMessage" in row and row["StatusMessage"] not in (None, ""):
+    if "StatusMessage" in row and row["StatusMessage"] not in (None, "", {}, []):
         violations += 1
         found.add("status message")
     for finding in found:

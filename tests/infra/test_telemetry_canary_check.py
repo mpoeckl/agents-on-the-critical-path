@@ -655,14 +655,48 @@ def test_field_scan_decodes_attribute_strings(key: str) -> None:
     assert "private" not in output
 
 
-@pytest.mark.parametrize("value", ["not json", "[]", "null"])
-def test_field_scan_rejects_non_object_attribute_strings(value: str) -> None:
+@pytest.mark.parametrize("key", ["Attributes", "ResourceAttributes"])
+@pytest.mark.parametrize("value", ["not json", "[1]", "1", True])
+def test_field_scan_rejects_non_object_attribute_strings(key: str, value: object) -> None:
     output = _run_scan(
         "telemetry_field_scan",
-        _field_response([["OTelSpans", json.dumps({"Attributes": value})]]),
+        _field_response([["OTelSpans", json.dumps({key: value})]]),
     )
-    assert "row shape | OTelSpans | 1" in output
+    assert f"attribute shape {key} | OTelSpans | 1" in output
     assert "fields outside allowlist\t1\tFailed" in output
+
+
+@pytest.mark.parametrize("value", [None, "", {}, [], "null", "{}", "[]"])
+def test_field_scan_ignores_empty_attributes(value: object) -> None:
+    rows = [
+        ["OTelSpans", {"Attributes": value, "ResourceAttributes": value}],
+        ["OTelResources", {"Attributes": value}],
+    ]
+    output = _run_scan("telemetry_field_scan", _field_response(rows))
+    assert "fields outside allowlist\t0\tPassed" in output
+
+
+@pytest.mark.parametrize("value", [None, "", {}, []])
+def test_field_scan_ignores_empty_names_and_attribute_values(value: object) -> None:
+    rows = [
+        [
+            "OTelSpans",
+            {"Name": value, "OperationName": value, "Attributes": {"cp.zone": value}},
+        ],
+        ["OTelEvents", {"Name": value}],
+        ["OTelLogs", {"Body": value, "EventName": value, "StatusMessage": value}],
+    ]
+    output = _run_scan("telemetry_field_scan", _field_response(rows))
+    assert "fields outside allowlist\t0\tPassed" in output
+
+
+def test_field_scan_decodes_twice_encoded_attributes() -> None:
+    attributes = json.dumps(json.dumps({"cp.zone": "local", "unexpected.key": "private"}))
+    output = _run_scan(
+        "telemetry_field_scan", _field_response([["OTelResources", {"Attributes": attributes}]])
+    )
+    assert "attribute unexpected.key | OTelResources | 1" in output
+    assert "private" not in output
 
 
 def test_field_scan_ignores_empty_unexpected_columns_and_source_table() -> None:
