@@ -450,6 +450,36 @@ main r123abc
     assert list(tmp_path.iterdir()) == []
 
 
+def test_default_release_artefact_overrides_are_valid_json() -> None:
+    checked = 0
+    for path in sorted((ROOT / "scripts/azure-ops.d").glob("*.sh")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            assignment = line.strip()
+            if not assignment.startswith("CP_RELEASE_ARTEFACT_OVERRIDES="):
+                continue
+            value = assignment.removeprefix("CP_RELEASE_ARTEFACT_OVERRIDES=")
+            # Only literal values and defaults of the variable itself are checked here.
+            if "$" in value and not value.startswith('"${CP_RELEASE_ARTEFACT_OVERRIDES:-'):
+                continue
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    "unset CP_RELEASE_ARTEFACT_OVERRIDES; "
+                    + assignment
+                    + '; printf "%s" "$CP_RELEASE_ARTEFACT_OVERRIDES"',
+                ],
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=30,
+            )
+            assert result.returncode == 0, (path.name, assignment)
+            assert isinstance(json.loads(result.stdout), dict), (path.name, assignment)
+            checked += 1
+    assert checked >= 4
+
+
 @pytest.mark.parametrize("arguments", [(), ("bad",), (RUN, "extra")])
 def test_invalid_arguments_never_call_azure(
     fake_az: tuple[dict[str, str], Path], arguments: tuple[str, ...]
