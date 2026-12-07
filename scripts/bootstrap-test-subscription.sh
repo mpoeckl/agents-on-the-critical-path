@@ -348,19 +348,9 @@ github_available() {
 }
 
 provider_state_before_deadline() {
-  local provider="$1" remaining="$2" pid fd
-  coproc PROVIDER_QUERY {
-    exec az provider show --namespace "$provider" --subscription "$SUBSCRIPTION" \
-      --query registrationState -o tsv --only-show-errors
-  }
-  pid=$PROVIDER_QUERY_PID
-  fd=${PROVIDER_QUERY[0]}
-  if ! IFS= read -r -t "$remaining" state <&"$fd"; then
-    kill "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-    return 1
-  fi
-  wait "$pid"
+  local provider="$1" remaining="$2"
+  state=$(timeout "$remaining" az provider show --namespace "$provider" --subscription "$SUBSCRIPTION" \
+    --query registrationState -o tsv --only-show-errors)
 }
 
 inspect() {

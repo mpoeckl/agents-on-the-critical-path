@@ -236,6 +236,79 @@ def _function(
     )
 
 
+@pytest.mark.parametrize(
+    ("command", "limit", "status", "output"),
+    [
+        ("sleep 2; printf 'first\\nsecond\\n'", 6, 0, "first\nsecond"),
+        ("sleep 2; exit 3", 6, 3, ""),
+        ("sleep 30", 2, 124, ""),
+        ("head -c 131073 /dev/zero | tr '\\0' x", 6, 124, ""),
+        ("printf 'first\\n\\n'", 6, 0, "first\n"),
+    ],
+)
+def test_bounded_call_preserves_output_and_cleans_up(
+    tmp_path: Path, command: str, limit: int, status: int, output: str
+) -> None:
+    environment = {**os.environ, "TMPDIR": str(tmp_path)}
+    result = _function(
+        environment,
+        f"""
+status=0
+bounded_call {limit} bash -c {shlex.quote(command)} || status=$?
+printf '%s\\n%s' "$status" "$CALL_OUTPUT"
+""",
+    )
+    assert result.returncode == 0
+    assert result.stdout == f"{status}\n{output}"
+    assert "Bad file descriptor" not in result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_bounded_call_timeout_stops_process_group(tmp_path: Path) -> None:
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    pid_file = tmp_path / "pid"
+    environment = {**os.environ, "TMPDIR": str(output_dir)}
+    command = f"echo $$ > {shlex.quote(str(pid_file))}; sleep 30 & wait"
+    result = _function(
+        environment,
+        f"bounded_call 2 bash -c {shlex.quote(command)}",
+    )
+    assert result.returncode == 124
+    group = int(pid_file.read_text(encoding="utf-8"))
+    with pytest.raises(ProcessLookupError):
+        os.killpg(group, 0)
+    assert list(output_dir.iterdir()) == []
+
+
+def test_bounded_call_exit_trap_removes_private_file(tmp_path: Path) -> None:
+    environment = {**os.environ, "TMPDIR": str(tmp_path)}
+    process = subprocess.Popen(
+        ["bash", "-c", _source() + "\ntrap 'stop_call' EXIT\nbounded_call 30 sleep 30"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=environment,
+        cwd=ROOT,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        files: list[Path] = []
+        while time.monotonic() < deadline:
+            files = list(tmp_path.iterdir())
+            if files:
+                break
+            time.sleep(0.02)
+        assert len(files) == 1
+        assert files[0].stat().st_mode & 0o777 == 0o600
+        process.terminate()
+        process.wait(timeout=5)
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
 @pytest.mark.parametrize("arguments", [(), ("bad",), (RUN, "extra")])
 def test_invalid_arguments_never_call_azure(
     fake_az: tuple[dict[str, str], Path], arguments: tuple[str, ...]
