@@ -73,6 +73,10 @@ def _environment(
                     "clusterName": "arc-cp-site-r1a2b3c",
                     "nodeName": "vm-cp-site-r1a2b3c-0",
                     "logAnalyticsCustomerId": "11111111-2222-3333-4444-555555555555",
+                    "logAnalyticsWorkspaceId": (
+                        "/subscriptions/sub/resourceGroups/rg/providers/"
+                        "Microsoft.OperationalInsights/workspaces/logs"
+                    ),
                     "azureMonitorWorkspaceId": (
                         "/subscriptions/sub/resourceGroups/rg/providers/"
                         "Microsoft.Monitor/accounts/monitor"
@@ -182,6 +186,13 @@ def _environment(
                 emit(os.environ.get("EXECUTION_STATUS") or "Succeeded")
             elif args[:2] == ["rest", "--method"] and args[2] == "get":
                 url = args[args.index("--url") + 1]
+                if url.startswith("https://management.azure.com"):
+                    if os.environ.get("QUERY_FAILURE") == "tables":
+                        raise SystemExit("ERROR: (Forbidden) private table details")
+                    emit({"value": [{"name": name} for name in json.loads(
+                        os.environ["WORKSPACE_TABLES"]
+                    )]})
+                    raise SystemExit(0)
                 if not url.startswith("https://monitor.example.test/api/v1/"):
                     raise SystemExit("ERROR: No connection adapters were found")
                 if "/label/__name__/values" in url:
@@ -249,6 +260,8 @@ def _environment(
             elif args[:2] == ["rest", "--method"] and args[2] == "post":
                 body_arg = args[args.index("--body") + 1]
                 query = json.loads(Path(body_arg[1:]).read_text())["query"]
+                state.setdefault("workspace_queries", []).append(query)
+                state_path.write_text(json.dumps(state))
                 if not query.startswith("union withsource=SourceTable isfuzzy=true"):
                     raise SystemExit("ERROR: (BadQuery) private query details")
                 if (
@@ -264,6 +277,34 @@ def _environment(
                         "code": "PartialError", "message": "private"
                     }})
                     raise SystemExit(0)
+                if (
+                    "RunId in (" not in query
+                    and os.environ.get("QUERY_FAILURE") == "scan_partial_details"
+                ):
+                    emit({"tables": [], "error": {
+                        "code": "PartialError", "message": "private message",
+                        "details": [
+                            {"code": "outer", "innererror": {"code": "EngineError"}},
+                            {"innererror": {"code": "EngineError"}},
+                            {"code": "SEM0100", "message": "private detail"},
+                            {"code": "invalid code"},
+                            {"code": "x" * 41},
+                            {"innererror": {"code": "Third-code"}},
+                            {"code": "Fourth"},
+                        ],
+                    }})
+                    raise SystemExit(0)
+                if (
+                    "RunId in (" not in query
+                    and os.environ.get("QUERY_FAILURE") == "scan_partial_stderr"
+                ):
+                    raise SystemExit("ERROR: " + json.dumps({"error": {
+                        "code": "PartialError", "message": "private message",
+                        "details": [
+                            {"innererror": {"code": "EngineError"}},
+                            {"code": "SEM0100", "message": "private detail"},
+                        ],
+                    }}))
                 if "RunId in (" in query:
                     if os.environ.get("QUERY_FAILURE") == "workspace":
                         raise SystemExit("ERROR: (BadRequest) private query details")
@@ -341,6 +382,24 @@ def _environment(
         "UNKNOWN_LABEL": "1" if unknown_label else "",
         "DELAYED_CONTROLS": "1" if delayed_controls else "",
         "QUERY_FAILURE": "",
+        "WORKSPACE_TABLES": json.dumps(
+            [
+                "OTelLogs",
+                "OTelSpans",
+                "OTelEvents",
+                "OTelResources",
+                "ContainerLogV2",
+                "ContainerAppConsoleLogs",
+                "ContainerAppConsoleLogs_CL",
+                "ContainerAppSystemLogs",
+                "ContainerAppSystemLogs_CL",
+                "AppTraces",
+                "AppRequests",
+                "AppDependencies",
+                "AppExceptions",
+                "AppMetrics",
+            ]
+        ),
         "PROM_LABEL": "cp.run_id",
         "PROM_NAMES": json.dumps(
             list(
@@ -400,7 +459,7 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     prometheus_urls = [
         args[args.index("--url") + 1]
         for args in commands
-        if args[:3] == ["rest", "--method", "get"]
+        if args[:3] == ["rest", "--method", "get"] and "/api/v1/" in args[args.index("--url") + 1]
     ]
     assert prometheus_urls
     assert all(url.startswith("https://monitor.example.test/api/v1/") for url in prometheus_urls)
@@ -430,6 +489,54 @@ def test_telemetry_canary_check_succeeds_without_printing_values(tmp_path: Path)
     ]
     assert "https://api.loganalytics.io" in tokens
     assert "https://prometheus.monitor.azure.com" in tokens
+
+
+@pytest.mark.parametrize("include_controls", [True, False])
+def test_scans_use_only_workspace_tables(tmp_path: Path, include_controls: bool) -> None:
+    environment = _environment(tmp_path)
+    tables = ["otelevents", "APPTRACES", "UnrelatedTable"]
+    if include_controls:
+        tables += ["otelspans", "OTELLOGS"]
+    environment["WORKSPACE_TABLES"] = json.dumps(tables)
+    result = _run(environment, RUN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    queries = json.loads(Path(environment["AZ_STATE"]).read_text())["workspace_queries"]
+    assert queries[1].splitlines()[0] == (
+        "union withsource=SourceTable isfuzzy=true OTelLogs, OTelSpans, OTelEvents, AppTraces"
+    )
+    assert queries[2].splitlines()[0] == (
+        "union withsource=SourceTable isfuzzy=true OTelSpans, OTelLogs, OTelEvents"
+    )
+    line = next(
+        line for line in result.stdout.splitlines() if line.startswith("workspace scan tables:")
+    )
+    assert "canary=4 fields=3" in line
+    assert "OTelResources" in line
+    assert "UnrelatedTable" not in result.stdout + result.stderr
+    assert "APPTRACES" not in line
+    commands = [json.loads(line) for line in Path(environment["AZ_LOG"]).read_text().splitlines()]
+    assert any(
+        args[:3] == ["rest", "--method", "get"]
+        and args[args.index("--url") + 1]
+        == (
+            "https://management.azure.com/subscriptions/sub/resourceGroups/rg/"
+            "providers/Microsoft.OperationalInsights/workspaces/logs/"
+            "tables?api-version=2022-10-01"
+        )
+        for args in commands
+        if "--url" in args
+    )
+
+
+def test_workspace_table_list_failure_stops_before_scans(tmp_path: Path) -> None:
+    environment = _environment(tmp_path)
+    environment["QUERY_FAILURE"] = "tables"
+    result = _run(environment, RUN)
+    assert result.returncode == 1
+    assert "workspace table list query: failed (Forbidden)" in result.stdout
+    assert "private table details" not in result.stdout + result.stderr
+    queries = json.loads(Path(environment["AZ_STATE"]).read_text())["workspace_queries"]
+    assert len(queries) == 1
 
 
 def test_missing_control_fails_without_reporting_scans_as_passed(tmp_path: Path) -> None:
@@ -576,6 +683,14 @@ def test_query_failure_reports_code_and_preserves_other_counts(
     [
         ("scan_workspace", "workspace scan query: failed (BadRequest)"),
         ("scan_partial", "workspace scan query: failed (PartialError)"),
+        (
+            "scan_partial_details",
+            "workspace scan query: failed (PartialError: EngineError, SEM0100, Third-code)",
+        ),
+        (
+            "scan_partial_stderr",
+            "workspace scan query: failed (PartialError: EngineError, SEM0100)",
+        ),
         ("scan_names", "metric names query: failed (Forbidden)"),
         ("scan_series", "metric series query: failed (TooManyRequests)"),
     ],
@@ -589,6 +704,8 @@ def test_scan_query_failure_reports_code_without_message(
     assert result.returncode == 1
     assert message in result.stdout
     assert "private query details" not in result.stdout + result.stderr
+    assert "private message" not in result.stdout + result.stderr
+    assert "private detail" not in result.stdout + result.stderr
 
 
 def test_controls_search_all_returned_metric_names(tmp_path: Path) -> None:

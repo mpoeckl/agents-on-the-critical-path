@@ -30,6 +30,8 @@ TELEMETRY_WORKSPACE_ERROR="none"
 TELEMETRY_NAMES_ERROR="none"
 TELEMETRY_SERIES_ERROR="none"
 TELEMETRY_CP_METRICS="none"
+TELEMETRY_CANARY_TABLES=""
+TELEMETRY_FIELD_TABLES=""
 TELEMETRY_NAMES="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/collector-names.json"
 TELEMETRY_ALLOWLIST="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/config/telemetry/allowlist.yaml"
 
@@ -174,7 +176,11 @@ telemetry_cloud_probe() {
 }
 
 telemetry_query_command() {
-  local error status
+  local error status workspace_details=false
+  if [ "${1:-}" = "--workspace-error-details" ]; then
+    workspace_details=true
+    shift
+  fi
   error="$(mktemp)"
   chmod 600 "$error"
   if "$@" 2>"$error"; then
@@ -184,10 +190,43 @@ telemetry_query_command() {
     status=$?
   fi
   python3 -c '
+import json
 import re
 import sys
 
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+if sys.argv[3] == "true":
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", text):
+        try:
+            data, _ = decoder.raw_decode(text[match.start():])
+        except ValueError:
+            continue
+        error = data.get("error") if isinstance(data, dict) else None
+        if not isinstance(error, dict):
+            continue
+        code = error.get("code")
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{0,63}", code):
+            continue
+        if "canary." in code.lower():
+            continue
+        details = error.get("details")
+        inner_codes = []
+        if isinstance(details, list):
+            for detail in details:
+                if not isinstance(detail, dict):
+                    continue
+                inner = detail.get("innererror")
+                inner_code = inner.get("code") if isinstance(inner, dict) else None
+                if inner_code is None:
+                    inner_code = detail.get("code")
+                if (isinstance(inner_code, str)
+                    and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", inner_code)
+                    and "canary." not in inner_code.lower()
+                    and inner_code not in inner_codes):
+                    inner_codes.append(inner_code)
+        print(code + (": " + ", ".join(inner_codes[:3]) if inner_codes else ""), file=sys.stderr)
+        sys.exit(0)
 patterns = (
     r"\"code\"\s*:\s*\"([A-Za-z][A-Za-z0-9._-]{0,63})\"",
     r"ERROR:\s*\(([A-Za-z][A-Za-z0-9._-]{0,63})\)",
@@ -209,7 +248,7 @@ else:
     code = next((str(status) for reason, status in reasons.items()
                  if re.search(r"ERROR:\s*" + re.escape(reason) + r"(?:\s|\(|$)", text)), None)
     print(code or "CLI-" + sys.argv[2], file=sys.stderr)
-' "$error" "$status"
+' "$error" "$status" "$workspace_details"
   rm -f "$error"
   return "$status"
 }
@@ -222,7 +261,7 @@ telemetry_workspace_query() {
   TELEMETRY_BODY="$(mktemp)"
   chmod 600 "$TELEMETRY_BODY"
   jq -cn --arg query "$query" '{query:$query,timespan:"P1D"}' >"$TELEMETRY_BODY"
-  response="$(telemetry_query_command az rest --method post \
+  response="$(telemetry_query_command --workspace-error-details az rest --method post \
     --url "https://api.loganalytics.io/v1/workspaces/${customer}/query" \
     --resource https://api.loganalytics.io --body "@$TELEMETRY_BODY" \
     -o json --only-show-errors)" || {
@@ -237,7 +276,15 @@ telemetry_workspace_query() {
       if (.error.code | type) == "string" and
         (.error.code | test("^[A-Za-z][A-Za-z0-9._-]{0,63}$")) and
         (.error.code | ascii_downcase | contains("canary.") | not)
-      then .error.code else "InvalidResponse" end
+      then
+        .error.code as $code |
+        [(.error.details | if type == "array" then .[] else empty end) |
+          (try (.innererror.code // .code) catch null) |
+          select(type == "string" and test("^[A-Za-z0-9._-]{1,40}$") and
+            (ascii_downcase | contains("canary.") | not))] |
+        reduce .[] as $inner ([]; if index($inner) == null then . + [$inner] else . end) |
+        .[:3] | if length > 0 then $code + ": " + join(", ") else $code end
+      else "InvalidResponse" end
     ' <<<"$response" >&2 2>/dev/null || echo "InvalidResponse" >&2
     return 1
   fi
@@ -263,6 +310,65 @@ telemetry_named_query() {
   printf '%s query: failed (%s)\n' "$name" "$(cat "$error")" >&2
   rm -f "$error"
   return 1
+}
+
+telemetry_workspace_tables() {
+  local workspace base url response next names='[]' table missing="" canary="" fields=""
+  local -a candidates=(OTelLogs OTelSpans OTelEvents OTelResources ContainerLogV2
+    ContainerAppConsoleLogs ContainerAppConsoleLogs_CL ContainerAppSystemLogs
+    ContainerAppSystemLogs_CL AppTraces AppRequests AppDependencies AppExceptions AppMetrics)
+  local canary_count=0 field_count=0 pages=0
+  workspace="$(telemetry_query_command cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsWorkspaceId)" || return 1
+  workspace="$(jq -er '
+    select(type == "string" and
+      test("^/subscriptions/[A-Za-z0-9._-]+/resourceGroups/[A-Za-z0-9._()-]+/providers/Microsoft\\.OperationalInsights/workspaces/[A-Za-z0-9._-]+$"; "i"))
+  ' <<<"$workspace" 2>/dev/null)" || { echo "InvalidResponse" >&2; return 1; }
+  base="https://management.azure.com${workspace}/tables"
+  url="${base}?api-version=2022-10-01"
+  while [ -n "$url" ]; do
+    (( pages += 1 ))
+    if [ "$pages" -gt 100 ]; then
+      echo "InvalidResponse" >&2
+      return 1
+    fi
+    response="$(telemetry_query_command az rest --method get --url "$url" \
+      -o json --only-show-errors)" || return 1
+    if ! jq -e 'type == "object" and (.value | type == "array") and
+      all(.value[]; type == "object" and (.name | type == "string")) and
+      (.nextLink == null or (.nextLink | type == "string"))' \
+      <<<"$response" >/dev/null 2>&1; then
+      echo "InvalidResponse" >&2
+      return 1
+    fi
+    names="$(jq -c --argjson names "$names" '$names + [.value[].name | ascii_downcase]' <<<"$response")"
+    next="$(jq -r '.nextLink // empty' <<<"$response")"
+    if [ -n "$next" ] && [[ "$next" != "$base"\?* || "$next" == *$'\n'* ]]; then
+      echo "InvalidResponse" >&2
+      return 1
+    fi
+    url="$next"
+  done
+  for table in "${candidates[@]}"; do
+    if jq -e --arg table "$table" 'index($table | ascii_downcase) != null' <<<"$names" >/dev/null; then
+      :
+    else
+      missing+="${missing:+, }${table}"
+      [[ "$table" == OTelLogs || "$table" == OTelSpans ]] || continue
+    fi
+    canary+="${canary:+, }${table}"
+    (( canary_count += 1 ))
+    case "$table" in
+      OTelLogs|OTelSpans|OTelEvents|OTelResources)
+        fields+="${fields:+, }${table}"
+        (( field_count += 1 ))
+        ;;
+    esac
+  done
+  # The field scan has its own established ordering.
+  TELEMETRY_CANARY_TABLES="$canary"
+  TELEMETRY_FIELD_TABLES="${fields/OTelLogs, OTelSpans/OTelSpans, OTelLogs}"
+  printf 'workspace scan tables: canary=%s fields=%s; not listed: %s\n' \
+    "$canary_count" "$field_count" "${missing:-none}"
 }
 
 telemetry_controls_arrived() {
@@ -390,10 +496,7 @@ telemetry_wait_controls() {
 
 telemetry_canary_scan() {
   local query response count
-  query="union withsource=SourceTable isfuzzy=true
-  OTelLogs, OTelSpans, OTelEvents, OTelResources, ContainerLogV2,
-  ContainerAppConsoleLogs, ContainerAppConsoleLogs_CL, ContainerAppSystemLogs,
-  ContainerAppSystemLogs_CL, AppTraces, AppRequests, AppDependencies, AppExceptions, AppMetrics
+  query="union withsource=SourceTable isfuzzy=true ${TELEMETRY_CANARY_TABLES}
 | where TimeGenerated >= datetime(${TELEMETRY_SCAN_START})
 | where tostring(pack_all()) contains '${TELEMETRY_TOKEN}'
 | summarize Matches = count()"
@@ -469,7 +572,7 @@ telemetry_metric_scan() {
 
 telemetry_field_scan() {
   local query response scan
-  query="union withsource=SourceTable isfuzzy=true OTelSpans, OTelLogs, OTelEvents, OTelResources
+  query="union withsource=SourceTable isfuzzy=true ${TELEMETRY_FIELD_TABLES}
 | where TimeGenerated >= datetime(${TELEMETRY_START})
 | project SourceTable, Row = pack_all()"
   response="$(telemetry_named_query "workspace scan" telemetry_workspace_query "$query")" || return 1
@@ -774,6 +877,7 @@ print("run-" + "".join(alphabet[(number >> shift) & 31] for shift in range(125, 
   done
   sleep "${TELEMETRY_SETTLE_SECONDS:-300}"
   TELEMETRY_NOW_EPOCH="$(date -u +%s)"
+  telemetry_named_query "workspace table list" telemetry_workspace_tables || return 1
   telemetry_canary_scan || return 1
   telemetry_field_scan || return 1
 }
