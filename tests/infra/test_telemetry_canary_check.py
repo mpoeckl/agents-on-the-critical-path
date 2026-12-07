@@ -357,7 +357,7 @@ def _environment(
                             {"name": "SourceTable", "type": "string"},
                             {"name": "Row", "type": "dynamic"},
                         ],
-                        "rows": [["OTelSpans", row]],
+                        "rows": [["OTelSpans", json.dumps(row)]],
                     }]})
             else:
                 raise SystemExit("unexpected fake az invocation")
@@ -636,6 +636,33 @@ def _run_scan(scan: str, response: dict, names: list[str] | None = None) -> str:
 
 def _field_response(rows: list) -> dict:
     return {"tables": [{"columns": [{"name": "SourceTable"}, {"name": "Row"}], "rows": rows}]}
+
+
+@pytest.mark.parametrize("row", ["not json", "null", "[]", '"text"'])
+def test_field_scan_rejects_non_object_row_strings(row: str) -> None:
+    output = _run_scan("telemetry_field_scan", _field_response([["OTelSpans", row]]))
+    assert "row shape | OTelSpans | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
+
+
+@pytest.mark.parametrize("key", ["Attributes", "ResourceAttributes"])
+def test_field_scan_decodes_attribute_strings(key: str) -> None:
+    row = {key: json.dumps({"cp.zone": "local", "unexpected.key": "private"})}
+    output = _run_scan("telemetry_field_scan", _field_response([["OTelSpans", json.dumps(row)]]))
+    kind = "attribute" if key == "Attributes" else "resource attribute"
+    assert f"{kind} unexpected.key | OTelSpans | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
+    assert "private" not in output
+
+
+@pytest.mark.parametrize("value", ["not json", "[]", "null"])
+def test_field_scan_rejects_non_object_attribute_strings(value: str) -> None:
+    output = _run_scan(
+        "telemetry_field_scan",
+        _field_response([["OTelSpans", json.dumps({"Attributes": value})]]),
+    )
+    assert "row shape | OTelSpans | 1" in output
+    assert "fields outside allowlist\t1\tFailed" in output
 
 
 def test_field_findings_name_keys_but_never_values() -> None:

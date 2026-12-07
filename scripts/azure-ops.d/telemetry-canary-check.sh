@@ -683,8 +683,17 @@ def permitted(name, value):
         )
     return False
 
+def decode_object(value):
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
+
 def inspect_attributes(value, kind, found):
     global violations
+    value = decode_object(value)
     if not isinstance(value, dict):
         violations += 1
         found.add("row shape")
@@ -698,6 +707,7 @@ def inspect_attributes(value, kind, found):
 def inspect_row(table_name, row):
     global violations
     found = set()
+    row = decode_object(row)
     if table_name not in columns or not isinstance(row, dict):
         violations += 1
         findings[("row shape", safe_name(table_name))] += 1
