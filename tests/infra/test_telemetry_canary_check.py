@@ -730,16 +730,17 @@ def test_field_findings_name_keys_but_never_values() -> None:
 
 
 def test_field_findings_are_sorted_and_limited() -> None:
-    rows = [["OTelLogs", {f"extra{i:02}": "private" for i in range(35)}]]
-    rows.append(["OTelLogs", {"extra34": "private"}])
+    rows = [["OTelLogs", {f"extra{i:02}": "private" for i in range(65)}]]
+    rows.append(["OTelLogs", {"extra64": "private"}])
     output = _run_scan("telemetry_field_scan", _field_response(rows))
     lines = output.splitlines()
     start = lines.index("Field outside allowlist | Table | Rows")
-    findings = lines[start + 1 : start + 31]
-    assert len(findings) == 30
-    assert findings[0] == "column extra34 | OTelLogs | 2"
+    findings = [line for line in lines[start + 1 :] if line.startswith("column ")]
+    assert len(findings) == 60
+    assert findings[0] == "column extra64 | OTelLogs | 2"
     assert all(line.startswith("column ") for line in findings)
-    assert "column extra29 | OTelLogs | 1" not in output
+    assert "column extra58 | OTelLogs | 1" in output
+    assert "column extra59 | OTelLogs | 1" not in output
     assert "private" not in output
 
 

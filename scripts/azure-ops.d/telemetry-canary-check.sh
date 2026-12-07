@@ -771,7 +771,7 @@ try:
         print("Field outside allowlist | Table | Rows")
         for (finding, table_name), count in sorted(
             findings.items(), key=lambda item: (-item[1], item[0])
-        )[:30]:
+        )[:60]:
             print(f"{finding} | {table_name} | {count}")
 except Exception:
     print("-1")
