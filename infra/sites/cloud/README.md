@@ -307,7 +307,10 @@ table fails if anything remains. Failure or a signal also triggers cleanup.
 section and a final `Step | Result | Minutes` table. Tests run only after a
 successful deployment. Teardown runs after success, failure or a signal.
 The overall deadline is 110 minutes, including a reserved 25 minutes for
-teardown, within the workflow's 120-minute job limit.
+teardown, within the workflow's 120-minute job limit. The deployment gets up
+to 70 minutes, the upper end of the duration of a new site in the
+[test session](../../README.md#test-session), which leaves about 15 minutes for
+the Tier A test; after a shorter deployment the test gets up to 30 minutes.
 
 A real job cancellation can kill the runner before its cleanup finishes.
 After such a cancellation, `/azure sweep` or the stale-run sweep of the next

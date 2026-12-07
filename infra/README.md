@@ -65,12 +65,19 @@ In the reference implementation's test subscription, a new platform took about
 12 minutes, an update of the cloud zone about 23 minutes, a new site 45 to 70
 minutes (up to half of it until the workload releases are compliant) and an
 update of an existing site about 20 minutes; `/azure tier-a-e2e` and
-`/azure incident-drill` took about 35 minutes each and
+`/azure incident-drill` took about 35 minutes each, `/azure link-loss-check`
+about 50 minutes, including its fault of five minutes, and
 `/azure telemetry-canary-check` about 10 minutes. The
 [command table](../scripts/README.md#azure-operations-command-table) lists the
 deadline of every command. A site whose node was stopped, for example by
 subscription automation, is removed with `/azure site-down <run>` and deployed
 again under a new run ID.
+
+The workflow posts a result for every command, also when the command fails.
+When no result appears within the job limit of 120 minutes, the run was lost,
+for example during an incident of GitHub Actions, and the command is posted
+again: the flow checks first close the open test cases of earlier runs, and
+their test credentials replace any that a lost run left behind.
 
 For an on-demand Tier B verification, deploy the host with
 `/azure tier-b-up <run>` and wait until `/azure tier-b-status <run>` reports
