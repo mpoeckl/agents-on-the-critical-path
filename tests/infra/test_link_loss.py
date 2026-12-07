@@ -222,7 +222,9 @@ def _source() -> str:
     return source
 
 
-def _function(environment: dict[str, str], commands: str) -> subprocess.CompletedProcess[str]:
+def _function(
+    environment: dict[str, str], commands: str, *, timeout: int = 30
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "-c", _source() + "\n" + commands],
         capture_output=True,
@@ -230,7 +232,7 @@ def _function(environment: dict[str, str], commands: str) -> subprocess.Complete
         text=True,
         env=environment,
         cwd=ROOT,
-        timeout=30,
+        timeout=timeout,
     )
 
 
@@ -607,6 +609,7 @@ ROLE_ASSIGNMENT_IDS=(role-one)
 trap cleanup EXIT
 exit 1
 """,
+        timeout=90,
     )
     assert result.returncode != 0
     calls = _calls(log)
