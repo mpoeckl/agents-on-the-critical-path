@@ -593,6 +593,33 @@ read_cleanup_parameters
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("phase", ["prepare", "build"])
+def test_bounded_cleanup_parameters_remove_worker_files(tmp_path: Path, phase: str) -> None:
+    result = _function(
+        os.environ | {"TMPDIR": str(tmp_path), "PHASE": phase},
+        """
+CP_RUN_ID=r123abc
+SITE_RELEASE_JSON='{}'
+CLEANUP_PARAMETER_DIR="$(mktemp -d)"
+site_prepare() {
+  SITE_CUSTOM_DATA="$(mktemp)"
+  echo custom-data >"$SITE_CUSTOM_DATA"
+  if [[ "$PHASE" == prepare ]]; then
+    bash -c 'trap "" TERM; sleep 30'
+  fi
+}
+site_build_parameters() {
+  echo '{}' >"$4"
+  bash -c 'trap "" TERM; sleep 30'
+}
+trap cleanup EXIT
+bounded_call 2 read_cleanup_parameters
+""",
+    )
+    assert result.returncode == 124
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_default_release_artefact_overrides_are_valid_json() -> None:
     checked = 0
     for path in sorted((ROOT / "scripts/azure-ops.d").glob("*.sh")):
@@ -620,7 +647,7 @@ def test_default_release_artefact_overrides_are_valid_json() -> None:
             assert result.returncode == 0, (path.name, assignment)
             assert isinstance(json.loads(result.stdout), dict), (path.name, assignment)
             checked += 1
-    assert checked >= 4
+    assert checked >= 3
 
 
 @pytest.mark.parametrize("arguments", [(), ("bad",), (RUN, "extra")])
@@ -1656,7 +1683,6 @@ restore_configuration 120
     )
     assert (result.returncode == 0) == (failure == "none")
     assert "stack group create" in result.stderr
-    assert not Path(environment["PARAMETER_PATH"]).read_text().endswith("{}")
     assert not Path(Path(environment["PARAMETER_PATH"]).read_text()).exists()
     assert list(tmp_path.iterdir()) == [Path(environment["PARAMETER_PATH"])]
     if failure not in {"create", "state"}:

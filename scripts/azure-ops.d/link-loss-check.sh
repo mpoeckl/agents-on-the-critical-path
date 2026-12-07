@@ -25,6 +25,7 @@ COMMITTER_STARTED=false
 TOOLS_STARTED=false
 CONFIGURATION_STARTED=false
 CLEANUP_PARAMETERS=""
+CLEANUP_PARAMETER_DIR=""
 SITE_RELEASE_JSON=""
 NODE_TIMEOUT=1200
 NODE_PID=""
@@ -561,6 +562,10 @@ restore_configuration() (
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  if [ -n "$CLEANUP_PARAMETER_DIR" ]; then
+    TMPDIR="$CLEANUP_PARAMETER_DIR"
+    export TMPDIR
+  fi
   parameters="$(mktemp)" || return 1
   printf '%s\n' "$CLEANUP_PARAMETERS" >"$parameters" || return 1
   bounded_call "$1" az stack group create --name "$SITE_STACK" --resource-group "$RG_SITE" \
@@ -722,6 +727,7 @@ cleanup() {
   print_step_table
   [ -z "$RUN_ID" ] || echo "Run: $RUN_ID"
   if (( original_status >= 128 )); then status=$original_status; fi
+  [ -z "$CLEANUP_PARAMETER_DIR" ] || rm -rf -- "$CLEANUP_PARAMETER_DIR"
   exit "$status"
 }
 
@@ -869,6 +875,10 @@ read_cleanup_parameters() (
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  if [ -n "$CLEANUP_PARAMETER_DIR" ]; then
+    TMPDIR="$CLEANUP_PARAMETER_DIR"
+    export TMPDIR
+  fi
   CP_EXTRA_NAMESPACE_VARIABLES='{}'
   export CP_EXTRA_NAMESPACE_VARIABLES
   site_prepare "$CP_RUN_ID" >&2 || return 1
@@ -967,6 +977,7 @@ main() {
   bounded_call 1200 cp_stack_output "$SITE_STACK" "$RG_SITE" agentNodeNames || return $?
   jq -e 'type == "array" and length == 0' <<<"$CALL_OUTPUT" >/dev/null || return 1
   checkpoint "cleanup parameters"
+  CLEANUP_PARAMETER_DIR="$(mktemp -d)" || return 1
   bounded_call 1200 read_cleanup_parameters || return $?
   CLEANUP_PARAMETERS="$CALL_OUTPUT"
   checkpoint "run ID"
