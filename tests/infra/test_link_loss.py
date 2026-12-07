@@ -397,6 +397,7 @@ bounded_call 300 bash -c 'exec sleep 300'
     ("error", "code"),
     [
         ("ERROR: (ResourceNotFound) private-marker", "ResourceNotFound"),
+        ("ERROR: (AnotherOperationInProgress) private-marker", "AnotherOperationInProgress"),
         ('{"code":"AuthorizationFailed","message":"private-marker"}', "AuthorizationFailed"),
         ("HTTP status: 403 private-marker", "403"),
         ("ERROR: Forbidden private-marker", "403"),
@@ -1255,7 +1256,10 @@ exit 1
     index = next(i for i, word in enumerate(words) if word.endswith("link_loss.sh"))
     assert 0 < int(words[index + 14]) <= 480
     removals = [call for call, script in scripts if " remove" in script]
-    assert removals and all(0 < int(call[2]) <= 300 for call in removals)
+    assert removals and all(0 < int(call[2]) <= 1200 for call in removals)
+    for tool in ("link_loss.sh", "sample_commit.sh", "user_token_keys.sh"):
+        limits = [int(call[2]) for call, script in scripts if f"{tool} remove" in script]
+        assert limits and all(limit >= 300 for limit in limits)
     assert all("date -u" not in script for _, script in scripts)
 
 
@@ -1747,6 +1751,7 @@ restore_configuration 120
     [
         ("timeout-create", "restored"),
         ("conflict", "restored"),
+        ("operation-in-progress", "restored"),
         ("failed", "not restored (stack failed)"),
         ("present", "not restored (test configuration present)"),
         ("timeout", "not restored (time limit)"),
@@ -1780,13 +1785,15 @@ bounded_call() {
       case "$SCENARIO" in
         timeout-create) SECONDS=$((SECONDS + limit)); CALL_ERROR=CLI-124; return 124 ;;
         conflict) CALL_ERROR=Conflict; return 1 ;;
+        operation-in-progress) CALL_ERROR=AnotherOperationInProgress; return 1 ;;
         error) CALL_ERROR=AuthorizationFailed; return 1 ;;
       esac ;;
     *'stack group show'*)
       SHOWS=$((SHOWS + 1))
       echo "show:$SHOWS" >&2
       case "$SCENARIO" in
-        timeout-create|conflict) if (( SHOWS == 1 )); then CALL_OUTPUT=Updating
+        timeout-create|conflict|operation-in-progress)
+          if (( SHOWS == 1 )); then CALL_OUTPUT=Updating
           else CALL_OUTPUT=Succeeded; fi ;;
         failed) CALL_OUTPUT=Failed ;;
         timeout) CALL_OUTPUT=Updating ;;
@@ -1805,7 +1812,7 @@ exit 0
     )
     assert (result.returncode == 0) == (expected == "restored")
     _assert_cleanup_row(result.stdout + result.stderr, "site configuration", expected)
-    if scenario in {"timeout-create", "conflict"}:
+    if scenario in {"timeout-create", "conflict", "operation-in-progress"}:
         assert "create:780" in result.stderr
         assert "show:1" in result.stderr and "show:2" in result.stderr
         assert "readback" in result.stderr

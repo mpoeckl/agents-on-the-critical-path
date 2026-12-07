@@ -235,7 +235,7 @@ patterns = (
     r"\"errorType\"\s*:\s*\"([A-Za-z][A-Za-z0-9._-]{0,63})\"",
 )
 known_codes = {
-    "AuthorizationFailed", "BadGateway", "BadRequest", "Conflict", "DeploymentFailed",
+    "AnotherOperationInProgress", "AuthorizationFailed", "BadGateway", "BadRequest", "Conflict", "DeploymentFailed",
     "DeploymentStackNotFound", "DeploymentStackOperationInProgress", "Forbidden", "GatewayTimeout", "InternalServerError",
     "InvalidAuthenticationToken", "InvalidParameter", "InvalidRequestContent", "InvalidTemplate",
     "LinkedAuthorizationFailed", "MissingSubscriptionRegistration", "NotFound",
@@ -580,7 +580,7 @@ restore_configuration() (
     "run=$CP_RUN_ID" "createdAt=$CP_CREATED_AT" --yes --only-show-errors -o none || result=$?
   if (( result != 0 )); then
     case "$CALL_ERROR" in
-      CLI-124|Conflict|409|OperationNotAllowed|DeploymentStackOperationInProgress) ;;
+      CLI-124|Conflict|409|OperationNotAllowed|AnotherOperationInProgress|DeploymentStackOperationInProgress) ;;
       *) echo "not restored (stack ${CALL_ERROR:-CLI-$result})"; return 1 ;;
     esac
   fi
@@ -634,6 +634,7 @@ cleanup_budget() {
 
 cleanup() {
   local status=$? original_status=$? stop remaining restore_budget start_budget quiescent=true
+  local NODE_TIMEOUT="$NODE_TIMEOUT"
   local configuration_reserve=0
   local rule_result="not required" link_result="not required" intake_result="not required"
   local decision_result="not required"
@@ -663,7 +664,7 @@ cleanup() {
   fi
   if [ "$TOOLS_STARTED" = true ]; then
     link_result="removed"
-    if ! cleanup_budget 180 "$((70 + configuration_reserve))" ||
+    if ! cleanup_budget 1200 "$((70 + configuration_reserve))" ||
       ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool link_loss.sh remove "$RUN_ID" >/dev/null; } ||
       ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
         .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
@@ -717,7 +718,7 @@ cleanup() {
     fi
   fi
   if [ "$TOOLS_STARTED" = true ]; then
-    if ! cleanup_budget 180 "$((40 + configuration_reserve))" ||
+    if ! cleanup_budget 1200 "$((40 + configuration_reserve))" ||
       ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool link_loss.sh remove "$RUN_ID" >/dev/null; } ||
       ! jq -e --arg run "$RUN_ID" '.action == "remove" and .run == $run and
         .outcome == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
@@ -726,7 +727,7 @@ cleanup() {
     fi
     if [ "$COMMITTER_STARTED" = true ]; then
       committer_result="removed"
-      if ! cleanup_budget 300 "$((30 + configuration_reserve))" ||
+      if ! cleanup_budget 1200 "$((30 + configuration_reserve))" ||
         ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool sample_commit.sh remove "$RUN_ID" >/dev/null; } ||
         ! jq -e '.action == "remove" and .job == "removed"' <<<"$NODE_OUTPUT" >/dev/null; then
         committer_result="not removed"
@@ -735,7 +736,7 @@ cleanup() {
     fi
     if [ "$KEYS_STARTED" = true ]; then
       keys_result="removed"
-      if ! cleanup_budget 300 "$((20 + configuration_reserve))" ||
+      if ! cleanup_budget 1200 "$((20 + configuration_reserve))" ||
         ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_tool user_token_keys.sh remove >/dev/null; } ||
         ! jq -e '.keys == "removed" and .mounted == true and .ready == true' \
           <<<"$NODE_OUTPUT" >/dev/null; then
@@ -744,7 +745,7 @@ cleanup() {
       fi
     fi
     tools_result="removed"
-    if ! cleanup_budget 180 "$((10 + configuration_reserve))" ||
+    if ! cleanup_budget 1200 "$((10 + configuration_reserve))" ||
       ! { NODE_TIMEOUT=$CLEANUP_BUDGET; node_script "rm -rf -- '$REMOTE_DIR'; printf '{\"removed\":true}\\n'" >/dev/null; } ||
       ! jq -e '.removed == true' <<<"$NODE_OUTPUT" >/dev/null; then
       tools_result="not removed"
