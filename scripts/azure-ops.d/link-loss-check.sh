@@ -29,6 +29,7 @@ SITE_RELEASE_JSON=""
 NODE_TIMEOUT=1200
 NODE_PID=""
 NODE_OUTPUT_FILE=""
+NODE_ERROR_FILE=""
 NODE_OUTPUT=""
 CALL_OUTPUT=""
 CALL_RELEASE=false
@@ -135,6 +136,7 @@ stop_call() {
   local -a DESCENDANTS=() LEAVES=()
   if [ -z "$NODE_PID" ]; then
     if [ -n "$NODE_OUTPUT_FILE" ]; then rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; fi
+    if [ -n "$NODE_ERROR_FILE" ]; then rm -f -- "$NODE_ERROR_FILE"; NODE_ERROR_FILE=""; fi
     return 0
   fi
   capture_descendants "$NODE_PID"
@@ -171,28 +173,34 @@ stop_call() {
   wait "$NODE_PID" 2>/dev/null || true
   NODE_PID=""
   if [ -n "$NODE_OUTPUT_FILE" ]; then rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; fi
+  if [ -n "$NODE_ERROR_FILE" ]; then rm -f -- "$NODE_ERROR_FILE"; NODE_ERROR_FILE=""; fi
   CALL_RELEASE=false
   CALL_TIER_A=false
 }
 
 bounded_call() {
-  local limit="$1" response pid deadline result size
+  local limit="$1" response pid deadline result size error_size
   shift
+  CALL_ERROR=""
   deadline=$((SECONDS + limit))
   if [ "$CLEANUP_MODE" = false ] && (( FLOW_DEADLINE > 0 && deadline > FLOW_DEADLINE )); then
     deadline=$FLOW_DEADLINE
   fi
-  (( deadline > SECONDS )) || return 124
+  if (( deadline <= SECONDS )); then CALL_ERROR="CLI-124"; return 124; fi
   NODE_OUTPUT_FILE="$(mktemp)" || return 1
+  NODE_ERROR_FILE="$(mktemp)" || { rm -f -- "$NODE_OUTPUT_FILE"; NODE_OUTPUT_FILE=""; return 1; }
   set -m
-  ( CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT; "$@" ) >"$NODE_OUTPUT_FILE" &
+  ( CP_AZ_TIMEOUT=$((deadline - SECONDS)); export CP_AZ_TIMEOUT; "$@" ) \
+    >"$NODE_OUTPUT_FILE" 2>"$NODE_ERROR_FILE" &
   pid=$!
   NODE_PID=$pid
   set +m
   while true; do
     size="$(wc -c <"$NODE_OUTPUT_FILE")"
-    if (( size > 131072 || SECONDS >= deadline )); then
+    error_size="$(wc -c <"$NODE_ERROR_FILE")"
+    if (( size > 131072 || error_size > 131072 || SECONDS >= deadline )); then
       stop_call
+      CALL_ERROR="CLI-124"
       return 124
     fi
     kill -0 "$pid" 2>/dev/null || break
@@ -201,8 +209,10 @@ bounded_call() {
   result=0
   wait "$pid" || result=$?
   size="$(wc -c <"$NODE_OUTPUT_FILE")"
-  if (( size > 131072 || SECONDS >= deadline )); then
+  error_size="$(wc -c <"$NODE_ERROR_FILE")"
+  if (( size > 131072 || error_size > 131072 || SECONDS >= deadline )); then
     stop_call
+    CALL_ERROR="CLI-124"
     return 124
   fi
   NODE_PID=""
@@ -210,8 +220,39 @@ bounded_call() {
   CALL_TIER_A=false
   response="$(cat "$NODE_OUTPUT_FILE"; printf '.')"
   response="${response%.}"
-  rm -f -- "$NODE_OUTPUT_FILE"
+  if (( result != 0 )); then
+    CALL_ERROR="$(python3 -c '
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8", errors="replace") as error:
+    text = error.read()
+patterns = (
+    r"\"code\"\s*:\s*\"([A-Za-z][A-Za-z0-9._-]{0,63})\"",
+    r"ERROR:\s*\(([A-Za-z][A-Za-z0-9._-]{0,63})\)",
+    r"(?i)(?:http|status(?: code)?)\s*[:= ]\s*([1-5][0-9]{2})\b",
+    r"\"errorType\"\s*:\s*\"([A-Za-z][A-Za-z0-9._-]{0,63})\"",
+)
+for pattern in patterns:
+    match = re.search(pattern, text)
+    if match and "canary." not in match.group(1).lower():
+        print(match.group(1))
+        break
+else:
+    reasons = {
+        "Bad Request": 400, "Unauthorized": 401, "Forbidden": 403,
+        "Not Found": 404, "Request Timeout": 408, "Conflict": 409,
+        "Too Many Requests": 429, "Internal Server Error": 500,
+        "Bad Gateway": 502, "Service Unavailable": 503, "Gateway Timeout": 504,
+    }
+    code = next((str(status) for reason, status in reasons.items()
+                 if re.search(r"ERROR:\s*" + re.escape(reason) + r"(?:\s|\(|$)", text)), None)
+    print(code or "CLI-" + sys.argv[2])
+' "$NODE_ERROR_FILE" "$result")" || CALL_ERROR="CLI-$result"
+  fi
+  rm -f -- "$NODE_OUTPUT_FILE" "$NODE_ERROR_FILE"
   NODE_OUTPUT_FILE=""
+  NODE_ERROR_FILE=""
   (( result == 0 )) || return "$result"
   CALL_OUTPUT="${response%$'\n'}"
 }
