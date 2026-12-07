@@ -316,6 +316,7 @@ def test_bounded_call_exit_trap_removes_private_file(tmp_path: Path) -> None:
         ('{"code":"AuthorizationFailed","message":"private-marker"}', "AuthorizationFailed"),
         ("HTTP status: 403 private-marker", "403"),
         ("ERROR: Forbidden private-marker", "403"),
+        ('{"code":"secret-token-123","message":"private-marker"}', "CLI-7"),
         ("private-marker", "CLI-7"),
     ],
 )
@@ -333,6 +334,7 @@ printf '%s %s\\n' "$status" "$CALL_ERROR"
     assert result.returncode == 0
     assert result.stdout == f"7 {code}\n"
     assert "private-marker" not in result.stdout + result.stderr
+    assert "secret-token-123" not in result.stdout + result.stderr
     assert list(tmp_path.iterdir()) == []
 
 
@@ -353,8 +355,8 @@ printf '%s %s\\n' "$status" "$CALL_ERROR"
 @pytest.mark.parametrize(
     ("scenario", "label", "status", "code"),
     [
-        ("site", "site stack", 7, " code StackUnavailable"),
-        ("endpoint-call", "endpoint list", 7, " code AccessDenied"),
+        ("site", "site stack", 7, " code ServiceUnavailable"),
+        ("endpoint-call", "endpoint list", 7, " code AuthorizationFailed"),
         ("endpoint", "endpoint search", 1, ""),
         ("partner", "partner settings", 1, ""),
         ("images", "cloud image comparison", 1, ""),
@@ -371,7 +373,7 @@ cp_deadline() { CP_DEADLINE=$((SECONDS + 7200)); }
 cp_run_id_ok() { return 0; }
 cp_stack_state() {
   if [ "$SCENARIO" = site ]; then
-    echo 'ERROR: (StackUnavailable) private-marker' >&2
+    echo 'ERROR: (ServiceUnavailable) private-marker' >&2
     return 7
   fi
   echo succeeded
@@ -407,7 +409,7 @@ az() {
   case "$1 $2 $3" in
     'network private-endpoint list')
       if [ "$SCENARIO" = endpoint-call ]; then
-        echo 'ERROR: (AccessDenied) private-marker' >&2
+        echo 'ERROR: (AuthorizationFailed) private-marker' >&2
         return 7
       fi
       if [ "$SCENARIO" = endpoint ]; then echo '[]'

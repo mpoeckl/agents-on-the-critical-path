@@ -233,9 +233,18 @@ patterns = (
     r"(?i)(?:http|status(?: code)?)\s*[:= ]\s*([1-5][0-9]{2})\b",
     r"\"errorType\"\s*:\s*\"([A-Za-z][A-Za-z0-9._-]{0,63})\"",
 )
+known_codes = {
+    "AuthorizationFailed", "BadGateway", "BadRequest", "Conflict", "DeploymentFailed",
+    "DeploymentStackNotFound", "Forbidden", "GatewayTimeout", "InternalServerError",
+    "InvalidAuthenticationToken", "InvalidParameter", "InvalidRequestContent", "InvalidTemplate",
+    "LinkedAuthorizationFailed", "MissingSubscriptionRegistration", "NotFound",
+    "OperationNotAllowed", "RequestTimeout", "ResourceExists", "ResourceGroupNotFound",
+    "ResourceNotFound", "ResourceNotReady", "ScopeLocked", "ServiceUnavailable",
+    "SubscriptionNotFound", "TooManyRequests", "Unauthorized",
+}
 for pattern in patterns:
     match = re.search(pattern, text)
-    if match and "canary." not in match.group(1).lower():
+    if match and (match.group(1) in known_codes or re.fullmatch(r"[1-5][0-9]{2}", match.group(1))):
         print(match.group(1))
         break
 else:
