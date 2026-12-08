@@ -897,6 +897,164 @@ def test_node_workloads_keeps_certificate_reference_and_unknown_state(tmp_path: 
     assert "waiting=Unknown" in output
 
 
+def test_node_workloads_reports_unbound_claims_with_binding_mode_and_consumers(
+    tmp_path: Path,
+) -> None:
+    claim = {
+        "kind": "PersistentVolumeClaim",
+        "metadata": {"namespace": "decision-service", "name": "ledger-digests"},
+        "spec": {"storageClassName": "local-path"},
+        "status": {"phase": "Pending"},
+    }
+    volume = {"name": "digests", "persistentVolumeClaim": {"claimName": "ledger-digests"}}
+    output = _workloads_output(
+        tmp_path,
+        {
+            "persistentvolumeclaims": [
+                claim,
+                {
+                    **claim,
+                    "metadata": {"namespace": "decision-service", "name": "bound"},
+                    "status": {"phase": "Bound"},
+                },
+                {**claim, "metadata": {"namespace": "excluded", "name": "ledger-digests"}},
+            ],
+            "storageclasses.storage.k8s.io": [
+                {
+                    "kind": "StorageClass",
+                    "metadata": {"name": "local-path"},
+                    "volumeBindingMode": "WaitForFirstConsumer",
+                },
+                {
+                    "kind": "StorageClass",
+                    "metadata": {"name": "other"},
+                    "volumeBindingMode": "Immediate",
+                },
+            ],
+            "pods": [
+                {
+                    "kind": "Pod",
+                    "metadata": {"namespace": ns, "name": name},
+                    "spec": {"volumes": [volume, volume]},
+                }
+                for ns, name in [
+                    ("decision-service", "verifier"),
+                    ("other", "wrong-namespace"),
+                ]
+            ],
+            "cronjobs.batch": [
+                {
+                    "kind": "CronJob",
+                    "metadata": {"namespace": ns, "name": name},
+                    "spec": {
+                        "jobTemplate": {
+                            "spec": {
+                                "template": {
+                                    "spec": {
+                                        "volumes": [volume],
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+                for ns, name in [
+                    ("decision-service", "ledger-verification"),
+                    ("other", "wrong-cronjob"),
+                ]
+            ],
+            "events": [
+                {
+                    "kind": "Event",
+                    "metadata": {"namespace": "decision-service"},
+                    "type": "Warning",
+                    "reason": "FailedMount",
+                }
+            ],
+        },
+    )
+    assert (
+        "PersistentVolumeClaim/decision-service/ledger-digests phase=Pending "
+        "storageClass=local-path volumeBindingMode=WaitForFirstConsumer "
+        "consumers CronJob/decision-service/ledger-verification,"
+        "Pod/decision-service/verifier" in output
+    )
+    assert output.count("Pod/decision-service/verifier") == 1
+    assert "Immediate" not in output and "wrong-" not in output
+    assert "PersistentVolumeClaim/decision-service/bound" not in output
+    assert "excluded" not in output
+    assert output.index("PersistentVolumeClaim") < output.index("Warning")
+
+
+def test_node_workloads_handles_claim_without_class_or_consumers(tmp_path: Path) -> None:
+    output = _workloads_output(
+        tmp_path,
+        {
+            "persistentvolumeclaims": [
+                {
+                    "kind": "PersistentVolumeClaim",
+                    "metadata": {"namespace": "decision-service", "name": "unassigned"},
+                }
+            ]
+        },
+    )
+    assert "phase=Unknown storageClass=<none> volumeBindingMode=Unknown consumers <none>" in output
+
+
+def test_node_workloads_reports_running_and_failed_jobs_but_not_completed_jobs(
+    tmp_path: Path,
+) -> None:
+    output = _workloads_output(
+        tmp_path,
+        {
+            "jobs.batch": [
+                {
+                    "kind": "Job",
+                    "metadata": {"namespace": namespace, "name": name},
+                    "status": status,
+                }
+                for namespace, name, status in [
+                    ("decision-service", "running", {"active": 1}),
+                    (
+                        "cert-manager",
+                        "failed",
+                        {
+                            "failed": 3,
+                            "conditions": [
+                                {
+                                    "type": "Failed",
+                                    "status": "True",
+                                    "reason": "BackoffLimitExceeded",
+                                }
+                            ],
+                        },
+                    ),
+                    (
+                        "decision-service",
+                        "complete",
+                        {
+                            "conditions": [{"type": "Complete", "status": "True"}],
+                        },
+                    ),
+                    (
+                        "decision-service",
+                        "not-complete",
+                        {
+                            "conditions": [{"type": "Complete", "status": "False"}],
+                        },
+                    ),
+                    ("excluded", "other-job", {"active": 1}),
+                ]
+            ]
+        },
+    )
+    assert "Job/decision-service/running active=1 failed=0 reason=" in output
+    assert "Job/cert-manager/failed active=0 failed=3 reason=BackoffLimitExceeded" in output
+    assert "Job/decision-service/not-complete active=0 failed=0 reason=" in output
+    assert "Job/decision-service/complete " not in output
+    assert "other-job" not in output
+
+
 def test_node_flux_preserves_only_safe_object_references(tmp_path: Path) -> None:
     reference = "Certificate/decision-service/decision-service-tls"
     unsafe = [
