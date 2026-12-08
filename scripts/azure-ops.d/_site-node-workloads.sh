@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Runs on a site node through Run Command when a site deployment fails. Prints certificates,
-# workloads and containers that are not ready, then selected Warning events, in namespaces with
+# workloads and containers that are not ready, unbound claims and incomplete jobs, then
+# selected Warning events, in namespaces with
 # Flux Kustomizations except flux-system, and cert-manager. Messages are masked and shortened and
 # output stays below the 4,096-byte Run Command limit.
 set -u
 for kind in certificates.cert-manager.io certificaterequests.cert-manager.io \
   issuers.cert-manager.io clusterissuers.cert-manager.io deployments.apps statefulsets.apps \
-  pods events kustomizations.kustomize.toolkit.fluxcd.io; do
+  pods persistentvolumeclaims jobs.batch events kustomizations.kustomize.toolkit.fluxcd.io \
+  storageclasses.storage.k8s.io cronjobs.batch; do
   k3s kubectl get "$kind" -A -o json 2>/dev/null || echo '{"items": []}'
   printf '\n---\n'
 done | python3 -c '
@@ -49,6 +51,30 @@ namespaces = {"cert-manager"} | {
     item.get("metadata", {}).get("namespace")
     for items in documents for item in items if item.get("kind") == "Kustomization"
 } - {None, "", "flux-system"}
+binding_modes = {
+    item.get("metadata", {}).get("name"): item.get("volumeBindingMode", "Unknown")
+    for items in documents for item in items if item.get("kind") == "StorageClass"
+}
+consumers = {}
+for items in documents:
+    for item in items:
+        kind = item.get("kind")
+        metadata = item.get("metadata", {})
+        if kind == "Pod":
+            spec = item.get("spec", {})
+        elif kind == "CronJob":
+            spec = item.get("spec", {}).get("jobTemplate", {}).get("spec", {}).get(
+                "template", {}
+            ).get("spec", {})
+        else:
+            continue
+        for volume in spec.get("volumes", []):
+            claim = volume.get("persistentVolumeClaim", {}).get("claimName")
+            if claim:
+                key = (metadata.get("namespace", ""), claim)
+                consumers.setdefault(key, set()).add("{}/{}/{}".format(
+                    kind, metadata.get("namespace", ""), metadata.get("name", "")
+                ))
 lines = []
 for items in documents:
     for item in items:
@@ -121,6 +147,26 @@ for items in documents:
                         prefix, name, container_kind, container.get("ready", False),
                         (waiting or {}).get("reason", "Unknown" if not container else ""),
                     ))
+        elif kind == "PersistentVolumeClaim":
+            if status.get("phase") == "Bound":
+                continue
+            storage_class = item.get("spec", {}).get("storageClassName", "")
+            lines.append(
+                "{} phase={} storageClass={} volumeBindingMode={} consumers {}".format(
+                    prefix, status.get("phase", "Unknown"), storage_class or "<none>",
+                    binding_modes.get(storage_class, "Unknown"),
+                    ",".join(sorted(consumers.get((namespace, metadata.get("name")), set())))
+                    or "<none>",
+                )
+            )
+        elif kind == "Job":
+            if conditions.get("Complete", {}).get("status") == "True":
+                continue
+            failed = conditions.get("Failed", {})
+            lines.append("{} active={} failed={} reason={}".format(
+                prefix, status.get("active", 0), status.get("failed", 0),
+                failed.get("reason", "") if failed.get("status") == "True" else "",
+            ))
         elif kind == "Event":
             reason = item.get("reason", "")
             if item.get("type") != "Warning" or reason not in {
@@ -128,7 +174,7 @@ for items in documents:
             }:
                 continue
             involved = item.get("involvedObject", {})
-            lines.append("Warning count={} object={}/{}/{} reason={}".format(
+            lines.append("Warning count={} object {}/{}/{} reason={}".format(
                 item.get("series", {}).get("count", item.get("count", 1)),
                 involved.get("kind", ""), namespace, involved.get("name", ""), reason,
             ))

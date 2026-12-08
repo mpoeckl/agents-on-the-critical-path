@@ -173,7 +173,10 @@ jobs that have not succeeded, and the reasons of the Warning events other than
 those the Flux lines already show; the Flux sources, Helm releases and
 kustomizations that are not ready, with their reasons and shortened Ready
 messages, retaining safe `Kind/namespace/name` references, those that failed
-for their own reason before those that wait for a dependency or a health check;
+for their own reason before those that wait for a dependency or a health check.
+Each kustomization that is not ready is followed by its newest Warning event,
+when present, with the reason and masked, shortened message so that the object
+a health check waited for remains visible;
 the workloads part, immediately after Flux, reports namespaces containing the
 site's Flux kustomizations, except `flux-system`, and `cert-manager`:
 certificates, certificate requests, issuers and cluster issuers whose Ready
@@ -183,9 +186,14 @@ the Issuing reason, failed issuance attempts and last failure time; Deployments
 and StatefulSets with lagging updated, ready or available replica counts or an
 unobserved generation, with desired and actual counts, observed and current
 generations and the Progressing reason; pods with waiting or unready init or
-main containers, with container names, kinds and waiting reasons; and Warning
+main containers, with container names, kinds and waiting reasons; storage claims
+whose phase is not `Bound`, with the phase, storage class, that class's
+`volumeBindingMode` and the Pod and CronJob consumers in the same namespace;
+Jobs without a true `Complete` condition, with active and failed counts and the
+reason of a true `Failed` condition; and Warning
 events with the reasons `FailedMount`, `FailedCreate`, `FailedScheduling`,
-`FailedAttachVolume` and `BackOff`, with counts and object references. Each
+`FailedAttachVolume` and `BackOff`, with counts and readable
+`object Kind/namespace/name` references. Each
 workloads report is limited to less than 4,096 bytes, with objects that are not
 ready before events; for the Flux sources that failed signature verification,
 the source-controller version, the format of each verification key, and, read

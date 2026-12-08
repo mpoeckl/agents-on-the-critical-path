@@ -30,6 +30,8 @@ case "$args" in
     cat "${FAKE_FLUX_DIR:-/nonexistent}/helmreleases.json" 2>/dev/null || exit 1 ;;
   *"get kustomizations.kustomize.toolkit.fluxcd.io -A -o json"*)
     cat "${FAKE_FLUX_DIR:-/nonexistent}/kustomizations.json" 2>/dev/null || exit 1 ;;
+  *"get events -A -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/events.json" 2>/dev/null || exit 1 ;;
   *"get deployment source-controller -n flux-system -o json"*)
     cat "${FAKE_FLUX_DIR:-/nonexistent}/source-controller.json" 2>/dev/null || exit 1 ;;
   *"get secret "*" -o json"*)
@@ -467,6 +469,161 @@ def test_node_flux_reports_when_every_object_is_ready(tmp_path: Path) -> None:
     assert output.strip() == "every Flux object is ready"
 
 
+def test_node_flux_shows_newest_warning_after_the_waiting_kustomization(tmp_path: Path) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    reference = "PersistentVolumeClaim/decision-service/ledger-digests"
+    item = _flux_object(
+        "Kustomization",
+        "decision-service",
+        "release-decision-service",
+        {"status": "Unknown", "reason": "Progressing", "message": "Reconciliation in progress"},
+    )
+    item["metadata"]["uid"] = "current"
+    ready = _flux_object("Kustomization", "decision-service", "healthy", {"status": "True"})
+    events = []
+    for timestamp, event_type, namespace, kind, name, uid, message in [
+        (
+            "01",
+            "Warning",
+            "decision-service",
+            "Kustomization",
+            "release-decision-service",
+            "current",
+            "older failure",
+        ),
+        (
+            "02",
+            "Warning",
+            "decision-service",
+            "Kustomization",
+            "release-decision-service",
+            "current",
+            f"health check failed after 10m0s: timeout waiting for: [{reference} "
+            "status: InProgress] 10.1.2.3 72f988bf-86f1-41af-91ab-2d7cd011db47 "
+            + "eyJ"
+            + "a" * 50
+            + " "
+            + "b" * 60,
+        ),
+        (
+            "03",
+            "Normal",
+            "decision-service",
+            "Kustomization",
+            "release-decision-service",
+            "current",
+            "normal event",
+        ),
+        (
+            "03",
+            "Warning",
+            "other",
+            "Kustomization",
+            "release-decision-service",
+            "current",
+            "other namespace",
+        ),
+        (
+            "03",
+            "Warning",
+            "decision-service",
+            "HelmRelease",
+            "release-decision-service",
+            "current",
+            "other kind",
+        ),
+        (
+            "03",
+            "Warning",
+            "decision-service",
+            "Kustomization",
+            "healthy",
+            "current",
+            "healthy event",
+        ),
+        (
+            "03",
+            "Warning",
+            "decision-service",
+            "Kustomization",
+            "release-decision-service",
+            "previous",
+            "previous object",
+        ),
+    ]:
+        events.append(
+            {
+                "kind": "Event",
+                "metadata": {"namespace": namespace},
+                "type": event_type,
+                "reason": "HealthCheckFailed",
+                "lastTimestamp": f"2026-12-08T05:00:{timestamp}Z",
+                "involvedObject": {"kind": kind, "name": name, "uid": uid},
+                "message": message,
+            }
+        )
+    for name, items in {"kustomizations": [item, ready], "events": events}.items():
+        (flux / f"{name}.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+    output = _node_script(
+        "_site-node-flux.sh", {**_node_environment(tmp_path), "FAKE_FLUX_DIR": str(flux)}
+    )
+    lines = output.splitlines()
+    assert len(lines) == 2
+    assert lines[0].endswith("message=Reconciliation in progress")
+    assert lines[1].startswith("  event HealthCheckFailed: health check failed after 10m0s:")
+    assert f"[{reference} status: InProgress]" in lines[1]
+    assert all(marker in lines[1] for marker in ("<token>", "<id>", "<ip>", "<data>"))
+    assert all(value not in output for value in ("10.1.2.3", "72f988bf", "eyJ", "b" * 60))
+
+
+@pytest.mark.parametrize("timestamp", ["eventTime", "lastTimestamp", "creationTimestamp", "series"])
+def test_node_flux_limits_output_with_many_warning_events(tmp_path: Path, timestamp: str) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    items = [
+        _flux_object(
+            "Kustomization",
+            "decision-service",
+            f"release-{index}",
+            {"status": "False", "reason": "Progressing", "message": "😀" * 2000},
+        )
+        for index in range(30)
+    ]
+    events = []
+    for item in items:
+        for second, message in [("00Z", "older event"), ("00.500000Z", "😀" * 2000)]:
+            event = {
+                "kind": "Event",
+                "metadata": {"namespace": "decision-service"},
+                "type": "Warning",
+                "reason": "HealthCheckFailed",
+                "message": message,
+                "involvedObject": {"kind": "Kustomization", "name": item["metadata"]["name"]},
+            }
+            value = f"2026-12-08T05:00:{second}"
+            if timestamp == "series":
+                event["series"] = {"lastObservedTime": value}
+                event["eventTime"] = "2026-12-08T04:00:00Z"
+            elif timestamp == "creationTimestamp":
+                event["metadata"]["creationTimestamp"] = value
+            else:
+                event[timestamp] = value
+            events.insert(0, event)
+    for name, entries in {"kustomizations": items, "events": events}.items():
+        (flux / f"{name}.json").write_text(json.dumps({"items": entries}), encoding="utf-8")
+    output = _node_script(
+        "_site-node-flux.sh", {**_node_environment(tmp_path), "FAKE_FLUX_DIR": str(flux)}
+    )
+    lines = output.splitlines()
+    assert 2 <= len(lines) < 60
+    assert len(lines) % 2 == 0
+    assert all(line.startswith("  event HealthCheckFailed: 😀") for line in lines[1::2])
+    assert all(len(line.encode()) <= 600 for line in lines)
+    assert "older event" not in output
+    assert len(output.encode()) <= 3900
+
+
 def _workloads_output(tmp_path: Path, resources: dict[str, list[dict[str, object]]]) -> str:
     directory = tmp_path / "workloads"
     directory.mkdir()
@@ -537,7 +694,7 @@ def test_node_workloads_discovers_namespaces_from_flux_kustomizations(tmp_path: 
     assert "ClusterIssuer/root" in output
     assert "Deployment/telemetry-collector/collector" in output
     assert "Pod/tier-a-tests/test-pod container=test" in output
-    assert "object=Pod/telemetry-collector/collector reason=FailedMount" in output
+    assert "object Pod/telemetry-collector/collector reason=FailedMount" in output
     assert "no-kustomization" not in output
     assert "flux-system" not in output
 
@@ -691,7 +848,7 @@ def test_node_workloads_reports_waiting_containers_and_selected_events(tmp_path:
     )
     assert "container=main kind=main ready=False waiting=" in output
     assert "completed" not in output and "healthy" not in output
-    assert "Warning count=3 object=Pod/decision-service/waiting-pod reason=FailedMount" in output
+    assert "Warning count=3 object Pod/decision-service/waiting-pod reason=FailedMount" in output
     assert output.count("Warning count=3") == 5
     assert "kube-system" not in output and "message content" not in output
     assert output.index("container=main") < output.index("Warning")
@@ -785,6 +942,238 @@ def test_node_workloads_keeps_certificate_reference_and_unknown_state(tmp_path: 
     assert "Certificate/decision-service/decision-service-tls ready=Unknown" in output
     assert "Pod/decision-service/no-status container=trust-bundle kind=init" in output
     assert "waiting=Unknown" in output
+
+
+def test_node_workloads_reports_unbound_claims_with_binding_mode_and_consumers(
+    tmp_path: Path,
+) -> None:
+    claim = {
+        "kind": "PersistentVolumeClaim",
+        "metadata": {"namespace": "decision-service", "name": "ledger-digests"},
+        "spec": {"storageClassName": "local-path"},
+        "status": {"phase": "Pending"},
+    }
+    volume = {"name": "digests", "persistentVolumeClaim": {"claimName": "ledger-digests"}}
+    output = _workloads_output(
+        tmp_path,
+        {
+            "persistentvolumeclaims": [
+                claim,
+                {
+                    **claim,
+                    "metadata": {"namespace": "decision-service", "name": "bound"},
+                    "status": {"phase": "Bound"},
+                },
+                {**claim, "metadata": {"namespace": "excluded", "name": "ledger-digests"}},
+            ],
+            "storageclasses.storage.k8s.io": [
+                {
+                    "kind": "StorageClass",
+                    "metadata": {"name": "local-path"},
+                    "volumeBindingMode": "WaitForFirstConsumer",
+                },
+                {
+                    "kind": "StorageClass",
+                    "metadata": {"name": "other"},
+                    "volumeBindingMode": "Immediate",
+                },
+            ],
+            "pods": [
+                {
+                    "kind": "Pod",
+                    "metadata": {"namespace": ns, "name": name},
+                    "spec": {"volumes": [volume, volume]},
+                }
+                for ns, name in [
+                    ("decision-service", "verifier"),
+                    ("other", "wrong-namespace"),
+                ]
+            ],
+            "cronjobs.batch": [
+                {
+                    "kind": "CronJob",
+                    "metadata": {"namespace": ns, "name": name},
+                    "spec": {
+                        "jobTemplate": {
+                            "spec": {
+                                "template": {
+                                    "spec": {
+                                        "volumes": [volume],
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+                for ns, name in [
+                    ("decision-service", "ledger-verification"),
+                    ("other", "wrong-cronjob"),
+                ]
+            ],
+            "events": [
+                {
+                    "kind": "Event",
+                    "metadata": {"namespace": "decision-service"},
+                    "type": "Warning",
+                    "reason": "FailedMount",
+                }
+            ],
+        },
+    )
+    assert (
+        "PersistentVolumeClaim/decision-service/ledger-digests phase=Pending "
+        "storageClass=local-path volumeBindingMode=WaitForFirstConsumer "
+        "consumers CronJob/decision-service/ledger-verification,"
+        "Pod/decision-service/verifier" in output
+    )
+    assert output.count("Pod/decision-service/verifier") == 1
+    assert "Immediate" not in output and "wrong-" not in output
+    assert "PersistentVolumeClaim/decision-service/bound" not in output
+    assert "excluded" not in output
+    assert output.index("PersistentVolumeClaim") < output.index("Warning")
+
+
+def test_node_workloads_handles_claim_without_class_or_consumers(tmp_path: Path) -> None:
+    output = _workloads_output(
+        tmp_path,
+        {
+            "persistentvolumeclaims": [
+                {
+                    "kind": "PersistentVolumeClaim",
+                    "metadata": {"namespace": "decision-service", "name": "unassigned"},
+                }
+            ]
+        },
+    )
+    assert "phase=Unknown storageClass=<none> volumeBindingMode=Unknown consumers <none>" in output
+
+
+def test_node_workloads_bound_claim_prints_nothing(tmp_path: Path) -> None:
+    assert (
+        _workloads_output(
+            tmp_path,
+            {
+                "persistentvolumeclaims": [
+                    {
+                        "kind": "PersistentVolumeClaim",
+                        "metadata": {"namespace": "decision-service", "name": "bound"},
+                        "status": {"phase": "Bound"},
+                    }
+                ]
+            },
+        )
+        == ""
+    )
+
+
+@pytest.mark.parametrize(
+    ("resource", "kind"),
+    [("persistentvolumeclaims", "PersistentVolumeClaim"), ("jobs.batch", "Job")],
+)
+def test_node_workloads_limits_many_claims_and_jobs(
+    tmp_path: Path, resource: str, kind: str
+) -> None:
+    output = _workloads_output(
+        tmp_path,
+        {
+            resource: [
+                {
+                    "kind": kind,
+                    "metadata": {"namespace": "decision-service", "name": f"pending-{i}"},
+                }
+                for i in range(100)
+            ],
+            "events": [
+                {
+                    "kind": "Event",
+                    "metadata": {"namespace": "decision-service"},
+                    "type": "Warning",
+                    "reason": "FailedCreate",
+                }
+            ],
+        },
+    )
+    assert output.startswith(f"{kind}/decision-service/pending-0")
+    assert 1 < len(output.splitlines()) < 100
+    assert "Warning" not in output
+    assert len(output.encode()) <= 3900
+
+
+def test_node_workloads_event_objects_remain_readable_and_masked(tmp_path: Path) -> None:
+    reference = "PersistentVolumeClaim/decision-service/ledger-digests"
+    unsafe = ["eyJ" + "a" * 50, "72f988bf-86f1-41af-91ab-2d7cd011db47", "10.1.2.3", "b" * 60]
+    output = _workloads_output(
+        tmp_path,
+        {
+            "events": [
+                {
+                    "kind": "Event",
+                    "metadata": {"namespace": "decision-service"},
+                    "type": "Warning",
+                    "reason": "FailedMount",
+                    "involvedObject": {"kind": "PersistentVolumeClaim", "name": name},
+                }
+                for name in ["ledger-digests", *unsafe]
+            ]
+        },
+    )
+    assert f"Warning count=1 object {reference} reason=FailedMount" in output
+    assert all(value not in output for value in unsafe)
+    assert all(marker in output for marker in ("<token>", "<id>", "<ip>", "<data>"))
+
+
+def test_node_workloads_reports_running_and_failed_jobs_but_not_completed_jobs(
+    tmp_path: Path,
+) -> None:
+    output = _workloads_output(
+        tmp_path,
+        {
+            "jobs.batch": [
+                {
+                    "kind": "Job",
+                    "metadata": {"namespace": namespace, "name": name},
+                    "status": status,
+                }
+                for namespace, name, status in [
+                    ("decision-service", "running", {"active": 1}),
+                    (
+                        "cert-manager",
+                        "failed",
+                        {
+                            "failed": 3,
+                            "conditions": [
+                                {
+                                    "type": "Failed",
+                                    "status": "True",
+                                    "reason": "BackoffLimitExceeded",
+                                }
+                            ],
+                        },
+                    ),
+                    (
+                        "decision-service",
+                        "complete",
+                        {
+                            "conditions": [{"type": "Complete", "status": "True"}],
+                        },
+                    ),
+                    (
+                        "decision-service",
+                        "not-complete",
+                        {
+                            "conditions": [{"type": "Complete", "status": "False"}],
+                        },
+                    ),
+                    ("excluded", "other-job", {"active": 1}),
+                ]
+            ]
+        },
+    )
+    assert "Job/decision-service/running active=1 failed=0 reason=" in output
+    assert "Job/cert-manager/failed active=0 failed=3 reason=BackoffLimitExceeded" in output
+    assert "Job/decision-service/not-complete active=0 failed=0 reason=" in output
+    assert "Job/decision-service/complete " not in output
+    assert "other-job" not in output
 
 
 def test_node_flux_preserves_only_safe_object_references(tmp_path: Path) -> None:
