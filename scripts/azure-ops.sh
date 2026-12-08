@@ -122,7 +122,7 @@ EOF
           | ((.properties.statusMessage | objects | .error) // {})
           | (.message, (.details[]? | .message, (.details[]? | .message)))]
           | map(select(type == "string" and length > 0)) | unique | .[0:30][]' |
-        sed -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g; s/^/- /'
+        sed -u -E 's/[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}/<id>/g; s/^/- /'
     done
     ;;
 

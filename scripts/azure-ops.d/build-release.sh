@@ -56,8 +56,8 @@ run_guest() {
 # Prints the last lines of a guest script's output, shortened and without anything that looks
 # like a token; the output of the command is sanitised as a whole.
 redacted_tail() {
-  tail -n 5 | cut -c1-240 |
-    sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g; s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g'
+  tail -n 5 | stdbuf -oL cut -c1-240 |
+    sed -u -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g; s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g'
 }
 
 # Prints the standard output of a guest script. A response without the expected shape, or

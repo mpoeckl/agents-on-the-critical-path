@@ -169,6 +169,32 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
     assert_private(result)
 
 
+def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    fake = Path(env["CP_COMMAND_DIR"])
+    (fake / "site-up.sh").write_text(
+        f'source "{COMMANDS / "lib.sh"}"\n'
+        '{ echo "deployment phase 11111111-2222-3333-4444-555555555555"; '
+        "sleep 300; } | cp_sanitise\n"
+    )
+    (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
+    wrapper = Path(env["PATH"].split(":")[0]) / "timeout"
+    wrapper.write_text('#!/bin/bash\nshift 2\nexec /usr/bin/timeout --kill-after=1 1 "$@"\n')
+    wrapper.chmod(0o755)
+
+    result = run("tier-a-run", env)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "deployment phase <id>" in result.stdout
+    assert "| site-up | failed |" in result.stdout
+    assert "| tier-a-test | skipped |" in result.stdout
+    assert "| site-down | passed |" in result.stdout
+    assert (state / "down").exists()
+    assert_private(result)
+
+
 def test_tier_a_run_removes_run_after_term(commands: tuple[dict[str, str], Path]) -> None:
     env, state = commands
     ready = state / "ready-pipe"

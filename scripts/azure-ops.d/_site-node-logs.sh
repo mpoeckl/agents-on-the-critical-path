@@ -16,12 +16,12 @@ for namespace in $(k3s kubectl get namespaces -o jsonpath='{.items[*].metadata.n
 done
 namespaces="$namespaces $extension_namespaces"
 mask() {
-  sed -E \
+  sed -u -E \
     -e 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}/<token>/g' \
     -e 's/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/<id>/g' \
     -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' \
     -e 's/[A-Za-z0-9+\/=_-]{48,}/<data>/g' |
-    cut -c1-160
+    stdbuf -oL cut -c1-160
 }
 # The job's own log lines are content-free status lines, so every line is shown, not only
 # error lines; a job whose pods were removed (for example after its deadline) has no pod.
@@ -42,7 +42,7 @@ k3s kubectl get jobs -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}
     fi
     printf '%s %s (%s):\n' "$namespace" "$job" "$phase"
     k3s kubectl logs -n "$namespace" "$pod" --tail=40 </dev/null 2>/dev/null |
-      grep -v '^[[:space:]]*$' | tail -n 3 | mask | sed 's/^/  /'
+      grep -v '^[[:space:]]*$' | tail -n 3 | mask | sed -u 's/^/  /'
   done
 # The template variable is for kubectl, not for the shell.
 # shellcheck disable=SC2016
@@ -63,7 +63,7 @@ for namespace in $namespaces; do
     printf '%s %s:\n' "$namespace" "$container"
     k3s kubectl logs -n "$namespace" "$pod" -c "$container" "${previous[@]}" --tail=400 2>/dev/null |
       grep -iE 'error|fail|fatal|denied|unauthori|forbidden|timeout|refused|unable|cannot' |
-      tail -n 2 | mask | sed 's/^/  /'
+      tail -n 2 | mask | sed -u 's/^/  /'
   done < <(containers "$namespace")
 done
 [ "$shown" -gt 0 ] || echo 'no container is failing'

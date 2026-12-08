@@ -73,10 +73,10 @@ cp_provisioning_stop() {
 # Prints the allowlisted provisioning lines of a text log. The stream prefixes each line with a
 # time stamp and may add the stream name and a log tag; everything else is dropped.
 cp_provisioning_lines() {
-  tr -d '\r' | sed -E \
+  stdbuf -oL tr -d '\r' | sed -u -E \
     -e 's/^[[(]?[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9:.,]+(Z|[+-][0-9]{2}:?[0-9]{2})?[])]?[[:space:]]+//' \
     -e 's/^(stdout|stderr)[[:space:]]+//' -e 's/^[FP][[:space:]]+//' -e 's/[[:space:]]+$//' |
-    grep -E "$CP_PROVISIONING_LINE" || true
+    grep --line-buffered -E "$CP_PROVISIONING_LINE" || true
 }
 
 # Prints the platform events of one execution from the platform workspace, one tab-separated

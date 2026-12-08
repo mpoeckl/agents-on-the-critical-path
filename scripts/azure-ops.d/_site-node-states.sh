@@ -11,11 +11,11 @@ namespaces="$(k3s kubectl get namespaces -o jsonpath='{.items[*].metadata.name}'
 [ -n "$namespaces" ] ||
   namespaces='flux-system kube-system azure-arc gatekeeper-system calico-system tigera-operator'
 mask() {
-  sed -E \
+  sed -u -E \
     -e 's/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/<id>/g' \
     -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' \
     -e 's/-[a-z0-9]{8,10}-[a-z0-9]{5}( |$)/-<pod>\1/g' |
-    cut -c1-160
+    stdbuf -oL cut -c1-160
 }
 echo 'containers not ready or restarted:'
 for namespace in $namespaces; do
@@ -36,11 +36,11 @@ k3s kubectl get events -A --field-selector type=Warning,reason=FailedScheduling 
   -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.involvedObject.name}{" "}{.message}{"\n"}{end}' 2>/dev/null |
   mask | awk '!seen[$0]++' | tail -n 4
 echo 'node allocation (resource, requests, limits):'
-k3s kubectl describe nodes 2>/dev/null | sed -n '/^Allocated resources:/,/^Events:/p' |
-  grep -E '^[[:space:]]+(cpu|memory)[[:space:]]' | sed -E 's/[[:space:]]+/ /g' | mask | head -n 4
+k3s kubectl describe nodes 2>/dev/null | sed -u -n '/^Allocated resources:/,/^Events:/p' |
+  grep -E '^[[:space:]]+(cpu|memory)[[:space:]]' | sed -u -E 's/[[:space:]]+/ /g' | mask | head -n 4
 echo 'jobs not succeeded (namespace, job, active, failed, reason):'
 k3s kubectl get jobs -A -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{" active="}{.status.active}{" succeeded="}{.status.succeeded}{" failed="}{.status.failed}{" reason="}{.status.conditions[?(@.type=="Failed")].reason}{"\n"}{end}' 2>/dev/null |
-  grep -Ev ' succeeded=[1-9]' | sed -E 's/ succeeded=//' | mask | head -n 8
+  grep -Ev ' succeeded=[1-9]' | sed -u -E 's/ succeeded=//' | mask | head -n 8
 echo 'warning events (count, namespace, object, reason):'
 k3s kubectl get events -A --field-selector type=Warning \
   -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.involvedObject.kind}{"/"}{.involvedObject.name}{" "}{.reason}{"\n"}{end}' 2>/dev/null |

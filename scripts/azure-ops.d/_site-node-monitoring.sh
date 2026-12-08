@@ -13,11 +13,11 @@
 # is limited.
 set -u
 mask() {
-  sed -E \
+  sed -u -E \
     -e 's/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/<id>/g' \
     -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' \
     -e 's/-[a-z0-9]{8,10}-[a-z0-9]{5}( |$)/-<pod>\1/g' |
-    cut -c1-160
+    stdbuf -oL cut -c1-160
 }
 echo 'monitoring agent workloads (namespace, kind/name, desired, ready):'
 {
@@ -53,7 +53,7 @@ echo 'monitoring agent termination messages (count, container, message):'
 k3s kubectl get pods -n kube-system \
   -o jsonpath='{range .items[*]}{range .status.containerStatuses[*]}{.image}{"\t"}{.name}{"\t"}{.lastState.terminated.message}{"\n"}{end}{end}' 2>/dev/null |
   awk -F '\t' '$1 ~ /containerinsights|ciprod/ && $3 != "" { gsub(/[\r\n]+/, " ", $3); print $2, $3 }' |
-  sed -E -e 's/[A-Za-z0-9+\/=_-]{32,}/<value>/g' | mask | sort | uniq -c | head -n 4
+  sed -u -E -e 's/[A-Za-z0-9+\/=_-]{32,}/<value>/g' | mask | sort | uniq -c | head -n 4
 echo 'node usage (cpu, cpu percent, memory, memory percent):'
 k3s kubectl top node --no-headers 2>/dev/null | awk '{ print $2, $3, $4, $5 }' | head -n 3
 echo 'pods with the highest CPU use (namespace, pod, cpu, memory):'
@@ -62,7 +62,7 @@ echo 'monitoring agent probe messages (count, message):'
 k3s kubectl get events -n kube-system --field-selector type=Warning,reason=Unhealthy \
   -o jsonpath='{range .items[*]}{.involvedObject.name}{" "}{.message}{"\n"}{end}' 2>/dev/null |
   awk '$1 ~ /^ama-/ { $1 = ""; sub(/^ /, ""); print }' |
-  sed -E -e 's/[A-Za-z0-9+\/=_-]{32,}/<value>/g' | mask | sort | uniq -c | sort -rn | head -n 4
+  sed -u -E -e 's/[A-Za-z0-9+\/=_-]{32,}/<value>/g' | mask | sort | uniq -c | sort -rn | head -n 4
 echo 'Helm releases (namespace, release, newest revision, status, minutes since):'
 now="$(date -u +%s)"
 k3s kubectl get secrets -A -l owner=helm \
