@@ -1,5 +1,6 @@
 """Exercise hello-explorer intake, evidence and decision boundaries under section 15.7."""
 
+import gc
 import importlib.util
 import json
 import shutil
@@ -959,6 +960,8 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
 
         clock = SystemClock()
         connection = unit_sql_connections["decision-service"]()
+        gc_was_enabled = gc.isenabled()
+        gc.disable()
         phase = "approval"
         failure: Exception | None = None
         try:
@@ -1036,11 +1039,16 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
                 == 1
             )
             assert_connection_idle(connection, phase)
+            phase = "after-collection"
+            gc.collect()
+            assert_connection_idle(connection, phase)
         except Exception as error:
             failure = error
             error.add_note(describe_connection(connection, phase))
             raise
         finally:
+            if gc_was_enabled:
+                gc.enable()
             try:
                 connection.close()
             except Exception as error:

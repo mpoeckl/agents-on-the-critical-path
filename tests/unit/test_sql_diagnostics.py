@@ -60,6 +60,19 @@ def test_idle_checkpoint_refuses_a_retained_operation() -> None:
     assert_connection_idle(connection, "approval")
 
 
+def test_idle_checkpoint_refuses_an_active_cursor_when_busy_is_false() -> None:
+    cursor = SimpleNamespace(
+        closed=False,
+        _executing=False,
+        last_executed_stmt="",
+        _query_slot=SimpleNamespace(active=object()),
+    )
+    connection = SimpleNamespace(_query_state=SimpleNamespace(busy=False), _cursors=[cursor])
+
+    with pytest.raises(AssertionError, match='"phase": "recheck"'):
+        assert_connection_idle(connection, "recheck")
+
+
 def test_snapshot_tolerates_unavailable_driver_details() -> None:
     assert json.loads(describe_connection(object(), "readback")) == {
         "phase": "readback",
@@ -74,6 +87,14 @@ def test_snapshot_tolerates_unavailable_driver_details() -> None:
         SimpleNamespace(_query_state=SimpleNamespace(), _cursors=[]),
         SimpleNamespace(_query_state=SimpleNamespace(busy=None), _cursors=[]),
         SimpleNamespace(_query_state=SimpleNamespace(busy=False), _cursors=[object()]),
+        SimpleNamespace(
+            _query_state=SimpleNamespace(busy=False),
+            _cursors=[
+                SimpleNamespace(
+                    closed=False, _executing=False, last_executed_stmt="", _query_slot=object()
+                )
+            ],
+        ),
     ],
 )
 def test_idle_checkpoint_rejects_missing_driver_state(connection: object) -> None:
