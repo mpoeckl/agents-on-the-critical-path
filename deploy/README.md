@@ -51,6 +51,16 @@ gateway tenant and client IDs, HTTPS proxy and proxy bypass list. The
 `SITE_SQL_ENDPOINT` is used by the site when it supplies the connection
 strings, not expanded into these manifests.
 
+## Storage claim binding
+
+A claim used only by a scheduled job stays pending on storage classes that
+bind on first use, leaving a release whose objects Flux waits for non-compliant
+until the first schedule. A release therefore gives every claim a consumer at
+deployment. For the ledger digest claim, the `ledger-digests-binding` Job
+mounts the claim and checks its directory.
+
+## Unit configuration
+
 The site supplies `registry-pull` and a `database` Secret in each HTTP unit
 namespace, and `registry-pull` in `local-data` and the evaluation namespace.
 The `database` key `connection-string` holds the entire connection

@@ -67,7 +67,7 @@ The shared layers use only capabilities that are generally available on AKS on A
 | Foundry Local | Inference generally available; agent features and portal integration in preview | Not a target | Model-serving overlay only; preview features not used |
 | GPU node pools | Generally available for Linux; some GPU models in preview | GPU node in the `gpu` profile | Model-serving overlay only; a GPU model in preview needs the vLLM fallback |
 
-At the first deployment of a site, both adapters create the workload release configurations suspended, wait until the platform configuration is compliant and only then resume them, so that no workload runs before the admission policies and network policies of its namespace exist ([supply chain](09-security.md#97-supply-chain)).
+At the first deployment of a site, both adapters create the workload release configurations suspended, wait until the platform configuration is compliant and only then resume them, so that no workload runs before the admission policies and network policies of its namespace exist ([supply chain](09-security.md#97-supply-chain)). Every storage claim of a release has a [consumer at deployment](../deploy/README.md#storage-claim-binding).
 
 Both adapters are validated as decided in [ADR-0016](adr/ADR-0016-site-adapters.md), at the cadences of [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers).
 
