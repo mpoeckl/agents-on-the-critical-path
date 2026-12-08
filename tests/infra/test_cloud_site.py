@@ -1361,6 +1361,62 @@ def test_site_up_does_not_resume_releases_when_platform_wait_fails(
     assert ":true:" in release_parameters[0]
 
 
+@pytest.mark.parametrize("final_state", ["succeeded", "not-found", "deletingresources"])
+def test_site_removal_waits_for_a_terminal_stack(tmp_path: Path, final_state: str) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+source "$1"
+SITE_STACK=cp-site-r1a2b3c
+RG_SITE=rg-site
+cp_deadline 1
+cp_stack_state() {
+  if [ ! -f "$2/polled" ]; then
+    touch "$2/polled"
+    echo deletingresources
+  else
+    echo "$FINAL_STATE"
+  fi
+}
+RG_SITE="$STATE_DIR"
+site_stack_configured() { echo false; }
+site_remove_cluster() { echo cluster-removed; }
+cp_stack_down() { echo stack-removed; }
+site_tagged_resources() { echo verified >&2; }
+cp_keep_signed_in() { :; }
+if [ "$FINAL_STATE" = deletingresources ]; then CP_DEADLINE="$SECONDS"; fi
+site_remove_run
+""",
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_site.sh"),
+        ],
+        env={
+            **os.environ,
+            "STATE_DIR": str(tmp_path),
+            "FINAL_STATE": final_state,
+            "CP_WAIT_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert "Waiting for site stack operation in state deletingresources." in result.stdout
+    if final_state == "deletingresources":
+        assert result.returncode == 1
+        assert "Site removal failed while waiting for site stack state deletingresources." in (
+            result.stdout
+        )
+        assert "removed" not in result.stdout
+        assert "verified" not in result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "cluster-removed\nstack-removed" in result.stdout
+        assert "verified" in result.stderr
+
+
 def test_site_down_orders_configuration_cluster_and_stack_cleanup(
     fake_az: tuple[dict[str, str], Path],
 ) -> None:
@@ -1549,11 +1605,16 @@ az() {
     *) echo unexpected; return 1 ;;
   esac
 }
-cp_wait() { echo "wait:$1"; "$3"; }
-site_stack_not_deploying() { echo waited > "$AZ_STATE_FILE"; }
-site_load_stack_settings() { test -f "$AZ_STATE_FILE"; }
+cp_stack_state() {
+  if [ -f "$AZ_STATE_FILE" ]; then echo succeeded
+  else touch "$AZ_STATE_FILE"; echo deploying; fi
+}
+site_load_stack_settings() { :; }
 cp_stack_output() { echo false; }
-site_remove_run() { echo "removed:$CP_RUN_ID"; }
+site_remove_cluster() { :; }
+cp_stack_down() { echo "removed:$CP_RUN_ID"; }
+site_tagged_resources() { :; }
+cp_deadline 1
 site_sweep false r111111
 """,
         ],
@@ -1564,7 +1625,7 @@ site_sweep false r111111
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "wait:site stack deployment" in result.stdout
+    assert "Waiting for site stack operation in state deploying." in result.stdout
     assert "removed:r111111" in result.stdout
     assert "selected run" in result.stdout
     assert "r222222" not in result.stdout
