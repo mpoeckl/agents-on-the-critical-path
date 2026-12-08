@@ -4,6 +4,7 @@ import json
 import logging
 import math
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -182,12 +183,14 @@ def process_next_entry(
             latest[candidate_definition.workflow] = candidate_definition
     candidate_validator = _validator(contracts_directory)
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
         message_types = {
             item.trigger
             for item in latest.values()
             if switches.get(
-                connection.cursor(), _current_type(decision_types, item.decision_type)
+                cursor_stack.enter_context(closing(connection.cursor())),
+                _current_type(decision_types, item.decision_type),
             ).intake
         }
         message_types.add("connector-change")
@@ -220,7 +223,7 @@ def process_next_entry(
                 else:
                     registration.report_object_changes({object_id: version})
                     outcome = "reported"
-                cursor = connection.cursor()
+                cursor = cursor_stack.enter_context(closing(connection.cursor()))
                 writer.append(
                     cursor,
                     AuditRecord(
@@ -241,7 +244,9 @@ def process_next_entry(
             if definition is None:
                 raise ContentFreeError("validation-unavailable")
             decision_type = _current_type(decision_types, definition.decision_type)
-            state = switches.get(connection.cursor(), decision_type)
+            state = switches.get(
+                cursor_stack.enter_context(closing(connection.cursor())), decision_type
+            )
             connection.rollback()
             if not state.intake:
                 inbox.release(connection, entry, holder=holder)
@@ -249,7 +254,7 @@ def process_next_entry(
 
             message = entry.message
             if not candidate_validator.is_valid(message.get("data")):
-                cursor = connection.cursor()
+                cursor = cursor_stack.enter_context(closing(connection.cursor()))
                 _audit(cursor, writer, entry, definition)
                 inbox.complete(cursor, entry, status="rejected", now=clock.now())
                 connection.commit()
@@ -265,7 +270,7 @@ def process_next_entry(
                 validated, result = False, "invalid-message"
             else:
                 validated, result = _validation_result(answer, subjects)
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             state = switches.get(cursor, decision_type, lock=True)
             if not state.intake:
                 connection.rollback()
@@ -368,6 +373,7 @@ def process_next_entry(
                 connection, entry, writer=writer, unit="workflow-host", now=clock.now()
             )
     finally:
+        cursor_stack.close()
         connection.close()
 
     if opened and case_id is not None:
@@ -417,7 +423,8 @@ def resume_unfinished(
     )
     connection = connection_factory()
     try:
-        rows = connection.cursor().execute("SELECT r.run_id" + eligible, cutoff).fetchall()
+        with closing(connection.cursor()) as cursor:
+            rows = cursor.execute("SELECT r.run_id" + eligible, cutoff).fetchall()
     finally:
         connection.close()
 
@@ -431,17 +438,14 @@ def resume_unfinished(
             connection = connection_factory()
             try:
                 # The worker may have finished or saved a newer checkpoint since the scan.
-                current = (
-                    connection.cursor()
-                    .execute(
+                with closing(connection.cursor()) as cursor:
+                    current = cursor.execute(
                         "SELECT r.case_id, wc.workflow, wc.subjects"
                         + eligible
                         + " AND r.run_id = ?",
                         utc_timestamp(clock.now() - timedelta(seconds=resume_after_seconds)),
                         run_id,
-                    )
-                    .fetchone()
-                )
+                    ).fetchone()
             finally:
                 connection.close()
             if current is None:
