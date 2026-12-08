@@ -148,6 +148,7 @@ def test_tier_a_run_orders_steps_and_always_removes_run(
         (fake / f"{step}.sh").write_text(
             f"""#!/usr/bin/env bash
 echo "{step}:$1" >> "$STATE/order"
+echo "${{CP_SITE_REMOVE_ON_FAILURE:-unset}}" > "$STATE/{step}.cleanup"
 echo "result $1 11111111-2222-3333-4444-555555555555"
 [ "${{FAIL_STEP:-}}" != "{step}" ]
 """
@@ -162,6 +163,10 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
     if failure == "site-down":
         expected.append("site-down")
     assert order == expected
+    for step in set(expected):
+        assert (state / f"{step}.cleanup").read_text().strip() == (
+            "false" if step == "site-up" else "unset"
+        )
     runs = {line.split(":")[1] for line in (state / "order").read_text().splitlines()}
     assert len(runs) == 1
     assert "| Step | Result | Minutes |" in result.stdout
@@ -178,6 +183,8 @@ def test_tier_a_run_budgets_keep_the_removal_reserve(
     main = script.split("main() {", 1)[1].split("\nexec > ", 1)[0]
     harness = f"""
 source "{COMMANDS / "lib.sh"}"
+unset SECONDS
+SECONDS=0
 main() {{{main}
 run_step() {{
   echo "$1:$2"

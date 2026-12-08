@@ -1228,11 +1228,16 @@ def test_site_up_leaves_out_custom_data_for_existing_nodes(
     assert json.loads(copy.read_text(encoding="utf-8")) == []
 
 
-def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
+@pytest.mark.parametrize("remove_on_failure", [None, "false"])
+def test_site_up_requires_release_summary_and_reports_failed_creation(
     fake_az: tuple[dict[str, str], Path],
     tmp_path: Path,
+    remove_on_failure: str | None,
 ) -> None:
     env, log = fake_az
+    env.pop("CP_SITE_REMOVE_ON_FAILURE", None)
+    if remove_on_failure is not None:
+        env["CP_SITE_REMOVE_ON_FAILURE"] = remove_on_failure
     missing_summary = run_command(UP, env, RUN, "abcdef0-1")
     assert missing_summary.returncode == 1
     assert "Required release platform outputs are missing." in (
@@ -1244,7 +1249,7 @@ def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
     failed = run_command(UP, env, RUN)
     assert failed.returncode == 1
     commands = log.read_text(encoding="utf-8")
-    assert "stack group delete" in commands
+    assert ("stack group delete" in commands) == (remove_on_failure is None)
     assert "Failed phase: deploy site resources (phase one)" in failed.stdout
 
     release_stub = tmp_path / "release-summary.sh"
@@ -1359,6 +1364,71 @@ def test_site_up_does_not_resume_releases_when_platform_wait_fails(
     ]
     assert len(release_parameters) == 1
     assert ":true:" in release_parameters[0]
+
+
+@pytest.mark.parametrize("final_state", ["succeeded", "not-found", "deletingresources"])
+def test_site_removal_waits_for_a_terminal_stack(tmp_path: Path, final_state: str) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+source "$1"
+SITE_STACK=cp-site-r1a2b3c
+RG_SITE="$STATE_DIR"
+cp_deadline 1
+cp_stack_state() {
+  local polls=0
+  [ ! -f "$2/polled" ] || read -r polls < "$2/polled"
+  echo "$((polls + 1))" > "$2/polled"
+  if [ "$polls" -lt 2 ]; then
+    echo deletingresources
+  else
+    echo "$FINAL_STATE"
+  fi
+}
+site_stack_configured() {
+  if [ "$FINAL_STATE" = not-found ]; then echo false; else echo true; fi
+}
+site_build_parameters() { :; }
+cp_stack_up() {
+  [ "$(cat "$RG_SITE/polled")" -ge 3 ] || return 1
+  echo configuration-removed
+}
+site_remove_cluster() { echo cluster-removed; }
+cp_stack_down() { echo stack-removed; }
+site_tagged_resources() { echo verified >&2; }
+cp_keep_signed_in() { :; }
+if [ "$FINAL_STATE" = deletingresources ]; then SECONDS=1; CP_DEADLINE=1; fi
+site_remove_run
+""",
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_site.sh"),
+        ],
+        env={
+            **os.environ,
+            "STATE_DIR": str(tmp_path),
+            "FINAL_STATE": final_state,
+            "CP_WAIT_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert "Waiting for site stack operation in state deletingresources." in result.stdout
+    if final_state == "deletingresources":
+        assert result.returncode == 1
+        assert "Site removal failed while waiting for site stack state deletingresources." in (
+            result.stdout
+        )
+        assert "removed" not in result.stdout
+        assert "verified" not in result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "cluster-removed\nstack-removed" in result.stdout
+        assert ("configuration-removed" in result.stdout) == (final_state == "succeeded")
+        assert "verified" in result.stderr
 
 
 def test_site_down_orders_configuration_cluster_and_stack_cleanup(
@@ -1549,11 +1619,15 @@ az() {
     *) echo unexpected; return 1 ;;
   esac
 }
-cp_wait() { echo "wait:$1"; "$3"; }
-site_stack_not_deploying() { echo waited > "$AZ_STATE_FILE"; }
-site_load_stack_settings() { test -f "$AZ_STATE_FILE"; }
+cp_stack_state() {
+  if [ -f "$AZ_STATE_FILE" ]; then echo succeeded
+  else touch "$AZ_STATE_FILE"; echo deploying; fi
+}
+site_load_stack_settings() { :; }
 cp_stack_output() { echo false; }
-site_remove_run() { echo "removed:$CP_RUN_ID"; }
+site_remove_cluster() { :; }
+cp_stack_down() { echo "removed:$CP_RUN_ID"; }
+site_tagged_resources() { :; }
 site_sweep false r111111
 """,
         ],
@@ -1564,7 +1638,7 @@ site_sweep false r111111
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "wait:site stack deployment" in result.stdout
+    assert "Waiting for site stack operation in state deploying." in result.stdout
     assert "removed:r111111" in result.stdout
     assert "selected run" in result.stdout
     assert "r222222" not in result.stdout

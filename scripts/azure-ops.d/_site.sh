@@ -708,7 +708,20 @@ site_tagged_resources() {
 }
 
 site_remove_run() {
-  local configured parameters release_json issuer leftovers row
+  local configured parameters release_json issuer leftovers row state
+  SITE_PHASE="wait for site stack operation"
+  state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
+  case "$state" in
+    succeeded|failed|canceled|not-found) ;;
+    *)
+      echo "Waiting for site stack operation in state $state."
+      if ! cp_wait "site stack operation ($state)" 10800 site_stack_terminal; then
+        state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
+        echo "Site removal failed while waiting for site stack state $state."
+        return 1
+      fi
+      ;;
+  esac
   SITE_PHASE="remove cluster configuration"
   configured="$(site_stack_configured)"
   if [ "$configured" = "true" ]; then
@@ -757,9 +770,13 @@ site_sweep() {
     [ -n "$run" ] || continue
     CP_RUN_ID="$run"
     SITE_STACK="cp-site-$run"
-    if [ "$state" = "deploying" ]; then
-      cp_wait "site stack deployment" 10800 site_stack_not_deploying || return 1
-    fi
+    case "$state" in
+      succeeded|failed|canceled|not-found) ;;
+      *)
+        echo "Waiting for site stack operation in state $state."
+        cp_wait "site stack operation ($state)" 10800 site_stack_terminal || return 1
+        ;;
+    esac
     site_load_stack_settings || return 1
     local configured prior_created_at="${CP_CREATED_AT:-}"
     configured="$(site_stack_configured)"
@@ -794,10 +811,13 @@ site_sweep() {
   printf '%s' "$rows" | cp_table "Run" "Reason" "Result"
 }
 
-site_stack_not_deploying() {
+site_stack_terminal() {
   local state
   state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
-  [ "$state" != "deploying" ]
+  case "$state" in
+    succeeded|failed|canceled|not-found) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 site_on_exit() {
@@ -807,7 +827,9 @@ site_on_exit() {
     # shellcheck disable=SC2034
     CP_DEADLINE=$((SECONDS + 1800))
     site_report_failure || true
-    site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
+    if [ "${CP_SITE_REMOVE_ON_FAILURE:-true}" != false ]; then
+      site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
+    fi
   fi
 }
 
