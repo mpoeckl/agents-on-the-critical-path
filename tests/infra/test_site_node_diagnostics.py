@@ -10,10 +10,17 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 COMMANDS = ROOT / "scripts/azure-ops.d"
 FAKE_K3S = r"""#!/usr/bin/env bash
 args="$*"
+if [ -n "${FAKE_WORKLOADS_DIR:-}" ] && [[ "$args" == *" -A -o json" ]]; then
+  set -- $args
+  cat "$FAKE_WORKLOADS_DIR/$3.json" 2>/dev/null || exit 1
+  exit
+fi
 case "$args" in
   *"get namespaces"*)
     printf '%s' "${FAKE_NAMESPACES:-}" ;;
@@ -460,6 +467,245 @@ def test_node_flux_reports_when_every_object_is_ready(tmp_path: Path) -> None:
     assert output.strip() == "every Flux object is ready"
 
 
+def _workloads_output(tmp_path: Path, resources: dict[str, list[dict[str, object]]]) -> str:
+    directory = tmp_path / "workloads"
+    directory.mkdir()
+    for resource, items in resources.items():
+        (directory / f"{resource}.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+    return _node_script(
+        "_site-node-workloads.sh",
+        {**_node_environment(tmp_path), "FAKE_WORKLOADS_DIR": str(directory)},
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "resource", "namespace"),
+    [
+        ("Certificate", "certificates", "decision-service"),
+        ("CertificateRequest", "certificaterequests", "decision-service"),
+        ("Issuer", "issuers", "cert-manager"),
+        ("ClusterIssuer", "clusterissuers", ""),
+    ],
+)
+def test_node_workloads_reports_certificate_failures(
+    tmp_path: Path, kind: str, resource: str, namespace: str
+) -> None:
+    item = _flux_object(
+        kind,
+        namespace,
+        "local-ca",
+        {
+            "status": "False",
+            "reason": "Pending",
+            "message": "issuer unavailable 10.1.2.3 72f988bf-86f1-41af-91ab-2d7cd011db47 "
+            + "eyJ"
+            + "a" * 50
+            + " "
+            + "b" * 60
+            + " more" * 100,
+        },
+    )
+    item["status"] = {
+        **item["status"],
+        "conditions": [
+            *item["status"]["conditions"],
+            {"type": "Issuing", "status": "True", "reason": "DoesNotExist"},
+        ],
+        "failedIssuanceAttempts": 2,
+        "lastFailureTime": "2026-12-08T05:00:00Z",
+    }
+    ready = _flux_object(kind, namespace, "healthy", {"status": "True"})
+    output = _workloads_output(tmp_path, {f"{resource}.cert-manager.io": [ready, item]})
+    assert f"{kind}/" in output and "local-ca ready=False reason=Pending" in output
+    assert all(marker in output for marker in ("<ip>", "<id>", "<token>", "<data>"))
+    assert "10.1.2.3" not in output and "72f988bf" not in output
+    assert "healthy" not in output
+    assert len(output.splitlines()) == 1
+    assert len(output.encode()) < 650
+    if kind == "Certificate":
+        assert "issuing=DoesNotExist failedIssuanceAttempts=2" in output
+        assert "lastFailureTime=2026-12-08T05:00:00Z" in output
+
+
+@pytest.mark.parametrize(
+    ("kind", "resource"), [("Deployment", "deployments"), ("StatefulSet", "statefulsets")]
+)
+def test_node_workloads_reports_lagging_rollouts(tmp_path: Path, kind: str, resource: str) -> None:
+    def workload(name: str, updated: int, ready: int, available: int) -> dict[str, object]:
+        return {
+            "kind": kind,
+            "metadata": {"namespace": "decision-service", "name": name, "generation": 4},
+            "spec": {"replicas": 2},
+            "status": {
+                "updatedReplicas": updated,
+                "readyReplicas": ready,
+                "availableReplicas": available,
+                "observedGeneration": 3,
+                "conditions": [{"type": "Progressing", "reason": "ReplicaSetUpdated"}],
+            },
+        }
+
+    output = _workloads_output(
+        tmp_path,
+        {
+            f"{resource}.apps": [
+                workload("healthy", 2, 2, 2),
+                workload("update-lags", 1, 2, 2),
+                workload("ready-lags", 2, 1, 2),
+                workload("available-lags", 2, 2, 1),
+            ]
+        },
+    )
+    assert "healthy" not in output
+    assert "update-lags desired=2 updated=1 ready=2 available=2" in output
+    assert "ready-lags desired=2 updated=2 ready=1 available=2" in output
+    assert "available-lags desired=2 updated=2 ready=2 available=1" in output
+    assert output.count("observedGeneration=3 generation=4 progressing=ReplicaSetUpdated") == 3
+
+
+def test_node_workloads_reports_waiting_containers_and_selected_events(tmp_path: Path) -> None:
+    pod = {
+        "kind": "Pod",
+        "metadata": {"namespace": "decision-service", "name": "waiting-pod"},
+        "status": {
+            "initContainerStatuses": [
+                {
+                    "name": "trust-bundle",
+                    "ready": False,
+                    "state": {"waiting": {"reason": "PodInitializing"}},
+                },
+                {"name": "completed", "ready": False, "state": {"terminated": {"exitCode": 0}}},
+            ],
+            "containerStatuses": [
+                {"name": "main", "ready": False, "state": {}},
+                {"name": "healthy", "ready": True, "state": {"running": {}}},
+            ],
+        },
+    }
+    events = [
+        {
+            "kind": "Event",
+            "metadata": {"namespace": namespace},
+            "type": event_type,
+            "reason": reason,
+            "count": 3,
+            "involvedObject": {"kind": "Pod", "name": "waiting-pod"},
+            "message": "message content is not printed",
+        }
+        for namespace, event_type, reason in [
+            ("decision-service", "Warning", "FailedMount"),
+            ("cert-manager", "Warning", "FailedCreate"),
+            ("decision-service", "Warning", "FailedScheduling"),
+            ("decision-service", "Warning", "FailedAttachVolume"),
+            ("decision-service", "Warning", "BackOff"),
+            ("decision-service", "Warning", "Unhealthy"),
+            ("decision-service", "Normal", "FailedMount"),
+            ("kube-system", "Warning", "FailedMount"),
+        ]
+    ]
+    output = _workloads_output(tmp_path, {"pods": [pod], "events": events})
+    assert (
+        "Pod/decision-service/waiting-pod container=trust-bundle "
+        "kind=init ready=False waiting=PodInitializing" in output
+    )
+    assert "container=main kind=main ready=False waiting=" in output
+    assert "completed" not in output and "healthy" not in output
+    assert "Warning count=3 object=Pod/decision-service/waiting-pod reason=FailedMount" in output
+    assert output.count("Warning count=3") == 5
+    assert "kube-system" not in output and "message content" not in output
+    assert output.index("container=main") < output.index("Warning")
+
+
+def test_node_workloads_limits_bytes_and_puts_certificates_first(tmp_path: Path) -> None:
+    certificates = [
+        _flux_object(
+            "Certificate",
+            "decision-service",
+            f"stuck-{index}",
+            {"status": "False", "reason": "Pending", "message": "échec " * 200},
+        )
+        for index in range(100)
+    ]
+    output = _workloads_output(
+        tmp_path,
+        {
+            "certificates.cert-manager.io": certificates,
+            "events": [
+                {
+                    "kind": "Event",
+                    "metadata": {"namespace": "decision-service"},
+                    "type": "Warning",
+                    "reason": "FailedMount",
+                }
+            ],
+        },
+    )
+    assert output.startswith("Certificate/decision-service/stuck-0")
+    assert 1 < len(output.splitlines()) < 100
+    assert len(output.encode()) <= 3900
+    assert "Warning" not in output
+
+
+def test_node_workloads_skips_ready_objects_and_other_namespaces(tmp_path: Path) -> None:
+    certificate = _flux_object(
+        "Certificate", "decision-service", "decision-service-tls", {"status": "True"}
+    )
+    output = _workloads_output(
+        tmp_path,
+        {
+            "certificates.cert-manager.io": [
+                certificate,
+                _flux_object("Certificate", "kube-system", "excluded", {"status": "False"}),
+            ],
+            "pods": [
+                {
+                    "kind": "Pod",
+                    "metadata": {"namespace": "decision-service", "name": "healthy"},
+                    "status": {
+                        "initContainerStatuses": [
+                            {
+                                "name": "init",
+                                "ready": False,
+                                "state": {"terminated": {"exitCode": 0}},
+                            }
+                        ],
+                        "containerStatuses": [{"name": "main", "ready": True}],
+                    },
+                },
+            ],
+            "deployments.apps": [
+                {
+                    "kind": "Deployment",
+                    "metadata": {"namespace": "decision-service", "name": "scaled-down"},
+                    "spec": {"replicas": 0},
+                },
+            ],
+        },
+    )
+    assert output == ""
+
+
+def test_node_workloads_keeps_certificate_reference_and_unknown_state(tmp_path: Path) -> None:
+    output = _workloads_output(
+        tmp_path,
+        {
+            "certificates.cert-manager.io": [
+                _flux_object("Certificate", "decision-service", "decision-service-tls", {})
+            ],
+            "pods": [
+                {
+                    "kind": "Pod",
+                    "metadata": {"namespace": "decision-service", "name": "no-status"},
+                    "spec": {"initContainers": [{"name": "trust-bundle"}]},
+                }
+            ],
+        },
+    )
+    assert "Certificate/decision-service/decision-service-tls ready=Unknown" in output
+    assert "Pod/decision-service/no-status container=trust-bundle kind=init" in output
+    assert "waiting=Unknown" in output
+
+
 def test_node_flux_preserves_only_safe_object_references(tmp_path: Path) -> None:
     reference = "Certificate/decision-service/decision-service-tls"
     unsafe = [
@@ -656,14 +902,17 @@ def test_failure_report_prints_the_node_diagnostics_of_run_command(tmp_path: Pat
     assert "Node states:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node logs:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node flux:\ncontainers not ready or restarted:\nline" in result.stdout
+    assert "Node workloads:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node verify:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node monitoring:\ncontainers not ready or restarted:\nline" in result.stdout
     assert "Node agent:\ncontainers not ready or restarted:\nline" in result.stdout
     calls = (tmp_path / "az.log").read_text(encoding="utf-8").splitlines()
-    assert len(calls) == 6
+    assert len(calls) == 7
     assert all("--command-id RunShellScript" in call for call in calls)
     assert any("_site-node-states.sh" in call for call in calls)
     assert any("_site-node-flux.sh" in call for call in calls)
+    assert "_site-node-flux.sh" in calls[1]
+    assert "_site-node-workloads.sh" in calls[2]
     assert any("_site-node-verify.sh" in call for call in calls)
     assert any("_site-node-logs.sh" in call for call in calls)
     assert any("_site-node-monitoring.sh" in call for call in calls)
