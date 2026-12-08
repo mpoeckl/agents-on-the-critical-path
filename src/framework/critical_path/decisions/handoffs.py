@@ -92,7 +92,7 @@ def invalidate_expired(connection: Connection, writer: AuditWriter, now: datetim
         raise ContentFreeError("refused:invalid-arguments")
     count = 0
     try:
-        with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+        with closing(connection.cursor()) as cursor:
             rows = cursor.execute(
                 "SELECT h.handoff_id, h.decision_id, h.version, h.evidence_hash, d.case_id, "
                 "d.state_sequence, c.correlation_id FROM ops.handoff AS h "
@@ -105,7 +105,7 @@ def invalidate_expired(connection: Connection, writer: AuditWriter, now: datetim
         connection.rollback()
         for row in rows:
             handoff_id, decision_id, version, evidence_hash, case_id, sequence, correlation = row
-            with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+            with closing(connection.cursor()) as cursor:
                 case = cursor.execute(
                     "SELECT state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
                     case_id,

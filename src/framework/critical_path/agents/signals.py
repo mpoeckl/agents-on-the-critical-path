@@ -47,7 +47,7 @@ def poll_change_feed(
     cursors = ExitStack()
     cursors.callback(connection.close)
     try:
-        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+        cursor = cursors.enter_context(closing(connection.cursor()))
         row = cursor.execute(
             "SELECT position FROM ops.feed_position WITH (UPDLOCK, HOLDLOCK) WHERE feed = ?",
             feed,

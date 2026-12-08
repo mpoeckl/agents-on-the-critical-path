@@ -154,7 +154,7 @@ def submit(
     cursors = ExitStack()
     try:
         result = _submit(
-            cursors.enter_context(closing(connection.cursor())),  # type: ignore[type-var]
+            cursors.enter_context(closing(connection.cursor())),
             run_id,
             submission,
             decision_types,

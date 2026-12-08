@@ -29,7 +29,7 @@ def supersede(
 ) -> str:
     """Supersede an open version before its commit is observed, section 5.2."""
     cursors = ExitStack()
-    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         request_id = supersede_with_cursor(
             cursor,
@@ -298,7 +298,7 @@ def supersede_dependants(
         "WHERE h.decision_id = d.decision_id)"
     )
     try:
-        with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+        with closing(connection.cursor()) as cursor:
             rows = cursor.execute(query, *parameters).fetchall()
         connection.rollback()
         count = 0

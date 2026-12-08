@@ -369,7 +369,7 @@ def record_reason(
 ) -> None:
     """Own the reconciliation reason transaction for section 5.4."""
     cursors = ExitStack()
-    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         record_reason_with_cursor(
             cursor,
@@ -673,7 +673,7 @@ def dispose(
 ) -> None:
     """Own the reconciliation disposition transaction for section 5.4."""
     cursors = ExitStack()
-    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         dispose_with_cursor(
             cursor,
@@ -848,7 +848,7 @@ def confirm(
 ) -> None:
     """Own the reconciliation confirmation transaction for section 5.4."""
     cursors = ExitStack()
-    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         confirm_with_cursor(
             cursor,

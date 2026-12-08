@@ -234,7 +234,7 @@ def _commit_unavailable(
     outcome: str,
 ) -> None:
     cursors = ExitStack()
-    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         case = cursor.execute(
             "SELECT correlation_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
@@ -287,7 +287,7 @@ def recheck_and_hand_off(
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise ContentFreeError("refused:invalid-arguments")
     cursors = ExitStack()
-    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         proposal, case_id, version, sequence = _proposal(cursor, decision_id)
         row = cursor.execute(
@@ -423,7 +423,7 @@ def recheck_and_hand_off(
                 raise
 
     cursors = ExitStack()
-    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         case = cursor.execute(
             "SELECT correlation_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",

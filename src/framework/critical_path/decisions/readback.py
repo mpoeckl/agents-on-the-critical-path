@@ -280,7 +280,7 @@ def _classify_one(
     expected_sequence: int,
 ) -> None:
     cursors = ExitStack()
-    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         case = cursor.execute(
             "SELECT state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
@@ -470,7 +470,7 @@ def _poll_due(
     limit: int,
     cursors: ExitStack,
 ) -> int:
-    with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+    with closing(connection.cursor()) as cursor:
         rows = cursor.execute(
             "SELECT TOP (?) h.handoff_id, h.decision_id, h.version, h.evidence_hash, h.issued_at, "
             "h.readback_deadline, d.case_id, c.correlation_id, "
@@ -510,9 +510,9 @@ def _poll_due(
         issue_time = _database_time(issued_at)
         deadline_time = _database_time(readback_deadline)
         superseded_time = _database_time(superseded_at) if superseded_at is not None else None
-        with closing(connection.cursor()) as proposal_cursor:  # type: ignore[type-var]
+        with closing(connection.cursor()) as proposal_cursor:
             proposal_item = evidence.get(proposal_cursor, str(proposal_hash))
-        with closing(connection.cursor()) as handoff_cursor:  # type: ignore[type-var]
+        with closing(connection.cursor()) as handoff_cursor:
             handoff_item = evidence.get(handoff_cursor, str(handoff_hash))
         if (
             proposal_item is None
@@ -526,7 +526,7 @@ def _poll_due(
         config = _configuration(proposal, decision_types=decision_types)
         readback_config = config["readBack"]
         object_ids = tuple(item["object"] for item in handoff["baseVersions"])
-        with closing(connection.cursor()) as confirmation_cursor:  # type: ignore[type-var]
+        with closing(connection.cursor()) as confirmation_cursor:
             confirmed = confirmation_cursor.execute(
                 "SELECT TOP (1) confirmation FROM ops.reconciliation "
                 "WHERE handoff_id = ? AND confirmation IS NOT NULL ORDER BY recorded_at DESC",
@@ -560,7 +560,7 @@ def _poll_due(
                     _reschedule(connection, handoff_id, now, deadline_time, readback_config)
                     continue
                 raise
-        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+        cursor = cursors.enter_context(closing(connection.cursor()))
         case = cursor.execute(
             "SELECT state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
             case_id,
@@ -777,7 +777,7 @@ def _reschedule(
     config: dict[str, Any],
 ) -> None:
     next_poll = min(now + timedelta(seconds=config["pollingIntervalSeconds"]), deadline)
-    with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+    with closing(connection.cursor()) as cursor:
         cursor.execute(
             "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
             utc_timestamp(next_poll),

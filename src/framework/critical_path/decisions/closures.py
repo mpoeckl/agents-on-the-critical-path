@@ -203,7 +203,7 @@ def close_case_handled_outside(
 ) -> bool:
     """Own the handled-outside case closure transaction under section 5.6."""
     cursors = ExitStack()
-    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         result = close_case_handled_outside_with_cursor(
             cursor,

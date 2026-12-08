@@ -188,7 +188,7 @@ class SqlCheckpointStorage:
         try:
             if connection.autocommit:
                 raise WorkflowCheckpointException("Checkpoint transaction required")
-            cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+            cursor = cursors.enter_context(closing(connection.cursor()))
             try:
                 cursor.execute("EXEC ops.lock_active_checkpoint_run ?", self.run_id)
             except Exception as error:
@@ -246,7 +246,7 @@ class SqlCheckpointStorage:
                     "WHERE run_id = ? ORDER BY sequence"
                 )
                 parameters = (self.run_id,)
-            with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+            with closing(connection.cursor()) as cursor:
                 return cursor.execute(
                     sql,
                     *parameters,
@@ -292,7 +292,7 @@ class SqlCheckpointStorage:
         try:
             if connection.autocommit:
                 raise WorkflowCheckpointException("Checkpoint transaction required")
-            cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+            cursor = cursors.enter_context(closing(connection.cursor()))
             exists = cursor.execute(
                 "SELECT checkpoint_id FROM ops.workflow_checkpoint WITH (UPDLOCK, HOLDLOCK) "
                 "WHERE run_id = ? AND checkpoint_id = ?",

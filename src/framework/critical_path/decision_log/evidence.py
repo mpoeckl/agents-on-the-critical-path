@@ -195,7 +195,7 @@ def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit
     timestamp = _sql_timestamp(now)
     cursors = ExitStack()
     try:
-        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+        cursor = cursors.enter_context(closing(connection.cursor()))
         due = cursor.execute("EXEC log.list_due_evidence ?, ?", timestamp, limit).fetchall()
         connection.rollback()
     except Exception as error:
@@ -211,7 +211,7 @@ def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit
     for candidate in due:
         cursors = ExitStack()
         try:
-            cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+            cursor = cursors.enter_context(closing(connection.cursor()))
             row = cursor.execute(
                 "EXEC log.delete_evidence ?, ?", candidate[0], timestamp
             ).fetchone()

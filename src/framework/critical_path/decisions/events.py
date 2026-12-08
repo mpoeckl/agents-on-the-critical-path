@@ -155,7 +155,7 @@ def assign_positions(connection: Connection) -> int:
     """Sequence committed unpositioned events without waiting for open rows, section 15.4."""
     cursors = ExitStack()
     try:
-        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+        cursor = cursors.enter_context(closing(connection.cursor()))
         _lock_sequencer(cursor)
         head_row = cursor.execute(
             "SELECT last_position FROM ops.stream_state WITH (UPDLOCK, HOLDLOCK) "
@@ -264,7 +264,7 @@ def purge(connection: Connection, older_than: datetime) -> int:
         raise ContentFreeError("refused:invalid-arguments") from None
     cursors = ExitStack()
     try:
-        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+        cursor = cursors.enter_context(closing(connection.cursor()))
         _lock_sequencer(cursor)
         state = cursor.execute(
             """SELECT last_position, purge_watermark FROM ops.stream_state

@@ -660,7 +660,7 @@ def approve(
 ) -> dict[str, Any]:
     """Record an approval or consent in its own transaction under sections 5.2 and 10.3."""
     try:
-        with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+        with closing(connection.cursor()) as cursor:
             result = record_approval(
                 cursor,
                 decision_id=decision_id,
@@ -685,7 +685,7 @@ def approve(
 
 
 def _current_sequence(connection: Connection, decision_id: str) -> int:
-    with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+    with closing(connection.cursor()) as cursor:
         row = cursor.execute(
             "SELECT state_sequence FROM ops.decision WHERE decision_id = ?", decision_id
         ).fetchone()
@@ -892,7 +892,7 @@ def reject(
 ) -> None:
     """Record a rejection in its own transaction under sections 5.2 and 5.6."""
     try:
-        with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+        with closing(connection.cursor()) as cursor:
             record_rejection(
                 cursor,
                 decision_id=decision_id,

@@ -60,7 +60,7 @@ def expire_due(
     while True:
         cursors = ExitStack()
         try:
-            cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+            cursor = cursors.enter_context(closing(connection.cursor()))
             candidate_query = (
                 "SELECT TOP (?) d.decision_id, d.deadline FROM ops.decision AS d WHERE "
                 "((d.state IN ('Proposed', 'AwaitingDecision') AND d.deadline <= ?) "
@@ -98,7 +98,7 @@ def expire_due(
         for candidate in rows:
             decision_id = str(candidate[0])
             cursors = ExitStack()
-            cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+            cursor = cursors.enter_context(closing(connection.cursor()))
             try:
                 identity = cursor.execute(
                     "SELECT case_id FROM ops.decision WHERE decision_id = ?", decision_id

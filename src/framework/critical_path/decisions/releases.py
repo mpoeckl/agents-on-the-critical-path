@@ -212,7 +212,7 @@ def record_releases(
     for release in releases:
         cursors = ExitStack()
         try:
-            cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+            cursor = cursors.enter_context(closing(connection.cursor()))
             lock_configuration(cursor)
             recorded = _recorded_hash(cursor, release)
             if recorded is not None:
@@ -244,7 +244,7 @@ def record_releases(
                     raise
                 connection.rollback()
                 cursors.close()
-                cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+                cursor = cursors.enter_context(closing(connection.cursor()))
                 lock_configuration(cursor)
                 recorded = _recorded_hash(cursor, release)
                 if recorded is None:
