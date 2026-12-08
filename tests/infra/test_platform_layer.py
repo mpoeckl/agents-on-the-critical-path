@@ -696,6 +696,7 @@ case "$1 $2 $3" in
       provisioningState) printf '%s\\n' "${AZ_STACK_STATE:-Succeeded}" ;;
       outputs.suffix.value) printf '%s\\n' "abc12345" ;;
       outputs.applicationInsightsId.value) printf '%s\\n' "${AZ_APP_INSIGHTS_ID:-null}" ;;
+      "resources[].id") printf '%s\\n' "${AZ_MANAGED_IDS:-[]}" ;;
       outputs) printf '%s\\n' "$AZ_STACK_OUTPUTS" ;;
     esac
     ;;
@@ -718,7 +719,14 @@ case "$1 $2 $3" in
   "acr token credential")
     printf '%s\\n' '{"passwords":[{"name":"password1","value":"fake-password"}]}'
     ;;
-  "rest "*) printf '%s' "${AZ_SMART_RULES:-}"; exit 0 ;;
+  "rest "*)
+    if [[ "$*" == *"Microsoft.Insights/metricAlerts?"* ]]; then
+      printf '%s' "${AZ_METRIC_ALERTS:-}"
+    else
+      printf '%s' "${AZ_SMART_RULES:-}"
+    fi
+    exit 0
+    ;;
   "deployment group what-if")
     printf '%s\\n' "$AZ_WHATIF"
     ;;
@@ -984,7 +992,7 @@ def test_platform_down_lists_remaining_platform_resources(
 
 
 @pytest.mark.parametrize("shared_group", [False, True])
-@pytest.mark.parametrize("mismatch", [None, "scope", "name", "type", "detector"])
+@pytest.mark.parametrize("mismatch", [None, "scope", "name", "type", "detector", "managed"])
 def test_platform_down_removes_only_own_automatic_smart_detection(
     fake_az: tuple[dict[str, str], Path], shared_group: bool, mismatch: str | None
 ) -> None:
@@ -1009,6 +1017,8 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
         own_rule["properties"]["scope"] = [application_id + "-other"]
     elif mismatch == "detector":
         own_rule["properties"]["detector"]["id"] = "OtherDetector"
+    elif mismatch == "managed":
+        env["AZ_MANAGED_IDS"] = json.dumps([own_rule["id"]])
     elif mismatch is not None:
         own_rule[mismatch] += "-other"
     other_rule = {
@@ -1018,11 +1028,24 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
         "properties": {
             "detector": {"id": "FailureAnomaliesDetector"},
             "scope": [f"{base}/Microsoft.Insights/components/other"],
-            "actionGroups": {"groupIds": [group_id.upper()] if shared_group else []},
+            "actionGroups": {"groupIds": []},
         },
     }
     env["AZ_APP_INSIGHTS_ID"] = json.dumps(application_id)
     env["AZ_SMART_RULES"] = json.dumps({"value": [own_rule, other_rule]})
+    env["AZ_METRIC_ALERTS"] = json.dumps(
+        {
+            "value": [
+                {
+                    "id": f"/subscriptions/{GUID}/resourceGroups/other/providers/"
+                    "Microsoft.Insights/metricAlerts/other",
+                    "properties": {"actions": [{"actionGroupId": group_id.upper()}]},
+                }
+            ]
+            if shared_group
+            else []
+        }
+    )
     env["AZ_RESOURCES"] = json.dumps(
         [
             own_rule,
@@ -1047,10 +1070,66 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
         call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
     }
     expected = {own_rule["id"]} if mismatch is None else set()
-    if mismatch is None and not shared_group:
+    if mismatch in (None, "managed") and not shared_group:
         expected.add(group_id)
     assert deleted == expected
+    stack_delete = next(
+        index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
+    )
+    assert all(
+        index < stack_delete
+        for index, call in enumerate(calls)
+        if call[:2] == ["resource", "delete"]
+    )
     assert GUID not in result.stdout.lower()
+
+
+@pytest.mark.parametrize("inventory", [{"value": [], "nextLink": "next-page"}, {"value": None}])
+def test_platform_down_refuses_incomplete_alert_references(
+    fake_az: tuple[dict[str, str], Path], inventory: dict[str, Any]
+) -> None:
+    """Keep cleanup retryable when alert references cannot be verified, per section 12.9."""
+    env, log_path = fake_az
+    base = f"/subscriptions/{GUID}/resourceGroups/rg-test/providers"
+    application_id = f"{base}/Microsoft.Insights/components/appi-cp-abc12345"
+    env["AZ_APP_INSIGHTS_ID"] = json.dumps(application_id)
+    env["AZ_SMART_RULES"] = json.dumps(
+        {
+            "value": [
+                {
+                    "id": f"{base}/Microsoft.AlertsManagement/smartDetectorAlertRules/"
+                    "Failure Anomalies - appi-cp-abc12345",
+                    "name": "Failure Anomalies - appi-cp-abc12345",
+                    "type": "Microsoft.AlertsManagement/smartDetectorAlertRules",
+                    "properties": {
+                        "detector": {"id": "FailureAnomaliesDetector"},
+                        "scope": [application_id],
+                        "actionGroups": {"groupIds": []},
+                    },
+                }
+            ]
+        }
+    )
+    env["AZ_RESOURCES"] = json.dumps(
+        [
+            {
+                "id": (
+                    f"{base}/Microsoft.Insights/actionGroups/Application Insights Smart Detection"
+                ),
+                "name": "Application Insights Smart Detection",
+                "type": "Microsoft.Insights/actionGroups",
+            }
+        ]
+    )
+    env["AZ_METRIC_ALERTS"] = json.dumps(inventory)
+    result = run_azure("platform-down", env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Alert reference inventory is incomplete" in result.stdout
+    calls = read_az_calls(log_path)
+    assert not any(
+        call[:2] == ["resource", "delete"] or call[:3] == ["stack", "group", "delete"]
+        for call in calls
+    )
 
 
 def test_platform_whatif_prints_resource_names_types_and_change_types(

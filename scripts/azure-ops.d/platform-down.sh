@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 main() {
   [ "$#" -eq 0 ] || cp_fail "Usage: /azure platform-down"
   cp_init
-  local group stacks dependent resources rows state cleanup_ids
+  local group stacks dependent resources rows state cleanup_ids managed_ids
   local application_id="" rules='{"value":[]}' own_rule=""
   declare -A seen=()
   for group in "$RG_CLOUD" "$RG_SITE"; do
@@ -32,7 +32,7 @@ main() {
     rules="$(az rest --method get \
       --url "${application_id%/providers/*}/providers/Microsoft.AlertsManagement/smartDetectorAlertRules?api-version=2021-04-01" \
       --output json --only-show-errors)"
-    jq -e '(.nextLink // "") == ""' <<<"$rules" >/dev/null ||
+    jq -e '(.value | type) == "array" and (.nextLink // "") == ""' <<<"$rules" >/dev/null ||
       cp_fail "Smart detector inventory is incomplete; refusing cleanup."
     own_rule="$(jq -r --arg app "$application_id" '
       .value[] | select(
@@ -44,29 +44,57 @@ main() {
     ' <<<"$rules")"
   fi
 
-  cp_stack_down cp-platform "$RG_PLATFORM"
-  # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
   resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)"
   if [ -n "$own_rule" ]; then
-    local resource_id
-    cleanup_ids="$(jq -r --arg rule "$own_rule" --argjson rules "$rules" '
+    local resource_id action_group_id alert_api references shared=false
+    action_group_id="$(jq -r '
+      .[] | select((.type | ascii_downcase) == "microsoft.insights/actiongroups" and
+        (.name | ascii_downcase) == "application insights smart detection") | .id
+    ' <<<"$resources")"
+    if [ -n "$action_group_id" ]; then
+      for alert_api in \
+        "Microsoft.AlertsManagement/smartDetectorAlertRules?api-version=2021-04-01" \
+        "Microsoft.AlertsManagement/actionRules?api-version=2021-08-08" \
+        "Microsoft.AlertsManagement/prometheusRuleGroups?api-version=2023-03-01" \
+        "Microsoft.Insights/metricAlerts?api-version=2018-03-01" \
+        "Microsoft.Insights/scheduledQueryRules?api-version=2023-12-01" \
+        "Microsoft.Insights/activityLogAlerts?api-version=2020-10-01"; do
+        references="$(az rest --method get \
+          --url "${application_id%%/resourceGroups/*}/providers/$alert_api" \
+          --output json --only-show-errors)"
+        jq -e '(.value | type) == "array" and
+          all(.value[]; (.id | type) == "string") and
+          (.nextLink // "") == ""' <<<"$references" >/dev/null ||
+          cp_fail "Alert reference inventory is incomplete; refusing cleanup."
+        if jq -e --arg rule "$own_rule" --arg group "$action_group_id" '
+          any(.value[] | select((.id | ascii_downcase) != ($rule | ascii_downcase));
+            any(.. | strings; ascii_downcase == ($group | ascii_downcase)))
+        ' <<<"$references" >/dev/null; then
+          shared=true
+          break
+        fi
+      done
+    fi
+    managed_ids="$(az stack group show --name cp-platform --resource-group "$RG_PLATFORM" \
+      --query 'resources[].id' --output json --only-show-errors)"
+    cleanup_ids="$(jq -r --arg rule "$own_rule" --arg group "$action_group_id" \
+      --argjson managed "$managed_ids" --argjson shared "$shared" '
       .[] | . as $resource | select(
         ((.type | ascii_downcase) == "microsoft.alertsmanagement/smartdetectoralertrules" and
-         (.id | ascii_downcase) == ($rule | ascii_downcase)) or
+         (.id | ascii_downcase) == ($rule | ascii_downcase) and
+         all($managed[]; ascii_downcase != ($resource.id | ascii_downcase))) or
         ((.type | ascii_downcase) == "microsoft.insights/actiongroups" and
-         (.name | ascii_downcase) == "application insights smart detection" and
-         all($rules.value[];
-           (.id | ascii_downcase) == ($rule | ascii_downcase) or
-           all(.properties.actionGroups.groupIds[]?;
-             ascii_downcase != ($resource.id | ascii_downcase)))))
+         .id == $group and ($shared | not)))
       | .id
     ' <<<"$resources")"
     while IFS= read -r resource_id; do
       [ -n "$resource_id" ] || continue
       az resource delete --ids "$resource_id" --only-show-errors
     done <<<"$cleanup_ids"
-    resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)"
   fi
+  cp_stack_down cp-platform "$RG_PLATFORM"
+  # The CLI does not combine --tag with --resource-group, so the tag filter runs in jq.
+  resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)"
   rows="$(jq -r '.[] | select((.tags // {}).layer == "platform") | [.name, .type] | @tsv' \
     <<<"$resources")"
   printf '%s' "$rows" | cp_table "Remaining resource" "Type"

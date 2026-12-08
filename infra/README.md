@@ -55,9 +55,9 @@ job is needed: it deploys a site, runs the job and removes the site in one job.
 
 The platform stack manages the Application Insights Failure Anomalies rule,
 with no action group, and removes it with Application Insights.
-`/azure platform-down` also removes the component's automatic smart detection
-rule if it remains and the automatic `Application Insights Smart Detection`
-action group if no other smart detector rule uses it. Selection checks the
+`/azure platform-down` also removes the component's unmanaged automatic smart
+detection rule if present and the automatic `Application Insights Smart Detection`
+action group if no other alert rule uses it. Selection checks the
 rule's exact name, detector and component scope, and the action group's exact
 name and resource type. With no other resources left, retire the subscription
 setup with `bootstrap-test-subscription.sh --remove --yes` without `--force`.
