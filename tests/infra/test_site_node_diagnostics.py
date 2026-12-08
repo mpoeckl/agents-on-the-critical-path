@@ -647,7 +647,7 @@ def test_node_workloads_discovers_namespaces_from_flux_kustomizations(tmp_path: 
     assert "ClusterIssuer/root" in output
     assert "Deployment/telemetry-collector/collector" in output
     assert "Pod/tier-a-tests/test-pod container=test" in output
-    assert "object=Pod/telemetry-collector/collector reason=FailedMount" in output
+    assert "object Pod/telemetry-collector/collector reason=FailedMount" in output
     assert "no-kustomization" not in output
     assert "flux-system" not in output
 
@@ -801,7 +801,7 @@ def test_node_workloads_reports_waiting_containers_and_selected_events(tmp_path:
     )
     assert "container=main kind=main ready=False waiting=" in output
     assert "completed" not in output and "healthy" not in output
-    assert "Warning count=3 object=Pod/decision-service/waiting-pod reason=FailedMount" in output
+    assert "Warning count=3 object Pod/decision-service/waiting-pod reason=FailedMount" in output
     assert output.count("Warning count=3") == 5
     assert "kube-system" not in output and "message content" not in output
     assert output.index("container=main") < output.index("Warning")
@@ -999,6 +999,29 @@ def test_node_workloads_handles_claim_without_class_or_consumers(tmp_path: Path)
         },
     )
     assert "phase=Unknown storageClass=<none> volumeBindingMode=Unknown consumers <none>" in output
+
+
+def test_node_workloads_event_objects_remain_readable_and_masked(tmp_path: Path) -> None:
+    reference = "PersistentVolumeClaim/decision-service/ledger-digests"
+    unsafe = ["eyJ" + "a" * 50, "72f988bf-86f1-41af-91ab-2d7cd011db47", "10.1.2.3", "b" * 60]
+    output = _workloads_output(
+        tmp_path,
+        {
+            "events": [
+                {
+                    "kind": "Event",
+                    "metadata": {"namespace": "decision-service"},
+                    "type": "Warning",
+                    "reason": "FailedMount",
+                    "involvedObject": {"kind": "PersistentVolumeClaim", "name": name},
+                }
+                for name in ["ledger-digests", *unsafe]
+            ]
+        },
+    )
+    assert f"Warning count=1 object {reference} reason=FailedMount" in output
+    assert all(value not in output for value in unsafe)
+    assert all(marker in output for marker in ("<token>", "<id>", "<ip>", "<data>"))
 
 
 def test_node_workloads_reports_running_and_failed_jobs_but_not_completed_jobs(

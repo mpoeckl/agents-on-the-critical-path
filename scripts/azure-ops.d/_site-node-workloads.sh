@@ -174,7 +174,7 @@ for items in documents:
             }:
                 continue
             involved = item.get("involvedObject", {})
-            lines.append("Warning count={} object={}/{}/{} reason={}".format(
+            lines.append("Warning count={} object {}/{}/{} reason={}".format(
                 item.get("series", {}).get("count", item.get("count", 1)),
                 involved.get("kind", ""), namespace, involved.get("name", ""), reason,
             ))
