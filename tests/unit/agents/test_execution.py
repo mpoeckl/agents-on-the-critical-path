@@ -40,6 +40,9 @@ class _Cursor:
     def fetchone(self) -> tuple[object, ...] | None:
         return self.row
 
+    def close(self) -> None:
+        return None
+
 
 class _Connection:
     def __init__(self, *, completed_outcome: str | None = None) -> None:

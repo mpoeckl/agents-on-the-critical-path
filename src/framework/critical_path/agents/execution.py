@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -136,16 +137,13 @@ def _current_decision_type(
 def _run_lock(connection_factory: Callable[[], _Connection], run_id: str) -> _Connection | None:
     connection = connection_factory()
     try:
-        row = (
-            connection.cursor()
-            .execute(
+        with closing(connection.cursor()) as cursor:
+            row = cursor.execute(
                 "DECLARE @result int; "
                 "EXEC @result = sys.sp_getapplock @Resource = ?, @LockMode = 'Exclusive', "
                 "@LockOwner = 'Session', @LockTimeout = 0; SELECT @result",
                 "critical-path-run:" + run_id,
-            )
-            .fetchone()
-        )
+            ).fetchone()
         if row is None or not isinstance(row[0], int):
             raise RuntimeError("Run lock unavailable")
         if row[0] < 0:
@@ -159,10 +157,11 @@ def _run_lock(connection_factory: Callable[[], _Connection], run_id: str) -> _Co
 
 def _release_lock(connection: _Connection, run_id: str) -> None:
     try:
-        connection.cursor().execute(
-            "EXEC sys.sp_releaseapplock @Resource = ?, @LockOwner = 'Session'",
-            "critical-path-run:" + run_id,
-        )
+        with closing(connection.cursor()) as cursor:
+            cursor.execute(
+                "EXEC sys.sp_releaseapplock @Resource = ?, @LockOwner = 'Session'",
+                "critical-path-run:" + run_id,
+            )
     finally:
         connection.close()
 
@@ -430,7 +429,8 @@ def execute_run(
                     return True
                 connection = connection_factory()
                 try:
-                    return switches.get(connection.cursor(), decision_type).agent_step
+                    with closing(connection.cursor()) as cursor:
+                        return switches.get(cursor, decision_type).agent_step
                 finally:
                     connection.close()
 

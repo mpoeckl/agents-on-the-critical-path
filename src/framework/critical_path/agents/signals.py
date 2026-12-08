@@ -1,6 +1,7 @@
 """Receive connector changes into the inbox under sections 5.7 and 7.6."""
 
 from collections.abc import Callable
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -43,8 +44,10 @@ def poll_change_feed(
         raise ValueError("Invalid feed")
     timestamp = utc_timestamp(now)
     connection = connection_factory()
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
         row = cursor.execute(
             "SELECT position FROM ops.feed_position WITH (UPDLOCK, HOLDLOCK) WHERE feed = ?",
             feed,
@@ -110,4 +113,4 @@ def poll_change_feed(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()

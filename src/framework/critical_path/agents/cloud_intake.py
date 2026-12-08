@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol, cast
@@ -74,15 +75,18 @@ def _transaction(
     operation: Callable[[Any], Any],
 ) -> Any:
     connection = connection_factory()
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        result = operation(connection.cursor())
+        cursor = cursors.enter_context(closing(connection.cursor()))
+        result = operation(cursor)
         connection.commit()
         return result
     except BaseException:
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 def _claim(

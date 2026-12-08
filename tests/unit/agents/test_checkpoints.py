@@ -22,6 +22,7 @@ class Database:
         self.fail_insert = False
         self.completed: set[str] = set()
         self.calls: list[str] = []
+        self.cursor_closes = 0
 
     def connect(self) -> "Connection":
         return Connection(self)
@@ -86,6 +87,9 @@ class Cursor:
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         return self.result
+
+    def close(self) -> None:
+        self.connection.database.cursor_closes += 1
 
 
 def checkpoint(id: str, workflow: str = "workflow@1") -> WorkflowCheckpoint:
