@@ -1,6 +1,7 @@
 """Change-feed indexing under sections 4.6 and 11.6."""
 
 from collections.abc import Callable
+from contextlib import ExitStack, closing
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -34,9 +35,10 @@ def index_pass(
     """Apply one entire batch before advancing its position under sections 4.6 and 11.6."""
     timestamp = utc_timestamp(now)
     connection = connection_factory()
+    cursor_stack = ExitStack()
     locked = False
     try:
-        cursor = connection.cursor()
+        cursor = cursor_stack.enter_context(closing(connection.cursor()))
         row = cursor.execute(
             "DECLARE @result int; EXEC @result = sys.sp_getapplock @Resource = ?, "
             "@LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 60000; "
@@ -92,8 +94,9 @@ def index_pass(
     finally:
         try:
             if locked:
-                connection.cursor().execute(
+                cursor_stack.enter_context(closing(connection.cursor())).execute(
                     "EXEC sys.sp_releaseapplock @Resource = ?, @LockOwner = 'Session'", _LOCK
                 )
         finally:
+            cursor_stack.close()
             connection.close()

@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import uuid4
@@ -26,10 +26,11 @@ def _document_connection(connection_factory: Callable[[], Any], object_id: str) 
     if len(resource.encode("utf-16-le")) > 510:
         resource = "guidance-index-hash:" + hashlib.sha256(object_id.encode("utf-8")).hexdigest()
     connection = connection_factory()
+    cursor_stack = ExitStack()
     locked = False
     try:
         row = (
-            connection.cursor()
+            cursor_stack.enter_context(closing(connection.cursor()))
             .execute(
                 "DECLARE @result int; EXEC @result = sys.sp_getapplock @Resource = ?, "
                 "@LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 60000; "
@@ -46,11 +47,12 @@ def _document_connection(connection_factory: Callable[[], Any], object_id: str) 
     finally:
         try:
             if locked:
-                connection.cursor().execute(
+                cursor_stack.enter_context(closing(connection.cursor())).execute(
                     "EXEC sys.sp_releaseapplock @Resource = ?, @LockOwner = 'Session'",
                     resource,
                 )
         finally:
+            cursor_stack.close()
             connection.close()
 
 
@@ -113,16 +115,16 @@ def _index_document(
 
 
 def _delete_document(connection: Any, object_id: str) -> bool:
-    cursor = connection.cursor()
-    cursor.execute(
-        "DELETE FROM retrieval.segment WHERE source = ? "
-        "AND source_id COLLATE Latin1_General_100_BIN2 = ? COLLATE Latin1_General_100_BIN2 "
-        "AND DATALENGTH(source_id) = DATALENGTH(CAST(? AS nvarchar(255)))",
-        "sample-guidance",
-        object_id,
-        object_id,
-    )
-    return bool(cursor.rowcount > 0)
+    with closing(connection.cursor()) as cursor:
+        cursor.execute(
+            "DELETE FROM retrieval.segment WHERE source = ? "
+            "AND source_id COLLATE Latin1_General_100_BIN2 = ? COLLATE Latin1_General_100_BIN2 "
+            "AND DATALENGTH(source_id) = DATALENGTH(CAST(? AS nvarchar(255)))",
+            "sample-guidance",
+            object_id,
+            object_id,
+        )
+        return bool(cursor.rowcount > 0)
 
 
 def _prepare_document(
@@ -177,28 +179,28 @@ def _replace_document(
     vectors: list[list[float]],
 ) -> None:
     if record is not None:
-        cursor = connection.cursor()
-        for ordinal, (segment, vector) in enumerate(zip(segments, vectors, strict=True)):
-            cursor.execute(
-                "INSERT INTO retrieval.segment "
-                "(segment_id, source, source_id, source_version, ordinal, "
-                "organisational_unit, data_class, restrictions, title, text, embedding, "
-                "embedding_model, indexed_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS vector(384)), ?, ?)",
-                str(uuid4()),
-                record.source_system,
-                record.source_id,
-                record.source_version,
-                ordinal,
-                record.organisational_unit,
-                int(record.label.data_class),
-                json.dumps(sorted(record.label.restrictions)),
-                title,
-                segment,
-                json.dumps(vector, allow_nan=False),
-                role.model,
-                datetime.now(UTC),
-            )
+        with closing(connection.cursor()) as cursor:
+            for ordinal, (segment, vector) in enumerate(zip(segments, vectors, strict=True)):
+                cursor.execute(
+                    "INSERT INTO retrieval.segment "
+                    "(segment_id, source, source_id, source_version, ordinal, "
+                    "organisational_unit, data_class, restrictions, title, text, embedding, "
+                    "embedding_model, indexed_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS vector(384)), ?, ?)",
+                    str(uuid4()),
+                    record.source_system,
+                    record.source_id,
+                    record.source_version,
+                    ordinal,
+                    record.organisational_unit,
+                    int(record.label.data_class),
+                    json.dumps(sorted(record.label.restrictions)),
+                    title,
+                    segment,
+                    json.dumps(vector, allow_nan=False),
+                    role.model,
+                    datetime.now(UTC),
+                )
 
 
 def remove_documents(connection_factory: Callable[[], Any], object_ids: Iterable[str]) -> None:
@@ -234,11 +236,11 @@ def search(
     connection = connection_factory()
     try:
         connection.commit()
-        connection.cursor().execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
+        with closing(connection.cursor()) as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
         connection.commit()
-        rows = (
-            connection.cursor()
-            .execute(
+        with closing(connection.cursor()) as cursor:
+            rows = cursor.execute(
                 """
             DECLARE @model nvarchar(255) = ?, @clearance int = ?,
                     @units nvarchar(max) = ?, @held nvarchar(max) = ?,
@@ -306,9 +308,7 @@ def search(
                 json.dumps(vector, allow_nan=False),
                 json.dumps(patterns),
                 limit,
-            )
-            .fetchall()
-        )
+            ).fetchall()
     finally:
         connection.close()
     retrieved_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")

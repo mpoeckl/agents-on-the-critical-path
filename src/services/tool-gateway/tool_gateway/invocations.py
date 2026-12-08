@@ -4,6 +4,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import BoundedSemaphore
@@ -93,7 +94,8 @@ def _audit(
 
 def _record_separately(connection: Any, event: str, outcome: str, run: _Run | None) -> None:
     try:
-        _audit(connection.cursor(), event, outcome, run)
+        with closing(connection.cursor()) as cursor:
+            _audit(cursor, event, outcome, run)
         connection.commit()
     except Exception:
         connection.rollback()
@@ -106,18 +108,15 @@ def _refuse(connection: Any, run: _Run | None, outcome: str, response: str) -> N
 
 
 def _read_run(connection: Any, claims: RunTokenClaims) -> _Run | None:
-    row = (
-        connection.cursor()
-        .execute(
+    with closing(connection.cursor()) as cursor:
+        row = cursor.execute(
             "SELECT r.case_id, r.decision_type, r.workflow, r.agent, r.access_scope, "
             "r.decision_id, c.organisational_unit, c.correlation_id, r.budgets, r.started_at, "
             "CASE WHEN o.run_id IS NULL THEN 0 ELSE 1 END "
             "FROM ops.run AS r JOIN ops.[case] AS c ON c.case_id = r.case_id "
             "LEFT JOIN ops.run_outcome AS o ON o.run_id = r.run_id WHERE r.run_id = ?",
             claims.run_id,
-        )
-        .fetchone()
-    )
+        ).fetchone()
     if row is None:
         return None
     try:
@@ -173,8 +172,9 @@ def _consume_agent_budget(connection: Any, run: _Run) -> None:
     if run.tool_call_budget is None or run.wall_clock_seconds is None or run.started_at is None:
         _refuse(connection, run, "refused:configuration", "not-ready")
     now = datetime.now(UTC)
+    cursor_stack = ExitStack()
     try:
-        cursor = connection.cursor()
+        cursor = cursor_stack.enter_context(closing(connection.cursor()))
         row = cursor.execute(
             "SELECT tool_calls, exhausted_at FROM ops.run_budget_use WITH (UPDLOCK, HOLDLOCK) "
             "WHERE run_id = ?",
@@ -216,6 +216,8 @@ def _consume_agent_budget(connection: Any, run: _Run) -> None:
     except Exception:
         connection.rollback()
         raise ContentFreeError("refused:database-error") from None
+    finally:
+        cursor_stack.close()
     if exhausted:
         _refuse(connection, run, "budget-exhausted", "budget-exhausted")
 
@@ -351,13 +353,10 @@ def invoke(
                 connection.rollback()
                 _refuse(connection, run, "refused:configuration", "not-ready")
             try:
-                rows = (
-                    connection.cursor()
-                    .execute(
+                with closing(connection.cursor()) as cursor:
+                    rows = cursor.execute(
                         "SELECT data_class FROM ops.run_input_label WHERE run_id = ?", claims.run_id
-                    )
-                    .fetchall()
-                )
+                    ).fetchall()
                 classes = {str(row[0]) for row in rows}
             except Exception:
                 connection.rollback()
@@ -418,8 +417,9 @@ def invoke(
                 _refuse(connection, run, _DATA_CLASS_REFUSAL, _DATA_CLASS_REFUSAL)
         duration = round((time.monotonic() - started) * 1000)
         label = combine(labels)
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             for record_label in labels:
                 try:
                     cursor.execute(
@@ -470,6 +470,8 @@ def invoke(
         except Exception:
             connection.rollback()
             raise ContentFreeError("refused:database-error") from None
+        finally:
+            cursor_stack.close()
         return {"tool": tool, "records": records, "resultHash": result_hash}
     finally:
         connection.close()

@@ -1,6 +1,7 @@
 """Rule evaluation and ranking routes under sections 4.7 and 10.7."""
 
 import json
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -100,12 +101,13 @@ def _record_evaluation(
 ) -> None:
     """Append run-bound rule detail atomically under sections 4.6 and 6.5."""
     connection = _connection(request)
+    cursor_stack = ExitStack()
     try:
         run = _read_run(connection, claims)
         if run is None:
             connection.rollback()
             _refuse(connection, None, "authentication-failed", "authentication-failed")
-        cursor = connection.cursor()
+        cursor = cursor_stack.enter_context(closing(connection.cursor()))
         cursor.execute(
             "SELECT run_id FROM ops.run WITH (UPDLOCK, HOLDLOCK) WHERE run_id = ?",
             claims.run_id,
@@ -164,6 +166,7 @@ def _record_evaluation(
         _audit(cursor, "rules.evaluated", "evaluated", run, (evidence_hash,), rule_sets)
         connection.commit()
     finally:
+        cursor_stack.close()
         connection.close()
 
 
