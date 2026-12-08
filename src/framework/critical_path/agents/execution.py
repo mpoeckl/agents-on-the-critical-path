@@ -241,11 +241,10 @@ def execute_run(
     try:
         outcome_connection = connection_factory()
         try:
-            completed = (
-                outcome_connection.cursor()
-                .execute("SELECT outcome FROM ops.run_outcome WHERE run_id = ?", run_id)
-                .fetchone()
-            )
+            with closing(outcome_connection.cursor()) as cursor:
+                completed = cursor.execute(
+                    "SELECT outcome FROM ops.run_outcome WHERE run_id = ?", run_id
+                ).fetchone()
         finally:
             outcome_connection.close()
         if completed is not None:
@@ -253,14 +252,11 @@ def execute_run(
 
         case_connection = connection_factory()
         try:
-            case = (
-                case_connection.cursor()
-                .execute(
+            with closing(case_connection.cursor()) as cursor:
+                case = cursor.execute(
                     "SELECT organisational_unit, correlation_id FROM ops.[case] WHERE case_id = ?",
                     case_id,
-                )
-                .fetchone()
-            )
+                ).fetchone()
             if case is None:
                 raise ContentFreeError("not-found")
             organisational_unit = str(case[0])
@@ -274,29 +270,30 @@ def execute_run(
         if specification is not None:
             connection = connection_factory()
             try:
-                cursor = connection.cursor()
-                run = cursor.execute(
-                    "SELECT started_at FROM ops.run WHERE run_id = ?", run_id
-                ).fetchone()
-                if run is None or not isinstance(run[0], datetime):
-                    raise ContentFreeError("refused:database-error")
-                run_started_at = utc_timestamp(run[0])
-                row = cursor.execute(
-                    "SELECT i.message, i.data_class, i.restrictions "
-                    "FROM ops.case_trigger AS t JOIN ops.inbox_entry AS i "
-                    "ON i.source = t.source AND i.message_id = t.message_id WHERE t.case_id = ?",
-                    case_id,
-                ).fetchone()
-                if row is not None:
-                    try:
-                        message = json.loads(str(row[0]))
-                        data = message["data"]
-                        trigger = {key: data[key] for key in ("sender", "note") if key in data}
-                        trigger_label = Label(
-                            DataClass[str(row[1])], frozenset(json.loads(str(row[2])))
-                        )
-                    except (KeyError, TypeError, ValueError):
-                        raise ContentFreeError("refused:database-error") from None
+                with closing(connection.cursor()) as cursor:
+                    run = cursor.execute(
+                        "SELECT started_at FROM ops.run WHERE run_id = ?", run_id
+                    ).fetchone()
+                    if run is None or not isinstance(run[0], datetime):
+                        raise ContentFreeError("refused:database-error")
+                    run_started_at = utc_timestamp(run[0])
+                    row = cursor.execute(
+                        "SELECT i.message, i.data_class, i.restrictions "
+                        "FROM ops.case_trigger AS t JOIN ops.inbox_entry AS i "
+                        "ON i.source = t.source AND i.message_id = t.message_id "
+                        "WHERE t.case_id = ?",
+                        case_id,
+                    ).fetchone()
+                    if row is not None:
+                        try:
+                            message = json.loads(str(row[0]))
+                            data = message["data"]
+                            trigger = {key: data[key] for key in ("sender", "note") if key in data}
+                            trigger_label = Label(
+                                DataClass[str(row[1])], frozenset(json.loads(str(row[2])))
+                            )
+                        except (KeyError, TypeError, ValueError):
+                            raise ContentFreeError("refused:database-error") from None
             finally:
                 connection.close()
 
@@ -357,12 +354,13 @@ def execute_run(
             def store(self, content: object, label: dict[str, Any]) -> str:
                 connection = connection_factory()
                 try:
-                    result = store_evidence(
-                        connection.cursor(),
-                        content,
-                        combine([trigger_label, label_for(label)]),
-                        "input-snapshot",
-                    )
+                    with closing(connection.cursor()) as cursor:
+                        result = store_evidence(
+                            cursor,
+                            content,
+                            combine([trigger_label, label_for(label)]),
+                            "input-snapshot",
+                        )
                     connection.commit()
                     return result
                 except BaseException:
@@ -375,9 +373,8 @@ def execute_run(
             def store(self, content: object, label: dict[str, Any]) -> str:
                 connection = connection_factory()
                 try:
-                    result = store_evidence(
-                        connection.cursor(), content, label_for(label), "cited-excerpt"
-                    )
+                    with closing(connection.cursor()) as cursor:
+                        result = store_evidence(cursor, content, label_for(label), "cited-excerpt")
                     connection.commit()
                     return result
                 except BaseException:
@@ -415,7 +412,8 @@ def execute_run(
             def record(self, event_type: str, outcome: str) -> None:
                 connection = connection_factory()
                 try:
-                    audit(connection.cursor(), event_type, outcome)
+                    with closing(connection.cursor()) as cursor:
+                        audit(cursor, event_type, outcome)
                     connection.commit()
                 except BaseException:
                     connection.rollback()
@@ -516,29 +514,29 @@ def execute_run(
                     result = {"outcome": error.code, "chargedTokens": error.charged_tokens}
                 connection = connection_factory()
                 try:
-                    cursor = connection.cursor()
-                    interaction_hash = store_evidence(
-                        cursor,
-                        {"request": request, "response": result},
-                        label,
-                        "model-interaction",
-                    )
-                    versions: dict[str, Any] = {
-                        "agent": definition.agent,
-                        "prompt": specification.prompt if specification else "",
-                    }
-                    reference_model = f"{self.role.name}:{result.get('model', self.role.model)}"
-                    if _VERSION_REFERENCE.fullmatch(reference_model) is not None:
-                        versions["model"] = reference_model
-                    audit(
-                        cursor,
-                        "model.called",
-                        outcome,
-                        evidence_hashes=(interaction_hash,),
-                        versions=versions,
-                    )
-                    if failure is None and result["model"] != self.role.reported_model:
-                        audit(cursor, "model.changed", "model-changed", versions=versions)
+                    with closing(connection.cursor()) as cursor:
+                        interaction_hash = store_evidence(
+                            cursor,
+                            {"request": request, "response": result},
+                            label,
+                            "model-interaction",
+                        )
+                        versions: dict[str, Any] = {
+                            "agent": definition.agent,
+                            "prompt": specification.prompt if specification else "",
+                        }
+                        reference_model = f"{self.role.name}:{result.get('model', self.role.model)}"
+                        if _VERSION_REFERENCE.fullmatch(reference_model) is not None:
+                            versions["model"] = reference_model
+                        audit(
+                            cursor,
+                            "model.called",
+                            outcome,
+                            evidence_hashes=(interaction_hash,),
+                            versions=versions,
+                        )
+                        if failure is None and result["model"] != self.role.reported_model:
+                            audit(cursor, "model.changed", "model-changed", versions=versions)
                     connection.commit()
                 except BaseException:
                     connection.rollback()
@@ -564,34 +562,34 @@ def execute_run(
                     return {"outcome": "r3-off"}
                 connection = connection_factory()
                 try:
-                    cursor = connection.cursor()
-                    case = cursor.execute(
-                        "SELECT state FROM ops.[case] WITH (HOLDLOCK) WHERE case_id = ?",
-                        case_id,
-                    ).fetchone()
-                    if case is None:
-                        raise ContentFreeError("not-found")
-                    if case[0] == "Closed":
-                        raise ContentFreeError("state-conflict")
-                    result: dict[str, Any] = {"outcome": "r3-off"}
-                    enabled = switches.get(cursor, decision_type, lock=True).r3
-                    if (
-                        enabled
-                        and decision_type["r3"]["allowed"]
-                        and decision_type["maximumDecisionRight"] == "R3"
-                    ):
-                        requested = request_action(
-                            cursor,
-                            AuditWriter(clock),
-                            run_id=run_id,
-                            option_id=option_id,
-                            action_type=action.action_type,
-                            parameters=parameters,
-                            expires_at=clock.now() + timedelta(seconds=validity_seconds),
-                            clock=clock,
-                            correlation_id=correlation_id,
-                        )
-                        result = {"outcome": "requested", "actionId": requested.action_id}
+                    with closing(connection.cursor()) as cursor:
+                        case = cursor.execute(
+                            "SELECT state FROM ops.[case] WITH (HOLDLOCK) WHERE case_id = ?",
+                            case_id,
+                        ).fetchone()
+                        if case is None:
+                            raise ContentFreeError("not-found")
+                        if case[0] == "Closed":
+                            raise ContentFreeError("state-conflict")
+                        result: dict[str, Any] = {"outcome": "r3-off"}
+                        enabled = switches.get(cursor, decision_type, lock=True).r3
+                        if (
+                            enabled
+                            and decision_type["r3"]["allowed"]
+                            and decision_type["maximumDecisionRight"] == "R3"
+                        ):
+                            requested = request_action(
+                                cursor,
+                                AuditWriter(clock),
+                                run_id=run_id,
+                                option_id=option_id,
+                                action_type=action.action_type,
+                                parameters=parameters,
+                                expires_at=clock.now() + timedelta(seconds=validity_seconds),
+                                clock=clock,
+                                correlation_id=correlation_id,
+                            )
+                            result = {"outcome": "requested", "actionId": requested.action_id}
                     connection.commit()
                     return result
                 except BaseException:
@@ -680,21 +678,22 @@ def execute_run(
         )
         outcome_connection = connection_factory()
         try:
-            record_outcome(
-                outcome_connection.cursor(),
-                AuditWriter(clock),
-                clock,
-                unit=unit,
-                run_id=run_id,
-                case_id=case_id,
-                decision_id=decision_id,
-                decision_type=type_reference,
-                workflow=reference(definition),
-                outcome=result.outcome,
-                input_snapshot_hash=result.input_snapshot_hash,
-                trace=result.trace,
-                fallback_cause=result.fallback_cause,
-            )
+            with closing(outcome_connection.cursor()) as cursor:
+                record_outcome(
+                    cursor,
+                    AuditWriter(clock),
+                    clock,
+                    unit=unit,
+                    run_id=run_id,
+                    case_id=case_id,
+                    decision_id=decision_id,
+                    decision_type=type_reference,
+                    workflow=reference(definition),
+                    outcome=result.outcome,
+                    input_snapshot_hash=result.input_snapshot_hash,
+                    trace=result.trace,
+                    fallback_cause=result.fallback_cause,
+                )
             outcome_connection.commit()
         except ContentFreeError as error:
             outcome_connection.rollback()
@@ -744,7 +743,8 @@ def process_run_requests(
             query += " AND wc.next_check_at <= ?"
             parameters.append(utc_timestamp(clock.now()))
         query += " ORDER BY wc.next_check_at, wc.case_id"
-        cases = connection.cursor().execute(query, *parameters).fetchall()
+        with closing(connection.cursor()) as cursor:
+            cases = cursor.execute(query, *parameters).fetchall()
     finally:
         connection.close()
 
@@ -769,12 +769,13 @@ def process_run_requests(
             requests = registration.open_requests(case_id)
             connection = connection_factory()
             try:
-                has_runs = (
-                    connection.cursor()
-                    .execute("SELECT TOP (1) run_id FROM ops.run WHERE case_id = ?", case_id)
-                    .fetchone()
-                    is not None
-                )
+                with closing(connection.cursor()) as cursor:
+                    has_runs = (
+                        cursor.execute(
+                            "SELECT TOP (1) run_id FROM ops.run WHERE case_id = ?", case_id
+                        ).fetchone()
+                        is not None
+                    )
             finally:
                 connection.close()
             if not has_runs:
@@ -829,13 +830,14 @@ def process_run_requests(
             connection = connection_factory()
             try:
                 next_check_at = utc_timestamp(clock.now() + _PASS_INTERVAL)
-                connection.cursor().execute(
-                    "UPDATE ops.workflow_case SET next_check_at = ?, updated_at = ? "
-                    "WHERE case_id = ?",
-                    next_check_at,
-                    utc_timestamp(clock.now()),
-                    case_id,
-                )
+                with closing(connection.cursor()) as cursor:
+                    cursor.execute(
+                        "UPDATE ops.workflow_case SET next_check_at = ?, updated_at = ? "
+                        "WHERE case_id = ?",
+                        next_check_at,
+                        utc_timestamp(clock.now()),
+                        case_id,
+                    )
                 connection.commit()
             except BaseException:
                 connection.rollback()

@@ -583,6 +583,9 @@ def test_run_requests_pass_continues_after_a_case_error(caplog):
         def fetchone(self) -> tuple[str, ...] | None:
             return self.row
 
+        def close(self) -> None:
+            pass
+
     class PassConnection:
         def cursor(self) -> PassCursor:
             return PassCursor()
