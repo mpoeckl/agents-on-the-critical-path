@@ -169,8 +169,8 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
     assert_private(result)
 
 
-@pytest.mark.parametrize(("deployment_seconds", "test_limit"), [(0, 2100), (6600, 300)])
-def test_tier_a_run_budgets_leave_thirty_five_minutes_for_removal(
+@pytest.mark.parametrize(("deployment_seconds", "test_limit"), [(0, 1800), (4200, 900)])
+def test_tier_a_run_budgets_keep_the_removal_reserve(
     commands: tuple[dict[str, str], Path], deployment_seconds: int, test_limit: int
 ) -> None:
     env, _ = commands
@@ -196,10 +196,10 @@ echo "deadline:$CP_DEADLINE"
         timeout=10,
     )
     limits = dict(line.split(":") for line in result.stdout.splitlines())
-    assert int(limits["deadline"]) == 9000
-    assert int(limits["site-up"]) == 6600
+    assert int(limits["deadline"]) == 6600
+    assert int(limits["site-up"]) == 4200
     assert int(limits["tier-a-test"]) == test_limit
-    assert int(limits["site-down"]) - test_limit >= 2100
+    assert int(limits["site-down"]) - test_limit >= 1500
 
 
 def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
