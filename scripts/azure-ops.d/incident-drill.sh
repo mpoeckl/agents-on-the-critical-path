@@ -637,5 +637,5 @@ main() {
   record_step "reinstate: agent step on" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 }
 
-exec > >(cp_sanitise | sed -u -E 's/t[0-9a-f]{6}/<run>/g') 2>&1
+exec > >(cp_sanitise | sed -u -E 's/r[0-9a-f]{6}/<run>/g') 2>&1
 main "$@"
