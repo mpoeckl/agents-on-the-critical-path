@@ -77,6 +77,8 @@ The cloud zone keeps its own records: screening results, extraction model intera
 - **Append rights.** The database refuses a record whose event type is not assigned to the writing unit, or whose chain is not the one that `chainId` defines for the event. The ledger records the database login of every transaction. The ledger shows that recorded history is unchanged; the append rights decide who may add to it.
 - A scheduled job verifies the ledger against its digests, checks the chains and compares the login that wrote each record with the units assigned to its event type. A failed verification raises a security incident.
 
+The ledger digest claim also has a binding Job that mounts it at deployment. A claim used only by a scheduled job stays pending on storage classes that bind on first use, leaving a release whose objects Flux waits for non-compliant until the first schedule. The binding Job gives the claim a consumer at deployment.
+
 ### Retention of audit records
 
 Audit records carry identifiers, versions and hashes, not content, and are kept for the full records period of the decision type in one decision log database. Ledger tables do not allow rows to be updated or deleted, and a dropped ledger table keeps its data in the database. The design therefore records persons in the ledger only through pseudonymous actor references, whose mapping can be erased, instead of deleting ledger rows ([ADR-0009](adr/ADR-0009-decision-log.md)):
