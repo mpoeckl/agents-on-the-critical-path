@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Runs on a site node through Run Command when a site deployment fails. Prints certificates,
-# workloads and containers that are not ready, then selected Warning events, in the application
-# namespaces and cert-manager. Messages are masked and shortened and output stays below the
-# 4,096-byte Run Command limit.
+# workloads and containers that are not ready, then selected Warning events, in namespaces with
+# Flux Kustomizations except flux-system, and cert-manager. Messages are masked and shortened and
+# output stays below the 4,096-byte Run Command limit.
 set -u
 for kind in certificates.cert-manager.io certificaterequests.cert-manager.io \
   issuers.cert-manager.io clusterissuers.cert-manager.io deployments.apps statefulsets.apps \
-  pods events; do
+  pods events kustomizations.kustomize.toolkit.fluxcd.io; do
   k3s kubectl get "$kind" -A -o json 2>/dev/null || echo '{"items": []}'
   printf '\n---\n'
 done | python3 -c '
@@ -14,11 +14,6 @@ import json
 import re
 import sys
 
-NAMESPACES = {
-    "decision-service", "workflow-host", "tool-gateway", "connector-host",
-    "action-executor", "boundary-gateway", "evaluation-runner", "model-serving",
-    "local-data", "release-check", "cert-manager",
-}
 MASKS = [
     (re.compile(r"eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}"), "<token>"),
     (re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"), "<id>"),
@@ -44,17 +39,23 @@ def mask_data(match):
     return "<data>"
 
 
-lines = []
+documents = []
 for document in sys.stdin.read().split("\n---\n"):
     try:
-        items = json.loads(document).get("items", [])
+        documents.append(json.loads(document).get("items", []))
     except ValueError:
         continue
+namespaces = {"cert-manager"} | {
+    item.get("metadata", {}).get("namespace")
+    for items in documents for item in items if item.get("kind") == "Kustomization"
+} - {None, "", "flux-system"}
+lines = []
+for items in documents:
     for item in items:
         kind = item.get("kind", "")
         metadata = item.get("metadata", {})
         namespace = metadata.get("namespace", "")
-        if namespace not in NAMESPACES and kind != "ClusterIssuer":
+        if namespace not in namespaces and kind != "ClusterIssuer":
             continue
         prefix = "{}/{}{}".format(
             kind, namespace + "/" if namespace else "", metadata.get("name", "")

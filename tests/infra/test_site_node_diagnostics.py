@@ -470,12 +470,91 @@ def test_node_flux_reports_when_every_object_is_ready(tmp_path: Path) -> None:
 def _workloads_output(tmp_path: Path, resources: dict[str, list[dict[str, object]]]) -> str:
     directory = tmp_path / "workloads"
     directory.mkdir()
-    for resource, items in resources.items():
+    fixtures = {
+        "kustomizations.kustomize.toolkit.fluxcd.io": [
+            {"kind": "Kustomization", "metadata": {"namespace": "decision-service"}}
+        ],
+        **resources,
+    }
+    for resource, items in fixtures.items():
         (directory / f"{resource}.json").write_text(json.dumps({"items": items}), encoding="utf-8")
     return _node_script(
         "_site-node-workloads.sh",
         {**_node_environment(tmp_path), "FAKE_WORKLOADS_DIR": str(directory)},
     )
+
+
+def test_node_workloads_discovers_namespaces_from_flux_kustomizations(tmp_path: Path) -> None:
+    certificates = [
+        _flux_object("Certificate", namespace, "blocked", {"status": "False"})
+        for namespace in (
+            "telemetry-collector",
+            "tier-a-tests",
+            "no-kustomization",
+            "flux-system",
+            "cert-manager",
+        )
+    ]
+    output = _workloads_output(
+        tmp_path,
+        {
+            "certificates.cert-manager.io": certificates,
+            "kustomizations.kustomize.toolkit.fluxcd.io": [
+                {"kind": "Kustomization", "metadata": {"namespace": namespace}}
+                for namespace in ("telemetry-collector", "tier-a-tests", "flux-system")
+            ],
+            "clusterissuers.cert-manager.io": [
+                _flux_object("ClusterIssuer", "", "root", {"status": "False"})
+            ],
+            "deployments.apps": [
+                {
+                    "kind": "Deployment",
+                    "metadata": {"namespace": "telemetry-collector", "name": "collector"},
+                    "spec": {"replicas": 1},
+                }
+            ],
+            "pods": [
+                {
+                    "kind": "Pod",
+                    "metadata": {"namespace": "tier-a-tests", "name": "test-pod"},
+                    "spec": {"containers": [{"name": "test"}]},
+                }
+            ],
+            "events": [
+                {
+                    "kind": "Event",
+                    "metadata": {"namespace": "telemetry-collector"},
+                    "type": "Warning",
+                    "reason": "FailedMount",
+                    "involvedObject": {"kind": "Pod", "name": "collector"},
+                }
+            ],
+        },
+    )
+    assert "Certificate/telemetry-collector/blocked" in output
+    assert "Certificate/tier-a-tests/blocked" in output
+    assert "Certificate/cert-manager/blocked" in output
+    assert "ClusterIssuer/root" in output
+    assert "Deployment/telemetry-collector/collector" in output
+    assert "Pod/tier-a-tests/test-pod container=test" in output
+    assert "object=Pod/telemetry-collector/collector reason=FailedMount" in output
+    assert "no-kustomization" not in output
+    assert "flux-system" not in output
+
+
+def test_node_workloads_with_no_kustomizations_keeps_cert_manager(tmp_path: Path) -> None:
+    output = _workloads_output(
+        tmp_path,
+        {
+            "kustomizations.kustomize.toolkit.fluxcd.io": [],
+            "certificates.cert-manager.io": [
+                _flux_object("Certificate", "decision-service", "excluded", {"status": "False"}),
+                _flux_object("Certificate", "cert-manager", "root", {"status": "False"}),
+            ],
+        },
+    )
+    assert "Certificate/cert-manager/root" in output
+    assert "decision-service" not in output
 
 
 @pytest.mark.parametrize(

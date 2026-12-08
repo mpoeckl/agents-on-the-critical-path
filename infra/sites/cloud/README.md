@@ -162,37 +162,40 @@ configuration settings and the code and level of each status, without values or
 messages) with the data collection rule associations of the cluster, and the
 last content-free `first-boot:` lines from the node serial log. When the
 cluster is connected, it also runs seven fixed scripts on the node through Run
-Command (`_site-node-states.sh`, `_site-node-flux.sh`, `_site-node-workloads.sh`, `_site-node-verify.sh`,
+Command (`_site-node-states.sh`, `_site-node-flux.sh`,
+`_site-node-workloads.sh`, `_site-node-verify.sh`,
 `_site-node-logs.sh`, `_site-node-monitoring.sh` and `_site-node-agent.sh`):
 the init containers and
 containers of every namespace that are not ready or have restarted, repeated
 lines once with their count, the pods that cannot be scheduled and the messages
 of scheduling failures, the requests and limits allocated on the nodes, the
 jobs that have not succeeded, and the reasons of the Warning events other than
-those the Flux lines already show; the Flux sources, Helm releases and kustomizations that are not ready,
-with their reasons and shortened Ready messages, retaining safe
-`Kind/namespace/name` references, those that failed for their own
-reason before those that wait for a dependency or a health check;
-the workloads part, immediately after Flux, reports the application namespaces
-and `cert-manager`: certificates, certificate requests, issuers and cluster
-issuers whose Ready condition is not True, with reasons and masked, shortened
-messages, plus each certificate's Issuing reason, failed issuance attempts and
-last failure time; Deployments and StatefulSets with lagging updated, ready or
-available replica counts or an unobserved generation, with desired and actual
-counts, observed and current generations and the Progressing reason; pods with waiting or unready init or
+those the Flux lines already show; the Flux sources, Helm releases and
+kustomizations that are not ready, with their reasons and shortened Ready
+messages, retaining safe `Kind/namespace/name` references, those that failed
+for their own reason before those that wait for a dependency or a health check;
+the workloads part, immediately after Flux, reports namespaces containing the
+site's Flux kustomizations, except `flux-system`, and `cert-manager`:
+certificates, certificate requests, issuers and cluster issuers whose Ready
+condition is not True, with reasons and masked, shortened messages. Cluster
+issuers are included regardless of namespace. For certificates it also reports
+the Issuing reason, failed issuance attempts and last failure time; Deployments
+and StatefulSets with lagging updated, ready or available replica counts or an
+unobserved generation, with desired and actual counts, observed and current
+generations and the Progressing reason; pods with waiting or unready init or
 main containers, with container names, kinds and waiting reasons; and Warning
 events with the reasons `FailedMount`, `FailedCreate`, `FailedScheduling`,
 `FailedAttachVolume` and `BackOff`, with counts and object references. Each
 workloads report is limited to less than 4,096 bytes, with objects that are not
-ready before events; for the Flux sources that
-failed signature verification, the source-controller version, the format of
-each verification key, and, read from the node with the site's pull
-credentials, whether the registry address is private, whether a registry token
-is issued, whether the registry holds a classic cosign signature for the
-verified digest and its payload can be downloaded, and the Sigstore bundles
-among the referrers of the digest; the last lines of the newest pod of each
-job that has not succeeded; the last error lines of the other failing
-containers, those of the platform and application namespaces first; and, for
+ready before events; for the Flux sources that failed signature verification,
+the source-controller version, the format of each verification key, and, read
+from the node with the site's pull credentials, whether the registry address
+is private, whether a registry token is issued, whether the registry holds a
+classic cosign signature for the verified digest and its payload can be
+downloaded, and the Sigstore bundles among the referrers of the digest; the
+last lines of the newest pod of each job that has not succeeded; the last error
+lines of the other failing containers, those of the platform and application
+namespaces first; and, for
 the Container insights agent in any namespace, its daemon sets and deployments
 with desired and ready counts, its pods, the status and revision of the
 extension's Helm release, whether its configuration map exists, the Warning
