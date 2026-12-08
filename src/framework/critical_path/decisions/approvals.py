@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -659,19 +660,20 @@ def approve(
 ) -> dict[str, Any]:
     """Record an approval or consent in its own transaction under sections 5.2 and 10.3."""
     try:
-        result = record_approval(
-            connection.cursor(),
-            decision_id=decision_id,
-            request=request,
-            identity=identity,
-            decision_types=decision_types,
-            contracts_dir=contracts_dir,
-            writer=writer,
-            clock=clock,
-            cancellations=cancellations,
-            expected_sequence=_current_sequence(connection, decision_id),
-            kind=kind,
-        )
+        with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+            result = record_approval(
+                cursor,
+                decision_id=decision_id,
+                request=request,
+                identity=identity,
+                decision_types=decision_types,
+                contracts_dir=contracts_dir,
+                writer=writer,
+                clock=clock,
+                cancellations=cancellations,
+                expected_sequence=_current_sequence(connection, decision_id),
+                kind=kind,
+            )
         connection.commit()
         return result
     except RecordedRefusal:
@@ -683,11 +685,10 @@ def approve(
 
 
 def _current_sequence(connection: Connection, decision_id: str) -> int:
-    row = (
-        connection.cursor()
-        .execute("SELECT state_sequence FROM ops.decision WHERE decision_id = ?", decision_id)
-        .fetchone()
-    )
+    with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+        row = cursor.execute(
+            "SELECT state_sequence FROM ops.decision WHERE decision_id = ?", decision_id
+        ).fetchone()
     if row is None or not isinstance(row[0], int):
         raise ContentFreeError("not-found")
     return row[0]
@@ -891,18 +892,19 @@ def reject(
 ) -> None:
     """Record a rejection in its own transaction under sections 5.2 and 5.6."""
     try:
-        record_rejection(
-            connection.cursor(),
-            decision_id=decision_id,
-            request=request,
-            identity=identity,
-            decision_types=decision_types,
-            contracts_dir=contracts_dir,
-            writer=writer,
-            clock=clock,
-            cancellations=cancellations,
-            expected_sequence=_current_sequence(connection, decision_id),
-        )
+        with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+            record_rejection(
+                cursor,
+                decision_id=decision_id,
+                request=request,
+                identity=identity,
+                decision_types=decision_types,
+                contracts_dir=contracts_dir,
+                writer=writer,
+                clock=clock,
+                cancellations=cancellations,
+                expected_sequence=_current_sequence(connection, decision_id),
+            )
         connection.commit()
     except RecordedRefusal:
         connection.commit()
