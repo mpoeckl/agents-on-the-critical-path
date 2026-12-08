@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -82,8 +83,9 @@ def expire_requests(
     count = 0
     while True:
         connection = connection_factory()
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             query = (
                 "SELECT TOP (1) request_ref, partner, idempotency_key, correlation_id, "
                 "last_sequence FROM xs.partner_request WITH (UPDLOCK, READPAST, ROWLOCK) "
@@ -169,6 +171,7 @@ def expire_requests(
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
 
 
@@ -189,6 +192,7 @@ def periodic_report(
     cutoff_datetime = now.astimezone(UTC) - timedelta(days=horizon_days)
     cutoff = cutoff_datetime.isoformat(timespec="microseconds")
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
         query = (
             "SELECT request_ref FROM xs.partner_request "
@@ -202,20 +206,25 @@ def periodic_report(
             )
             parameters += (partner,)
         request_refs = [
-            str(row[0]) for row in connection.cursor().execute(query, *parameters).fetchall()
+            str(row[0])
+            for row in cursor_stack.enter_context(closing(connection.cursor()))
+            .execute(query, *parameters)
+            .fetchall()
         ]
         connection.commit()
     except Exception:
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
     count = 0
     for request_ref in request_refs:
         connection = connection_factory()
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             row = cursor.execute(
                 "SELECT partner, idempotency_key, correlation_id, state, last_sequence, updated_at "
                 "FROM xs.partner_request WITH (UPDLOCK, HOLDLOCK) WHERE request_ref = ?",
@@ -277,5 +286,6 @@ def periodic_report(
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
     return count

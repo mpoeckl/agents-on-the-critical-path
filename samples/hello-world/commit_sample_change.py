@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from collections.abc import Mapping
+from contextlib import ExitStack, closing
 from typing import Any
 from uuid import uuid4
 
@@ -47,8 +48,9 @@ def commit_sample_change(
             raise ValueError("plannedEffort must be a SQL integer")
         json.dumps(dict(fields), allow_nan=False)
 
+    cursor_stack = ExitStack()
     try:
-        cursor = connection.cursor()
+        cursor = cursor_stack.enter_context(closing(connection.cursor()))
         # A transaction-owned lock serialises identity allocation until commit or rollback.
         cursor.execute(
             """
@@ -118,6 +120,8 @@ def commit_sample_change(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursor_stack.close()
     return commit_ref
 
 

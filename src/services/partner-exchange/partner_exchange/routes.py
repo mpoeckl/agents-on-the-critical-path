@@ -1,5 +1,6 @@
 """Partner message API routes under sections 9.5, 10.1 and 10.6."""
 
+from contextlib import ExitStack, closing
 from typing import Annotated, Any, Literal
 
 from critical_path.core.canonical import canonical_json, content_hash
@@ -54,10 +55,11 @@ def _partition_connection(request: Request, identity: PartnerIdentity) -> Any:
     connection_factory = request.app.state.database_connection
     connection = connection_factory()
     try:
-        connection.cursor().execute(
-            "EXEC sys.sp_set_session_context @key=N'partner', @value=?, @read_only=1",
-            identity.partition,
-        )
+        with closing(connection.cursor()) as cursor:
+            cursor.execute(
+                "EXEC sys.sp_set_session_context @key=N'partner', @value=?, @read_only=1",
+                identity.partition,
+            )
     except Exception:
         connection.close()
         raise
@@ -77,7 +79,8 @@ def submit_message(
     content = body.model_dump(mode="json")
     content_json = canonical_json(content).decode("utf-8")
     now = utc_timestamp(_clock.now())
-    cursor = connection.cursor()
+    cursor_stack = ExitStack()
+    cursor = cursor_stack.enter_context(closing(connection.cursor()))
     try:
         cursor.execute(
             "INSERT INTO xs.partner_message "
@@ -112,6 +115,7 @@ def submit_message(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
     return {"messageId": message_id, "status": "received"}
 
@@ -125,14 +129,11 @@ def get_message_status(
     """Read only the caller's message status under section 9.5."""
     connection = _partition_connection(request, identity)
     try:
-        row = (
-            connection.cursor()
-            .execute(
+        with closing(connection.cursor()) as cursor:
+            row = cursor.execute(
                 "SELECT status FROM xs.partner_message WHERE message_id = ?",
                 message_id,
-            )
-            .fetchone()
-        )
+            ).fetchone()
         if row is None:
             raise ContentFreeError("not-found")
         status_value = {"forwarded": "received"}.get(str(row[0]), str(row[0]))
@@ -151,16 +152,13 @@ def list_requests(
     """List unexpired requests in the caller's partition under section 10.6."""
     connection = _partition_connection(request, identity)
     try:
-        rows = (
-            connection.cursor()
-            .execute(
+        with closing(connection.cursor()) as cursor:
+            rows = cursor.execute(
                 "SELECT request_ref, code, value, due_date, expires_at, state "
                 "FROM xs.partner_request WHERE state = N'Requested' AND expires_at > ? "
                 "ORDER BY expires_at, request_ref",
                 utc_timestamp(_clock.now()),
-            )
-            .fetchall()
-        )
+            ).fetchall()
         return [
             {
                 "requestRef": str(row[0]),
@@ -206,7 +204,8 @@ def respond_to_request(
     """Commit a partner transition, cloud record and report together under sections 5.5 and 5.7."""
     connection = _partition_connection(request, identity)
     now = _clock.now()
-    cursor = connection.cursor()
+    cursor_stack = ExitStack()
+    cursor = cursor_stack.enter_context(closing(connection.cursor()))
     try:
         row = cursor.execute(
             "SELECT idempotency_key, correlation_id, state, last_sequence, expires_at "
@@ -300,4 +299,5 @@ def respond_to_request(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()

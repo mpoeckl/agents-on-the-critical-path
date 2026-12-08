@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -26,6 +27,8 @@ class Cursor(Protocol):
     def execute(self, operation: str, *parameters: object) -> Any: ...
 
     def fetchall(self) -> list[Any]: ...
+
+    def close(self) -> None: ...
 
 
 class Connection(Protocol):
@@ -69,9 +72,9 @@ class SqlReadConnector:
     def _select(self, sql: str, *parameters: object) -> list[Any]:
         connection = self._connection_factory()
         try:
-            cursor = connection.cursor()
-            cursor.execute(sql, *parameters)
-            return cursor.fetchall()
+            with closing(connection.cursor()) as cursor:
+                cursor.execute(sql, *parameters)
+                return cursor.fetchall()
         finally:
             connection.close()
 

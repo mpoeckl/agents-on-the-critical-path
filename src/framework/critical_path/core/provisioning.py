@@ -540,17 +540,22 @@ def _verify_commit_boundary(
         for statement in statements:
             outcome = "error"
             impersonated = False
+            cursor_opened = False
             try:
                 with closing(connection.cursor()) as cursor:
-                    name = _name(unit.principal.name, _NAME)
-                    cursor.execute(f"EXECUTE AS USER = N'{name}'")
-                    impersonated = True
-                    cursor.execute("BEGIN TRANSACTION")
+                    cursor_opened = True
                     try:
-                        cursor.execute(statement)
-                        outcome = "allowed"
-                    except Exception as error:
-                        outcome = "refused" if _permission_refused(error) else "error"
+                        name = _name(unit.principal.name, _NAME)
+                        cursor.execute(f"EXECUTE AS USER = N'{name}'")
+                        impersonated = True
+                        cursor.execute("BEGIN TRANSACTION")
+                        try:
+                            cursor.execute(statement)
+                            outcome = "allowed"
+                        except Exception as error:
+                            outcome = "refused" if _permission_refused(error) else "error"
+                    except Exception:
+                        outcome = "error"
                     finally:
                         try:
                             connection.rollback()
@@ -565,6 +570,13 @@ def _verify_commit_boundary(
                                 unsafe = True
             except Exception:
                 outcome = "error"
+            finally:
+                if not cursor_opened:
+                    try:
+                        connection.rollback()
+                    except Exception:
+                        outcome = "error"
+                        unsafe = True
             counts[outcome] += 1
             if unsafe:
                 break
