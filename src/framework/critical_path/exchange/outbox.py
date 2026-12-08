@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -408,19 +409,20 @@ def record_release_refusal(
         raise ContentFreeError("refused:invalid-arguments")
     connection = connection_factory()
     try:
-        writer.append(
-            connection.cursor(),
-            AuditRecord(
-                chain_id=f"unit:{unit}",
-                event_type="release.refused",
-                zone="local",
-                correlation_id=correlation_id,
-                actor={"type": "workload", "ref": unit},
-                versions={},
-                evidence=(),
-                outcome=outcome,
-            ),
-        )
+        with closing(connection.cursor()) as cursor:
+            writer.append(
+                cursor,
+                AuditRecord(
+                    chain_id=f"unit:{unit}",
+                    event_type="release.refused",
+                    zone="local",
+                    correlation_id=correlation_id,
+                    actor={"type": "workload", "ref": unit},
+                    versions={},
+                    evidence=(),
+                    outcome=outcome,
+                ),
+            )
         connection.commit()
     except Exception:
         connection.rollback()
@@ -440,13 +442,14 @@ def close(connection: Connection, message_id: str, *, outcome: str, now: datetim
     ):
         raise ContentFreeError("refused:invalid-arguments")
     try:
-        result = connection.cursor().execute(
-            "UPDATE ops.outbox_entry SET status = N'closed', outcome = ?, updated_at = ? "
-            "WHERE message_id = ? AND status IN (N'pending', N'refused')",
-            outcome,
-            _timestamp(now),
-            message_id,
-        )
+        with closing(connection.cursor()) as cursor:
+            result = cursor.execute(
+                "UPDATE ops.outbox_entry SET status = N'closed', outcome = ?, updated_at = ? "
+                "WHERE message_id = ? AND status IN (N'pending', N'refused')",
+                outcome,
+                _timestamp(now),
+                message_id,
+            )
         if getattr(result, "rowcount", 0) != 1:
             raise ContentFreeError("state-conflict")
         connection.commit()

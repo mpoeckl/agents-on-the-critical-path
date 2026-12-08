@@ -33,6 +33,9 @@ class FakeCursor:
     def fetchone(self) -> tuple[object, ...] | None:
         return None
 
+    def close(self) -> None:
+        pass
+
 
 class FakeConnection:
     def __init__(self, events: list[str]) -> None:

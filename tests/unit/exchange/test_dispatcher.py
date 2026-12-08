@@ -142,6 +142,9 @@ class FakeCursor:
             return (min(pending),) if pending else (None,)
         return None
 
+    def close(self) -> None:
+        pass
+
 
 class FakeConnection:
     def __init__(self, store: FakeStore) -> None:

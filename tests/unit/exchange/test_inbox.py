@@ -57,6 +57,9 @@ class FakeCursor:
     def fetchall(self) -> list[tuple[object, ...]]:
         return []
 
+    def close(self) -> None:
+        pass
+
 
 class FakeConnection:
     def __init__(self, cursor: FakeCursor) -> None:
