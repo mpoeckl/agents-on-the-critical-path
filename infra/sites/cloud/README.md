@@ -147,7 +147,7 @@ The platform Flux wait is limited to 25 minutes. The release Flux wait gets
 the remainder of the combined 40-minute Flux wait budget, less time used by
 the platform wait, and therefore always gets at least 15 minutes. After a
 failure following stack creation, the failure report and cleanup have up to
-30 additional minutes, leaving time within the workflow's 180-minute limit
+30 additional minutes, leaving time within the workflow's 120-minute limit
 for setup and posting the result.
 
 The two stack updates and both Flux waits, when a release version is supplied,
@@ -306,12 +306,15 @@ table fails if anything remains. Failure or a signal also triggers cleanup.
 `tier-a-test` and `site-down` in one job, printing each command's output in a
 section and a final `Step | Result | Minutes` table. Tests run only after a
 successful deployment. Teardown runs after success, failure or a signal.
-The overall deadline is 150 minutes, within the workflow's 180-minute job
-limit. The deployment gets up to 110 minutes: its 80-minute deployment
-deadline plus 30 minutes for its failure report and cleanup. The Tier A test
-gets up to 35 minutes, limited by the time remaining after deployment so
-that at least 35 minutes remain for removal after the test. A deployment
-that uses its full budget leaves five minutes for the test.
+The overall deadline is 110 minutes, including a reserved 25 minutes for
+teardown, within the workflow's 120-minute job limit. The deployment gets up
+to 70 minutes, the upper end of the duration of a new site in the
+[test session](../../README.md#test-session), which leaves about 15 minutes for
+the Tier A test; after a shorter deployment the test gets up to 30 minutes.
+A deployment that needs longer is stopped without its failure report; the
+lines that it printed until then remain in the result, and the removal runs as
+after any failure. Such a site is deployed and tested with the separate
+commands.
 
 A real job cancellation can kill the runner before its cleanup finishes.
 After such a cancellation, `/azure sweep` or the stale-run sweep of the next
