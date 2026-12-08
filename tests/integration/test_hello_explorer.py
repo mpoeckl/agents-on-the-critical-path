@@ -3,13 +3,13 @@
 import importlib.util
 import json
 import shutil
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import jwt
 import mssql_python
 import pytest
 import yaml
@@ -27,6 +27,7 @@ from critical_path.decisions import approvals, readback, recheck
 from critical_path.exchange import inbox
 from critical_path.models import create_embedding_model, load_model_roles, load_profiles
 from critical_path.security.user_tokens import UserIdentity
+from tool_gateway import invocations
 from tool_gateway.retrieval import index_documents, remove_documents
 
 from tests.integration.decision_test_support import seed_guidance_document, seed_hello_record
@@ -880,7 +881,7 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
     sample_committer_sql_connections: Callable[[], mssql_python.Connection],
     connector_client_for: Callable[[str], ConnectorClient],
 ) -> None:
-    monkeypatch.setenv("RUN_TOKEN_LIFETIME_SECONDS", "2")
+    monkeypatch.setenv("RUN_TOKEN_LIFETIME_SECONDS", "600")
     model = ScriptedModel()
     services = workflow_services("workflow-host", REPOSITORY_CONFIGURATION, model)
     subject, guidance_id = f"explorer:{uuid4().hex}", f"guidance:{uuid4().hex}"
@@ -922,19 +923,39 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
     )
     try:
         assert tokens
-        time.sleep(2.1)
-        with pytest.raises(ContentFreeError, match="authentication-failed"):
-            services.gateway.invoke(
-                "get_reference_record", {"objectIds": [subject]}, run_token=tokens[-1]
-            )
-
         proposal_rows = _rows(
             sql_connections,
             "SELECT decision_id FROM ops.proposal_version WHERE run_id = ?",
             run_id,
         )
+        outcome_rows = _rows(
+            sql_connections,
+            "SELECT outcome FROM ops.run_outcome WHERE run_id = ?",
+            run_id,
+        )
+        outcome = str(outcome_rows[0][0]) if outcome_rows else "not recorded"
+        assert proposal_rows, f"Run recorded no proposal; outcome: {outcome}"
         decision_id = str(proposal_rows[0][0])
         proposal = _proposal(sql_connections, run_id)
+        expiry = datetime.fromtimestamp(
+            jwt.decode(tokens[-1], options={"verify_signature": False})["exp"], UTC
+        )
+        verify = invocations.verify
+        verified_run_ids: list[str] = []
+
+        def verify_at_expiry(token: str, keys: Any) -> Any:
+            claims = verify(token, keys, now=expiry - timedelta(seconds=1))
+            verified_run_ids.append(claims.run_id)
+            return verify(token, keys, now=expiry)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(invocations, "verify", verify_at_expiry)
+            with pytest.raises(ContentFreeError, match="authentication-failed"):
+                services.gateway.invoke(
+                    "get_reference_record", {"objectIds": [subject]}, run_token=tokens[-1]
+                )
+        assert verified_run_ids == [run_id]
+
         clock = SystemClock()
         connection = unit_sql_connections["decision-service"]()
         try:
