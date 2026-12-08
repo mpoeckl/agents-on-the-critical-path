@@ -49,7 +49,7 @@ main() {
     echo "Usage: /azure tier-a-run <version>"
     return 1
   }
-  cp_deadline 110
+  cp_deadline 150
   CP_RUN_ID="$(cp_new_run_id)"
   export CP_RUN_ID
   CP_COMMAND_DIR="${CP_COMMAND_DIR:-$command_dir}"
@@ -59,13 +59,13 @@ main() {
   trap finish EXIT
   trap 'exit 1' INT TERM
   up_started=true
-  # A new site takes up to 70 minutes. Reserving the documented 25-minute teardown budget
-  # within the 110-minute deadline leaves about 15 minutes for the Tier A test.
-  run_step site-up 4200 "$CP_RUN_ID" "$1" || return 1
+  # Allow the 80-minute deployment deadline plus 30 minutes for its failure report and cleanup.
+  # Within 150 minutes, cap the test at 35 minutes and reserve at least 35 minutes for removal.
+  run_step site-up 6600 "$CP_RUN_ID" "$1" || return 1
   active_step=tier-a-test step_started="$SECONDS"
   local available
-  available=$(($(cp_remaining) - 1500))
-  (( available <= 1800 )) || available=1800
+  available=$(($(cp_remaining) - 2100))
+  (( available <= 2100 )) || available=2100
   run_step tier-a-test "$available" "$CP_RUN_ID" || return 1
   active_step=site-down step_started="$SECONDS"
   run_step site-down "$(cp_remaining)" "$CP_RUN_ID" || return 1
