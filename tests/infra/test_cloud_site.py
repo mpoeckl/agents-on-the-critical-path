@@ -1228,11 +1228,16 @@ def test_site_up_leaves_out_custom_data_for_existing_nodes(
     assert json.loads(copy.read_text(encoding="utf-8")) == []
 
 
-def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
+@pytest.mark.parametrize("remove_on_failure", [None, "false"])
+def test_site_up_requires_release_summary_and_reports_failed_creation(
     fake_az: tuple[dict[str, str], Path],
     tmp_path: Path,
+    remove_on_failure: str | None,
 ) -> None:
     env, log = fake_az
+    env.pop("CP_SITE_REMOVE_ON_FAILURE", None)
+    if remove_on_failure is not None:
+        env["CP_SITE_REMOVE_ON_FAILURE"] = remove_on_failure
     missing_summary = run_command(UP, env, RUN, "abcdef0-1")
     assert missing_summary.returncode == 1
     assert "Required release platform outputs are missing." in (
@@ -1244,7 +1249,7 @@ def test_site_up_requires_release_summary_and_cleans_up_failed_creation(
     failed = run_command(UP, env, RUN)
     assert failed.returncode == 1
     commands = log.read_text(encoding="utf-8")
-    assert "stack group delete" in commands
+    assert ("stack group delete" in commands) == (remove_on_failure is None)
     assert "Failed phase: deploy site resources (phase one)" in failed.stdout
 
     release_stub = tmp_path / "release-summary.sh"
@@ -1370,23 +1375,31 @@ def test_site_removal_waits_for_a_terminal_stack(tmp_path: Path, final_state: st
             """
 source "$1"
 SITE_STACK=cp-site-r1a2b3c
-RG_SITE=rg-site
+RG_SITE="$STATE_DIR"
 cp_deadline 1
 cp_stack_state() {
-  if [ ! -f "$2/polled" ]; then
-    touch "$2/polled"
+  local polls=0
+  [ ! -f "$2/polled" ] || read -r polls < "$2/polled"
+  echo "$((polls + 1))" > "$2/polled"
+  if [ "$polls" -lt 2 ]; then
     echo deletingresources
   else
     echo "$FINAL_STATE"
   fi
 }
-RG_SITE="$STATE_DIR"
-site_stack_configured() { echo false; }
+site_stack_configured() {
+  if [ "$FINAL_STATE" = not-found ]; then echo false; else echo true; fi
+}
+site_build_parameters() { :; }
+cp_stack_up() {
+  [ "$(cat "$RG_SITE/polled")" -ge 3 ] || return 1
+  echo configuration-removed
+}
 site_remove_cluster() { echo cluster-removed; }
 cp_stack_down() { echo stack-removed; }
 site_tagged_resources() { echo verified >&2; }
 cp_keep_signed_in() { :; }
-if [ "$FINAL_STATE" = deletingresources ]; then CP_DEADLINE="$SECONDS"; fi
+if [ "$FINAL_STATE" = deletingresources ]; then SECONDS=1; CP_DEADLINE=1; fi
 site_remove_run
 """,
             "bash",
@@ -1414,6 +1427,7 @@ site_remove_run
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         assert "cluster-removed\nstack-removed" in result.stdout
+        assert ("configuration-removed" in result.stdout) == (final_state == "succeeded")
         assert "verified" in result.stderr
 
 
@@ -1614,7 +1628,6 @@ cp_stack_output() { echo false; }
 site_remove_cluster() { :; }
 cp_stack_down() { echo "removed:$CP_RUN_ID"; }
 site_tagged_resources() { :; }
-cp_deadline 1
 site_sweep false r111111
 """,
         ],

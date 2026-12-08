@@ -715,7 +715,7 @@ site_remove_run() {
     succeeded|failed|canceled|not-found) ;;
     *)
       echo "Waiting for site stack operation in state $state."
-      if ! cp_wait "site stack operation ($state)" "$(cp_remaining)" site_stack_terminal; then
+      if ! cp_wait "site stack operation ($state)" 10800 site_stack_terminal; then
         state="$(cp_stack_state "$SITE_STACK" "$RG_SITE")" || return 1
         echo "Site removal failed while waiting for site stack state $state."
         return 1
@@ -770,6 +770,13 @@ site_sweep() {
     [ -n "$run" ] || continue
     CP_RUN_ID="$run"
     SITE_STACK="cp-site-$run"
+    case "$state" in
+      succeeded|failed|canceled|not-found) ;;
+      *)
+        echo "Waiting for site stack operation in state $state."
+        cp_wait "site stack operation ($state)" 10800 site_stack_terminal || return 1
+        ;;
+    esac
     site_load_stack_settings || return 1
     local configured prior_created_at="${CP_CREATED_AT:-}"
     configured="$(site_stack_configured)"

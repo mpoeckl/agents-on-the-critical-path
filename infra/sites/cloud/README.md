@@ -275,6 +275,14 @@ stack without outputs, so `site-down` and `sweep` then read the identity mode,
 the OIDC issuer and whether the cluster configuration was applied from the
 parameters of that deployment.
 
+Before making a change, removal waits for any site stack operation in progress
+within the command's deadline and prints the state it is waiting for. Terminal
+states are `succeeded`, `failed` and `canceled`; an absent stack also ends the
+wait. If the stack disappears, removal still deletes the connected cluster and
+verifies that no resources tagged with the run ID remain. If the deadline
+expires, removal fails and names the stack state. This wait also applies to the
+automatic cleanup after a failed `site-up` and to the sweep.
+
 `/azure sweep` removes runs whose `createdAt` tag is older than 24 hours, or
 whose stack has remained in `deploying` for more than 130 minutes. It waits for
 an active Resource Manager deployment before removing that run, and removes
@@ -306,6 +314,10 @@ table fails if anything remains. Failure or a signal also triggers cleanup.
 `tier-a-test` and `site-down` in one job, printing each command's output in a
 section and a final `Step | Result | Minutes` table. Tests run only after a
 successful deployment. Teardown runs after success, failure or a signal.
+The deployment step sets `CP_SITE_REMOVE_ON_FAILURE=false`, so a failed
+deployment prints its failure report but leaves removal to the run's
+`site-down` step, using the reserved teardown time rather than removing the
+run twice. A standalone `site-up` keeps automatic removal enabled by default.
 The overall deadline is 110 minutes, including a reserved 25 minutes for
 teardown, within the workflow's 120-minute job limit. The deployment gets up
 to 70 minutes, the upper end of the duration of a new site in the
