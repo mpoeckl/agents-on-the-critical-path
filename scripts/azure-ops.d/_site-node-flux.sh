@@ -15,6 +15,7 @@ done | python3 -c '
 import json
 import re
 import sys
+from datetime import datetime
 
 MASKS = [
     (re.compile(r"eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}"), "<token>"),
@@ -67,7 +68,7 @@ for item in items:
         ready.get("reason", ""),
         mask(ready.get("message", "")),
     )
-    group = [line[:600]]
+    group = [line.encode()[:600].decode("utf-8", errors="ignore")]
     if item.get("kind") == "Kustomization":
         matching = [
             event for event in events
@@ -78,14 +79,15 @@ for item in items:
                  or event.get("involvedObject", {}).get("uid") == metadata["uid"])
         ]
         if matching:
-            newest = max(matching, key=lambda event: (
+            newest = max(matching, key=lambda event: datetime.fromisoformat(
                 event.get("series", {}).get("lastObservedTime")
                 or event.get("lastTimestamp") or event.get("eventTime")
-                or event.get("metadata", {}).get("creationTimestamp", "")
-            ))
-            group.append("  event " + mask("{}: {}".format(
+                or event.get("metadata", {}).get("creationTimestamp")
+                or "1970-01-01T00:00:00Z"
+            ).timestamp())
+            group.append(("  event " + mask("{}: {}".format(
                 newest.get("reason", ""), newest.get("message", "")
-            ))[:592])
+            ))).encode()[:600].decode("utf-8", errors="ignore"))
     lines.append((ready.get("reason", "") in WAITING, "\n".join(group)))
 if not lines:
     print("every Flux object is ready")

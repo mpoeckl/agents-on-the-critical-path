@@ -586,13 +586,13 @@ def test_node_flux_limits_output_with_many_warning_events(tmp_path: Path, timest
             "Kustomization",
             "decision-service",
             f"release-{index}",
-            {"status": "False", "reason": "Progressing", "message": "Reconciliation in progress"},
+            {"status": "False", "reason": "Progressing", "message": "😀" * 2000},
         )
         for index in range(30)
     ]
     events = []
     for item in items:
-        for minute, message in [("00", "older event"), ("01", "échec " * 200)]:
+        for second, message in [("00Z", "older event"), ("00.500000Z", "😀" * 2000)]:
             event = {
                 "kind": "Event",
                 "metadata": {"namespace": "decision-service"},
@@ -601,7 +601,7 @@ def test_node_flux_limits_output_with_many_warning_events(tmp_path: Path, timest
                 "message": message,
                 "involvedObject": {"kind": "Kustomization", "name": item["metadata"]["name"]},
             }
-            value = f"2026-12-08T05:{minute}:00Z"
+            value = f"2026-12-08T05:00:{second}"
             if timestamp == "series":
                 event["series"] = {"lastObservedTime": value}
                 event["eventTime"] = "2026-12-08T04:00:00Z"
@@ -618,8 +618,8 @@ def test_node_flux_limits_output_with_many_warning_events(tmp_path: Path, timest
     lines = output.splitlines()
     assert 2 <= len(lines) < 60
     assert len(lines) % 2 == 0
-    assert all(line.startswith("  event HealthCheckFailed: échec") for line in lines[1::2])
-    assert all(len(line) <= 600 for line in lines)
+    assert all(line.startswith("  event HealthCheckFailed: 😀") for line in lines[1::2])
+    assert all(len(line.encode()) <= 600 for line in lines)
     assert "older event" not in output
     assert len(output.encode()) <= 3900
 
