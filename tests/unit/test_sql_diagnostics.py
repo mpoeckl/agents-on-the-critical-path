@@ -73,6 +73,21 @@ def test_idle_checkpoint_refuses_an_active_cursor_when_busy_is_false() -> None:
         assert_connection_idle(connection, "recheck")
 
 
+def test_idle_checkpoint_refuses_an_open_idle_cursor() -> None:
+    cursor = SimpleNamespace(
+        closed=False,
+        _executing=False,
+        last_executed_stmt="",
+        _query_slot=SimpleNamespace(active=None),
+    )
+    connection = SimpleNamespace(_query_state=SimpleNamespace(busy=False), _cursors=[cursor])
+
+    with pytest.raises(AssertionError, match='"phase": "readback"'):
+        assert_connection_idle(connection, "readback")
+    cursor.closed = True
+    assert_connection_idle(connection, "readback")
+
+
 def test_snapshot_tolerates_unavailable_driver_details() -> None:
     assert json.loads(describe_connection(object(), "readback")) == {
         "phase": "readback",

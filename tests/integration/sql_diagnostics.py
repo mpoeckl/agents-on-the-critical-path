@@ -71,5 +71,5 @@ def assert_connection_idle(connection: Any, phase: str) -> None:
             active = (cursor._query_slot.active is not None or cursor._executing) or active
     except (AttributeError, TypeError) as error:
         raise AssertionError(f"Driver state unavailable at {phase}") from error
-    if busy or active:
+    if busy or active or any(not cursor.closed for cursor in cursors):
         raise AssertionError(describe_connection(connection, phase))

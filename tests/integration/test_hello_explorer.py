@@ -5,6 +5,7 @@ import importlib.util
 import json
 import shutil
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1019,11 +1020,12 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
             )
             assert_connection_idle(connection, phase)
             phase = "schedule-readback"
-            connection.cursor().execute(
-                "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
-                utc_timestamp(clock.now() - timedelta(seconds=1)),
-                handoff_id,
-            )
+            with closing(connection.cursor()) as cursor:
+                cursor.execute(
+                    "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
+                    utc_timestamp(clock.now() - timedelta(seconds=1)),
+                    handoff_id,
+                )
             connection.commit()
             assert_connection_idle(connection, phase)
             phase = "readback"
