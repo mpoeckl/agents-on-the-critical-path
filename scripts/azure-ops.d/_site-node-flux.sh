@@ -25,9 +25,19 @@ MASKS = [
 
 def mask(text):
     text = " ".join(str(text).split())
-    for pattern, replacement in MASKS:
+    for pattern, replacement in MASKS[:-1]:
         text = pattern.sub(replacement, text)
-    return text
+    return MASKS[-1][0].sub(mask_data, text)
+
+
+def mask_data(match):
+    value = match.group()
+    if re.fullmatch(
+        r"[A-Za-z]+/[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?/"
+        r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?", value
+    ) and not any(MASKS[-1][0].search(part) for part in value.split("/")):
+        return value
+    return "<data>"
 
 
 items = []
