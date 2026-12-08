@@ -577,6 +577,53 @@ def test_node_flux_shows_newest_warning_after_the_waiting_kustomization(tmp_path
     assert all(value not in output for value in ("10.1.2.3", "72f988bf", "eyJ", "b" * 60))
 
 
+@pytest.mark.parametrize("timestamp", ["eventTime", "lastTimestamp", "creationTimestamp", "series"])
+def test_node_flux_limits_output_with_many_warning_events(tmp_path: Path, timestamp: str) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    items = [
+        _flux_object(
+            "Kustomization",
+            "decision-service",
+            f"release-{index}",
+            {"status": "False", "reason": "Progressing", "message": "Reconciliation in progress"},
+        )
+        for index in range(30)
+    ]
+    events = []
+    for item in items:
+        for minute, message in [("00", "older event"), ("01", "échec " * 200)]:
+            event = {
+                "kind": "Event",
+                "metadata": {"namespace": "decision-service"},
+                "type": "Warning",
+                "reason": "HealthCheckFailed",
+                "message": message,
+                "involvedObject": {"kind": "Kustomization", "name": item["metadata"]["name"]},
+            }
+            value = f"2026-12-08T05:{minute}:00Z"
+            if timestamp == "series":
+                event["series"] = {"lastObservedTime": value}
+                event["eventTime"] = "2026-12-08T04:00:00Z"
+            elif timestamp == "creationTimestamp":
+                event["metadata"]["creationTimestamp"] = value
+            else:
+                event[timestamp] = value
+            events.insert(0, event)
+    for name, entries in {"kustomizations": items, "events": events}.items():
+        (flux / f"{name}.json").write_text(json.dumps({"items": entries}), encoding="utf-8")
+    output = _node_script(
+        "_site-node-flux.sh", {**_node_environment(tmp_path), "FAKE_FLUX_DIR": str(flux)}
+    )
+    lines = output.splitlines()
+    assert 2 <= len(lines) < 60
+    assert len(lines) % 2 == 0
+    assert all(line.startswith("  event HealthCheckFailed: échec") for line in lines[1::2])
+    assert all(len(line) <= 600 for line in lines)
+    assert "older event" not in output
+    assert len(output.encode()) <= 3900
+
+
 def _workloads_output(tmp_path: Path, resources: dict[str, list[dict[str, object]]]) -> str:
     directory = tmp_path / "workloads"
     directory.mkdir()
@@ -999,6 +1046,57 @@ def test_node_workloads_handles_claim_without_class_or_consumers(tmp_path: Path)
         },
     )
     assert "phase=Unknown storageClass=<none> volumeBindingMode=Unknown consumers <none>" in output
+
+
+def test_node_workloads_bound_claim_prints_nothing(tmp_path: Path) -> None:
+    assert (
+        _workloads_output(
+            tmp_path,
+            {
+                "persistentvolumeclaims": [
+                    {
+                        "kind": "PersistentVolumeClaim",
+                        "metadata": {"namespace": "decision-service", "name": "bound"},
+                        "status": {"phase": "Bound"},
+                    }
+                ]
+            },
+        )
+        == ""
+    )
+
+
+@pytest.mark.parametrize(
+    ("resource", "kind"),
+    [("persistentvolumeclaims", "PersistentVolumeClaim"), ("jobs.batch", "Job")],
+)
+def test_node_workloads_limits_many_claims_and_jobs(
+    tmp_path: Path, resource: str, kind: str
+) -> None:
+    output = _workloads_output(
+        tmp_path,
+        {
+            resource: [
+                {
+                    "kind": kind,
+                    "metadata": {"namespace": "decision-service", "name": f"pending-{i}"},
+                }
+                for i in range(100)
+            ],
+            "events": [
+                {
+                    "kind": "Event",
+                    "metadata": {"namespace": "decision-service"},
+                    "type": "Warning",
+                    "reason": "FailedCreate",
+                }
+            ],
+        },
+    )
+    assert output.startswith(f"{kind}/decision-service/pending-0")
+    assert 1 < len(output.splitlines()) < 100
+    assert "Warning" not in output
+    assert len(output.encode()) <= 3900
 
 
 def test_node_workloads_event_objects_remain_readable_and_masked(tmp_path: Path) -> None:
