@@ -5,7 +5,7 @@ import json
 import os
 import re
 from collections.abc import AsyncIterator, Callable
-from contextlib import suppress
+from contextlib import ExitStack, closing, suppress
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -398,7 +398,8 @@ def require_operation(operation: str) -> Callable[..., UserIdentity]:
         if not _has_role(identity, *roles):
             connection = _connection(request)
             try:
-                _access_denied(connection.cursor(), identity)
+                with closing(connection.cursor()) as cursor:
+                    _access_denied(cursor, identity)
                 connection.commit()
             except Exception:
                 connection.rollback()
@@ -910,14 +911,11 @@ def get_audit_export(
         raise ContentFreeError("not-found")
     connection = _connection(request)
     try:
-        row = (
-            connection.cursor()
-            .execute(
+        with closing(connection.cursor()) as cursor:
+            row = cursor.execute(
                 "SELECT status, failure_code, bundle FROM ops.audit_export WHERE export_id = ?",
                 export_id,
-            )
-            .fetchone()
-        )
+            ).fetchone()
         if row is None:
             raise ContentFreeError("not-found")
         status = str(row[0])
@@ -938,7 +936,8 @@ def get_latest_verification(
     """Return the latest stored ledger and chain verification result, section 6.3."""
     connection = _connection(request)
     try:
-        result = latest_result(connection.cursor())
+        with closing(connection.cursor()) as cursor:
+            result = latest_result(cursor)
         if result is None:
             raise ContentFreeError("not-found")
         return _verification_document(result)
@@ -1447,8 +1446,9 @@ def get_decision(
     """Read current decision state and its concurrency tag under section 10.1."""
     connection = _connection(request)
     try:
-        document, etag, case_id = _decision_document(connection.cursor(), decision_id)
-        _visible_case(connection.cursor(), case_id, _scope(identity))
+        with closing(connection.cursor()) as cursor:
+            document, etag, case_id = _decision_document(cursor, decision_id)
+            _visible_case(cursor, case_id, _scope(identity))
         return JSONResponse(document, headers={"ETag": etag})
     finally:
         connection.close()
@@ -1912,8 +1912,9 @@ def _reconciliation_command_transaction(
     cached_evaluation: _CheckedEvaluation | _FailedEvaluation | None,
     snapshot_before: Any,
 ) -> JSONResponse:
+    cursors = ExitStack()
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         replay = claim(cursor, scope, digest)
         if replay is not None:
             connection.rollback()
@@ -2003,6 +2004,8 @@ def _reconciliation_command_transaction(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()
 
 
 @api_router.post(
@@ -2475,8 +2478,8 @@ def get_case(
     """Read one case and its decision identifiers within the caller's scope."""
     connection = _connection(request)
     try:
-        cursor = connection.cursor()
-        return _case_document(cursor, _visible_case(cursor, case_id, _scope(identity)))
+        with closing(connection.cursor()) as cursor:
+            return _case_document(cursor, _visible_case(cursor, case_id, _scope(identity)))
     finally:
         connection.close()
 
@@ -2591,7 +2594,8 @@ def get_action(
     """Read an action and its transitions within the caller's scope, section 10.3."""
     connection = _connection(request)
     try:
-        return _action_document(connection.cursor(), action_id, identity, request)
+        with closing(connection.cursor()) as cursor:
+            return _action_document(cursor, action_id, identity, request)
     finally:
         connection.close()
 
@@ -2689,7 +2693,8 @@ def get_decision_type(
     config = max(configs, key=lambda item: item["version"])
     connection = _connection(request)
     try:
-        return _decision_type_document(connection.cursor(), config)
+        with closing(connection.cursor()) as cursor:
+            return _decision_type_document(cursor, config)
     finally:
         connection.close()
 
@@ -2822,26 +2827,26 @@ def _read_event_batch(
     connection = _connection(request)
     messages = []
     try:
-        cursor = connection.cursor()
-        batch = events.read_after(cursor, position, 100)
-        for item in batch:
-            position = item.position
-            event_data = item.event.get("data")
-            case_id = event_data.get("caseId") if isinstance(event_data, dict) else None
-            if not isinstance(case_id, str) or not scope.organisational_units:
-                continue
-            visible = cursor.execute(
-                "SELECT 1 FROM ops.[case] WHERE case_id = ? "
-                "AND organisational_unit IN (SELECT value FROM OPENJSON(?))",
-                case_id,
-                json.dumps(sorted(scope.organisational_units)),
-            ).fetchone()
-            if visible is not None:
-                messages.append(
-                    f"id: {item.position}\ndata: "
-                    f"{json.dumps(item.event, separators=(',', ':'))}\n\n"
-                )
-        return messages, position, not batch
+        with closing(connection.cursor()) as cursor:
+            batch = events.read_after(cursor, position, 100)
+            for item in batch:
+                position = item.position
+                event_data = item.event.get("data")
+                case_id = event_data.get("caseId") if isinstance(event_data, dict) else None
+                if not isinstance(case_id, str) or not scope.organisational_units:
+                    continue
+                visible = cursor.execute(
+                    "SELECT 1 FROM ops.[case] WHERE case_id = ? "
+                    "AND organisational_unit IN (SELECT value FROM OPENJSON(?))",
+                    case_id,
+                    json.dumps(sorted(scope.organisational_units)),
+                ).fetchone()
+                if visible is not None:
+                    messages.append(
+                        f"id: {item.position}\ndata: "
+                        f"{json.dumps(item.event, separators=(',', ':'))}\n\n"
+                    )
+            return messages, position, not batch
     finally:
         connection.close()
 
@@ -2849,7 +2854,8 @@ def _read_event_batch(
 def _event_head(request: Request) -> int:
     connection = _connection(request)
     try:
-        return events.head(connection.cursor())
+        with closing(connection.cursor()) as cursor:
+            return events.head(cursor)
     finally:
         connection.close()
 
@@ -2857,7 +2863,8 @@ def _event_head(request: Request) -> int:
 def _check_event_position(request: Request, position: int) -> None:
     connection = _connection(request)
     try:
-        events.read_after(connection.cursor(), position, 1)
+        with closing(connection.cursor()) as cursor:
+            events.read_after(cursor, position, 1)
     finally:
         connection.close()
 
@@ -3017,13 +3024,14 @@ def renew_run_token(
     """Renew an open run token without changing run state, section 10.7."""
     connection = _connection(request)
     try:
-        token = runs.renew_token(
-            connection.cursor(),
-            SystemClock(),
-            _run_keys(request),
-            run_id,
-            lifetime=_run_token_lifetime(request),
-        )
+        with closing(connection.cursor()) as cursor:
+            token = runs.renew_token(
+                cursor,
+                SystemClock(),
+                _run_keys(request),
+                run_id,
+                lifetime=_run_token_lifetime(request),
+            )
         connection.commit()
         return {"runToken": token}
     except Exception:
@@ -3076,7 +3084,8 @@ def list_open_run_requests(
     """Read pending run requests for an authorised workflow host, section 10.7."""
     connection = _connection(request)
     try:
-        values = runs.open_requests(connection.cursor(), case_id)
+        with closing(connection.cursor()) as cursor:
+            values = runs.open_requests(cursor, case_id)
         return [
             {
                 "requestId": item.request_id,
