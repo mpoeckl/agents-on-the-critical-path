@@ -224,6 +224,60 @@ def _security(pod: dict[str, Any]) -> None:
         assert set(container["resources"]) == {"requests", "limits"}
 
 
+@pytest.mark.parametrize(
+    "overlay",
+    sorted((ROOT / "deploy/overlays").glob("*/*/kustomization.yaml")),
+    ids=lambda path: str(path.parent.relative_to(ROOT / "deploy/overlays")),
+)
+def test_release_claims_and_jobs(overlay: Path) -> None:
+    output = subprocess.run(  # noqa: S603
+        [
+            require_tool("kustomize"),
+            "build",
+            "--load-restrictor",
+            "LoadRestrictionsNone",
+            str(overlay.parent),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    resources = [item for item in yaml.safe_load_all(output) if item]
+    consumers: set[tuple[str | None, str]] = set()
+    for item in resources:
+        if item["kind"] not in {"Deployment", "StatefulSet", "Job"}:
+            continue
+        metadata = item["metadata"]
+        if item["kind"] == "Job":
+            on_demand_test = (
+                overlay.parent == ROOT / "deploy/overlays/cloud/tier-a-tests"
+                and metadata["name"] == "tier-a-tests-${SITE_TEST_RUN}"
+            )
+            if not on_demand_test:
+                assert metadata.get("annotations", {}).get("kustomize.toolkit.fluxcd.io/force") == (
+                    "enabled"
+                ), (overlay, metadata["name"])
+                assert "ttlSecondsAfterFinished" not in item["spec"], (overlay, metadata["name"])
+        pod = item["spec"]["template"]["spec"]
+        mounted = {
+            mount["name"]
+            for container in pod.get("initContainers", []) + pod["containers"]
+            for mount in container.get("volumeMounts", [])
+        }
+        consumers.update(
+            (metadata.get("namespace"), volume["persistentVolumeClaim"]["claimName"])
+            for volume in pod.get("volumes", [])
+            if "persistentVolumeClaim" in volume and volume["name"] in mounted
+        )
+    for item in resources:
+        if item["kind"] == "PersistentVolumeClaim":
+            metadata = item["metadata"]
+            assert (metadata.get("namespace"), metadata["name"]) in consumers, (
+                overlay,
+                metadata["name"],
+            )
+
+
 def test_ledger_verification_job(rendered: dict[str, list[dict[str, Any]]]) -> None:
     resources = rendered["decision-service"]
     claim = _object(resources, "PersistentVolumeClaim")
@@ -259,6 +313,35 @@ def test_ledger_verification_job(rendered: dict[str, list[dict[str, Any]]]) -> N
         item["image"] == "${SITE_REGISTRY}/decision-service"
         for item in pod["initContainers"] + pod["containers"]
     )
+    binding = _object(resources, "Job")
+    assert binding["metadata"]["name"] == "ledger-digests-binding"
+    assert binding["metadata"]["labels"] == _object(resources, "CronJob")["metadata"]["labels"]
+    assert binding["metadata"]["annotations"]["kustomize.toolkit.fluxcd.io/force"] == "enabled"
+    binding_job = binding["spec"]
+    assert (binding_job["backoffLimit"], binding_job["activeDeadlineSeconds"]) == (1, 300)
+    assert "ttlSecondsAfterFinished" not in binding_job
+    assert binding_job["template"]["metadata"]["labels"] == template["metadata"]["labels"]
+    binding_pod = binding_job["template"]["spec"]
+    assert binding_pod["serviceAccountName"] == pod["serviceAccountName"]
+    assert binding_pod["nodeSelector"] == pod["nodeSelector"]
+    assert binding_pod["securityContext"] == pod["securityContext"]
+    assert binding_pod["imagePullSecrets"] == pod["imagePullSecrets"]
+    assert binding_pod["restartPolicy"] == "Never"
+    _security(binding_pod)
+    assert "initContainers" not in binding_pod
+    binding_container = binding_pod["containers"][0]
+    assert len(binding_pod["containers"]) == 1
+    assert binding_container["image"] == container["image"]
+    assert binding_container["command"] == ["/bin/sh", "-c", "test -d /var/lib/ledger-digests"]
+    assert "env" not in binding_container
+    assert binding_container["resources"] == container["resources"]
+    assert binding_container["securityContext"] == container["securityContext"]
+    assert binding_container["volumeMounts"] == [
+        {"name": "digests", "mountPath": "/var/lib/ledger-digests"}
+    ]
+    assert binding_pod["volumes"] == [
+        {"name": "digests", "persistentVolumeClaim": {"claimName": "ledger-digests"}}
+    ]
     quota = next(
         item["spec"]["hard"]
         for item in yaml.safe_load_all(
@@ -270,11 +353,15 @@ def test_ledger_verification_job(rendered: dict[str, list[dict[str, Any]]]) -> N
     def maximum(spec: dict[str, Any], kind: str, field: str) -> float:
         return max(
             _quantity(item["resources"][kind][field])
-            for item in spec["initContainers"] + spec["containers"]
+            for item in spec.get("initContainers", []) + spec["containers"]
         )
 
     for kind, field in (("requests", "cpu"), ("requests", "memory"), ("limits", "memory")):
-        total = 2 * maximum(deployment, kind, field) + maximum(pod, kind, field)
+        total = (
+            2 * maximum(deployment, kind, field)
+            + maximum(pod, kind, field)
+            + maximum(binding_pod, kind, field)
+        )
         assert total <= _quantity(quota[f"{kind}.{field}"])
 
 
