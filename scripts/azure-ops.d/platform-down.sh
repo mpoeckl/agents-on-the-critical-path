@@ -79,7 +79,8 @@ main() {
       --query 'resources[].id' --output json --only-show-errors)"
     cleanup_ids="$(jq -r --arg rule "$own_rule" --arg group "$action_group_id" \
       --argjson managed "$managed_ids" --argjson shared "$shared" '
-      .[] | . as $resource | select(
+      sort_by(if (.type | ascii_downcase) == "microsoft.insights/actiongroups" then 0 else 1 end)
+      | .[] | . as $resource | select(
         ((.type | ascii_downcase) == "microsoft.alertsmanagement/smartdetectoralertrules" and
          (.id | ascii_downcase) == ($rule | ascii_downcase) and
          all($managed[]; ascii_downcase != ($resource.id | ascii_downcase))) or

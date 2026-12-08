@@ -1073,6 +1073,12 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
     if mismatch in (None, "managed") and not shared_group:
         expected.add(group_id)
     assert deleted == expected
+    if mismatch is None and not shared_group:
+        assert [
+            call[call.index("--ids") + 1]
+            for call in calls
+            if call[:2] == ["resource", "delete"]
+        ] == [group_id, own_rule["id"]]
     stack_delete = next(
         index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
     )

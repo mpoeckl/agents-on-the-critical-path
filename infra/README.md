@@ -57,7 +57,8 @@ The platform stack manages the Application Insights Failure Anomalies rule,
 with no action group, and removes it with Application Insights.
 `/azure platform-down` also removes the component's unmanaged automatic smart
 detection rule if present and the automatic `Application Insights Smart Detection`
-action group if no other alert rule uses it. Selection checks the
+action group if no other alert rule in the subscription uses it. Do not share
+this automatic action group across subscriptions. Selection checks the
 rule's exact name, detector and component scope, and the action group's exact
 name and resource type. With no other resources left, retire the subscription
 setup with `bootstrap-test-subscription.sh --remove --yes` without `--force`.
