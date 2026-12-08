@@ -1,6 +1,7 @@
 """Forward-only SQL Server migrations for section 15.4."""
 
 import re
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 from typing import Protocol
@@ -12,6 +13,8 @@ class _Cursor(Protocol):
     def execute(self, operation: str, *parameters: object) -> object: ...
 
     def fetchall(self) -> list[tuple[object, ...]]: ...
+
+    def close(self) -> None: ...
 
 
 class _Connection(Protocol):
@@ -61,43 +64,44 @@ def apply_migrations(connection: _Connection, directory: Path) -> list[str]:
     if len(versions) != len(set(versions)):
         raise ValueError("Duplicate migration version")
 
-    connection.cursor().execute(
-        "IF OBJECT_ID(N'dbo.schema_migration', N'U') IS NULL "
-        "BEGIN "
-        "CREATE TABLE dbo.schema_migration ("
-        "version int NOT NULL PRIMARY KEY, "
-        "name nvarchar(128) NOT NULL, "
-        "sha256 char(64) NOT NULL, "
-        "applied_at datetime2(7) NOT NULL CONSTRAINT DF_schema_migration_applied_at "
-        "DEFAULT SYSUTCDATETIME()); "
-        "END"
-    )
+    with closing(connection.cursor()) as cursor:
+        cursor.execute(
+            "IF OBJECT_ID(N'dbo.schema_migration', N'U') IS NULL "
+            "BEGIN "
+            "CREATE TABLE dbo.schema_migration ("
+            "version int NOT NULL PRIMARY KEY, "
+            "name nvarchar(128) NOT NULL, "
+            "sha256 char(64) NOT NULL, "
+            "applied_at datetime2(7) NOT NULL CONSTRAINT DF_schema_migration_applied_at "
+            "DEFAULT SYSUTCDATETIME()); "
+            "END"
+        )
     connection.commit()
 
     applied: list[str] = []
     for version, name, path, checksum in scripts:
-        cursor = connection.cursor()
         try:
-            cursor.execute(
-                "SELECT name, sha256 FROM dbo.schema_migration WHERE version = ?",
-                version,
-            )
-            recorded = cursor.fetchall()
-            connection.commit()
-            if recorded:
-                if recorded[0] != (name, checksum):
-                    raise ValueError("Recorded migration has changed")
-                continue
+            with closing(connection.cursor()) as cursor:
+                cursor.execute(
+                    "SELECT name, sha256 FROM dbo.schema_migration WHERE version = ?",
+                    version,
+                )
+                recorded = cursor.fetchall()
+                connection.commit()
+                if recorded:
+                    if recorded[0] != (name, checksum):
+                        raise ValueError("Recorded migration has changed")
+                    continue
 
-            for batch in _batches(path.read_text(encoding="utf-8")):
-                cursor.execute(batch)
-            cursor.execute(
-                "INSERT INTO dbo.schema_migration (version, name, sha256) VALUES (?, ?, ?)",
-                version,
-                name,
-                checksum,
-            )
-            connection.commit()
+                for batch in _batches(path.read_text(encoding="utf-8")):
+                    cursor.execute(batch)
+                cursor.execute(
+                    "INSERT INTO dbo.schema_migration (version, name, sha256) VALUES (?, ?, ?)",
+                    version,
+                    name,
+                    checksum,
+                )
+                connection.commit()
         except Exception:
             connection.rollback()
             raise
