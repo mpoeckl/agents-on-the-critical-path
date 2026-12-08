@@ -540,7 +540,7 @@ def test_node_workloads_reports_lagging_rollouts(tmp_path: Path, kind: str, reso
                 "updatedReplicas": updated,
                 "readyReplicas": ready,
                 "availableReplicas": available,
-                "observedGeneration": 3,
+                "observedGeneration": 4 if name == "healthy" else 3,
                 "conditions": [{"type": "Progressing", "reason": "ReplicaSetUpdated"}],
             },
         }
@@ -553,6 +553,7 @@ def test_node_workloads_reports_lagging_rollouts(tmp_path: Path, kind: str, reso
                 workload("update-lags", 1, 2, 2),
                 workload("ready-lags", 2, 1, 2),
                 workload("available-lags", 2, 2, 1),
+                workload("generation-lags", 2, 2, 2),
             ]
         },
     )
@@ -560,7 +561,8 @@ def test_node_workloads_reports_lagging_rollouts(tmp_path: Path, kind: str, reso
     assert "update-lags desired=2 updated=1 ready=2 available=2" in output
     assert "ready-lags desired=2 updated=2 ready=1 available=2" in output
     assert "available-lags desired=2 updated=2 ready=2 available=1" in output
-    assert output.count("observedGeneration=3 generation=4 progressing=ReplicaSetUpdated") == 3
+    assert "generation-lags desired=2 updated=2 ready=2 available=2" in output
+    assert output.count("observedGeneration=3 generation=4 progressing=ReplicaSetUpdated") == 4
 
 
 def test_node_workloads_reports_waiting_containers_and_selected_events(tmp_path: Path) -> None:

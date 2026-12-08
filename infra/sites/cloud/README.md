@@ -178,8 +178,8 @@ and `cert-manager`: certificates, certificate requests, issuers and cluster
 issuers whose Ready condition is not True, with reasons and masked, shortened
 messages, plus each certificate's Issuing reason, failed issuance attempts and
 last failure time; Deployments and StatefulSets with lagging updated, ready or
-available replica counts, with desired and actual counts, observed and current
-generations and the Progressing reason; pods with waiting or unready init or
+available replica counts or an unobserved generation, with desired and actual
+counts, observed and current generations and the Progressing reason; pods with waiting or unready init or
 main containers, with container names, kinds and waiting reasons; and Warning
 events with the reasons `FailedMount`, `FailedCreate`, `FailedScheduling`,
 `FailedAttachVolume` and `BackOff`, with counts and object references. Each

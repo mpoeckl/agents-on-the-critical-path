@@ -81,7 +81,10 @@ for document in sys.stdin.read().split("\n---\n"):
                 status.get(field, 0)
                 for field in ("updatedReplicas", "readyReplicas", "availableReplicas")
             )
-            if all(count >= desired for count in (updated, ready, available)):
+            if (
+                all(count >= desired for count in (updated, ready, available))
+                and status.get("observedGeneration", 0) >= metadata.get("generation", 0)
+            ):
                 continue
             lines.append(
                 "{} desired={} updated={} ready={} available={} observedGeneration={} "
