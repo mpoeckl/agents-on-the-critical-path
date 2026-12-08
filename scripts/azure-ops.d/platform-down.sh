@@ -29,24 +29,26 @@ main() {
     application_id="$(cp_stack_output cp-platform "$RG_PLATFORM" applicationInsightsId | jq -r '. // empty')"
   fi
   if [ -n "$application_id" ]; then
-    rules="$(az rest --method get \
+    if rules="$(az rest --method get \
       --url "${application_id%/providers/*}/providers/Microsoft.AlertsManagement/smartDetectorAlertRules?api-version=2021-04-01" \
-      --output json --only-show-errors)"
-    jq -e '(.value | type) == "array" and (.nextLink // "") == ""' <<<"$rules" >/dev/null ||
-      cp_fail "Smart detector inventory is incomplete; refusing cleanup."
-    own_rule="$(jq -r --arg app "$application_id" '
-      .value[] | select(
-        (.type | ascii_downcase) == "microsoft.alertsmanagement/smartdetectoralertrules" and
-        (.name | ascii_downcase) == ("Failure Anomalies - " + ($app | split("/") | last) | ascii_downcase) and
-        .properties.detector.id == "FailureAnomaliesDetector" and
-        (.properties.scope | map(ascii_downcase)) == [($app | ascii_downcase)])
-      | .id
-    ' <<<"$rules")"
+      --output json --only-show-errors 2>/dev/null)" &&
+      jq -e '(.value | type) == "array" and (.nextLink // "") == ""' <<<"$rules" >/dev/null 2>&1; then
+      own_rule="$(jq -r --arg app "$application_id" '
+        .value[] | select(
+          (.type | ascii_downcase) == "microsoft.alertsmanagement/smartdetectoralertrules" and
+          (.name | ascii_downcase) == ("Failure Anomalies - " + ($app | split("/") | last) | ascii_downcase) and
+          .properties.detector.id == "FailureAnomaliesDetector" and
+          (.properties.scope | map(ascii_downcase)) == [($app | ascii_downcase)])
+        | .id
+      ' <<<"$rules")"
+    else
+      echo "Smart detection resources kept because the rules could not be listed."
+    fi
   fi
 
   resources="$(az resource list --resource-group "$RG_PLATFORM" -o json --only-show-errors)"
   if [ -n "$own_rule" ]; then
-    local resource_id action_group_id alert_api references shared=false
+    local resource_id resource_type resource_name action_group_id alert_api references shared=false
     action_group_id="$(jq -r '
       .[] | select((.type | ascii_downcase) == "microsoft.insights/actiongroups" and
         (.name | ascii_downcase) == "application insights smart detection") | .id
@@ -59,13 +61,16 @@ main() {
         "Microsoft.Insights/metricAlerts?api-version=2018-03-01" \
         "Microsoft.Insights/scheduledQueryRules?api-version=2023-12-01" \
         "Microsoft.Insights/activityLogAlerts?api-version=2020-10-01"; do
-        references="$(az rest --method get \
+        if ! references="$(az rest --method get \
           --url "${application_id%%/resourceGroups/*}/providers/$alert_api" \
-          --output json --only-show-errors)"
-        jq -e '(.value | type) == "array" and
+          --output json --only-show-errors 2>/dev/null)" ||
+          ! jq -e '(.value | type) == "array" and
           all(.value[]; (.id | type) == "string") and
-          (.nextLink // "") == ""' <<<"$references" >/dev/null ||
-          cp_fail "Alert reference inventory is incomplete; refusing cleanup."
+          (.nextLink // "") == ""' <<<"$references" >/dev/null 2>&1; then
+          echo "Microsoft.Insights/actionGroups Application Insights Smart Detection kept because its references could not be verified."
+          shared=true
+          break
+        fi
         if jq -e --arg rule "$own_rule" --arg group "$action_group_id" '
           any(.value[] | select((.id | ascii_downcase) != ($rule | ascii_downcase));
             any(.. | strings; ascii_downcase == ($group | ascii_downcase)))
@@ -86,11 +91,12 @@ main() {
          all($managed[]; ascii_downcase != ($resource.id | ascii_downcase))) or
         ((.type | ascii_downcase) == "microsoft.insights/actiongroups" and
          .id == $group and ($shared | not)))
-      | .id
+      | [.id, .type, .name] | @tsv
     ' <<<"$resources")"
-    while IFS= read -r resource_id; do
+    while IFS=$'\t' read -r resource_id resource_type resource_name; do
       [ -n "$resource_id" ] || continue
-      az resource delete --ids "$resource_id" --only-show-errors
+      az resource delete --ids "$resource_id" --only-show-errors --output none
+      printf 'Deleted %s %s\n' "$resource_type" "$resource_name"
     done <<<"$cleanup_ids"
   fi
   cp_stack_down cp-platform "$RG_PLATFORM"

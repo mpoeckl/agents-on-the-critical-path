@@ -53,16 +53,6 @@ Then use the commands in this order:
 `/azure tier-a-run <version>` replaces steps 6 to 8 when only the Tier A test
 job is needed: it deploys a site, runs the job and removes the site in one job.
 
-The platform stack manages the Application Insights Failure Anomalies rule,
-with no action group, and removes it with Application Insights.
-`/azure platform-down` also removes the component's unmanaged automatic smart
-detection rule if present and the automatic `Application Insights Smart Detection`
-action group if no other alert rule in the subscription uses it. Do not share
-this automatic action group across subscriptions. Selection checks the
-rule's exact name, detector and component scope, and the action group's exact
-name and resource type. With no other resources left, retire the subscription
-setup with `bootstrap-test-subscription.sh --remove --yes` without `--force`.
-
 The site and the cloud zone run the same release. The flow checks
 `/azure tier-a-e2e`, `/azure link-loss-check` and `/azure incident-drill` refuse
 to start when the images of the cloud workers differ from the site's release, so
@@ -124,6 +114,14 @@ and `Microsoft.ApiManagement/locations/deletedservices/delete`. The subscription
 owner must either grant these actions to the pipeline identity for final
 cleanup, or purge the listed resources directly with `az keyvault purge`,
 `az cognitiveservices account purge` and `az apim deletedservice purge`.
+
+The platform stack declares the Application Insights Failure Anomalies rule
+without an action group and removes it with the stack. Azure can still create
+the `Application Insights Smart Detection` action group for a new component;
+`/azure platform-down` deletes it unless another alert rule in the subscription
+refers to it or its references cannot be verified. A resource group without
+other resources is then removed with
+`bootstrap-test-subscription.sh --remove --yes` without `--force`.
 
 ## Bill of materials and capabilities
 

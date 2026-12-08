@@ -720,6 +720,10 @@ case "$1 $2 $3" in
     printf '%s\\n' '{"passwords":[{"name":"password1","value":"fake-password"}]}'
     ;;
   "rest "*)
+    if [ -n "${AZ_REST_FAIL_MATCH:-}" ] && [[ "$*" == *"$AZ_REST_FAIL_MATCH"* ]]; then
+      echo "REST listing failed" >&2
+      exit 1
+    fi
     if [[ "$*" == *"Microsoft.Insights/metricAlerts?"* ]]; then
       printf '%s' "${AZ_METRIC_ALERTS:-}"
     else
@@ -1077,6 +1081,10 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
         assert [
             call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
         ] == [group_id, own_rule["id"]]
+        assert f"Deleted {group_type} Application Insights Smart Detection" in result.stdout
+        assert f"Deleted {rule_type} Failure Anomalies - appi-cp-abc12345" in result.stdout
+        assert group_id not in result.stdout
+        assert own_rule["id"] not in result.stdout
     stack_delete = next(
         index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
     )
@@ -1088,32 +1096,29 @@ def test_platform_down_removes_only_own_automatic_smart_detection(
     assert GUID not in result.stdout.lower()
 
 
-@pytest.mark.parametrize("inventory", [{"value": [], "nextLink": "next-page"}, {"value": None}])
-def test_platform_down_refuses_incomplete_alert_references(
-    fake_az: tuple[dict[str, str], Path], inventory: dict[str, Any]
+@pytest.mark.parametrize(
+    "inventory", [{"value": [], "nextLink": "next-page"}, {"value": None}, None]
+)
+def test_platform_down_keeps_group_when_alert_references_cannot_be_listed(
+    fake_az: tuple[dict[str, str], Path], inventory: dict[str, Any] | None
 ) -> None:
-    """Keep cleanup retryable when alert references cannot be verified, per section 12.9."""
+    """Keep an unverified action group without blocking teardown, per section 12.9."""
     env, log_path = fake_az
     base = f"/subscriptions/{GUID}/resourceGroups/rg-test/providers"
     application_id = f"{base}/Microsoft.Insights/components/appi-cp-abc12345"
     env["AZ_APP_INSIGHTS_ID"] = json.dumps(application_id)
-    env["AZ_SMART_RULES"] = json.dumps(
-        {
-            "value": [
-                {
-                    "id": f"{base}/Microsoft.AlertsManagement/smartDetectorAlertRules/"
-                    "Failure Anomalies - appi-cp-abc12345",
-                    "name": "Failure Anomalies - appi-cp-abc12345",
-                    "type": "Microsoft.AlertsManagement/smartDetectorAlertRules",
-                    "properties": {
-                        "detector": {"id": "FailureAnomaliesDetector"},
-                        "scope": [application_id],
-                        "actionGroups": {"groupIds": []},
-                    },
-                }
-            ]
-        }
-    )
+    own_rule = {
+        "id": f"{base}/Microsoft.AlertsManagement/smartDetectorAlertRules/"
+        "Failure Anomalies - appi-cp-abc12345",
+        "name": "Failure Anomalies - appi-cp-abc12345",
+        "type": "Microsoft.AlertsManagement/smartDetectorAlertRules",
+        "properties": {
+            "detector": {"id": "FailureAnomaliesDetector"},
+            "scope": [application_id],
+            "actionGroups": {"groupIds": []},
+        },
+    }
+    env["AZ_SMART_RULES"] = json.dumps({"value": [own_rule]})
     env["AZ_RESOURCES"] = json.dumps(
         [
             {
@@ -1122,18 +1127,50 @@ def test_platform_down_refuses_incomplete_alert_references(
                 ),
                 "name": "Application Insights Smart Detection",
                 "type": "Microsoft.Insights/actionGroups",
-            }
+            },
+            own_rule,
         ]
     )
-    env["AZ_METRIC_ALERTS"] = json.dumps(inventory)
+    if inventory is None:
+        env["AZ_REST_FAIL_MATCH"] = "Microsoft.Insights/metricAlerts?"
+    else:
+        env["AZ_METRIC_ALERTS"] = json.dumps(inventory)
     result = run_azure("platform-down", env)
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "Alert reference inventory is incomplete" in result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "Microsoft.Insights/actionGroups Application Insights Smart Detection kept because "
+        "its references could not be verified."
+    ) in result.stdout
     calls = read_az_calls(log_path)
-    assert not any(
-        call[:2] == ["resource", "delete"] or call[:3] == ["stack", "group", "delete"]
-        for call in calls
+    deletes = [call for call in calls if call[:2] == ["resource", "delete"]]
+    assert [call[call.index("--ids") + 1] for call in deletes] == [own_rule["id"]]
+    assert any(call[:3] == ["stack", "group", "delete"] for call in calls)
+    assert "REST listing failed" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "inventory", [{"value": [], "nextLink": "next-page"}, {"value": None}, None]
+)
+def test_platform_down_keeps_smart_detection_when_rules_cannot_be_listed(
+    fake_az: tuple[dict[str, str], Path], inventory: dict[str, Any] | None
+) -> None:
+    """Leave smart detection resources when their rules cannot be listed, per section 12.9."""
+    env, log_path = fake_az
+    env["AZ_APP_INSIGHTS_ID"] = json.dumps(
+        f"/subscriptions/{GUID}/resourceGroups/rg-test/providers/"
+        "Microsoft.Insights/components/appi-cp-abc12345"
     )
+    if inventory is None:
+        env["AZ_REST_FAIL_MATCH"] = "resourceGroups/rg-test/providers/Microsoft.AlertsManagement"
+    else:
+        env["AZ_SMART_RULES"] = json.dumps(inventory)
+    result = run_azure("platform-down", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Smart detection resources kept because the rules could not be listed." in result.stdout
+    assert "REST listing failed" not in result.stdout
+    calls = read_az_calls(log_path)
+    assert not any(call[:2] == ["resource", "delete"] for call in calls)
+    assert any(call[:3] == ["stack", "group", "delete"] for call in calls)
 
 
 def test_platform_whatif_prints_resource_names_types_and_change_types(
