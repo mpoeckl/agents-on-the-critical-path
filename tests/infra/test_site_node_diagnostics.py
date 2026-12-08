@@ -460,6 +460,35 @@ def test_node_flux_reports_when_every_object_is_ready(tmp_path: Path) -> None:
     assert output.strip() == "every Flux object is ready"
 
 
+def test_node_flux_preserves_only_safe_object_references(tmp_path: Path) -> None:
+    reference = "Certificate/decision-service/decision-service-tls"
+    unsafe = [
+        "Certificate/decision-service/eyJ" + "a" * 50,
+        "Certificate/decision-service/72f988bf-86f1-41af-91ab-2d7cd011db47",
+        "Certificate/decision-service/10.42.0.9",
+        "Certificate/decision-service/" + "a" * 60,
+    ]
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    item = _flux_object(
+        "Kustomization",
+        "flux-system",
+        "release-decision-service",
+        {
+            "status": "False",
+            "reason": "HealthCheckFailed",
+            "message": f"timeout waiting for: [{reference} status: InProgress] " + " ".join(unsafe),
+        },
+    )
+    (flux / "kustomizations.json").write_text(json.dumps({"items": [item]}), encoding="utf-8")
+    output = _node_script(
+        "_site-node-flux.sh", {**_node_environment(tmp_path), "FAKE_FLUX_DIR": str(flux)}
+    )
+    assert f"[{reference} status: InProgress]" in output
+    assert all(value not in output for value in unsafe)
+    assert all(marker in output for marker in ("<token>", "<id>", "<ip>", "<data>"))
+
+
 def test_node_logs_show_application_namespaces_before_extension_namespaces(
     tmp_path: Path,
 ) -> None:
