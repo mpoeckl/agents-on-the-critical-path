@@ -115,6 +115,14 @@ owner must either grant these actions to the pipeline identity for final
 cleanup, or purge the listed resources directly with `az keyvault purge`,
 `az cognitiveservices account purge` and `az apim deletedservice purge`.
 
+The platform stack declares the Application Insights Failure Anomalies rule
+without an action group and removes it with the stack. Azure can still create
+the `Application Insights Smart Detection` action group for a new component;
+`/azure platform-down` deletes it unless another alert rule in the subscription
+refers to it or its references cannot be verified. A resource group without
+other resources is then removed with
+`bootstrap-test-subscription.sh --remove --yes` without `--force`.
+
 ## Bill of materials and capabilities
 
 [`bom.yaml`](bom.yaml) records the platform components, versions, sources,
