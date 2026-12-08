@@ -183,6 +183,8 @@ def test_tier_a_run_budgets_keep_the_removal_reserve(
     main = script.split("main() {", 1)[1].split("\nexec > ", 1)[0]
     harness = f"""
 source "{COMMANDS / "lib.sh"}"
+unset SECONDS
+SECONDS=0
 main() {{{main}
 run_step() {{
   echo "$1:$2"
