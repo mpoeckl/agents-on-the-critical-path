@@ -121,7 +121,7 @@ The Tier B gateway uses workload identity because the test pipeline cannot
 register an application; the adapter enables the OIDC issuer and workload
 identity when the cluster is created. This AKS enabled by Azure Arc feature is
 in preview, so this test does not exercise the default certificate credential.
-The command stops before its 120-minute workflow limit, with a 110-minute
+The command stops before its 180-minute workflow limit, with a 110-minute
 internal deadline, and prints a continuation command when there is not enough
 time to finish.
 

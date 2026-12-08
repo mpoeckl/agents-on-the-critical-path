@@ -74,7 +74,7 @@ subscription automation, is removed with `/azure site-down <run>` and deployed
 again under a new run ID.
 
 The workflow posts a result for every command, also when the command fails.
-When no result appears within the job limit of 120 minutes, the run was lost,
+When no result appears within the job limit of 180 minutes, the run was lost,
 for example during an incident of GitHub Actions, and the command is posted
 again: the flow checks first close the open test cases of earlier runs, and
 their test credentials replace any that a lost run left behind.
