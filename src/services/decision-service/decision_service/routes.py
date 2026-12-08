@@ -184,8 +184,10 @@ def _resource_config(request: Request) -> tuple[dict[str, Any], str | None] | No
     ):
         return None
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         if isinstance(decision_id, str):
             row = cursor.execute(
                 "SELECT d.decision_type, c.organisational_unit FROM ops.decision d "
@@ -239,7 +241,7 @@ def _resource_config(request: Request) -> tuple[dict[str, Any], str | None] | No
             raise ContentFreeError("refused:database-error")
         return config, str(unit_value)
     finally:
-        connection.close()
+        cursors.close()
 
 
 def _operation_roles(
@@ -649,8 +651,10 @@ def get_evidence(
     """Return visible evidence or its deletion record under sections 6.5 and 10.3."""
     scope = _scope(identity)
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         item = evidence.get(cursor, hash_value)
         if item is None:
             row = cursor.execute(
@@ -699,7 +703,7 @@ def get_evidence(
             "content": item.content,
         }
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/log/records", name="listAuditRecords")
@@ -732,8 +736,10 @@ def list_audit_records(
     except ValueError:
         raise ContentFreeError("cursor-expired") from None
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        db_cursor = connection.cursor()
+        db_cursor = cursors.enter_context(closing(connection.cursor()))
         auditor = _has_role(identity, "Auditor")
         records_manager = _has_role(identity, "Records manager")
         manager_events = {
@@ -808,7 +814,7 @@ def list_audit_records(
             result["next"] = _page_link(request, encode_cursor(str(last_examined), digest), size)
         return result
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.post("/log/exports", name="startAuditExport")
@@ -855,8 +861,10 @@ def start_audit_export(
         caller_hash(identity.object_id), "/log/exports", idempotency_key
     )
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         replay = claim(cursor, idempotency_scope, digest)
         if replay is not None:
             connection.rollback()
@@ -897,7 +905,7 @@ def start_audit_export(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/log/exports/{exportId}", name="getAuditExport")
@@ -994,8 +1002,10 @@ def resolve_actor_reference(
 ) -> dict[str, str]:
     """Resolve and record an authorised actor reference under sections 6.3 and 6.8."""
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         directory_object_id = actors.resolve(cursor, actor_ref)
         if directory_object_id is None:
             raise ContentFreeError("not-found")
@@ -1026,7 +1036,7 @@ def resolve_actor_reference(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.delete("/log/actor-references/{actorRef}", name="eraseActorReference")
@@ -1040,8 +1050,10 @@ def erase_actor_reference(
     if not is_outcome_code(rule):
         raise ContentFreeError("validation")
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         actors.erase(
             cursor,
             AuditWriter(SystemClock()),
@@ -1061,7 +1073,7 @@ def erase_actor_reference(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.post("/log/legal-holds", name="setLegalHold")
@@ -1091,8 +1103,10 @@ def set_legal_hold(
         caller_hash(identity.object_id), "/log/legal-holds", idempotency_key
     )
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         replay = claim(cursor, idempotency_scope, digest)
         if replay is not None:
             connection.rollback()
@@ -1113,7 +1127,7 @@ def set_legal_hold(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.delete("/log/legal-holds/{holdId}", name="releaseLegalHold")
@@ -1126,8 +1140,10 @@ def release_legal_hold(
     if not is_generated_id(hold_id, IdPrefix.LEGAL_HOLD):
         raise ContentFreeError("not-found")
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         holds.release_hold(
             cursor,
             AuditWriter(SystemClock()),
@@ -1141,7 +1157,7 @@ def release_legal_hold(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 def _decision_is_eligible(
@@ -1221,8 +1237,10 @@ def audit_export_pass(app: Any) -> None:
     if factory is None:
         return
     connection = factory()
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         rows = cursor.execute(
             "SELECT TOP (10) export_id, scope, as_of FROM ops.audit_export "
             "WITH (UPDLOCK, READPAST, ROWLOCK) WHERE status = N'pending' "
@@ -1289,7 +1307,7 @@ def audit_export_pass(app: Any) -> None:
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/decisions", name="listDecisions")
@@ -1327,8 +1345,10 @@ def list_decisions(
         except ValueError:
             raise ContentFreeError("cursor-expired") from None
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        db_cursor = connection.cursor()
+        db_cursor = cursors.enter_context(closing(connection.cursor()))
         rows = db_cursor.execute(
             "SELECT d.decision_id, d.deadline FROM ops.decision d "
             "JOIN ops.[case] c ON c.case_id = d.case_id "
@@ -1434,7 +1454,7 @@ def list_decisions(
             )
         return result
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/decisions/{decisionId}", name="getDecision")
@@ -1528,8 +1548,10 @@ def get_handoff(
     """Return the valid hand-off for the current version under sections 5.3 and 10.3."""
     scope = _scope(identity)
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         decision, _etag, case_id = _decision_document(cursor, decision_id)
         _visible_case(cursor, case_id, scope)
         config, unit = _resource_config(request) or (None, None)
@@ -1566,7 +1588,7 @@ def get_handoff(
             ),
         )
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/decisions/{decisionId}/reconciliation", name="getReconciliation")
@@ -1578,8 +1600,10 @@ def get_reconciliation(
     """Return read-back candidates and outcomes for the current hand-off, section 5.4."""
     scope = _scope(identity)
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         decision, _etag, case_id = _decision_document(cursor, decision_id)
         _visible_case(cursor, case_id, scope)
         proposal = _decision_version(cursor, decision_id, decision["currentVersion"])
@@ -1595,7 +1619,7 @@ def get_reconciliation(
             raise ContentFreeError("not-found")
         return documents[-1]
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/decisions/{decisionId}/versions/{version}", name="getProposalVersion")
@@ -1608,8 +1632,10 @@ def get_proposal_version(
     """Return proposal content with inaccessible elements withheld under section 4.14."""
     scope = _scope(identity)
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        db_cursor = connection.cursor()
+        db_cursor = cursors.enter_context(closing(connection.cursor()))
         document, _etag, case_id = _decision_document(db_cursor, decision_id)
         _visible_case(db_cursor, case_id, scope)
         proposal = _decision_version(db_cursor, decision_id, version)
@@ -1628,7 +1654,7 @@ def get_proposal_version(
             )
         return result
     finally:
-        connection.close()
+        cursors.close()
 
 
 class _EvaluationInput:
@@ -1847,11 +1873,13 @@ def _reconciliation_command(
         idempotency_key,
     )
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
         cached_evaluation: _CheckedEvaluation | _FailedEvaluation | None = None
         snapshot_before = None
         if operation == "dispositions" and body.get("outcome") == "accepted":
-            cursor = connection.cursor()
+            cursor = cursors.enter_context(closing(connection.cursor()))
             replay = _read_replay(cursor, scope, digest)
             if replay is not None:
                 connection.rollback()
@@ -1896,7 +1924,7 @@ def _reconciliation_command(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 def _reconciliation_command_transaction(
@@ -2099,8 +2127,10 @@ def close_case(
         idempotency_key,
     )
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         replay = claim(cursor, scope, digest)
         if replay is not None:
             connection.rollback()
@@ -2135,7 +2165,7 @@ def close_case(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 def _decision_command(
@@ -2158,8 +2188,10 @@ def _decision_command(
         idempotency_key,
     )
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        db_cursor = connection.cursor()
+        db_cursor = cursors.enter_context(closing(connection.cursor()))
         replay = claim(db_cursor, scope, digest)
         if replay is not None:
             connection.rollback()
@@ -2243,7 +2275,7 @@ def _decision_command(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.post("/decisions/{decisionId}/approvals", name="approveDecision")
@@ -2307,8 +2339,10 @@ def request_case_run(
         caller_hash(identity.object_id), f"/cases/{case_id}/runs", idempotency_key
     )
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        db_cursor = connection.cursor()
+        db_cursor = cursors.enter_context(closing(connection.cursor()))
         replay = claim(db_cursor, scope, digest)
         if replay is not None:
             connection.rollback()
@@ -2331,7 +2365,7 @@ def request_case_run(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/runs/{runId}/trace", name="getRunTrace")
@@ -2343,8 +2377,10 @@ def get_run_trace(
     """Read trace steps and expose evidence references only to approvers and auditors."""
     scope = _scope(identity)
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        db_cursor = connection.cursor()
+        db_cursor = cursors.enter_context(closing(connection.cursor()))
         run = db_cursor.execute(
             "SELECT r.case_id, c.organisational_unit, r.decision_type FROM ops.run r "
             "JOIN ops.[case] c ON c.case_id = r.case_id WHERE r.run_id = ?",
@@ -2390,7 +2426,7 @@ def get_run_trace(
             )
         return {"runId": run_id, "steps": steps}
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/cases", name="listCases")
@@ -2418,8 +2454,10 @@ def list_cases(
     if not scope.organisational_units:
         return {"items": []}
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        db_cursor = connection.cursor()
+        db_cursor = cursors.enter_context(closing(connection.cursor()))
         units = sorted(scope.organisational_units)
         last_time: datetime | None = None
         last_case_id: str | None = None
@@ -2466,7 +2504,7 @@ def list_cases(
             result["next"] = _page_link(request, encode_cursor(key, digest), size)
         return result
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/cases/{caseId}", name="getCase")
@@ -2561,8 +2599,10 @@ def list_case_actions(
     digest = filter_digest({"caseId": case_id}, "action_id")
     last = decode_cursor(cursor, digest) if cursor else None
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        db_cursor = connection.cursor()
+        db_cursor = cursors.enter_context(closing(connection.cursor()))
         _visible_case(db_cursor, case_id, _scope(identity))
         rows = db_cursor.execute(
             "SELECT TOP (?) a.action_id FROM ops.action_request a "
@@ -2582,7 +2622,7 @@ def list_case_actions(
             result["next"] = _page_link(request, encode_cursor(str(items[-1][0]), digest), size)
         return result
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/actions/{actionId}", name="getAction")
@@ -2613,9 +2653,8 @@ def get_run(
     connection = _connection(request)
     try:
         units = sorted(scope.organisational_units)
-        row = (
-            connection.cursor()
-            .execute(
+        with closing(connection.cursor()) as db_cursor:
+            row = db_cursor.execute(
                 "SELECT r.run_id, r.case_id, r.decision_type, r.workflow, r.agent, "
                 "r.input_snapshot_hash, r.started_at, o.outcome, o.ended_at, o.input_snapshot_hash "
                 "FROM ops.run r JOIN ops.[case] c ON c.case_id = r.case_id "
@@ -2624,9 +2663,7 @@ def get_run(
                 "(SELECT value FROM OPENJSON(?))",
                 run_id,
                 json.dumps(units),
-            )
-            .fetchone()
-        )
+            ).fetchone()
         if row is None:
             raise ContentFreeError("not-found")
         value: dict[str, Any] = {
@@ -2666,8 +2703,10 @@ def list_decision_types(
     more = len(configs) > size
     selected = configs[:size]
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        db_cursor = connection.cursor()
+        db_cursor = cursors.enter_context(closing(connection.cursor()))
         result: dict[str, Any] = {
             "items": [_decision_type_document(db_cursor, config) for config in selected]
         }
@@ -2677,7 +2716,7 @@ def list_decision_types(
             )
         return result
     finally:
-        connection.close()
+        cursors.close()
 
 
 @api_router.get("/decision-types/{id}", name="getDecisionType")
@@ -2712,8 +2751,10 @@ def update_decision_type_switches(
         raise ContentFreeError("not-found")
     config = max(configs, key=lambda item: item["version"])
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         changes = switches.Switches(body.agent_step, body.r3, body.intake, body.suspended)
         writer = AuditWriter(SystemClock())
         current = switches.set(
@@ -2739,7 +2780,7 @@ def update_decision_type_switches(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 def _list_files(
@@ -2935,8 +2976,10 @@ def register_run(
     digest = request_hash("POST", "/internal/v1/runs", body)
     scope = IdempotencyScope(caller_hash(identity.unit), "/internal/v1/runs", idempotency_key)
     connection = _connection(request)
+    cursors = ExitStack()
+    cursors.callback(connection.close)
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))
         existing = claim(cursor, scope, digest)
         if existing is not None:
             headers = {"ETag": existing.etag} if existing.etag else None
@@ -3012,7 +3055,7 @@ def register_run(
         connection.rollback()
         raise
     finally:
-        connection.close()
+        cursors.close()
 
 
 @internal_router.post("/runs/{runId}/token", name="renewRunToken")
