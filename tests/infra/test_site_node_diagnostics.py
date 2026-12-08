@@ -30,6 +30,8 @@ case "$args" in
     cat "${FAKE_FLUX_DIR:-/nonexistent}/helmreleases.json" 2>/dev/null || exit 1 ;;
   *"get kustomizations.kustomize.toolkit.fluxcd.io -A -o json"*)
     cat "${FAKE_FLUX_DIR:-/nonexistent}/kustomizations.json" 2>/dev/null || exit 1 ;;
+  *"get events -A -o json"*)
+    cat "${FAKE_FLUX_DIR:-/nonexistent}/events.json" 2>/dev/null || exit 1 ;;
   *"get deployment source-controller -n flux-system -o json"*)
     cat "${FAKE_FLUX_DIR:-/nonexistent}/source-controller.json" 2>/dev/null || exit 1 ;;
   *"get secret "*" -o json"*)
@@ -465,6 +467,114 @@ def test_node_flux_shows_own_failures_first_with_longer_messages(tmp_path: Path)
 def test_node_flux_reports_when_every_object_is_ready(tmp_path: Path) -> None:
     output = _node_script("_site-node-flux.sh", _node_environment(tmp_path))
     assert output.strip() == "every Flux object is ready"
+
+
+def test_node_flux_shows_newest_warning_after_the_waiting_kustomization(tmp_path: Path) -> None:
+    flux = tmp_path / "flux"
+    flux.mkdir()
+    reference = "PersistentVolumeClaim/decision-service/ledger-digests"
+    item = _flux_object(
+        "Kustomization",
+        "decision-service",
+        "release-decision-service",
+        {"status": "Unknown", "reason": "Progressing", "message": "Reconciliation in progress"},
+    )
+    item["metadata"]["uid"] = "current"
+    ready = _flux_object("Kustomization", "decision-service", "healthy", {"status": "True"})
+    events = []
+    for timestamp, event_type, namespace, kind, name, uid, message in [
+        (
+            "01",
+            "Warning",
+            "decision-service",
+            "Kustomization",
+            "release-decision-service",
+            "current",
+            "older failure",
+        ),
+        (
+            "02",
+            "Warning",
+            "decision-service",
+            "Kustomization",
+            "release-decision-service",
+            "current",
+            f"health check failed after 10m0s: timeout waiting for: [{reference} "
+            "status: InProgress] 10.1.2.3 72f988bf-86f1-41af-91ab-2d7cd011db47 "
+            + "eyJ"
+            + "a" * 50
+            + " "
+            + "b" * 60,
+        ),
+        (
+            "03",
+            "Normal",
+            "decision-service",
+            "Kustomization",
+            "release-decision-service",
+            "current",
+            "normal event",
+        ),
+        (
+            "03",
+            "Warning",
+            "other",
+            "Kustomization",
+            "release-decision-service",
+            "current",
+            "other namespace",
+        ),
+        (
+            "03",
+            "Warning",
+            "decision-service",
+            "HelmRelease",
+            "release-decision-service",
+            "current",
+            "other kind",
+        ),
+        (
+            "03",
+            "Warning",
+            "decision-service",
+            "Kustomization",
+            "healthy",
+            "current",
+            "healthy event",
+        ),
+        (
+            "03",
+            "Warning",
+            "decision-service",
+            "Kustomization",
+            "release-decision-service",
+            "previous",
+            "previous object",
+        ),
+    ]:
+        events.append(
+            {
+                "kind": "Event",
+                "metadata": {"namespace": namespace},
+                "type": event_type,
+                "reason": "HealthCheckFailed",
+                "lastTimestamp": f"2026-12-08T05:00:{timestamp}Z",
+                "involvedObject": {"kind": kind, "name": name, "uid": uid},
+                "message": message,
+            }
+        )
+    for name, items in {"kustomizations": [item, ready], "events": events}.items():
+        (flux / f"{name}.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+    output = _node_script(
+        "_site-node-flux.sh", {**_node_environment(tmp_path), "FAKE_FLUX_DIR": str(flux)}
+    )
+    lines = output.splitlines()
+    assert len(lines) == 2
+    assert lines[0].endswith("message=Reconciliation in progress")
+    assert lines[1].startswith("  event HealthCheckFailed: health check failed after 10m0s:")
+    assert f"[{reference} status: InProgress]" in lines[1]
+    assert all(marker in lines[1] for marker in ("<token>", "<id>", "<ip>", "<data>"))
+    assert all(value not in output for value in ("10.1.2.3", "72f988bf", "eyJ", "b" * 60))
 
 
 def _workloads_output(tmp_path: Path, resources: dict[str, list[dict[str, object]]]) -> str:

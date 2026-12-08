@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Runs on a site node through Run Command when a site deployment fails. Prints the Flux
 # sources, Helm releases and kustomizations that are not ready, one line each, with the
-# reason and the shortened Ready message, with identifiers, addresses, tokens and long
+# reason, shortened Ready message and newest Warning event of a kustomization, with
+# identifiers, addresses, tokens and long
 # encoded values masked. Objects that failed for their own reason come before those that
 # wait for a dependency or a health check. Run Command returns at most 4,096 bytes of
 # output, so the lines and the list are limited.
 set -u
 for kind in ocirepositories.source.toolkit.fluxcd.io helmreleases.helm.toolkit.fluxcd.io \
-  kustomizations.kustomize.toolkit.fluxcd.io; do
+  kustomizations.kustomize.toolkit.fluxcd.io events; do
   k3s kubectl get "$kind" -A -o json 2>/dev/null || echo '{"items": []}'
   printf '\n---\n'
 done | python3 -c '
@@ -47,8 +48,12 @@ for document in sys.stdin.read().split("\n---\n"):
     except ValueError:
         continue
 WAITING = {"DependencyNotReady", "HealthCheckFailed", "Progressing"}
+events = [item for item in items if item.get("kind") == "Event"
+          and item.get("type") == "Warning"]
 lines = []
 for item in items:
+    if item.get("kind") == "Event":
+        continue
     conditions = item.get("status", {}).get("conditions", [])
     ready = next((c for c in conditions if c.get("type") == "Ready"), {})
     if ready.get("status") == "True":
@@ -62,7 +67,26 @@ for item in items:
         ready.get("reason", ""),
         mask(ready.get("message", "")),
     )
-    lines.append((ready.get("reason", "") in WAITING, line[:600]))
+    group = [line[:600]]
+    if item.get("kind") == "Kustomization":
+        matching = [
+            event for event in events
+            if event.get("metadata", {}).get("namespace") == metadata.get("namespace")
+            and event.get("involvedObject", {}).get("kind") == "Kustomization"
+            and event.get("involvedObject", {}).get("name") == metadata.get("name")
+            and (not metadata.get("uid")
+                 or event.get("involvedObject", {}).get("uid") == metadata["uid"])
+        ]
+        if matching:
+            newest = max(matching, key=lambda event: (
+                event.get("series", {}).get("lastObservedTime")
+                or event.get("lastTimestamp") or event.get("eventTime")
+                or event.get("metadata", {}).get("creationTimestamp", "")
+            ))
+            group.append("  event " + mask("{}: {}".format(
+                newest.get("reason", ""), newest.get("message", "")
+            ))[:592])
+    lines.append((ready.get("reason", "") in WAITING, "\n".join(group)))
 if not lines:
     print("every Flux object is ready")
 size = 0
