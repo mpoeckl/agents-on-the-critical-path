@@ -69,6 +69,7 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
     }
     kustomizations: {
       infrastructure: {
+        retryIntervalInSeconds: 60
         path: '${checkedPlatformPath}/infrastructure'
         prune: true
         wait: true
@@ -77,6 +78,7 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
         }
       }
       policies: {
+        retryIntervalInSeconds: 60
         path: '${checkedPlatformPath}/policies'
         dependsOn: [
           'infrastructure'
@@ -88,6 +90,7 @@ resource platform 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
         }
       }
       egress: {
+        retryIntervalInSeconds: 60
         path: site.egress.mode == 'proxy' ? '${checkedPlatformPath}/egress/proxy' : '${checkedPlatformPath}/egress/direct'
         dependsOn: [
           'policies'
@@ -138,6 +141,7 @@ resource releases 'Microsoft.KubernetesConfiguration/fluxConfigurations@2025-04-
       }
       kustomizations: {
         workload: {
+          retryIntervalInSeconds: 60
           path: namespace == 'model-serving' ? modelServingReleasePath : (namespace == 'local-data' ? localDataReleasePath : './${namespace}')
           prune: true
           wait: true

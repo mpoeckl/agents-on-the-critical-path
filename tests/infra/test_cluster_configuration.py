@@ -271,6 +271,22 @@ def test_extensions_are_pinned_and_minor_auto_upgrade_is_disabled(
     assert not any("secret" in key for key in settings)
 
 
+def test_every_flux_kustomization_retries_after_one_minute(
+    resources: list[dict[str, Any]],
+) -> None:
+    configurations = [
+        resource
+        for resource in resources
+        if resource["type"].lower() == "microsoft.kubernetesconfiguration/fluxconfigurations"
+    ]
+    assert len(configurations) == 2
+    for configuration in configurations:
+        for kustomization in configuration["properties"]["kustomizations"].values():
+            assert kustomization["retryIntervalInSeconds"] == 60
+            assert "syncIntervalInSeconds" not in kustomization
+            assert "timeoutInSeconds" not in kustomization
+
+
 def test_flux_configurations_verify_separate_keys_and_substitute_site_values(
     template: dict[str, Any],
     resources: list[dict[str, Any]],
