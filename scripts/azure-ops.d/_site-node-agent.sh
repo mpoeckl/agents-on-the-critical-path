@@ -6,16 +6,16 @@
 # shortened. Run Command returns at most 4,096 bytes of output, so every list is limited.
 set -u
 mask() {
-  sed -E \
+  sed -u -E \
     -e 's/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/<id>/g' \
     -e 's/([0-9]{1,3}\.){3}[0-9]{1,3}/<ip>/g' \
     -e 's/[A-Za-z0-9+\/=_-]{32,}/<value>/g' \
     -e 's/-[a-z0-9]{8,10}-[a-z0-9]{5}( |$)/-<pod>\1/g' |
-    cut -c1-160
+    stdbuf -oL cut -c1-160
 }
 echo 'kernel out-of-memory messages (newest):'
 dmesg 2>/dev/null | grep -iE 'out of memory|oom-kill|killed process' | tail -n 3 |
-  sed -E 's/^\[[ 0-9.]+\] //' | mask
+  sed -u -E 's/^\[[ 0-9.]+\] //' | mask
 echo 'agent container memory limits (pod, container, limit):'
 k3s kubectl get pods -n kube-system \
   -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{" "}{.name}{" "}{.resources.limits.memory}{"\n"}{end}{end}' 2>/dev/null |
@@ -30,6 +30,6 @@ for pod in $pods; do
       /var/opt/microsoft/linuxmonagent/log/mdsd.err; do
       [ -r "$file" ] || continue
       tail -n 400 "$file" | grep -iE "error|fatal|panic|segv|signal|exit|fail" | tail -n 3 |
-        sed "s|^|${file##*/}: |"
+        sed -u "s|^|${file##*/}: |"
     done' 2>/dev/null | mask | head -n 9
 done

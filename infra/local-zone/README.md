@@ -102,6 +102,9 @@ kustomization applies `./infrastructure`; `policies` applies `./policies`
 after `infrastructure`. Namespace-scoped `release-<namespace>` configurations
 apply `./<namespace>` with the separate workload release key. All
 kustomizations prune and wait, and receive the same site substitution values.
+Each kustomization retries a failed reconciliation after one minute instead of
+its ten-minute sync interval, so a site becomes compliant soon after its
+workloads are ready.
 
 Each site provides the `registry-pull` secret in `flux-system` and in every
 application namespace. The module does not create or contain pull credentials.

@@ -243,7 +243,7 @@ checks that local work queues a message without delivery during the fault. It
 then restores the rule, probes connectivity and
 checks that delivery resumes without duplicates. Cleanup restores intake,
 resolves any remaining test decision and removes the test resources. The
-command has a 120-minute deadline and reports content-free results.
+command has a 110-minute deadline and reports content-free results.
 
 `/azure incident-drill <run>` records a synthetic near miss with the
 use-case owner and severity, turns off the agent step, and places the case
@@ -311,6 +311,10 @@ teardown, within the workflow's 120-minute job limit. The deployment gets up
 to 70 minutes, the upper end of the duration of a new site in the
 [test session](../../README.md#test-session), which leaves about 15 minutes for
 the Tier A test; after a shorter deployment the test gets up to 30 minutes.
+A deployment that needs longer is stopped without its failure report; the
+lines that it printed until then remain in the result, and the removal runs as
+after any failure. Such a site is deployed and tested with the separate
+commands.
 
 A real job cancellation can kill the runner before its cleanup finishes.
 After such a cancellation, `/azure sweep` or the stale-run sweep of the next

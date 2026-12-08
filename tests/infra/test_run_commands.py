@@ -169,6 +169,65 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
     assert_private(result)
 
 
+@pytest.mark.parametrize(("deployment_seconds", "test_limit"), [(0, 1800), (4200, 900)])
+def test_tier_a_run_budgets_keep_the_removal_reserve(
+    commands: tuple[dict[str, str], Path], deployment_seconds: int, test_limit: int
+) -> None:
+    env, _ = commands
+    script = (COMMANDS / "tier-a-run.sh").read_text()
+    main = script.split("main() {", 1)[1].split("\nexec > ", 1)[0]
+    harness = f"""
+source "{COMMANDS / "lib.sh"}"
+main() {{{main}
+run_step() {{
+  echo "$1:$2"
+  if [ "$1" = site-up ]; then SECONDS=$((SECONDS + {deployment_seconds})); fi
+}}
+finish() {{ :; }}
+main 0123456-42
+echo "deadline:$CP_DEADLINE"
+"""
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", "-c", harness],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    limits = dict(line.split(":") for line in result.stdout.splitlines())
+    assert int(limits["deadline"]) == 6600
+    assert int(limits["site-up"]) == 4200
+    assert int(limits["tier-a-test"]) == test_limit
+    assert int(limits["site-down"]) - test_limit >= 1500
+
+
+def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    fake = Path(env["CP_COMMAND_DIR"])
+    (fake / "site-up.sh").write_text(
+        f'source "{COMMANDS / "lib.sh"}"\n'
+        '{ echo "deployment phase 11111111-2222-3333-4444-555555555555"; '
+        "sleep 300; } | cp_sanitise\n"
+    )
+    (fake / "site-down.sh").write_text('touch "$STATE/down"\n')
+    wrapper = Path(env["PATH"].split(":")[0]) / "timeout"
+    wrapper.write_text('#!/bin/bash\nshift 2\nexec /usr/bin/timeout --kill-after=1 1 "$@"\n')
+    wrapper.chmod(0o755)
+
+    result = run("tier-a-run", env)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "deployment phase <id>" in result.stdout
+    assert "| site-up | failed |" in result.stdout
+    assert "| tier-a-test | skipped |" in result.stdout
+    assert "| site-down | passed |" in result.stdout
+    assert (state / "down").exists()
+    assert_private(result)
+
+
 def test_tier_a_run_removes_run_after_term(commands: tuple[dict[str, str], Path]) -> None:
     env, state = commands
     ready = state / "ready-pipe"
