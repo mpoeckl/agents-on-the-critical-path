@@ -61,7 +61,7 @@ main() {
   up_started=true
   # A new site takes up to 70 minutes. Reserving the documented 25-minute teardown budget
   # within the 110-minute deadline leaves about 15 minutes for the Tier A test.
-  run_step site-up 4200 "$CP_RUN_ID" "$1" || return 1
+  CP_SITE_REMOVE_ON_FAILURE=false run_step site-up 4200 "$CP_RUN_ID" "$1" || return 1
   active_step=tier-a-test step_started="$SECONDS"
   local available
   available=$(($(cp_remaining) - 1500))

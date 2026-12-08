@@ -820,7 +820,9 @@ site_on_exit() {
     # shellcheck disable=SC2034
     CP_DEADLINE=$((SECONDS + 1800))
     site_report_failure || true
-    site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
+    if [ "${CP_SITE_REMOVE_ON_FAILURE:-true}" != false ]; then
+      site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
+    fi
   fi
 }
 
