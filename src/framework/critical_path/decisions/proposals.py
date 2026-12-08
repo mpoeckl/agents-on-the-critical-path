@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -150,9 +151,10 @@ def submit(
 ) -> dict[str, Any]:
     """Submit one version per latest run atomically under sections 4.4 and 5.2."""
     refusal_signals: list[str] = []
+    cursors = ExitStack()
     try:
         result = _submit(
-            connection.cursor(),
+            cursors.enter_context(closing(connection.cursor())),  # type: ignore[type-var]
             run_id,
             submission,
             decision_types,
@@ -168,6 +170,8 @@ def submit(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()
     for correlation_id in refusal_signals:
         _logs.get_logger("critical_path").emit(
             severity_number=SeverityNumber.WARN,

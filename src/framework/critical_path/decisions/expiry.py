@@ -1,5 +1,6 @@
 """Decision expiry transactions under section 5.2."""
 
+from contextlib import ExitStack, closing
 from datetime import datetime
 
 from critical_path.core.clock import ManualClock, utc_timestamp
@@ -57,8 +58,9 @@ def expire_due(
     last_deadline: datetime | None = None
     last_decision_id: str | None = None
     while True:
+        cursors = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
             candidate_query = (
                 "SELECT TOP (?) d.decision_id, d.deadline FROM ops.decision AS d WHERE "
                 "((d.state IN ('Proposed', 'AwaitingDecision') AND d.deadline <= ?) "
@@ -81,6 +83,8 @@ def expire_due(
         except Exception:
             connection.rollback()
             raise
+        finally:
+            cursors.close()
         if not rows:
             break
         try:
@@ -93,7 +97,8 @@ def expire_due(
             raise ContentFreeError("refused:database-error") from None
         for candidate in rows:
             decision_id = str(candidate[0])
-            cursor = connection.cursor()
+            cursors = ExitStack()
+            cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
             try:
                 identity = cursor.execute(
                     "SELECT case_id FROM ops.decision WHERE decision_id = ?", decision_id
@@ -162,6 +167,8 @@ def expire_due(
             except Exception:
                 connection.rollback()
                 raise
+            finally:
+                cursors.close()
         if len(rows) < limit:
             break
     return expired_count

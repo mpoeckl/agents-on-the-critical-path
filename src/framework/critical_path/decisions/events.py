@@ -1,6 +1,7 @@
 """Transactional client events and position sequencing for sections 10.5 and 15.4."""
 
 import re
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -152,8 +153,9 @@ def _lock_sequencer(cursor: Cursor) -> None:
 
 def assign_positions(connection: Connection) -> int:
     """Sequence committed unpositioned events without waiting for open rows, section 15.4."""
+    cursors = ExitStack()
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
         _lock_sequencer(cursor)
         head_row = cursor.execute(
             "SELECT last_position FROM ops.stream_state WITH (UPDLOCK, HOLDLOCK) "
@@ -181,6 +183,8 @@ def assign_positions(connection: Connection) -> int:
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()
 
 
 def head(cursor: Cursor) -> int:
@@ -258,8 +262,9 @@ def purge(connection: Connection, older_than: datetime) -> int:
         timestamp = utc_timestamp(older_than)
     except (TypeError, ValueError, AttributeError):
         raise ContentFreeError("refused:invalid-arguments") from None
+    cursors = ExitStack()
     try:
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
         _lock_sequencer(cursor)
         state = cursor.execute(
             """SELECT last_position, purge_watermark FROM ops.stream_state
@@ -280,3 +285,5 @@ def purge(connection: Connection, older_than: datetime) -> int:
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()

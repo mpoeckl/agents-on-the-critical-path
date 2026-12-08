@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Mapping
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -367,7 +368,8 @@ def record_reason(
     expected_sequence: int,
 ) -> None:
     """Own the reconciliation reason transaction for section 5.4."""
-    cursor = connection.cursor()
+    cursors = ExitStack()
+    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
     try:
         record_reason_with_cursor(
             cursor,
@@ -388,6 +390,8 @@ def record_reason(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()
 
 
 def _candidate_option(
@@ -668,7 +672,8 @@ def dispose(
     expected_sequence: int,
 ) -> None:
     """Own the reconciliation disposition transaction for section 5.4."""
-    cursor = connection.cursor()
+    cursors = ExitStack()
+    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
     try:
         dispose_with_cursor(
             cursor,
@@ -691,6 +696,8 @@ def dispose(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()
 
 
 def confirm_with_cursor(
@@ -840,7 +847,8 @@ def confirm(
     expected_sequence: int,
 ) -> None:
     """Own the reconciliation confirmation transaction for section 5.4."""
-    cursor = connection.cursor()
+    cursors = ExitStack()
+    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
     try:
         confirm_with_cursor(
             cursor,
@@ -862,3 +870,5 @@ def confirm(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()

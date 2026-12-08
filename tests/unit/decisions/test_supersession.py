@@ -14,6 +14,7 @@ class _EmptyCursor:
     def __init__(self) -> None:
         self.parameter_counts: list[int] = []
         self.queries: list[str] = []
+        self.closes = 0
 
     def execute(self, query: str, *parameters: Any) -> _EmptyCursor:
         self.queries.append(query)
@@ -22,6 +23,9 @@ class _EmptyCursor:
 
     def fetchall(self) -> list[tuple[object, ...]]:
         return []
+
+    def close(self) -> None:
+        self.closes += 1
 
 
 class _EmptyConnection:
@@ -49,6 +53,7 @@ def test_supersede_dependants_batches_large_reports_to_sql_parameter_limit() -> 
 
     assert count == 0
     assert connection._cursor.parameter_counts == [1500, 603]
+    assert connection._cursor.closes == 2
     assert all("dep.kind IN ('object', 'source')" in query for query in connection._cursor.queries)
 
 
@@ -66,3 +71,4 @@ def test_source_reports_and_combined_reports_respect_sql_parameter_limit() -> No
     )
     assert count == 0
     assert connection._cursor.parameter_counts == [1500, 1500]
+    assert connection._cursor.closes == 2

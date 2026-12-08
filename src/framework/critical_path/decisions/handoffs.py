@@ -1,5 +1,6 @@
 """Persist and invalidate approved hand-offs under sections 5.3 and 5.4."""
 
+from contextlib import closing
 from datetime import datetime
 
 from critical_path.core.clock import utc_timestamp
@@ -89,61 +90,61 @@ def invalidate_expired(connection: Connection, writer: AuditWriter, now: datetim
     """Record expiry of every due hand-off under section 5.3."""
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise ContentFreeError("refused:invalid-arguments")
-    cursor = connection.cursor()
     count = 0
     try:
-        rows = cursor.execute(
-            "SELECT h.handoff_id, h.decision_id, h.version, h.evidence_hash, d.case_id, "
-            "d.state_sequence, c.correlation_id FROM ops.handoff AS h "
-            "JOIN ops.decision AS d ON d.decision_id = h.decision_id "
-            "JOIN ops.[case] AS c ON c.case_id = d.case_id "
-            "WHERE h.invalidated_at IS NULL AND h.valid_until <= ? "
-            "ORDER BY h.valid_until, h.handoff_id",
-            utc_timestamp(now),
-        ).fetchall()
+        with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+            rows = cursor.execute(
+                "SELECT h.handoff_id, h.decision_id, h.version, h.evidence_hash, d.case_id, "
+                "d.state_sequence, c.correlation_id FROM ops.handoff AS h "
+                "JOIN ops.decision AS d ON d.decision_id = h.decision_id "
+                "JOIN ops.[case] AS c ON c.case_id = d.case_id "
+                "WHERE h.invalidated_at IS NULL AND h.valid_until <= ? "
+                "ORDER BY h.valid_until, h.handoff_id",
+                utc_timestamp(now),
+            ).fetchall()
         connection.rollback()
         for row in rows:
             handoff_id, decision_id, version, evidence_hash, case_id, sequence, correlation = row
-            cursor = connection.cursor()
-            case = cursor.execute(
-                "SELECT state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
-                case_id,
-            ).fetchone()
-            decision = cursor.execute(
-                "SELECT state, state_sequence, current_version FROM ops.decision "
-                "WITH (UPDLOCK, HOLDLOCK) WHERE decision_id = ?",
-                decision_id,
-            ).fetchone()
-            if case is None or decision is None:
-                raise ContentFreeError("refused:database-error")
-            if (
-                not isinstance(version, int)
-                or not isinstance(sequence, int)
-                or not isinstance(decision[1], int)
-            ):
-                raise ContentFreeError("refused:database-error")
-            if decision[2] != version or decision[0] in {
-                "Closed",
-                "Rejected",
-                "Expired",
-                "Escalated",
-            }:
-                continue
-            if invalidate(
-                cursor,
-                writer,
-                handoff_id=str(handoff_id),
-                decision_id=str(decision_id),
-                case_id=str(case_id),
-                correlation_id=str(correlation),
-                version=version,
-                state_sequence=decision[1],
-                reason="expired",
-                now=now,
-                evidence_hash=str(evidence_hash),
-            ):
-                count += 1
-            connection.commit()
+            with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+                case = cursor.execute(
+                    "SELECT state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
+                    case_id,
+                ).fetchone()
+                decision = cursor.execute(
+                    "SELECT state, state_sequence, current_version FROM ops.decision "
+                    "WITH (UPDLOCK, HOLDLOCK) WHERE decision_id = ?",
+                    decision_id,
+                ).fetchone()
+                if case is None or decision is None:
+                    raise ContentFreeError("refused:database-error")
+                if (
+                    not isinstance(version, int)
+                    or not isinstance(sequence, int)
+                    or not isinstance(decision[1], int)
+                ):
+                    raise ContentFreeError("refused:database-error")
+                if decision[2] != version or decision[0] in {
+                    "Closed",
+                    "Rejected",
+                    "Expired",
+                    "Escalated",
+                }:
+                    continue
+                if invalidate(
+                    cursor,
+                    writer,
+                    handoff_id=str(handoff_id),
+                    decision_id=str(decision_id),
+                    case_id=str(case_id),
+                    correlation_id=str(correlation),
+                    version=version,
+                    state_sequence=decision[1],
+                    reason="expired",
+                    now=now,
+                    evidence_hash=str(evidence_hash),
+                ):
+                    count += 1
+                connection.commit()
         return count
     except Exception:
         connection.rollback()

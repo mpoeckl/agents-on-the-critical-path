@@ -29,6 +29,7 @@ class Cursor:
         self.rows: list[tuple[object, ...]] = []
         self.open_releases: list[tuple[object, ...]] = []
         self.insert_error: Exception | None = None
+        self.closes = 0
 
     def execute(self, sql: str, *parameters: Any) -> "Cursor":
         self.calls.append((sql, parameters))
@@ -47,6 +48,9 @@ class Cursor:
         if "FROM ops.config_release WHERE applies_to" in self.calls[-1][0]:
             return self.open_releases
         return self.rows if "FROM ops.decision AS d" in self.calls[-1][0] else []
+
+    def close(self) -> None:
+        self.closes += 1
 
 
 def connection_for(cursor: Cursor) -> Mock:
@@ -147,6 +151,7 @@ def test_records_release_event(kind: str, applies_to: str, monkeypatch: pytest.M
     assert record.call_args.args[:2] == (cursor, writer)
     connection.commit.assert_called_once()
     connection.rollback.assert_not_called()
+    assert cursor.closes == 1
 
 
 def test_existing_release_is_skipped_or_changed_release_refused(

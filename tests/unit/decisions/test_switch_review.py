@@ -181,6 +181,7 @@ def test_suspended_submission_is_refused_and_rolled_back(retry: bool) -> None:
     class Cursor:
         def __init__(self) -> None:
             self.statements: list[str] = []
+            self.closed = False
 
         def execute(self, operation: str, *parameters: object) -> "Cursor":
             self.statements.append(operation)
@@ -203,6 +204,9 @@ def test_suspended_submission_is_refused_and_rolled_back(retry: bool) -> None:
         def fetchall(self) -> list[tuple[object, ...]]:
             return []
 
+        def close(self) -> None:
+            self.closed = True
+
     cursor = Cursor()
     connection = Mock()
     connection.cursor.return_value = cursor
@@ -224,3 +228,4 @@ def test_suspended_submission_is_refused_and_rolled_back(retry: bool) -> None:
     assert not any(sql.startswith(("INSERT", "UPDATE", "DELETE")) for sql in cursor.statements)
     connection.rollback.assert_called_once_with()
     connection.commit.assert_not_called()
+    assert cursor.closed
