@@ -2,6 +2,7 @@
 
 import json
 import secrets
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -192,9 +193,10 @@ def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit
     if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
         raise ContentFreeError("refused:invalid-arguments")
     timestamp = _sql_timestamp(now)
+    cursors = ExitStack()
     try:
-        rows = connection.cursor().execute("EXEC log.list_due_evidence ?, ?", timestamp, limit)
-        due = rows.fetchall()
+        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
+        due = cursor.execute("EXEC log.list_due_evidence ?, ?", timestamp, limit).fetchall()
         connection.rollback()
     except Exception as error:
         connection.rollback()
@@ -202,11 +204,14 @@ def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit
         if refusal is None:
             raise
         raise refusal from None
+    finally:
+        cursors.close()
     deleted = 0
     correlation_id = new_id(IdPrefix.CORRELATION)
     for candidate in due:
+        cursors = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
             row = cursor.execute(
                 "EXEC log.delete_evidence ?, ?", candidate[0], timestamp
             ).fetchone()
@@ -250,4 +255,6 @@ def delete_due(connection: Connection, writer: AuditWriter, now: datetime, limit
             if refusal.code in {"refused:legal-hold", "refused:retention"}:
                 continue
             raise refusal from None
+        finally:
+            cursors.close()
     return deleted

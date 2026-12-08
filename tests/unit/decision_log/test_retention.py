@@ -18,6 +18,7 @@ class Cursor:
         self.calls: list[tuple[str, tuple[object, ...]]] = []
         self.results: dict[str, Any] = {}
         self.operation = ""
+        self.closes = 0
 
     def execute(self, operation: str, *parameters: object) -> Cursor:
         self.operation = operation
@@ -32,6 +33,9 @@ class Cursor:
 
     def fetchall(self) -> Any:
         return self.fetchone()
+
+    def close(self) -> None:
+        self.closes += 1
 
 
 class Writer:
@@ -163,6 +167,7 @@ def test_deletion_rolls_back_if_audit_fails_and_preserves_now_precision() -> Non
         evidence.delete_due(connection, Writer(failure=True), now, 5)
     assert connection.commits == 0
     assert connection.rollbacks == 2
+    assert cursor.closes == 2
     assert cursor.calls[0][1] == ("2026-11-30T00:00:00.123000+00:00", 5)
     assert cursor.calls[1][1] == (hash_value, "2026-11-30T00:00:00.123000+00:00")
 
@@ -340,5 +345,6 @@ def test_deletion_uses_case_chain_and_one_correlation_per_run() -> None:
     writer = Writer()
     assert evidence.delete_due(connection, writer, datetime(2026, 11, 30, tzinfo=UTC), 2) == 2
     assert connection.commits == 2
+    assert cursor.closes == 3
     assert all(record.chain_id == record.case_id == case_id for record in writer.records)
     assert writer.records[0].correlation_id == writer.records[1].correlation_id
