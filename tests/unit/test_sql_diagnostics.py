@@ -17,6 +17,7 @@ def test_snapshot_identifies_phase_and_active_statement_without_content(busy: bo
     cursor = SimpleNamespace(
         closed=False,
         last_executed_stmt=statement,
+        _executing=False,
         _query_slot=SimpleNamespace(active=SimpleNamespace()),
     )
     connection = SimpleNamespace(
@@ -37,7 +38,7 @@ def test_snapshot_identifies_phase_and_active_statement_without_content(busy: bo
         "cursors": [
             {
                 "closed": False,
-                "executing": None,
+                "executing": False,
                 "active_operation": "SimpleNamespace",
                 "statement_sha256": hashlib.sha256(statement.encode()).hexdigest(),
             }
@@ -62,16 +63,28 @@ def test_idle_checkpoint_refuses_a_retained_operation() -> None:
 def test_snapshot_tolerates_unavailable_driver_details() -> None:
     assert json.loads(describe_connection(object(), "readback")) == {
         "phase": "readback",
-        "busy": None,
-        "cursors": [],
-        "driver_frames": [],
+        "diagnostic_error": "AttributeError",
     }
+
+
+@pytest.mark.parametrize(
+    "connection",
+    [
+        object(),
+        SimpleNamespace(_query_state=SimpleNamespace(), _cursors=[]),
+        SimpleNamespace(_query_state=SimpleNamespace(busy=None), _cursors=[]),
+        SimpleNamespace(_query_state=SimpleNamespace(busy=False), _cursors=[object()]),
+    ],
+)
+def test_idle_checkpoint_rejects_missing_driver_state(connection: object) -> None:
+    with pytest.raises(AssertionError, match="Driver state unavailable at approval"):
+        assert_connection_idle(connection, "approval")
 
 
 def test_snapshot_identifies_a_driver_frame_on_the_same_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    connection = SimpleNamespace()
+    connection = SimpleNamespace(_query_state=SimpleNamespace(busy=False), _cursors=[])
 
     def capture(self: object) -> str:
         return describe_connection(self, "recheck")

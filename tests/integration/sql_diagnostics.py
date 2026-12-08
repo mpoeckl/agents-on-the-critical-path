@@ -16,13 +16,13 @@ def describe_connection(connection: Any, phase: str) -> str:
 
 def _describe_connection(connection: Any, phase: str) -> str:
     cursors = []
-    for cursor in list(getattr(connection, "_cursors", ())):
-        statement = getattr(cursor, "last_executed_stmt", "")
-        active = getattr(getattr(cursor, "_query_slot", None), "active", None)
+    for cursor in list(connection._cursors):
+        statement = cursor.last_executed_stmt
+        active = cursor._query_slot.active
         cursors.append(
             {
-                "closed": getattr(cursor, "closed", None),
-                "executing": getattr(cursor, "_executing", None),
+                "closed": cursor.closed,
+                "executing": cursor._executing,
                 "active_operation": type(active).__name__ if active is not None else None,
                 "statement_sha256": hashlib.sha256(statement.encode()).hexdigest(),
             }
@@ -45,7 +45,7 @@ def _describe_connection(connection: Any, phase: str) -> str:
     return json.dumps(
         {
             "phase": phase,
-            "busy": getattr(getattr(connection, "_query_state", None), "busy", None),
+            "busy": connection._query_state.busy,
             "cursors": cursors,
             "driver_frames": driver_frames,
         },
@@ -55,5 +55,21 @@ def _describe_connection(connection: Any, phase: str) -> str:
 
 def assert_connection_idle(connection: Any, phase: str) -> None:
     """Locate a retained driver operation at a service-call boundary, section 12.4."""
-    if getattr(getattr(connection, "_query_state", None), "busy", False):
+    try:
+        busy = connection._query_state.busy
+        cursors = list(connection._cursors)
+        if not isinstance(busy, bool):
+            raise TypeError("Invalid driver busy state")
+        active = False
+        for cursor in cursors:
+            if (
+                not isinstance(cursor._executing, bool)
+                or not isinstance(cursor.last_executed_stmt, str)
+                or not isinstance(cursor.closed, bool)
+            ):
+                raise TypeError("Invalid driver cursor state")
+            active = (cursor._query_slot.active is not None or cursor._executing) or active
+    except (AttributeError, TypeError) as error:
+        raise AssertionError(f"Driver state unavailable at {phase}") from error
+    if busy or active:
         raise AssertionError(describe_connection(connection, phase))
