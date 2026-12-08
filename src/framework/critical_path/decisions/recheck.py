@@ -1,6 +1,7 @@
 """Re-check approved proposal inputs before hand-off under sections 4.6 and 5.2."""
 
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -232,7 +233,8 @@ def _commit_unavailable(
     versions: dict[str, Any],
     outcome: str,
 ) -> None:
-    cursor = connection.cursor()
+    cursors = ExitStack()
+    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
     try:
         case = cursor.execute(
             "SELECT correlation_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
@@ -266,6 +268,8 @@ def _commit_unavailable(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()
 
 
 def recheck_and_hand_off(
@@ -282,7 +286,8 @@ def recheck_and_hand_off(
     """Re-check current inputs outside locks, then issue a bound hand-off, sections 4.6 and 5.2."""
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise ContentFreeError("refused:invalid-arguments")
-    cursor = connection.cursor()
+    cursors = ExitStack()
+    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
     try:
         proposal, case_id, version, sequence = _proposal(cursor, decision_id)
         row = cursor.execute(
@@ -330,6 +335,8 @@ def recheck_and_hand_off(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()
     records: list[SourceRecord] = []
     if recheck_failure is None:
         try:
@@ -415,7 +422,8 @@ def recheck_and_hand_off(
             else:
                 raise
 
-    cursor = connection.cursor()
+    cursors = ExitStack()
+    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
     try:
         case = cursor.execute(
             "SELECT correlation_id FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
@@ -550,3 +558,5 @@ def recheck_and_hand_off(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()

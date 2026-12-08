@@ -3,6 +3,7 @@
 import json
 import uuid
 from collections.abc import Mapping
+from contextlib import ExitStack, closing
 from datetime import datetime, timedelta
 from typing import Any, cast
 
@@ -278,7 +279,8 @@ def _classify_one(
     evidence_hashes: tuple[str, ...],
     expected_sequence: int,
 ) -> None:
-    cursor = connection.cursor()
+    cursors = ExitStack()
+    cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
     try:
         case = cursor.execute(
             "SELECT state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
@@ -421,6 +423,8 @@ def _classify_one(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()
 
 
 def poll_due(
@@ -442,22 +446,48 @@ def poll_due(
         or limit < 1
     ):
         raise ContentFreeError("refused:invalid-arguments")
-    cursor = connection.cursor()
-    rows = cursor.execute(
-        "SELECT TOP (?) h.handoff_id, h.decision_id, h.version, h.evidence_hash, h.issued_at, "
-        "h.readback_deadline, d.case_id, c.correlation_id, "
-        "c.organisational_unit, "
-        "p.evidence_hash, p.superseded_at FROM ops.handoff AS h "
-        "JOIN ops.decision AS d ON d.decision_id = h.decision_id "
-        "JOIN ops.[case] AS c ON c.case_id = d.case_id "
-        "JOIN ops.proposal_version AS p ON p.decision_id = h.decision_id AND p.version = h.version "
-        "WHERE h.next_poll_at <= ? ORDER BY h.next_poll_at, h.handoff_id",
-        limit,
-        utc_timestamp(now),
-    ).fetchall()
+    with ExitStack() as cursors:
+        return _poll_due(
+            connection,
+            writer,
+            decision_types=decision_types,
+            connectors=connectors,
+            now=now,
+            cancellations=cancellations,
+            limit=limit,
+            cursors=cursors,
+        )
+
+
+def _poll_due(
+    connection: Connection,
+    writer: AuditWriter,
+    *,
+    decision_types: Mapping[tuple[str, int], dict[str, Any]],
+    connectors: ConnectorClient,
+    now: datetime,
+    cancellations: ActionCancellations | None,
+    limit: int,
+    cursors: ExitStack,
+) -> int:
+    with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+        rows = cursor.execute(
+            "SELECT TOP (?) h.handoff_id, h.decision_id, h.version, h.evidence_hash, h.issued_at, "
+            "h.readback_deadline, d.case_id, c.correlation_id, "
+            "c.organisational_unit, "
+            "p.evidence_hash, p.superseded_at FROM ops.handoff AS h "
+            "JOIN ops.decision AS d ON d.decision_id = h.decision_id "
+            "JOIN ops.[case] AS c ON c.case_id = d.case_id "
+            "JOIN ops.proposal_version AS p ON p.decision_id = h.decision_id "
+            "AND p.version = h.version "
+            "WHERE h.next_poll_at <= ? ORDER BY h.next_poll_at, h.handoff_id",
+            limit,
+            utc_timestamp(now),
+        ).fetchall()
     connection.rollback()
     processed = 0
     for row in rows:
+        cursors.close()
         (
             raw_handoff_id,
             raw_decision_id,
@@ -480,8 +510,10 @@ def poll_due(
         issue_time = _database_time(issued_at)
         deadline_time = _database_time(readback_deadline)
         superseded_time = _database_time(superseded_at) if superseded_at is not None else None
-        proposal_item = evidence.get(connection.cursor(), str(proposal_hash))
-        handoff_item = evidence.get(connection.cursor(), str(handoff_hash))
+        with closing(connection.cursor()) as proposal_cursor:  # type: ignore[type-var]
+            proposal_item = evidence.get(proposal_cursor, str(proposal_hash))
+        with closing(connection.cursor()) as handoff_cursor:  # type: ignore[type-var]
+            handoff_item = evidence.get(handoff_cursor, str(handoff_hash))
         if (
             proposal_item is None
             or not isinstance(proposal_item.content, dict)
@@ -494,15 +526,12 @@ def poll_due(
         config = _configuration(proposal, decision_types=decision_types)
         readback_config = config["readBack"]
         object_ids = tuple(item["object"] for item in handoff["baseVersions"])
-        confirmed = (
-            connection.cursor()
-            .execute(
+        with closing(connection.cursor()) as confirmation_cursor:  # type: ignore[type-var]
+            confirmed = confirmation_cursor.execute(
                 "SELECT TOP (1) confirmation FROM ops.reconciliation "
                 "WHERE handoff_id = ? AND confirmation IS NOT NULL ORDER BY recorded_at DESC",
                 handoff_id,
-            )
-            .fetchone()
-        )
+            ).fetchone()
         connection.rollback()
         confirmation = None
         if confirmed is not None:
@@ -531,7 +560,7 @@ def poll_due(
                     _reschedule(connection, handoff_id, now, deadline_time, readback_config)
                     continue
                 raise
-        cursor = connection.cursor()
+        cursor = cursors.enter_context(closing(connection.cursor()))  # type: ignore[type-var]
         case = cursor.execute(
             "SELECT state FROM ops.[case] WITH (UPDLOCK, HOLDLOCK) WHERE case_id = ?",
             case_id,
@@ -748,10 +777,10 @@ def _reschedule(
     config: dict[str, Any],
 ) -> None:
     next_poll = min(now + timedelta(seconds=config["pollingIntervalSeconds"]), deadline)
-    cursor = connection.cursor()
-    cursor.execute(
-        "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
-        utc_timestamp(next_poll),
-        handoff_id,
-    )
+    with closing(connection.cursor()) as cursor:  # type: ignore[type-var]
+        cursor.execute(
+            "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
+            utc_timestamp(next_poll),
+            handoff_id,
+        )
     connection.commit()
