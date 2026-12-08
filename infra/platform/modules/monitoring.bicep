@@ -57,6 +57,27 @@ resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
   tags: tags
 }
 
+resource failureAnomalies 'Microsoft.AlertsManagement/smartDetectorAlertRules@2021-04-01' = {
+  name: 'Failure Anomalies - ${applicationInsights.name}'
+  location: 'global'
+  properties: {
+    description: 'Failure Anomalies notifies you of an unusual rise in the rate of failed HTTP requests or dependency calls.'
+    state: 'Enabled'
+    severity: 'Sev2'
+    frequency: 'PT1M'
+    detector: {
+      id: 'FailureAnomaliesDetector'
+    }
+    scope: [
+      applicationInsights.id
+    ]
+    actionGroups: {
+      groupIds: []
+    }
+  }
+  tags: tags
+}
+
 resource dataCollectionEndpoint 'Microsoft.Insights/dataCollectionEndpoints@2024-03-11' = {
   name: 'dce-${namePrefix}-${suffix}'
   location: location
