@@ -171,8 +171,12 @@ def test_security_and_operations_signals_are_content_free(
         assert dict(record.attributes or {}) == expected
 
     class _Connection:
-        def cursor(self) -> object:
-            return object()
+        class _Cursor:
+            def close(self) -> None:
+                pass
+
+        def cursor(self) -> _Cursor:
+            return self._Cursor()
 
         def commit(self) -> None:
             pass

@@ -39,6 +39,9 @@ class FakeCursor:
     def fetchone(self) -> tuple[Any, ...] | None:
         return self.row
 
+    def close(self) -> None:
+        pass
+
 
 class FakeConnection:
     autocommit = False
