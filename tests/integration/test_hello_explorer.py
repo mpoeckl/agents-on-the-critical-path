@@ -31,6 +31,7 @@ from tool_gateway import invocations
 from tool_gateway.retrieval import index_documents, remove_documents
 
 from tests.integration.decision_test_support import seed_guidance_document, seed_hello_record
+from tests.integration.sql_diagnostics import assert_connection_idle, describe_connection
 from tests.integration.workflow_test_support import WorkflowServices
 from tests.model_double import Content, ScriptedModel, ToolCalls
 
@@ -958,6 +959,8 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
 
         clock = SystemClock()
         connection = unit_sql_connections["decision-service"]()
+        phase = "approval"
+        failure: Exception | None = None
         try:
             approvals.approve(
                 connection,
@@ -985,6 +988,8 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
                 clock=clock,
                 cancellations=DecisionActionCancellations(AuditWriter(clock)),
             )
+            assert_connection_idle(connection, phase)
+            phase = "recheck"
             handoff = recheck.recheck_and_hand_off(
                 connection,
                 AuditWriter(clock),
@@ -995,6 +1000,7 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
                 cancellations=DecisionActionCancellations(AuditWriter(clock)),
                 now=clock.now(),
             )
+            assert_connection_idle(connection, phase)
             assert handoff is not None
             handoff_id = str(handoff["handoffId"])
             script = ROOT / "samples" / "hello-world" / "commit_sample_change.py"
@@ -1002,17 +1008,22 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
             assert spec is not None and spec.loader is not None
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
+            phase = "sample-commit"
             module.commit_sample_change(
                 sample_committer_sql_connections(),
                 changes={subject: {"plannedEffort": 6}},
                 handoff_id=handoff_id,
             )
+            assert_connection_idle(connection, phase)
+            phase = "schedule-readback"
             connection.cursor().execute(
                 "UPDATE ops.handoff SET next_poll_at = ? WHERE handoff_id = ?",
                 utc_timestamp(clock.now() - timedelta(seconds=1)),
                 handoff_id,
             )
             connection.commit()
+            assert_connection_idle(connection, phase)
+            phase = "readback"
             assert (
                 readback.poll_due(
                     connection,
@@ -1024,8 +1035,19 @@ def test_run_token_expiry_does_not_block_recheck_or_readback(
                 )
                 == 1
             )
+            assert_connection_idle(connection, phase)
+        except Exception as error:
+            failure = error
+            error.add_note(describe_connection(connection, phase))
+            raise
         finally:
-            connection.close()
+            try:
+                connection.close()
+            except Exception as error:
+                if failure is None:
+                    error.add_note(describe_connection(connection, "close"))
+                    raise
+                failure.add_note(f"SQL connection cleanup also failed: {type(error).__name__}")
         assert ("run.completed", "proposal") in _events(sql_connections, case_id)
         assert (
             _rows(
