@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
@@ -390,14 +391,15 @@ def process_next_report(
         if entry is None:
             return None
         try:
-            status, security_event = _process_report(
-                connection.cursor(),
-                writer,
-                catalogue,
-                entry,
-                now=clock.now(),
-            )
-            connection.commit()
+            with closing(connection.cursor()) as cursor:
+                status, security_event = _process_report(
+                    cursor,
+                    writer,
+                    catalogue,
+                    entry,
+                    now=clock.now(),
+                )
+                connection.commit()
         except Exception:
             connection.rollback()
             return inbox.fail(
@@ -426,8 +428,9 @@ def mark_unmatched(
     if not _aware(now) or type(horizon_days) is not int or horizon_days < 0:
         raise ContentFreeError("refused:invalid-arguments")
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
-        cursor = connection.cursor()
+        cursor = cursor_stack.enter_context(closing(connection.cursor()))
         timestamp = _sql_timestamp(now)
         cutoff = _sql_timestamp(now - timedelta(days=horizon_days))
         rows = cursor.execute(
@@ -458,4 +461,5 @@ def mark_unmatched(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()

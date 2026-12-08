@@ -1,6 +1,7 @@
 """Handle case closure outside the solution under section 5.6."""
 
 from collections.abc import Mapping
+from contextlib import ExitStack, closing
 from datetime import timedelta
 from typing import Any
 
@@ -201,7 +202,8 @@ def close_case_handled_outside(
     reason: str,
 ) -> bool:
     """Own the handled-outside case closure transaction under section 5.6."""
-    cursor = connection.cursor()
+    cursors = ExitStack()
+    cursor = cursors.enter_context(closing(connection.cursor()))
     try:
         result = close_case_handled_outside_with_cursor(
             cursor,
@@ -221,3 +223,5 @@ def close_case_handled_outside(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursors.close()

@@ -1,6 +1,7 @@
 """Table-backed non-binding action adapter from sections 5.5 and 15.5."""
 
 from collections.abc import Callable
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -13,6 +14,8 @@ class Cursor(Protocol):
     def execute(self, operation: str, *parameters: object) -> Any: ...
 
     def fetchone(self) -> tuple[object, ...] | None: ...
+
+    def close(self) -> None: ...
 
 
 class Connection(Protocol):
@@ -90,9 +93,10 @@ class SqlSampleActionAdapter(ActionAdapter):
         expiry = self._time(expires_at)
         encoded = canonical_json(parameters.values).decode("utf-8")
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         lost = False
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             cursor.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
             cursor.execute("SET XACT_ABORT ON")
             if self._switch(cursor, "lose_next_request"):
@@ -141,6 +145,7 @@ class SqlSampleActionAdapter(ActionAdapter):
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
         if lost:
             raise ActionResponseLostError
@@ -149,9 +154,10 @@ class SqlSampleActionAdapter(ActionAdapter):
     def cancel(self, key: str) -> ActionOutcome:
         """Cancel an existing action by key and optionally lose the committed response."""
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         lost = False
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             cursor.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
             row = cursor.execute(
                 "SELECT state, expires_at FROM sample_action.action "
@@ -183,6 +189,7 @@ class SqlSampleActionAdapter(ActionAdapter):
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
         if lost:
             raise ActionResponseLostError
@@ -191,8 +198,9 @@ class SqlSampleActionAdapter(ActionAdapter):
     def status(self, key: str) -> ActionOutcome:
         """Return the sample counterparty's current state by the same key."""
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             row = cursor.execute(
                 "SELECT state, expires_at FROM sample_action.action "
                 "WITH (UPDLOCK, HOLDLOCK) WHERE idempotency_key = ?",
@@ -218,13 +226,15 @@ class SqlSampleActionAdapter(ActionAdapter):
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
 
     def convert(self, key: str) -> bool:
         """Record a person's binding commit in the sample counterparty."""
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             now = self._time(self._clock.now())
             result = cursor.execute(
                 "UPDATE sample_action.action SET state = N'Converted', updated_at = ? "
@@ -239,14 +249,16 @@ class SqlSampleActionAdapter(ActionAdapter):
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
 
     def action_count(self, key: str) -> int:
         """Return a sample-only count used by the adapter contract tests."""
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         try:
             row = (
-                connection.cursor()
+                cursor_stack.enter_context(closing(connection.cursor()))
                 .execute(
                     "SELECT COUNT_BIG(*) FROM sample_action.action WHERE idempotency_key = ?",
                     key,
@@ -255,4 +267,5 @@ class SqlSampleActionAdapter(ActionAdapter):
             )
             return int(row[0]) if row is not None else 0
         finally:
+            cursor_stack.close()
             connection.close()

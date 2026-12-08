@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -95,8 +95,9 @@ def _transaction(
     except Exception:
         raise ContentFreeError("exchange-unavailable") from None
     try:
-        result = operation(connection.cursor())
-        connection.commit()
+        with closing(connection.cursor()) as cursor:
+            result = operation(cursor)
+            connection.commit()
         return result
     except Exception as error:
         with suppress(Exception):

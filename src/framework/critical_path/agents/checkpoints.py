@@ -4,6 +4,7 @@ import json
 import math
 import re
 from collections.abc import Callable
+from contextlib import ExitStack, closing
 from dataclasses import fields
 from typing import Any, Protocol
 
@@ -182,10 +183,12 @@ class SqlCheckpointStorage:
             raise WorkflowCheckpointException("Checkpoint workflow mismatch")
         content = _encode(checkpoint)
         connection = self._connection_factory()
+        cursors = ExitStack()
+        cursors.callback(connection.close)
         try:
             if connection.autocommit:
                 raise WorkflowCheckpointException("Checkpoint transaction required")
-            cursor = connection.cursor()
+            cursor = cursors.enter_context(closing(connection.cursor()))
             try:
                 cursor.execute("EXEC ops.lock_active_checkpoint_run ?", self.run_id)
             except Exception as error:
@@ -216,7 +219,7 @@ class SqlCheckpointStorage:
             connection.rollback()
             raise
         finally:
-            connection.close()
+            cursors.close()
         return checkpoint.checkpoint_id
 
     def _rows(
@@ -243,14 +246,11 @@ class SqlCheckpointStorage:
                     "WHERE run_id = ? ORDER BY sequence"
                 )
                 parameters = (self.run_id,)
-            return (
-                connection.cursor()
-                .execute(
+            with closing(connection.cursor()) as cursor:
+                return cursor.execute(
                     sql,
                     *parameters,
-                )
-                .fetchall()
-            )
+                ).fetchall()
         finally:
             connection.close()
 
@@ -287,10 +287,12 @@ class SqlCheckpointStorage:
     async def delete(self, checkpoint_id: str) -> bool:
         """Delete a checkpoint only from this run under section 4.15."""
         connection = self._connection_factory()
+        cursors = ExitStack()
+        cursors.callback(connection.close)
         try:
             if connection.autocommit:
                 raise WorkflowCheckpointException("Checkpoint transaction required")
-            cursor = connection.cursor()
+            cursor = cursors.enter_context(closing(connection.cursor()))
             exists = cursor.execute(
                 "SELECT checkpoint_id FROM ops.workflow_checkpoint WITH (UPDLOCK, HOLDLOCK) "
                 "WHERE run_id = ? AND checkpoint_id = ?",
@@ -309,4 +311,4 @@ class SqlCheckpointStorage:
             connection.rollback()
             raise
         finally:
-            connection.close()
+            cursors.close()

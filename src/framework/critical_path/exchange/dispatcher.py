@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -115,7 +116,8 @@ def _take_lease(
     lease_seconds: int,
 ) -> bool:
     connection = connection_factory()
-    cursor = connection.cursor()
+    cursor_stack = ExitStack()
+    cursor = cursor_stack.enter_context(closing(connection.cursor()))
     try:
         row = cursor.execute(
             "SELECT holder, expires_at FROM ops.outbox_lease WITH (UPDLOCK, HOLDLOCK) "
@@ -152,6 +154,7 @@ def _take_lease(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 
@@ -163,8 +166,9 @@ def _renew_lease(
     lease_seconds: int,
 ) -> bool:
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
-        result = connection.cursor().execute(
+        result = cursor_stack.enter_context(closing(connection.cursor())).execute(
             "UPDATE ops.outbox_lease SET expires_at = ? "
             "WHERE lease_name = N'dispatcher' AND holder = ?",
             _timestamp(now + timedelta(seconds=lease_seconds)),
@@ -177,6 +181,7 @@ def _renew_lease(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 
@@ -228,9 +233,10 @@ def _select_entry(
     source: str | None,
 ) -> _OutboxEntry | None:
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
         row = (
-            connection.cursor()
+            cursor_stack.enter_context(closing(connection.cursor()))
             .execute(
                 "SELECT TOP (1) entry.message_id, entry.source, entry.message_type, "
                 "entry.recipient, entry.session_id, entry.envelope, entry.expires_at, "
@@ -258,6 +264,7 @@ def _select_entry(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 
@@ -272,7 +279,8 @@ def _record_status(
     now: datetime,
 ) -> bool:
     connection = connection_factory()
-    cursor = connection.cursor()
+    cursor_stack = ExitStack()
+    cursor = cursor_stack.enter_context(closing(connection.cursor()))
     try:
         result = cursor.execute(
             "UPDATE ops.outbox_entry SET status = ?, outcome = ?, "
@@ -308,6 +316,7 @@ def _record_status(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 
@@ -322,7 +331,8 @@ def _record_refusal(
     now: datetime,
 ) -> bool:
     connection = connection_factory()
-    cursor = connection.cursor()
+    cursor_stack = ExitStack()
+    cursor = cursor_stack.enter_context(closing(connection.cursor()))
     try:
         result = cursor.execute(
             "UPDATE ops.outbox_entry SET status = N'refused', outcome = ?, updated_at = ? "
@@ -353,6 +363,7 @@ def _record_refusal(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 
@@ -376,8 +387,9 @@ def _check_boundary(
         raise ReleaseRefused("refused:release-contract")
 
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
-        cursor = connection.cursor()
+        cursor = cursor_stack.enter_context(closing(connection.cursor()))
         day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         row = cursor.execute(
             "SELECT COUNT_BIG(*) FROM ops.outbox_entry "
@@ -403,6 +415,7 @@ def _check_boundary(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 
@@ -415,8 +428,9 @@ def _record_failure(
     attempts = entry.attempts + 1
     next_attempt = now + timedelta(seconds=retry_delay_seconds(attempts))
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
-        result = connection.cursor().execute(
+        result = cursor_stack.enter_context(closing(connection.cursor())).execute(
             "UPDATE ops.outbox_entry SET attempts = attempts + 1, next_attempt_at = ?, "
             "outcome = N'exchange-unavailable', updated_at = ? "
             "WHERE message_id = ? AND status = N'pending'",
@@ -431,6 +445,7 @@ def _record_failure(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 
@@ -441,9 +456,10 @@ def _oldest_pending_seconds(
     now: datetime,
 ) -> float | None:
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
         row = (
-            connection.cursor()
+            cursor_stack.enter_context(closing(connection.cursor()))
             .execute(
                 "SELECT MIN(created_at) FROM ops.outbox_entry "
                 "WHERE status = N'pending' AND (? IS NULL OR source = ?)",
@@ -463,6 +479,7 @@ def _oldest_pending_seconds(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 
@@ -474,8 +491,9 @@ def release_lease(
     if not isinstance(holder, str) or not holder or len(holder) > _MAX_TEXT_LENGTH:
         raise ContentFreeError("refused:invalid-arguments")
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
-        connection.cursor().execute(
+        cursor_stack.enter_context(closing(connection.cursor())).execute(
             "DELETE FROM ops.outbox_lease WHERE lease_name = N'dispatcher' AND holder = ?",
             holder,
         )
@@ -484,6 +502,7 @@ def release_lease(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 
@@ -655,8 +674,9 @@ def replay(
     if not ids:
         return 0
     connection = connection_factory()
+    cursor_stack = ExitStack()
     try:
-        result = connection.cursor().execute(
+        result = cursor_stack.enter_context(closing(connection.cursor())).execute(
             "UPDATE ops.outbox_entry SET status = N'pending', next_attempt_at = ?, "
             "outcome = N'replayed', updated_at = ? "
             "WHERE status = N'sent' AND sent_at >= ? AND sent_at <= ? "
@@ -676,4 +696,5 @@ def replay(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()

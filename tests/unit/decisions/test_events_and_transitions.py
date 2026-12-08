@@ -144,6 +144,7 @@ def test_read_after_checks_watermark_and_returns_cloudevents() -> None:
 class PurgeCursor(Cursor):
     def __init__(self) -> None:
         super().__init__()
+        self.closes = 0
         self.watermark = 0
         self.entries = [
             (1, NOW),
@@ -175,6 +176,9 @@ class PurgeCursor(Cursor):
             self.watermark = int(str(parameters[0]))
         return self
 
+    def close(self) -> None:
+        self.closes += 1
+
 
 class PurgeConnection:
     def __init__(self) -> None:
@@ -201,8 +205,10 @@ def test_purge_deletes_interleaved_old_events_and_expires_cursors() -> None:
     ]
     assert connection.value.watermark == 2
     assert connection.commits == 1
+    assert connection.value.closes == 1
     assert events.purge(connection, NOW - timedelta(days=1)) == 0
     assert connection.value.watermark == 2
+    assert connection.value.closes == 2
 
 
 class CommandCursor(Cursor):

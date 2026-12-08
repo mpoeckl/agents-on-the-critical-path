@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, date, datetime
 from typing import Protocol
 
@@ -162,8 +163,9 @@ def apply_next_entry(
         if entry is None:
             return None
         try:
-            status = _apply(connection.cursor(), writer, catalogue, entry, clock=clock)
-            connection.commit()
+            with closing(connection.cursor()) as cursor:
+                status = _apply(cursor, writer, catalogue, entry, clock=clock)
+                connection.commit()
         except Exception:
             connection.rollback()
             return inbox.fail(

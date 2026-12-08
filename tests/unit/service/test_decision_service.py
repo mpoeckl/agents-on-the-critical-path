@@ -425,6 +425,9 @@ def test_internal_run_registration_idempotency_and_refusal_retry(
         def fetchone(self) -> tuple[object, ...] | None:
             return self.row
 
+        def close(self) -> None:
+            return None
+
     class IdempotencyConnection:
         def __init__(self, database: IdempotencyDatabase) -> None:
             self.database = database
@@ -614,6 +617,7 @@ def test_audit_record_page_bounds_examined_rows_and_returns_continuation() -> No
                 for start in range(1, 1001, 200)
             ]
             self.calls: list[tuple[str, tuple[object, ...]]] = []
+            self.closed = False
 
         def execute(self, query: str, *parameters: object) -> "BatchCursor":
             self.calls.append((query, parameters))
@@ -621,6 +625,9 @@ def test_audit_record_page_bounds_examined_rows_and_returns_continuation() -> No
 
         def fetchall(self) -> list[tuple[object, ...]]:
             return self.batches.pop(0)
+
+        def close(self) -> None:
+            self.closed = True
 
     class BatchConnection:
         def __init__(self) -> None:
@@ -643,6 +650,7 @@ def test_audit_record_page_bounds_examined_rows_and_returns_continuation() -> No
     )
 
     assert response.status_code == 200
+    assert connection.db_cursor.closed
     assert response.json()["items"] == []
     assert len(connection.db_cursor.calls) == 5
     assert all("SELECT TOP (?)" in query for query, _ in connection.db_cursor.calls)

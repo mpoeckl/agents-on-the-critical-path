@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -55,6 +56,8 @@ class _Cursor(Protocol):
     def execute(self, operation: str, *parameters: object) -> _Cursor: ...
 
     def fetchone(self) -> tuple[object, ...] | None: ...
+
+    def close(self) -> None: ...
 
 
 class _Connection(Protocol):
@@ -174,16 +177,16 @@ def purge(connection: _Connection, *, now: datetime | None = None) -> int:
         raise ContentFreeError("validation")
     cutoff = current.astimezone(UTC) - timedelta(hours=24)
     try:
-        cursor = connection.cursor()
-        result = cursor.execute(
-            "DELETE FROM ops.idempotency_key WHERE "
-            "(case_id IS NULL AND created_at < ?) OR "
-            "(case_id IS NOT NULL AND EXISTS (SELECT 1 FROM ops.[case] c "
-            "WHERE c.case_id = ops.idempotency_key.case_id AND c.state = N'Closed' "
-            "AND c.updated_at < ?))",
-            cutoff,
-            cutoff,
-        )
+        with closing(connection.cursor()) as cursor:
+            result = cursor.execute(
+                "DELETE FROM ops.idempotency_key WHERE "
+                "(case_id IS NULL AND created_at < ?) OR "
+                "(case_id IS NOT NULL AND EXISTS (SELECT 1 FROM ops.[case] c "
+                "WHERE c.case_id = ops.idempotency_key.case_id AND c.state = N'Closed' "
+                "AND c.updated_at < ?))",
+                cutoff,
+                cutoff,
+            )
         count = getattr(result, "rowcount", 0)
         connection.commit()
         return int(count) if isinstance(count, int) and count >= 0 else 0

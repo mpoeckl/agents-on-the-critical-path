@@ -2,6 +2,7 @@
 
 import json
 import logging
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol, cast
@@ -37,6 +38,8 @@ class Cursor(Protocol):
     def fetchone(self) -> tuple[object, ...] | None: ...
 
     def fetchall(self) -> list[tuple[object, ...]]: ...
+
+    def close(self) -> None: ...
 
 
 class Connection(Protocol):
@@ -123,9 +126,10 @@ class ActionExecutor:
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("Invalid action batch size")
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         try:
             rows = (
-                connection.cursor()
+                cursor_stack.enter_context(closing(connection.cursor()))
                 .execute(
                     """SELECT TOP (?) q.action_id
                    FROM ops.action_request AS q
@@ -151,6 +155,7 @@ class ActionExecutor:
             )
             action_ids = [str(row[0]) for row in rows]
         finally:
+            cursor_stack.close()
             connection.close()
         for action_id in action_ids:
             try:
@@ -163,8 +168,9 @@ class ActionExecutor:
 
     def _claim(self, action_id: str) -> _WorkItem | None:
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             row = cursor.execute(
                 """SELECT q.action_id, q.run_id, r.case_id, r.decision_type,
                           q.action_type, q.option_id, q.idempotency_key, q.expires_at,
@@ -359,6 +365,7 @@ class ActionExecutor:
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
 
     def _reserve_limits(
@@ -632,8 +639,9 @@ class ActionExecutor:
             self._unknown(work, "outcome-unknown")
             return
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             row = self._locked_action(cursor, work.action_id)
             if row is None:
                 raise ContentFreeError("refused:database-error")
@@ -673,6 +681,7 @@ class ActionExecutor:
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
 
     def _not_found(self, work: _WorkItem) -> None:
@@ -688,8 +697,9 @@ class ActionExecutor:
             self._apply_outcome(work, ActionOutcome(state=ActionState.EXPIRED), status_query=True)
             return
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             row = self._locked_action(cursor, work.action_id)
             if row is None:
                 raise ContentFreeError("refused:database-error")
@@ -710,12 +720,14 @@ class ActionExecutor:
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
 
     def _unknown(self, work: _WorkItem, reason: str) -> None:
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             row = self._locked_action(cursor, work.action_id)
             if row is None:
                 raise ContentFreeError("refused:database-error")
@@ -730,12 +742,14 @@ class ActionExecutor:
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
 
     def _schedule(self, work: _WorkItem, reason: str, *, status_queried: bool = False) -> None:
         connection = self._connection_factory()
+        cursor_stack = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursor_stack.enter_context(closing(connection.cursor()))
             row = self._locked_action(cursor, work.action_id)
             if row is None:
                 raise ContentFreeError("refused:database-error")
@@ -748,6 +762,7 @@ class ActionExecutor:
             connection.rollback()
             raise
         finally:
+            cursor_stack.close()
             connection.close()
 
     def _retry(self, cursor: Cursor, work: _WorkItem) -> None:

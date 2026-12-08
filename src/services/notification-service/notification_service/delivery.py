@@ -1,6 +1,7 @@
 """Deliver notification requests without decision content under sections 7.8 and 15.5."""
 
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime, timedelta
 from typing import Protocol, cast
 from urllib.parse import quote
@@ -43,9 +44,10 @@ def deliver_next(
     if message_ids is not None and not message_ids:
         return None
     connection = connection_factory()
+    cursor_stack = ExitStack()
     locked = False
     try:
-        cursor = connection.cursor()
+        cursor = cursor_stack.enter_context(closing(connection.cursor()))
         # A session lock spans the send, but no database transaction does.
         cursor.execute(
             "DECLARE @result int; EXEC @result = sys.sp_getapplock "
@@ -127,10 +129,11 @@ def deliver_next(
         try:
             if locked:
                 connection.rollback()
-                connection.cursor().execute(
+                cursor_stack.enter_context(closing(connection.cursor())).execute(
                     "EXEC sys.sp_releaseapplock @Resource = N'notification-service.delivery', "
                     "@LockOwner = 'Session'"
                 )
                 connection.commit()
         finally:
+            cursor_stack.close()
             connection.close()

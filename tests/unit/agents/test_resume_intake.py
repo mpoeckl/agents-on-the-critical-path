@@ -25,6 +25,9 @@ def test_recovery_rechecks_under_lock_and_skips_changed_runs(monkeypatch, rechec
         def fetchone(self) -> Any:
             return recheck
 
+        def close(self) -> None:
+            pass
+
     class Connection:
         def cursor(self) -> Cursor:
             return Cursor()
@@ -67,6 +70,9 @@ def test_recovery_continues_after_one_run_fails_and_skips_busy_run(monkeypatch) 
 
         def fetchone(self) -> tuple[str, str, str]:
             return ("case", "hello", '["subject"]')
+
+        def close(self) -> None:
+            pass
 
     class Connection:
         def cursor(self) -> Cursor:

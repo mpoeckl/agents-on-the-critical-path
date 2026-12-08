@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Collection, Sequence, Set
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -252,7 +253,8 @@ def claim(
         )
     ):
         raise ContentFreeError("refused:invalid-arguments")
-    cursor = connection.cursor()
+    cursor_stack = ExitStack()
+    cursor = cursor_stack.enter_context(closing(connection.cursor()))
     timestamp = utc_timestamp(now)
     try:
         row = cursor.execute(
@@ -318,6 +320,8 @@ def claim(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursor_stack.close()
 
 
 def complete(cursor: Cursor, entry: InboxEntry, *, status: str, now: datetime) -> None:
@@ -368,7 +372,8 @@ def fail(
         or zone not in ("local", "cloud")
     ):
         raise ContentFreeError("refused:invalid-arguments")
-    cursor = connection.cursor()
+    cursor_stack = ExitStack()
+    cursor = cursor_stack.enter_context(closing(connection.cursor()))
     try:
         row = cursor.execute(
             "SELECT attempts, status FROM ops.inbox_entry WITH (UPDLOCK, HOLDLOCK) "
@@ -429,13 +434,16 @@ def fail(
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursor_stack.close()
 
 
 def release(connection: Connection, entry: InboxEntry, *, holder: str) -> None:
     """Release a held session key without changing the inbox entry, section 7.6."""
     if not isinstance(holder, str) or not holder or len(holder) > _MAX_TEXT_LENGTH:
         raise ContentFreeError("refused:invalid-arguments")
-    cursor = connection.cursor()
+    cursor_stack = ExitStack()
+    cursor = cursor_stack.enter_context(closing(connection.cursor()))
     try:
         cursor.execute(
             "DELETE FROM ops.inbox_lease WHERE session_key = ? AND holder = ?",
@@ -446,3 +454,5 @@ def release(connection: Connection, entry: InboxEntry, *, holder: str) -> None:
     except Exception:
         connection.rollback()
         raise
+    finally:
+        cursor_stack.close()

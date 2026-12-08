@@ -81,6 +81,9 @@ class _Cursor:
         row, self.row = self.row, None
         return row
 
+    def close(self) -> None:
+        self.database.cursor_closes += 1
+
 
 class _Connection:
     def __init__(self, database: "_Database") -> None:
@@ -110,6 +113,7 @@ class _Database:
         self.commits = 0
         self.rollbacks = 0
         self.closes = 0
+        self.cursor_closes = 0
         self.queries: list[str] = []
 
     def connect(self) -> _Connection:

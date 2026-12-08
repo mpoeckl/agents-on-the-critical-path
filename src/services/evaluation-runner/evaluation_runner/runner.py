@@ -4,7 +4,7 @@ import json
 import math
 import os
 from collections.abc import Callable, Mapping
-from contextlib import suppress
+from contextlib import ExitStack, closing, suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
@@ -193,8 +193,9 @@ def _open_case(
     message_hash = content_hash(message)
     data_class, restrictions = _label(case)
     connection = environment.connection_factory()
+    cursor_stack = ExitStack()
     try:
-        cursor = connection.cursor()
+        cursor = cursor_stack.enter_context(closing(connection.cursor()))
         inbox.receive(
             cursor,
             source=source,
@@ -241,6 +242,7 @@ def _open_case(
         connection.rollback()
         raise
     finally:
+        cursor_stack.close()
         connection.close()
 
 

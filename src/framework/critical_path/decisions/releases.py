@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Any
 
@@ -209,8 +210,9 @@ def record_releases(
     """Record each release and its supersessions atomically under sections 5.2 and 13.4."""
     count = 0
     for release in releases:
+        cursors = ExitStack()
         try:
-            cursor = connection.cursor()
+            cursor = cursors.enter_context(closing(connection.cursor()))
             lock_configuration(cursor)
             recorded = _recorded_hash(cursor, release)
             if recorded is not None:
@@ -241,7 +243,8 @@ def record_releases(
                 ):
                     raise
                 connection.rollback()
-                cursor = connection.cursor()
+                cursors.close()
+                cursor = cursors.enter_context(closing(connection.cursor()))
                 lock_configuration(cursor)
                 recorded = _recorded_hash(cursor, release)
                 if recorded is None:
@@ -279,4 +282,6 @@ def record_releases(
         except Exception:
             connection.rollback()
             raise
+        finally:
+            cursors.close()
     return count

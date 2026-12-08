@@ -45,6 +45,9 @@ class FakeCursor:
     def fetchall(self) -> list[tuple[object, ...]]:
         return self.rows
 
+    def close(self) -> None:
+        pass
+
 
 def test_apply_migrations_orders_splits_and_refuses_changed_files(tmp_path: Path) -> None:
     earlier = tmp_path / "0001_first.sql"

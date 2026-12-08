@@ -7,7 +7,7 @@ import re
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Never, Protocol, cast
@@ -305,6 +305,8 @@ class _Cursor(Protocol):
 
     def fetchall(self) -> list[tuple[object, ...]]: ...
 
+    def close(self) -> None: ...
+
 
 class _Connection(Protocol):
     def cursor(self) -> _Cursor: ...
@@ -317,14 +319,25 @@ class _Connection(Protocol):
 
 
 class _MigrationCursor:
-    def __init__(self, cursor: _Cursor) -> None:
-        self._cursor = cursor
+    def __init__(self, connection: _Connection) -> None:
+        self._connection = connection
+        self._rows: list[tuple[object, ...]] = []
 
     def execute(self, operation: str, *parameters: object) -> object:
-        return self._cursor.execute(operation, *parameters)
+        with closing(self._connection.cursor()) as cursor:
+            result = cursor.execute(operation, *parameters)
+            self._rows = (
+                [tuple(row) for row in cursor.fetchall()]
+                if getattr(cursor, "description", None) is not None
+                else []
+            )
+            return result
 
     def fetchall(self) -> list[tuple[object, ...]]:
-        return [tuple(row) for row in self._cursor.fetchall()]
+        return self._rows
+
+    def close(self) -> None:
+        self._rows = []
 
 
 class _MigrationConnection:
@@ -333,7 +346,7 @@ class _MigrationConnection:
         self.autocommit = getattr(connection, "autocommit", False)
 
     def cursor(self) -> _MigrationCursor:
-        return _MigrationCursor(self._connection.cursor())
+        return _MigrationCursor(self._connection)
 
     def commit(self) -> None:
         self._connection.commit()
@@ -397,24 +410,24 @@ def _sql_login(connection: _Connection, principal: Principal) -> str:
     password = principal.password_file.read_text(encoding="utf-8").rstrip("\r\n")
     if not password or len(password) > 128 or "\x00" in password:
         raise ValueError
-    cursor = connection.cursor()
-    rows = _rows(
-        cursor,
-        "SELECT PWDCOMPARE(?, password_hash) FROM sys.sql_logins WHERE name = ?",
-        password,
-        principal.name,
-    )
-    if not rows or rows[0][0] != 1:
-        action = "ALTER" if rows else "CREATE"
-        suffix = "" if rows else ", CHECK_POLICY = OFF"
-        cursor.execute(
-            f"DECLARE @sql nvarchar(max) = N'{action} LOGIN {_quote(principal.name)} "
-            "WITH PASSWORD = ' + QUOTENAME(?, N'''') + N'"
-            f"{suffix}'; EXEC (@sql)",
+    with closing(connection.cursor()) as cursor:
+        rows = _rows(
+            cursor,
+            "SELECT PWDCOMPARE(?, password_hash) FROM sys.sql_logins WHERE name = ?",
             password,
+            principal.name,
         )
-        return "updated" if rows else "created"
-    return "present"
+        if not rows or rows[0][0] != 1:
+            action = "ALTER" if rows else "CREATE"
+            suffix = "" if rows else ", CHECK_POLICY = OFF"
+            cursor.execute(
+                f"DECLARE @sql nvarchar(max) = N'{action} LOGIN {_quote(principal.name)} "
+                "WITH PASSWORD = ' + QUOTENAME(?, N'''') + N'"
+                f"{suffix}'; EXEC (@sql)",
+                password,
+            )
+            return "updated" if rows else "created"
+        return "present"
 
 
 def _check_user(cursor: _Cursor, unit: Unit) -> bool:
@@ -454,9 +467,13 @@ def _check_user(cursor: _Cursor, unit: Unit) -> bool:
 
 
 def _unit(connection: _Connection, server: _Connection | None, unit: Unit) -> UnitResult:
+    with closing(connection.cursor()) as cursor:
+        return _unit_with_cursor(cursor, server, unit)
+
+
+def _unit_with_cursor(cursor: _Cursor, server: _Connection | None, unit: Unit) -> UnitResult:
     principal = unit.principal
     with _step(_unit_step(unit, "user")):
-        cursor = connection.cursor()
         present = _check_user(cursor, unit)
     with _step(_unit_step(unit, "principal")):
         principal_state = _sql_login(server, principal) if server else "present"
@@ -523,28 +540,40 @@ def _verify_commit_boundary(
         for statement in statements:
             outcome = "error"
             impersonated = False
+            cursor_opened = False
             try:
-                cursor = connection.cursor()
-                name = _name(unit.principal.name, _NAME)
-                cursor.execute(f"EXECUTE AS USER = N'{name}'")
-                impersonated = True
-                cursor.execute("BEGIN TRANSACTION")
-                try:
-                    cursor.execute(statement)
-                    outcome = "allowed"
-                except Exception as error:
-                    outcome = "refused" if _permission_refused(error) else "error"
+                with closing(connection.cursor()) as cursor:
+                    cursor_opened = True
+                    try:
+                        name = _name(unit.principal.name, _NAME)
+                        cursor.execute(f"EXECUTE AS USER = N'{name}'")
+                        impersonated = True
+                        cursor.execute("BEGIN TRANSACTION")
+                        try:
+                            cursor.execute(statement)
+                            outcome = "allowed"
+                        except Exception as error:
+                            outcome = "refused" if _permission_refused(error) else "error"
+                    except Exception:
+                        outcome = "error"
+                    finally:
+                        try:
+                            connection.rollback()
+                        except Exception:
+                            outcome = "error"
+                            unsafe = True
+                        if impersonated:
+                            try:
+                                cursor.execute("REVERT")
+                            except Exception:
+                                outcome = "error"
+                                unsafe = True
             except Exception:
                 outcome = "error"
             finally:
-                try:
-                    connection.rollback()
-                except Exception:
-                    outcome = "error"
-                    unsafe = True
-                if impersonated:
+                if not cursor_opened:
                     try:
-                        cursor.execute("REVERT")
+                        connection.rollback()
                     except Exception:
                         outcome = "error"
                         unsafe = True
@@ -586,25 +615,25 @@ def provision(
             with _step("database"):
                 if server is None:
                     raise ValueError
-                cursor = server.cursor()
-                if not _rows(cursor, "SELECT DB_ID(?)", spec.database)[0][0]:
-                    cursor.execute(f"CREATE DATABASE {_quote(spec.database)}")
-                    database_state = "created"
-                cursor.execute(
-                    f"ALTER DATABASE {_quote(spec.database)} SET ALLOW_SNAPSHOT_ISOLATION ON"
-                )
+                with closing(server.cursor()) as cursor:
+                    if not _rows(cursor, "SELECT DB_ID(?)", spec.database)[0][0]:
+                        cursor.execute(f"CREATE DATABASE {_quote(spec.database)}")
+                        database_state = "created"
+                    cursor.execute(
+                        f"ALTER DATABASE {_quote(spec.database)} SET ALLOW_SNAPSHOT_ISOLATION ON"
+                    )
         with _step("connection"):
             database = admin_connection_factory(spec.database, False)
-        with _step("database"):
-            if _rows(database.cursor(), "SELECT DB_NAME()")[0][0] != spec.database:
+        with _step("database"), closing(database.cursor()) as cursor:
+            if _rows(cursor, "SELECT DB_NAME()")[0][0] != spec.database:
                 raise ValueError
         with _step("migrations"):
             applied = apply_migrations(_MigrationConnection(database), migrations_directory)
         for unit in spec.units:
-            with _step(_unit_step(unit, "mapping")):
-                _check_mapping(database.cursor(), unit)
-            with _step(_unit_step(unit, "user")):
-                _check_user(database.cursor(), unit)
+            with _step(_unit_step(unit, "mapping")), closing(database.cursor()) as cursor:
+                _check_mapping(cursor, unit)
+            with _step(_unit_step(unit, "user")), closing(database.cursor()) as cursor:
+                _check_user(cursor, unit)
         with _step("database"):
             database.commit()
         results = []

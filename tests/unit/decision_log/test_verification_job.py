@@ -35,6 +35,9 @@ class Cursor:
     def fetchall(self) -> list[tuple[Any, ...]]:
         return []
 
+    def close(self) -> None:
+        return None
+
 
 def test_run_stores_digest_and_accepts_identical_duplicate(tmp_path: Path) -> None:
     cursor = Cursor({"block_id": 1, "hash": "abc"})

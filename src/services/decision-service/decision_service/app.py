@@ -5,7 +5,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -96,9 +96,8 @@ def _run_background_pass(app: FastAPI, operation: str) -> None:
         elif operation == "handoff-expiry":
             handoffs.invalidate_expired(connection, writer, now)
         elif operation == "decision-recheck":
-            rows = (
-                connection.cursor()
-                .execute(
+            with closing(connection.cursor()) as cursor:
+                rows = cursor.execute(
                     "SELECT TOP (100) d.decision_id FROM ops.decision AS d "
                     "WHERE d.state = 'Approved' "
                     "AND NOT EXISTS (SELECT 1 FROM ops.handoff AS h "
@@ -106,9 +105,7 @@ def _run_background_pass(app: FastAPI, operation: str) -> None:
                     "AND h.invalidated_at IS NULL AND h.valid_until > ?) "
                     "ORDER BY d.deadline, d.decision_id",
                     now,
-                )
-                .fetchall()
-            )
+                ).fetchall()
             connection.rollback()
             for row in rows:
                 try:
@@ -293,23 +290,23 @@ def _record_configuration(app: FastAPI) -> bool:
 
 def _retained_rule_sets(connection: Any, configuration_releases: list[releases.Release]) -> bool:
     available = {item.reference for item in configuration_releases if item.kind == "rule-set"}
-    cursor = connection.cursor()
-    rows = cursor.execute(
-        "SELECT p.evidence_hash FROM ops.decision AS d "
-        "JOIN ops.proposal_version AS p ON p.decision_id = d.decision_id "
-        "AND p.version = d.current_version AND p.status = 'current' "
-        "WHERE d.state IN ('Proposed', 'AwaitingDecision', 'Approved', 'HandedOff')"
-    ).fetchall()
-    for (hash_value,) in rows:
-        item = evidence.get(cursor, str(hash_value))
-        if not item or not isinstance(item.content, dict):
-            return False
-        versions = item.content.get("versions")
-        if not isinstance(versions, dict) or not isinstance(versions.get("ruleSets"), list):
-            return False
-        if any(reference not in available for reference in versions["ruleSets"]):
-            return False
-    return True
+    with closing(connection.cursor()) as cursor:
+        rows = cursor.execute(
+            "SELECT p.evidence_hash FROM ops.decision AS d "
+            "JOIN ops.proposal_version AS p ON p.decision_id = d.decision_id "
+            "AND p.version = d.current_version AND p.status = 'current' "
+            "WHERE d.state IN ('Proposed', 'AwaitingDecision', 'Approved', 'HandedOff')"
+        ).fetchall()
+        for (hash_value,) in rows:
+            item = evidence.get(cursor, str(hash_value))
+            if not item or not isinstance(item.content, dict):
+                return False
+            versions = item.content.get("versions")
+            if not isinstance(versions, dict) or not isinstance(versions.get("ruleSets"), list):
+                return False
+            if any(reference not in available for reference in versions["ruleSets"]):
+                return False
+        return True
 
 
 def _configuration_ready(app: FastAPI) -> bool:

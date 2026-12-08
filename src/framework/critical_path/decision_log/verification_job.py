@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -97,11 +97,12 @@ def main() -> int:
         return 1
     try:
         try:
-            result, count = run(
-                connection.cursor(),
-                FileDigestStore(Path(os.environ["DIGEST_STORE_DIRECTORY"])),
-                SystemClock(),
-            )
+            with closing(connection.cursor()) as cursor:
+                result, count = run(
+                    cursor,
+                    FileDigestStore(Path(os.environ["DIGEST_STORE_DIRECTORY"])),
+                    SystemClock(),
+                )
         except Exception:
             print('{"verification":"ledger","error":"verification-unavailable"}')
             return 1
