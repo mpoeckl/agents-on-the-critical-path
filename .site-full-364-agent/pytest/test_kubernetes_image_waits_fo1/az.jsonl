@@ -1,0 +1,5 @@
+["aksarc", "get-versions", "--custom-location", "/subscriptions/sub/customLocations/jumpstart", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]
+["aksarc", "get-versions", "--custom-location", "/subscriptions/sub/customLocations/jumpstart", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]
+["aksarc", "get-versions", "--custom-location", "/subscriptions/sub/customLocations/jumpstart", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]
+["aksarc", "get-versions", "--custom-location", "/subscriptions/sub/customLocations/jumpstart", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]
+["aksarc", "get-versions", "--custom-location", "/subscriptions/sub/customLocations/jumpstart", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]

@@ -1,0 +1,1 @@
+["-q", "-t", "ed25519", "-N", "", "-f", "/home/runner/work/agents-on-the-critical-path/agents-on-the-critical-path/.site-full-364-agent/pytest/test_tier_b_site_up_removes_te0/temporary/tmp.RCkVtFLpT4/ssh", "-C", "tierb-r1a2b3c"]

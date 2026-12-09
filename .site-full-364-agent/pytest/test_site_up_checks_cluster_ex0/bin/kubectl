@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+import base64
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(os.environ["KUBECTL_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\n")
+path = Path(os.environ["KUBE_STATE"])
+state = json.loads(path.read_text())
+def save():
+    path.write_text(json.dumps(state))
+def capture(value):
+    state["values"].append(value.decode("utf-8", "replace"))
+    Path(os.environ["KUBE_VALUES"]).write_text(json.dumps(state["values"]))
+namespace = args[args.index("-n") + 1] if "-n" in args else "default"
+if "--kubeconfig" in args:
+    kubeconfig_index = args.index("--kubeconfig")
+    args = args[:kubeconfig_index] + args[kubeconfig_index + 2 :]
+if "-n" in args:
+    namespace_index = args.index("-n")
+    args = args[:namespace_index] + args[namespace_index + 2 :]
+if args[:1] == ["get"] and args[1:2] == ["--raw=/readyz"]:
+    pass
+elif args[:2] == ["auth", "can-i"]:
+    print("yes")
+elif args[:1] == ["get"] and args[1:2] == ["namespace"]:
+    name = args[2]
+    print("namespace/" + name if name in state["namespaces"] else "")
+elif args[:1] == ["create"] and args[1:2] == ["namespace"]:
+    state["namespaces"].append(args[2])
+    save()
+elif args[:1] == ["get"] and args[1:2] == ["secret"]:
+    name = args[2]
+    secret = state["secrets"].get(namespace + "/" + name)
+    if not secret:
+        print("")
+    elif "-o" in args and args[args.index("-o") + 1] == "json":
+        print(json.dumps({"data": {key: base64.b64encode(value.encode()).decode()
+                                   for key, value in secret.items()}}))
+    elif any(value.startswith("jsonpath=") for value in args):
+        expression = next(value for value in args if value.startswith("jsonpath="))
+        key = expression.removeprefix("jsonpath={.data.").removesuffix("}").replace("\\.", ".")
+        sys.stdout.write(base64.b64encode(secret.get(key, "").encode()).decode())
+    else:
+        print("secret/" + name)
+elif args[:1] == ["create"] and args[1:3] == ["secret", "tls"]:
+    name = args[3]
+    cert_path = next(value.split("=", 1)[1] for value in args if value.startswith("--cert="))
+    key_path = next(value.split("=", 1)[1] for value in args if value.startswith("--key="))
+    cert = Path(cert_path).read_bytes()
+    key = Path(key_path).read_bytes()
+    capture(cert)
+    capture(key)
+    state["secrets"][namespace + "/" + name] = {
+        "tls.crt": cert.decode("utf-8", "replace"),
+        "tls.key": key.decode("utf-8", "replace"),
+    }
+    save()
+elif args[:1] == ["create"] and args[1:3] == ["secret", "generic"]:
+    name = args[3]
+    data = {}
+    for argument in args:
+        if not argument.startswith("--from-file="):
+            continue
+        spec = argument.removeprefix("--from-file=")
+        key, separator, filename = spec.partition("=")
+        if not separator:
+            filename, key = key, Path(key).name
+        content = Path(filename).read_bytes()
+        capture(content)
+        data[key] = content.decode("utf-8", "replace")
+    if "--dry-run=client" not in args:
+        state["secrets"][namespace + "/" + name] = data
+        save()
+    else:
+        print("apiVersion: v1")
+elif args[:1] == ["apply"]:
+    filename = args[args.index("-f") + 1]
+    manifest = sys.stdin.read() if filename == "-" else Path(filename).read_text()
+    if "name: sql-server" in manifest:
+        state["certificates"] = ["local-data/sql-server"]
+        state["secrets"]["local-data/sql-server-tls"] = {
+            "tls.key": "FAKE_SQL_SERVER_PRIVATE_KEY",
+            "tls.crt": "FAKE_SQL_SERVER_CERT",
+            "ca.crt": "FAKE_OPERATOR_CA_CERT",
+        }
+        save()
+elif args[:1] == ["wait"]:
+    pass
+elif args[:1] == ["delete"]:
+    kind, name = args[1], args[2]
+    if kind == "certificate":
+        state.get("certificates", []).remove("local-data/" + name) if             "local-data/" + name in state.get("certificates", []) else None
+    elif kind == "secret":
+        state["secrets"].pop("local-data/" + name, None)
+    save()
+elif args[:1] == ["patch"]:
+    pass
+else:
+    print("Unexpected fake kubectl command: " + json.dumps(args), file=sys.stderr)
+    raise SystemExit(90)

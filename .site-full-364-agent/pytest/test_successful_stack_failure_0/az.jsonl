@@ -1,0 +1,8 @@
+["stack", "group", "show", "--name", "cp-tierb-site-r1a2b3c", "--resource-group", "rg-test", "--query", "provisioningState", "-o", "tsv", "--only-show-errors"]
+["stack", "group", "show", "--name", "cp-tierb-site-r1a2b3c", "--resource-group", "rg-test", "--query", "parameters.releasesSuspended.value", "-o", "tsv", "--only-show-errors"]
+["connectedk8s", "show", "--name", "aks-tb1a2b3c", "--resource-group", "rg-test", "--query", "connectivityStatus", "-o", "tsv", "--only-show-errors"]
+["k8s-configuration", "flux", "list", "--cluster-name", "aks-tb1a2b3c", "--resource-group", "rg-test", "--cluster-type", "connectedClusters", "-o", "json", "--only-show-errors"]
+["aksarc", "show", "--name", "aks-tb1a2b3c", "--resource-group", "rg-test", "--query", "provisioningState", "-o", "tsv", "--only-show-errors"]
+["aksarc", "nodepool", "list", "--cluster-name", "aks-tb1a2b3c", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]
+["resource", "show", "--ids", "/subscriptions/sub/machines/sql", "--api-version", "2024-01-01", "--query", "properties.provisioningState", "-o", "tsv", "--only-show-errors"]
+["connectedmachine", "show", "--name", "sql-r1a2b3c", "--resource-group", "rg-test", "--query", "status", "-o", "tsv", "--only-show-errors"]

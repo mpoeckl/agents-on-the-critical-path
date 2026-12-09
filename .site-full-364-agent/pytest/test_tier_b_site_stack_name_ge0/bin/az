@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["AZ_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\n")
+if args[:3] == ["stack", "group", "show"]:
+    print("None")

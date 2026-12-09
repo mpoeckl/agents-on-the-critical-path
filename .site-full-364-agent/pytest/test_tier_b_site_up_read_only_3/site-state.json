@@ -1,0 +1,1 @@
+{"site_state": "absent", "configured": false, "image": false, "disk": false, "token": false, "suspended": true, "run_command": false, "run_command_deleted": false, "stages": [], "key_vault_values": [], "flux_calls": 1}

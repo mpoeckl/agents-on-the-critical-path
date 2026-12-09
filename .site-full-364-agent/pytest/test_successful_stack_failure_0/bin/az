@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\n")
+def option(name, default=""):
+    return args[args.index(name) + 1] if name in args else default
+if args[:3] == ["stack", "group", "show"]:
+    query = option("--query")
+    if query == "provisioningState":
+        print(os.environ["REPORT_STACK_STATE"])
+    elif query == "parameters.releasesSuspended.value":
+        print("true")
+    elif query == "deploymentId":
+        print("/subscriptions/sub/resourceGroups/rg-test/providers/"
+              "Microsoft.Resources/deployments/site-deployment")
+    elif query.startswith("{error:"):
+        print(os.environ["REPORT_STACK_ERROR"])
+    else:
+        print("None")
+elif args[:2] == ["connectedk8s", "show"]:
+    print(os.environ["REPORT_CONNECTION"])
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    print("[]")
+elif args[:2] == ["aksarc", "show"]:
+    print("Succeeded")
+elif args[:3] == ["aksarc", "nodepool", "list"]:
+    print("[]")
+elif args[:2] == ["resource", "show"] or args[:2] == ["connectedmachine", "show"]:
+    print("Succeeded")
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    print("[]")
+elif args[:2] == ["rest", "--method"]:
+    print(json.dumps({"value": [{"properties": {"version": "0.2.15"}}]}))
+else:
+    raise SystemExit(90)

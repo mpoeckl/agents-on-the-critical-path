@@ -1,0 +1,1 @@
+["acr", "token", "credential", "generate", "--name", "tierb-token", "--registry", "registry", "--password1", "--expiration-in-days", "3", "--resource-group", "rg-platform", "--query", "passwords[?name=='password1'].value | [0]", "-o", "tsv", "--only-show-errors"]

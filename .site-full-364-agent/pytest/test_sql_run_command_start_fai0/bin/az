@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\n")
+url = args[args.index("--url") + 1]
+method = args[args.index("--method") + 1]
+if method == "put" and os.environ.get("RUN_COMMAND_START_FAIL") == "1":
+    print('{"error":{"code":"InvalidRunCommand",'
+          '"message":"FAKE_PROTECTED_SQL_PASSWORD"}}', file=sys.stderr)
+    raise SystemExit(1)
+if method == "get" and "$expand=instanceView" in url:
+    raise SystemExit(1)
+if method == "get":
+    print(json.dumps({"properties": {
+        "provisioningState": "Succeeded",
+        "instanceView": {
+            "executionState": "Succeeded",
+            "exitCode": 0,
+            "output": "sql-config login: changed\nnot-allowlisted output"
+        }
+    }}))
