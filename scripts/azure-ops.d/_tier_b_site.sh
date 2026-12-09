@@ -98,6 +98,67 @@ tier_b_site_version_values() {
   '
 }
 
+# Runs a read-only Azure CLI command and keeps its standard output in TIER_B_SITE_JSON when it
+# is JSON. Warnings and notices on standard error never reach the parser; when the command fails
+# or its output is not JSON, the first line of standard error is printed instead.
+tier_b_site_json_read() {
+  local description="$1" error_file response status=0
+  shift
+  TIER_B_SITE_JSON=""
+  error_file="$(mktemp)"
+  response="$("$@" 2>"$error_file")" || status=$?
+  if (( status != 0 )) || ! jq -e . >/dev/null 2>&1 <<<"$response"; then
+    if (( status != 0 )); then
+      printf 'Could not read %s.\n' "$description"
+    else
+      printf 'The response for %s is not JSON.\n' "$description"
+    fi
+    if [ -s "$error_file" ]; then
+      printf 'Azure CLI: %s\n' "$(head -n 1 "$error_file" | cut -c1-300)"
+    fi
+    rm -f -- "$error_file"
+    return 1
+  fi
+  rm -f -- "$error_file"
+  TIER_B_SITE_JSON="$response"
+}
+
+# Prints one line per Kubernetes patch version that the custom location offers, with the
+# readiness of its Linux image: ready or not-ready. az aksarc get-versions lists the patch
+# versions as the keys of patchVersions under properties.values; any other shape falls back to
+# the version strings of the response with unknown readiness.
+tier_b_site_kubernetes_versions() {
+  jq -r '
+    def is_version: test("^[0-9]+\\.[0-9]+\\.[0-9]+$");
+    [(.properties?.values? // empty) | .[]? | (.patchVersions? // {}) | to_entries[]
+      | select(.key | is_version)
+      | (if any(.value.readiness[]?; .osType == "Linux" and .ready == true)
+          then "ready" else "not-ready" end) as $state
+      | "\(.key)\t\($state)"] as $documented
+    | if ($documented | length) > 0 then $documented
+      else [.. | strings | select(is_version) | "\(.)\tunknown"] end
+    | unique | .[]
+  '
+}
+
+# Prints ready, not-ready, unknown or missing for one Kubernetes version in such a list.
+tier_b_site_kubernetes_version_state() {
+  local expected="$1" versions="$2"
+  awk -F '\t' -v version="$expected" '
+    $1 == version { state = $2 }
+    END { print (state == "" ? "missing" : state) }
+  ' <<<"$versions"
+}
+
+tier_b_site_kubernetes_version_ready() {
+  local custom_location="$1" expected="$2" response
+  response="$(az aksarc get-versions --custom-location "$custom_location" \
+    --resource-group "$RG_SITE" -o json --only-show-errors 2>/dev/null)" || return 1
+  jq -e . >/dev/null 2>&1 <<<"$response" || return 1
+  [ "$(tier_b_site_kubernetes_version_state "$expected" \
+    "$(tier_b_site_kubernetes_versions <<<"$response")")" = ready ]
+}
+
 tier_b_site_require_version() {
   local component="$1" expected="$2" response="$3" available
   available="$(tier_b_site_version_values <<<"$response")"
@@ -112,39 +173,65 @@ tier_b_site_require_version() {
   fi
 }
 
+tier_b_site_require_kubernetes_version() {
+  local expected="$1" custom_location="$2" versions
+  versions="$(tier_b_site_kubernetes_versions <<<"$TIER_B_SITE_JSON")"
+  case "$(tier_b_site_kubernetes_version_state "$expected" "$versions")" in
+    ready|unknown)
+      return 0
+      ;;
+    not-ready)
+      # The Azure Local instance provisions the node images of the offered versions after its
+      # deployment, so a new instance can offer the pinned version before its image is ready.
+      printf 'Pinned Kubernetes version %s is offered, but its Linux image is not ready.\n' "$expected"
+      CP_WAIT_INTERVAL=60 cp_wait "the Linux image of Kubernetes version $expected" \
+        "${CP_KUBERNETES_IMAGE_WAIT_SECONDS:-1800}" \
+        tier_b_site_kubernetes_version_ready "$custom_location" "$expected"
+      return
+      ;;
+  esac
+  printf 'Pinned Kubernetes version %s is unavailable. Available versions:\n' "$expected"
+  if [ -n "$versions" ]; then
+    awk -F '\t' '{ print ($2 == "unknown" ? $1 : $1 " (" $2 ")") }' <<<"$versions"
+  else
+    echo "none reported"
+  fi
+  return 1
+}
+
 tier_b_site_check_versions() {
   local region="$1" custom_location="$2"
   local kubernetes arc_networking sql_extension
-  local kubernetes_versions arc_versions sql_versions
   kubernetes="$(tier_b_site_bom_version 'AKS on Azure Local Kubernetes')" || return 1
   arc_networking="$(tier_b_site_bom_version 'Azure Arc networking extension')" || return 1
   sql_extension="$(tier_b_site_bom_version 'WindowsAgent.SqlServer extension')" || return 1
 
-  if ! kubernetes_versions="$(az aksarc get-versions --custom-location "$custom_location" \
-    --resource-group "$RG_SITE" -o json --only-show-errors 2>&1)"; then
-    echo "Could not read the Kubernetes versions offered by the custom location."
+  tier_b_site_json_read "the Kubernetes versions offered by the custom location" \
+    az aksarc get-versions --custom-location "$custom_location" \
+    --resource-group "$RG_SITE" -o json --only-show-errors || {
     echo "Available Kubernetes versions: none reported"
     return 1
-  fi
-  tier_b_site_require_version "Kubernetes" "$kubernetes" "$kubernetes_versions" || return 1
+  }
+  tier_b_site_require_kubernetes_version "$kubernetes" "$custom_location" || return 1
 
-  if ! arc_versions="$(az k8s-extension extension-types list-versions-by-location \
+  tier_b_site_json_read "the published Azure Arc networking extension versions" \
+    az k8s-extension extension-types list-versions-by-location \
     --location "$region" --extension-type microsoft.arcnetworking -o json \
-    --only-show-errors 2>&1)"; then
-    echo "Could not read the published Azure Arc networking extension versions."
+    --only-show-errors || {
     echo "Available microsoft.arcnetworking versions: none reported"
     return 1
-  fi
-  tier_b_site_require_version "microsoft.arcnetworking" "$arc_networking" "$arc_versions" || return 1
+  }
+  tier_b_site_require_version "microsoft.arcnetworking" "$arc_networking" \
+    "$TIER_B_SITE_JSON" || return 1
 
-  if ! sql_versions="$(az connectedmachine extension image list --location "$region" \
+  tier_b_site_json_read "the published WindowsAgent.SqlServer extension versions" \
+    az connectedmachine extension image list --location "$region" \
     --publisher Microsoft.AzureData --extension-type WindowsAgent.SqlServer -o json \
-    --only-show-errors 2>&1)"; then
-    echo "Could not read the published WindowsAgent.SqlServer extension versions."
+    --only-show-errors || {
     echo "Available WindowsAgent.SqlServer versions: none reported"
     return 1
-  fi
-  tier_b_site_require_version "WindowsAgent.SqlServer" "$sql_extension" "$sql_versions"
+  }
+  tier_b_site_require_version "WindowsAgent.SqlServer" "$sql_extension" "$TIER_B_SITE_JSON"
 }
 
 tier_b_site_cluster_connected() {

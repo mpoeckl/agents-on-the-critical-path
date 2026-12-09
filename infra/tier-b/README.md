@@ -73,7 +73,9 @@ After the host deployment succeeds, `/azure tier-b-site-up <run> <release
 version>` requires a deployed host, succeeded platform and cloud-zone stacks,
 an existing release, and a platform vault that allows template deployment. It
 checks the release and the pinned Kubernetes and extension versions before
-making Azure changes.
+making Azure changes. A new instance provisions the node images of the offered
+Kubernetes versions after its deployment, so when the pinned version is offered
+but its Linux image is not ready, the command waits up to 30 minutes for it.
 
 Tier B selects `./azure-local-test` in the signed platform artefact. This
 layout combines the Azure Local configuration with the test namespace and
