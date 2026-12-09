@@ -206,9 +206,6 @@ resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' = 
       }
     }
   }
-  dependsOn: [
-    sqlNetworkInterface
-  ]
 }
 
 // 2024-01-01 is the latest non-preview API version of provisioned cluster instances.
@@ -262,6 +259,10 @@ resource cluster 'Microsoft.HybridContainerService/provisionedClusterInstances@2
     }
     agentPoolProfiles: concat(pools, gpuPools)
   }
+  // The SQL network interface reserves its address before the cluster allocates node addresses.
+  dependsOn: [
+    sqlNetworkInterface
+  ]
 }
 
 // The extension AVM does not expose an explicit autoUpgradeMinorVersion setting.
