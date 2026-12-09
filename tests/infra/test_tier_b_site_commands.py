@@ -416,6 +416,8 @@ if "-n" in args:
     args = args[:namespace_index] + args[namespace_index + 2 :]
 if args[:1] == ["get"] and args[1:2] == ["--raw=/readyz"]:
     pass
+elif args[:2] == ["auth", "can-i"]:
+    print("yes")
 elif args[:1] == ["get"] and args[1:2] == ["namespace"]:
     name = args[2]
     print("namespace/" + name if name in state["namespaces"] else "")
