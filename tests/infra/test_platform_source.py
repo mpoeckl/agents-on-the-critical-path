@@ -80,13 +80,13 @@ EXPECTED_IMAGES = {
     ),
 }
 EXPECTED_CLOUD_RENDER_DIGESTS = {
-    "infrastructure": (57, "6bbf7b741e6af7d29b5f3342ac8d00d61b235beada910912c20429009ae72d02"),
+    "infrastructure": (57, "33e661df62811cffcb07eb6537fc18a82fbc89b1331af7280d5dc19cb45bb248"),
     "policies": (79, "feaac9764f268dac924b9bb321734be15750b1cded59550dc401efed81172650"),
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (3, "63d4863e38a45a1eb8cab88f4b10f41bcdeb5cac15ac9530953de7c9771f02fd"),
 }
 EXPECTED_AZURE_LOCAL_RENDER_DIGESTS = {
-    "infrastructure": (44, "d3ec9d72f2026b9b79af43f578fe229ba2dbd876f9b2d24850a7a4cf936e2f93"),
+    "infrastructure": (44, "6bb67079018c01417ec2b75b81e911907e92f021932b2e8bd2079bb4a6e8c574"),
     "policies": (60, "29c56529df50b214982cb50418ee4ce944b3675b6eac2b375af7bd37af57b115"),
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (2, "81d99e68664e465a2899ca43c40be0970f8203e26e60135a3f78253cd1448bc2"),
@@ -810,6 +810,15 @@ CHART_LAYER = {
     "operation": "copy",
 }
 
+EXPECTED_POD_RELEASE_PULL_SECRETS = {
+    "cert-manager": (("global", "imagePullSecrets"), [{"name": "registry-pull"}]),
+    "istio-ingressgateway": (("imagePullSecrets",), [{"name": "registry-pull"}]),
+    "istiod": (("global", "imagePullSecrets"), ["registry-pull"]),
+    "kyverno": (("global", "imagePullSecrets"), [{"name": "registry-pull"}]),
+}
+# These CRD-only charts do not create pods.
+NO_POD_HELM_RELEASES = {"gateway-api-crds", "istio-base"}
+
 
 @pytest.mark.parametrize("site", ["cloud", "azure_local"])
 def test_helm_releases_sit_next_to_their_chart_sources(
@@ -838,6 +847,29 @@ def test_helm_releases_sit_next_to_their_chart_sources(
         "istio-ingress",
         "kyverno",
     }
+
+
+@pytest.mark.parametrize("site", ["cloud", "azure_local"])
+def test_every_helm_release_has_documented_pull_secret_coverage(
+    site: str, request: pytest.FixtureRequest
+) -> None:
+    resources: list[dict[str, Any]] = request.getfixturevalue(site)
+    releases = {
+        release["metadata"]["name"]: release for release in by_kind(resources, "HelmRelease")
+    }
+    assert set(releases) == set(EXPECTED_POD_RELEASE_PULL_SECRETS) | NO_POD_HELM_RELEASES
+
+    for name, (path, expected) in EXPECTED_POD_RELEASE_PULL_SECRETS.items():
+        values = releases[name]["spec"]["values"]
+        for key in path[:-1]:
+            values = values[key]
+        assert values[path[-1]] == expected
+
+    for name in NO_POD_HELM_RELEASES:
+        assert releases[name]["spec"].get("values", {}).get("imagePullSecrets") is None
+    if site == "azure_local":
+        gateway_values = releases["istio-ingressgateway"]["spec"]["values"]
+        assert gateway_values["service"]["loadBalancerClass"] == "${SITE_LOAD_BALANCER_CLASS}"
 
 
 def test_cert_manager_images_and_bom_are_pinned(cloud: list[dict[str, Any]]) -> None:

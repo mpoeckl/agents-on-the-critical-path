@@ -497,6 +497,9 @@ def test_site_secrets_create_and_resume_without_regenerating(
     expected_namespaces = {
         "flux-system",
         "kyverno",
+        "cert-manager",
+        "istio-system",
+        "istio-ingress",
         *(unit for unit in logins if unit != "log-verifier"),
         "model-serving",
         "local-data",
@@ -504,9 +507,16 @@ def test_site_secrets_create_and_resume_without_regenerating(
         "release-check",
         "telemetry-collector",
     }
+    registry_password = (work / "registry-password").read_text(encoding="utf-8")
     for namespace in expected_namespaces:
+        assert (state / f"namespace-{namespace}").exists()
         pull = json.loads((state / f"{namespace}_registry-pull").read_text())["data"]
         assert set(pull) == {".dockerconfigjson"}
+        config = json.loads(base64.b64decode(pull[".dockerconfigjson"]))
+        auth = config["auths"][SETTINGS["SITE_REGISTRY"]]["auth"]
+        assert base64.b64decode(auth).decode() == (
+            f"{SETTINGS['SITE_REGISTRY_TOKEN']}:{registry_password}"
+        )
     admin = json.loads((state / "local-data_sql-admin").read_text())["data"]
     assert set(admin) == {
         "password",
@@ -528,6 +538,15 @@ def test_site_secrets_create_and_resume_without_regenerating(
     assert set(json.loads((state / "tool-gateway_run-token-verification").read_text())["data"]) == {
         "public.pem"
     }
+    original_secrets = {
+        path.name: path.read_bytes() for path in state.iterdir() if "_" in path.name
+    }
+    result = run_secrets(work, env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == result.stderr == ""
+    assert {
+        path.name: path.read_bytes() for path in state.iterdir() if "_" in path.name
+    } == original_secrets
 
 
 def test_fidelity_sql_admin_uses_run_secret(secret_node: tuple[Path, Path, dict[str, str]]) -> None:
