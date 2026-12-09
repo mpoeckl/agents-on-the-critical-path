@@ -238,6 +238,14 @@ source selects the Helm chart layer of its OCI artefact (`layerSelector` with
 [Flux chart reference](https://fluxcd.io/flux/components/helm/helmreleases/#chart-reference)
 describes.
 
+Each release waits up to ten minutes for its resources (`timeout`) and retries a
+failed install or upgrade three times (`remediation.retries`); Flux removes a
+failed install and rolls back a failed upgrade before each new attempt and after
+the last one. Without retries, a release whose components start too slowly once,
+for example while an edge site pulls their images or while a release that it
+depends on restarts, stays failed until its specification changes, and every
+Kustomization that checks its health stops with it.
+
 ## Ingress
 
 Istio implements the Gateway API. The shared `decision-api` Gateway has one

@@ -8,12 +8,21 @@ spec:
   targetNamespace: istio-ingress
   storageNamespace: istio-ingress
   interval: 10m
+  timeout: 10m
   dependsOn:
     - name: istiod
   chartRef:
     kind: OCIRepository
     name: istio-gateway
     namespace: flux-system
+  # A component that starts slowly once, for example while an edge site pulls its images,
+  # must not leave the release failed until its specification changes.
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
   values:
     global:
       hub: docker.io/istio

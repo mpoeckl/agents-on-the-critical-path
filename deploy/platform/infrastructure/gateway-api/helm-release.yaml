@@ -8,14 +8,21 @@ spec:
   targetNamespace: istio-system
   storageNamespace: istio-system
   interval: 10m
+  timeout: 10m
   chartRef:
     kind: OCIRepository
     name: gateway-api-crds
     namespace: flux-system
+  # A component that starts slowly once, for example while an edge site pulls its images,
+  # must not leave the release failed until its specification changes.
   install:
     crds: Create
+    remediation:
+      retries: 3
   upgrade:
     crds: CreateReplace
+    remediation:
+      retries: 3
   values:
     global:
       resourcePolicy:
