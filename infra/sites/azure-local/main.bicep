@@ -274,6 +274,10 @@ resource arcNetworking 'Microsoft.KubernetesConfiguration/extensions@2025-03-01'
   }
   properties: {
     extensionType: 'microsoft.arcnetworking'
+    // The service resolves a pinned version on the release train and compares its name with
+    // case: this extension type publishes its versions on 'stable' and rejects the default
+    // 'Stable'.
+    releaseTrain: 'stable'
     autoUpgradeMinorVersion: false
     version: arcNetworkingExtensionVersion
     scope: {

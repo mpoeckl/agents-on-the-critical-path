@@ -160,7 +160,10 @@ template fails validation on Azure without one, while this adapter takes the
 operator's SSH public key.
 The MetalLB extension also uses a raw resource to set
 `autoUpgradeMinorVersion` explicitly; the extension module derives that
-setting from its version parameter rather than exposing it.
+setting from its version parameter rather than exposing it. The resource also
+names the release train `stable`: the service resolves the pinned version on
+the release train, compares the name with case and rejects the default
+`Stable` for this extension type.
 
 ## Deployment and validation
 

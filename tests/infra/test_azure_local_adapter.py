@@ -189,6 +189,7 @@ def test_staged_configuration_and_identity_defaults(template: dict[str, Any]) ->
 def test_networking_and_sql(template: dict[str, Any]) -> None:
     network = template["resources"]["arcNetworking"]["properties"]
     assert network["extensionType"] == "microsoft.arcnetworking"
+    assert network["releaseTrain"] == "stable"
     assert network["autoUpgradeMinorVersion"] is False
     assert network["version"] == "[parameters('arcNetworkingExtensionVersion')]"
     assert template["parameters"]["arcNetworkingExtensionVersion"]["minLength"] == 1
