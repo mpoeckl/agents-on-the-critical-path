@@ -1,1 +1,0 @@
-["rest", "--method", "get", "--only-show-errors", "-o", "json", "--url", "/subscriptions/{subscriptionId}/resourceGroups/rg-test/providers/Microsoft.Kubernetes/connectedClusters/aks-tb1a2b3c/providers/Microsoft.KubernetesConfiguration/extensionTypes/microsoft.arcnetworking/versions?api-version=2024-11-01-preview&releaseTrain=stable"]

@@ -1,5 +1,0 @@
-["aksarc", "get-versions", "--custom-location", "/subscriptions/sub/customLocations/jumpstart", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]
-["aksarc", "get-versions", "--custom-location", "/subscriptions/sub/customLocations/jumpstart", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]
-["aksarc", "get-versions", "--custom-location", "/subscriptions/sub/customLocations/jumpstart", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]
-["k8s-extension", "extension-types", "list-versions-by-location", "--location", "westeurope", "--extension-type", "microsoft.arcnetworking", "-o", "json", "--only-show-errors"]
-["connectedmachine", "extension", "image", "list", "--location", "westeurope", "--publisher", "Microsoft.AzureData", "--extension-type", "WindowsAgent.SqlServer", "-o", "json", "--only-show-errors"]

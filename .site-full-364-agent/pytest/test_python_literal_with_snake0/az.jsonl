@@ -1,1 +1,0 @@
-["aksarc", "get-versions", "--custom-location", "location", "--resource-group", "rg-test", "-o", "json", "--only-show-errors"]

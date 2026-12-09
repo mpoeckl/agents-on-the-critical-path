@@ -1,3 +1,0 @@
-["auth", "can-i", "create", "namespaces"]
-["auth", "can-i", "create", "secrets", "--all-namespaces"]
-["-n", "cert-manager", "get", "secret", "operator-ca", "--ignore-not-found", "-o", "name"]
