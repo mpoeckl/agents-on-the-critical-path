@@ -358,6 +358,10 @@ main() {
   site_flux_summary="$(jq -r '.[] | [.name, (.complianceState // "unknown")] | @tsv' \
     <<<"$site_flux" 2>/dev/null || true)"
   printf '%s\n' "$site_flux_summary" | cp_table "Flux configuration" "Compliance"
+  local site_flux_objects
+  site_flux_objects="$(tier_b_flux_object_rows <<<"$site_flux" || true)"
+  [ -z "$site_flux_objects" ] || printf '%s\n' "$site_flux_objects" |
+    cp_table "Flux configuration" "Object not compliant" "Compliance" "Condition"
   printf '%s\t%s\n' "Resource group" "$group_progress" "Host VM" "$progress" |
     cp_table "DeploymentProgress location" "Value"
 

@@ -51,6 +51,14 @@ tier_b_site_credentials() {
   fi
 }
 
+# Prints why the Flux configurations are not compliant yet, before a continuation or a failure.
+tier_b_site_report_flux_progress() {
+  # shellcheck disable=SC2034
+  TIER_B_SITE_FLUX_REPORTED=true
+  tier_b_site_report_flux_objects || true
+  tier_b_site_report_cluster_state || true
+}
+
 tier_b_site_write_password() {
   local secret_name="tierb-${CP_RUN_ID}-sql" expiry
   expiry="$(date -u -d '+2 days' +%s)" || return 1
@@ -279,6 +287,7 @@ main() {
       started="$SECONDS"
       if ! cp_wait "Tier B Flux configurations to become Compliant" "$remaining" \
         tier_b_site_flux_settled; then
+        tier_b_site_report_flux_progress || true
         remaining="$(cp_remaining)"
         if (( remaining <= 1 )); then
           tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -445,6 +454,7 @@ main() {
   started="$SECONDS"
   if ! cp_wait "Tier B platform Flux configuration to become Compliant" "$remaining" \
     tier_b_site_flux_platform_settled; then
+    tier_b_site_report_flux_progress || true
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -479,6 +489,7 @@ main() {
   started="$SECONDS"
   if ! cp_wait "Tier B Flux configurations to become Compliant" "$remaining" \
     tier_b_site_flux_settled; then
+    tier_b_site_report_flux_progress || true
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"
