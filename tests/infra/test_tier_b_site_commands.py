@@ -112,6 +112,9 @@ elif args[:3] == ["stack", "group", "show"]:
             print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
             raise SystemExit(3)
         status = state["site_state"]
+        if query == "provisioningState" and status == "Initializing":
+            state["site_state"] = "Succeeded"
+            save()
     else:
         print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
         raise SystemExit(3)
@@ -586,8 +589,11 @@ def _site_down_environment(tmp_path: Path, resources: list[dict[str, object]]) -
     az = fakebin / "az"
     az.write_text(
         """#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 args = sys.argv[1:]
+if os.environ.get("DOWN_STATE"):
+   with open(os.environ["AZ_LOG"], "a") as log:
+       log.write(json.dumps(args) + "\\n")
 if args[:3] == ["stack", "group", "show"]:
     name = args[args.index("--name") + 1]
     query = args[args.index("--query") + 1]
@@ -605,6 +611,11 @@ if args[:3] == ["stack", "group", "show"]:
             }
             print(json.dumps(values[output]))
     else:
+        state_file = os.environ.get("DOWN_STATE")
+        if state_file and not __import__("pathlib").Path(state_file).exists():
+            __import__("pathlib").Path(state_file).touch()
+            print("Deleting")
+            raise SystemExit(0)
         print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
         raise SystemExit(3)
 elif args[:2] == ["resource", "list"]:
@@ -1663,6 +1674,169 @@ else:
     assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("state", "final"),
+    [
+        ("initializing", False),
+        ("validating", False),
+        ("waiting", False),
+        ("deploying", False),
+        ("updatingdenyassignments", False),
+        ("deletingresources", False),
+        ("canceling", False),
+        ("deleting", False),
+        ("succeeded", True),
+        ("failed", True),
+        ("canceled", True),
+        ("not-found", True),
+        ("unknown", True),
+    ],
+)
+def test_site_stack_final_states(state: str, final: bool) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source scripts/azure-ops.d/_tier_b_site.sh; tier_b_site_stack_state_final "$1"',
+            "bash",
+            state,
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is final
+
+
+def test_site_stack_apply_waits_through_transient_states(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:3] == ["stack", "group", "create"]:
+    pass
+elif args[:3] == ["stack", "group", "show"]:
+    query = args[args.index("--query") + 1]
+    if query == "tags.generation":
+        print("generation-1")
+    else:
+        path = Path(os.environ["STACK_READS"])
+        count = int(path.read_text()) if path.exists() else 0
+        path.write_text(str(count + 1))
+        print(["Initializing", "Validating", "Deploying", "Succeeded"][min(count, 3)])
+else:
+    raise SystemExit(90)
+""",
+    )
+    env["STACK_READS"] = str(tmp_path / "stack-reads")
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; TIER_B_SITE_STACK=cp-tierb-site-{RUN}; RG_SITE=rg-test; "
+        "CP_WAIT_INTERVAL=1; CP_DEADLINE=$((SECONDS + 30)); "
+        "tier_b_site_apply_stack abcdef0-1 . /tmp/parameters.json"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert int(Path(env["STACK_READS"]).read_text()) >= 5
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 1
+
+
+def test_site_up_resumes_initializing_stack_without_resubmitting(tmp_path: Path) -> None:
+    env = _full_site_environment(
+        tmp_path, site_state="Initializing", configured=True, suspended=False
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    states = [
+        call
+        for call in calls
+        if call[:3] == ["stack", "group", "show"]
+        and f"cp-tierb-site-{RUN}" in call
+        and "provisioningState" in call
+    ]
+    assert len(states) >= 3
+    assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
+
+
+def test_site_down_waits_for_deleting_stack(tmp_path: Path) -> None:
+    env = _site_down_environment(tmp_path, [])
+    env.update(DOWN_STATE=str(tmp_path / "down-state"), AZ_LOG=str(tmp_path / "az.jsonl"))
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    states = [
+        call
+        for call in calls
+        if call[:3] == ["stack", "group", "show"]
+        and f"cp-tierb-site-{RUN}" in call
+        and "provisioningState" in call
+    ]
+    assert len(states) >= 3
+    assert not any(call[:3] == ["stack", "group", "delete"] for call in calls)
+
+
+def test_site_failure_reports_failed_deployment_operations(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:3] == ["stack", "group", "show"]:
+    query = args[args.index("--query") + 1]
+    print({"provisioningState": "Failed", "parameters.releasesSuspended.value": "true",
+        "deploymentId": "/subscriptions/sub/resourceGroups/rg-test/providers/"
+                        "Microsoft.Resources/deployments/site-deployment"}[query])
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    assert args[args.index("--name") + 1] == "site-deployment"
+    print(json.dumps([{"properties": {
+        "provisioningState": "Failed", "targetResource": {
+            "resourceType": "Microsoft.Example/widgets", "resourceName": "widget"
+        }, "statusCode": "BadRequest", "statusMessage": {
+            "error": {"code": "InvalidWidget", "message": "Invalid configuration"}
+        }
+    }}]))
+elif args[:3] in (["k8s-configuration", "flux", "list"], ["aksarc", "nodepool", "list"]):
+    print("[]")
+else:
+    raise SystemExit(1)
+""",
+    )
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; TIER_B_SITE_STACK=cp-tierb-site-{RUN}; RG_SITE=rg-test; "
+        "tier_b_site_report_failure"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "| Microsoft.Example/widgets | widget | BadRequest | InvalidWidget | "
+        "Invalid configuration |" in result.stdout
+    )
+
+
 def test_sql_step_deadline_prints_continuation_before_configuration(tmp_path: Path) -> None:
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
@@ -1761,7 +1935,10 @@ elif args[:2] == ["resource", "show"]:
 elif args[:2] == ["disk", "show"]:
     print("{}")
 elif args[:2] == ["disk", "grant-access"]:
-    print("https://storage.invalid/disk.vhdx?sig=private-test-sas")
+    response = {"accessSAS": "https://storage.invalid/disk.vhdx?sig=private-test-sas"}
+    query = args[args.index("--query") + 1]
+    assert query == "accessSAS || accessSas"
+    sys.stdout.write(response.get("accessSAS") or response.get("accessSas") or "")
 elif args[0] == "rest" and "--method" in args and args[args.index("--method") + 1] == "put":
     body = args[args.index("--body") + 1][1:]
     Path(os.environ["IMAGE_BODY"]).write_text(Path(body).read_text())
@@ -1836,12 +2013,12 @@ if args[:2] == ["account", "show"]:
     print("00000000-1111-2222-3333-444444444444")
 elif args[:2] == ["resource", "show"]:
     if "--query" not in args:
-        print('{"properties":{"provisioningState":"Creating"}}')
+        print('{"properties":{"provisioningState":"Accepted"}}')
     else:
         state_file = Path(os.environ["IMAGE_STATE"])
         count = int(state_file.read_text()) + 1 if state_file.exists() else 1
         state_file.write_text(str(count))
-        print("Succeeded" if count >= 2 else "Creating")
+        print("Succeeded" if count >= 3 else "Accepted")
 elif args[:2] == ["disk", "show"]:
     print("{}")
 elif args[:2] in (["disk", "revoke-access"], ["disk", "delete"]):
@@ -1880,6 +2057,118 @@ else:
     assert not any(call[:2] == ["disk", "grant-access"] for call in calls)
     assert not any(call[:2] == ["rest", "--method"] for call in calls)
     assert any(call[:2] == ["disk", "delete"] for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [("success", 0), ("empty", 1), ("failed", 1), ("deadline", 2), ("retry", 0), ("unknown", 1)],
+)
+def test_sql_image_import_progress_and_failures(tmp_path: Path, mode: str, expected: int) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+args = sys.argv[1:]
+mode = os.environ["IMAGE_MODE"]
+state_file = Path(os.environ["IMAGE_STATE"])
+state = json.loads(state_file.read_text())
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+def save():
+    state_file.write_text(json.dumps(state))
+if args[:2] == ["account", "show"]:
+    print("sub")
+elif args[:2] == ["resource", "show"]:
+    if not state["exists"]:
+        raise SystemExit(3)
+    if "--query" in args:
+        state["reads"] += 1
+        save()
+        if mode == "retry" and not state["imported"]:
+            print("Failed")
+        elif mode == "unknown":
+            print("Unrecognised")
+        elif mode == "failed" and state["reads"] >= 2:
+            print("Failed")
+        elif mode in ("success", "retry") and state["reads"] >= 3:
+            print("Succeeded")
+        else:
+            print("Accepted")
+    else:
+        status = "Failed" if mode in ("failed", "retry") else "Accepted"
+        print(json.dumps({"properties": {"provisioningState": status, "status": {
+            "progressPercentage": 42, "downloadStatus": {"downloadSizeInMB": 512},
+            "errorCode": "ImportFailed", "errorMessage": os.environ["IMAGE_URL"]
+        }}}))
+elif args[:2] == ["resource", "delete"]:
+    state["exists"] = False
+    save()
+elif args[:2] == ["disk", "show"]:
+    print("{}")
+elif args[:2] == ["disk", "grant-access"]:
+    response = {"accessSAS": "" if mode == "empty" else os.environ["IMAGE_URL"]}
+    assert args[args.index("--query") + 1] == "accessSAS || accessSas"
+    print(response.get("accessSAS") or response.get("accessSas") or "")
+elif args[0] == "rest":
+    body = Path(args[args.index("--body") + 1][1:])
+    Path(os.environ["IMAGE_BODY"]).write_text(body.read_text())
+    state.update(exists=True, imported=True, reads=0)
+    save()
+elif args[:2] in (["disk", "revoke-access"], ["disk", "delete"]):
+    pass
+else:
+    raise SystemExit(90)
+""",
+    )
+    state = tmp_path / "image-state.json"
+    state.write_text(
+        json.dumps({"exists": mode in ("retry", "unknown"), "imported": False, "reads": 0})
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    url = "https://storage.invalid/disk.vhdx?sig=private-test-sas"
+    env.update(
+        IMAGE_MODE=mode,
+        IMAGE_STATE=str(state),
+        IMAGE_BODY=str(tmp_path / "body.json"),
+        IMAGE_URL=url,
+        CP_WAIT_INTERVAL="1",
+        CP_IMAGE_PROGRESS_INTERVAL="1",
+    )
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; RG_SITE=rg-test; CP_LOCATION=westeurope; "
+        f"TIER_B_SITE_TEMP_DIR={work}; "
+        f"CP_DEADLINE=$((SECONDS + {6 if mode == 'deadline' else 30})); "
+        "tier_b_site_create_sql_image westeurope /subscriptions/sub/customLocations/jumpstart"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert url not in output
+    assert all(url not in argument for call in calls for argument in call)
+    if mode == "empty":
+        assert "The SQL image disk returned no access URL." in output
+        assert not any(call[0] == "rest" for call in calls)
+    elif mode == "unknown":
+        assert "SQL gallery image state is unavailable" in output
+        assert not any(call[:2] == ["disk", "grant-access"] for call in calls)
+    else:
+        assert json.loads(Path(env["IMAGE_BODY"]).read_text())["properties"]["imagePath"] == url
+        if mode in ("success", "deadline"):
+            assert "state Accepted, progress 42 percent, downloaded 512 MB" in output
+        if mode == "failed":
+            assert "error code ImportFailed" in output
+            assert json.loads(state.read_text())["reads"] == 2
+        if mode == "retry":
+            assert any(call[:2] == ["resource", "delete"] for call in calls)
+        assert any(call[:2] == ["disk", "delete"] for call in calls) == (expected == 0)
 
 
 @pytest.mark.parametrize(
