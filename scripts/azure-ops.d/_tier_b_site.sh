@@ -655,7 +655,8 @@ tier_b_site_run_sql_command() {
   local region="$1" host="$2" script_path="$3" work="$4"
   local network_prefix="$5" pod_prefix="$6"
   local api_version command_name machine_id url body output state code deadline
-  local result=1 delete_result=0 line terminal=false remaining
+  local result=1 delete_result=0 line terminal=false remaining read_since
+  local read_window="${TIER_B_SITE_RUN_COMMAND_READ_SECONDS:-300}"
   api_version="$(tier_b_site_bom_version 'Azure Arc Run Command API')" || return 1
   command_name="sql-config-${CP_RUN_ID}"
   machine_id="/subscriptions/${TIER_B_SITE_SUBSCRIPTION_ID}/resourceGroups/${RG_SITE}/providers/Microsoft.HybridCompute/machines/${TIER_B_SITE_SQL_VM_NAME}/runCommands/${command_name}"
@@ -694,17 +695,30 @@ tier_b_site_run_sql_command() {
   elif az rest --method put --url "$url" --headers Content-Type=application/json \
     --body "@$body" --only-show-errors --output none >/dev/null 2>"$work/run-command-error.log"; then
     deadline=$((SECONDS + 1800))
+    read_since=$SECONDS
     while (( SECONDS < deadline )); do
       # The Hybrid Compute API returns the instance view without an expand parameter; the
       # request without it is the fallback if the service rejects the parameter.
       if ! az rest --method get --url "${url}&\$expand=instanceView" \
         --only-show-errors --output json >"$output" 2>/dev/null &&
         ! az rest --method get --url "$url" \
-          --only-show-errors --output json >"$output" 2>/dev/null; then
-        state=unavailable
-        code=unknown
-        break
+          --only-show-errors --output json >"$output" 2>"$work/run-command-error.log"; then
+        # A run command can be unreadable for a short time after the create request, so a
+        # read fails the step only after the read window without a successful read.
+        remaining="$(cp_remaining)"
+        if (( SECONDS - read_since >= read_window || remaining <= 1 )); then
+          state=unavailable
+          code=unknown
+          # Only the error code is printed; the message can repeat request values.
+          line="$(grep -oE '"code": ?"[A-Za-z0-9.]{1,64}"' "$work/run-command-error.log" \
+            2>/dev/null | head -n 1 | sed -E 's/.*"([A-Za-z0-9.]+)"$/\1/' || true)"
+          [ -z "$line" ] || printf 'Run command read error code: %s\n' "$line"
+          break
+        fi
+        sleep "${CP_WAIT_INTERVAL:-5}"
+        continue
       fi
+      read_since=$SECONDS
       state="$(jq -r '.properties.instanceView.executionState
         // .properties.provisioningState // "unknown"' "$output" 2>/dev/null || echo unknown)"
       code="$(jq -r '.properties.instanceView.exitCode // "unknown"' "$output" 2>/dev/null ||

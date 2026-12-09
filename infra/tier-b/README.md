@@ -115,7 +115,11 @@ The adapter runs in resumable stages:
    `local-data/sql-admin`, creates a temporary PFX, and configures the Windows
    SQL Server VM through the Azure Arc Run Command API. The command protects
    secret parameters, prints only allowlisted configuration results and
-   removes the temporary certificate resources after configuration.
+   removes the temporary certificate resources after configuration. A new
+   run command can be unreadable for a short time after it is created, so
+   the command repeats a failed status read for up to five minutes before
+   it reports the run command as unavailable with the error code of the
+   last read.
 5. Resume the same site stack with `configureCluster` set to `true` and
    `releasesSuspended` set to `false`. The command finishes only when the site
    stack has succeeded, the cluster is connected, the SQL VM and its Arc
