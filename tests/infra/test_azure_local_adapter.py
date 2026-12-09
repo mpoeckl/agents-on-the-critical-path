@@ -5,6 +5,7 @@ import os
 import re
 import subprocess  # noqa: S404
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, cast
 
 import pytest
@@ -71,6 +72,73 @@ def _resources(template: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(properties, dict) and isinstance(properties.get("template"), dict):
             result.extend(_resources(properties["template"]))
     return result
+
+
+def test_policy_extension_assignment_and_names_are_conditional(
+    template: dict[str, Any],
+) -> None:
+    resources = _resources(template)
+    condition = "[not(empty(parameters('policyExtensionVersion')))]"
+    policy_extension = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.KubernetesConfiguration/extensions"
+        and resource.get("properties", {}).get("extensionType") == "microsoft.policyinsights"
+    )
+    assert policy_extension["condition"] == condition
+
+    approved_registries = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.Resources/deployments"
+        and resource.get("name") == "localZoneApprovedRegistries"
+    )
+    assert approved_registries["condition"] == condition
+
+    extensions = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.Resources/deployments"
+        and resource.get("name") == "localZoneExtensions"
+    )["properties"]["template"]
+    assert extensions["outputs"]["names"]["value"] == (
+        "[concat(createArray('flux'), if(empty(parameters('policyExtensionVersion')), "
+        "createArray(), createArray('azurepolicy')), createArray('azuremonitor-containers'))]"
+    )
+
+
+def test_empty_policy_extension_version_builds_from_parameter_copy(bicep: str) -> None:
+    source = (SITE / "example.bicepparam").read_text(encoding="utf-8")
+    using_path = "using './main.bicep'"
+    assert source.count(using_path) == 1
+    copied_source = source.replace(
+        using_path, "using '../../infra/sites/azure-local/main.bicep'"
+    )
+    copied_source, count = re.subn(
+        r"^param policyExtensionVersion = '[^']*'$",
+        "param policyExtensionVersion = ''",
+        copied_source,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    assert count == 1
+    with NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        suffix=".bicepparam",
+        prefix=".policy-empty-",
+        dir=Path(__file__).parent,
+        delete=False,
+    ) as parameter_file:
+        parameter_file.write(copied_source)
+        path = Path(parameter_file.name)
+
+    try:
+        compiled = _build(bicep, path, params=True)
+        parameters = json.loads(compiled["parametersJson"])["parameters"]
+        assert parameters["policyExtensionVersion"]["value"] == ""
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def test_resource_walker_handles_expression_properties() -> None:

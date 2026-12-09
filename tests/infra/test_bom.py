@@ -135,6 +135,33 @@ def test_tier_b_site_versions_are_pinned_to_the_bill_of_materials(bom: dict[str,
     assert versions["WindowsAgent.SqlServer extension"] == "1.1.3518.465"
 
 
+def test_site_policy_and_flux_versions_match_the_bill_of_materials(
+    bom: dict[str, Any],
+) -> None:
+    versions = {entry["name"]: entry["version"] for entry in bom["cluster"]}
+    expected = {
+        "fluxExtensionVersion": versions["Azure Arc Flux extension (microsoft.flux)"],
+        "policyExtensionVersion": versions["Azure Policy extension (microsoft.policyinsights)"],
+    }
+    parameter_files = (
+        "infra/local-zone/example.bicepparam",
+        "infra/sites/azure-local/example.bicepparam",
+        "infra/sites/cloud/test.bicepparam",
+        "infra/sites/cloud/gpu.bicepparam",
+        "infra/sites/cloud/fidelity.bicepparam",
+    )
+    for relative_path in parameter_files:
+        path = ROOT / relative_path
+        assignments = dict(
+            re.findall(
+                r"^param (fluxExtensionVersion|policyExtensionVersion) = '([^']*)'$",
+                path.read_text(encoding="utf-8"),
+                re.MULTILINE,
+            )
+        )
+        assert assignments == expected, relative_path
+
+
 def test_site_registry_references_match_mirrored_bom_entries(bom: dict[str, Any]) -> None:
     mirrors = {entry["mirror"]: entry["digest"] for entry in bom["thirdParty"] if "mirror" in entry}
     assert len(mirrors) == sum("mirror" in entry for entry in bom["thirdParty"])
