@@ -316,7 +316,7 @@ elif args[:2] == ["aksarc", "get-versions"]:
         }
     })
 elif args[:2] == ["k8s-extension", "extension-types"]:
-    output([{"version": "1.0.0"}])
+    output([{"version": "0.2.15"}])
 elif args[:3] == ["connectedmachine", "extension", "image"]:
     output([{"version": "1.1.3518.465"}])
 elif args[:2] == ["connectedk8s", "proxy"]:
@@ -1108,7 +1108,7 @@ def test_tier_b_site_versions_are_read_from_the_bom(tmp_path: Path) -> None:
         "1.9.5",
         "3.1.0",
         "1.33.5",
-        "1.0.0",
+        "0.2.15",
         "1.1.3518.465",
     ]
 
@@ -1169,7 +1169,7 @@ if args[:2] == ["aksarc", "get-versions"]:
     response = responses[min(count, len(responses) - 1)]
     kind = "kubernetes"
 elif args[:4] == ["k8s-extension", "extension-types", "list-versions-by-location", "--location"]:
-    response = [{"version": "1.0.0"}]
+    response = [{"version": "0.2.15"}]
     kind = "networking"
 elif args[:4] == ["connectedmachine", "extension", "image", "list"]:
     response = [{"version": "1.1.3518.465"}]
@@ -1272,7 +1272,7 @@ def test_unavailable_extension_listings_defer_validation(
     assert result.returncode == 0, result.stdout + result.stderr
     assert (
         "The microsoft.arcnetworking versions cannot be listed here; "
-        "the site deployment validates version 1.0.0."
+        "the site deployment validates version 0.2.15."
     ) in result.stdout.splitlines()
     assert (
         "The WindowsAgent.SqlServer versions cannot be listed here; "
@@ -1311,7 +1311,7 @@ def test_other_extension_listing_errors_stop_before_sql(tmp_path: Path, error: s
 @pytest.mark.parametrize(
     ("kind", "component", "expected", "count"),
     [
-        ("networking", "microsoft.arcnetworking", "1.0.0", 2),
+        ("networking", "microsoft.arcnetworking", "0.2.15", 2),
         ("sql", "WindowsAgent.SqlServer", "1.1.3518.465", 3),
     ],
 )
