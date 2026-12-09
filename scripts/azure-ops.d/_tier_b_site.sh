@@ -812,17 +812,25 @@ tier_b_site_create_sql_image() {
   if [ "$disk_exists" = false ]; then
     az disk create --resource-group "$RG_SITE" --name "$disk_name" --location "$CP_LOCATION" \
       --image-reference "MicrosoftSQLServer:sql2025-ws2025:entdev-gen2:17.0.251204" \
-      --os-type Windows --hyper-v-generation V2 --only-show-errors --output none >/dev/null
+      --os-type Windows --hyper-v-generation V2 --only-show-errors --output none >/dev/null || {
+      echo "The SQL image disk could not be created."
+      return 1
+    }
   fi
   sas_file="$TIER_B_SITE_TEMP_DIR/sql-image-sas"
   body_file="$TIER_B_SITE_TEMP_DIR/sql-image-request.json"
   (umask 077; : >"$sas_file"; : >"$body_file")
   chmod 600 "$sas_file" "$body_file"
+  # Current Azure CLI versions return the property as accessSAS, as the REST API names it;
+  # earlier versions returned accessSas.
   if ! az disk grant-access --resource-group "$RG_SITE" --name "$disk_name" \
-    --duration-in-seconds 86400 --query accessSas -o tsv --only-show-errors >"$sas_file"; then
+    --duration-in-seconds 86400 --query "accessSAS || accessSas" -o tsv \
+    --only-show-errors >"$sas_file"; then
+    echo "Read access to the SQL image disk could not be granted."
     return 1
   fi
   if [ ! -s "$sas_file" ] || grep -qx None "$sas_file"; then
+    echo "The SQL image disk returned no access URL."
     return 1
   fi
   jq -n --arg location "$region" --arg customLocation "$custom_location" \
