@@ -98,21 +98,49 @@ tier_b_site_version_values() {
   '
 }
 
-# Runs a read-only Azure CLI command and keeps its standard output in TIER_B_SITE_JSON when it
-# is JSON. Warnings and notices on standard error never reach the parser; when the command fails
-# or its output is not JSON, the first line of standard error is printed instead.
+# Prints the first non-empty line of standard input, shortened to 80 characters, with every
+# character outside a small allowlist replaced by a question mark.
+tier_b_site_first_line() {
+  awk 'NF { print; exit }' | cut -c1-80 | sed -E 's|[^]A-Za-z0-9 ._:,;=(){}[/-]|?|g'
+}
+
+# Converts the standard output of a read-only Azure CLI command to one JSON document. The
+# output may be a JSON document, a notice followed by a JSON document from a later line, or a
+# Python literal of a dictionary or list. Fails without output when none of these is found.
+tier_b_site_normalise_json() {
+  python3 -c '
+import ast
+import json
+import sys
+
+lines = sys.stdin.read().splitlines()
+starts = [0] + [i for i, line in enumerate(lines) if line.lstrip().startswith(("{", "["))]
+for start in starts:
+    candidate = "\n".join(lines[start:])
+    for parse in (json.loads, ast.literal_eval):
+        try:
+            value = parse(candidate)
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            continue
+        if isinstance(value, (dict, list)):
+            json.dump(value, sys.stdout)
+            sys.exit(0)
+sys.exit(1)
+'
+}
+
+# Runs a read-only Azure CLI command with standard error kept apart. Returns 0 with the JSON
+# document in TIER_B_SITE_JSON, 2 with the raw output in TIER_B_SITE_TEXT when the output holds
+# no JSON document, and 1 when the command fails, printing the first line of standard error.
 tier_b_site_json_read() {
-  local description="$1" error_file response status=0
+  local description="$1" error_file response normalised status=0
   shift
   TIER_B_SITE_JSON=""
+  TIER_B_SITE_TEXT=""
   error_file="$(mktemp)"
   response="$("$@" 2>"$error_file")" || status=$?
-  if (( status != 0 )) || ! jq -e . >/dev/null 2>&1 <<<"$response"; then
-    if (( status != 0 )); then
-      printf 'Could not read %s.\n' "$description"
-    else
-      printf 'The response for %s is not JSON.\n' "$description"
-    fi
+  if (( status != 0 )); then
+    printf 'Could not read %s.\n' "$description"
     if [ -s "$error_file" ]; then
       printf 'Azure CLI: %s\n' "$(head -n 1 "$error_file" | cut -c1-300)"
     fi
@@ -120,25 +148,46 @@ tier_b_site_json_read() {
     return 1
   fi
   rm -f -- "$error_file"
-  TIER_B_SITE_JSON="$response"
+  if normalised="$(tier_b_site_normalise_json <<<"$response")"; then
+    if ! jq -e . >/dev/null 2>&1 <<<"$response"; then
+      printf 'The response for %s was not plain JSON; its first line starts with: %s\n' \
+        "$description" "$(tier_b_site_first_line <<<"$response")"
+    fi
+    TIER_B_SITE_JSON="$normalised"
+    return 0
+  fi
+  printf 'The response for %s is not JSON; its first line starts with: %s\n' \
+    "$description" "$(tier_b_site_first_line <<<"$response")"
+  TIER_B_SITE_TEXT="$response"
+  return 2
 }
 
 # Prints one line per Kubernetes patch version that the custom location offers, with the
 # readiness of its Linux image: ready or not-ready. az aksarc get-versions lists the patch
-# versions as the keys of patchVersions under properties.values; any other shape falls back to
-# the version strings of the response with unknown readiness.
+# versions as the keys of patchVersions under properties.values; keys in snake case are
+# accepted as well. Any other shape falls back to the version keys and strings of the
+# response with unknown readiness.
 tier_b_site_kubernetes_versions() {
   jq -r '
     def is_version: test("^[0-9]+\\.[0-9]+\\.[0-9]+$");
-    [(.properties?.values? // empty) | .[]? | (.patchVersions? // {}) | to_entries[]
-      | select(.key | is_version)
+    def camel: if test("_") then gsub("_(?<c>[a-z])"; .c | ascii_upcase) else . end;
+    walk(if type == "object" then with_entries(.key |= camel) else . end) as $document
+    | [($document | if type == "array" then .[] else . end | .properties?.values? // empty)
+      | .[]? | (.patchVersions? // {})
+      | to_entries[] | select(.key | is_version)
       | (if any(.value.readiness[]?; .osType == "Linux" and .ready == true)
           then "ready" else "not-ready" end) as $state
       | "\(.key)\t\($state)"] as $documented
     | if ($documented | length) > 0 then $documented
-      else [.. | strings | select(is_version) | "\(.)\tunknown"] end
+      else [($document | .. | objects | keys[]), ($document | .. | strings)]
+        | map(select(is_version) | "\(.)\tunknown") end
     | unique | .[]
   '
+}
+
+# Prints the version numbers of a response that holds no JSON document, with unknown readiness.
+tier_b_site_kubernetes_text_versions() {
+  grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -u | awk '{ print $0 "\tunknown" }'
 }
 
 # Prints ready, not-ready, unknown or missing for one Kubernetes version in such a list.
@@ -150,13 +199,32 @@ tier_b_site_kubernetes_version_state() {
   ' <<<"$versions"
 }
 
+# Reads the Kubernetes versions that the custom location offers into
+# TIER_B_SITE_KUBERNETES_VERSIONS, one version and readiness per line.
+tier_b_site_read_kubernetes_versions() {
+  local custom_location="$1" status=0
+  TIER_B_SITE_KUBERNETES_VERSIONS=""
+  tier_b_site_json_read "the Kubernetes versions offered by the custom location" \
+    az aksarc get-versions --custom-location "$custom_location" \
+    --resource-group "$RG_SITE" -o json --only-show-errors || status=$?
+  case "$status" in
+    0)
+      TIER_B_SITE_KUBERNETES_VERSIONS="$(tier_b_site_kubernetes_versions <<<"$TIER_B_SITE_JSON")"
+      ;;
+    2)
+      TIER_B_SITE_KUBERNETES_VERSIONS="$(tier_b_site_kubernetes_text_versions <<<"$TIER_B_SITE_TEXT")"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 tier_b_site_kubernetes_version_ready() {
-  local custom_location="$1" expected="$2" response
-  response="$(az aksarc get-versions --custom-location "$custom_location" \
-    --resource-group "$RG_SITE" -o json --only-show-errors 2>/dev/null)" || return 1
-  jq -e . >/dev/null 2>&1 <<<"$response" || return 1
+  local custom_location="$1" expected="$2"
+  tier_b_site_read_kubernetes_versions "$custom_location" >/dev/null 2>&1 || return 1
   [ "$(tier_b_site_kubernetes_version_state "$expected" \
-    "$(tier_b_site_kubernetes_versions <<<"$response")")" = ready ]
+    "$TIER_B_SITE_KUBERNETES_VERSIONS")" = ready ]
 }
 
 tier_b_site_require_version() {
@@ -174,8 +242,7 @@ tier_b_site_require_version() {
 }
 
 tier_b_site_require_kubernetes_version() {
-  local expected="$1" custom_location="$2" versions
-  versions="$(tier_b_site_kubernetes_versions <<<"$TIER_B_SITE_JSON")"
+  local expected="$1" custom_location="$2" versions="$TIER_B_SITE_KUBERNETES_VERSIONS"
   case "$(tier_b_site_kubernetes_version_state "$expected" "$versions")" in
     ready|unknown)
       return 0
@@ -207,9 +274,7 @@ tier_b_site_check_versions() {
   arc_networking="$(tier_b_site_bom_version 'Azure Arc networking extension')" || return 1
   sql_extension="$(tier_b_site_bom_version 'WindowsAgent.SqlServer extension')" || return 1
 
-  tier_b_site_json_read "the Kubernetes versions offered by the custom location" \
-    az aksarc get-versions --custom-location "$custom_location" \
-    --resource-group "$RG_SITE" -o json --only-show-errors || {
+  tier_b_site_read_kubernetes_versions "$custom_location" || {
     echo "Available Kubernetes versions: none reported"
     return 1
   }
