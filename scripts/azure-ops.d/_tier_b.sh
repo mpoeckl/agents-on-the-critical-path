@@ -348,3 +348,59 @@ tier_b_cleanup_targets() {
     | .[][0] | [.type, .name, .id] | @tsv
   ' <<<"$resources"
 }
+
+# Prints one tab-separated row per Flux object that a Flux configuration reports as not
+# compliant, from the JSON of az k8s-configuration flux list or show: configuration, object,
+# compliance state and the Ready condition with any other failing condition. A configuration
+# error message is a row of its own. Prints nothing for input that is not such JSON.
+tier_b_flux_object_rows() {
+  python3 -c '
+import json
+import re
+import sys
+
+
+def clean(value, limit=400):
+    text = re.sub(r"[\t\r\n|`]", " ", str(value))
+    return re.sub(r" {2,}", " ", text).strip()[:limit] or "-"
+
+
+try:
+    configurations = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+if isinstance(configurations, dict):
+    configurations = [configurations]
+if not isinstance(configurations, list):
+    sys.exit(0)
+rows = []
+for configuration in configurations:
+    if not isinstance(configuration, dict):
+        continue
+    name = configuration.get("name") or "-"
+    if configuration.get("errorMessage"):
+        rows.append([name, "configuration", configuration.get("complianceState") or "unknown",
+                     configuration["errorMessage"]])
+    for status in configuration.get("statuses") or []:
+        if not isinstance(status, dict) or status.get("complianceState") == "Compliant":
+            continue
+        conditions = [item for item in status.get("statusConditions") or []
+                      if isinstance(item, dict)]
+        conditions.sort(key=lambda item: item.get("type") != "Ready")
+        text = "; ".join(
+            "{} {} {}: {}".format(item.get("type") or "-", item.get("status") or "-",
+                                  item.get("reason") or "-", item.get("message") or "")
+            for item in conditions
+            if item.get("type") == "Ready" or item.get("status") == "False"
+            or (item.get("type") == "Stalled" and item.get("status") == "True"))
+        failures = (status.get("helmReleaseProperties") or {}).get("failureCount")
+        if failures:
+            text = "{} (Helm failures: {})".format(text or "-", failures)
+        rows.append([name, "{} {}/{}".format(status.get("kind") or "-",
+                                            status.get("namespace") or "-",
+                                            status.get("name") or "-"),
+                     status.get("complianceState") or "unknown", text])
+for row in rows[:20]:
+    print("\t".join(clean(value) for value in row))
+'
+}

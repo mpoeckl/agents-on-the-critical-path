@@ -13,6 +13,7 @@ TIER_B_SITE_FAILED_STEP="preconditions"
 # shellcheck disable=SC2034
 TIER_B_SITE_CONTINUATION=false
 TIER_B_SITE_ROWS=""
+TIER_B_SITE_FLUX_REPORTED=false
 
 tier_b_site_stack_name() {
   printf 'cp-tierb-site-%s\n' "$1"
@@ -407,6 +408,131 @@ tier_b_site_flux_settled() {
     --only-show-errors 2>/dev/null)" || return 1
   jq -e 'length > 0 and all(.[]; .complianceState == "Compliant")' \
     <<<"$configurations" >/dev/null
+}
+
+# Prints the Flux objects that are not compliant, from the JSON of the Flux configurations when
+# given, else from a fresh listing of the site cluster.
+tier_b_site_report_flux_objects() {
+  local configurations="${1:-}" rows
+  if [ -z "$configurations" ]; then
+    configurations="$(az k8s-configuration flux list --cluster-name "$TIER_B_SITE_CLUSTER" \
+      --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+      --only-show-errors 2>/dev/null)" || {
+      echo "The Flux configurations of the site cluster could not be read."
+      return 0
+    }
+  fi
+  rows="$(tier_b_flux_object_rows <<<"$configurations" || true)"
+  [ -n "$rows" ] || return 0
+  printf '%s\n' "$rows" |
+    cp_table "Flux configuration" "Object not compliant" "Compliance" "Condition"
+}
+
+# Prints tab-separated rows from a kubectl JSON list, by the first argument: pods that are not
+# ready, Flux objects that are not ready, or the latest warning events. Prints nothing for input
+# that is not such a list.
+tier_b_site_cluster_rows() {
+  python3 -c '
+import json
+import re
+import sys
+
+
+def clean(value, limit=300):
+    text = re.sub(r"[\t\r\n|`]", " ", str(value))
+    return re.sub(r" {2,}", " ", text).strip()[:limit] or "-"
+
+
+def moment(event):
+    return (event.get("lastTimestamp") or event.get("eventTime")
+            or (event.get("metadata") or {}).get("creationTimestamp") or "")
+
+
+mode = sys.argv[1]
+try:
+    items = json.load(sys.stdin).get("items") or []
+except (ValueError, AttributeError):
+    sys.exit(0)
+items = [item for item in items if isinstance(item, dict)]
+rows = []
+if mode == "pods":
+    for pod in items:
+        metadata, status = pod.get("metadata") or {}, pod.get("status") or {}
+        phase = status.get("phase") or "unknown"
+        containers = status.get("containerStatuses") or []
+        if phase == "Succeeded" or (phase == "Running" and containers
+                                    and all(item.get("ready") for item in containers)):
+            continue
+        reasons, messages = [], []
+        for item in (status.get("initContainerStatuses") or []) + containers:
+            state = item.get("state") or {}
+            detail = state.get("waiting") or state.get("terminated") or {}
+            if detail.get("reason") and detail.get("reason") != "Completed":
+                last = (item.get("lastState") or {}).get("terminated") or {}
+                suffix = ""
+                if item.get("restartCount"):
+                    suffix = " (restarts {}, last exit {} {})".format(
+                        item.get("restartCount"), last.get("exitCode", "-"),
+                        last.get("reason") or "-")
+                reasons.append("{}: {}{}".format(item.get("name") or "-", detail["reason"], suffix))
+            if detail.get("message"):
+                messages.append(detail["message"])
+        for condition in status.get("conditions") or []:
+            if condition.get("status") != "True" and condition.get("message"):
+                messages.append(condition["message"])
+        rows.append(["{}/{}".format(metadata.get("namespace") or "-", metadata.get("name") or "-"),
+                     phase, "; ".join(reasons) or status.get("reason") or "-",
+                     "; ".join(messages) or status.get("message") or "-"])
+elif mode == "flux":
+    for item in items:
+        metadata = item.get("metadata") or {}
+        if (item.get("spec") or {}).get("suspend"):
+            continue
+        conditions = (item.get("status") or {}).get("conditions") or []
+        ready = next((condition for condition in conditions
+                      if condition.get("type") == "Ready"), {})
+        if ready.get("status") == "True":
+            continue
+        rows.append(["{} {}/{}".format(item.get("kind") or "-", metadata.get("namespace") or "-",
+                                       metadata.get("name") or "-"),
+                     "{} {}".format(ready.get("status") or "Unknown", ready.get("reason") or "-"),
+                     ready.get("message") or "-"])
+elif mode == "events":
+    for event in sorted(items, key=moment)[-20:]:
+        target = event.get("involvedObject") or event.get("regarding") or {}
+        rows.append([moment(event), "{} {}/{}".format(target.get("kind") or "-",
+                                                      target.get("namespace") or "-",
+                                                      target.get("name") or "-"),
+                     event.get("reason") or "-", event.get("count") or 1,
+                     event.get("message") or event.get("note") or "-"])
+for row in rows[:25]:
+    print("\t".join(clean(value) for value in row))
+' "$1"
+}
+
+# Prints the pods and Flux objects that are not ready and the latest warning events of the site
+# cluster, read through the cluster-connect proxy; no container logs and no secret values.
+tier_b_site_report_cluster_state() {
+  local kubeconfig="${TIER_B_SITE_TEMP_DIR:-}/kubeconfig" listing
+  [ -n "${TIER_B_SITE_TEMP_DIR:-}" ] && [ -s "$kubeconfig" ] || return 0
+  if ! tier_b_site_renew_proxy "$kubeconfig" "$TIER_B_SITE_TEMP_DIR/proxy.log" \
+    >/dev/null 2>&1; then
+    echo "The cluster state could not be read through the cluster-connect proxy."
+    return 0
+  fi
+  listing="$(KUBECONFIG="$kubeconfig" kubectl get pods --all-namespaces -o json \
+    --request-timeout=60s 2>/dev/null || true)"
+  tier_b_site_cluster_rows pods <<<"$listing" |
+    cp_table "Pod not ready" "Phase" "Reason" "Message"
+  listing="$(KUBECONFIG="$kubeconfig" kubectl get \
+    ocirepositories.source.toolkit.fluxcd.io,helmcharts.source.toolkit.fluxcd.io,kustomizations.kustomize.toolkit.fluxcd.io,helmreleases.helm.toolkit.fluxcd.io \
+    --all-namespaces -o json --request-timeout=60s 2>/dev/null || true)"
+  tier_b_site_cluster_rows flux <<<"$listing" |
+    cp_table "Flux object not ready" "Ready" "Message"
+  listing="$(KUBECONFIG="$kubeconfig" kubectl get events --all-namespaces \
+    --field-selector type=Warning -o json --request-timeout=60s 2>/dev/null || true)"
+  tier_b_site_cluster_rows events <<<"$listing" |
+    cp_table "Warning event (UTC)" "Object" "Reason" "Count" "Message"
 }
 
 tier_b_site_connect_cluster() {
@@ -849,6 +975,9 @@ tier_b_site_report_failure() {
       "$RG_SITE" || true
   fi
   printf '%s\n' "$rows" | cp_table "Flux configuration" "Compliance"
+  if [ "${TIER_B_SITE_FLUX_REPORTED:-false}" != true ]; then
+    tier_b_site_report_flux_objects "$flux" || true
+  fi
   cluster="$(az aksarc show --name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
     --resource-group "$RG_SITE" --query provisioningState -o tsv \
     --only-show-errors 2>/dev/null || echo unavailable)"

@@ -163,8 +163,13 @@ the SQL address
 ([logical network guidance](https://learn.microsoft.com/en-us/azure/azure-local/manage/create-logical-networks?view=azloc-2607)).
 
 Use `/azure tier-b-status <run>` to inspect host and site progress, including
-whether workload releases are suspended and the compliance of every Flux
-configuration.
+whether workload releases are suspended, the compliance of every Flux
+configuration and the Flux objects that are not compliant, with their `Ready`
+condition.
+When a wait for Flux compliance ends without success, `/azure tier-b-site-up`
+prints the same objects and, read through the cluster-connect proxy, the pods
+and Flux objects that are not ready and the latest warning events of the
+cluster, without container logs or secret values.
 `/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
 retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
