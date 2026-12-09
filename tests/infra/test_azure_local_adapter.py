@@ -5,7 +5,6 @@ import os
 import re
 import subprocess  # noqa: S404
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any, cast
 
 import pytest
@@ -107,13 +106,14 @@ def test_policy_extension_assignment_and_names_are_conditional(
     )
 
 
-def test_empty_policy_extension_version_builds_from_parameter_copy(bicep: str) -> None:
+def test_empty_policy_extension_version_builds_from_parameter_copy(
+    bicep: str, tmp_path: Path
+) -> None:
     source = (SITE / "example.bicepparam").read_text(encoding="utf-8")
     using_path = "using './main.bicep'"
     assert source.count(using_path) == 1
-    copied_source = source.replace(
-        using_path, "using '../../infra/sites/azure-local/main.bicep'"
-    )
+    template_path = Path(os.path.relpath(SITE / "main.bicep", tmp_path)).as_posix()
+    copied_source = source.replace(using_path, f"using '{template_path}'")
     copied_source, count = re.subn(
         r"^param policyExtensionVersion = '[^']*'$",
         "param policyExtensionVersion = ''",
@@ -122,23 +122,11 @@ def test_empty_policy_extension_version_builds_from_parameter_copy(bicep: str) -
         flags=re.MULTILINE,
     )
     assert count == 1
-    with NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        suffix=".bicepparam",
-        prefix=".policy-empty-",
-        dir=Path(__file__).parent,
-        delete=False,
-    ) as parameter_file:
-        parameter_file.write(copied_source)
-        path = Path(parameter_file.name)
-
-    try:
-        compiled = _build(bicep, path, params=True)
-        parameters = json.loads(compiled["parametersJson"])["parameters"]
-        assert parameters["policyExtensionVersion"]["value"] == ""
-    finally:
-        path.unlink(missing_ok=True)
+    path = tmp_path / "empty-policy.bicepparam"
+    path.write_text(copied_source, encoding="utf-8")
+    compiled = _build(bicep, path, params=True)
+    parameters = json.loads(compiled["parametersJson"])["parameters"]
+    assert parameters["policyExtensionVersion"]["value"] == ""
 
 
 def test_resource_walker_handles_expression_properties() -> None:
