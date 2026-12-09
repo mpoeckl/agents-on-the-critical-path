@@ -1165,6 +1165,10 @@ elif args[:4] == ["connectedmachine", "extension", "image", "list"]:
     kind = "sql"
 else:
     raise SystemExit(90)
+errors = json.loads(os.environ.get("VERSION_ERRORS", "{}"))
+if kind in errors:
+    print(errors[kind], file=sys.stderr)
+    raise SystemExit(1)
 if os.environ.get("VERSION_WARNING"):
     print("WARNING: notice for " + kind, file=sys.stderr)
     print("second line", file=sys.stderr)
@@ -1175,6 +1179,7 @@ if os.environ.get("INVALID_VERSION_RESPONSE") == kind:
 elif kind == "kubernetes" and "KUBERNETES_RAW" in os.environ:
     print(os.environ["KUBERNETES_RAW"])
 else:
+    response = json.loads(os.environ.get("VERSION_LISTINGS", "{}")).get(kind, response)
     print(json.dumps(response))
 """,
     )
@@ -1239,6 +1244,84 @@ def test_version_read_warnings_do_not_affect_results(tmp_path: Path) -> None:
         ["k8s-extension", "extension-types"],
         ["connectedmachine", "extension"],
     ]
+
+
+@pytest.mark.parametrize("networking_error", ["InvalidResourceType", "InvalidApiVersionParameter"])
+def test_unavailable_extension_listings_defer_validation(
+    tmp_path: Path, networking_error: str
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_ERRORS"] = json.dumps(
+        {
+            "networking": f"ERROR: ({networking_error}) Listing is unavailable.",
+            "sql": "ERROR: (NoRegisteredProviderFound) Listing is unavailable.",
+        }
+    )
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "The microsoft.arcnetworking versions cannot be listed here; "
+        "the site deployment validates version 1.0.0."
+    ) in result.stdout.splitlines()
+    assert (
+        "The WindowsAgent.SqlServer versions cannot be listed here; "
+        "the site deployment validates version 1.1.3518.465."
+    ) in result.stdout.splitlines()
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+        ["connectedmachine", "extension"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR: (AuthorizationFailed) Access denied.",
+        "ERROR: (AuthorizationFailed) Access denied.\nERROR: (InvalidResourceType) unavailable",
+    ],
+)
+def test_other_extension_listing_errors_stop_before_sql(tmp_path: Path, error: str) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_ERRORS"] = json.dumps({"networking": error})
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert "Azure CLI: ERROR: (AuthorizationFailed) Access denied." in result.stdout.splitlines()
+    assert "Available microsoft.arcnetworking versions: none reported" in result.stdout.splitlines()
+    assert "site deployment validates" not in result.stdout
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "component", "expected", "count"),
+    [
+        ("networking", "microsoft.arcnetworking", "1.0.0", 2),
+        ("sql", "WindowsAgent.SqlServer", "1.1.3518.465", 3),
+    ],
+)
+def test_extension_listing_without_pinned_version_stops(
+    tmp_path: Path, kind: str, component: str, expected: str, count: int
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_LISTINGS"] = json.dumps({kind: [{"version": "9.8.7"}]})
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert f"Pinned {component} version {expected} is unavailable. Available versions:" in (
+        result.stdout.splitlines()
+    )
+    assert "9.8.7" in result.stdout.splitlines()
+    assert "site deployment validates" not in result.stdout
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+        ["connectedmachine", "extension"],
+    ][:count]
 
 
 @pytest.mark.parametrize(
