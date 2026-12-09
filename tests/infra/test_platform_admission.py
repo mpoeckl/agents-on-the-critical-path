@@ -245,7 +245,7 @@ def test_third_party_charts_and_images_are_digest_pinned_in_bom(
     image_count = 0
     for release in by_kind(cloud, "HelmRelease"):
         for renderer in release["spec"].get("postRenderers", []):
-            for image in renderer["kustomize"]["images"]:
+            for image in renderer["kustomize"].get("images", []):
                 image_count += 1
                 assert image["newName"].startswith("${SITE_REGISTRY}/thirdparty/")
                 assert re.fullmatch(r"sha256:[0-9a-f]{64}", image["digest"])
