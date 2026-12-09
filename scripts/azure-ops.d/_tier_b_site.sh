@@ -339,7 +339,9 @@ tier_b_site_cluster_extension_versions() {
           | select(((.releaseTrain // "") | ascii_downcase) == "stable")
           | (.versions // [])[])]
       | .[] | strings
-    ' <<<"$response" 2>/dev/null | grep -E '^[0-9A-Za-z.+-]{1,40}$' | sort -uV)" || versions=""
+    ' <<<"$response" 2>/dev/null |
+      grep -E '^[0-9A-Za-z.+-]{1,40}$' |
+      grep -E '^[0-9]+(\.[0-9]+)+([+-][0-9A-Za-z.-]+)?$' | sort -uV)" || versions=""
     if [ -n "$versions" ]; then
       printf '%s\n' "$versions"
       return 0
