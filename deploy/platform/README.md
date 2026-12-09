@@ -240,8 +240,12 @@ describes.
 
 Each release waits up to ten minutes for its resources (`timeout`) and retries a
 failed install or upgrade three times (`remediation.retries`); Flux removes a
-failed install and rolls back a failed upgrade before each new attempt and after
-the last one. Without retries, a release whose components start too slowly once,
+failed install and rolls back a failed upgrade before each new attempt. With
+positive retries, Flux also rolls back the last failed upgrade, but does not
+remove the last failed install unless `install.remediation.remediateLastFailure`
+is set to `true`, as the
+[Flux remediation documentation](https://fluxcd.io/flux/components/helm/helmreleases/#install-remediation)
+describes. Without retries, a release whose components start too slowly once,
 for example while an edge site pulls their images or while a release that it
 depends on restarts, stays failed until its specification changes, and every
 Kustomization that checks its health stops with it.

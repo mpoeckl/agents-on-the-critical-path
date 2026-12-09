@@ -80,13 +80,13 @@ EXPECTED_IMAGES = {
     ),
 }
 EXPECTED_CLOUD_RENDER_DIGESTS = {
-    "infrastructure": (57, "20693eeeb48fa1ef35eabc8c6b223786a0174df4157c2447c0ee29d5f52312a0"),
+    "infrastructure": (57, "9cabd895786fc48a3e49991571f7306092b53f81efc4d6239b56c74eebdc08bf"),
     "policies": (79, "feaac9764f268dac924b9bb321734be15750b1cded59550dc401efed81172650"),
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (3, "63d4863e38a45a1eb8cab88f4b10f41bcdeb5cac15ac9530953de7c9771f02fd"),
 }
 EXPECTED_AZURE_LOCAL_RENDER_DIGESTS = {
-    "infrastructure": (44, "a3f83f52ff10affd6309d6803b51091bc550413eca36b884a363204a428def48"),
+    "infrastructure": (44, "3e032824d1d121e2cdfaa148da2a1827d08d38fc182461c01c67637390974f1b"),
     "policies": (60, "29c56529df50b214982cb50418ee4ce944b3675b6eac2b375af7bd37af57b115"),
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (2, "81d99e68664e465a2899ca43c40be0970f8203e26e60135a3f78253cd1448bc2"),
@@ -851,6 +851,29 @@ def test_helm_releases_sit_next_to_their_chart_sources(
         "istio-ingress",
         "kyverno",
     }
+
+
+@pytest.mark.parametrize("site", ["cloud", "azure-local"])
+def test_every_helm_release_preserves_retry_and_crd_settings(kustomize: str, site: str) -> None:
+    """Rendered sites preserve the platform README's timeouts, retries and CRD policies."""
+    resources = [
+        resource
+        for path in ("infrastructure", "policies", "egress/direct", "egress/proxy")
+        for resource in render(kustomize, PLATFORM / "sites" / site / path)
+    ]
+    releases = by_kind(resources, "HelmRelease")
+    assert releases
+    crd_releases = {"cert-manager", "kyverno", "gateway-api-crds", "istio-base"}
+    assert crd_releases <= {release["metadata"]["name"] for release in releases}
+    for release in releases:
+        name = release["metadata"]["name"]
+        spec = release["spec"]
+        assert spec["timeout"] == "10m", name
+        assert spec["install"]["remediation"]["retries"] == 3, name
+        assert spec["upgrade"]["remediation"]["retries"] == 3, name
+        if name in crd_releases:
+            assert spec["install"]["crds"] == "Create", name
+            assert spec["upgrade"]["crds"] == "CreateReplace", name
 
 
 @pytest.mark.parametrize("site", ["cloud", "azure_local"])
