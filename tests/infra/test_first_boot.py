@@ -396,7 +396,7 @@ def test_generated_registry_credential_is_staged_without_line_ending(
         encoding="utf-8",
     )
     az.chmod(0o755)
-    password = "fixture-registry-password"
+    password = os.urandom(24).hex()
     command = (
         "source scripts/azure-ops.d/tier-b-site-up.sh >/dev/null 2>&1 || true; "
         "set +e +u; "
@@ -404,8 +404,8 @@ def test_generated_registry_credential_is_staged_without_line_ending(
         "TIER_B_SITE_REGISTRY_LOGIN_SERVER=registry.azurecr.io; "
         "TIER_B_SITE_TOKEN=site-pull; tier_b_site_credentials"
     )
-    result = subprocess.run(
-        ["bash", "-c", command],
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", "-c", command],
         cwd=ROOT,
         env=env | {"CREDENTIAL_DIR": str(credentials), "RESPONSE": password + line_ending},
         capture_output=True,
