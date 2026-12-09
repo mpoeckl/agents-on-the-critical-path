@@ -429,18 +429,51 @@ tier_b_site_report_flux_objects() {
 }
 
 # Prints tab-separated rows from a kubectl JSON list, by the first argument: pods that are not
-# ready, Flux objects that are not ready, or the latest warning events. Prints nothing for input
-# that is not such a list.
+# ready, Flux objects that are not ready, or the latest warning events. Masks diagnostic
+# messages as in scripts/azure-ops.d/_site-node-flux.sh and prints nothing for other input.
 tier_b_site_cluster_rows() {
   python3 -c '
 import json
 import re
 import sys
 
+# Diagnostic masking matches scripts/azure-ops.d/_site-node-flux.sh.
+MASKS = [
+    (re.compile(r"eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}"), "<token>"),
+    (re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"), "<id>"),
+    (re.compile(r"([0-9]{1,3}\.){3}[0-9]{1,3}"), "<ip>"),
+    (re.compile(r"[A-Za-z0-9+/=_-]{48,}"), "<data>"),
+]
+
+
+def mask(text):
+    text = " ".join(str(text).split())
+    for pattern, replacement in MASKS[:-1]:
+        text = pattern.sub(replacement, text)
+    return MASKS[-1][0].sub(mask_data, text)
+
+
+def mask_data(match):
+    value = match.group()
+    if re.fullmatch(
+        r"[A-Za-z]+/[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?/"
+        r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?", value
+    ) and not any(MASKS[-1][0].search(part) for part in value.split("/")):
+        return value
+    return "<data>"
+
 
 def clean(value, limit=300):
     text = re.sub(r"[\t\r\n|`]", " ", str(value))
     return re.sub(r" {2,}", " ", text).strip()[:limit] or "-"
+
+
+def reason(value):
+    if value is None or value == "":
+        return "-"
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", value):
+        return value
+    return "withheld"
 
 
 def moment(event):
@@ -452,6 +485,8 @@ mode = sys.argv[1]
 try:
     items = json.load(sys.stdin).get("items") or []
 except (ValueError, AttributeError):
+    sys.exit(0)
+if not isinstance(items, list):
     sys.exit(0)
 items = [item for item in items if isinstance(item, dict)]
 rows = []
@@ -466,45 +501,56 @@ if mode == "pods":
         reasons, messages = [], []
         for item in (status.get("initContainerStatuses") or []) + containers:
             state = item.get("state") or {}
-            detail = state.get("waiting") or state.get("terminated") or {}
-            if detail.get("reason") and detail.get("reason") != "Completed":
+            waiting = state.get("waiting") or {}
+            terminated = state.get("terminated") or {}
+            detail = waiting or terminated
+            if detail and (terminated or detail.get("reason") != "Completed"):
                 last = (item.get("lastState") or {}).get("terminated") or {}
                 suffix = ""
-                if item.get("restartCount"):
+                if terminated:
+                    suffix = " (exit {}, restarts {})".format(
+                        terminated.get("exitCode", "-"), item.get("restartCount", 0))
+                    if last:
+                        suffix = suffix[:-1] + ", last reason {})".format(
+                            reason(last.get("reason")))
+                elif item.get("restartCount"):
                     suffix = " (restarts {}, last exit {} {})".format(
                         item.get("restartCount"), last.get("exitCode", "-"),
-                        last.get("reason") or "-")
-                reasons.append("{}: {}{}".format(item.get("name") or "-", detail["reason"], suffix))
-            if detail.get("message"):
-                messages.append(detail["message"])
+                        reason(last.get("reason")))
+                reasons.append("{}: {}{}".format(
+                    item.get("name") or "-", reason(detail.get("reason")), suffix))
+            if waiting.get("message"):
+                messages.append(mask(waiting["message"]))
         for condition in status.get("conditions") or []:
             if condition.get("status") != "True" and condition.get("message"):
-                messages.append(condition["message"])
+                messages.append(mask(condition["message"]))
         rows.append(["{}/{}".format(metadata.get("namespace") or "-", metadata.get("name") or "-"),
-                     phase, "; ".join(reasons) or status.get("reason") or "-",
-                     "; ".join(messages) or status.get("message") or "-"])
+                     phase, "; ".join(reasons) or reason(status.get("reason")),
+                     "; ".join(messages) or mask(status.get("message") or "-")])
 elif mode == "flux":
     for item in items:
         metadata = item.get("metadata") or {}
         if (item.get("spec") or {}).get("suspend"):
             continue
         conditions = (item.get("status") or {}).get("conditions") or []
+        if not isinstance(conditions, list):
+            conditions = []
         ready = next((condition for condition in conditions
-                      if condition.get("type") == "Ready"), {})
+                      if isinstance(condition, dict) and condition.get("type") == "Ready"), {})
         if ready.get("status") == "True":
             continue
         rows.append(["{} {}/{}".format(item.get("kind") or "-", metadata.get("namespace") or "-",
                                        metadata.get("name") or "-"),
-                     "{} {}".format(ready.get("status") or "Unknown", ready.get("reason") or "-"),
-                     ready.get("message") or "-"])
+                     "{} {}".format(ready.get("status") or "Unknown", reason(ready.get("reason"))),
+                     mask(ready.get("message") or "-")])
 elif mode == "events":
     for event in sorted(items, key=moment)[-20:]:
         target = event.get("involvedObject") or event.get("regarding") or {}
         rows.append([moment(event), "{} {}/{}".format(target.get("kind") or "-",
                                                       target.get("namespace") or "-",
                                                       target.get("name") or "-"),
-                     event.get("reason") or "-", event.get("count") or 1,
-                     event.get("message") or event.get("note") or "-"])
+                     reason(event.get("reason")), event.get("count") or 1,
+                     mask(event.get("message") or event.get("note") or "-")])
 for row in rows[:25]:
     print("\t".join(clean(value) for value in row))
 ' "$1"

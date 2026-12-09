@@ -22,6 +22,8 @@ main() {
   tier_b_site_install_extensions || return 1
   CP_RUN_ID="$1"
   TIER_B_SITE_STACK="$(tier_b_site_stack_name "$CP_RUN_ID")"
+  # Used by the sourced cluster connectivity and diagnostics helpers.
+  # shellcheck disable=SC2034
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$CP_RUN_ID")"
   local state
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1

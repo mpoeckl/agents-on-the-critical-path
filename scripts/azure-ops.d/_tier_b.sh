@@ -353,16 +353,51 @@ tier_b_cleanup_targets() {
 # compliant, from the JSON of az k8s-configuration flux list or show: configuration, object,
 # compliance state and the Ready condition with any other failing condition. A configuration
 # error message is a row of its own. Prints nothing for input that is not such JSON.
+# Prints non-compliant Flux rows with diagnostic messages masked as in
+# scripts/azure-ops.d/_site-node-flux.sh.
 tier_b_flux_object_rows() {
   python3 -c '
 import json
 import re
 import sys
 
+# Diagnostic masking matches scripts/azure-ops.d/_site-node-flux.sh.
+MASKS = [
+    (re.compile(r"eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}"), "<token>"),
+    (re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"), "<id>"),
+    (re.compile(r"([0-9]{1,3}\.){3}[0-9]{1,3}"), "<ip>"),
+    (re.compile(r"[A-Za-z0-9+/=_-]{48,}"), "<data>"),
+]
+
+
+def mask(text):
+    text = " ".join(str(text).split())
+    for pattern, replacement in MASKS[:-1]:
+        text = pattern.sub(replacement, text)
+    return MASKS[-1][0].sub(mask_data, text)
+
+
+def mask_data(match):
+    value = match.group()
+    if re.fullmatch(
+        r"[A-Za-z]+/[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?/"
+        r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?", value
+    ) and not any(MASKS[-1][0].search(part) for part in value.split("/")):
+        return value
+    return "<data>"
+
 
 def clean(value, limit=400):
     text = re.sub(r"[\t\r\n|`]", " ", str(value))
     return re.sub(r" {2,}", " ", text).strip()[:limit] or "-"
+
+
+def reason(value):
+    if value is None or value == "":
+        return "-"
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", value):
+        return value
+    return "withheld"
 
 
 try:
@@ -380,7 +415,7 @@ for configuration in configurations:
     name = configuration.get("name") or "-"
     if configuration.get("errorMessage"):
         rows.append([name, "configuration", configuration.get("complianceState") or "unknown",
-                     configuration["errorMessage"]])
+                     mask(configuration["errorMessage"])])
     for status in configuration.get("statuses") or []:
         if not isinstance(status, dict) or status.get("complianceState") == "Compliant":
             continue
@@ -389,7 +424,7 @@ for configuration in configurations:
         conditions.sort(key=lambda item: item.get("type") != "Ready")
         text = "; ".join(
             "{} {} {}: {}".format(item.get("type") or "-", item.get("status") or "-",
-                                  item.get("reason") or "-", item.get("message") or "")
+                                  reason(item.get("reason")), mask(item.get("message") or ""))
             for item in conditions
             if item.get("type") == "Ready" or item.get("status") == "False"
             or (item.get("type") == "Stalled" and item.get("status") == "True"))

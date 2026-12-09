@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -54,6 +55,7 @@ def _environment(
     vault_template_deployment: bool = True,
     activity: list[dict[str, Any]] | None = None,
     policy_assignments: list[dict[str, Any]] | None = None,
+    flux_configurations: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     az = tmp_path / "az"
     az.write_text(
@@ -252,6 +254,8 @@ elif args[:3] == ["monitor", "activity-log", "list"]:
     print(os.environ["AZ_ACTIVITY"])
 elif args[:3] == ["policy", "assignment", "list"]:
     print(os.environ["AZ_POLICY_ASSIGNMENTS"])
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    print(os.environ["AZ_FLUX_CONFIGURATIONS"])
 elif args[:3] == ["storage", "account", "show"]:
     print(os.environ.get("AZ_STORAGE_ACCOUNT", "{}"))
 else:
@@ -319,6 +323,7 @@ else:
         "AZ_VM_SIZE": "Standard_E32s_v6",
         "AZ_ACTIVITY": json.dumps(activity or []),
         "AZ_POLICY_ASSIGNMENTS": json.dumps(policy_assignments or []),
+        "AZ_FLUX_CONFIGURATIONS": json.dumps(flux_configurations or []),
         "AZ_DELETE_FAIL_ID": "",
         "AZ_DELETE_FAIL_ERROR": "ERROR: (Conflict) deletion refused with diagnostic-canary",
         "AZ_RUN": RUN,
@@ -344,6 +349,55 @@ def _run(command: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _flux_object_rows(payload: str) -> list[list[str]]:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; tier_b_flux_object_rows',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_tier_b.sh"),
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+        input=payload,
+        timeout=30,
+    )
+    return [line.split("\t") for line in result.stdout.splitlines()]
+
+
+def _formatter_source(path: Path, function: str | None = None) -> str:
+    source = path.read_text(encoding="utf-8")
+    if function:
+        source = source.partition(f"{function}() {{")[2]
+    match = re.search(r"python3 -c '\n(.*?)\n'", source, re.DOTALL)
+    assert match is not None
+    return match.group(1)
+
+
+def _mask_definitions(source: str) -> tuple[list[tuple[str, str]], ast.FunctionDef]:
+    module = ast.parse(source)
+    masks = next(
+        statement.value
+        for statement in module.body
+        if isinstance(statement, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "MASKS" for target in statement.targets
+        )
+    )
+    signature = [
+        (ast.literal_eval(entry.elts[0].args[0]), ast.literal_eval(entry.elts[1]))
+        for entry in masks.elts
+    ]
+    mask_data = next(
+        statement
+        for statement in module.body
+        if isinstance(statement, ast.FunctionDef) and statement.name == "mask_data"
+    )
+    return signature, mask_data
+
+
 def _calls(env: dict[str, str]) -> list[list[str]]:
     path = Path(env["AZ_LOG"])
     if not path.exists():
@@ -358,6 +412,20 @@ def _has_mutation(calls: list[list[str]]) -> bool:
         or call[:2] == ["resource", "delete"]
         or (call[:2] == ["rest", "--method"] and any(method in call for method in ("put", "patch")))
         for call in calls
+    )
+
+
+def test_flux_formatter_masks_match_site_node_flux() -> None:
+    formatter_sources = [
+        _formatter_source(ROOT / "scripts/azure-ops.d/_tier_b.sh", "tier_b_flux_object_rows"),
+        _formatter_source(ROOT / "scripts/azure-ops.d/_tier_b_site.sh", "tier_b_site_cluster_rows"),
+        _formatter_source(ROOT / "scripts/azure-ops.d/_site-node-flux.sh"),
+    ]
+    definitions = [_mask_definitions(source) for source in formatter_sources]
+
+    assert definitions[0][0] == definitions[1][0] == definitions[2][0]
+    assert all(
+        ast.dump(mask_data) == ast.dump(definitions[2][1]) for _, mask_data in definitions[:2]
     )
 
 
@@ -716,6 +784,231 @@ def test_tier_b_status_limits_output_and_reports_summary(
     calls = _calls(env)
     assert sum(call[:2] == ["resource", "show"] for call in calls) >= 4
     assert any(call[:2] == ["vm", "run-command"] for call in calls)
+
+
+def test_tier_b_flux_object_rows_reports_only_noncompliant_objects() -> None:
+    configurations = [
+        {
+            "name": "platform",
+            "statuses": [
+                {
+                    "kind": "Kustomization",
+                    "namespace": "flux-system",
+                    "name": "ready-app",
+                    "complianceState": "Compliant",
+                },
+                {
+                    "kind": "Kustomization",
+                    "namespace": "flux-system",
+                    "name": "broken-app",
+                    "complianceState": "NonCompliant",
+                    "statusConditions": [
+                        {
+                            "type": "Healthy",
+                            "status": "False",
+                            "reason": "DependencyNotReady",
+                            "message": "dependency has not reconciled",
+                        },
+                        {
+                            "type": "Ready",
+                            "status": "False",
+                            "reason": "BuildFailed",
+                            "message": "unable to build source",
+                        },
+                        {
+                            "type": "Reconciling",
+                            "status": "True",
+                            "reason": "Progressing",
+                            "message": "not a failure",
+                        },
+                    ],
+                },
+                {
+                    "kind": "HelmRelease",
+                    "namespace": "apps",
+                    "name": "broken-chart",
+                    "complianceState": "NonCompliant",
+                    "statusConditions": [
+                        {
+                            "type": "Ready",
+                            "status": "True",
+                            "reason": "ReconciliationSucceeded",
+                            "message": "release is ready",
+                        }
+                    ],
+                    "helmReleaseProperties": {"failureCount": 2},
+                },
+            ],
+        }
+    ]
+
+    assert _flux_object_rows(json.dumps(configurations)) == [
+        [
+            "platform",
+            "Kustomization flux-system/broken-app",
+            "NonCompliant",
+            "Ready False BuildFailed: unable to build source; "
+            "Healthy False DependencyNotReady: dependency has not reconciled",
+        ],
+        [
+            "platform",
+            "HelmRelease apps/broken-chart",
+            "NonCompliant",
+            "Ready True ReconciliationSucceeded: release is ready (Helm failures: 2)",
+        ],
+    ]
+
+
+def test_tier_b_flux_object_rows_reports_configuration_errors() -> None:
+    configurations = [
+        {
+            "name": "platform",
+            "complianceState": "Failed",
+            "errorMessage": "configuration could not be retrieved",
+        }
+    ]
+
+    assert _flux_object_rows(json.dumps(configurations)) == [
+        ["platform", "configuration", "Failed", "configuration could not be retrieved"]
+    ]
+
+
+def test_tier_b_flux_object_rows_sanitises_and_limits_each_value() -> None:
+    long_value = "x" * 450
+    long_message = "diagnostic phrase " * 30
+    configuration = {
+        "name": long_value,
+        "statuses": [
+            {
+                "kind": long_value,
+                "namespace": long_value,
+                "name": long_value,
+                "complianceState": long_value,
+                "statusConditions": [
+                    {
+                        "type": "Ready",
+                        "status": "False",
+                        "reason": "Failed",
+                        "message": "one|two\tthree`four\nfive " + long_message,
+                    }
+                ],
+            }
+        ],
+    }
+
+    rows = _flux_object_rows(json.dumps([configuration]))
+    assert len(rows) == 1
+    assert [len(value) for value in rows[0]] == [400, 400, 400, 400]
+    assert all(not any(char in value for char in "|`\r\n") for value in rows[0])
+    assert "one two three four five" in rows[0][3]
+
+
+@pytest.mark.parametrize("payload", ["not JSON", "[]"])
+def test_tier_b_flux_object_rows_ignores_invalid_or_empty_input(payload: str) -> None:
+    assert _flux_object_rows(payload) == []
+
+
+def test_tier_b_flux_object_rows_accepts_one_configuration_object() -> None:
+    configuration = {
+        "name": "platform",
+        "statuses": [
+            {
+                "kind": "Kustomization",
+                "namespace": "flux-system",
+                "name": "apps",
+                "complianceState": "NonCompliant",
+            }
+        ],
+    }
+
+    assert _flux_object_rows(json.dumps(configuration)) == [
+        ["platform", "Kustomization flux-system/apps", "NonCompliant", "-"]
+    ]
+
+
+def test_tier_b_flux_object_rows_limits_output_to_twenty_objects() -> None:
+    configuration = {
+        "name": "platform",
+        "statuses": [
+            {
+                "kind": "Kustomization",
+                "namespace": "apps",
+                "name": str(index),
+                "complianceState": "NonCompliant",
+            }
+            for index in range(25)
+        ],
+    }
+
+    rows = _flux_object_rows(json.dumps([configuration]))
+    assert len(rows) == 20
+    assert rows[0][1] == "Kustomization apps/0"
+    assert rows[-1][1] == "Kustomization apps/19"
+
+
+@pytest.mark.parametrize(
+    ("compliance_state", "has_object_table"),
+    [("Compliant", False), ("NonCompliant", True)],
+)
+def test_tier_b_status_prints_flux_object_table_only_for_noncompliant_objects(
+    tmp_path: Path, compliance_state: str, has_object_table: bool
+) -> None:
+    object_path = "Kustomization/" + "n" * 25 + "/" + "a" * 25
+    encoded_value = "A" * 48
+    token = "eyJ" + "A" * 8 + ".payload"
+    identifier = "11111111-2222-4333-8444-555555555555"
+    address = "192.0.2.7"
+    diagnostic_message = (
+        f"reconcile failed for {object_path} with {token}, {identifier}, {address}, "
+        f"and {encoded_value}"
+    )
+    env = _environment(
+        tmp_path,
+        stack_state="Succeeded",
+        flux_configurations=[
+            {
+                "name": "platform",
+                "complianceState": compliance_state,
+                "statuses": [
+                    {
+                        "kind": "Kustomization",
+                        "namespace": "flux-system",
+                        "name": "apps",
+                        "complianceState": compliance_state,
+                        "statusConditions": [
+                            {
+                                "type": "Ready",
+                                "status": "False",
+                                "reason": "BuildFailed",
+                                "message": diagnostic_message,
+                            },
+                            {
+                                "type": "Healthy",
+                                "status": "False",
+                                "reason": "unsafe reason",
+                                "message": diagnostic_message,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    )
+
+    result = _run(f"tier-b-status {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("Object not compliant" in result.stdout) is has_object_table
+    if has_object_table:
+        assert "Kustomization flux-system/apps" in result.stdout
+        assert "BuildFailed" in result.stdout
+        assert "Healthy False withheld:" in result.stdout
+        assert object_path in result.stdout
+        for value in (token, identifier, address, encoded_value):
+            assert value not in result.stdout
+        for replacement in ("<token>", "<id>", "<ip>", "<data>"):
+            assert replacement in result.stdout
+    else:
+        assert "Kustomization flux-system/apps" not in result.stdout
 
 
 def test_tier_b_status_logs_only_error_categories(tmp_path: Path) -> None:
