@@ -537,8 +537,9 @@ cluster:
     validatedIn:
       - tier-a
   - name: Azure Policy extension (microsoft.policyinsights)
-    # 1.21.0 (November 2026) states Kubernetes 1.30 or later. The Tier B cluster refused 1.17.1 on a
-    # re-apply as not supported for Kubernetes 1.33.5 on AKS on Azure Local.
+    # 1.21.0 (November 2026) states Kubernetes 1.30 or later. The extension service refused 1.17.1
+    # and 1.21.0 for the Tier B cluster (AKS on Azure Local, Kubernetes 1.33.5), which therefore
+    # omits the extension.
     version: 1.21.0
     source: https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions-release
     supportEnd: unknown

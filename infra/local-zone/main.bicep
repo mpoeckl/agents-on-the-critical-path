@@ -38,7 +38,7 @@ param logAnalyticsWorkspaceId string
 param dataCollectionEndpointId string = ''
 @description('Pinned Flux extension version.')
 param fluxExtensionVersion string
-@description('Pinned Azure Policy extension version.')
+@description('Pinned Azure Policy extension version; empty omits the extension and the approved-registry assignment on a cluster for which the extension service supports no version.')
 param policyExtensionVersion string
 @description('Pinned Azure Monitor extension version; empty follows the stable release train until a site reports the version to pin.')
 param monitorExtensionVersion string
@@ -129,7 +129,8 @@ module fluxConfigurations './modules/flux-configurations.bicep' = {
   }
 }
 
-module approvedRegistries './modules/approved-registries.bicep' = {
+// The assignment is enforced in the cluster by the Azure Policy extension, so it is created with it.
+module approvedRegistries './modules/approved-registries.bicep' = if (!empty(policyExtensionVersion)) {
   name: 'localZoneApprovedRegistries'
   params: {
     clusterResourceId: site.clusterResourceId

@@ -6,7 +6,7 @@ param clusterResourceId string
 param logAnalyticsWorkspaceId string
 @description('Pinned Flux extension version.')
 param fluxExtensionVersion string
-@description('Pinned Azure Policy extension version.')
+@description('Pinned Azure Policy extension version; empty omits the extension on a cluster for which the extension service supports no version.')
 param policyExtensionVersion string
 @description('Pinned Azure Monitor extension version; empty follows the stable release train with minor upgrades until a site reports the version to pin.')
 param monitorExtensionVersion string
@@ -40,7 +40,7 @@ resource flux 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
   }
 }
 
-resource policy 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
+resource policy 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = if (!empty(policyExtensionVersion)) {
   scope: connectedCluster
   name: 'azurepolicy'
   identity: {
@@ -83,8 +83,4 @@ resource monitor 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = {
   }
 }
 
-output names array = [
-  flux.name
-  policy.name
-  monitor.name
-]
+output names array = concat([flux.name], empty(policyExtensionVersion) ? [] : ['azurepolicy'], [monitor.name])

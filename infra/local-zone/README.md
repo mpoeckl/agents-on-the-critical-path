@@ -72,7 +72,7 @@ whose default is `kube-system`, `gatekeeper-system`, `azure-arc`,
 | `containerLogNamespaces` | Namespaces whose `ContainerLogV2` records are collected. An empty list collects no container logs. |
 | `logAnalyticsWorkspaceId` | Resource ID of the Log Analytics workspace. |
 | `dataCollectionEndpointId` | Optional resource ID of the data collection endpoint used by the cluster monitoring agent to retrieve its configuration over private link. Defaults to empty for Azure Local sites. |
-| `fluxExtensionVersion`, `policyExtensionVersion`, `monitorExtensionVersion` | Pinned extension versions from the bill of materials. Minor auto-upgrade is disabled. The Azure Policy extension needs a version that supports the cluster's Kubernetes version; AKS on Azure Local with Kubernetes 1.33 refused 1.17.1 on a re-apply. An empty `monitorExtensionVersion` lets the Azure Monitor extension follow the stable release train with minor upgrades until a site reports the published version to pin with `/azure extension-versions <run>`. |
+| `fluxExtensionVersion`, `policyExtensionVersion`, `monitorExtensionVersion` | Pinned extension versions from the bill of materials. Minor auto-upgrade is disabled. The Azure Policy extension needs a version that the extension service supports for the cluster's distribution and Kubernetes version. An empty `policyExtensionVersion` omits the extension and the approved-registry assignment, which the extension enforces; use it only where the service supports no version, as for the Tier B test cluster, and keep the admission policies of the platform source, which still verify image signatures and the registry of every unit image. An empty `monitorExtensionVersion` lets the Azure Monitor extension follow the stable release train with minor upgrades until a site reports the published version to pin with `/azure extension-versions <run>`. |
 | `tags` | Tags passed to resources that support tags. |
 | `policyExcludedNamespaces` | Optional exclusions for the approved-registry assignment. |
 
@@ -150,7 +150,8 @@ The cluster-scoped assignment uses the built-in Azure Policy definition
 (`febd0533-8e55-448f-b837-bd0e06f16469`). Its effect is `Deny`, and its
 allowed image pattern is `^<escaped site.registry>/.+$`, with dots escaped so
 that only the literal registry hostname matches. The excluded namespaces are
-the module parameter described above.
+the module parameter described above. A site that omits the Azure Policy
+extension omits this assignment too.
 
 The Container Insights data collection rule sends cluster events, pod, node
 and persistent-volume inventory, and `InsightsMetrics` to the supplied
