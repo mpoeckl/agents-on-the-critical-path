@@ -874,13 +874,6 @@ azureLocal:
     owner: Azure
     validatedIn:
       - tier-b
-  - name: avm/res/hybrid-container-service/provisioned-cluster-instance
-    version: 0.2.1
-    source: br/public:avm/res/hybrid-container-service/provisioned-cluster-instance:0.2.1
-    supportEnd: unknown
-    owner: Azure
-    validatedIn:
-      - tier-b
   - name: avm/res/azure-stack-hci/network-interface
     version: 0.2.0
     source: br/public:avm/res/azure-stack-hci/network-interface:0.2.0

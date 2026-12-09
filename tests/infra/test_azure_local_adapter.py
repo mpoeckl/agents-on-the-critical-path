@@ -118,11 +118,25 @@ def test_network_and_cluster(template: dict[str, Any]) -> None:
     }
     assert network["ipPools"][1]["start"] == "[parameters('ipPoolStart')]"
     assert network["ipPools"][1]["end"] == "[parameters('ipPoolEnd')]"
-    cluster = _module_params(template, "cluster")
-    assert cluster["aadProfile"]["enableAzureRBAC"] is True
+    connected = template["resources"]["connectedCluster"]
+    assert "existing" not in connected
+    assert connected["kind"] == "ProvisionedCluster"
+    assert connected["identity"]["type"] == "SystemAssigned"
+    assert connected["properties"]["agentPublicKeyCertificate"] == ""
+    assert connected["properties"]["aadProfile"]["enableAzureRBAC"] is True
     expected_workload_identity = "[equals(parameters('identityMode'), 'workload-identity')]"
-    assert cluster["oidcIssuerProfile"]["enabled"] == expected_workload_identity
-    assert cluster["securityProfile"]["workloadIdentity"]["enabled"] == expected_workload_identity
+    assert connected["properties"]["oidcIssuerProfile"]["enabled"] == expected_workload_identity
+    assert (
+        connected["properties"]["securityProfile"]["workloadIdentity"]["enabled"]
+        == expected_workload_identity
+    )
+    instance = template["resources"]["cluster"]
+    assert instance["type"] == "Microsoft.HybridContainerService/provisionedClusterInstances"
+    assert instance["extendedLocation"] == {
+        "type": "CustomLocation",
+        "name": "[parameters('customLocationId')]",
+    }
+    cluster = instance["properties"]
     assert cluster["linuxProfile"]["ssh"]["publicKeys"][0]["keyData"] == (
         "[parameters('sshPublicKey')]"
     )

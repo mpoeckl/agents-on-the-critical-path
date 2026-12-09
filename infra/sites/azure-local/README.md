@@ -143,7 +143,6 @@ the linked module changelogs identify each version:
 | Module | Version and source |
 | --- | --- |
 | Logical network | [0.3.1](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/logical-network/0.3.1/avm/res/azure-stack-hci/logical-network/CHANGELOG.md) |
-| Provisioned cluster instance | [0.2.1](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-container-service/provisioned-cluster-instance/0.2.1/avm/res/hybrid-container-service/provisioned-cluster-instance/CHANGELOG.md); includes connected cluster 0.1.1 |
 | Network interface | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/azure-stack-hci/network-interface/0.2.0/avm/res/azure-stack-hci/network-interface/CHANGELOG.md) |
 | Arc machine extension | [0.2.0](https://github.com/Azure/bicep-registry-modules/blob/avm/res/hybrid-compute/machine/extension/0.2.0/avm/res/hybrid-compute/machine/extension/CHANGELOG.md) |
 
@@ -154,6 +153,11 @@ The SQL Server extension publisher `Microsoft.AzureData`, type
 The VM instance and Arc machine use raw resources for explicit control of the
 parent machine and the VM instance, including its secure password parameter
 and trusted-launch settings.
+The connected cluster and its provisioned cluster instance also use raw
+resources, as in the quickstart: the provisioned cluster instance module 0.2.1
+creates the SSH key in a deployment script and keeps it in a key vault, and its
+template fails validation on Azure without one, while this adapter takes the
+operator's SSH public key.
 The MetalLB extension also uses a raw resource to set
 `autoUpgradeMinorVersion` explicitly; the extension module derives that
 setting from its version parameter rather than exposing it.

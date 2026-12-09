@@ -174,19 +174,20 @@ var gpuPools = gpuNodeCount > 0 ? [
   }
 ] : []
 
-module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-instance:0.2.1' = {
-  name: 'azureLocalCluster'
-  params: {
-    name: 'aks-${namePrefix}'
-    location: location
-    customLocationResourceId: customLocationId
-    cloudProviderProfile: {
-      infraNetworkProfile: {
-        vnetSubnetIds: [
-          logicalNetwork.outputs.resourceId
-        ]
-      }
-    }
+// The connected cluster and its provisioned cluster instance are declared directly, as in the
+// AKS on Azure Local Bicep quickstart. The provisioned cluster instance module 0.2.1 creates the
+// SSH key in a deployment script and keeps it in a key vault, and its template fails validation
+// without one; this adapter takes the operator's SSH public key instead.
+resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' = {
+  name: 'aks-${namePrefix}'
+  location: location
+  tags: tags
+  kind: 'ProvisionedCluster'
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    agentPublicKeyCertificate: ''
     aadProfile: {
       adminGroupObjectIDs: adminGroupObjectIds
       enableAzureRBAC: true
@@ -198,6 +199,29 @@ module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-i
     securityProfile: {
       workloadIdentity: {
         enabled: identityMode == 'workload-identity'
+      }
+    }
+  }
+  dependsOn: [
+    sqlNetworkInterface
+  ]
+}
+
+// 2024-01-01 is the latest non-preview API version of provisioned cluster instances.
+#disable-next-line use-recent-api-versions
+resource cluster 'Microsoft.HybridContainerService/provisionedClusterInstances@2024-01-01' = {
+  scope: connectedCluster
+  name: 'default'
+  extendedLocation: {
+    type: 'CustomLocation'
+    name: customLocationId
+  }
+  properties: {
+    cloudProviderProfile: {
+      infraNetworkProfile: {
+        vnetSubnetIds: [
+          logicalNetwork.outputs.resourceId
+        ]
       }
     }
     linuxProfile: {
@@ -233,19 +257,7 @@ module cluster 'br/public:avm/res/hybrid-container-service/provisioned-cluster-i
       }
     }
     agentPoolProfiles: concat(pools, gpuPools)
-    connectClustersTags: tags
-    tags: tags
-    enableTelemetry: false
   }
-  dependsOn: [
-    sqlNetworkInterface
-  ]
-}
-
-// This existing resource is used only as a scope, so its API version makes no request.
-#disable-next-line use-recent-api-versions
-resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2024-01-01' existing = {
-  name: 'aks-${namePrefix}'
 }
 
 // The extension AVM does not expose an explicit autoUpgradeMinorVersion setting.
