@@ -121,6 +121,12 @@ The adapter runs in resumable stages:
    stack has succeeded, the cluster is connected, the SQL VM and its Arc
    machine are ready, and every Flux configuration is `Compliant`.
 
+Running the command again with another release version updates an existing
+site to that release: it applies the platform configuration of the requested
+release with the workload releases suspended, configures SQL Server again and
+then resumes the releases. A run with the deployed release continues where the
+previous run stopped.
+
 The VM retains the `cpadmin` login, mixed authentication, TCP port 1433, the
 inbound firewall rule limited to the logical network and pod range, and the
 new server certificate with its private key. The temporary PFX, its password

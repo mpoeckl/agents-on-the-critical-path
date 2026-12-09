@@ -63,6 +63,17 @@ with open(sys.argv[1], "w", encoding="utf-8") as target:
   fi
 }
 
+# Succeeds when the site stack deployed the requested release, compared as canonical JSON. A
+# stack whose release cannot be read counts as another release, so that the configuration is
+# applied again.
+tier_b_site_release_deployed() {
+  local deployed
+  deployed="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters.release.value -o json --only-show-errors 2>/dev/null)" || return 1
+  [ "$(jq -cS . <<<"$deployed" 2>/dev/null)" = "$(jq -cS . <<<"$CP_RELEASE_JSON" 2>/dev/null)" ] &&
+    [ -n "$(jq -c 'select(type == "object" and length > 0)' <<<"$deployed" 2>/dev/null)" ]
+}
+
 # Prints why the Flux configurations are not compliant yet, before a continuation or a failure.
 tier_b_site_report_flux_progress() {
   # shellcheck disable=SC2034
@@ -289,7 +300,7 @@ main() {
         releases_suspended=false
     fi
     if [ "$site_state" = succeeded ] && [ "$configured" = true ] &&
-      [ "$releases_suspended" = false ]; then
+      [ "$releases_suspended" = false ] && tier_b_site_release_deployed; then
       TIER_B_SITE_FAILED_STEP="wait for all Flux configurations"
       remaining="$(cp_remaining)"
       if (( remaining <= 1 )); then
@@ -459,6 +470,16 @@ main() {
     started="$SECONDS"
     tier_b_site_stage_secrets || return 1
     tier_b_site_record_step "Operator secrets" Renewed "$started"
+    # A run with another release version updates the configuration of the site to that release;
+    # the workload releases stay suspended until SQL Server is configured again.
+    if ! tier_b_site_release_deployed; then
+      TIER_B_SITE_FAILED_STEP="apply the platform configuration of the requested release"
+      started="$SECONDS"
+      tier_b_site_compile_parameters true true "$issuer" "$parameters" "$root" || return 1
+      tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
+      [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
+      tier_b_site_record_step "Platform configuration" Updated "$started"
+    fi
   fi
   tier_b_site_connect_cluster || return 1
 
