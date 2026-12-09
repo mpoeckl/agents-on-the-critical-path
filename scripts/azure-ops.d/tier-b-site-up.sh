@@ -36,10 +36,12 @@ tier_b_site_credentials() {
   token_password_file="$TIER_B_SITE_TEMP_DIR/registry-password"
   (umask 077; : >"$token_password_file")
   chmod 600 "$token_password_file"
+  # The command returns the generated passwords at the top level of its response, as
+  # /azure platform-up reads them; only password1 is regenerated.
   if ! az acr token credential generate --name "$TIER_B_SITE_TOKEN" --registry "$registry" \
-    --expiration-in-days 3 \
-    --resource-group "$RG_PLATFORM" --query "credentials.passwords[0].value" -o tsv \
-    --only-show-errors >"$token_password_file" 2>"$TIER_B_SITE_TEMP_DIR/acr-token.log"; then
+    --password1 --expiration-in-days 3 \
+    --resource-group "$RG_PLATFORM" --query "passwords[?name=='password1'].value | [0]" \
+    -o tsv --only-show-errors >"$token_password_file" 2>"$TIER_B_SITE_TEMP_DIR/acr-token.log"; then
     echo "Could not generate the registry pull credential."
     return 1
   fi
