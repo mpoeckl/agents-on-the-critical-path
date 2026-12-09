@@ -853,12 +853,14 @@ def test_helm_releases_sit_next_to_their_chart_sources(
     }
 
 
-@pytest.mark.parametrize("site", ["cloud", "azure_local"])
-def test_every_helm_release_preserves_retry_and_crd_settings(
-    site: str, request: pytest.FixtureRequest
-) -> None:
+@pytest.mark.parametrize("site", ["cloud", "azure-local"])
+def test_every_helm_release_preserves_retry_and_crd_settings(kustomize: str, site: str) -> None:
     """Rendered sites preserve the platform README's timeouts, retries and CRD policies."""
-    resources: list[dict[str, Any]] = request.getfixturevalue(site)
+    resources = [
+        resource
+        for path in ("infrastructure", "policies", "egress/direct", "egress/proxy")
+        for resource in render(kustomize, PLATFORM / "sites" / site / path)
+    ]
     releases = by_kind(resources, "HelmRelease")
     assert releases
     crd_releases = {"cert-manager", "kyverno", "gateway-api-crds", "istio-base"}
