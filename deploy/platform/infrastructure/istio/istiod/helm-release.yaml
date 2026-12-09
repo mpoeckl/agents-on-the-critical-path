@@ -31,6 +31,17 @@ spec:
           memory: 4Gi
   postRenderers:
     - kustomize:
+        patches:
+          # The chart attaches the pull secret to its service accounts only, which pods created
+          # before the secret existed never receive; the pod templates reference it directly.
+          - target:
+              kind: Deployment
+              name: istiod
+            patch: |
+              - op: add
+                path: /spec/template/spec/imagePullSecrets
+                value:
+                  - name: registry-pull
         images:
           - name: docker.io/istio/pilot
             newName: ${SITE_REGISTRY}/thirdparty/istio-pilot

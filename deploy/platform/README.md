@@ -151,7 +151,10 @@ platform namespaces `cert-manager`, `kyverno`, `istio-system` and
 ClusterIssuer. The cert-manager, Kyverno and Istio Helm releases reference the
 credential for their images, as the workloads do, so that no site depends on
 registry credentials configured on its nodes; AKS on Azure Local does not
-configure any. The Kyverno signature check also reads the signatures from the
+configure any. The cert-manager and istiod charts attach their pull secret value
+to service accounts only, which pods created before the secret existed never
+receive, so their releases also add the secret to the Deployment pod templates
+with a post-renderer patch. The Kyverno signature check also reads the signatures from the
 site registry with it. The cert-manager chart is pulled from the site's
 registry mirror and pinned by OCI digest; its controller, cainjector, webhook,
 startup API check and ACME solver images are also mirrored and digest-pinned.

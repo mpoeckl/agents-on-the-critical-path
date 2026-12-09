@@ -91,3 +91,15 @@ spec:
       runAsNonRoot: true
       seccompProfile:
         type: RuntimeDefault
+  postRenderers:
+    - kustomize:
+        patches:
+          # The chart attaches the pull secret to its service accounts only, which pods created
+          # before the secret existed never receive; the pod templates reference it directly.
+          - target:
+              kind: Deployment
+            patch: |
+              - op: add
+                path: /spec/template/spec/imagePullSecrets
+                value:
+                  - name: registry-pull
