@@ -692,7 +692,12 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert "net.exe start MSSQLSERVER '/mCP_SQL_CONFIG_BOOTSTRAP'" in source
     assert "Start-Process -FilePath $Instance.Binary" not in source
     assert "CP_SQL_CONFIG_BOOTSTRAP" in source
-    assert "LoginMode -Value 2" in source
+    assert re.search(
+        r"Get-ItemPropertyValue -LiteralPath \$Instance\.RegistryPath -Name LoginMode\s*`"
+        r"\s*-ErrorAction SilentlyContinue",
+        source,
+    )
+    assert "LoginMode -Value 2 -Type DWord" in source
     assert "ALTER SERVER ROLE [sysadmin] ADD MEMBER [cpadmin]" in source
     assert "Parameters.Add('@password'" in source
     assert "QUOTENAME(@password, '''')" in source
@@ -725,6 +730,18 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert "$script:CertificateThumbprint.ToLowerInvariant()" in source
     assert "Remove-Item -LiteralPath $old.PSPath -DeleteKey" in source
     assert "sql-config ${Name}: ${state}" in source
+    failure_lines = [
+        line for line in source.splitlines() if "Write-ConfigLine" in line and ": failed" in line
+    ]
+    assert len(failure_lines) == 3
+    assert all("$(Get-FailureDetail $_)" in line for line in failure_lines)
+    assert ".Message" not in source
+    assert not re.search(r"\$_(?:\.Exception)?\.ToString\s*\(", source)
+    assert not re.search(r"(?:Write-\w+|Out-\w+)\s+\$_(?:\s|$)", source)
+    assert not re.search(r"\[Console\]::(?:Out\.)?Write(?:Line)?\(\s*\$_\s*\)", source)
+    assert not re.search(
+        r'Write-ConfigLine\s+["\'][^"\n]*\$_', source.replace("$(Get-FailureDetail $_)", "")
+    )
     assert "******" not in source
 
 
@@ -748,6 +765,78 @@ def test_sql_vm_configuration_script_parses_with_powershell() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell is unavailable")
+def test_sql_failure_details_are_allowlisted_without_error_messages(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            "pwsh",
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            """
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+    $env:SQL_SCRIPT_PATH, [ref]$tokens, [ref]$errors)
+if ($errors.Count -gt 0) { exit 1 }
+$function = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-FailureDetail'
+}, $false)
+. ([scriptblock]::Create($function.Extent.Text))
+$actions = @(
+    { Write-Error -Message $env:FAILURE_MESSAGE -ErrorAction Stop },
+    { throw [System.InvalidOperationException]::new($env:FAILURE_MESSAGE) },
+    { [int]::Parse($env:FAILURE_MESSAGE) }
+)
+foreach ($action in $actions) {
+    try { & $action }
+    catch { Write-Output "sql-config login: failed 1 $(Get-FailureDetail $_)" }
+}
+""",
+        ],
+        env=os.environ
+        | {
+            "SQL_SCRIPT_PATH": str(ROOT / "infra/tier-b/sql/configure-sql.ps1"),
+            "FAILURE_MESSAGE": "FAKE_PROTECTED_SQL_PASSWORD",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    lines = result.stdout.splitlines()
+    assert len(lines) == 3
+    for line, exception_type in zip(
+        lines,
+        (
+            "Microsoft.PowerShell.Commands.WriteErrorException",
+            "System.InvalidOperationException",
+            "System.FormatException",
+        ),
+        strict=True,
+    ):
+        assert re.fullmatch(
+            r"sql-config login: failed 1 line [0-9]+ [A-Za-z0-9_.+]{1,120} [A-Za-z0-9_.-]{1,80}",
+            line,
+        )
+        assert line.split()[-2] == exception_type
+    assert "FAKE_PROTECTED_SQL_PASSWORD" not in result.stdout
+    work = _sql_run_command_workdir(tmp_path)
+    env = _sql_run_command_environment(tmp_path)
+    env["RUN_COMMAND_OUTPUT"] = result.stdout
+    filtered = _run_sql_command(env, work)
+    assert filtered.returncode == 0, filtered.stdout + filtered.stderr
+    assert filtered.stdout.splitlines() == [
+        *lines,
+        "SQL configuration run command: state=Succeeded code=0",
+    ]
 
 
 def test_tier_b_site_up_requires_a_succeeded_host_stack(tmp_path: Path) -> None:
@@ -2022,17 +2111,29 @@ if method == "put" and os.environ.get("RUN_COMMAND_START_FAIL") == "1":
 if method == "get" and "$expand=instanceView" in url:
     raise SystemExit(1)
 if method == "get":
+    counter = Path(os.environ["RUN_COMMAND_READ_COUNT"])
+    count = int(counter.read_text()) if counter.exists() else 0
+    counter.write_text(str(count + 1))
+    states = json.loads(os.environ.get("RUN_COMMAND_READ_STATES", '["Succeeded"]'))
+    state = states[min(count, len(states) - 1)]
+    if state == "error":
+        print('{"error":{"code":"ResourceNotFound",'
+              '"message":"FAKE_PROTECTED_SQL_PASSWORD"}}', file=sys.stderr)
+        raise SystemExit(1)
     print(json.dumps({"properties": {
         "provisioningState": "Succeeded",
         "instanceView": {
-            "executionState": "Succeeded",
+            "executionState": state,
             "exitCode": 0,
-            "output": "sql-config login: changed\\nnot-allowlisted output"
+            "output": os.environ.get(
+                "RUN_COMMAND_OUTPUT", "sql-config login: changed\\nnot-allowlisted output"
+            )
         }
     }}))
 """,
     )
     env["RUN_COMMAND_START_FAIL"] = "1" if fail_start else "0"
+    env["RUN_COMMAND_READ_COUNT"] = str(tmp_path / "read-count")
     env["CP_WAIT_INTERVAL"] = "1"
     return env
 
@@ -2041,7 +2142,7 @@ def _run_sql_command(env: dict[str, str], work: Path) -> subprocess.CompletedPro
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         "CP_RUN_ID=r1a2b3c; RG_SITE=rg-test; TIER_B_SITE_SUBSCRIPTION_ID=sub; "
-        "TIER_B_SITE_SQL_VM_NAME=sqlvm; CP_DEADLINE=$((SECONDS + 120)); "
+        "TIER_B_SITE_SQL_VM_NAME=sqlvm; CP_DEADLINE=$((SECONDS + ${TEST_COMMAND_SECONDS:-120})); "
         f"tier_b_site_run_sql_command westeurope sqlvm {work / 'configure.ps1'} "
         f"{work} 10.10.0.0/24 10.244.0.0/16"
     )
@@ -2052,6 +2153,7 @@ def _run_sql_command(env: dict[str, str], work: Path) -> subprocess.CompletedPro
         capture_output=True,
         text=True,
         check=False,
+        timeout=15,
     )
 
 
@@ -2104,6 +2206,121 @@ def test_sql_run_command_start_failure_reports_only_error_code(tmp_path: Path) -
         )
         == 0
     )
+
+
+def _assert_sql_run_command_removed(env: dict[str, str], work: Path) -> None:
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    methods = [call[call.index("--method") + 1] for call in calls]
+    assert methods[0] == "put"
+    assert methods[-1] == "delete"
+    assert methods.count("delete") == 1
+    assert calls[0][calls[0].index("--url") + 1] == calls[-1][calls[-1].index("--url") + 1]
+    assert not (work / "run-command.json").exists()
+    assert not (work / "run-command-response.json").exists()
+    assert not (work / "run-command-error.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("states", "read_window"),
+    [
+        (["error", "error", "Succeeded"], "10"),
+        (["error", "Running", "error", "Succeeded"], "2"),
+    ],
+    ids=["transient-errors", "successful-read-resets-window"],
+)
+def test_sql_run_command_recovers_from_failed_status_reads(
+    tmp_path: Path, states: list[str], read_window: str
+) -> None:
+    work = _sql_run_command_workdir(tmp_path)
+    env = _sql_run_command_environment(tmp_path)
+    env["RUN_COMMAND_READ_STATES"] = json.dumps(states)
+    env["TIER_B_SITE_RUN_COMMAND_READ_SECONDS"] = read_window
+    result = _run_sql_command(env, work)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [
+        "sql-config login: changed",
+        "SQL configuration run command: state=Succeeded code=0",
+    ]
+    assert result.stderr == ""
+    assert int(Path(env["RUN_COMMAND_READ_COUNT"]).read_text()) == len(states)
+    _assert_sql_run_command_removed(env, work)
+
+
+@pytest.mark.parametrize(
+    ("read_window", "budget", "minimum_reads"),
+    [("2", "120", 3), ("120", "3", 2)],
+    ids=["read-window-expires", "command-budget-expires"],
+)
+def test_sql_run_command_stops_failed_reads_and_prints_only_error_code(
+    tmp_path: Path, read_window: str, budget: str, minimum_reads: int
+) -> None:
+    work = _sql_run_command_workdir(tmp_path)
+    env = _sql_run_command_environment(tmp_path)
+    env["RUN_COMMAND_READ_STATES"] = '["error"]'
+    env["TIER_B_SITE_RUN_COMMAND_READ_SECONDS"] = read_window
+    env["TEST_COMMAND_SECONDS"] = budget
+    started = time.monotonic()
+    result = _run_sql_command(env, work)
+    elapsed = time.monotonic() - started
+    assert result.returncode != 0
+    assert result.stdout.splitlines() == [
+        "Run command read error code: ResourceNotFound",
+        "SQL configuration run command: state=unavailable code=unknown",
+        "SQL VM configuration did not succeed.",
+    ]
+    assert result.stderr == ""
+    assert "FAKE_PROTECTED_SQL_PASSWORD" not in result.stdout + result.stderr
+    assert "message" not in result.stdout + result.stderr
+    assert minimum_reads <= int(Path(env["RUN_COMMAND_READ_COUNT"]).read_text()) <= 4
+    assert 1 <= elapsed < 15
+    _assert_sql_run_command_removed(env, work)
+
+
+def test_sql_run_command_prints_only_allowlisted_results_and_failure_details(
+    tmp_path: Path,
+) -> None:
+    accepted = [
+        "sql-config login: changed",
+        "sql-config network: unchanged",
+        "sql-config firewall: failed 1",
+        "sql-config certificate: failed 2147024809 line 234 "
+        "System.ArgumentException Set-ItemProperty",
+        "sql-config check: passed",
+        "sql-config instance: failed 1 line 0 Namespace.Outer+Inner command_name.ps1",
+        f"sql-config login: failed 1 line 1 {'T' * 120} {'C' * 80}",
+    ]
+    rejected = [
+        "not-allowlisted output FAKE_PROTECTED_SQL_PASSWORD",
+        "sql-config unknown: failed 1",
+        "sql-config login: failed -1",
+        "sql-config login: failed 1 FAKE_PROTECTED_SQL_PASSWORD",
+        "sql-config login: failed 1 line 2 System.Argument Exception Set-ItemProperty",
+        "sql-config login: failed 1 line 2 System.ArgumentException Set ItemProperty",
+        "sql-config login: failed 1 line 2 System.ArgumentException Set-ItemProperty extra",
+        "sql-config login: failed 1 line 2 System.ArgumentException Set-ItemProperty: message",
+        "sql-config login: failed 1 line -2 System.ArgumentException Set-ItemProperty",
+        "sql-config login: failed 1 line 2 System.Bad-Type Set-ItemProperty",
+        "sql-config login: failed 1 line 2 System.Bad[Type] Set-ItemProperty",
+        "sql-config login: failed 1 line 2 System.ArgumentException path/command",
+        "sql-config login: failed 1 line 2 System.ArgumentException $command",
+        "sql-config login: failed 1 line 2 System.ArgumentException Méthod",
+        f"sql-config login: failed 1 line 2 {'T' * 121} command",
+        f"sql-config login: failed 1 line 2 System.ArgumentException {'C' * 81}",
+        "sql-config check: passed line 2 System.ArgumentException command",
+        " sql-config login: changed",
+        "sql-config login: changed ",
+    ]
+    work = _sql_run_command_workdir(tmp_path)
+    env = _sql_run_command_environment(tmp_path)
+    env["RUN_COMMAND_OUTPUT"] = "\r\n".join([*accepted, *rejected])
+    result = _run_sql_command(env, work)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [
+        *accepted,
+        "SQL configuration run command: state=Succeeded code=0",
+    ]
+    assert result.stderr == ""
+    _assert_sql_run_command_removed(env, work)
 
 
 @pytest.mark.parametrize("credential", ["", "None"])
