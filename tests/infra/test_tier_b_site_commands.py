@@ -1410,8 +1410,7 @@ def test_missing_cluster_extension_pin_stops_before_stack_creation(tmp_path: Pat
     assert expected in result.stdout.splitlines()
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert any(
-        call[:2] == ["rest", "--method"]
-        and "/extensionTypes/" in call[call.index("--url") + 1]
+        call[:2] == ["rest", "--method"] and "/extensionTypes/" in call[call.index("--url") + 1]
         for call in calls
     )
     assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
@@ -1434,18 +1433,16 @@ def test_site_up_checks_cluster_extension_versions_only_when_resuming_a_connecte
     listing_indexes = [
         index
         for index, call in enumerate(calls)
-        if call[:2] == ["rest", "--method"]
-        and "/extensionTypes/" in call[call.index("--url") + 1]
+        if call[:2] == ["rest", "--method"] and "/extensionTypes/" in call[call.index("--url") + 1]
     ]
     create_indexes = [
         index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
     ]
-    assert bool(listing_indexes) is expect_listing
+    assert len(create_indexes) == 1
+    before_create = [index for index in listing_indexes if index < create_indexes[0]]
+    assert bool(before_create) is expect_listing
     if expect_listing:
-        assert len(create_indexes) == 1
-        assert listing_indexes[0] < create_indexes[0]
-    else:
-        assert not create_indexes
+        assert before_create[0] < create_indexes[0]
 
 
 def test_pinned_extension_versions_use_documented_cli_commands(tmp_path: Path) -> None:
@@ -1712,7 +1709,9 @@ def test_failed_stack_report_sanitises_deduplicates_and_bounds_tables(
                     "message": (
                         "x" * 1300
                         if index == 0
-                        else "tab\tnewline\npipe|tick`" if index == 1 else f"message {index}"
+                        else "tab\tnewline\npipe|tick`"
+                        if index == 1
+                        else f"message {index}"
                     ),
                 }
                 for index in range(14)
@@ -1726,7 +1725,9 @@ def test_failed_stack_report_sanitises_deduplicates_and_bounds_tables(
                     "message": (
                         "y" * 1300
                         if index == 0
-                        else "tab\tnewline\npipe|tick`" if index == 1 else f"resource {index}"
+                        else "tab\tnewline\npipe|tick`"
+                        if index == 1
+                        else f"resource {index}"
                     ),
                 },
             }
@@ -1744,9 +1745,7 @@ def test_failed_stack_report_sanitises_deduplicates_and_bounds_tables(
     stack_section, resource_section = result.stdout.split("| Failed resource |", 1)
     stack_section = stack_section.split("| Stack error code |", 1)[1]
     stack_rows = [
-        line
-        for line in stack_section.splitlines()
-        if line.startswith("| ") and "---" not in line
+        line for line in stack_section.splitlines() if line.startswith("| ") and "---" not in line
     ]
     resource_rows = [
         line
@@ -1781,16 +1780,13 @@ def test_failure_report_lists_cluster_extension_versions_only_when_connected(
     env = _failure_report_environment(tmp_path, connection=connection)
     result = _run_failure_report(env)
     assert result.returncode == 0, result.stdout + result.stderr
-    offered = (
-        "Azure Arc networking extension versions offered for the cluster: 0.2.15"
-    )
+    offered = "Azure Arc networking extension versions offered for the cluster: 0.2.15"
     assert (offered in result.stdout) is (connection == "Connected")
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     listing_calls = [
         call
         for call in calls
-        if call[:2] == ["rest", "--method"]
-        and "/extensionTypes/" in call[call.index("--url") + 1]
+        if call[:2] == ["rest", "--method"] and "/extensionTypes/" in call[call.index("--url") + 1]
     ]
     assert bool(listing_calls) is (connection == "Connected")
 
@@ -1904,10 +1900,13 @@ def test_sql_run_command_start_failure_reports_only_error_code(tmp_path: Path) -
     assert "FAKE_PROTECTED_SQL_PASSWORD" not in result.stdout + result.stderr
     assert "message" not in result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
-    assert sum(
-        call[:2] == ["rest", "--method"] and call[call.index("--method") + 1] == "get"
-        for call in calls
-    ) == 0
+    assert (
+        sum(
+            call[:2] == ["rest", "--method"] and call[call.index("--method") + 1] == "get"
+            for call in calls
+        )
+        == 0
+    )
 
 
 @pytest.mark.parametrize("credential", ["", "None"])
@@ -1948,9 +1947,29 @@ sys.stdout.write(os.environ["CREDENTIAL_RESPONSE"])
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert len(calls) == 1
     assert "--password1" in calls[0]
-    assert calls[0][calls[0].index("--query") + 1] == (
-        "passwords[?name=='password1'].value | [0]"
+    assert calls[0][calls[0].index("--query") + 1] == ("passwords[?name=='password1'].value | [0]")
+
+
+def test_site_password_helper_writes_a_short_lived_run_secret() -> None:
+    command = (
+        "source scripts/azure-ops.d/tier-b-site-up.sh >/dev/null 2>&1 || true; "
+        "set +e +u; "
+        'tier_b_write_admin_secret() { printf \'%s\\n\' "$1" "$2"; }; '
+        "CP_RUN_ID=r1a2b3c; tier_b_site_write_password"
     )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    values = result.stdout.splitlines()
+    assert values[0] == "tierb-r1a2b3c-sql"
+    expiry = values[1]
+    assert expiry.isdigit()
+    assert abs(int(expiry) - (int(time.time()) + 2 * 24 * 60 * 60)) <= 5
 
 
 def _secret_staging_environment(
@@ -2064,7 +2083,7 @@ def test_shared_secret_staging_failure_reports_location_without_values(
     assert "Secret staging stopped in infra/sites/cloud/first-boot/site-secrets.sh:" in (
         result.stdout
     )
-    assert re.search(r"line \d+ in source", result.stdout)
+    assert re.search(r"line \d+ in main", result.stdout)
     kubectl_log = Path(env["KUBECTL_LOG"]).read_text()
     assert "FAKE_PROTECTED_STAGING_VALUE" not in result.stdout + result.stderr + kubectl_log
 
