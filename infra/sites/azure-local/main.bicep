@@ -109,14 +109,18 @@ module logicalNetwork 'br/public:avm/res/azure-stack-hci/logical-network:0.3.1' 
     addressPrefix: addressPrefix
     defaultGateway: defaultGateway
     ipAllocationMethod: 'Static'
+    // The node address range is the first entry. With the single-address SQL entry first,
+    // which the SQL VM uses, the AKS validation reported too few free node addresses.
     ipPools: [
       {
-        start: sqlIpAddress
-        end: sqlIpAddress
-      }
-      {
+        ipPoolType: 'vm'
         start: ipPoolStart
         end: ipPoolEnd
+      }
+      {
+        ipPoolType: 'vm'
+        start: sqlIpAddress
+        end: sqlIpAddress
       }
     ]
     routeName: 'default'
@@ -202,9 +206,6 @@ resource connectedCluster 'Microsoft.Kubernetes/connectedClusters@2026-05-01' = 
       }
     }
   }
-  dependsOn: [
-    sqlNetworkInterface
-  ]
 }
 
 // 2024-01-01 is the latest non-preview API version of provisioned cluster instances.
@@ -258,6 +259,10 @@ resource cluster 'Microsoft.HybridContainerService/provisionedClusterInstances@2
     }
     agentPoolProfiles: concat(pools, gpuPools)
   }
+  // The SQL network interface reserves its address before the cluster allocates node addresses.
+  dependsOn: [
+    sqlNetworkInterface
+  ]
 }
 
 // The extension AVM does not expose an explicit autoUpgradeMinorVersion setting.
