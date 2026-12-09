@@ -109,14 +109,18 @@ module logicalNetwork 'br/public:avm/res/azure-stack-hci/logical-network:0.3.1' 
     addressPrefix: addressPrefix
     defaultGateway: defaultGateway
     ipAllocationMethod: 'Static'
+    // The node address range is the first entry. With the single-address SQL entry first,
+    // which the SQL VM uses, the AKS validation reported too few free node addresses.
     ipPools: [
       {
-        start: sqlIpAddress
-        end: sqlIpAddress
-      }
-      {
+        ipPoolType: 'vm'
         start: ipPoolStart
         end: ipPoolEnd
+      }
+      {
+        ipPoolType: 'vm'
+        start: sqlIpAddress
+        end: sqlIpAddress
       }
     ]
     routeName: 'default'

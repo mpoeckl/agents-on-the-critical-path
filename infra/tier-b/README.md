@@ -150,8 +150,10 @@ own logical-network pool entry; the MetalLB range is `10.10.0.20` to
 `10.10.0.29`. The SQL and MetalLB addresses are outside the node pool and
 inside LocalBox's unused VIP range. The SQL address has its own single-address
 pool entry because Azure Local assigns static VM addresses from the logical
-network's IP pools. The documented exception for DNS and gateway addresses on
-Azure Local 2607 does not apply to the SQL address
+network's IP pools; the node pool is the first entry, as the AKS validation
+reported too few free node addresses with the SQL entry first. The documented
+exception for DNS and gateway addresses on Azure Local 2607 does not apply to
+the SQL address
 ([logical network guidance](https://learn.microsoft.com/en-us/azure/azure-local/manage/create-logical-networks?view=azloc-2607)).
 
 Use `/azure tier-b-status <run>` to inspect host and site progress, including

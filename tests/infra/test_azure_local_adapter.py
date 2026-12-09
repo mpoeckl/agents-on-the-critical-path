@@ -113,11 +113,15 @@ def test_network_and_cluster(template: dict[str, Any]) -> None:
     network = _module_params(template, "logicalNetwork")
     assert network["ipAllocationMethod"] == "Static"
     assert network["ipPools"][0] == {
+        "ipPoolType": "vm",
+        "start": "[parameters('ipPoolStart')]",
+        "end": "[parameters('ipPoolEnd')]",
+    }
+    assert network["ipPools"][1] == {
+        "ipPoolType": "vm",
         "start": "[parameters('sqlIpAddress')]",
         "end": "[parameters('sqlIpAddress')]",
     }
-    assert network["ipPools"][1]["start"] == "[parameters('ipPoolStart')]"
-    assert network["ipPools"][1]["end"] == "[parameters('ipPoolEnd')]"
     connected = template["resources"]["connectedCluster"]
     assert "existing" not in connected
     assert connected["kind"] == "ProvisionedCluster"

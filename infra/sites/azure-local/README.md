@@ -209,7 +209,10 @@ prerequisites to the Azure Local configuration.
 
 The Tier B SQL VM uses a single-address entry in the logical network IP pool.
 The SQL network interface is created before the AKS cluster, reserving that
-address before the cluster can allocate its node addresses.
+address before the cluster can allocate its node addresses. The node address
+range is the first pool entry and the SQL entry the second, both of type `vm`:
+with the SQL entry first, the AKS validation reported too few free node
+addresses.
 
 ---
 
