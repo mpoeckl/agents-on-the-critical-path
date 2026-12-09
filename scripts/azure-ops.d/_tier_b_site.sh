@@ -422,7 +422,7 @@ tier_b_site_report_flux_objects() {
       return 0
     }
   fi
-  rows="$(tier_b_flux_object_rows <<<"$configurations" || true)"
+  rows="$(tier_b_flux_object_rows redact <<<"$configurations" || true)"
   [ -n "$rows" ] || return 0
   printf '%s\n' "$rows" |
     cp_table "Flux configuration" "Object not compliant" "Compliance" "Condition"
@@ -430,7 +430,7 @@ tier_b_site_report_flux_objects() {
 
 # Prints tab-separated rows from a kubectl JSON list, by the first argument: pods that are not
 # ready, Flux objects that are not ready, or the latest warning events. Prints nothing for input
-# that is not such a list.
+# that is not such a list. The optional redact mode withholds untrusted diagnostic text.
 tier_b_site_cluster_rows() {
   python3 -c '
 import json
@@ -449,9 +449,12 @@ def moment(event):
 
 
 mode = sys.argv[1]
+redact = len(sys.argv) > 2 and sys.argv[2] == "redact"
 try:
     items = json.load(sys.stdin).get("items") or []
 except (ValueError, AttributeError):
+    sys.exit(0)
+if not isinstance(items, list):
     sys.exit(0)
 items = [item for item in items if isinstance(item, dict)]
 rows = []
@@ -506,8 +509,17 @@ elif mode == "events":
                      event.get("reason") or "-", event.get("count") or 1,
                      event.get("message") or event.get("note") or "-"])
 for row in rows[:25]:
+    if redact:
+        if mode == "pods":
+            row[2:] = ["[withheld]", "[withheld]"]
+        elif mode == "flux":
+            ready = row[1].split(" ", 1)[0]
+            row[1:] = [ready if ready in ("True", "False", "Unknown") else "Unknown",
+                       "[withheld]"]
+        elif mode == "events":
+            row[2], row[4] = "[withheld]", "[withheld]"
     print("\t".join(clean(value) for value in row))
-' "$1"
+' "$1" "${2:-}"
 }
 
 # Prints the pods and Flux objects that are not ready and the latest warning events of the site
@@ -523,16 +535,16 @@ tier_b_site_report_cluster_state() {
   fi
   listing="$(KUBECONFIG="$kubeconfig" kubectl get pods --all-namespaces -o json \
     --request-timeout=60s 2>/dev/null || true)"
-  tier_b_site_cluster_rows pods <<<"$listing" |
+  tier_b_site_cluster_rows pods redact <<<"$listing" |
     cp_table "Pod not ready" "Phase" "Reason" "Message"
   listing="$(KUBECONFIG="$kubeconfig" kubectl get \
     ocirepositories.source.toolkit.fluxcd.io,helmcharts.source.toolkit.fluxcd.io,kustomizations.kustomize.toolkit.fluxcd.io,helmreleases.helm.toolkit.fluxcd.io \
     --all-namespaces -o json --request-timeout=60s 2>/dev/null || true)"
-  tier_b_site_cluster_rows flux <<<"$listing" |
+  tier_b_site_cluster_rows flux redact <<<"$listing" |
     cp_table "Flux object not ready" "Ready" "Message"
   listing="$(KUBECONFIG="$kubeconfig" kubectl get events --all-namespaces \
     --field-selector type=Warning -o json --request-timeout=60s 2>/dev/null || true)"
-  tier_b_site_cluster_rows events <<<"$listing" |
+  tier_b_site_cluster_rows events redact <<<"$listing" |
     cp_table "Warning event (UTC)" "Object" "Reason" "Count" "Message"
 }
 
