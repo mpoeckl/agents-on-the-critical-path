@@ -210,6 +210,8 @@ def test_event_rows_keep_latest_twenty_and_accept_regarding_and_note() -> None:
         "[]",
         '{"kind":"Pod","metadata":{"namespace":"workloads","name":"single"}}',
         '{"items":null}',
+        '{"items":1}',
+        '{"items":"text"}',
         '{"items":["not an object",null,3]}',
     ],
 )
@@ -217,4 +219,5 @@ def test_invalid_cluster_listing_prints_nothing(listing: str) -> None:
     result = _cluster_rows("pods", listing)
 
     assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
     assert result.stdout == ""
