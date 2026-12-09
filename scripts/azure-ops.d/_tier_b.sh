@@ -353,12 +353,38 @@ tier_b_cleanup_targets() {
 # compliant, from the JSON of az k8s-configuration flux list or show: configuration, object,
 # compliance state and the Ready condition with any other failing condition. A configuration
 # error message is a row of its own. Prints nothing for input that is not such JSON.
-# The optional redact mode withholds untrusted diagnostic text from command output.
+# Prints non-compliant Flux rows with diagnostic messages masked as in
+# scripts/azure-ops.d/_site-node-flux.sh.
 tier_b_flux_object_rows() {
   python3 -c '
 import json
 import re
 import sys
+
+# Diagnostic masking matches scripts/azure-ops.d/_site-node-flux.sh.
+MASKS = [
+    (re.compile(r"eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}"), "<token>"),
+    (re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"), "<id>"),
+    (re.compile(r"([0-9]{1,3}\.){3}[0-9]{1,3}"), "<ip>"),
+    (re.compile(r"[A-Za-z0-9+/=_-]{48,}"), "<data>"),
+]
+
+
+def mask(text):
+    text = " ".join(str(text).split())
+    for pattern, replacement in MASKS[:-1]:
+        text = pattern.sub(replacement, text)
+    return MASKS[-1][0].sub(mask_data, text)
+
+
+def mask_data(match):
+    value = match.group()
+    if re.fullmatch(
+        r"[A-Za-z]+/[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?/"
+        r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?", value
+    ) and not any(MASKS[-1][0].search(part) for part in value.split("/")):
+        return value
+    return "<data>"
 
 
 def clean(value, limit=400):
@@ -366,11 +392,18 @@ def clean(value, limit=400):
     return re.sub(r" {2,}", " ", text).strip()[:limit] or "-"
 
 
+def reason(value):
+    if value is None or value == "":
+        return "-"
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", value):
+        return value
+    return "withheld"
+
+
 try:
     configurations = json.load(sys.stdin)
 except ValueError:
     sys.exit(0)
-redact = len(sys.argv) > 1 and sys.argv[1] == "redact"
 if isinstance(configurations, dict):
     configurations = [configurations]
 if not isinstance(configurations, list):
@@ -382,7 +415,7 @@ for configuration in configurations:
     name = configuration.get("name") or "-"
     if configuration.get("errorMessage"):
         rows.append([name, "configuration", configuration.get("complianceState") or "unknown",
-                     "[withheld]" if redact else configuration["errorMessage"]])
+                     mask(configuration["errorMessage"])])
     for status in configuration.get("statuses") or []:
         if not isinstance(status, dict) or status.get("complianceState") == "Compliant":
             continue
@@ -390,15 +423,13 @@ for configuration in configurations:
                       if isinstance(item, dict)]
         conditions.sort(key=lambda item: item.get("type") != "Ready")
         text = "; ".join(
-            ("{} {}".format(item.get("type") or "-", item.get("status") or "-")
-             if redact else
-             "{} {} {}: {}".format(item.get("type") or "-", item.get("status") or "-",
-                                   item.get("reason") or "-", item.get("message") or ""))
+            "{} {} {}: {}".format(item.get("type") or "-", item.get("status") or "-",
+                                  reason(item.get("reason")), mask(item.get("message") or ""))
             for item in conditions
             if item.get("type") == "Ready" or item.get("status") == "False"
             or (item.get("type") == "Stalled" and item.get("status") == "True"))
         failures = (status.get("helmReleaseProperties") or {}).get("failureCount")
-        if failures and (not redact or isinstance(failures, int)):
+        if failures:
             text = "{} (Helm failures: {})".format(text or "-", failures)
         rows.append([name, "{} {}/{}".format(status.get("kind") or "-",
                                             status.get("namespace") or "-",
@@ -406,5 +437,5 @@ for configuration in configurations:
                      status.get("complianceState") or "unknown", text])
 for row in rows[:20]:
     print("\t".join(clean(value) for value in row))
-' "${1:-}"
+'
 }

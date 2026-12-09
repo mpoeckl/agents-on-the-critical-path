@@ -422,25 +422,58 @@ tier_b_site_report_flux_objects() {
       return 0
     }
   fi
-  rows="$(tier_b_flux_object_rows redact <<<"$configurations" || true)"
+  rows="$(tier_b_flux_object_rows <<<"$configurations" || true)"
   [ -n "$rows" ] || return 0
   printf '%s\n' "$rows" |
     cp_table "Flux configuration" "Object not compliant" "Compliance" "Condition"
 }
 
 # Prints tab-separated rows from a kubectl JSON list, by the first argument: pods that are not
-# ready, Flux objects that are not ready, or the latest warning events. Prints nothing for input
-# that is not such a list. The optional redact mode withholds untrusted diagnostic text.
+# ready, Flux objects that are not ready, or the latest warning events. Masks diagnostic
+# messages as in scripts/azure-ops.d/_site-node-flux.sh and prints nothing for other input.
 tier_b_site_cluster_rows() {
   python3 -c '
 import json
 import re
 import sys
 
+# Diagnostic masking matches scripts/azure-ops.d/_site-node-flux.sh.
+MASKS = [
+    (re.compile(r"eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}"), "<token>"),
+    (re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"), "<id>"),
+    (re.compile(r"([0-9]{1,3}\.){3}[0-9]{1,3}"), "<ip>"),
+    (re.compile(r"[A-Za-z0-9+/=_-]{48,}"), "<data>"),
+]
+
+
+def mask(text):
+    text = " ".join(str(text).split())
+    for pattern, replacement in MASKS[:-1]:
+        text = pattern.sub(replacement, text)
+    return MASKS[-1][0].sub(mask_data, text)
+
+
+def mask_data(match):
+    value = match.group()
+    if re.fullmatch(
+        r"[A-Za-z]+/[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?/"
+        r"[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?", value
+    ) and not any(MASKS[-1][0].search(part) for part in value.split("/")):
+        return value
+    return "<data>"
+
 
 def clean(value, limit=300):
     text = re.sub(r"[\t\r\n|`]", " ", str(value))
     return re.sub(r" {2,}", " ", text).strip()[:limit] or "-"
+
+
+def reason(value):
+    if value is None or value == "":
+        return "-"
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", value):
+        return value
+    return "withheld"
 
 
 def moment(event):
@@ -449,7 +482,6 @@ def moment(event):
 
 
 mode = sys.argv[1]
-redact = len(sys.argv) > 2 and sys.argv[2] == "redact"
 try:
     items = json.load(sys.stdin).get("items") or []
 except (ValueError, AttributeError):
@@ -469,23 +501,32 @@ if mode == "pods":
         reasons, messages = [], []
         for item in (status.get("initContainerStatuses") or []) + containers:
             state = item.get("state") or {}
-            detail = state.get("waiting") or state.get("terminated") or {}
-            if detail.get("reason") and detail.get("reason") != "Completed":
+            waiting = state.get("waiting") or {}
+            terminated = state.get("terminated") or {}
+            detail = waiting or terminated
+            if detail and (terminated or detail.get("reason") != "Completed"):
                 last = (item.get("lastState") or {}).get("terminated") or {}
                 suffix = ""
-                if item.get("restartCount"):
+                if terminated:
+                    suffix = " (exit {}, restarts {})".format(
+                        terminated.get("exitCode", "-"), item.get("restartCount", 0))
+                    if last:
+                        suffix = suffix[:-1] + ", last reason {})".format(
+                            reason(last.get("reason")))
+                elif item.get("restartCount"):
                     suffix = " (restarts {}, last exit {} {})".format(
                         item.get("restartCount"), last.get("exitCode", "-"),
-                        last.get("reason") or "-")
-                reasons.append("{}: {}{}".format(item.get("name") or "-", detail["reason"], suffix))
-            if detail.get("message"):
-                messages.append(detail["message"])
+                        reason(last.get("reason")))
+                reasons.append("{}: {}{}".format(
+                    item.get("name") or "-", reason(detail.get("reason")), suffix))
+            if waiting.get("message"):
+                messages.append(mask(waiting["message"]))
         for condition in status.get("conditions") or []:
             if condition.get("status") != "True" and condition.get("message"):
-                messages.append(condition["message"])
+                messages.append(mask(condition["message"]))
         rows.append(["{}/{}".format(metadata.get("namespace") or "-", metadata.get("name") or "-"),
-                     phase, "; ".join(reasons) or status.get("reason") or "-",
-                     "; ".join(messages) or status.get("message") or "-"])
+                     phase, "; ".join(reasons) or reason(status.get("reason")),
+                     "; ".join(messages) or mask(status.get("message") or "-")])
 elif mode == "flux":
     for item in items:
         metadata = item.get("metadata") or {}
@@ -500,28 +541,19 @@ elif mode == "flux":
             continue
         rows.append(["{} {}/{}".format(item.get("kind") or "-", metadata.get("namespace") or "-",
                                        metadata.get("name") or "-"),
-                     "{} {}".format(ready.get("status") or "Unknown", ready.get("reason") or "-"),
-                     ready.get("message") or "-"])
+                     "{} {}".format(ready.get("status") or "Unknown", reason(ready.get("reason"))),
+                     mask(ready.get("message") or "-")])
 elif mode == "events":
     for event in sorted(items, key=moment)[-20:]:
         target = event.get("involvedObject") or event.get("regarding") or {}
         rows.append([moment(event), "{} {}/{}".format(target.get("kind") or "-",
                                                       target.get("namespace") or "-",
                                                       target.get("name") or "-"),
-                     event.get("reason") or "-", event.get("count") or 1,
-                     event.get("message") or event.get("note") or "-"])
+                     reason(event.get("reason")), event.get("count") or 1,
+                     mask(event.get("message") or event.get("note") or "-")])
 for row in rows[:25]:
-    if redact:
-        if mode == "pods":
-            row[2:] = ["[withheld]", "[withheld]"]
-        elif mode == "flux":
-            ready = row[1].split(" ", 1)[0]
-            row[1:] = [ready if ready in ("True", "False", "Unknown") else "Unknown",
-                       "[withheld]"]
-        elif mode == "events":
-            row[2], row[4] = "[withheld]", "[withheld]"
     print("\t".join(clean(value) for value in row))
-' "$1" "${2:-}"
+' "$1"
 }
 
 # Prints the pods and Flux objects that are not ready and the latest warning events of the site
@@ -537,16 +569,16 @@ tier_b_site_report_cluster_state() {
   fi
   listing="$(KUBECONFIG="$kubeconfig" kubectl get pods --all-namespaces -o json \
     --request-timeout=60s 2>/dev/null || true)"
-  tier_b_site_cluster_rows pods redact <<<"$listing" |
+  tier_b_site_cluster_rows pods <<<"$listing" |
     cp_table "Pod not ready" "Phase" "Reason" "Message"
   listing="$(KUBECONFIG="$kubeconfig" kubectl get \
     ocirepositories.source.toolkit.fluxcd.io,helmcharts.source.toolkit.fluxcd.io,kustomizations.kustomize.toolkit.fluxcd.io,helmreleases.helm.toolkit.fluxcd.io \
     --all-namespaces -o json --request-timeout=60s 2>/dev/null || true)"
-  tier_b_site_cluster_rows flux redact <<<"$listing" |
+  tier_b_site_cluster_rows flux <<<"$listing" |
     cp_table "Flux object not ready" "Ready" "Message"
   listing="$(KUBECONFIG="$kubeconfig" kubectl get events --all-namespaces \
     --field-selector type=Warning -o json --request-timeout=60s 2>/dev/null || true)"
-  tier_b_site_cluster_rows events redact <<<"$listing" |
+  tier_b_site_cluster_rows events <<<"$listing" |
     cp_table "Warning event (UTC)" "Object" "Reason" "Count" "Message"
 }
 

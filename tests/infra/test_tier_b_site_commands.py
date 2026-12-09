@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -3056,17 +3057,31 @@ printf 'pid=%s\\n' "$TIER_B_SITE_PROXY_PID"
     ]
 
 
-def test_standalone_diagnostics_withholds_free_text_messages(tmp_path: Path) -> None:
-    staged_value = "FAKE_STAGED_SECRET_VALUE"
+def test_standalone_diagnostics_redacts_staged_values_in_free_text(tmp_path: Path) -> None:
+    staged_data = "c3ludGhldGljLXN0YWdlZC1zZWNyZXQtbWFya2VyLTAxMjM0NTY3ODlhYmNkZWY="
+    staged_token = ".".join(
+        base64.urlsafe_b64encode(part).decode().rstrip("=")
+        for part in (b'{"alg":"HS256","typ":"JWT"}', b'{"sub":"staged"}', b"synthetic-signature")
+    )
+    readable_message = (
+        f"Platform reconciliation failed for a staged credential: {staged_data} and {staged_token}"
+    )
     kube_state = tmp_path / "kube-state.json"
     kube_state.write_text(
-        json.dumps({"secrets": {"local-data/sql-admin": {"password": staged_value}}}),
+        json.dumps(
+            {
+                "secrets": {
+                    "local-data/sql-admin": {"password": staged_data},
+                    "local-data/api-token": {"token": staged_token},
+                }
+            }
+        ),
         encoding="utf-8",
     )
     configuration = {
         "name": "platform",
         "complianceState": "Noncompliant",
-        "errorMessage": staged_value,
+        "errorMessage": readable_message,
         "statuses": [
             {
                 "complianceState": "Noncompliant",
@@ -3077,8 +3092,8 @@ def test_standalone_diagnostics_withholds_free_text_messages(tmp_path: Path) -> 
                     {
                         "type": "Ready",
                         "status": "False",
-                        "reason": "FAKE_CONDITION_REASON",
-                        "message": staged_value,
+                        "reason": "ReconciliationFailed",
+                        "message": readable_message,
                     }
                 ],
             }
@@ -3086,8 +3101,8 @@ def test_standalone_diagnostics_withholds_free_text_messages(tmp_path: Path) -> 
     }
     event = {
         "type": "Warning",
-        "reason": "FAKE_EVENT_REASON",
-        "message": staged_value,
+        "reason": "FailedScheduling",
+        "message": readable_message,
         "involvedObject": {
             "kind": "Pod",
             "namespace": "flux-system",
@@ -3146,8 +3161,21 @@ import sys
 from pathlib import Path
 
 args = sys.argv[1:]
+resource_types = (
+    "ocirepositories.source.toolkit.fluxcd.io,"
+    "helmcharts.source.toolkit.fluxcd.io,"
+    "kustomizations.kustomize.toolkit.fluxcd.io,"
+    "helmreleases.helm.toolkit.fluxcd.io"
+)
 state = json.loads(Path(os.environ["DIAGNOSTIC_KUBE_STATE"]).read_text())
-staged_value = state["secrets"]["local-data/sql-admin"]["password"]
+staged_data = state["secrets"]["local-data/sql-admin"]["password"]
+staged_token = state["secrets"]["local-data/api-token"]["token"]
+readable_message = (
+    "Platform reconciliation failed for a staged credential: "
+    + staged_data
+    + " and "
+    + staged_token
+)
 if args[:2] == ["get", "--raw=/readyz"]:
     raise SystemExit(0)
 if args[:2] == ["get", "pods"]:
@@ -3156,7 +3184,10 @@ if args[:2] == ["get", "pods"]:
         "metadata": {"namespace": "flux-system", "name": "controller"},
         "status": {
             "phase": "Pending",
-            "conditions": [{"status": "False", "message": staged_value}],
+            "conditions": [{
+                "status": "False",
+                "message": readable_message,
+            }],
         },
     }]}))
 elif args[:2] == ["get", resource_types]:
@@ -3166,8 +3197,8 @@ elif args[:2] == ["get", resource_types]:
         "status": {"conditions": [{
             "type": "Ready",
             "status": "False",
-            "reason": "FAKE_CONDITION_REASON",
-            "message": staged_value,
+            "reason": "ReconciliationFailed",
+            "message": readable_message,
         }]},
     }]}))
 elif args[:2] == ["get", "events"]:
@@ -3210,8 +3241,16 @@ else:
         check=False,
     )
     assert direct_object_rows.returncode == direct_event_rows.returncode == 0
-    assert staged_value in direct_object_rows.stdout
-    assert staged_value in direct_event_rows.stdout
+    for staged_value in (staged_data, staged_token):
+        assert staged_value not in direct_object_rows.stdout + direct_object_rows.stderr
+        assert staged_value not in direct_event_rows.stdout + direct_event_rows.stderr
+    assert "<data>" in direct_object_rows.stdout
+    assert "<token>" in direct_object_rows.stdout
+    assert "Platform reconciliation failed for a staged credential:" in direct_object_rows.stdout
+    assert "ReconciliationFailed" in direct_object_rows.stdout
+    assert "<data>" in direct_event_rows.stdout
+    assert "<token>" in direct_event_rows.stdout
+    assert "FailedScheduling" in direct_event_rows.stdout
 
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-diagnostics.sh"), RUN],
@@ -3222,12 +3261,16 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr + result.stdout
-    assert staged_value not in result.stdout + result.stderr
+    for staged_value in (staged_data, staged_token):
+        assert staged_value not in result.stdout + result.stderr
+    assert "<data>" in result.stdout
+    assert "<token>" in result.stdout
+    assert "Platform reconciliation failed for a staged credential:" in result.stdout
+    assert "ReconciliationFailed" in result.stdout
+    assert "FailedScheduling" in result.stdout
     assert "Kustomization flux-system/platform" in result.stdout
     assert "flux-system/controller" in result.stdout
     assert "Ready" in result.stdout
-    assert "FAKE_CONDITION_REASON" not in result.stdout
-    assert "FAKE_EVENT_REASON" not in result.stdout
 
 
 def _wait_clock_hook(tmp_path: Path) -> Path:
@@ -3372,6 +3415,4 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr + result.stdout
-    assert (
-        "The cluster state could not be read through the cluster-connect proxy." in result.stdout
-    )
+    assert "The cluster state could not be read through the cluster-connect proxy." in result.stdout

@@ -20,6 +20,8 @@ RESOURCE_TYPES = (
     "kustomizations.kustomize.toolkit.fluxcd.io,"
     "helmreleases.helm.toolkit.fluxcd.io"
 )
+STAGED_DATA = "c3ludGhldGljLXN0YWdlZC1zZWNyZXQtbWFya2VyLTAxMjM0NTY3ODlhYmNkZWY="
+READABLE_MESSAGE = f"Controller could not mount the staged credential: {STAGED_DATA}"
 
 
 def _environment(
@@ -89,7 +91,7 @@ if args[:2] == ["get", "pods"]:
         "metadata": {{"namespace": "flux-system", "name": "controller"}},
         "status": {{
             "phase": "Pending",
-            "conditions": [{{"status": "False", "message": "secret-canary"}}],
+            "conditions": [{{"status": "False", "message": {READABLE_MESSAGE!r}}}],
         }},
     }}]}}))
 elif args[:2] == ["get", "{RESOURCE_TYPES}"]:
@@ -100,14 +102,14 @@ elif args[:2] == ["get", "{RESOURCE_TYPES}"]:
             "type": "Ready",
             "status": "False",
             "reason": "NotReady",
-            "message": "secret-canary",
+            "message": {READABLE_MESSAGE!r},
         }}]}},
     }}]}}))
 elif args[:2] == ["get", "events"]:
     print(json.dumps({{"items": [{{
         "type": "Warning",
         "reason": "FailedScheduling",
-        "message": "secret-canary",
+        "message": {READABLE_MESSAGE!r},
         "involvedObject": {{
             "kind": "Pod",
             "namespace": "flux-system",
@@ -134,7 +136,7 @@ else:
                             "type": "Ready",
                             "status": "False",
                             "reason": "NotReady",
-                            "message": "secret-canary",
+                            "message": READABLE_MESSAGE,
                         }
                     ],
                 }
@@ -223,7 +225,11 @@ def test_connected_cluster_reports_tables_and_cleans_up_proxy(tmp_path: Path) ->
     assert "| Warning event (UTC) |" in result.stdout
     assert "Kustomization flux-system/platform" in result.stdout
     assert "flux-system/controller" in result.stdout
-    assert "secret-canary" not in result.stdout + result.stderr
+    assert STAGED_DATA not in result.stdout + result.stderr
+    assert "<data>" in result.stdout
+    assert "Controller could not mount the staged credential:" in result.stdout
+    assert "NotReady" in result.stdout
+    assert "FailedScheduling" in result.stdout
 
     pid = int(Path(env["PROXY_PID"]).read_text(encoding="utf-8"))
     process = subprocess.run(
