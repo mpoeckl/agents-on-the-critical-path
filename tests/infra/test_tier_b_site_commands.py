@@ -2141,6 +2141,8 @@ if method == "get":
 def _run_sql_command(env: dict[str, str], work: Path) -> subprocess.CompletedProcess[str]:
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
+        'if [ "${TEST_COMMAND_CLOCK:-0}" = 1 ]; then '
+        "unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + $1)); }; fi; "
         "CP_RUN_ID=r1a2b3c; RG_SITE=rg-test; TIER_B_SITE_SUBSCRIPTION_ID=sub; "
         "TIER_B_SITE_SQL_VM_NAME=sqlvm; CP_DEADLINE=$((SECONDS + ${TEST_COMMAND_SECONDS:-120})); "
         f"tier_b_site_run_sql_command westeurope sqlvm {work / 'configure.ps1'} "
@@ -2235,6 +2237,7 @@ def test_sql_run_command_recovers_from_failed_status_reads(
     env = _sql_run_command_environment(tmp_path)
     env["RUN_COMMAND_READ_STATES"] = json.dumps(states)
     env["TIER_B_SITE_RUN_COMMAND_READ_SECONDS"] = read_window
+    env["TEST_COMMAND_CLOCK"] = "1"
     result = _run_sql_command(env, work)
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.splitlines() == [
@@ -2247,21 +2250,20 @@ def test_sql_run_command_recovers_from_failed_status_reads(
 
 
 @pytest.mark.parametrize(
-    ("read_window", "budget", "minimum_reads"),
-    [("2", "120", 3), ("120", "3", 2)],
+    ("read_window", "budget"),
+    [("2", "120"), ("120", "3")],
     ids=["read-window-expires", "command-budget-expires"],
 )
 def test_sql_run_command_stops_failed_reads_and_prints_only_error_code(
-    tmp_path: Path, read_window: str, budget: str, minimum_reads: int
+    tmp_path: Path, read_window: str, budget: str
 ) -> None:
     work = _sql_run_command_workdir(tmp_path)
     env = _sql_run_command_environment(tmp_path)
     env["RUN_COMMAND_READ_STATES"] = '["error"]'
     env["TIER_B_SITE_RUN_COMMAND_READ_SECONDS"] = read_window
     env["TEST_COMMAND_SECONDS"] = budget
-    started = time.monotonic()
+    env["TEST_COMMAND_CLOCK"] = "1"
     result = _run_sql_command(env, work)
-    elapsed = time.monotonic() - started
     assert result.returncode != 0
     assert result.stdout.splitlines() == [
         "Run command read error code: ResourceNotFound",
@@ -2271,8 +2273,7 @@ def test_sql_run_command_stops_failed_reads_and_prints_only_error_code(
     assert result.stderr == ""
     assert "FAKE_PROTECTED_SQL_PASSWORD" not in result.stdout + result.stderr
     assert "message" not in result.stdout + result.stderr
-    assert minimum_reads <= int(Path(env["RUN_COMMAND_READ_COUNT"]).read_text()) <= 4
-    assert 1 <= elapsed < 15
+    assert int(Path(env["RUN_COMMAND_READ_COUNT"]).read_text()) == 3
     _assert_sql_run_command_removed(env, work)
 
 
