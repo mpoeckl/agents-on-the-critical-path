@@ -779,28 +779,27 @@ tier_b_site_create_sql_image() {
   image_id="/subscriptions/${subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.AzureStackHCI/galleryImages/${TIER_B_SITE_IMAGE}"
   if az resource show --ids "$image_id" --api-version 2024-01-01 -o json \
     --only-show-errors >/dev/null 2>&1; then
-    image_state="$(az resource show --ids "$image_id" --api-version 2024-01-01 \
-      --query properties.provisioningState -o tsv --only-show-errors 2>/dev/null || echo unknown)"
+    image_state="$(tier_b_site_image_state "$image_id")"
     case "${image_state,,}" in
       succeeded)
         tier_b_site_cleanup_import_disk "$disk_name"
         return
         ;;
-      accepted|creating|updating|running)
-        remaining="$(cp_remaining)"
-        (( remaining > 1 )) || return 2
-        if ! cp_wait "SQL gallery image import" "$remaining" tier_b_site_image_succeeded "$image_id"; then
-          return 2
-        fi
+      accepted|creating|updating|running|inprogress|provisioning)
+        tier_b_site_image_progress "$image_id" 0
+        tier_b_site_wait_image "$image_id" || return
         tier_b_site_cleanup_import_disk "$disk_name"
         return
         ;;
       failed|canceled|cancelled)
+        tier_b_site_image_progress "$image_id" 0
+        echo "The earlier SQL gallery image import did not succeed; the image is imported again."
         az resource delete --ids "$image_id" --api-version 2024-01-01 \
           --only-show-errors --output none >/dev/null || return 1
         ;;
       *)
-        echo "SQL gallery image state is unavailable."
+        printf 'SQL gallery image state is unavailable (%s).\n' \
+          "$(tr -cd 'A-Za-z' <<<"$image_state" | cut -c1-30)"
         return 1
         ;;
     esac
@@ -848,19 +847,68 @@ tier_b_site_create_sql_image() {
       echo "SQL gallery image import could not be started."
       return 1
     }
-  remaining="$(cp_remaining)"
-  (( remaining > 1 )) || return 2
-  if ! cp_wait "SQL gallery image import" "$remaining" tier_b_site_image_succeeded "$image_id"; then
-    remaining="$(cp_remaining)"
-    (( remaining <= 1 )) && return 2
-    return 1
-  fi
+  tier_b_site_wait_image "$image_id" || return
   tier_b_site_cleanup_import_disk "$disk_name"
 }
 
+tier_b_site_image_state() {
+  az resource show --ids "$1" --api-version 2024-01-01 \
+    --query properties.provisioningState -o tsv --only-show-errors 2>/dev/null || echo unknown
+}
+
 tier_b_site_image_succeeded() {
-  [ "$(az resource show --ids "$1" --api-version 2024-01-01 \
-    --query properties.provisioningState -o tsv --only-show-errors 2>/dev/null || true)" = Succeeded ]
+  [ "$(tier_b_site_image_state "$1")" = Succeeded ]
+}
+
+# Prints the state, progress and downloaded size of the SQL gallery image import, and the error
+# code of a failed import. The error message is never printed, because it can contain the
+# access URL of the source disk.
+tier_b_site_image_progress() {
+  local image_id="$1" elapsed="$2" image summary
+  image="$(az resource show --ids "$image_id" --api-version 2024-01-01 -o json \
+    --only-show-errors 2>/dev/null)" || image='{}'
+  summary="$(jq -r '
+    def clean: tostring | gsub("[^A-Za-z0-9_.-]"; "") | .[0:40];
+    [(.properties.provisioningState // "unknown" | clean),
+     (.properties.status.progressPercentage // "unknown" | clean),
+     (.properties.status.downloadStatus.downloadSizeInMB // "unknown" | clean),
+     (.properties.status.errorCode // "" | clean)]
+    | "state \(.[0]), progress \(.[1]) percent, downloaded \(.[2]) MB"
+      + (if .[3] == "" then "" else ", error code \(.[3])" end)
+  ' <<<"$image" 2>/dev/null)" || summary="state unavailable"
+  printf 'SQL gallery image import: %s (%ss elapsed).\n' "$summary" "$elapsed"
+}
+
+# Waits for the SQL gallery image import within the command deadline, printing its progress
+# every five minutes. Returns 0 when the import succeeded, 1 when it failed and 2 when the
+# deadline is reached, so that the command prints its continuation.
+tier_b_site_wait_image() {
+  local image_id="$1" started="$SECONDS" next_progress state remaining
+  local interval="${CP_WAIT_INTERVAL:-30}"
+  next_progress=$((SECONDS + 300))
+  while true; do
+    state="$(tier_b_site_image_state "$image_id")"
+    case "${state,,}" in
+      succeeded)
+        return 0
+        ;;
+      failed|canceled|cancelled)
+        tier_b_site_image_progress "$image_id" "$((SECONDS - started))"
+        echo "The SQL gallery image import failed; run the command again to import the image again."
+        return 1
+        ;;
+    esac
+    if (( SECONDS >= next_progress )); then
+      tier_b_site_image_progress "$image_id" "$((SECONDS - started))"
+      next_progress=$((SECONDS + 300))
+    fi
+    remaining="$(cp_remaining)"
+    if (( remaining <= interval + 5 )); then
+      tier_b_site_image_progress "$image_id" "$((SECONDS - started))"
+      return 2
+    fi
+    cp_sleep "$interval"
+  done
 }
 
 tier_b_site_cleanup_import_disk() {
