@@ -749,7 +749,7 @@ tier_b_site_run_sql_command() {
     [[ "$code" =~ ^-?[0-9]+$ ]] || code=unknown
     while IFS= read -r line; do
       line="${line%$'\r'}"
-      [[ "$line" =~ ^sql-config\ (login|network|firewall|certificate|check|instance):\ (changed|unchanged|passed|failed\ [0-9]+)$ ]] &&
+      [[ "$line" =~ ^sql-config\ (login|network|firewall|certificate|check|instance):\ (changed|unchanged|passed|failed\ [0-9]+(\ line\ [0-9]+\ [A-Za-z0-9_.+]{1,120}\ [A-Za-z0-9_.-]{1,80})?)$ ]] &&
         printf '%s\n' "$line"
     done < <(jq -r '.properties.instanceView.output // "" | strings | split("\n")[]' \
       "$output" 2>/dev/null || true)

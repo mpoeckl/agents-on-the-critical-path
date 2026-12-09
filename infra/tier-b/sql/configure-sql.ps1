@@ -22,6 +22,30 @@ function Write-ConfigLine([string]$Line) {
     [Console]::Out.WriteLine($Line)
 }
 
+function Get-FailureDetail([System.Management.Automation.ErrorRecord]$Record) {
+    # Only the script line, the exception type and the command name are printed; error messages
+    # can repeat parameter values.
+    $exception = $Record.Exception
+    while ($exception -is [System.Management.Automation.MethodInvocationException] -and
+        $exception.InnerException) {
+        $exception = $exception.InnerException
+    }
+    $type = $exception.GetType().FullName -replace '[^A-Za-z0-9_.+]', ''
+    if ($type.Length -gt 120) { $type = $type.Substring(0, 120) }
+    if (-not $type) { $type = 'unknown' }
+    $line = 0
+    $command = ''
+    if ($Record.InvocationInfo) {
+        $line = [int]$Record.InvocationInfo.ScriptLineNumber
+        if ($Record.InvocationInfo.MyCommand -and $Record.InvocationInfo.MyCommand.Name) {
+            $command = [string]$Record.InvocationInfo.MyCommand.Name -replace '[^A-Za-z0-9_.-]', ''
+        }
+    }
+    if ($command.Length -gt 80) { $command = $command.Substring(0, 80) }
+    if (-not $command) { $command = '-' }
+    return "line $line $type $command"
+}
+
 function Invoke-ConfigStep([string]$Name, [scriptblock]$Action) {
     try {
         $changed = [bool](& $Action)
@@ -37,7 +61,7 @@ function Invoke-ConfigStep([string]$Name, [scriptblock]$Action) {
         elseif ($_.Exception.HResult -ne 0) {
             $code = [Math]::Abs([int]$_.Exception.HResult)
         }
-        Write-ConfigLine "sql-config ${Name}: failed ${code}"
+        Write-ConfigLine "sql-config ${Name}: failed ${code} $(Get-FailureDetail $_)"
         $script:Failed = $true
         return $false
     }
@@ -151,7 +175,9 @@ function Start-SqlDependents([string[]]$Names) {
 }
 
 function Set-SqlLogin([object]$Instance) {
-    $loginMode = [int](Get-ItemPropertyValue -LiteralPath $Instance.RegistryPath -Name LoginMode)
+    # An instance installed with Windows authentication only can lack the LoginMode value.
+    $loginMode = Get-ItemPropertyValue -LiteralPath $Instance.RegistryPath -Name LoginMode `
+        -ErrorAction SilentlyContinue
     if ($loginMode -eq 2 -and (Test-SqlAdminLogin)) {
         return $false
     }
@@ -205,7 +231,7 @@ IF IS_SRVROLEMEMBER(N'sysadmin', N'cpadmin') <> 1
         finally {
             $command.Dispose()
         }
-        Set-ItemProperty -LiteralPath $Instance.RegistryPath -Name LoginMode -Value 2
+        Set-ItemProperty -LiteralPath $Instance.RegistryPath -Name LoginMode -Value 2 -Type DWord
     }
     finally {
         $shutdown = $null
@@ -509,7 +535,7 @@ try {
         } else {
             1
         }
-        Write-ConfigLine "sql-config check: failed ${code}"
+        Write-ConfigLine "sql-config check: failed ${code} $(Get-FailureDetail $_)"
         exit 1
     }
 }
@@ -520,7 +546,7 @@ catch {
         } else {
             1
         }
-        Write-ConfigLine "sql-config instance: failed ${code}"
+        Write-ConfigLine "sql-config instance: failed ${code} $(Get-FailureDetail $_)"
     }
     exit 1
 }

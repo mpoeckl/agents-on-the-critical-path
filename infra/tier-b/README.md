@@ -115,7 +115,9 @@ The adapter runs in resumable stages:
    `local-data/sql-admin`, creates a temporary PFX, and configures the Windows
    SQL Server VM through the Azure Arc Run Command API. The command protects
    secret parameters, prints only allowlisted configuration results and
-   removes the temporary certificate resources after configuration. A new
+   removes the temporary certificate resources after configuration. A failed
+   step prints its error code, the script line, the exception type and the
+   command, never the error message, which can repeat parameter values. A new
    run command can be unreadable for a short time after it is created, so
    the command repeats a failed status read for up to five minutes before
    it reports the run command as unavailable with the error code of the
