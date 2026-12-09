@@ -292,7 +292,26 @@ elif args[:2] == ["disk", "delete"]:
     state["disk"] = False
     save()
 elif args[:2] == ["aksarc", "get-versions"]:
-    output([{"kubernetesVersion": "1.33.5"}])
+    output({
+        "id": "kubernetesVersions/default",
+        "name": "default",
+        "properties": {
+            "provisioningState": "Succeeded",
+            "values": [{
+                "version": "1.33",
+                "isPreview": False,
+                "patchVersions": {
+                    "1.33.5": {
+                        "readiness": [{
+                            "osSku": "CBLMariner", "osType": "Linux",
+                            "ready": True, "errorMessage": ""
+                        }],
+                        "upgrades": []
+                    }
+                }
+            }]
+        }
+    })
 elif args[:2] == ["k8s-extension", "extension-types"]:
     output([{"version": "1.0.0"}])
 elif args[:3] == ["connectedmachine", "extension", "image"]:
@@ -1083,31 +1102,99 @@ def test_tier_b_site_versions_are_read_from_the_bom(tmp_path: Path) -> None:
     ]
 
 
-def test_pinned_extension_versions_use_documented_cli_commands(tmp_path: Path) -> None:
+def _kubernetes_versions(
+    patches: dict[str, bool], *, upgrades: list[str] | None = None
+) -> dict[str, object]:
+    return {
+        "id": "kubernetesVersions/default",
+        "name": "default",
+        "properties": {
+            "provisioningState": "Succeeded",
+            "values": [
+                {
+                    "version": "1.33",
+                    "isPreview": False,
+                    "patchVersions": {
+                        version: {
+                            "readiness": [
+                                {
+                                    "osSku": "Windows",
+                                    "osType": "Windows",
+                                    "ready": True,
+                                    "errorMessage": "",
+                                },
+                                {
+                                    "osSku": "CBLMariner",
+                                    "osType": "Linux",
+                                    "ready": ready,
+                                    "errorMessage": "" if ready else "Image pending",
+                                },
+                            ],
+                            "upgrades": upgrades or [],
+                        }
+                        for version, ready in patches.items()
+                    },
+                }
+            ],
+        },
+    }
+
+
+def _version_check_environment(tmp_path: Path, responses: list[object]) -> dict[str, str]:
     env = _environment(
         tmp_path,
         """#!/usr/bin/env python3
 import json, os, sys
+from pathlib import Path
+
 args = sys.argv[1:]
-with open(os.environ["AZ_LOG"], "a") as log:
-    log.write(json.dumps(args) + "\\n")
+log = Path(os.environ["AZ_LOG"])
+calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+with log.open("a") as output:
+    output.write(json.dumps(args) + "\\n")
 if args[:2] == ["aksarc", "get-versions"]:
-    print('[{"kubernetesVersion":"1.33.5"}]')
+    responses = json.loads(os.environ["KUBERNETES_RESPONSES"])
+    count = sum(call[:2] == ["aksarc", "get-versions"] for call in calls)
+    response = responses[min(count, len(responses) - 1)]
+    kind = "kubernetes"
 elif args[:4] == ["k8s-extension", "extension-types", "list-versions-by-location", "--location"]:
-    print('[{"version":"1.0.0"}]')
+    response = [{"version": "1.0.0"}]
+    kind = "networking"
 elif args[:4] == ["connectedmachine", "extension", "image", "list"]:
-    print('[{"version":"1.1.3518.465"}]')
+    response = [{"version": "1.1.3518.465"}]
+    kind = "sql"
 else:
     raise SystemExit(90)
+errors = json.loads(os.environ.get("VERSION_ERRORS", "{}"))
+if kind in errors:
+    print(errors[kind], file=sys.stderr)
+    raise SystemExit(1)
+if os.environ.get("VERSION_WARNING"):
+    print("WARNING: notice for " + kind, file=sys.stderr)
+    print("second line", file=sys.stderr)
+if os.environ.get("FAILED_VERSION_RESPONSE") == kind:
+    raise SystemExit(1)
+if os.environ.get("INVALID_VERSION_RESPONSE") == kind:
+    print("not JSON")
+elif kind == "kubernetes" and "KUBERNETES_RAW" in os.environ:
+    print(os.environ["KUBERNETES_RAW"])
+else:
+    response = json.loads(os.environ.get("VERSION_LISTINGS", "{}")).get(kind, response)
+    print(json.dumps(response))
 """,
     )
+    env["KUBERNETES_RESPONSES"] = json.dumps(responses)
+    return env
+
+
+def _run_version_check(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         "RG_SITE=rg-test; "
         "tier_b_site_check_versions westeurope "
         "/subscriptions/sub/customLocations/jumpstart"
     )
-    result = subprocess.run(
+    return subprocess.run(
         ["bash", "-c", command],
         cwd=ROOT,
         env=env,
@@ -1115,6 +1202,11 @@ else:
         text=True,
         check=False,
     )
+
+
+def test_pinned_extension_versions_use_documented_cli_commands(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    result = _run_version_check(env)
     assert result.returncode == 0, result.stderr + result.stdout
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert [call[:2] for call in calls] == [
@@ -1128,39 +1220,339 @@ else:
 
 
 def test_missing_pinned_version_reports_available_values_without_writes(tmp_path: Path) -> None:
-    env = _environment(
-        tmp_path,
-        """#!/usr/bin/env python3
-import json, os, sys
-args = sys.argv[1:]
-with open(os.environ["AZ_LOG"], "a") as log:
-    log.write(json.dumps(args) + "\\n")
-if args[:2] == ["aksarc", "get-versions"]:
-    print('[{"kubernetesVersion":"1.33.4"},{"kubernetesVersion":"1.33.3"}]')
-else:
-    raise SystemExit(90)
-""",
+    env = _version_check_environment(
+        tmp_path, [_kubernetes_versions({"1.33.4": True, "1.33.3": False})]
     )
-    command = (
-        "source scripts/azure-ops.d/_tier_b_site.sh; "
-        "RG_SITE=rg-test; "
-        "tier_b_site_check_versions westeurope "
-        "/subscriptions/sub/customLocations/jumpstart"
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert "1.33.4 (ready)" in result.stdout
+    assert "1.33.3 (not-ready)" in result.stdout
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert len(calls) == 1
+    assert all(call[0] not in {"rest", "stack", "disk"} for call in calls)
+
+
+def test_version_read_warnings_do_not_affect_results(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_WARNING"] = "1"
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "WARNING" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+        ["connectedmachine", "extension"],
+    ]
+
+
+@pytest.mark.parametrize("networking_error", ["InvalidResourceType", "InvalidApiVersionParameter"])
+def test_unavailable_extension_listings_defer_validation(
+    tmp_path: Path, networking_error: str
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_ERRORS"] = json.dumps(
+        {
+            "networking": f"ERROR: ({networking_error}) Listing is unavailable.",
+            "sql": "ERROR: (NoRegisteredProviderFound) Listing is unavailable.",
+        }
     )
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "The microsoft.arcnetworking versions cannot be listed here; "
+        "the site deployment validates version 1.0.0."
+    ) in result.stdout.splitlines()
+    assert (
+        "The WindowsAgent.SqlServer versions cannot be listed here; "
+        "the site deployment validates version 1.1.3518.465."
+    ) in result.stdout.splitlines()
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+        ["connectedmachine", "extension"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR: (AuthorizationFailed) Access denied.",
+        "ERROR: (AuthorizationFailed) Access denied.\nERROR: (InvalidResourceType) unavailable",
+    ],
+)
+def test_other_extension_listing_errors_stop_before_sql(tmp_path: Path, error: str) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_ERRORS"] = json.dumps({"networking": error})
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert "Azure CLI: ERROR: (AuthorizationFailed) Access denied." in result.stdout.splitlines()
+    assert "Available microsoft.arcnetworking versions: none reported" in result.stdout.splitlines()
+    assert "site deployment validates" not in result.stdout
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "component", "expected", "count"),
+    [
+        ("networking", "microsoft.arcnetworking", "1.0.0", 2),
+        ("sql", "WindowsAgent.SqlServer", "1.1.3518.465", 3),
+    ],
+)
+def test_extension_listing_without_pinned_version_stops(
+    tmp_path: Path, kind: str, component: str, expected: str, count: int
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_LISTINGS"] = json.dumps({kind: [{"version": "9.8.7"}]})
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert f"Pinned {component} version {expected} is unavailable. Available versions:" in (
+        result.stdout.splitlines()
+    )
+    assert "9.8.7" in result.stdout.splitlines()
+    assert "site deployment validates" not in result.stdout
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+        ["connectedmachine", "extension"],
+    ][:count]
+
+
+@pytest.mark.parametrize(
+    ("kind", "description", "count"),
+    [
+        ("kubernetes", "the Kubernetes versions offered by the custom location", 1),
+        ("networking", "the published Azure Arc networking extension versions", 2),
+        ("sql", "the published WindowsAgent.SqlServer extension versions", 3),
+    ],
+)
+def test_invalid_version_json_reports_first_stdout_line_without_writes(
+    tmp_path: Path, kind: str, description: str, count: int
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_WARNING"] = "1"
+    env["INVALID_VERSION_RESPONSE"] = kind
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert (
+        f"The response for {description} is not JSON; its first line starts with: not JSON"
+        in result.stdout.splitlines()
+    )
+    assert "WARNING" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert len(calls) == count
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+        ["connectedmachine", "extension"],
+    ][:count]
+
+
+@pytest.mark.parametrize(
+    ("kind", "description", "count"),
+    [
+        ("kubernetes", "the Kubernetes versions offered by the custom location", 1),
+        ("networking", "the published Azure Arc networking extension versions", 2),
+        ("sql", "the published WindowsAgent.SqlServer extension versions", 3),
+    ],
+)
+def test_failed_version_read_reports_first_stderr_line_without_writes(
+    tmp_path: Path, kind: str, description: str, count: int
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_WARNING"] = "1"
+    env["FAILED_VERSION_RESPONSE"] = kind
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert f"Could not read {description}." in result.stdout.splitlines()
+    assert f"Azure CLI: WARNING: notice for {kind}" in result.stdout.splitlines()
+    assert "second line" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+        ["connectedmachine", "extension"],
+    ][:count]
+
+
+@pytest.mark.parametrize(
+    ("raw", "failed", "status", "json_value", "text_value"),
+    [
+        ('{"version":"1.33.5"}', False, 0, '{"version": "1.33.5"}', ""),
+        ("not JSON", False, 2, "", "not JSON"),
+        ("ignored", True, 1, "", ""),
+    ],
+)
+def test_json_read_returns_status_and_response_variables(
+    tmp_path: Path, raw: str, failed: bool, status: int, json_value: str, text_value: str
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["KUBERNETES_RAW"] = raw
+    if failed:
+        env["FAILED_VERSION_RESPONSE"] = "kubernetes"
+        env["VERSION_WARNING"] = "1"
     result = subprocess.run(
-        ["bash", "-c", command],
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; "
+            "TIER_B_SITE_JSON=old; TIER_B_SITE_TEXT=old; "
+            "tier_b_site_json_read test az aksarc get-versions; status=$?; "
+            'printf "STATUS:%s\\nJSON:%s\\nTEXT:%s\\n" "$status" '
+            '"$TIER_B_SITE_JSON" "$TIER_B_SITE_TEXT"',
+        ],
         cwd=ROOT,
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode != 0
-    assert "1.33.4" in result.stdout
-    assert "1.33.3" in result.stdout
+    assert result.returncode == 0
+    assert f"STATUS:{status}\nJSON:{json_value}\nTEXT:{text_value}\n" in result.stdout
+
+
+def test_notice_before_json_is_normalised(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["KUBERNETES_RAW"] = "NOTICE: versions follow\n" + json.dumps(
+        _kubernetes_versions({"1.33.5": True})
+    )
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "The response for the Kubernetes versions offered by the custom location "
+        "was not plain JSON; its first line starts with: NOTICE: versions follow"
+    ) in result.stdout.splitlines()
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
-    assert len(calls) == 1
-    assert all(call[0] not in {"rest", "stack", "disk"} for call in calls)
+    assert len(calls) == 3
+
+
+def test_python_literal_with_snake_case_keys_and_list_is_normalised(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    response = _kubernetes_versions({"1.33.5": True})
+    literal = (
+        repr([response]).replace("patchVersions", "patch_versions").replace("osType", "os_type")
+    )
+    assert "True" in literal
+    env["KUBERNETES_RAW"] = literal
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; RG_SITE=rg-test; "
+            'tier_b_site_read_kubernetes_versions location; printf "VERSIONS:%s\\n" '
+            '"$TIER_B_SITE_KUBERNETES_VERSIONS"',
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "was not plain JSON; its first line starts with:" in result.stdout
+    assert "VERSIONS:1.33.5\tready" in result.stdout.splitlines()
+
+
+def test_plain_version_lines_are_accepted_with_unknown_readiness(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["KUBERNETES_RAW"] = "1.33.4\n1.33.5"
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "The response for the Kubernetes versions offered by the custom location "
+        "is not JSON; its first line starts with: 1.33.4"
+    ) in result.stdout.splitlines()
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert len(calls) == 3
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; RG_SITE=rg-test; "
+            'tier_b_site_read_kubernetes_versions location; printf "VERSIONS:%s\\n" '
+            '"$TIER_B_SITE_KUBERNETES_VERSIONS"',
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "VERSIONS:1.33.4\tunknown\n1.33.5\tunknown" in result.stdout
+
+
+def test_first_line_sanitises_and_truncates() -> None:
+    text = " \nAZaz09 ._:,;=(){}[]/-!@#$%+" + "x" * 100 + "\nignored"
+    result = subprocess.run(
+        ["bash", "-c", "source scripts/azure-ops.d/_tier_b_site.sh; tier_b_site_first_line"],
+        cwd=ROOT,
+        input=text,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    expected = "AZaz09 ._:,;=(){}[]/-??????" + "x" * 100
+    assert result.stdout == expected[:80] + "\n"
+
+
+def test_upgrade_version_is_not_offered(tmp_path: Path) -> None:
+    env = _version_check_environment(
+        tmp_path, [_kubernetes_versions({"1.33.4": True}, upgrades=["1.33.5"])]
+    )
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert "Pinned Kubernetes version 1.33.5 is unavailable." in result.stdout
+    assert "1.33.4 (ready)" in result.stdout
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [["aksarc", "get-versions"]]
+
+
+def test_legacy_version_list_falls_back_to_unknown_readiness(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [[{"kubernetesVersion": "1.33.5"}]])
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("eventually_ready", [True, False])
+def test_kubernetes_image_waits_for_linux_readiness(tmp_path: Path, eventually_ready: bool) -> None:
+    responses = [_kubernetes_versions({"1.33.5": False})]
+    if eventually_ready:
+        responses.extend(
+            [_kubernetes_versions({"1.33.5": False}), _kubernetes_versions({"1.33.5": True})]
+        )
+    env = _version_check_environment(tmp_path, responses)
+    env["CP_KUBERNETES_IMAGE_WAIT_INTERVAL"] = "1"
+    env["CP_KUBERNETES_IMAGE_WAIT_SECONDS"] = "3"
+    result = _run_version_check(env)
+    assert "Pinned Kubernetes version 1.33.5 is offered, but its Linux image is not ready." in (
+        result.stdout
+    )
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    kubernetes_calls = [call for call in calls if call[:2] == ["aksarc", "get-versions"]]
+    assert len(kubernetes_calls) >= 3
+    if eventually_ready:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert [call[:2] for call in calls[-2:]] == [
+            ["k8s-extension", "extension-types"],
+            ["connectedmachine", "extension"],
+        ]
+    else:
+        assert result.returncode != 0
+        assert re.search(
+            r"Timed out waiting for the Linux image of Kubernetes version 1\.33\.5 after \d+s\.",
+            result.stdout,
+        )
+        assert len(calls) == len(kubernetes_calls)
 
 
 def test_site_installs_versioned_and_auto_installed_cli_extensions(tmp_path: Path) -> None:
