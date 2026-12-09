@@ -894,15 +894,10 @@ azureLocal:
     supportEnd: unknown
     owner: Microsoft
     validatedIn: []
-  - name: Azure Arc MetalLB extension
-    version: 1.0.0
-    source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli
-    supportEnd: unknown
-    owner: Microsoft
-    validatedIn: []
   - name: Azure Arc networking extension
-    # Listed for the Tier B cluster by the cluster-scoped extension types API: 0.2.3, 0.2.5,
-    # 0.2.6 and 0.2.15 on the stable release train.
+    # The MetalLB extension for Azure Arc (microsoft.arcnetworking). Listed for the Tier B
+    # cluster by the cluster-scoped extension types API: 0.2.3, 0.2.5, 0.2.6 and 0.2.15 on the
+    # stable release train.
     version: 0.2.15
     source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli
     supportEnd: unknown

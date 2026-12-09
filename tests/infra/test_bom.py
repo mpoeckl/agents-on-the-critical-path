@@ -26,7 +26,6 @@ UNVALIDATED_ENTRIES = {
     "Jumpstart LocalBox",
     "Azure Local nested instance image",
     "AKS on Azure Local Kubernetes",
-    "Azure Arc MetalLB extension",
     "Azure Arc networking extension",
     "WindowsAgent.SqlServer extension",
     "aksarc Azure CLI extension",
