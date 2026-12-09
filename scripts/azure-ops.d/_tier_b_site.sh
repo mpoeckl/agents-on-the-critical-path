@@ -728,6 +728,29 @@ tier_b_site_apply_stack() {
   fi
 }
 
+# Prints the error tree of a failed Tier B site stack and the resources it could not manage, at
+# most twelve rows each. The stack is submitted without waiting, so the Azure CLI prints no
+# error, and a module deployment that fails its validation has no failed resource operation.
+tier_b_site_report_stack_error() {
+  local stack="$1" json rows
+  json="$(az stack group show --name "$stack" --resource-group "$RG_SITE" \
+    --query "{error: error, failedResources: failedResources}" -o json \
+    --only-show-errors 2>/dev/null)" || return 0
+  rows="$(jq -r '
+    def clean: tostring | gsub("[\t\r\n|`]"; " ") | .[0:300];
+    [.error | .. | objects | select(has("code") and has("message"))
+      | [(.code | clean), (.message | clean)]] | unique | .[0:12][] | @tsv
+  ' <<<"$json" 2>/dev/null || true)"
+  [ -z "$rows" ] || printf '%s\n' "$rows" | cp_table "Stack error code" "Message"
+  rows="$(jq -r '
+    def clean: tostring | gsub("[\t\r\n|`]"; " ") | .[0:300];
+    [.failedResources[]? | [((.id // "-") | split("/") | .[-2:] | join("/") | clean),
+      ((.error.code // "-") | clean), ((.error.message // "") | clean)]]
+    | unique | .[0:12][] | @tsv
+  ' <<<"$json" 2>/dev/null || true)"
+  [ -z "$rows" ] || printf '%s\n' "$rows" | cp_table "Failed resource" "Code" "Message"
+}
+
 tier_b_site_report_failure() {
   local stack_state releases_suspended connection flux rows cluster node_pools sql_vm sql_arc
   [ -n "${CP_RUN_ID:-}" ] || return 0
@@ -753,6 +776,8 @@ tier_b_site_report_failure() {
   printf 'Stack state: %s\nReleases suspended: %s\nCluster connectivity: %s\n' \
     "$stack_state" "$releases_suspended" "$connection"
   if [ "$stack_state" = failed ]; then
+    tier_b_site_report_stack_error \
+      "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" || true
     cp_report_stack_failure "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
       "$RG_SITE" || true
   fi
