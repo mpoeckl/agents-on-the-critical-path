@@ -87,6 +87,25 @@ def test_pod_rows_skip_ready_and_succeeded_pods_and_report_failures() -> None:
                     },
                 },
                 {
+                    "metadata": {"namespace": "workloads", "name": "terminated"},
+                    "status": {
+                        "phase": "Failed",
+                        "containerStatuses": [
+                            {
+                                "name": "worker",
+                                "restartCount": 3,
+                                "state": {
+                                    "terminated": {
+                                        "exitCode": 42,
+                                        "reason": "Error",
+                                        "message": "terminated diagnostic must be suppressed",
+                                    }
+                                },
+                            }
+                        ],
+                    },
+                },
+                {
                     "metadata": {"namespace": "workloads", "name": "unschedulable"},
                     "status": {
                         "phase": "Pending",
@@ -104,6 +123,8 @@ def test_pod_rows_skip_ready_and_succeeded_pods_and_report_failures() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+    assert "terminated diagnostic must be suppressed" not in result.stdout
+    assert "terminated diagnostic must be suppressed" not in result.stderr
     rows = [line.split("\t") for line in result.stdout.splitlines()]
     assert rows == [
         [
@@ -119,12 +140,119 @@ def test_pod_rows_skip_ready_and_succeeded_pods_and_report_failures() -> None:
             "process exited",
         ],
         [
+            "workloads/terminated",
+            "Failed",
+            "worker: Error (exit 42, restarts 3)",
+            "-",
+        ],
+        [
             "workloads/unschedulable",
             "Pending",
             "-",
             "no nodes match the requested resources",
         ],
     ]
+
+
+@pytest.mark.parametrize(
+    ("mode", "items", "expected"),
+    [
+        (
+            "flux",
+            [
+                {
+                    "kind": "Kustomization",
+                    "metadata": {"namespace": "workloads", "name": "safe"},
+                    "status": {
+                        "conditions": [
+                            {
+                                "type": "Ready",
+                                "status": "False",
+                                "reason": "BuildFailed",
+                                "message": "failed safely",
+                            }
+                        ]
+                    },
+                },
+                {
+                    "kind": "HelmRelease",
+                    "metadata": {"namespace": "workloads", "name": "unsafe"},
+                    "status": {
+                        "conditions": [
+                            {
+                                "type": "Ready",
+                                "status": "False",
+                                "reason": "unsafe reason",
+                                "message": "failed",
+                            }
+                        ]
+                    },
+                },
+            ],
+            [
+                "Kustomization workloads/safe\tFalse BuildFailed\tfailed safely",
+                "HelmRelease workloads/unsafe\tFalse withheld\tfailed",
+            ],
+        ),
+        (
+            "pods",
+            [
+                {
+                    "metadata": {"namespace": "workloads", "name": "safe"},
+                    "status": {"phase": "Pending", "reason": "Unschedulable"},
+                },
+                {
+                    "metadata": {"namespace": "workloads", "name": "unsafe"},
+                    "status": {"phase": "Pending", "reason": "unsafe reason"},
+                },
+            ],
+            [
+                "workloads/safe\tPending\tUnschedulable\t-",
+                "workloads/unsafe\tPending\twithheld\t-",
+            ],
+        ),
+        (
+            "events",
+            [
+                {
+                    "metadata": {
+                        "creationTimestamp": "2026-12-09T17:00:00Z",
+                    },
+                    "reason": "FailedScheduling",
+                    "message": "no available nodes",
+                    "involvedObject": {
+                        "kind": "Pod",
+                        "namespace": "workloads",
+                        "name": "safe",
+                    },
+                },
+                {
+                    "metadata": {
+                        "creationTimestamp": "2026-12-09T17:01:00Z",
+                    },
+                    "reason": "unsafe reason",
+                    "message": "image pull failed",
+                    "involvedObject": {
+                        "kind": "Pod",
+                        "namespace": "workloads",
+                        "name": "unsafe",
+                    },
+                },
+            ],
+            [
+                "2026-12-09T17:00:00Z\tPod workloads/safe\tFailedScheduling\t1\tno available nodes",
+                "2026-12-09T17:01:00Z\tPod workloads/unsafe\twithheld\t1\timage pull failed",
+            ],
+        ),
+    ],
+)
+def test_diagnostic_reasons_preserve_safe_values_and_withhold_unsafe_values(
+    mode: str, items: list[dict[str, object]], expected: list[str]
+) -> None:
+    result = _cluster_rows(mode, _listing(items))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == expected
 
 
 def test_flux_rows_skip_suspended_and_ready_objects_and_mark_missing_conditions_unknown() -> None:

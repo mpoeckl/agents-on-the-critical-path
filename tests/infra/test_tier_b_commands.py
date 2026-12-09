@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -366,6 +367,37 @@ def _flux_object_rows(payload: str) -> list[list[str]]:
     return [line.split("\t") for line in result.stdout.splitlines()]
 
 
+def _formatter_source(path: Path, function: str | None = None) -> str:
+    source = path.read_text(encoding="utf-8")
+    if function:
+        source = source.partition(f"{function}() {{")[2]
+    match = re.search(r"python3 -c '\n(.*?)\n'", source, re.DOTALL)
+    assert match is not None
+    return match.group(1)
+
+
+def _mask_definitions(source: str) -> tuple[list[tuple[str, str]], ast.FunctionDef]:
+    module = ast.parse(source)
+    masks = next(
+        statement.value
+        for statement in module.body
+        if isinstance(statement, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "MASKS" for target in statement.targets
+        )
+    )
+    signature = [
+        (ast.literal_eval(entry.elts[0].args[0]), ast.literal_eval(entry.elts[1]))
+        for entry in masks.elts
+    ]
+    mask_data = next(
+        statement
+        for statement in module.body
+        if isinstance(statement, ast.FunctionDef) and statement.name == "mask_data"
+    )
+    return signature, mask_data
+
+
 def _calls(env: dict[str, str]) -> list[list[str]]:
     path = Path(env["AZ_LOG"])
     if not path.exists():
@@ -380,6 +412,20 @@ def _has_mutation(calls: list[list[str]]) -> bool:
         or call[:2] == ["resource", "delete"]
         or (call[:2] == ["rest", "--method"] and any(method in call for method in ("put", "patch")))
         for call in calls
+    )
+
+
+def test_flux_formatter_masks_match_site_node_flux() -> None:
+    formatter_sources = [
+        _formatter_source(ROOT / "scripts/azure-ops.d/_tier_b.sh", "tier_b_flux_object_rows"),
+        _formatter_source(ROOT / "scripts/azure-ops.d/_tier_b_site.sh", "tier_b_site_cluster_rows"),
+        _formatter_source(ROOT / "scripts/azure-ops.d/_site-node-flux.sh"),
+    ]
+    definitions = [_mask_definitions(source) for source in formatter_sources]
+
+    assert definitions[0][0] == definitions[1][0] == definitions[2][0]
+    assert all(
+        ast.dump(mask_data) == ast.dump(definitions[2][1]) for _, mask_data in definitions[:2]
     )
 
 
@@ -829,6 +875,7 @@ def test_tier_b_flux_object_rows_reports_configuration_errors() -> None:
 
 def test_tier_b_flux_object_rows_sanitises_and_limits_each_value() -> None:
     long_value = "x" * 450
+    long_message = "diagnostic phrase " * 30
     configuration = {
         "name": long_value,
         "statuses": [
@@ -842,7 +889,7 @@ def test_tier_b_flux_object_rows_sanitises_and_limits_each_value() -> None:
                         "type": "Ready",
                         "status": "False",
                         "reason": "Failed",
-                        "message": "one|two\tthree`four\nfive " + long_value,
+                        "message": "one|two\tthree`four\nfive " + long_message,
                     }
                 ],
             }
@@ -906,7 +953,15 @@ def test_tier_b_flux_object_rows_limits_output_to_twenty_objects() -> None:
 def test_tier_b_status_prints_flux_object_table_only_for_noncompliant_objects(
     tmp_path: Path, compliance_state: str, has_object_table: bool
 ) -> None:
-    diagnostic_canary = "tier-b-flux-status-secret-9f7c2d"
+    object_path = "Kustomization/" + "n" * 25 + "/" + "a" * 25
+    encoded_value = "A" * 48
+    token = "eyJ" + "A" * 8 + ".payload"
+    identifier = "11111111-2222-4333-8444-555555555555"
+    address = "192.0.2.7"
+    diagnostic_message = (
+        f"reconcile failed for {object_path} with {token}, {identifier}, {address}, "
+        f"and {encoded_value}"
+    )
     env = _environment(
         tmp_path,
         stack_state="Succeeded",
@@ -925,8 +980,14 @@ def test_tier_b_status_prints_flux_object_table_only_for_noncompliant_objects(
                                 "type": "Ready",
                                 "status": "False",
                                 "reason": "BuildFailed",
-                                "message": diagnostic_canary,
-                            }
+                                "message": diagnostic_message,
+                            },
+                            {
+                                "type": "Healthy",
+                                "status": "False",
+                                "reason": "unsafe reason",
+                                "message": diagnostic_message,
+                            },
                         ],
                     }
                 ],
@@ -936,10 +997,16 @@ def test_tier_b_status_prints_flux_object_table_only_for_noncompliant_objects(
 
     result = _run(f"tier-b-status {RUN}", env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert diagnostic_canary not in result.stdout
     assert ("Object not compliant" in result.stdout) is has_object_table
     if has_object_table:
         assert "Kustomization flux-system/apps" in result.stdout
+        assert "BuildFailed" in result.stdout
+        assert "Healthy False withheld:" in result.stdout
+        assert object_path in result.stdout
+        for value in (token, identifier, address, encoded_value):
+            assert value not in result.stdout
+        for replacement in ("<token>", "<id>", "<ip>", "<data>"):
+            assert replacement in result.stdout
     else:
         assert "Kustomization flux-system/apps" not in result.stdout
 
