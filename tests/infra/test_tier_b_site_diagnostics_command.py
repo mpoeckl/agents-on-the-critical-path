@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -22,6 +23,13 @@ RESOURCE_TYPES = (
 )
 STAGED_DATA = "c3ludGhldGljLXN0YWdlZC1zZWNyZXQtbWFya2VyLTAxMjM0NTY3ODlhYmNkZWY="
 READABLE_MESSAGE = f"Controller could not mount the staged credential: {STAGED_DATA}"
+EXTENSION_TYPES = (
+    "microsoft.flux",
+    "microsoft.policyinsights",
+    "microsoft.azuremonitor.containers",
+    "microsoft.arcnetworking",
+)
+APIS = ("2024-11-01-preview", "2023-05-01-preview")
 
 
 def _environment(
@@ -58,7 +66,20 @@ elif args[:3] == ["stack", "group", "show"]:
         raise SystemExit(3)
     print("Succeeded")
 elif args[:2] == ["connectedk8s", "show"]:
-    print(os.environ["CONNECTIVITY"])
+    if "-o" in args and args[args.index("-o") + 1] == "json":
+        print(os.environ["CLUSTER_FACTS"])
+    else:
+        print(os.environ["CONNECTIVITY"])
+elif args[:2] == ["k8s-extension", "list"]:
+    print(os.environ["INSTALLED_EXTENSIONS"])
+elif args[:1] == ["rest"]:
+    url = args[args.index("--url") + 1]
+    extension = url.split("/extensionTypes/")[1].split("/")[0]
+    api = url.split("api-version=")[1].split("&")[0]
+    response = json.loads(os.environ["VERSION_RESPONSES"]).get(extension, {}).get(api)
+    if response is None:
+        raise SystemExit(1)
+    print(response)
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     print(os.environ["FLUX_CONFIGURATIONS"])
 elif args[:2] == ["connectedk8s", "proxy"]:
@@ -154,11 +175,14 @@ else:
         "CONNECTIVITY": connectivity,
         "MISSING_SITE": str(missing_site).lower(),
         "FLUX_CONFIGURATIONS": json.dumps(configurations),
+        "CLUSTER_FACTS": "{}",
+        "INSTALLED_EXTENSIONS": "[]",
+        "VERSION_RESPONSES": "{}",
     }
 
 
 def _run(arguments: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
+    result = subprocess.run(
         ["bash", str(COMMAND), *arguments],
         cwd=ROOT,
         capture_output=True,
@@ -167,6 +191,50 @@ def _run(arguments: list[str], env: dict[str, str]) -> subprocess.CompletedProce
         env=env,
         timeout=30,
     )
+    log = Path(env["AZ_LOG"])
+    if log.exists():
+        for line in log.read_text(encoding="utf-8").splitlines():
+            args = json.loads(line)
+            assert args[:2] in (
+                ["extension", "show"],
+                ["stack", "group"],
+                ["connectedk8s", "show"],
+                ["connectedk8s", "proxy"],
+                ["k8s-extension", "list"],
+                ["k8s-configuration", "flux"],
+                ["rest", "--method"],
+            ), args
+            if args[:2] == ["stack", "group"]:
+                assert args[2] == "show", args
+            if args[:2] == ["k8s-configuration", "flux"]:
+                assert args[2] == "list", args
+            if args[0] == "rest":
+                assert args[2] == "get", args
+    return result
+
+
+def _rows(output: str, header: str) -> list[list[str]]:
+    lines = output.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith(f"| {header} |"))
+    rows = []
+    for index in range(start + 2, len(lines)):
+        line = lines[index]
+        if not line.startswith("| ") or (
+            index + 1 < len(lines) and lines[index + 1].startswith("| --- |")
+        ):
+            break
+        rows.append([cell.strip() for cell in line.strip("|").split("|")])
+    return rows
+
+
+def _version_responses(value: str) -> dict[str, dict[str, str]]:
+    return {extension: {APIS[0]: value} for extension in EXTENSION_TYPES}
+
+
+def _calls(env: dict[str, str]) -> list[list[str]]:
+    return [
+        json.loads(line) for line in Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
 
 
 @pytest.mark.parametrize(
@@ -241,3 +309,146 @@ def test_connected_cluster_reports_tables_and_cleans_up_proxy(tmp_path: Path) ->
     )
     assert not process.stdout.strip()
     assert not list(tmp_path.glob("tmp.*"))
+
+
+def test_cluster_facts_and_installed_extensions_are_sanitised(tmp_path: Path) -> None:
+    env = _environment(tmp_path, connectivity="Offline")
+    cluster_fields = (
+        "kind",
+        "distribution",
+        "distributionVersion",
+        "infrastructure",
+        "kubernetesVersion",
+        "agentVersion",
+    )
+    extension_fields = ("name", "extensionType", "version", "provisioningState")
+
+    def raw(field: str) -> str:
+        return f"{field}\tline\rnext\npipe|tick`" + "x" * 70
+
+    def expected(field: str) -> str:
+        return re.sub(r"[\t\r\n|`]", " ", raw(field))[:60]
+
+    env["CLUSTER_FACTS"] = json.dumps({field: raw(field) for field in cluster_fields})
+    env["INSTALLED_EXTENSIONS"] = json.dumps(
+        [
+            {field: raw(field) for field in extension_fields},
+            {"name": "minimal"},
+        ]
+    )
+
+    result = _run([RUN], env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert _rows(result.stdout, "Cluster kind") == [[expected(field) for field in cluster_fields]]
+    assert _rows(result.stdout, "Extension") == [
+        [expected(field) for field in extension_fields],
+        ["minimal", "-", "-", "-"],
+    ]
+    calls = _calls(env)
+    facts = next(args for args in calls if args[:2] == ["connectedk8s", "show"])
+    installed = next(args for args in calls if args[:2] == ["k8s-extension", "list"])
+    assert facts[facts.index("--name") + 1] == "aks-tb1a2b3c"
+    assert installed[installed.index("--cluster-name") + 1] == "aks-tb1a2b3c"
+    assert installed[installed.index("--cluster-type") + 1] == "connectedClusters"
+    for args in (facts, installed):
+        assert args[args.index("--resource-group") + 1] == "rg-test"
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_offered_versions_are_numeric_newest_six_with_compact_capped_json(
+    tmp_path: Path, wrapped: bool
+) -> None:
+    env = _environment(tmp_path, connectivity="Offline")
+    unsupported = ["1.2", {"reason": "pipe|tick`", "detail": "x" * 230}]
+    versions = [
+        {"name": version, "properties": {"unsupportedKubernetesVersions": unsupported}}
+        for version in ("2.9", "1.2", "2.10", "1.10", "10.0", "2.1", "1.9", "2.0")
+    ]
+    versions[3]["name"] = "ignored"
+    versions[3]["properties"]["version"] = "1.10"
+    versions.extend(
+        [
+            {"name": "100.0-preview"},
+            {"name": "ignored", "properties": {"version": "2.10"}},
+        ]
+    )
+    response = {"value": versions} if wrapped else versions
+    env["VERSION_RESPONSES"] = json.dumps(_version_responses(json.dumps(response)))
+
+    result = _run([RUN], env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    expected_json = re.sub(r"[\t\r\n|`]", " ", json.dumps(unsupported, separators=(",", ":")))[:200]
+    assert len(expected_json) == 200
+    expected_versions = ["1.10", "2.0", "2.1", "2.9", "2.10", "10.0"]
+    assert _rows(result.stdout, "Extension type") == [
+        [extension, version, expected_json]
+        for extension in EXTENSION_TYPES
+        for version in expected_versions
+    ]
+    rest_calls = [args for args in _calls(env) if args[0] == "rest"]
+    assert len(rest_calls) == len(EXTENSION_TYPES)
+    for extension, args in zip(EXTENSION_TYPES, rest_calls, strict=True):
+        url = args[args.index("--url") + 1]
+        assert url == (
+            "/subscriptions/{subscriptionId}/resourceGroups/rg-test/providers/"
+            "Microsoft.Kubernetes/connectedClusters/aks-tb1a2b3c/providers/"
+            f"Microsoft.KubernetesConfiguration/extensionTypes/{extension}/versions"
+            "?api-version=2024-11-01-preview&releaseTrain=stable"
+        )
+
+
+def test_old_version_shape_uses_stable_train_only(tmp_path: Path) -> None:
+    env = _environment(tmp_path, connectivity="Offline")
+    response = {
+        "versions": [
+            {"releaseTrain": "STABLE", "versions": ["1.9", "1.10", "bad"]},
+            {"releaseTrain": "preview", "versions": ["99.0"]},
+        ]
+    }
+    responses = _version_responses('{"value":[{"properties":{"version":"2.0"}}]}')
+    responses[EXTENSION_TYPES[1]] = {APIS[0]: json.dumps(response)}
+    env["VERSION_RESPONSES"] = json.dumps(responses)
+
+    result = _run([RUN], env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert _rows(result.stdout, "Extension type") == [
+        [extension, version, "-"]
+        for extension in EXTENSION_TYPES
+        for version in (("1.9", "1.10") if extension == EXTENSION_TYPES[1] else ("2.0",))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("bad_responses", "expected", "expected_apis"),
+    [
+        ({APIS[0]: '{"value":[]}'}, "none listed", [APIS[0]]),
+        ({}, "not listed", list(APIS)),
+        ({APIS[0]: "not json"}, "unreadable", [APIS[0]]),
+        ({APIS[1]: '{"value":[]}'}, "none listed", list(APIS)),
+        ({APIS[1]: '[{"name":"1.8"}]'}, "1.8", list(APIS)),
+    ],
+)
+def test_failed_or_empty_listing_is_isolated(
+    tmp_path: Path, bad_responses: dict[str, str], expected: str, expected_apis: list[str]
+) -> None:
+    env = _environment(tmp_path, connectivity="Offline")
+    responses = _version_responses('[{"name":"1.10"}]')
+    responses[EXTENSION_TYPES[1]] = bad_responses
+    env["VERSION_RESPONSES"] = json.dumps(responses)
+
+    result = _run([RUN], env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert _rows(result.stdout, "Extension type") == [
+        [extension, expected if extension == EXTENSION_TYPES[1] else "1.10", "-"]
+        for extension in EXTENSION_TYPES
+    ]
+    bad_calls = [
+        args[args.index("--url") + 1]
+        for args in _calls(env)
+        if args[0] == "rest" and f"/extensionTypes/{EXTENSION_TYPES[1]}/" in args[-1]
+    ]
+    assert [url.split("api-version=")[1].split("&")[0] for url in bad_calls] == expected_apis

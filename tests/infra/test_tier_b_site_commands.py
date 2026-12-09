@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
+from critical_path.core.configuration import load_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = "r1a2b3c"
@@ -403,6 +404,11 @@ if sys.argv[1:3] == ["build", "--stdout"]:
         }},
     }]}))
     raise SystemExit(0)
+with Path(os.environ["SITE_EXTENSION_VERSION_CAPTURE"]).open("a") as capture:
+    capture.write(json.dumps({
+        "flux": os.environ.get("CP_FLUX_EXTENSION_VERSION"),
+        "policy": os.environ.get("CP_POLICY_EXTENSION_VERSION"),
+    }) + "\\n")
 parameters = {
     "parameters": {
         "configureCluster": {"value": os.environ["CP_CONFIGURE_CLUSTER"] == "true"},
@@ -609,6 +615,9 @@ os.execv("/usr/bin/timeout", ["timeout", *args])
         "SSH_LOG": str(tmp_path / "ssh-keygen.jsonl"),
         "TMPDIR": str(temporary),
         "SITE_FAIL": fail,
+        "SITE_EXTENSION_VERSION_CAPTURE": str(tmp_path / "extension-versions.jsonl"),
+        "CP_FLUX_EXTENSION_VERSION": "",
+        "CP_POLICY_EXTENSION_VERSION": "",
         "SITE_RELEASE_JSON": json.dumps(RELEASE_SUMMARY),
         "SITE_RELEASE_READ": "",
         "CP_WAIT_INTERVAL": "1",
@@ -1125,6 +1134,44 @@ def test_unreadable_or_empty_deployed_release_is_updated(tmp_path: Path, release
     assert all(stage["release"] == RELEASE_SUMMARY for stage in state["stages"])
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("policy_override", "expected_policy"),
+    [(None, ""), ("", ""), ("1.21.0", "1.21.0")],
+)
+def test_tier_b_site_up_uses_empty_policy_default_or_explicit_override_and_flux_default(
+    tmp_path: Path, policy_override: str | None, expected_policy: str
+) -> None:
+    env = _full_site_environment(tmp_path)
+    if policy_override is None:
+        env.pop("CP_POLICY_EXTENSION_VERSION")
+    else:
+        env["CP_POLICY_EXTENSION_VERSION"] = policy_override
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    versions = [
+        json.loads(line)
+        for line in Path(env["SITE_EXTENSION_VERSION_CAPTURE"]).read_text().splitlines()
+    ]
+    assert versions
+    bom = load_yaml(ROOT / "infra/bom.yaml")
+    flux_default = next(
+        entry["version"]
+        for entry in bom["cluster"]
+        if entry["name"] == "Azure Arc Flux extension (microsoft.flux)"
+    )
+    assert {(item["flux"], item["policy"]) for item in versions} == {
+        (flux_default, expected_policy)
+    }
 
 
 def test_tier_b_site_up_removes_temporary_files_after_failure(tmp_path: Path) -> None:

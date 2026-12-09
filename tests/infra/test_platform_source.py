@@ -80,13 +80,13 @@ EXPECTED_IMAGES = {
     ),
 }
 EXPECTED_CLOUD_RENDER_DIGESTS = {
-    "infrastructure": (57, "33e661df62811cffcb07eb6537fc18a82fbc89b1331af7280d5dc19cb45bb248"),
+    "infrastructure": (57, "20693eeeb48fa1ef35eabc8c6b223786a0174df4157c2447c0ee29d5f52312a0"),
     "policies": (79, "feaac9764f268dac924b9bb321734be15750b1cded59550dc401efed81172650"),
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (3, "63d4863e38a45a1eb8cab88f4b10f41bcdeb5cac15ac9530953de7c9771f02fd"),
 }
 EXPECTED_AZURE_LOCAL_RENDER_DIGESTS = {
-    "infrastructure": (44, "6bb67079018c01417ec2b75b81e911907e92f021932b2e8bd2079bb4a6e8c574"),
+    "infrastructure": (44, "a3f83f52ff10affd6309d6803b51091bc550413eca36b884a363204a428def48"),
     "policies": (60, "29c56529df50b214982cb50418ee4ce944b3675b6eac2b375af7bd37af57b115"),
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (2, "81d99e68664e465a2899ca43c40be0970f8203e26e60135a3f78253cd1448bc2"),
@@ -816,6 +816,10 @@ EXPECTED_POD_RELEASE_PULL_SECRETS = {
     "istiod": (("global", "imagePullSecrets"), ["registry-pull"]),
     "kyverno": (("global", "imagePullSecrets"), [{"name": "registry-pull"}]),
 }
+POD_TEMPLATE_PATCH_TARGETS = {
+    "cert-manager": {"kind": "Deployment"},
+    "istiod": {"kind": "Deployment", "name": "istiod"},
+}
 # These CRD-only charts do not create pods.
 NO_POD_HELM_RELEASES = {"gateway-api-crds", "istio-base"}
 
@@ -864,6 +868,31 @@ def test_every_helm_release_has_documented_pull_secret_coverage(
         for key in path[:-1]:
             values = values[key]
         assert values[path[-1]] == expected
+
+    for name, target in POD_TEMPLATE_PATCH_TARGETS.items():
+        renderers = releases[name]["spec"]["postRenderers"]
+        assert len(renderers) == 1
+        renderer = renderers[0]["kustomize"]
+        assert len(renderer["patches"]) == 1
+        patch = renderer["patches"][0]
+        assert patch["target"] == target
+        assert yaml.safe_load(patch["patch"]) == [
+            {
+                "op": "add",
+                "path": "/spec/template/spec/imagePullSecrets",
+                "value": [{"name": "registry-pull"}],
+            }
+        ]
+        if name == "istiod":
+            assert renderer["images"] == [
+                {
+                    "name": "docker.io/istio/pilot",
+                    "newName": "${SITE_REGISTRY}/thirdparty/istio-pilot",
+                    "digest": (
+                        "sha256:7ab71cdb23ece0dfb2af6a517e370f1d78499c28325248131e72dbd009cc636f"
+                    ),
+                }
+            ]
 
     for name in NO_POD_HELM_RELEASES:
         assert releases[name]["spec"].get("values", {}).get("imagePullSecrets") is None

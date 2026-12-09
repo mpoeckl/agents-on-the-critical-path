@@ -73,6 +73,62 @@ def _resources(template: dict[str, Any]) -> list[dict[str, Any]]:
     return result
 
 
+def test_policy_extension_assignment_and_names_are_conditional(
+    template: dict[str, Any],
+) -> None:
+    resources = _resources(template)
+    condition = "[not(empty(parameters('policyExtensionVersion')))]"
+    policy_extension = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.KubernetesConfiguration/extensions"
+        and resource.get("properties", {}).get("extensionType") == "microsoft.policyinsights"
+    )
+    assert policy_extension["condition"] == condition
+
+    approved_registries = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.Resources/deployments"
+        and resource.get("name") == "localZoneApprovedRegistries"
+    )
+    assert approved_registries["condition"] == condition
+
+    extensions = next(
+        resource
+        for resource in resources
+        if resource.get("type") == "Microsoft.Resources/deployments"
+        and resource.get("name") == "localZoneExtensions"
+    )["properties"]["template"]
+    assert extensions["outputs"]["names"]["value"] == (
+        "[concat(createArray('flux'), if(empty(parameters('policyExtensionVersion')), "
+        "createArray(), createArray('azurepolicy')), createArray('azuremonitor-containers'))]"
+    )
+
+
+def test_empty_policy_extension_version_builds_from_parameter_copy(
+    bicep: str, tmp_path: Path
+) -> None:
+    source = (SITE / "example.bicepparam").read_text(encoding="utf-8")
+    using_path = "using './main.bicep'"
+    assert source.count(using_path) == 1
+    template_path = Path(os.path.relpath(SITE / "main.bicep", tmp_path)).as_posix()
+    copied_source = source.replace(using_path, f"using '{template_path}'")
+    copied_source, count = re.subn(
+        r"^param policyExtensionVersion = '[^']*'$",
+        "param policyExtensionVersion = ''",
+        copied_source,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    assert count == 1
+    path = tmp_path / "empty-policy.bicepparam"
+    path.write_text(copied_source, encoding="utf-8")
+    compiled = _build(bicep, path, params=True)
+    parameters = json.loads(compiled["parametersJson"])["parameters"]
+    assert parameters["policyExtensionVersion"]["value"] == ""
+
+
 def test_resource_walker_handles_expression_properties() -> None:
     template = {
         "resources": {
