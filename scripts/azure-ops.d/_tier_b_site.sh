@@ -321,6 +321,59 @@ tier_b_site_check_versions() {
     --only-show-errors
 }
 
+# Prints the versions of a cluster extension type that Azure offers for the Tier B cluster on
+# the stable release train, one per line. The cluster-scoped listing filters by cluster type,
+# Kubernetes version and region; the first API version that answers with versions is used.
+# Returns 1 without output when no listing answers.
+tier_b_site_cluster_extension_versions() {
+  local extension_type="$1" cluster api response versions
+  cluster="${TIER_B_SITE_CLUSTER:-$(tier_b_site_cluster_name "$CP_RUN_ID")}"
+  for api in 2024-11-01-preview 2023-05-01-preview; do
+    response="$(az rest --method get --only-show-errors -o json \
+      --url "/subscriptions/{subscriptionId}/resourceGroups/${RG_SITE}/providers/Microsoft.Kubernetes/connectedClusters/${cluster}/providers/Microsoft.KubernetesConfiguration/extensionTypes/${extension_type}/versions?api-version=${api}&releaseTrain=stable" \
+      2>/dev/null)" || continue
+    versions="$(jq -r '
+      [((if type == "array" then . else (.value // []) end)[]?
+          | (.properties.version // .name // empty)),
+       ((if type == "object" then (.versions // []) else [] end)[]?
+          | select(((.releaseTrain // "") | ascii_downcase) == "stable")
+          | (.versions // [])[])]
+      | .[] | strings
+    ' <<<"$response" 2>/dev/null | grep -E '^[0-9A-Za-z.+-]{1,40}$' | sort -uV)" || versions=""
+    if [ -n "$versions" ]; then
+      printf '%s\n' "$versions"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Checks a pinned extension version against the versions Azure offers for the existing Tier B
+# cluster before the stack is applied again. A listing that does not answer leaves the check to
+# the deployment.
+tier_b_site_require_cluster_extension_version() {
+  local extension_type="$1" version="$2" offered
+  if ! offered="$(tier_b_site_cluster_extension_versions "$extension_type")"; then
+    printf 'The %s versions offered for the cluster cannot be listed; the deployment validates version %s.\n' \
+      "$extension_type" "$version"
+    return 0
+  fi
+  grep -qxF -- "$version" <<<"$offered" && return 0
+  printf 'Pinned %s version %s is not offered for the cluster on the stable release train. Offered versions: %s\n' \
+    "$extension_type" "$version" "$(tier_b_site_join_lines "$offered")"
+  return 1
+}
+
+# Joins the non-empty lines of its argument with a comma and a space.
+tier_b_site_join_lines() {
+  local joined="" line
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    joined+="${joined:+, }${line}"
+  done <<<"$1"
+  printf '%s' "$joined"
+}
+
 tier_b_site_cluster_connected() {
   [ "$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || true)" = Connected ]
@@ -754,6 +807,7 @@ tier_b_site_report_stack_error() {
 
 tier_b_site_report_failure() {
   local stack_state releases_suspended connection flux rows cluster node_pools sql_vm sql_arc
+  local offered
   [ -n "${CP_RUN_ID:-}" ] || return 0
   echo "Failed step: ${TIER_B_SITE_FAILED_STEP:-unknown}"
   stack_state="$(cp_stack_state "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
@@ -798,6 +852,12 @@ tier_b_site_report_failure() {
   printf '%s\t%s\n' "Cluster" "$cluster" |
     cp_table "Resource" "Provisioning state"
   printf '%s\n' "$node_pools" | cp_table "Node pool" "Provisioning state"
+  if [ "$connection" = Connected ]; then
+    offered="$(tier_b_site_cluster_extension_versions microsoft.arcnetworking || true)"
+    [ -z "$offered" ] ||
+      printf 'Azure Arc networking extension versions offered for the cluster: %s\n' \
+        "$(tier_b_site_join_lines "$offered")"
+  fi
   printf '%s\t%s\n' "SQL VM" "$sql_vm" "SQL Arc machine" "$sql_arc" |
     cp_table "Resource" "State"
 }

@@ -313,6 +313,11 @@ main() {
     { [ "$site_state" = failed ] && [ "$stage_configure" = false ]; }; then
     TIER_B_SITE_FAILED_STEP="create Azure Local infrastructure"
     started="$SECONDS"
+    # A cluster from an earlier attempt can list the extension versions offered for it.
+    if [ "$site_state" != not-found ] && tier_b_site_cluster_connected; then
+      tier_b_site_require_cluster_extension_version microsoft.arcnetworking \
+        "$CP_ARC_NETWORKING_EXTENSION_VERSION" || return 1
+    fi
     tier_b_site_compile_parameters false true "" "$parameters" "$root" || return 1
     tier_b_site_apply_stack "$2" "$root" "$parameters" || return 1
     [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
