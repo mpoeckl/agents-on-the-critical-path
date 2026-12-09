@@ -706,7 +706,7 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert "Stop-Service -Name 'MSSQLSERVER' -Force" in source
     assert "Start-SqlDependents $dependentServices" in source
     assert "Exception.Number -eq 18456" in source
-    assert "$builder.Pooling = $false" in source
+    assert "$builder['Pooling'] = $false" in source
     assert "Pooling=False" in source
     assert "Get-NetFirewallPortFilter -Protocol TCP" in source
     assert "Where-Object { @($_.LocalPort) -contains '1433' }" in source
@@ -736,7 +736,7 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert len(failure_lines) == 3
     assert all("$(Get-FailureDetail $_)" in line for line in failure_lines)
     assert ".Message" not in source
-    assert not re.search(r"\$_(?:\.Exception)?\.ToString\s*\(", source)
+    assert not re.search(r"\.ToString\s*\(\s*\)", source)
     assert not re.search(r"(?:Write-\w+|Out-\w+)\s+\$_(?:\s|$)", source)
     assert not re.search(r"\[Console\]::(?:Out\.)?Write(?:Line)?\(\s*\$_\s*\)", source)
     assert not re.search(
@@ -2139,6 +2139,7 @@ if method == "get":
 
 
 def _run_sql_command(env: dict[str, str], work: Path) -> subprocess.CompletedProcess[str]:
+    # Unsetting SECONDS makes it an ordinary variable, advanced only by the fake sleep.
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         'if [ "${TEST_COMMAND_CLOCK:-0}" = 1 ]; then '
