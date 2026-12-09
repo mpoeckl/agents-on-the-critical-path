@@ -21,14 +21,11 @@ main() {
   tier_b_load_platform || return 1
   local removed=0 state registry disk_name remaining resources leftovers
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
-  case "$state" in
-    deploying|accepted|running|creating|updating)
-      remaining="$(cp_remaining)"
-      (( remaining > 0 )) || return 1
-      cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished \
-      "$TIER_B_SITE_STACK" "$RG_SITE" || return 1
-      ;;
-  esac
+  if ! tier_b_site_stack_state_final "$state"; then
+    remaining="$(cp_remaining)"
+    (( remaining > 0 )) || return 1
+    cp_wait "Tier B site stack operation ($state)" "$remaining" tier_b_site_stack_finished || return 1
+  fi
   disk_name="sqlimg${CP_RUN_ID#r}"
   if ! tier_b_site_cleanup_import_disk "$disk_name"; then
     echo "Could not remove the SQL image import disk."

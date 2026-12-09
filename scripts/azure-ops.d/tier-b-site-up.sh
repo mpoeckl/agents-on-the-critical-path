@@ -193,14 +193,12 @@ main() {
 
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   site_state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
-  case "$site_state" in
-    deploying|accepted|running|creating|updating)
-      TIER_B_SITE_FAILED_STEP="resume site stack deployment"
-      tier_b_site_wait_stack "$2" || return 1
-      [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
-      site_state=succeeded
-      ;;
-  esac
+  if ! tier_b_site_stack_state_final "$site_state"; then
+    TIER_B_SITE_FAILED_STEP="resume site stack deployment"
+    tier_b_site_wait_stack "$2" || return 1
+    [ "$TIER_B_SITE_CONTINUATION" = false ] || return 0
+    site_state=succeeded
+  fi
   configured=false
   stage_configure=false
   if [ "$site_state" != not-found ]; then

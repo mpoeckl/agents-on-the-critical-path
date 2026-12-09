@@ -353,13 +353,21 @@ tier_b_site_connect_cluster() {
   cp_wait "cluster-connect proxy" 120 tier_b_site_proxy_ready "$kubeconfig"
 }
 
+# Deployment stacks pass through several transient states (for example initializing,
+# validating, waiting, deploying, updatingdenyassignments, deletingresources and canceling);
+# only the states below are final. An empty state (unknown) is treated as final so that a
+# wait reports it instead of waiting until the deadline.
+tier_b_site_stack_state_final() {
+  case "$1" in
+    succeeded|failed|canceled|not-found|unknown) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 tier_b_site_stack_finished() {
   local state
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
-  case "$state" in
-    deploying|accepted|running|creating|updating) return 1 ;;
-    *) return 0 ;;
-  esac
+  tier_b_site_stack_state_final "$state"
 }
 
 tier_b_site_stack_succeeded() {
@@ -735,6 +743,10 @@ tier_b_site_report_failure() {
     <<<"$flux" 2>/dev/null || true)"
   printf 'Stack state: %s\nReleases suspended: %s\nCluster connectivity: %s\n' \
     "$stack_state" "$releases_suspended" "$connection"
+  if [ "$stack_state" = failed ]; then
+    cp_report_stack_failure "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
+      "$RG_SITE" || true
+  fi
   printf '%s\n' "$rows" | cp_table "Flux configuration" "Compliance"
   cluster="$(az aksarc show --name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
     --resource-group "$RG_SITE" --query provisioningState -o tsv \
