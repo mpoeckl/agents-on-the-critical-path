@@ -76,6 +76,11 @@ checks the release and the pinned Kubernetes and extension versions before
 making Azure changes. A new instance provisions the node images of the offered
 Kubernetes versions after its deployment, so when the pinned version is offered
 but its Linux image is not ready, the command waits up to 30 minutes for it.
+The regional listing of extension versions is not available everywhere; when an
+earlier attempt left a connected cluster, the command checks the pinned
+networking extension version against the versions that Azure offers for that
+cluster before it applies the site stack again, and stops with the offered
+versions when the pin is not among them.
 
 Tier B selects `./azure-local-test` in the signed platform artefact. This
 layout combines the Azure Local configuration with the test namespace and
