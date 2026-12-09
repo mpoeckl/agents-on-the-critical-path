@@ -24,7 +24,7 @@ fi
 
 units=(decision-service workflow-host tool-gateway connector-host action-executor boundary-gateway)
 logins=("${units[@]}" evaluation-runner log-verifier)
-namespaces=(flux-system kyverno "${units[@]}" evaluation-runner model-serving local-data tier-a-tests release-check telemetry-collector)
+namespaces=(flux-system kyverno cert-manager istio-system istio-ingress "${units[@]}" evaluation-runner model-serving local-data tier-a-tests release-check telemetry-collector)
 
 secret_exists() {
   local namespace="$1" name="$2" found

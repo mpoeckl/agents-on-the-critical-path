@@ -17,6 +17,11 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
+    # Pods pull from the site registry with the site's pull secret; nodes need no registry
+    # credentials.
+    global:
+      imagePullSecrets:
+        - name: registry-pull
     crds:
       enabled: true
     prometheus:

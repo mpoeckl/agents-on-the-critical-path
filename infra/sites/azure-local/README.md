@@ -123,7 +123,7 @@ store, not from this template:
 
 | Secret | Namespace and use |
 | --- | --- |
-| `registry-pull` | `flux-system` and each application namespace; release and image pulls. |
+| `registry-pull` | `flux-system`, the platform namespaces `cert-manager`, `kyverno`, `istio-system` and `istio-ingress`, and each application namespace; release, chart and image pulls. The cluster nodes hold no registry credentials. |
 | `database` | Each deployment-unit namespace; the key `connection-string` holds that unit's SQL login, `<unit>-login` (for example `decision-service-login`), which the provisioning job creates. |
 | `sql-admin` | `local-data`; `connection-string` is used by the provisioning job. |
 | `unit-logins` | `local-data`; one SQL login password for each deployment unit. |

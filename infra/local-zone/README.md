@@ -106,8 +106,9 @@ Each kustomization retries a failed reconciliation after one minute instead of
 its ten-minute sync interval, so a site becomes compliant soon after its
 workloads are ready.
 
-Each site provides the `registry-pull` secret in `flux-system` and in every
-application namespace. The module does not create or contain pull credentials.
+Each site provides the `registry-pull` secret in `flux-system`, in the
+platform namespaces `cert-manager`, `kyverno`, `istio-system` and
+`istio-ingress`, and in every application namespace. The module does not create or contain pull credentials.
 Flux refuses to apply an artefact when its signature does not verify against
 the public key assigned to that source. The configuration reports the
 verification failure and keeps the last applied revision.

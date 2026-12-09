@@ -17,6 +17,10 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
+    # Applies to every component and hook job of the chart.
+    global:
+      imagePullSecrets:
+        - name: registry-pull
     config:
       webhooks:
         namespaceSelector:

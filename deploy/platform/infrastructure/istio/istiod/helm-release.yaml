@@ -18,6 +18,9 @@ spec:
     global:
       hub: docker.io/istio
       tag: 1.32.1
+      # Secret names; istiod adds them to its service account and to injected gateway pods.
+      imagePullSecrets:
+        - registry-pull
     pilot:
       resources:
         requests:

@@ -49,7 +49,7 @@ metadata endpoint.
 
 | Secret | Namespace | Source and keys |
 | --- | --- | --- |
-| `registry-pull` | `flux-system`, `kyverno` and all application namespaces | Key Vault registry password and the scoped token name; `.dockerconfigjson` |
+| `registry-pull` | `flux-system`, the platform namespaces `cert-manager`, `kyverno`, `istio-system` and `istio-ingress`, and all application namespaces | Key Vault registry password and the scoped token name; `.dockerconfigjson` |
 | `database` | Six HTTP unit namespaces | Generated unit password and the unit's login `<unit>-login`; `connection-string` |
 | `sql-admin` | `local-data` | Generated administrator password for `lean` and `gpu`; the run's `site-<run>-sql` Key Vault secret for `fidelity`; `password`, `connection-string` |
 | `unit-logins` | `local-data` | Generated passwords, one key for each of the seven units, including `evaluation-runner` |

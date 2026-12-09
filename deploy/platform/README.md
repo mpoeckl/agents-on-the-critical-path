@@ -145,9 +145,14 @@ Flux post-build substitution supplies `${SITE_REGISTRY}`,
 network and SQL Server values are CIDR prefixes or namespace names as
 appropriate. No site-specific values are committed in the shared manifests.
 
-Every site provides the `registry-pull` credential in `flux-system`, in
-`kyverno` (the signature check reads the signatures from the site registry
-with it) and in each application namespace, and a `local-ca` ClusterIssuer. The cert-manager chart is pulled from the site's
+Every site provides the `registry-pull` credential in `flux-system`, in the
+platform namespaces `cert-manager`, `kyverno`, `istio-system` and
+`istio-ingress`, and in each application namespace, and a `local-ca`
+ClusterIssuer. The cert-manager, Kyverno and Istio Helm releases reference the
+credential for their images, as the workloads do, so that no site depends on
+registry credentials configured on its nodes; AKS on Azure Local does not
+configure any. The Kyverno signature check also reads the signatures from the
+site registry with it. The cert-manager chart is pulled from the site's
 registry mirror and pinned by OCI digest; its controller, cainjector, webhook,
 startup API check and ACME solver images are also mirrored and digest-pinned.
 Prometheus objects are disabled and its pods use restricted security contexts.
