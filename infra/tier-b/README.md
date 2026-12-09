@@ -103,7 +103,9 @@ The adapter runs in resumable stages:
 2. Connect to the cluster through Azure Arc, wait up to 15 minutes until the
    Azure RBAC administrator assignment created with the cluster takes effect,
    stage the operator CA and workload secrets, and retain the generated SQL
-   administrator password only as a short-lived Key Vault secret.
+   administrator password only as a short-lived Key Vault secret. A resumed
+   run renews the registry pull credential, which expires after three days,
+   and keeps the other staged secrets.
 3. Apply the shared cluster configuration with `configureCluster` set to
    `true` and `releasesSuspended` set to `true`, then wait for the `platform`
    Flux configuration to become `Compliant`.

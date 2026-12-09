@@ -45,6 +45,18 @@ tier_b_site_credentials() {
     echo "Could not generate the registry pull credential."
     return 1
   fi
+  # The tab-separated output ends with a line break, which would otherwise become part of the
+  # password in the registry credential of the cluster.
+  if ! python3 -c '
+import sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    value = source.read().rstrip("\r\n")
+with open(sys.argv[1], "w", encoding="utf-8") as target:
+    target.write(value)
+' "$token_password_file" 2>/dev/null; then
+    echo "Could not prepare the registry pull credential."
+    return 1
+  fi
   if [ ! -s "$token_password_file" ] || grep -qx None "$token_password_file"; then
     echo "The registry pull credential is empty."
     return 1
@@ -441,6 +453,12 @@ main() {
       echo "The connected cluster did not report an OIDC issuer URL."
       return 1
     }
+    # A resumed run renews the registry pull credential, which expires after three days;
+    # staging keeps every other existing secret.
+    TIER_B_SITE_FAILED_STEP="stage operator secrets"
+    started="$SECONDS"
+    tier_b_site_stage_secrets || return 1
+    tier_b_site_record_step "Operator secrets" Renewed "$started"
   fi
   tier_b_site_connect_cluster || return 1
 
