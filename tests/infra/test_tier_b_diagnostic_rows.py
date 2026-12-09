@@ -158,6 +158,34 @@ def test_flux_rows_skip_suspended_and_ready_objects_and_mark_missing_conditions_
     ]
 
 
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        {"Ready": "bad"},
+        ["bad"],
+    ],
+)
+def test_flux_rows_malformed_conditions_print_unknown_without_traceback(
+    conditions: object,
+) -> None:
+    result = _cluster_rows(
+        "flux",
+        _listing(
+            [
+                {
+                    "kind": "Kustomization",
+                    "metadata": {"namespace": "flux-system", "name": "malformed"},
+                    "status": {"conditions": conditions},
+                }
+            ]
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+    assert result.stdout.splitlines() == ["Kustomization flux-system/malformed\tUnknown -\t-"]
+
+
 def test_event_rows_keep_latest_twenty_and_accept_regarding_and_note() -> None:
     events: list[dict[str, object]] = []
     for index in range(23):

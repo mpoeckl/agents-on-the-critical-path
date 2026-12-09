@@ -3054,3 +3054,327 @@ printf 'pid=%s\\n' "$TIER_B_SITE_PROXY_PID"
         "The cluster-connect proxy did not stop.",
         "pid=",
     ]
+
+
+def test_standalone_diagnostics_withholds_free_text_messages(tmp_path: Path) -> None:
+    staged_value = "FAKE_STAGED_SECRET_VALUE"
+    kube_state = tmp_path / "kube-state.json"
+    kube_state.write_text(
+        json.dumps({"secrets": {"local-data/sql-admin": {"password": staged_value}}}),
+        encoding="utf-8",
+    )
+    configuration = {
+        "name": "platform",
+        "complianceState": "Noncompliant",
+        "errorMessage": staged_value,
+        "statuses": [
+            {
+                "complianceState": "Noncompliant",
+                "kind": "Kustomization",
+                "namespace": "flux-system",
+                "name": "platform",
+                "statusConditions": [
+                    {
+                        "type": "Ready",
+                        "status": "False",
+                        "reason": "FAKE_CONDITION_REASON",
+                        "message": staged_value,
+                    }
+                ],
+            }
+        ],
+    }
+    event = {
+        "type": "Warning",
+        "reason": "FAKE_EVENT_REASON",
+        "message": staged_value,
+        "involvedObject": {
+            "kind": "Pod",
+            "namespace": "flux-system",
+            "name": "controller",
+        },
+    }
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    az = fakebin / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+resource_types = (
+    "ocirepositories.source.toolkit.fluxcd.io,"
+    "helmcharts.source.toolkit.fluxcd.io,"
+    "kustomizations.kustomize.toolkit.fluxcd.io,"
+    "helmreleases.helm.toolkit.fluxcd.io"
+)
+if args[:2] == ["extension", "show"]:
+    name = args[args.index("--name") + 1]
+    print({
+        "aksarc": "1.5.117",
+        "connectedk8s": "1.11.6",
+        "k8s-configuration": "2.3.0",
+        "k8s-extension": "1.9.5",
+        "connectedmachine": "3.1.0",
+    }[name])
+elif args[:3] == ["stack", "group", "show"]:
+    print("Succeeded")
+elif args[:2] == ["connectedk8s", "show"]:
+    print("Connected")
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    print(json.dumps([json.loads(os.environ["DIAGNOSTIC_CONFIGURATION"])]))
+elif args[:2] == ["connectedk8s", "proxy"]:
+    target = Path(args[args.index("--file") + 1])
+    target.write_text("apiVersion: v1\\n")
+    signal.pause()
+else:
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    kubectl = fakebin / "kubectl"
+    kubectl.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+state = json.loads(Path(os.environ["DIAGNOSTIC_KUBE_STATE"]).read_text())
+staged_value = state["secrets"]["local-data/sql-admin"]["password"]
+if args[:2] == ["get", "--raw=/readyz"]:
+    raise SystemExit(0)
+if args[:2] == ["get", "pods"]:
+    print(json.dumps({"items": [{
+        "kind": "Pod",
+        "metadata": {"namespace": "flux-system", "name": "controller"},
+        "status": {
+            "phase": "Pending",
+            "conditions": [{"status": "False", "message": staged_value}],
+        },
+    }]}))
+elif args[:2] == ["get", resource_types]:
+    print(json.dumps({"items": [{
+        "kind": "Kustomization",
+        "metadata": {"namespace": "flux-system", "name": "platform"},
+        "status": {"conditions": [{
+            "type": "Ready",
+            "status": "False",
+            "reason": "FAKE_CONDITION_REASON",
+            "message": staged_value,
+        }]},
+    }]}))
+elif args[:2] == ["get", "events"]:
+    print(json.dumps({"items": [json.loads(os.environ["DIAGNOSTIC_EVENT"])]}))
+else:
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    kubectl.chmod(0o755)
+    env = os.environ | {
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "westeurope",
+        "DIAGNOSTIC_KUBE_STATE": str(kube_state),
+        "DIAGNOSTIC_CONFIGURATION": json.dumps(configuration),
+        "DIAGNOSTIC_EVENT": json.dumps(event),
+    }
+
+    direct_object_rows = subprocess.run(
+        ["bash", "-c", "source scripts/azure-ops.d/_tier_b.sh; tier_b_flux_object_rows"],
+        cwd=ROOT,
+        env=env,
+        input=json.dumps([configuration]),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    direct_event_rows = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; tier_b_site_cluster_rows events",
+        ],
+        cwd=ROOT,
+        env=env,
+        input=json.dumps({"items": [event]}),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert direct_object_rows.returncode == direct_event_rows.returncode == 0
+    assert staged_value in direct_object_rows.stdout
+    assert staged_value in direct_event_rows.stdout
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-diagnostics.sh"), RUN],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert staged_value not in result.stdout + result.stderr
+    assert "Kustomization flux-system/platform" in result.stdout
+    assert "flux-system/controller" in result.stdout
+    assert "Ready" in result.stdout
+    assert "FAKE_CONDITION_REASON" not in result.stdout
+    assert "FAKE_EVENT_REASON" not in result.stdout
+
+
+def _site_up_diagnostics_script(tmp_path: Path, *, fail_wait: bool) -> Path:
+    source = (ROOT / "scripts/azure-ops.d/tier-b-site-up.sh").read_text(encoding="utf-8")
+    source = source.replace(
+        'source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"',
+        f'source "{ROOT / "scripts/azure-ops.d/_tier_b_site.sh"}"',
+    )
+    source = source.replace(
+        'root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"',
+        f'root="{ROOT}"',
+    )
+    source = source.replace(
+        'site_secrets="$(dirname "${BASH_SOURCE[0]}")/../../infra/sites/cloud/first-boot/site-secrets.sh"',
+        f'site_secrets="{ROOT / "infra/sites/cloud/first-boot/site-secrets.sh"}"',
+    )
+    original_wait = (
+        'if ! cp_wait "Tier B platform Flux configuration to become Compliant" "$remaining" \\\n'
+        "    tier_b_site_flux_platform_settled; then"
+    )
+    wait = (
+        'if ! { echo "Timed out waiting for platform Flux."; '
+        + ("false;" if fail_wait else "SECONDS=$CP_DEADLINE; false;")
+        + " }; then"
+    )
+    assert source.count(original_wait) == 1
+    source = source.replace(original_wait, wait)
+    script = tmp_path / "tier-b-site-up-test.sh"
+    script.write_text(source, encoding="utf-8")
+    return script
+
+
+def _make_platform_flux_pending(env: dict[str, str]) -> None:
+    fake_az = Path(env["PATH"].split(os.pathsep)[0]) / "az"
+    source = fake_az.read_text(encoding="utf-8")
+    compliant = 'configurations = [{"name": "platform", "complianceState": "Compliant"}]'
+    pending = """configurations = (
+        [{
+            "name": "platform",
+            "complianceState": "Noncompliant",
+            "statuses": [{
+                "complianceState": "Noncompliant",
+                "kind": "Kustomization",
+                "namespace": "flux-system",
+                "name": "platform",
+                "statusConditions": [{
+                    "type": "Ready",
+                    "status": "False",
+                    "reason": "ReconciliationFailed",
+                    "message": "test reconciliation message",
+                }],
+            }],
+        }]
+        if os.environ.get("SITE_FAIL") == "platform-flux"
+        else [{"name": "platform", "complianceState": "Compliant"}]
+    )"""
+    assert source.count(compliant) == 1
+    fake_az.write_text(source.replace(compliant, pending), encoding="utf-8")
+    fake_az.chmod(0o755)
+    env["SITE_FAIL"] = "platform-flux"
+
+
+def test_platform_flux_deadline_reports_diagnostics_before_continuation(
+    tmp_path: Path,
+) -> None:
+    env = _full_site_environment(tmp_path)
+    _make_platform_flux_pending(env)
+    script = _site_up_diagnostics_script(tmp_path, fail_wait=False)
+    result = subprocess.run(
+        ["bash", str(script), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    headers = (
+        "| Flux configuration | Object not compliant | Compliance | Condition |",
+        "| Pod not ready | Phase | Reason | Message |",
+        "| Flux object not ready | Ready | Message |",
+        "| Warning event (UTC) | Object | Reason | Count | Message |",
+    )
+    continuation = f"Continue with /azure tier-b-site-up {RUN} abcdef0-1"
+    assert continuation in result.stdout
+    for header in headers:
+        assert header in result.stdout
+        assert result.stdout.index(header) < result.stdout.index(continuation)
+    assert "Kustomization flux-system/platform" in result.stdout
+
+
+def test_failed_platform_flux_wait_reports_diagnostics_once_in_failure_report(
+    tmp_path: Path,
+) -> None:
+    env = _full_site_environment(tmp_path)
+    _make_platform_flux_pending(env)
+    script = _site_up_diagnostics_script(tmp_path, fail_wait=True)
+    result = subprocess.run(
+        ["bash", str(script), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Failed step: wait for platform Flux compliance" in result.stdout
+    object_header = "| Flux configuration | Object not compliant | Compliance | Condition |"
+    assert result.stdout.count(object_header) == 1
+    assert result.stdout.count("| Pod not ready | Phase | Reason | Message |") == 1
+    assert result.stdout.count("| Flux object not ready | Ready | Message |") == 1
+    assert result.stdout.count("| Warning event (UTC) | Object | Reason | Count | Message |") == 1
+    assert result.stdout.count("Kustomization flux-system/platform") == 1
+
+
+def test_standalone_diagnostics_continues_when_proxy_cannot_start(tmp_path: Path) -> None:
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json
+import sys
+
+args = sys.argv[1:]
+if args[:2] == ["extension", "show"]:
+    name = args[args.index("--name") + 1]
+    print({"connectedk8s": "1.11.6", "k8s-configuration": "2.3.0"}[name])
+elif args[:3] == ["stack", "group", "show"]:
+    print("Succeeded")
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    print("[]")
+elif args[:2] == ["connectedk8s", "show"]:
+    print("Connected")
+elif args[:2] == ["connectedk8s", "proxy"]:
+    raise SystemExit(1)
+else:
+    raise SystemExit(90)
+""",
+    )
+    env["TMPDIR"] = str(temporary)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-diagnostics.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (
+        "The cluster state could not be read through the cluster-connect proxy." in result.stdout
+    )
