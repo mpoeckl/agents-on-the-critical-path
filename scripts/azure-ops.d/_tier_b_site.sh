@@ -729,21 +729,22 @@ tier_b_site_apply_stack() {
 }
 
 # Prints the error tree of a failed Tier B site stack and the resources it could not manage, at
-# most twelve rows each. The stack is submitted without waiting, so the Azure CLI prints no
-# error, and a module deployment that fails its validation has no failed resource operation.
+# most twelve rows each with up to 1200 characters per message. The stack is submitted without
+# waiting, so the Azure CLI prints no error, and a module deployment that fails its validation
+# has no failed resource operation.
 tier_b_site_report_stack_error() {
   local stack="$1" json rows
   json="$(az stack group show --name "$stack" --resource-group "$RG_SITE" \
     --query "{error: error, failedResources: failedResources}" -o json \
     --only-show-errors 2>/dev/null)" || return 0
   rows="$(jq -r '
-    def clean: tostring | gsub("[\t\r\n|`]"; " ") | .[0:300];
+    def clean: tostring | gsub("[\t\r\n|`]"; " ") | .[0:1200];
     [.error | .. | objects | select(has("code") and has("message"))
       | [(.code | clean), (.message | clean)]] | unique | .[0:12][] | @tsv
   ' <<<"$json" 2>/dev/null || true)"
   [ -z "$rows" ] || printf '%s\n' "$rows" | cp_table "Stack error code" "Message"
   rows="$(jq -r '
-    def clean: tostring | gsub("[\t\r\n|`]"; " ") | .[0:300];
+    def clean: tostring | gsub("[\t\r\n|`]"; " ") | .[0:1200];
     [.failedResources[]? | [((.id // "-") | split("/") | .[-2:] | join("/") | clean),
       ((.error.code // "-") | clean), ((.error.message // "") | clean)]]
     | unique | .[0:12][] | @tsv
