@@ -95,9 +95,10 @@ The adapter runs in resumable stages:
 
 1. Create the logical network, connected cluster, load balancer and SQL VM
    with `configureCluster` set to `false`.
-2. Connect to the cluster through Azure Arc, stage the operator CA and
-   workload secrets, and retain the generated SQL administrator password only
-   as a short-lived Key Vault secret.
+2. Connect to the cluster through Azure Arc, wait up to 15 minutes until the
+   Azure RBAC administrator assignment created with the cluster takes effect,
+   stage the operator CA and workload secrets, and retain the generated SQL
+   administrator password only as a short-lived Key Vault secret.
 3. Apply the shared cluster configuration with `configureCluster` set to
    `true` and `releasesSuspended` set to `true`, then wait for the `platform`
    Flux configuration to become `Compliant`.

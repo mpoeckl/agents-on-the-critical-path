@@ -374,6 +374,16 @@ tier_b_site_join_lines() {
   printf '%s' "$joined"
 }
 
+# Succeeds when the deployment identity may create namespaces and secrets on the cluster. Azure
+# RBAC role assignments on a connected cluster reach its authorisation webhook only after some
+# minutes, and the cluster administrator assignment is created with the cluster.
+tier_b_site_cluster_admin_ready() {
+  local kubeconfig="$1"
+  [ "$(KUBECONFIG="$kubeconfig" kubectl auth can-i create namespaces 2>/dev/null)" = yes ] &&
+    [ "$(KUBECONFIG="$kubeconfig" kubectl auth can-i create secrets --all-namespaces \
+      2>/dev/null)" = yes ]
+}
+
 tier_b_site_cluster_connected() {
   [ "$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || true)" = Connected ]

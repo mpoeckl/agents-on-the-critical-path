@@ -57,6 +57,11 @@ tier_b_site_stage_secrets() {
   local operator_dir="$TIER_B_SITE_TEMP_DIR/operator-ca"
   mkdir -m 700 "$operator_dir"
   tier_b_site_connect_cluster || return 1
+  if ! cp_wait "cluster administrator access" "${CP_CLUSTER_ACCESS_WAIT_SECONDS:-900}" \
+    tier_b_site_cluster_admin_ready "$kubeconfig"; then
+    echo "The deployment identity has no administrator access to the cluster yet."
+    return 1
+  fi
 
   if ! KUBECONFIG="$kubeconfig" kubectl -n cert-manager get secret operator-ca \
     --ignore-not-found -o name | grep -q '^secret/operator-ca$'; then
