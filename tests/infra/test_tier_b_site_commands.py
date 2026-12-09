@@ -1168,7 +1168,14 @@ else:
 if os.environ.get("VERSION_WARNING"):
     print("WARNING: notice for " + kind, file=sys.stderr)
     print("second line", file=sys.stderr)
-print("not JSON" if os.environ.get("INVALID_VERSION_RESPONSE") == kind else json.dumps(response))
+if os.environ.get("FAILED_VERSION_RESPONSE") == kind:
+    raise SystemExit(1)
+if os.environ.get("INVALID_VERSION_RESPONSE") == kind:
+    print("not JSON")
+elif kind == "kubernetes" and "KUBERNETES_RAW" in os.environ:
+    print(os.environ["KUBERNETES_RAW"])
+else:
+    print(json.dumps(response))
 """,
     )
     env["KUBERNETES_RESPONSES"] = json.dumps(responses)
@@ -1242,7 +1249,7 @@ def test_version_read_warnings_do_not_affect_results(tmp_path: Path) -> None:
         ("sql", "the published WindowsAgent.SqlServer extension versions", 3),
     ],
 )
-def test_invalid_version_json_reports_first_stderr_line_without_writes(
+def test_invalid_version_json_reports_first_stdout_line_without_writes(
     tmp_path: Path, kind: str, description: str, count: int
 ) -> None:
     env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
@@ -1250,9 +1257,11 @@ def test_invalid_version_json_reports_first_stderr_line_without_writes(
     env["INVALID_VERSION_RESPONSE"] = kind
     result = _run_version_check(env)
     assert result.returncode != 0
-    assert f"The response for {description} is not JSON." in result.stdout.splitlines()
-    assert f"Azure CLI: WARNING: notice for {kind}" in result.stdout.splitlines()
-    assert "second line" not in result.stdout + result.stderr
+    assert (
+        f"The response for {description} is not JSON; its first line starts with: not JSON"
+        in result.stdout.splitlines()
+    )
+    assert "WARNING" not in result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert len(calls) == count
     assert [call[:2] for call in calls] == [
@@ -1260,6 +1269,155 @@ def test_invalid_version_json_reports_first_stderr_line_without_writes(
         ["k8s-extension", "extension-types"],
         ["connectedmachine", "extension"],
     ][:count]
+
+
+@pytest.mark.parametrize(
+    ("kind", "description", "count"),
+    [
+        ("kubernetes", "the Kubernetes versions offered by the custom location", 1),
+        ("networking", "the published Azure Arc networking extension versions", 2),
+        ("sql", "the published WindowsAgent.SqlServer extension versions", 3),
+    ],
+)
+def test_failed_version_read_reports_first_stderr_line_without_writes(
+    tmp_path: Path, kind: str, description: str, count: int
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_WARNING"] = "1"
+    env["FAILED_VERSION_RESPONSE"] = kind
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert f"Could not read {description}." in result.stdout.splitlines()
+    assert f"Azure CLI: WARNING: notice for {kind}" in result.stdout.splitlines()
+    assert "second line" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert [call[:2] for call in calls] == [
+        ["aksarc", "get-versions"],
+        ["k8s-extension", "extension-types"],
+        ["connectedmachine", "extension"],
+    ][:count]
+
+
+@pytest.mark.parametrize(
+    ("raw", "failed", "status", "json_value", "text_value"),
+    [
+        ('{"version":"1.33.5"}', False, 0, '{"version": "1.33.5"}', ""),
+        ("not JSON", False, 2, "", "not JSON"),
+        ("ignored", True, 1, "", ""),
+    ],
+)
+def test_json_read_returns_status_and_response_variables(
+    tmp_path: Path, raw: str, failed: bool, status: int, json_value: str, text_value: str
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["KUBERNETES_RAW"] = raw
+    if failed:
+        env["FAILED_VERSION_RESPONSE"] = "kubernetes"
+        env["VERSION_WARNING"] = "1"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; "
+            "TIER_B_SITE_JSON=old; TIER_B_SITE_TEXT=old; "
+            "tier_b_site_json_read test az aksarc get-versions; status=$?; "
+            'printf "STATUS:%s\\nJSON:%s\\nTEXT:%s\\n" "$status" '
+            '"$TIER_B_SITE_JSON" "$TIER_B_SITE_TEXT"',
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert f"STATUS:{status}\nJSON:{json_value}\nTEXT:{text_value}\n" in result.stdout
+
+
+def test_notice_before_json_is_normalised(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["KUBERNETES_RAW"] = "NOTICE: versions follow\n" + json.dumps(
+        _kubernetes_versions({"1.33.5": True})
+    )
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "The response for the Kubernetes versions offered by the custom location "
+        "was not plain JSON; its first line starts with: NOTICE: versions follow"
+    ) in result.stdout.splitlines()
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert len(calls) == 3
+
+
+def test_python_literal_with_snake_case_keys_and_list_is_normalised(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    response = _kubernetes_versions({"1.33.5": True})
+    literal = (
+        repr([response]).replace("patchVersions", "patch_versions").replace("osType", "os_type")
+    )
+    assert "True" in literal
+    env["KUBERNETES_RAW"] = literal
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; RG_SITE=rg-test; "
+            'tier_b_site_read_kubernetes_versions location; printf "VERSIONS:%s\\n" '
+            '"$TIER_B_SITE_KUBERNETES_VERSIONS"',
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "was not plain JSON; its first line starts with:" in result.stdout
+    assert "VERSIONS:1.33.5\tready" in result.stdout.splitlines()
+
+
+def test_plain_version_lines_are_accepted_with_unknown_readiness(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["KUBERNETES_RAW"] = "1.33.4\n1.33.5"
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "The response for the Kubernetes versions offered by the custom location "
+        "is not JSON; its first line starts with: 1.33.4"
+    ) in result.stdout.splitlines()
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert len(calls) == 3
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; RG_SITE=rg-test; "
+            'tier_b_site_read_kubernetes_versions location; printf "VERSIONS:%s\\n" '
+            '"$TIER_B_SITE_KUBERNETES_VERSIONS"',
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "VERSIONS:1.33.4\tunknown\n1.33.5\tunknown" in result.stdout
+
+
+def test_first_line_sanitises_and_truncates() -> None:
+    text = " \nAZaz09 ._:,;=(){}[]/-!@#$%+" + "x" * 100 + "\nignored"
+    result = subprocess.run(
+        ["bash", "-c", "source scripts/azure-ops.d/_tier_b_site.sh; tier_b_site_first_line"],
+        cwd=ROOT,
+        input=text,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    expected = "AZaz09 ._:,;=(){}[]/-??????" + "x" * 100
+    assert result.stdout == expected[:80] + "\n"
 
 
 def test_upgrade_version_is_not_offered(tmp_path: Path) -> None:
