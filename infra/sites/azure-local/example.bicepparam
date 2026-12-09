@@ -44,7 +44,7 @@ param nodePoolLabels = {
     value: 'gpu'
   }
 }
-param arcNetworkingExtensionVersion = '1.0.0'
+param arcNetworkingExtensionVersion = '0.2.15'
 param k8sRuntimeFpaObjectId = '00000000-0000-0000-0000-000000000000'
 param identityMode = 'certificate'
 param configureCluster = true
