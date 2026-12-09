@@ -454,11 +454,15 @@ tier_b_site_run_sql_command() {
     ' >"$body"; then
     echo "Could not prepare the SQL configuration request."
   elif az rest --method put --url "$url" --headers Content-Type=application/json \
-    --body "@$body" --only-show-errors --output none >/dev/null 2>&1; then
+    --body "@$body" --only-show-errors --output none >/dev/null 2>"$work/run-command-error.log"; then
     deadline=$((SECONDS + 1800))
     while (( SECONDS < deadline )); do
+      # The Hybrid Compute API returns the instance view without an expand parameter; the
+      # request without it is the fallback if the service rejects the parameter.
       if ! az rest --method get --url "${url}&\$expand=instanceView" \
-        --only-show-errors --output json >"$output" 2>/dev/null; then
+        --only-show-errors --output json >"$output" 2>/dev/null &&
+        ! az rest --method get --url "$url" \
+          --only-show-errors --output json >"$output" 2>/dev/null; then
         state=unavailable
         code=unknown
         break
@@ -508,7 +512,12 @@ tier_b_site_run_sql_command() {
     code=unknown
     printf 'SQL configuration run command: state=%s code=%s\n' "$state" "$code"
     echo "SQL VM configuration could not be started."
+    # Only the error code is printed; the message can repeat request values.
+    line="$(grep -oE '"code": ?"[A-Za-z0-9.]{1,64}"' "$work/run-command-error.log" 2>/dev/null |
+      head -n 1 | sed -E 's/.*"([A-Za-z0-9.]+)"$/\1/' || true)"
+    [ -z "$line" ] || printf 'Run command error code: %s\n' "$line"
   fi
+  rm -f -- "$work/run-command-error.log"
 
   if ! az rest --method delete --url "$url" --only-show-errors --output none \
     >/dev/null 2>&1; then
