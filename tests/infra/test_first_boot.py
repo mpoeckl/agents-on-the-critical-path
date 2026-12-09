@@ -381,6 +381,51 @@ def run_secrets(work: Path, env: dict[str, str]) -> subprocess.CompletedProcess[
     )
 
 
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"])
+def test_generated_registry_credential_is_staged_without_line_ending(
+    secret_node: tuple[Path, Path, dict[str, str]], tmp_path: Path, line_ending: str
+) -> None:
+    import base64
+
+    _, work, env = secret_node
+    credentials = tmp_path / "credentials"
+    credentials.mkdir()
+    az = Path(env["PATH"].split(":")[0]) / "az"
+    az.write_text(
+        '#!/usr/bin/env python3\nimport os, sys\nsys.stdout.write(os.environ["RESPONSE"])\n',
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    password = "fixture-registry-password"
+    command = (
+        "source scripts/azure-ops.d/tier-b-site-up.sh >/dev/null 2>&1 || true; "
+        "set +e +u; "
+        'TIER_B_SITE_TEMP_DIR="$CREDENTIAL_DIR"; RG_PLATFORM=rg-platform; '
+        "TIER_B_SITE_REGISTRY_LOGIN_SERVER=registry.azurecr.io; "
+        "TIER_B_SITE_TOKEN=site-pull; tier_b_site_credentials"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env | {"CREDENTIAL_DIR": str(credentials), "RESPONSE": password + line_ending},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    credential_file = credentials / "registry-password"
+    assert credential_file.read_bytes() == password.encode()
+    assert credential_file.stat().st_mode & 0o777 == 0o600
+
+    result = run_secrets(work, env | {"SITE_REGISTRY_PASSWORD_FILE": str(credential_file)})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == result.stderr == ""
+    pull = json.loads((Path(env["FAKE_STATE"]) / "flux-system_registry-pull").read_text())
+    config = json.loads(base64.b64decode(pull["data"][".dockerconfigjson"]))
+    auth = config["auths"][SETTINGS["SITE_REGISTRY"]]["auth"]
+    assert base64.b64decode(auth).decode() == f"{SETTINGS['SITE_REGISTRY_TOKEN']}:{password}"
+
+
 def test_site_secrets_add_verifier_to_existing_logins(
     secret_node: tuple[Path, Path, dict[str, str]],
 ) -> None:
