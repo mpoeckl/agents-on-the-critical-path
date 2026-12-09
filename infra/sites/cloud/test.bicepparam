@@ -48,7 +48,7 @@ param release = json(readEnvironmentVariable('CP_RELEASE_JSON', '{}'))
 param extraNamespaceVariables = json(readEnvironmentVariable('CP_EXTRA_NAMESPACE_VARIABLES', '{}'))
 param releaseArtefactOverrides = json(readEnvironmentVariable('CP_RELEASE_ARTEFACT_OVERRIDES', '{}'))
 param fluxExtensionVersion = '1.26.6'
-param policyExtensionVersion = '1.17.1'
+param policyExtensionVersion = '1.21.0'
 // Empty until a site reports the published version to pin (/azure extension-versions <run>);
 // meanwhile the Azure Monitor extension follows the stable release train.
 param monitorExtensionVersion = ''

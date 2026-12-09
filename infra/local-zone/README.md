@@ -72,7 +72,7 @@ whose default is `kube-system`, `gatekeeper-system`, `azure-arc`,
 | `containerLogNamespaces` | Namespaces whose `ContainerLogV2` records are collected. An empty list collects no container logs. |
 | `logAnalyticsWorkspaceId` | Resource ID of the Log Analytics workspace. |
 | `dataCollectionEndpointId` | Optional resource ID of the data collection endpoint used by the cluster monitoring agent to retrieve its configuration over private link. Defaults to empty for Azure Local sites. |
-| `fluxExtensionVersion`, `policyExtensionVersion`, `monitorExtensionVersion` | Pinned extension versions. Minor auto-upgrade is disabled. An empty `monitorExtensionVersion` lets the Azure Monitor extension follow the stable release train with minor upgrades until a site reports the published version to pin with `/azure extension-versions <run>`. |
+| `fluxExtensionVersion`, `policyExtensionVersion`, `monitorExtensionVersion` | Pinned extension versions from the bill of materials. Minor auto-upgrade is disabled. The Azure Policy extension needs a version that supports the cluster's Kubernetes version; AKS on Azure Local with Kubernetes 1.33 refused 1.17.1 on a re-apply. An empty `monitorExtensionVersion` lets the Azure Monitor extension follow the stable release train with minor upgrades until a site reports the published version to pin with `/azure extension-versions <run>`. |
 | `tags` | Tags passed to resources that support tags. |
 | `policyExcludedNamespaces` | Optional exclusions for the approved-registry assignment. |
 

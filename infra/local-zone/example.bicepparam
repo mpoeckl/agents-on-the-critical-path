@@ -94,7 +94,7 @@ param containerLogNamespaces = [
 ]
 param logAnalyticsWorkspaceId = '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.OperationalInsights/workspaces/example'
 param fluxExtensionVersion = '1.26.6'
-param policyExtensionVersion = '1.17.1'
+param policyExtensionVersion = '1.21.0'
 // Empty until a site reports the published version to pin (/azure extension-versions <run>);
 // meanwhile the Azure Monitor extension follows the stable release train.
 param monitorExtensionVersion = ''

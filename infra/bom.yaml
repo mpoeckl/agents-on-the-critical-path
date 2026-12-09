@@ -537,12 +537,13 @@ cluster:
     validatedIn:
       - tier-a
   - name: Azure Policy extension (microsoft.policyinsights)
-    version: 1.17.1
+    # 1.21.0 (November 2026) states Kubernetes 1.30 or later. The Tier B cluster refused 1.17.1 on a
+    # re-apply as not supported for Kubernetes 1.33.5 on AKS on Azure Local.
+    version: 1.21.0
     source: https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions-release
     supportEnd: unknown
     owner: Microsoft
-    validatedIn:
-      - tier-a
+    validatedIn: []
   - name: Azure Monitor Containers extension (microsoft.azuremonitor.containers)
     # The versions of the agent releases (3.1.36, 3.9.1) are not published as extension versions;
     # the extension follows the stable train until a Tier A site reports the version to pin.

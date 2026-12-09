@@ -58,7 +58,7 @@ param releasesSuspended = bool(readEnvironmentVariable('CP_RELEASES_SUSPENDED', 
 param release = json(readEnvironmentVariable('CP_RELEASE_JSON', '{}'))
 param releaseArtefactOverrides = json(readEnvironmentVariable('CP_RELEASE_ARTEFACT_OVERRIDES', '{}'))
 param fluxExtensionVersion = '1.26.6'
-param policyExtensionVersion = '1.17.1'
+param policyExtensionVersion = '1.21.0'
 // Empty until a site reports the published version to pin (/azure extension-versions <run>);
 // meanwhile the Azure Monitor extension follows the stable release train.
 param monitorExtensionVersion = ''
