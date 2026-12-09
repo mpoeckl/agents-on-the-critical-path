@@ -313,24 +313,26 @@ def test_connected_cluster_reports_tables_and_cleans_up_proxy(tmp_path: Path) ->
 
 def test_cluster_facts_and_installed_extensions_are_sanitised(tmp_path: Path) -> None:
     env = _environment(tmp_path, connectivity="Offline")
-    raw = "prefix\tline\rnext\npipe|tick`" + "x" * 70
-    expected = re.sub(r"[\t\r\n|`]", " ", raw)[:60]
-    env["CLUSTER_FACTS"] = json.dumps(
-        dict.fromkeys(
-            (
-                "kind",
-                "distribution",
-                "distributionVersion",
-                "infrastructure",
-                "kubernetesVersion",
-                "agentVersion",
-            ),
-            raw,
-        )
+    cluster_fields = (
+        "kind",
+        "distribution",
+        "distributionVersion",
+        "infrastructure",
+        "kubernetesVersion",
+        "agentVersion",
     )
+    extension_fields = ("name", "extensionType", "version", "provisioningState")
+
+    def raw(field: str) -> str:
+        return f"{field}\tline\rnext\npipe|tick`" + "x" * 70
+
+    def expected(field: str) -> str:
+        return re.sub(r"[\t\r\n|`]", " ", raw(field))[:60]
+
+    env["CLUSTER_FACTS"] = json.dumps({field: raw(field) for field in cluster_fields})
     env["INSTALLED_EXTENSIONS"] = json.dumps(
         [
-            dict.fromkeys(("name", "extensionType", "version", "provisioningState"), raw),
+            {field: raw(field) for field in extension_fields},
             {"name": "minimal"},
         ]
     )
@@ -338,8 +340,11 @@ def test_cluster_facts_and_installed_extensions_are_sanitised(tmp_path: Path) ->
     result = _run([RUN], env)
 
     assert result.returncode == 0, result.stderr + result.stdout
-    assert _rows(result.stdout, "Cluster kind") == [[expected] * 6]
-    assert _rows(result.stdout, "Extension") == [[expected] * 4, ["minimal", "-", "-", "-"]]
+    assert _rows(result.stdout, "Cluster kind") == [[expected(field) for field in cluster_fields]]
+    assert _rows(result.stdout, "Extension") == [
+        [expected(field) for field in extension_fields],
+        ["minimal", "-", "-", "-"],
+    ]
     calls = _calls(env)
     facts = next(args for args in calls if args[:2] == ["connectedk8s", "show"])
     installed = next(args for args in calls if args[:2] == ["k8s-extension", "list"])

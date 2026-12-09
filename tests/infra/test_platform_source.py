@@ -811,7 +811,9 @@ CHART_LAYER = {
 }
 
 EXPECTED_POD_RELEASE_PULL_SECRETS = {
+    "cert-manager": (("global", "imagePullSecrets"), [{"name": "registry-pull"}]),
     "istio-ingressgateway": (("imagePullSecrets",), [{"name": "registry-pull"}]),
+    "istiod": (("global", "imagePullSecrets"), ["registry-pull"]),
     "kyverno": (("global", "imagePullSecrets"), [{"name": "registry-pull"}]),
 }
 POD_TEMPLATE_PATCH_TARGETS = {
@@ -859,11 +861,7 @@ def test_every_helm_release_has_documented_pull_secret_coverage(
     releases = {
         release["metadata"]["name"]: release for release in by_kind(resources, "HelmRelease")
     }
-    assert set(releases) == (
-        set(EXPECTED_POD_RELEASE_PULL_SECRETS)
-        | set(POD_TEMPLATE_PATCH_TARGETS)
-        | NO_POD_HELM_RELEASES
-    )
+    assert set(releases) == set(EXPECTED_POD_RELEASE_PULL_SECRETS) | NO_POD_HELM_RELEASES
 
     for name, (path, expected) in EXPECTED_POD_RELEASE_PULL_SECRETS.items():
         values = releases[name]["spec"]["values"]
