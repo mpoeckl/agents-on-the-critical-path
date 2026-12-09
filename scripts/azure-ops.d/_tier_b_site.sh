@@ -131,18 +131,21 @@ sys.exit(1)
 
 # Runs a read-only Azure CLI command with standard error kept apart. Returns 0 with the JSON
 # document in TIER_B_SITE_JSON, 2 with the raw output in TIER_B_SITE_TEXT when the output holds
-# no JSON document, and 1 when the command fails, printing the first line of standard error.
+# no JSON document, and 1 when the command fails, printing the first line of standard error,
+# which TIER_B_SITE_ERROR keeps.
 tier_b_site_json_read() {
   local description="$1" error_file response normalised status=0
   shift
   TIER_B_SITE_JSON=""
   TIER_B_SITE_TEXT=""
+  TIER_B_SITE_ERROR=""
   error_file="$(mktemp)"
   response="$("$@" 2>"$error_file")" || status=$?
   if (( status != 0 )); then
     printf 'Could not read %s.\n' "$description"
     if [ -s "$error_file" ]; then
-      printf 'Azure CLI: %s\n' "$(head -n 1 "$error_file" | cut -c1-300)"
+      TIER_B_SITE_ERROR="$(head -n 1 "$error_file" | cut -c1-300)"
+      printf 'Azure CLI: %s\n' "$TIER_B_SITE_ERROR"
     fi
     rm -f -- "$error_file"
     return 1
@@ -241,6 +244,31 @@ tier_b_site_require_version() {
   fi
 }
 
+# True when the last failed read was refused because the listing itself is not offered for
+# the region or API version, rather than because of the caller or the request.
+tier_b_site_listing_unavailable() {
+  [[ "${TIER_B_SITE_ERROR:-}" =~ (InvalidResourceType|NoRegisteredProviderFound|InvalidApiVersionParameter) ]]
+}
+
+# Checks a pinned extension version against the published versions. When the listing is not
+# offered, the check is reported as not possible and the site deployment validates the version.
+tier_b_site_require_listed_version() {
+  local component="$1" expected="$2" description="$3" status=0
+  shift 3
+  tier_b_site_json_read "$description" "$@" || status=$?
+  if (( status == 0 )); then
+    tier_b_site_require_version "$component" "$expected" "$TIER_B_SITE_JSON"
+    return
+  fi
+  if (( status == 1 )) && tier_b_site_listing_unavailable; then
+    printf 'The %s versions cannot be listed here; the site deployment validates version %s.\n' \
+      "$component" "$expected"
+    return 0
+  fi
+  printf 'Available %s versions: none reported\n' "$component"
+  return 1
+}
+
 tier_b_site_require_kubernetes_version() {
   local expected="$1" custom_location="$2" versions="$TIER_B_SITE_KUBERNETES_VERSIONS"
   case "$(tier_b_site_kubernetes_version_state "$expected" "$versions")" in
@@ -279,24 +307,17 @@ tier_b_site_check_versions() {
   }
   tier_b_site_require_kubernetes_version "$kubernetes" "$custom_location" || return 1
 
-  tier_b_site_json_read "the published Azure Arc networking extension versions" \
+  tier_b_site_require_listed_version "microsoft.arcnetworking" "$arc_networking" \
+    "the published Azure Arc networking extension versions" \
     az k8s-extension extension-types list-versions-by-location \
     --location "$region" --extension-type microsoft.arcnetworking -o json \
-    --only-show-errors || {
-    echo "Available microsoft.arcnetworking versions: none reported"
-    return 1
-  }
-  tier_b_site_require_version "microsoft.arcnetworking" "$arc_networking" \
-    "$TIER_B_SITE_JSON" || return 1
+    --only-show-errors || return 1
 
-  tier_b_site_json_read "the published WindowsAgent.SqlServer extension versions" \
+  tier_b_site_require_listed_version "WindowsAgent.SqlServer" "$sql_extension" \
+    "the published WindowsAgent.SqlServer extension versions" \
     az connectedmachine extension image list --location "$region" \
     --publisher Microsoft.AzureData --extension-type WindowsAgent.SqlServer -o json \
-    --only-show-errors || {
-    echo "Available WindowsAgent.SqlServer versions: none reported"
-    return 1
-  }
-  tier_b_site_require_version "WindowsAgent.SqlServer" "$sql_extension" "$TIER_B_SITE_JSON"
+    --only-show-errors
 }
 
 tier_b_site_cluster_connected() {
