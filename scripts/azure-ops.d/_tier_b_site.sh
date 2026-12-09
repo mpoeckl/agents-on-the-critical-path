@@ -514,7 +514,8 @@ for row in rows[:25]:
 # cluster, read through the cluster-connect proxy; no container logs and no secret values.
 tier_b_site_report_cluster_state() {
   local kubeconfig="${TIER_B_SITE_TEMP_DIR:-}/kubeconfig" listing
-  [ -n "${TIER_B_SITE_TEMP_DIR:-}" ] && [ -s "$kubeconfig" ] || return 0
+  [ -n "${TIER_B_SITE_TEMP_DIR:-}" ] || return 0
+  # Reuses a running proxy, or starts one, which writes the kubeconfig.
   if ! tier_b_site_renew_proxy "$kubeconfig" "$TIER_B_SITE_TEMP_DIR/proxy.log" \
     >/dev/null 2>&1; then
     echo "The cluster state could not be read through the cluster-connect proxy."

@@ -170,6 +170,8 @@ When a wait for Flux compliance ends without success, `/azure tier-b-site-up`
 prints the same objects and, read through the cluster-connect proxy, the pods
 and Flux objects that are not ready and the latest warning events of the
 cluster, without container logs or secret values.
+`/azure tier-b-site-diagnostics <run>` reports the same at any time without
+changing the site.
 `/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
 retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
