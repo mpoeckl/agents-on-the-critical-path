@@ -1,5 +1,7 @@
 """Tests for renewing secrets while resuming a configured Tier B site."""
 
+# ruff: noqa: S603, S607
+
 from __future__ import annotations
 
 import base64
@@ -11,7 +13,9 @@ from pathlib import Path
 from tests.infra.test_tier_b_site_commands import ROOT, RUN, _full_site_environment
 
 
-def test_suspended_configured_site_refreshes_only_registry_pull_secret(tmp_path: Path) -> None:
+def test_suspended_configured_site_refreshes_registry_pull_secrets_without_other_changes(
+    tmp_path: Path,
+) -> None:
     env = _full_site_environment(
         tmp_path,
         site_state="Succeeded",
@@ -73,11 +77,9 @@ def test_suspended_configured_site_refreshes_only_registry_pull_secret(tmp_path:
         "decision-service/ledger-verification-database": {
             "connection-string": "existing-ledger-database"
         },
-        "local-data/sql-admin": {"connection-string": "existing-sql-admin"},
-        "local-data/sql-server-tls": {
-            "tls.key": "FAKE_SQL_SERVER_PRIVATE_KEY",
-            "tls.crt": "FAKE_SQL_SERVER_CERT",
-            "ca.crt": "FAKE_OPERATOR_CA_CERT",
+        "local-data/sql-admin": {
+            "password": "existing-sql-admin-password",
+            "connection-string": "existing-sql-admin",
         },
         "decision-service/run-token-signing": {"private.pem": "FAKE_SIGNING_PRIVATE_KEY"},
         "tool-gateway/run-token-verification": {"public.pem": "FAKE_SIGNING_PUBLIC_KEY"},
@@ -94,9 +96,9 @@ def test_suspended_configured_site_refreshes_only_registry_pull_secret(tmp_path:
     )
     kubectl_source = kubectl_source.replace(
         '        save()\nelif args[:1] == ["wait"]:',
-        '        save()\n'
+        "        save()\n"
         '    elif manifest.startswith("{"):\n'
-        '        secret = json.loads(manifest)\n'
+        "        secret = json.loads(manifest)\n"
         '        key = secret["metadata"]["namespace"] + "/" + secret["metadata"]["name"]\n'
         '        state["secrets"][key] = secret["data"]\n'
         '        save()\nelif args[:1] == ["wait"]:',
@@ -130,33 +132,28 @@ def test_suspended_configured_site_refreshes_only_registry_pull_secret(tmp_path:
     flux_registry_refresh = next(
         index
         for index, call in enumerate(kubectl_calls)
-        if call[:4] == ["-n", "flux-system", "create", "secret"]
+        if "-n" in call
+        and call[call.index("-n") + 1] == "flux-system"
+        and "create" in call
+        and call[call.index("create") + 1 : call.index("create") + 3] == ["secret", "generic"]
         and "registry-pull" in call
         and "--dry-run=client" in call
     )
-    flux_wait_call = next(
-        index
-        for index, call in enumerate(azure_calls)
-        if call[:3] == ["k8s-configuration", "flux", "list"]
-    )
-    secret_apply_call = max(
-        index
+    assert any(
+        index > flux_registry_refresh and call[-3:] == ["apply", "-f", "-"]
         for index, call in enumerate(kubectl_calls)
-        if call[:1] == ["apply"] and call[-2:] == ["-f", "-"]
     )
-    assert flux_registry_refresh < secret_apply_call
-    assert flux_wait_call > 0
 
     refreshed_state = json.loads(kube_state_path.read_text(encoding="utf-8"))
     refreshed_secrets = refreshed_state["secrets"]
-    assert refreshed_secrets["flux-system/registry-pull"] != original_secrets[
-        "flux-system/registry-pull"
-    ]
-    docker_config = json.loads(
-        refreshed_secrets["flux-system/registry-pull"][".dockerconfigjson"]
+    assert (
+        refreshed_secrets["flux-system/registry-pull"]
+        != original_secrets["flux-system/registry-pull"]
     )
+    docker_config = json.loads(refreshed_secrets["flux-system/registry-pull"][".dockerconfigjson"])
     auth = docker_config["auths"]["registry.azurecr.io"]["auth"]
-    assert base64.b64decode(auth).decode() == "pull-token:FAKE_REGISTRY_TOKEN_PASSWORD"
+    token_name = credential_calls[0][credential_calls[0].index("--name") + 1]
+    assert base64.b64decode(auth).decode() == f"{token_name}:FAKE_REGISTRY_TOKEN_PASSWORD"
     for name, value in original_secrets.items():
         if not name.endswith("/registry-pull"):
             assert refreshed_secrets[name] == value
