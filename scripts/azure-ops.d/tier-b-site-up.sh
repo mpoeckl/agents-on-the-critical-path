@@ -43,50 +43,20 @@ tier_b_site_credentials() {
     echo "Could not generate the registry pull credential."
     return 1
   fi
-  [ -s "$token_password_file" ]
-}
-
-tier_b_site_write_password() {
-  local secret_name="tierb-${CP_RUN_ID}-sql" expiry
-  expiry="$(date -u -d '+2 days' +%s)" || return 1
-  tier_b_write_admin_secret "$secret_name" "$expiry"
-}
-
-tier_b_site_stage_secrets() {
-  local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig"
-  local operator_dir="$TIER_B_SITE_TEMP_DIR/operator-ca"
-  mkdir -m 700 "$operator_dir"
-  tier_b_site_connect_cluster || return 1
-  if ! cp_wait "cluster administrator access" "${CP_CLUSTER_ACCESS_WAIT_SECONDS:-900}" \
-    tier_b_site_cluster_admin_ready "$kubeconfig"; then
-    echo "The deployment identity has no administrator access to the cluster yet."
+  if [ ! -s "$token_password_file" ] || grep -qx None "$token_password_file"; then
+    echo "The registry pull credential is empty."
     return 1
   fi
+}
 
-  if ! KUBECONFIG="$kubeconfig" kubectl -n cert-manager get secret operator-ca \
-    --ignore-not-found -o name | grep -q '^secret/operator-ca$'; then
-    openssl ecparam -name prime256v1 -genkey -noout \
-      -out "$operator_dir/tls.key"
-    chmod 600 "$operator_dir/tls.key"
-    openssl req -x509 -new -sha256 -days 30 -key "$operator_dir/tls.key" \
-      -subj "/CN=critical-path-tierb-${CP_RUN_ID}" -out "$operator_dir/tls.crt"
-    chmod 600 "$operator_dir/tls.crt"
-    cp "$operator_dir/tls.crt" "$operator_dir/ca.crt"
-    chmod 600 "$operator_dir/ca.crt"
-  else
-    KUBECONFIG="$kubeconfig" kubectl -n cert-manager get secret operator-ca \
-      -o jsonpath='{.data.tls\.crt}' |
-      python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read(), validate=True))' \
-        >"$operator_dir/ca.crt"
-    chmod 600 "$operator_dir/ca.crt"
-  fi
-
-  tier_b_site_credentials || return 1
-
-  local site_secrets
-  site_secrets="$(dirname "${BASH_SOURCE[0]}")/../../infra/sites/cloud/first-boot/site-secrets.sh"
-  [ -f "$site_secrets" ] || return 1
-  env \
+# Runs the shared secret staging script, which prints nothing so that no secret value can
+# reach a log. An ERR trap, inherited by its functions and command substitutions, records the
+# line numbers and function names where it stopped, and only those are printed.
+tier_b_site_run_secret_staging() {
+  local site_secrets="$1" kubeconfig="$2" operator_dir="$3" trace stops
+  trace="$TIER_B_SITE_TEMP_DIR/site-secrets-trace"
+  (umask 077; : >"$trace")
+  if env \
     "SITE_KUBECTL=kubectl --kubeconfig $kubeconfig" \
     "SITE_OPERATOR_CA_DIR=$operator_dir" \
     "SITE_REGISTRY_PASSWORD_FILE=$TIER_B_SITE_TEMP_DIR/registry-password" \
@@ -96,7 +66,71 @@ tier_b_site_stage_secrets() {
     "SITE_REGISTRY_TOKEN=$TIER_B_SITE_TOKEN" \
     "SITE_SQL_ENDPOINT=sql-${CP_RUN_ID}.cp-tierb.internal,1433" \
     "SITE_IDENTITY_MODE=workload-identity" \
-    bash "$site_secrets" "$TIER_B_SITE_TEMP_DIR/work"
+    bash -c '
+      exec 3>"$1"
+      shift
+      set -E
+      trap '\''printf "%s %s %s\n" "$LINENO" "${FUNCNAME[0]:-main}" "${BASH_LINENO[0]:-0}" >&3'\'' ERR
+      # shellcheck source=/dev/null
+      source "$@"
+    ' tier-b-site-secrets "$trace" "$site_secrets" "$TIER_B_SITE_TEMP_DIR/work"; then
+    rm -f -- "$trace"
+    return 0
+  fi
+  stops="$(grep -E '^[0-9]+ [A-Za-z_]+ [0-9]+$' "$trace" 2>/dev/null | awk '!seen[$0]++' |
+    head -n 4 | awk '{
+      printf "%s", (NR > 1 ? "; " : "")
+      if ($2 == "main" || $2 == "source") { printf "line %s", $1 }
+      else { printf "line %s in %s, called from line %s", $1, $2, $3 }
+    }')"
+  rm -f -- "$trace"
+  printf 'Secret staging stopped in infra/sites/cloud/first-boot/site-secrets.sh: %s.\n' \
+    "${stops:-no line recorded}"
+  return 1
+}
+
+tier_b_site_stage_secrets() {
+  local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig"
+  local operator_dir="$TIER_B_SITE_TEMP_DIR/operator-ca"
+  local site_secrets
+  mkdir -m 700 "$operator_dir" || return 1
+  tier_b_site_connect_cluster || return 1
+  if ! cp_wait "cluster administrator access" "${CP_CLUSTER_ACCESS_WAIT_SECONDS:-900}" \
+    tier_b_site_cluster_admin_ready "$kubeconfig"; then
+    echo "The deployment identity has no administrator access to the cluster yet."
+    return 1
+  fi
+
+  if ! KUBECONFIG="$kubeconfig" kubectl -n cert-manager get secret operator-ca \
+    --ignore-not-found -o name | grep -q '^secret/operator-ca$'; then
+    if ! { openssl ecparam -name prime256v1 -genkey -noout \
+      -out "$operator_dir/tls.key" &&
+      chmod 600 "$operator_dir/tls.key" &&
+      openssl req -x509 -new -sha256 -days 30 -key "$operator_dir/tls.key" \
+        -subj "/CN=critical-path-tierb-${CP_RUN_ID}" -out "$operator_dir/tls.crt" &&
+      chmod 600 "$operator_dir/tls.crt" &&
+      cp "$operator_dir/tls.crt" "$operator_dir/ca.crt" &&
+      chmod 600 "$operator_dir/ca.crt"; } >/dev/null 2>&1; then
+      echo "The operator CA could not be generated."
+      return 1
+    fi
+  elif ! { KUBECONFIG="$kubeconfig" kubectl -n cert-manager get secret operator-ca \
+    -o jsonpath='{.data.tls\.crt}' |
+    python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read(), validate=True))' \
+      >"$operator_dir/ca.crt" && [ -s "$operator_dir/ca.crt" ] &&
+    chmod 600 "$operator_dir/ca.crt"; } 2>/dev/null; then
+    echo "The operator CA certificate could not be read from the cluster."
+    return 1
+  fi
+
+  tier_b_site_credentials || return 1
+
+  site_secrets="$(dirname "${BASH_SOURCE[0]}")/../../infra/sites/cloud/first-boot/site-secrets.sh"
+  [ -f "$site_secrets" ] || {
+    echo "The secret staging script is missing."
+    return 1
+  }
+  tier_b_site_run_secret_staging "$site_secrets" "$kubeconfig" "$operator_dir"
 }
 
 main() {
