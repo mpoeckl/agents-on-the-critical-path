@@ -51,6 +51,12 @@ tier_b_site_credentials() {
   fi
 }
 
+tier_b_site_write_password() {
+  local secret_name="tierb-${CP_RUN_ID}-sql" expiry
+  expiry="$(date -u -d '+2 days' +%s)" || return 1
+  tier_b_write_admin_secret "$secret_name" "$expiry"
+}
+
 # Runs the shared secret staging script, which prints nothing so that no secret value can
 # reach a log. An ERR trap, inherited by its functions and command substitutions, records the
 # line numbers and function names where it stopped, and only those are printed.
@@ -82,7 +88,7 @@ tier_b_site_run_secret_staging() {
   stops="$(grep -E '^[0-9]+ [A-Za-z_]+ [0-9]+$' "$trace" 2>/dev/null | awk '!seen[$0]++' |
     head -n 4 | awk '{
       printf "%s", (NR > 1 ? "; " : "")
-      if ($2 == "main" || $2 == "source") { printf "line %s", $1 }
+      if ($2 == "main" || $2 == "source") { printf "line %s in %s", $1, $2 }
       else { printf "line %s in %s, called from line %s", $1, $2, $3 }
     }')"
   rm -f -- "$trace"

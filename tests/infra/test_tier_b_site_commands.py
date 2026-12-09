@@ -207,6 +207,8 @@ elif args[:2] == ["vm", "run-command"] and args[2:3] == ["invoke"]:
         message = "[stdout]\\n" + json.dumps(release) + "\\n\\n[stderr]\\n"
         output({"value": [{"code": "ProvisioningState/succeeded", "message": message}]})
 elif args[:3] == ["stack", "group", "create"]:
+    if os.environ.get("SITE_FAIL") == "stack-create":
+        raise SystemExit(7)
     parameter_arg = option("--parameters")
     parameter_file = Path(parameter_arg.removeprefix("@"))
     parameters = json.loads(parameter_file.read_text())
@@ -224,7 +226,12 @@ elif args[:2] == ["resource", "list"]:
 elif args[:2] == ["rest", "--method"]:
     url = option("--url")
     method = option("--method")
-    if "/runCommands/" in url:
+    if "/extensionTypes/" in url:
+        output(json.loads(os.environ.get(
+            "CLUSTER_EXTENSION_RESPONSE",
+            '{"value":[{"properties":{"version":"0.2.15"}}]}'
+        )))
+    elif "/runCommands/" in url:
         if method == "put":
             body_file = Path(option("--body").removeprefix("@"))
             body = json.loads(body_file.read_text())
@@ -776,7 +783,14 @@ def test_tier_b_site_up_read_only_preconditions_refuse_before_changes(
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert not any(
         call[:3] == ["stack", "group", "create"]
-        or call[:2] == ["rest", "--method"]
+        or (
+            call[:2] == ["rest", "--method"]
+            and not (
+                len(call) > 2
+                and call[2] == "get"
+                and "/extensionTypes/" in call[call.index("--url") + 1]
+            )
+        )
         or call[:2] == ["disk", "create"]
         or call[:3] == ["acr", "token", "create"]
         or call[:2] in (["vm", "start"], ["vm", "deallocate"])
@@ -1220,6 +1234,220 @@ def _run_version_check(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _cluster_extension_environment(
+    tmp_path: Path, responses: list[dict[str, object]]
+) -> dict[str, str]:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+log = Path(os.environ["AZ_LOG"])
+calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+with log.open("a") as output:
+    output.write(json.dumps(args) + "\\n")
+responses = json.loads(os.environ["CLUSTER_RESPONSES"])
+response = responses[min(len(calls), len(responses) - 1)]
+if response.get("fail"):
+    print("listing unavailable", file=sys.stderr)
+    raise SystemExit(1)
+print(json.dumps(response))
+""",
+    )
+    env["CLUSTER_RESPONSES"] = json.dumps(responses)
+    return env
+
+
+def _run_cluster_extension_check(
+    env: dict[str, str], function_call: str
+) -> subprocess.CompletedProcess[str]:
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        "RG_SITE=rg-test; CP_RUN_ID=r1a2b3c; TIER_B_SITE_CLUSTER=aks-tb1a2b3c; "
+        f"{function_call}"
+    )
+    return subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_cluster_extension_check_accepts_newer_response_shape(tmp_path: Path) -> None:
+    env = _cluster_extension_environment(
+        tmp_path, [{"value": [{"properties": {"version": "0.2.15"}}]}]
+    )
+    result = _run_cluster_extension_check(
+        env,
+        "tier_b_site_require_cluster_extension_version microsoft.arcnetworking 0.2.15",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert len(calls) == 1
+    assert "api-version=2024-11-01-preview" in calls[0][calls[0].index("--url") + 1]
+    assert "releaseTrain=stable" in calls[0][calls[0].index("--url") + 1]
+
+
+def test_cluster_extension_check_accepts_older_stable_train_shape(tmp_path: Path) -> None:
+    env = _cluster_extension_environment(
+        tmp_path,
+        [
+            {
+                "versions": [
+                    {"releaseTrain": "PREVIEW", "versions": ["0.2.15-preview.1"]},
+                    {"releaseTrain": "StAbLe", "versions": ["0.2.15"]},
+                ]
+            }
+        ],
+    )
+    result = _run_cluster_extension_check(
+        env,
+        "tier_b_site_require_cluster_extension_version microsoft.arcnetworking 0.2.15",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("first_response", [{"fail": True}, {"value": []}])
+def test_cluster_extension_check_falls_back_to_2023_api(
+    tmp_path: Path, first_response: dict[str, object]
+) -> None:
+    env = _cluster_extension_environment(
+        tmp_path,
+        [
+            first_response,
+            {"versions": [{"releaseTrain": "stable", "versions": ["0.2.15"]}]},
+        ],
+    )
+    result = _run_cluster_extension_check(
+        env,
+        "tier_b_site_require_cluster_extension_version microsoft.arcnetworking 0.2.15",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    versions = [call[call.index("--url") + 1] for call in calls]
+    assert "api-version=2024-11-01-preview" in versions[0]
+    assert "api-version=2023-05-01-preview" in versions[1]
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        [{"fail": True}, {"fail": True}],
+        [{"value": []}, {"versions": []}],
+    ],
+)
+def test_cluster_extension_listing_without_versions_defers_validation(
+    tmp_path: Path, responses: list[dict[str, object]]
+) -> None:
+    env = _cluster_extension_environment(tmp_path, responses)
+    result = _run_cluster_extension_check(
+        env,
+        "tier_b_site_require_cluster_extension_version microsoft.arcnetworking 0.2.15",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "The microsoft.arcnetworking versions offered for the cluster cannot be listed; "
+        "the deployment validates version 0.2.15."
+    ) in result.stdout.splitlines()
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert len(calls) == 2
+    assert all(
+        "api-version=" in call[call.index("--url") + 1]
+        and "releaseTrain=stable" in call[call.index("--url") + 1]
+        for call in calls
+    )
+
+
+def test_cluster_extension_versions_drop_non_versions_and_keep_suffixes(
+    tmp_path: Path,
+) -> None:
+    env = _cluster_extension_environment(
+        tmp_path,
+        [
+            {
+                "value": [
+                    {"properties": {"version": "garbage"}},
+                    {"properties": {"version": "0.2.15"}},
+                    {"properties": {"version": "1.2.3-preview.1"}},
+                    {"properties": {"version": "1.2.not-a-version"}},
+                ]
+            }
+        ],
+    )
+    result = _run_cluster_extension_check(
+        env, "tier_b_site_cluster_extension_versions microsoft.arcnetworking"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["0.2.15", "1.2.3-preview.1"]
+
+
+def test_missing_cluster_extension_pin_stops_before_stack_creation(tmp_path: Path) -> None:
+    env = _full_site_environment(tmp_path, site_state="Failed")
+    env["CLUSTER_EXTENSION_RESPONSE"] = json.dumps(
+        {
+            "value": [
+                {"properties": {"version": "0.2.14"}},
+                {"properties": {"version": "0.2.13"}},
+            ]
+        }
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    expected = (
+        "Pinned microsoft.arcnetworking version 0.2.15 is not offered for the cluster "
+        "on the stable release train. Offered versions: 0.2.13, 0.2.14"
+    )
+    assert expected in result.stdout.splitlines()
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert any(
+        call[:2] == ["rest", "--method"]
+        and "/extensionTypes/" in call[call.index("--url") + 1]
+        for call in calls
+    )
+    assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
+
+
+@pytest.mark.parametrize(("site_state", "expect_listing"), [("Failed", True), ("absent", False)])
+def test_site_up_checks_cluster_extension_versions_only_when_resuming_a_connected_cluster(
+    tmp_path: Path, site_state: str, expect_listing: bool
+) -> None:
+    env = _full_site_environment(tmp_path, fail="stack-create", site_state=site_state)
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    listing_indexes = [
+        index
+        for index, call in enumerate(calls)
+        if call[:2] == ["rest", "--method"]
+        and "/extensionTypes/" in call[call.index("--url") + 1]
+    ]
+    create_indexes = [
+        index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    ]
+    assert bool(listing_indexes) is expect_listing
+    if expect_listing:
+        assert len(create_indexes) == 1
+        assert listing_indexes[0] < create_indexes[0]
+    else:
+        assert not create_indexes
+
+
 def test_pinned_extension_versions_use_documented_cli_commands(tmp_path: Path) -> None:
     env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
     result = _run_version_check(env)
@@ -1395,6 +1623,450 @@ def test_failed_version_read_reports_first_stderr_line_without_writes(
         ["k8s-extension", "extension-types"],
         ["connectedmachine", "extension"],
     ][:count]
+
+
+def _failure_report_environment(
+    tmp_path: Path,
+    *,
+    stack_state: str = "Failed",
+    connection: str = "Connected",
+    stack_error: dict[str, object] | None = None,
+) -> dict[str, str]:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+def option(name, default=""):
+    return args[args.index(name) + 1] if name in args else default
+if args[:3] == ["stack", "group", "show"]:
+    query = option("--query")
+    if query == "provisioningState":
+        print(os.environ["REPORT_STACK_STATE"])
+    elif query == "parameters.releasesSuspended.value":
+        print("true")
+    elif query == "deploymentId":
+        print("/subscriptions/sub/resourceGroups/rg-test/providers/"
+              "Microsoft.Resources/deployments/site-deployment")
+    elif query.startswith("{error:"):
+        print(os.environ["REPORT_STACK_ERROR"])
+    else:
+        print("None")
+elif args[:2] == ["connectedk8s", "show"]:
+    print(os.environ["REPORT_CONNECTION"])
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    print("[]")
+elif args[:2] == ["aksarc", "show"]:
+    print("Succeeded")
+elif args[:3] == ["aksarc", "nodepool", "list"]:
+    print("[]")
+elif args[:2] == ["resource", "show"] or args[:2] == ["connectedmachine", "show"]:
+    print("Succeeded")
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    print("[]")
+elif args[:2] == ["rest", "--method"]:
+    print(json.dumps({"value": [{"properties": {"version": "0.2.15"}}]}))
+else:
+    raise SystemExit(90)
+""",
+    )
+    env["REPORT_STACK_STATE"] = stack_state
+    env["REPORT_CONNECTION"] = connection
+    env["REPORT_STACK_ERROR"] = json.dumps(stack_error or {})
+    return env
+
+
+def _run_failure_report(
+    env: dict[str, str], function_call: str = "tier_b_site_report_failure"
+) -> subprocess.CompletedProcess[str]:
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        "CP_RUN_ID=r1a2b3c; RG_SITE=rg-test; TIER_B_SITE_STACK=cp-tierb-site-r1a2b3c; "
+        "TIER_B_SITE_SQL_VM_ID=/subscriptions/sub/machines/sql; "
+        "TIER_B_SITE_SQL_VM_NAME=sql-r1a2b3c; "
+        f"{function_call}"
+    )
+    return subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_failed_stack_report_sanitises_deduplicates_and_bounds_tables(
+    tmp_path: Path,
+) -> None:
+    errors = {
+        "error": {
+            "code": "ZRoot",
+            "message": "root",
+            "details": [
+                {
+                    "code": f"A{index:02}",
+                    "message": (
+                        "x" * 1300
+                        if index == 0
+                        else "tab\tnewline\npipe|tick`" if index == 1 else f"message {index}"
+                    ),
+                }
+                for index in range(14)
+            ],
+        },
+        "failedResources": [
+            {
+                "id": f"/subscriptions/sub/providers/Microsoft.Example/widgets/r{index:02}",
+                "error": {
+                    "code": f"R{index:02}",
+                    "message": (
+                        "y" * 1300
+                        if index == 0
+                        else "tab\tnewline\npipe|tick`" if index == 1 else f"resource {index}"
+                    ),
+                },
+            }
+            for index in range(14)
+        ],
+    }
+    errors["error"]["details"].append(errors["error"]["details"][0])
+    errors["failedResources"].append(errors["failedResources"][0])
+    env = _failure_report_environment(tmp_path, stack_error=errors)
+    result = _run_failure_report(
+        env,
+        "tier_b_site_report_stack_error cp-tierb-site-r1a2b3c",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    stack_section, resource_section = result.stdout.split("| Failed resource |", 1)
+    stack_section = stack_section.split("| Stack error code |", 1)[1]
+    stack_rows = [
+        line
+        for line in stack_section.splitlines()
+        if line.startswith("| ") and "---" not in line
+    ]
+    resource_rows = [
+        line
+        for line in resource_section.splitlines()
+        if line.startswith("| ") and "---" not in line
+    ]
+    assert len(stack_rows) == len(resource_rows) == 12
+    assert all(len(line.strip().split("|")) == 4 for line in stack_rows)
+    assert all(len(line.strip().split("|")) == 5 for line in resource_rows)
+    assert stack_rows[0].count("x" * 1200) == 1
+    assert sum("| A00 |" in line for line in stack_rows) == 1
+    assert "x" * 1201 not in result.stdout
+    assert "y" * 1200 in result.stdout
+    assert "y" * 1201 not in result.stdout
+    assert "tab newline pipe tick " in result.stdout
+    assert "tab\t" not in result.stdout and "newline\npipe" not in result.stdout
+    assert sum("| widgets/r00 | R00 |" in line for line in resource_rows) == 1
+    assert "tab\t" not in "\n".join(resource_rows)
+    assert "newline\npipe" not in "\n".join(resource_rows)
+    failure_result = _run_failure_report(env)
+    assert failure_result.returncode == 0, failure_result.stdout + failure_result.stderr
+    assert "| Stack error code | Message |" in failure_result.stdout
+    assert "| Failed resource | Code | Message |" in failure_result.stdout
+    assert failure_result.stdout.count("| A00 |") == 1
+    assert failure_result.stdout.count("| widgets/r00 | R00 |") == 1
+
+
+@pytest.mark.parametrize("connection", ["Connected", "Disconnected"])
+def test_failure_report_lists_cluster_extension_versions_only_when_connected(
+    tmp_path: Path, connection: str
+) -> None:
+    env = _failure_report_environment(tmp_path, connection=connection)
+    result = _run_failure_report(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    offered = (
+        "Azure Arc networking extension versions offered for the cluster: 0.2.15"
+    )
+    assert (offered in result.stdout) is (connection == "Connected")
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    listing_calls = [
+        call
+        for call in calls
+        if call[:2] == ["rest", "--method"]
+        and "/extensionTypes/" in call[call.index("--url") + 1]
+    ]
+    assert bool(listing_calls) is (connection == "Connected")
+
+
+def test_successful_stack_failure_report_omits_error_tables(tmp_path: Path) -> None:
+    env = _failure_report_environment(
+        tmp_path,
+        stack_state="Succeeded",
+        connection="Disconnected",
+        stack_error={
+            "error": {"code": "Unexpected", "message": "not a failed stack"},
+            "failedResources": [{"error": {"code": "Unexpected", "message": "not failed"}}],
+        },
+    )
+    result = _run_failure_report(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Stack error code" not in result.stdout
+    assert "Failed resource" not in result.stdout
+
+
+def _sql_run_command_environment(tmp_path: Path, *, fail_start: bool = False) -> dict[str, str]:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+url = args[args.index("--url") + 1]
+method = args[args.index("--method") + 1]
+if method == "put" and os.environ.get("RUN_COMMAND_START_FAIL") == "1":
+    print('{"error":{"code":"InvalidRunCommand",'
+          '"message":"FAKE_PROTECTED_SQL_PASSWORD"}}', file=sys.stderr)
+    raise SystemExit(1)
+if method == "get" and "$expand=instanceView" in url:
+    raise SystemExit(1)
+if method == "get":
+    print(json.dumps({"properties": {
+        "provisioningState": "Succeeded",
+        "instanceView": {
+            "executionState": "Succeeded",
+            "exitCode": 0,
+            "output": "sql-config login: changed\\nnot-allowlisted output"
+        }
+    }}))
+""",
+    )
+    env["RUN_COMMAND_START_FAIL"] = "1" if fail_start else "0"
+    env["CP_WAIT_INTERVAL"] = "1"
+    return env
+
+
+def _run_sql_command(env: dict[str, str], work: Path) -> subprocess.CompletedProcess[str]:
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        "CP_RUN_ID=r1a2b3c; RG_SITE=rg-test; TIER_B_SITE_SUBSCRIPTION_ID=sub; "
+        "TIER_B_SITE_SQL_VM_NAME=sqlvm; CP_DEADLINE=$((SECONDS + 120)); "
+        f"tier_b_site_run_sql_command westeurope sqlvm {work / 'configure.ps1'} "
+        f"{work} 10.10.0.0/24 10.244.0.0/16"
+    )
+    return subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _sql_run_command_workdir(tmp_path: Path) -> Path:
+    work = tmp_path / "sql-command"
+    work.mkdir()
+    for name, value in {
+        "configure.ps1": "Write-Output 'SQL configuration'",
+        "sql-admin-password": "FAKE_PROTECTED_SQL_PASSWORD",
+        "sql-server.pfx.base64": "FAKE_PFX",
+        "sql-server-pfx-password": "FAKE_PFX_PASSWORD",
+        "sql-server-ca.base64": "FAKE_CA",
+    }.items():
+        (work / name).write_text(value, encoding="utf-8")
+    return work
+
+
+def test_sql_run_command_falls_back_without_instance_view_expand(tmp_path: Path) -> None:
+    work = _sql_run_command_workdir(tmp_path)
+    env = _sql_run_command_environment(tmp_path)
+    result = _run_sql_command(env, work)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SQL configuration run command: state=Succeeded code=0" in result.stdout
+    assert "sql-config login: changed" in result.stdout
+    assert "not-allowlisted output" not in result.stdout
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    gets = [
+        call
+        for call in calls
+        if call[:2] == ["rest", "--method"] and call[call.index("--method") + 1] == "get"
+    ]
+    assert len(gets) == 2
+    assert "$expand=instanceView" in gets[0][gets[0].index("--url") + 1]
+    assert "$expand=instanceView" not in gets[1][gets[1].index("--url") + 1]
+
+
+def test_sql_run_command_start_failure_reports_only_error_code(tmp_path: Path) -> None:
+    work = _sql_run_command_workdir(tmp_path)
+    env = _sql_run_command_environment(tmp_path, fail_start=True)
+    result = _run_sql_command(env, work)
+    assert result.returncode != 0
+    assert "Run command error code: InvalidRunCommand" in result.stdout.splitlines()
+    assert "FAKE_PROTECTED_SQL_PASSWORD" not in result.stdout + result.stderr
+    assert "message" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert sum(
+        call[:2] == ["rest", "--method"] and call[call.index("--method") + 1] == "get"
+        for call in calls
+    ) == 0
+
+
+@pytest.mark.parametrize("credential", ["", "None"])
+def test_empty_registry_credentials_are_refused_and_use_documented_query(
+    tmp_path: Path, credential: str
+) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+sys.stdout.write(os.environ["CREDENTIAL_RESPONSE"])
+""",
+    )
+    env["CREDENTIAL_RESPONSE"] = credential
+    work = tmp_path / "credential-work"
+    work.mkdir()
+    command = (
+        "source scripts/azure-ops.d/tier-b-site-up.sh >/dev/null 2>&1 || true; "
+        "set +e +u; "
+        f"TIER_B_SITE_TEMP_DIR={work}; RG_PLATFORM=rg-platform; "
+        "TIER_B_SITE_REGISTRY_LOGIN_SERVER=registry.azurecr.io; "
+        "TIER_B_SITE_TOKEN=tierb-token; tier_b_site_credentials"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "The registry pull credential is empty." in result.stdout.splitlines()
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert len(calls) == 1
+    assert "--password1" in calls[0]
+    assert calls[0][calls[0].index("--query") + 1] == (
+        "passwords[?name=='password1'].value | [0]"
+    )
+
+
+def _secret_staging_environment(
+    tmp_path: Path, *, can_i_answers: list[str], fail_namespace_create: bool = False
+) -> dict[str, str]:
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    kubectl = fakebin / "kubectl"
+    kubectl.write_text(
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+log = Path(os.environ["KUBECTL_LOG"])
+calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+with log.open("a") as output:
+    output.write(json.dumps(args) + "\\n")
+if args[:2] == ["auth", "can-i"]:
+    count = sum(call[:2] == ["auth", "can-i"] for call in calls)
+    answers = json.loads(os.environ["CAN_I_ANSWERS"])
+    print(answers[min(count, len(answers) - 1)])
+elif args[:1] == ["get"] and args[1:2] == ["secret"] and "operator-ca" in args:
+    print("secret/operator-ca")
+elif args[:1] == ["get"] and args[1:2] == ["namespace"]:
+    print("")
+elif args[:1] == ["create"] and args[1:2] == ["namespace"]:
+    if os.environ.get("FAIL_NAMESPACE_CREATE") == "1":
+        print("namespace creation failed", file=sys.stderr)
+        raise SystemExit(1)
+else:
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    kubectl.chmod(0o755)
+    return os.environ | {
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "KUBECTL_LOG": str(tmp_path / "kubectl.jsonl"),
+        "CAN_I_ANSWERS": json.dumps(can_i_answers),
+        "FAIL_NAMESPACE_CREATE": "1" if fail_namespace_create else "0",
+        "SITE_TEMP_DIR": str(tmp_path / "stage-work"),
+    }
+
+
+def _run_secret_staging(
+    env: dict[str, str], *, wait_seconds: int = 2, fail_in_shared_script: bool = False
+) -> subprocess.CompletedProcess[str]:
+    Path(env["SITE_TEMP_DIR"]).mkdir()
+    command = (
+        "source scripts/azure-ops.d/tier-b-site-up.sh >/dev/null 2>&1 || true; "
+        "set +e +u; "
+        "tier_b_site_connect_cluster() { :; }; "
+        "tier_b_site_credentials() { "
+        'printf "FAKE_PROTECTED_STAGING_VALUE" >"$TIER_B_SITE_TEMP_DIR/registry-password"; }; '
+        f"TIER_B_SITE_TEMP_DIR={env['SITE_TEMP_DIR']}; "
+        f"CP_CLUSTER_ACCESS_WAIT_SECONDS={wait_seconds}; CP_WAIT_INTERVAL=1; "
+        "RG_PLATFORM=rg-platform; TIER_B_SITE_REGISTRY_LOGIN_SERVER=registry.azurecr.io; "
+        "TIER_B_SITE_TOKEN=tierb-token; "
+    )
+    if not fail_in_shared_script:
+        command += "tier_b_site_run_secret_staging() { echo staging-reached; }; "
+    command += "tier_b_site_stage_secrets"
+    return subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_secret_staging_waits_for_cluster_administrator_access(tmp_path: Path) -> None:
+    env = _secret_staging_environment(tmp_path, can_i_answers=["no", "yes", "yes"])
+    result = _run_secret_staging(env, wait_seconds=3)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "staging-reached" in result.stdout
+    calls = [json.loads(line) for line in Path(env["KUBECTL_LOG"]).read_text().splitlines()]
+    access_checks = [call for call in calls if call[:2] == ["auth", "can-i"]]
+    assert len(access_checks) == 3
+    assert access_checks[0] == ["auth", "can-i", "create", "namespaces"]
+    assert access_checks[-1] == [
+        "auth",
+        "can-i",
+        "create",
+        "secrets",
+        "--all-namespaces",
+    ]
+
+
+def test_secret_staging_reports_missing_cluster_administrator_access(
+    tmp_path: Path,
+) -> None:
+    env = _secret_staging_environment(tmp_path, can_i_answers=["no"])
+    result = _run_secret_staging(env, wait_seconds=1)
+    assert result.returncode != 0
+    assert (
+        "The deployment identity has no administrator access to the cluster yet."
+        in result.stdout.splitlines()
+    )
+
+
+def test_shared_secret_staging_failure_reports_location_without_values(
+    tmp_path: Path,
+) -> None:
+    env = _secret_staging_environment(
+        tmp_path, can_i_answers=["yes", "yes"], fail_namespace_create=True
+    )
+    result = _run_secret_staging(env, fail_in_shared_script=True)
+    assert result.returncode != 0
+    assert "Secret staging stopped in infra/sites/cloud/first-boot/site-secrets.sh:" in (
+        result.stdout
+    )
+    assert re.search(r"line \d+ in source", result.stdout)
+    kubectl_log = Path(env["KUBECTL_LOG"]).read_text()
+    assert "FAKE_PROTECTED_STAGING_VALUE" not in result.stdout + result.stderr + kubectl_log
 
 
 @pytest.mark.parametrize(
