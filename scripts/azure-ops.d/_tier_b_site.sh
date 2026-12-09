@@ -184,7 +184,8 @@ tier_b_site_require_kubernetes_version() {
       # The Azure Local instance provisions the node images of the offered versions after its
       # deployment, so a new instance can offer the pinned version before its image is ready.
       printf 'Pinned Kubernetes version %s is offered, but its Linux image is not ready.\n' "$expected"
-      CP_WAIT_INTERVAL=60 cp_wait "the Linux image of Kubernetes version $expected" \
+      CP_WAIT_INTERVAL="${CP_KUBERNETES_IMAGE_WAIT_INTERVAL:-60}" \
+        cp_wait "the Linux image of Kubernetes version $expected" \
         "${CP_KUBERNETES_IMAGE_WAIT_SECONDS:-1800}" \
         tier_b_site_kubernetes_version_ready "$custom_location" "$expected"
       return
