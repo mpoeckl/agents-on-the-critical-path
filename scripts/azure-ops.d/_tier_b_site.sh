@@ -492,8 +492,10 @@ elif mode == "flux":
         if (item.get("spec") or {}).get("suspend"):
             continue
         conditions = (item.get("status") or {}).get("conditions") or []
+        if not isinstance(conditions, list):
+            conditions = []
         ready = next((condition for condition in conditions
-                      if condition.get("type") == "Ready"), {})
+                      if isinstance(condition, dict) and condition.get("type") == "Ready"), {})
         if ready.get("status") == "True":
             continue
         rows.append(["{} {}/{}".format(item.get("kind") or "-", metadata.get("namespace") or "-",
