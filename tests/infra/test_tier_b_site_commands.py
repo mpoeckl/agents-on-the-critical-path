@@ -276,6 +276,9 @@ elif args[:2] == ["acr", "token"]:
         state["token"] = True
         save()
     elif operation == "credential" and args[3:4] == ["generate"]:
+        # The response holds the generated passwords at its top level.
+        assert "--password1" in args
+        assert option("--query") == "passwords[?name=='password1'].value | [0]"
         output("FAKE_REGISTRY_TOKEN_PASSWORD")
     else:
         raise SystemExit(90)
