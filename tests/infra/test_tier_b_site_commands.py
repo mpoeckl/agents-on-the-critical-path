@@ -3230,34 +3230,19 @@ else:
     assert "FAKE_EVENT_REASON" not in result.stdout
 
 
-def _site_up_diagnostics_script(tmp_path: Path, *, fail_wait: bool) -> Path:
-    source = (ROOT / "scripts/azure-ops.d/tier-b-site-up.sh").read_text(encoding="utf-8")
-    source = source.replace(
-        'source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"',
-        f'source "{ROOT / "scripts/azure-ops.d/_tier_b_site.sh"}"',
+def _wait_clock_hook(tmp_path: Path) -> Path:
+    hook = tmp_path / "wait-clock.sh"
+    hook.write_text(
+        """sleep() {
+  SECONDS=$((SECONDS + $1))
+  if [ "${ADVANCE_COMMAND_DEADLINE:-false}" = true ]; then
+    CP_DEADLINE=$((CP_DEADLINE + 60))
+  fi
+}
+""",
+        encoding="utf-8",
     )
-    source = source.replace(
-        'root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"',
-        f'root="{ROOT}"',
-    )
-    source = source.replace(
-        'site_secrets="$(dirname "${BASH_SOURCE[0]}")/../../infra/sites/cloud/first-boot/site-secrets.sh"',
-        f'site_secrets="{ROOT / "infra/sites/cloud/first-boot/site-secrets.sh"}"',
-    )
-    original_wait = (
-        'if ! cp_wait "Tier B platform Flux configuration to become Compliant" "$remaining" \\\n'
-        "    tier_b_site_flux_platform_settled; then"
-    )
-    wait = (
-        'if ! { echo "Timed out waiting for platform Flux."; '
-        + ("false;" if fail_wait else "SECONDS=$CP_DEADLINE; false;")
-        + " }; then"
-    )
-    assert source.count(original_wait) == 1
-    source = source.replace(original_wait, wait)
-    script = tmp_path / "tier-b-site-up-test.sh"
-    script.write_text(source, encoding="utf-8")
-    return script
+    return hook
 
 
 def _make_platform_flux_pending(env: dict[str, str]) -> None:
@@ -3295,9 +3280,10 @@ def test_platform_flux_deadline_reports_diagnostics_before_continuation(
 ) -> None:
     env = _full_site_environment(tmp_path)
     _make_platform_flux_pending(env)
-    script = _site_up_diagnostics_script(tmp_path, fail_wait=False)
+    env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
+    env["CP_WAIT_INTERVAL"] = "999999"
     result = subprocess.run(
-        ["bash", str(script), RUN, "abcdef0-1"],
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
         env=env,
         capture_output=True,
         text=True,
@@ -3323,9 +3309,11 @@ def test_failed_platform_flux_wait_reports_diagnostics_once_in_failure_report(
 ) -> None:
     env = _full_site_environment(tmp_path)
     _make_platform_flux_pending(env)
-    script = _site_up_diagnostics_script(tmp_path, fail_wait=True)
+    env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
+    env["CP_WAIT_INTERVAL"] = "999999"
+    env["ADVANCE_COMMAND_DEADLINE"] = "true"
     result = subprocess.run(
-        ["bash", str(script), RUN, "abcdef0-1"],
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
         env=env,
         capture_output=True,
         text=True,
@@ -3353,7 +3341,13 @@ import sys
 args = sys.argv[1:]
 if args[:2] == ["extension", "show"]:
     name = args[args.index("--name") + 1]
-    print({"connectedk8s": "1.11.6", "k8s-configuration": "2.3.0"}[name])
+    print({
+        "aksarc": "1.5.117",
+        "connectedk8s": "1.11.6",
+        "k8s-configuration": "2.3.0",
+        "k8s-extension": "1.9.5",
+        "connectedmachine": "3.1.0",
+    }[name])
 elif args[:3] == ["stack", "group", "show"]:
     print("Succeeded")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
@@ -3367,6 +3361,9 @@ else:
 """,
     )
     env["TMPDIR"] = str(temporary)
+    fake_ps = Path(env["PATH"].split(os.pathsep)[0]) / "ps"
+    fake_ps.write_text("#!/usr/bin/env python3\nraise SystemExit(1)\n", encoding="utf-8")
+    fake_ps.chmod(0o755)
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-diagnostics.sh"), RUN],
         env=env,
