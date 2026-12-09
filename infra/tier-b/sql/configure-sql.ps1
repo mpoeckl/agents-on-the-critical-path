@@ -87,16 +87,18 @@ function Get-SqlInstance {
 }
 
 function New-SqlConnection([string]$Server, [bool]$Encrypt, [bool]$TrustCertificate) {
+    # The builder is a dictionary, so PowerShell assigns a property name such as DataSource as a
+    # connection string keyword, which the builder refuses; the values use the keywords instead.
     $builder = [System.Data.SqlClient.SqlConnectionStringBuilder]::new()
-    $builder.DataSource = $Server
-    $builder.InitialCatalog = 'master'
-    $builder.UserID = 'cpadmin'
-    $builder.Password = $SqlAdminPassword
-    $builder.ApplicationName = 'CP_SQL_CONFIG_BOOTSTRAP'
-    $builder.ConnectTimeout = 10
-    $builder.Pooling = $false
-    $builder.Encrypt = $Encrypt
-    $builder.TrustServerCertificate = $TrustCertificate
+    $builder['Data Source'] = $Server
+    $builder['Initial Catalog'] = 'master'
+    $builder['User ID'] = 'cpadmin'
+    $builder['Password'] = $SqlAdminPassword
+    $builder['Application Name'] = 'CP_SQL_CONFIG_BOOTSTRAP'
+    $builder['Connect Timeout'] = 10
+    $builder['Pooling'] = $false
+    $builder['Encrypt'] = $Encrypt
+    $builder['TrustServerCertificate'] = $TrustCertificate
     return [System.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
 }
 
@@ -175,7 +177,7 @@ function Start-SqlDependents([string[]]$Names) {
 }
 
 function Set-SqlLogin([object]$Instance) {
-    # An instance installed with Windows authentication only can lack the LoginMode value.
+    # A missing LoginMode value counts as Windows authentication only.
     $loginMode = Get-ItemPropertyValue -LiteralPath $Instance.RegistryPath -Name LoginMode `
         -ErrorAction SilentlyContinue
     if ($loginMode -eq 2 -and (Test-SqlAdminLogin)) {
@@ -486,15 +488,15 @@ function Set-SqlCertificate([object]$Instance) {
 
 function Test-SqlServer {
     $builder = [System.Data.SqlClient.SqlConnectionStringBuilder]::new()
-    $builder.DataSource = "tcp:${HostName},1433"
-    $builder.InitialCatalog = 'master'
-    $builder.UserID = 'cpadmin'
-    $builder.Password = $SqlAdminPassword
-    $builder.Encrypt = $true
-    $builder.TrustServerCertificate = $false
-    $builder.ConnectTimeout = 10
-    $builder.Pooling = $false
-    $builder.ApplicationName = 'CP_SQL_CONFIG_CHECK'
+    $builder['Data Source'] = "tcp:${HostName},1433"
+    $builder['Initial Catalog'] = 'master'
+    $builder['User ID'] = 'cpadmin'
+    $builder['Password'] = $SqlAdminPassword
+    $builder['Encrypt'] = $true
+    $builder['TrustServerCertificate'] = $false
+    $builder['Connect Timeout'] = 10
+    $builder['Pooling'] = $false
+    $builder['Application Name'] = 'CP_SQL_CONFIG_CHECK'
     $deadline = [DateTime]::UtcNow.AddMinutes(3)
     while ([DateTime]::UtcNow -lt $deadline) {
         $connection = [System.Data.SqlClient.SqlConnection]::new($builder.ConnectionString)
