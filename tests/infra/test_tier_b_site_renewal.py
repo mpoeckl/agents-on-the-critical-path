@@ -27,6 +27,9 @@ def test_suspended_configured_site_refreshes_registry_pull_secrets_without_other
     namespaces = (
         "flux-system",
         "kyverno",
+        "cert-manager",
+        "istio-system",
+        "istio-ingress",
         "decision-service",
         "workflow-host",
         "tool-gateway",
@@ -40,7 +43,7 @@ def test_suspended_configured_site_refreshes_registry_pull_secrets_without_other
         "release-check",
         "telemetry-collector",
     )
-    kube_state["namespaces"] = [*namespaces, "cert-manager"]
+    kube_state["namespaces"] = list(namespaces)
     kube_state["secrets"] = {
         f"{namespace}/registry-pull": {"dockerconfigjson": f"old-{namespace}"}
         for namespace in namespaces
@@ -114,6 +117,8 @@ def test_suspended_configured_site_refreshes_registry_pull_secrets_without_other
     )
 
     assert result.returncode == 0, result.stderr + result.stdout
+    assert result.stderr == ""
+    assert "FAKE_REGISTRY_TOKEN_PASSWORD" not in result.stdout
     assert "| Operator secrets | Renewed |" in result.stdout
     assert "| Platform Flux configuration | Compliant |" in result.stdout
     assert result.stdout.index("| Operator secrets | Renewed |") < result.stdout.index(
@@ -146,14 +151,17 @@ def test_suspended_configured_site_refreshes_registry_pull_secrets_without_other
 
     refreshed_state = json.loads(kube_state_path.read_text(encoding="utf-8"))
     refreshed_secrets = refreshed_state["secrets"]
-    assert (
-        refreshed_secrets["flux-system/registry-pull"]
-        != original_secrets["flux-system/registry-pull"]
-    )
-    docker_config = json.loads(refreshed_secrets["flux-system/registry-pull"][".dockerconfigjson"])
-    auth = docker_config["auths"]["registry.azurecr.io"]["auth"]
     token_name = credential_calls[0][credential_calls[0].index("--name") + 1]
-    assert base64.b64decode(auth).decode() == f"{token_name}:FAKE_REGISTRY_TOKEN_PASSWORD"
+    for namespace in namespaces:
+        name = f"{namespace}/registry-pull"
+        assert refreshed_secrets[name] != original_secrets[name]
+        docker_config = json.loads(refreshed_secrets[name][".dockerconfigjson"])
+        auth = docker_config["auths"]["registry.azurecr.io"]["auth"]
+        assert base64.b64decode(auth).decode() == (f"{token_name}:FAKE_REGISTRY_TOKEN_PASSWORD")
     for name, value in original_secrets.items():
         if not name.endswith("/registry-pull"):
             assert refreshed_secrets[name] == value
+            assert all(
+                secret_value not in result.stdout and secret_value not in result.stderr
+                for secret_value in value.values()
+            )

@@ -17,6 +17,14 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = "r1a2b3c"
+RELEASE_SUMMARY = {
+    "platformRepository": "registry.azurecr.io/platform",
+    "releaseRepository": "registry.azurecr.io/releases",
+    "platformArtefact": {},
+    "releaseArtefact": {},
+    "platformPublicKey": "release-key",
+    "releasePublicKey": "platform-key",
+}
 
 
 def _environment(tmp_path: Path, az_script: str) -> dict[str, str]:
@@ -55,6 +63,14 @@ def _full_site_environment(
                 "disk": False,
                 "token": False,
                 "suspended": suspended,
+                "release": {
+                    "platformRepository": "registry.azurecr.io/platform",
+                    "releaseRepository": "registry.azurecr.io/releases",
+                    "platformArtefact": {},
+                    "releaseArtefact": {},
+                    "platformPublicKey": "release-key",
+                    "releasePublicKey": "platform-key",
+                },
                 "run_command": False,
                 "run_command_deleted": False,
                 "stages": [],
@@ -121,6 +137,11 @@ elif args[:3] == ["stack", "group", "show"]:
         raise SystemExit(3)
     if query == "provisioningState":
         output(status)
+    elif query == "parameters.release.value":
+        release_read = os.environ.get("SITE_RELEASE_READ", "")
+        if release_read == "unreadable":
+            raise SystemExit(4)
+        output({} if release_read == "empty" else state["release"])
     elif query == "tags.generation":
         output("generation-1")
     elif query == "parameters.configureCluster.value":
@@ -197,14 +218,7 @@ elif args[:2] == ["vm", "run-command"] and args[2:3] == ["invoke"]:
     if os.environ.get("SITE_FAIL") == "release":
         output({"value": []})
     else:
-        release = {
-            "platformRepository": "registry.azurecr.io/platform",
-            "releaseRepository": "registry.azurecr.io/releases",
-            "platformArtefact": {},
-            "releaseArtefact": {},
-            "platformPublicKey": "release-key",
-            "releasePublicKey": "platform-key",
-        }
+        release = json.loads(os.environ["SITE_RELEASE_JSON"])
         message = "[stdout]\\n" + json.dumps(release) + "\\n\\n[stderr]\\n"
         output({"value": [{"code": "ProvisioningState/succeeded", "message": message}]})
 elif args[:3] == ["stack", "group", "create"]:
@@ -216,10 +230,12 @@ elif args[:3] == ["stack", "group", "create"]:
     state["site_state"] = "Succeeded"
     state["configured"] = parameters["parameters"]["configureCluster"]["value"]
     state["suspended"] = parameters["parameters"]["releasesSuspended"]["value"]
+    state["release"] = parameters["parameters"]["release"]["value"]
     state["stages"].append({
         "configureCluster": state["configured"],
         "releasesSuspended": state["suspended"],
         "oidcIssuerUrl": parameters["parameters"]["oidcIssuerUrl"]["value"],
+        "release": state["release"],
     })
     save()
 elif args[:2] == ["resource", "list"]:
@@ -392,6 +408,7 @@ parameters = {
         "configureCluster": {"value": os.environ["CP_CONFIGURE_CLUSTER"] == "true"},
         "releasesSuspended": {"value": os.environ["CP_RELEASES_SUSPENDED"] == "true"},
         "oidcIssuerUrl": {"value": os.environ["CP_OIDC_ISSUER_URL"]},
+        "release": {"value": json.loads(os.environ["CP_RELEASE_JSON"])},
     }
 }
 print(json.dumps({"parametersJson": json.dumps(parameters)}))
@@ -592,6 +609,8 @@ os.execv("/usr/bin/timeout", ["timeout", *args])
         "SSH_LOG": str(tmp_path / "ssh-keygen.jsonl"),
         "TMPDIR": str(temporary),
         "SITE_FAIL": fail,
+        "SITE_RELEASE_JSON": json.dumps(RELEASE_SUMMARY),
+        "SITE_RELEASE_READ": "",
         "CP_WAIT_INTERVAL": "1",
     }
 
@@ -814,9 +833,24 @@ def test_tier_b_site_up_creates_configured_site_and_reuses_it_without_leaking_se
     assert state["configured"] is True
     assert state["suspended"] is False
     assert state["stages"] == [
-        {"configureCluster": False, "releasesSuspended": True, "oidcIssuerUrl": ""},
-        {"configureCluster": True, "releasesSuspended": True, "oidcIssuerUrl": "issuer-url"},
-        {"configureCluster": True, "releasesSuspended": False, "oidcIssuerUrl": "issuer-url"},
+        {
+            "configureCluster": False,
+            "releasesSuspended": True,
+            "oidcIssuerUrl": "",
+            "release": RELEASE_SUMMARY,
+        },
+        {
+            "configureCluster": True,
+            "releasesSuspended": True,
+            "oidcIssuerUrl": "issuer-url",
+            "release": RELEASE_SUMMARY,
+        },
+        {
+            "configureCluster": True,
+            "releasesSuspended": False,
+            "oidcIssuerUrl": "issuer-url",
+            "release": RELEASE_SUMMARY,
+        },
     ]
     assert state["run_command_deleted"] is True
     body = json.loads(Path(env["RUN_COMMAND_BODY"]).read_text())
@@ -976,6 +1010,121 @@ def test_resumed_releases_only_wait_for_flux_compliance(tmp_path: Path) -> None:
     assert not Path(env["KUBECTL_LOG"]).exists()
     assert not Path(env["OPENSSL_LOG"]).exists()
     assert not list(Path(env["TMPDIR"]).iterdir())
+
+
+@pytest.mark.parametrize(
+    ("release_matches", "suspended", "expected_suspension_stages", "expected_creates"),
+    [
+        (True, True, [False], 1),
+        (True, False, [], 0),
+        (False, True, [True, False], 2),
+        (False, False, [True, False], 2),
+    ],
+)
+def test_site_up_reuses_or_updates_site_for_requested_release(
+    tmp_path: Path,
+    release_matches: bool,
+    suspended: bool,
+    expected_suspension_stages: list[bool],
+    expected_creates: int,
+) -> None:
+    env = _full_site_environment(
+        tmp_path, site_state="Succeeded", configured=True, suspended=suspended
+    )
+    requested_release = dict(RELEASE_SUMMARY)
+    if not release_matches:
+        requested_release["releaseArtefact"] = {"tag": "different"}
+    env["SITE_RELEASE_JSON"] = json.dumps(requested_release)
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert [stage["releasesSuspended"] for stage in state["stages"]] == (expected_suspension_stages)
+    assert all(stage["configureCluster"] for stage in state["stages"])
+    assert all(stage["release"] == requested_release for stage in state["stages"])
+    assert state["release"] == requested_release
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    creates = [call for call in calls if call[:3] == ["stack", "group", "create"]]
+    assert len(creates) == expected_creates
+    create_indices = [
+        index for index, call in enumerate(calls) if call[:3] == ["stack", "group", "create"]
+    ]
+    assert any(
+        call[:3] == ["stack", "group", "show"]
+        and "--query" in call
+        and call[call.index("--query") + 1] == "parameters.release.value"
+        for call in calls
+    )
+    credential_indices = [
+        index
+        for index, call in enumerate(calls)
+        if call[:4] == ["acr", "token", "credential", "generate"]
+    ]
+    if expected_creates:
+        assert len(credential_indices) == 1
+        platform_wait_start = credential_indices[0] if release_matches else create_indices[0]
+        platform_wait_index = next(
+            index
+            for index, call in enumerate(calls)
+            if index > platform_wait_start and call[:3] == ["k8s-configuration", "flux", "list"]
+        )
+        sql_configure_index = next(
+            index
+            for index, call in enumerate(calls)
+            if call[:3] == ["rest", "--method", "put"]
+            and "/runCommands/" in call[call.index("--url") + 1]
+        )
+        assert (
+            credential_indices[0] < platform_wait_index < sql_configure_index < create_indices[-1]
+        )
+        assert result.stdout.index("| Operator secrets | Renewed |") < result.stdout.index(
+            "| Platform Flux configuration | Compliant |"
+        )
+        assert result.stdout.index(
+            "| Platform Flux configuration | Compliant |"
+        ) < result.stdout.index("| SQL Server configuration | Succeeded |")
+        assert result.stdout.index(
+            "| SQL Server configuration | Succeeded |"
+        ) < result.stdout.index("| Workload releases | Resumed |")
+        if release_matches:
+            assert "| Platform configuration | Updated |" not in result.stdout
+            assert create_indices[0] > sql_configure_index
+        else:
+            assert "| Platform configuration | Updated |" in result.stdout
+            assert result.stdout.index(
+                "| Platform configuration | Updated |"
+            ) < result.stdout.index("| Platform Flux configuration | Compliant |")
+            assert create_indices[0] < platform_wait_index
+    else:
+        assert credential_indices == []
+
+
+@pytest.mark.parametrize("release_read", ["unreadable", "empty"])
+def test_unreadable_or_empty_deployed_release_is_updated(tmp_path: Path, release_read: str) -> None:
+    env = _full_site_environment(tmp_path, site_state="Succeeded", configured=True)
+    env["SITE_RELEASE_READ"] = release_read
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    state = json.loads(Path(env["SITE_STATE"]).read_text())
+    assert [stage["releasesSuspended"] for stage in state["stages"]] == [True, False]
+    assert all(stage["release"] == RELEASE_SUMMARY for stage in state["stages"])
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 2
 
 
 def test_tier_b_site_up_removes_temporary_files_after_failure(tmp_path: Path) -> None:
