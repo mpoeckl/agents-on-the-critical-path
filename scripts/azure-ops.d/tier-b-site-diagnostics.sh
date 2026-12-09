@@ -45,17 +45,26 @@ tier_b_site_diagnostics_extensions() {
       rows+="${extension_type}"$'\t'"not listed"$'\t'"-"$'\n'
       continue
     fi
+    # Both response shapes: a list of versions with their unsupported Kubernetes versions, and
+    # the older object with the versions of each release train.
     rows+="$(jq -r --arg extension "$extension_type" '
       def clean: tostring | gsub("[\t\r\n|`]"; " ") | .[0:200];
-      [(if type == "array" then . else (.value // []) end)[]?
-        | {version: (.properties.version // .name // ""),
-           unsupported: (.properties.unsupportedKubernetesVersions // null)}
-        | select(.version | test("^[0-9]+(\\.[0-9]+)+$"))]
-      | sort_by(.version | split(".") | map(tonumber))
-      | .[-6:][]
-      | [$extension, .version, (if .unsupported == null then "-" else (.unsupported | tojson) end)]
-      | map(clean) | @tsv
-    ' <<<"$response" 2>/dev/null || true)"$'\n'
+      ([(if type == "array" then . elif type == "object" then (.value // []) else [] end)[]?
+          | {version: (.properties.version // .name // ""),
+             unsupported: (.properties.unsupportedKubernetesVersions // null)}]
+       + [(if type == "object" then (.versions // []) else [] end)[]?
+          | select(((.releaseTrain // "") | ascii_downcase) == "stable")
+          | (.versions // [])[] | {version: ., unsupported: null}])
+      | map(select((.version | type) == "string"
+          and (.version | test("^[0-9]+(\\.[0-9]+)+$"))))
+      | unique_by(.version)
+      | if length == 0 then [[$extension, "none listed", "-"]]
+        else sort_by(.version | split(".") | map(tonumber)) | .[-6:]
+          | map([$extension, .version,
+              (if .unsupported == null then "-" else (.unsupported | tojson) end)])
+        end
+      | .[] | map(clean) | @tsv
+    ' <<<"$response" 2>/dev/null || printf '%s\tunreadable\t-' "$extension_type")"$'\n'
   done
   printf '%s' "$rows" | awk 'NF' |
     cp_table "Extension type" "Version offered" "Unsupported Kubernetes versions"

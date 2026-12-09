@@ -170,6 +170,14 @@ exception for DNS and gateway addresses on Azure Local 2607 does not apply to
 the SQL address
 ([logical network guidance](https://learn.microsoft.com/en-us/azure/azure-local/manage/create-logical-networks?view=azloc-2607)).
 
+The Tier B site omits the Azure Policy extension and the approved-registry
+assignment: the extension service refused every version tried (1.17.1 and
+1.21.0) for the nested AKS on Azure Local cluster with Kubernetes 1.33.5, and a
+refused extension fails every later update of the site stack. The admission
+policies of the platform source still verify image signatures and the registry
+of every unit image. `/azure tier-b-site-diagnostics <run>` lists the extension
+versions that Azure offers for the cluster.
+
 Use `/azure tier-b-status <run>` to inspect host and site progress, including
 whether workload releases are suspended, the compliance of every Flux
 configuration and the Flux objects that are not compliant, with their `Ready`

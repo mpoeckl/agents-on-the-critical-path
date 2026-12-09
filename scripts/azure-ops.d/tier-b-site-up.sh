@@ -383,7 +383,10 @@ main() {
   CP_TIER_B_SSH_PUBLIC_KEY="$(cat "$ssh_public_key")"
   export CP_TIER_B_SSH_PUBLIC_KEY
   export CP_FLUX_EXTENSION_VERSION="${CP_FLUX_EXTENSION_VERSION:-1.26.6}"
-  export CP_POLICY_EXTENSION_VERSION="${CP_POLICY_EXTENSION_VERSION:-1.21.0}"
+  # The extension service refused the Azure Policy extension versions tried (1.17.1, 1.21.0) for
+  # the nested AKS on Azure Local cluster (Kubernetes 1.33.5), so the test site omits the
+  # extension and its assignment unless a version is set.
+  export CP_POLICY_EXTENSION_VERSION="${CP_POLICY_EXTENSION_VERSION:-}"
   export CP_MONITOR_EXTENSION_VERSION="${CP_MONITOR_EXTENSION_VERSION:-}"
   export CP_OIDC_ISSUER_URL=""
 
