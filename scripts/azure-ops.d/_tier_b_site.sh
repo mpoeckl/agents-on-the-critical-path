@@ -876,7 +876,7 @@ tier_b_site_create_sql_image() {
     echo "Read access to the SQL image disk could not be granted."
     return 1
   fi
-  if [ ! -s "$sas_file" ] || grep -qx None "$sas_file"; then
+  if ! grep -q '[^[:space:]]' "$sas_file" || grep -qx None "$sas_file"; then
     echo "The SQL image disk returned no access URL."
     return 1
   fi
@@ -931,8 +931,8 @@ tier_b_site_image_progress() {
 # deadline is reached, so that the command prints its continuation.
 tier_b_site_wait_image() {
   local image_id="$1" started="$SECONDS" next_progress state remaining
-  local interval="${CP_WAIT_INTERVAL:-30}"
-  next_progress=$((SECONDS + 300))
+  local interval="${CP_WAIT_INTERVAL:-30}" progress_interval="${CP_IMAGE_PROGRESS_INTERVAL:-300}"
+  next_progress=$((SECONDS + progress_interval))
   while true; do
     state="$(tier_b_site_image_state "$image_id")"
     case "${state,,}" in
@@ -947,7 +947,7 @@ tier_b_site_wait_image() {
     esac
     if (( SECONDS >= next_progress )); then
       tier_b_site_image_progress "$image_id" "$((SECONDS - started))"
-      next_progress=$((SECONDS + 300))
+      next_progress=$((SECONDS + progress_interval))
     fi
     remaining="$(cp_remaining)"
     if (( remaining <= interval + 5 )); then
