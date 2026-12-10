@@ -2024,7 +2024,11 @@ def test_interrupted_release_retry_pause_runs_cleanup(
     )
     sleep.chmod(0o755)
     environment.update(
-        AZ_RELEASE_TEST="true", AZ_RELEASE_FAIL="true", RETRY_PAUSE_MARKER=str(marker)
+        AZ_RELEASE_TEST="true",
+        AZ_RELEASE_FAIL="true",
+        RETRY_PAUSE_MARKER=str(marker),
+        CP_RELEASE_READ_ATTEMPTS="3",
+        CP_RELEASE_READ_PAUSE="30",
     )
     process = subprocess.Popen(
         [
