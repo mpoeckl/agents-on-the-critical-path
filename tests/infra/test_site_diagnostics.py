@@ -195,6 +195,31 @@ def test_reports_unavailable_monitoring_state_without_a_cluster_id(tmp_path: Pat
     assert "rest --method" not in arguments
 
 
+@pytest.mark.parametrize("cluster_id", ["", "not-an-id", "/subscriptions/sub/cluster?query"])
+def test_monitoring_state_rejects_invalid_cluster_id_before_azure(
+    tmp_path: Path, cluster_id: str
+) -> None:
+    env = _environment(tmp_path)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; cp_monitoring_state "$2"',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            cluster_id,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == ""
+    assert not Path(env["AZ_LOG"]).exists()
+
+
 def test_refuses_a_missing_site(tmp_path: Path) -> None:
     result = _run("/azure site-diagnostics r0b1a2e", _environment(tmp_path, stack="missing"))
     assert result.returncode != 0
