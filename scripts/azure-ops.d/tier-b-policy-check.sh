@@ -141,7 +141,7 @@ main() {
     echo "The Tier B site stack must have succeeded."
     return 1
   }
-  local cluster subscription facts offered extension state release version images image regex parameters error probe webhook
+  local cluster subscription facts offered extension state release version images image regex parameters error probe webhook registry
   subscription="$(az account show --query id -o tsv --only-show-errors 2>/dev/null)" || return 1
   [[ "$subscription" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
   POLICY_SCOPE="/subscriptions/$subscription/resourceGroups/$RG_SITE/providers/Microsoft.Kubernetes/connectedClusters/$TIER_B_SITE_CLUSTER"
@@ -198,7 +198,23 @@ main() {
   release="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query parameters.release.value -o json --only-show-errors 2>/dev/null)" || return 1
   version="$(jq -er '.releaseArtefact.tag | strings | select(test("^[0-9a-f]{7,40}-[0-9]+$"))' <<<"$release")" || return 1
-  images="$(cp_release_read "$version" images)" || return 1
+  registry="$(cp_stack_output cp-platform "$RG_PLATFORM" registryLoginServer 2>/dev/null |
+    jq -er 'strings | select(test("^[a-z0-9-]+\\.azurecr\\.io$"))')" || return 1
+  images="$(cp_release_read "$version" images running-only 2>/dev/null)" || {
+    echo "The release summary is unavailable; the build machine must already be running."
+    return 1
+  }
+  jq -e --arg version "$version" --arg registry "$registry" '
+    .version == $version and (.images | type == "object" and length > 1) and
+    all(.images | to_entries[]; . as $entry |
+      ($entry.key | test("^[a-z0-9-]+$")) and
+      ($entry.value | type == "string" and
+        startswith($registry + "/" + $entry.key + "@sha256:") and
+        test("@sha256:[0-9a-f]{64}$")))
+  ' <<<"$images" >/dev/null 2>&1 || {
+    echo "The release image summary is invalid."
+    return 1
+  }
   image="$(jq -er '.images["decision-service"] | strings | select(test("^[a-z0-9-]+\\.azurecr\\.io/decision-service@sha256:[0-9a-f]{64}$"))' <<<"$images")" || return 1
   regex="$(jq -er --arg probe "$image" '[.images | to_entries[] | .value | select(. != $probe)
     | select(test("^[a-z0-9-]+\\.azurecr\\.io/[a-z0-9-]+@sha256:[0-9a-f]{64}$"))

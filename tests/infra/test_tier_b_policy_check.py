@@ -48,6 +48,8 @@ elif args[:3] == ["stack", "group", "show"]:
         print(json.dumps({"registryLoginServer":{"value":"registry.azurecr.io"},
             "buildIdentityClientId":{"value":"11111111-2222-4333-8444-555555555555"},
             "buildMachineName":{"value":"build"}}))
+    elif query == "outputs.registryLoginServer.value":
+        print(json.dumps("registry.azurecr.io"))
     else:
         raise SystemExit(90)
 elif args[:2] == ["account", "show"]:
@@ -72,7 +74,7 @@ elif args[:2] == ["k8s-extension", "create"]:
 elif args[:2] == ["k8s-extension", "delete"]:
     extension.unlink(missing_ok=True)
 elif args[:2] == ["vm", "get-instance-view"]:
-    print("PowerState/running")
+    print("PowerState/deallocated" if mode == "build-stopped" else "PowerState/running")
 elif args[:3] == ["vm", "run-command", "invoke"]:
     images = {"decision-service":"registry.azurecr.io/decision-service@sha256:" + "a"*64,
         "tier-a-tests":"registry.azurecr.io/tier-a-tests@sha256:" + "b"*64}
@@ -156,6 +158,7 @@ else:
         ("kyverno", 1, "Kyverno denied the probe"),
         ("assignment-refused", 1, "AuthorizationFailed"),
         ("admitted", 1, "admitted"),
+        ("build-stopped", 1, "build machine must already be running"),
     ],
 )
 def test_policy_check_cleans_up_and_reports_only_safe_fields(
@@ -180,7 +183,7 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
     assert "--version" not in create
     assert create[create.index("--release-train") + 1] == "stable"
     assert create[create.index("--auto-upgrade-minor-version") + 1] == "true"
-    if mode != "extension-fails":
+    if mode not in ("extension-fails", "build-stopped"):
         assignment = next(call for call in calls if call[:3] == ["policy", "assignment", "create"])
         parameters = json.loads(assignment[assignment.index("--params") + 1])
         assert parameters["effect"]["value"] == "deny"
@@ -192,6 +195,9 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
         assert any(call[:3] == ["policy", "assignment", "delete"] for call in calls)
         if mode == "assignment-refused":
             assert sum(call[:3] == ["policy", "assignment", "create"] for call in calls) == 1
+    if mode == "build-stopped":
+        assert not any(call[:2] == ["vm", "start"] for call in calls)
+        assert not any(call[:3] == ["policy", "assignment", "create"] for call in calls)
 
 
 def test_policy_check_reuses_a_succeeded_extension(tmp_path: Path) -> None:
