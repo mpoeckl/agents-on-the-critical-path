@@ -129,6 +129,39 @@ def test_tier_b_adapter_uses_localbox_contract_values(template: dict[str, Any]) 
     ]
 
 
+def test_api_server_prefix_reaches_site_contract(template: dict[str, Any]) -> None:
+    deployment = next(
+        resource
+        for resource in template["resources"]
+        if resource["name"] == "[format('azure-local-{0}', variables('checkedRun'))]"
+    )
+    assert deployment["properties"]["parameters"]["addressPrefix"]["value"] == "10.10.0.0/24"
+    adapter = deployment["properties"]["template"]
+    prefix = "[parameters('addressPrefix')]"
+    network = adapter["resources"]["logicalNetwork"]
+    assert network["properties"]["parameters"]["addressPrefix"]["value"] == prefix
+    assert adapter["variables"]["site"]["apiServerPrefix"] == prefix
+    configuration = adapter["resources"]["clusterConfiguration"]
+    assert configuration["properties"]["parameters"]["site"]["value"] == "[variables('site')]"
+
+
+@pytest.mark.parametrize(
+    ("path", "section"),
+    [
+        (ROOT / "infra/sites/azure-local/README.md", "| `apiServerPrefix` |"),
+        (ROOT / "deploy/platform/README.md", "Flux post-build substitution"),
+    ],
+)
+def test_api_server_prefix_documented_as_service_addresses(path: Path, section: str) -> None:
+    content = path.read_text(encoding="utf-8")
+    parts = content.splitlines() if section.startswith("|") else content.split("\n\n")
+    text = next(part for part in parts if section in part)
+    assert "`kubernetes` Service" in text
+    assert "network policies match" in text
+    assert "logical network" in text.lower()
+    assert "control plane" in text
+
+
 def test_operator_identity_and_private_dns(template: dict[str, Any]) -> None:
     credential = next(
         resource

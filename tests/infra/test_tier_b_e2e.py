@@ -16,6 +16,11 @@ SCRIPT = ROOT / "scripts/azure-ops.d/tier-b-e2e.sh"
 RUN = "r1a2b3c"
 
 
+def _function(name: str) -> str:
+    source = SCRIPT.read_text(encoding="utf-8")
+    return source.split(f"{name}() {{", 1)[1].split("\n}\n", 1)[0]
+
+
 @pytest.fixture
 def environment(tmp_path: Path) -> dict[str, str]:
     fakebin = tmp_path / "bin"
@@ -154,7 +159,7 @@ def _full_environment(
     state_file.write_text(
         '{"updates":[],"assignments":[],"build_running":false,"proxy_stopped":false,'
         '"e2e_created":false,"cleanup_created":false,"cleanup_logs":false,'
-        '"test_run":"","submission_attempts":0}',
+        '"test_run":"","submission_attempts":0,"events":[]}',
         encoding="utf-8",
     )
     (fakebin / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -195,6 +200,16 @@ def save():
     state_file.write_text(json.dumps(state))
 def emit(value):
     print(value if isinstance(value, str) else json.dumps(value))
+
+if "get pods --all-namespaces" in " ".join(args) and os.environ.get(
+    "FAIL_TEST_CONFIGURATION"
+):
+    state["events"].append("cluster-diagnostics")
+    save()
+    emit({"items":[{"metadata":{"namespace":"tier-a-tests","name":"release-pod"},
+                    "status":{"phase":"Pending","reason":"PodNotReady",
+                              "message":"ReleasePodNotReady"}}]})
+    raise SystemExit(0)
 
 if "get cronjob tier-a-e2e" in " ".join(args):
     emit({"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[
@@ -263,6 +278,14 @@ elif "logs" in " ".join(args) and "-c e2e" in " ".join(args):
             {"run":run,"step":"summary","outcome":"passed","passed":1,"failed":0},
         ]
         for event in events: print(json.dumps(event))
+elif "logs" in " ".join(args) and "job/tier-a-tests-" in " ".join(args):
+    job = next(arg for arg in args if arg.startswith("job/tier-a-tests-"))
+    run = job.removeprefix("job/tier-a-tests-")
+    print(json.dumps({"run":run,
+                      "check":"startup","outcome":"passed","code":None,
+                      "message":"secret-canary"}))
+    print(json.dumps({"run":run,
+                      "summary":"tier-a-tests","passed":1,"failed":0}))
 elif "logs" in " ".join(args) and "ledger-verification" in " ".join(args):
     emit({"verification":"ledger","passed":True,"records":1,"chains":1,
           "digests":1,"failureCodes":[]})
@@ -371,6 +394,8 @@ elif args[:3] == ["stack", "group", "list"]:
 elif args[:3] == ["stack", "group", "create"]:
     filename = option("--parameters").removeprefix("@")
     parameters = json.loads(Path(filename).read_text())["parameters"]
+    if not parameters["extraNamespaceVariables"]["value"]:
+        state["events"].append("release-removal")
     state["updates"].append({
         "variables":parameters["extraNamespaceVariables"]["value"],
         "password":parameters["sqlAdminPassword"]
@@ -382,12 +407,26 @@ elif args[:2] == ["group", "show"]:
 elif args[:2] == ["connectedk8s", "show"]:
     emit("Connected")
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
-    emit([{"name":"platform","complianceState":"Compliant"},
-          {"name":"release-tier-a-tests","complianceState":"Compliant"}])
+    if state.get("configuration_terminal_checked"):
+        state["events"].append("flux-diagnostics")
+        save()
+        compliance = os.environ["FAIL_TEST_CONFIGURATION"]
+        emit([{"name":"release-tier-a-tests","complianceState":compliance,"statuses":[
+            {"kind":"Kustomization","namespace":"tier-a-tests","name":"release",
+             "complianceState":compliance,"statusConditions":[
+                 {"type":"Ready","status":"False","reason":"KustomizeBuildFailed",
+                  "message":"ReleaseBuildFailed"}
+             ]}
+        ]}])
+    else:
+        emit([{"name":"platform","complianceState":"Compliant"},
+              {"name":"release-tier-a-tests","complianceState":"Compliant"}])
 elif args[:3] == ["k8s-configuration", "flux", "show"]:
-    state = os.environ.get("FAIL_TEST_CONFIGURATION", "")
-    if state:
-        emit({"complianceState":state,"statuses":[{"statusConditions":[
+    config_state = os.environ.get("FAIL_TEST_CONFIGURATION", "")
+    if config_state:
+        state["configuration_terminal_checked"] = True
+        save()
+        emit({"complianceState":config_state,"statuses":[{"statusConditions":[
             {"type":"Ready","reason":"VerificationFailed","message":"secret-canary"}
         ]}]})
     else:
@@ -519,6 +558,13 @@ def test_success_prints_content_free_step_table(
         timeout=180,
     )
     assert result.returncode == 0, result.stdout
+    assert "| Tier A check | Outcome | Code |" in result.stdout
+    assert "| startup | passed | - |" in result.stdout
+    assert "| summary | passed 1 | failed 0 |" in result.stdout
+    assert "secret-canary" not in result.stdout
+    assert result.stdout.index("| summary | passed 1 | failed 0 |") < result.stdout.index(
+        "| test keys | passed |"
+    )
     for step in (
         "test release",
         "test keys",
@@ -571,9 +617,126 @@ def test_terminal_test_release_state_reports_only_state_and_reason(
     assert result.returncode != 0
     assert f"Tier B test configuration: {expected} (reason: VerificationFailed)" in result.stdout
     assert "secret-canary" not in result.stdout
+    assert (
+        "| tier-a-tests/release-pod | Pending | PodNotReady | ReleasePodNotReady |" in result.stdout
+    )
+    assert "KustomizeBuildFailed" in result.stdout
     current = json.loads(state_file.read_text(encoding="utf-8"))
+    assert current["events"].index("flux-diagnostics") < current["events"].index(
+        "cluster-diagnostics"
+    )
+    assert current["events"].index("cluster-diagnostics") < current["events"].index(
+        "release-removal"
+    )
     assert current["updates"][-1]["variables"] == {}
     assert "complianceState" not in result.stdout
+
+
+def test_ready_condition_reason_prefers_non_ready_condition() -> None:
+    function = _function("tier_b_test_configuration_terminal")
+    script = f"""
+set -euo pipefail
+TIER_B_SITE_CLUSTER=cluster
+RG_SITE=rg-test
+az() {{
+  cat <<'JSON'
+{{"complianceState":"NonCompliant","statusConditions":[
+  {{"type":"Ready","status":"True","reason":"SteadyState"}},
+  {{"type":"Ready","status":"False","reason":"VerificationFailed"}}
+]}}
+JSON
+}}
+tier_b_test_configuration_terminal() {{
+{function}
+}}
+tier_b_test_configuration_terminal
+printf '%s %s\\n' "$TIER_TEST_CONFIGURATION_STATE" "$TIER_TEST_CONFIGURATION_REASON"
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "noncompliant VerificationFailed\n"
+
+
+def test_test_result_reporting_wait_is_bounded(tmp_path: Path) -> None:
+    function = _function("report_test_results")
+    calls = tmp_path / "result-calls"
+    sleeps = tmp_path / "result-sleeps"
+    script = f"""
+set -euo pipefail
+TEMP_DIR=ignored
+RUN_ID={RUN}
+tier_b_site_renew_proxy() {{ return 0; }}
+cp_remaining() {{ printf '1200\\n'; }}
+cp_sleep() {{ printf x >>"$SLEEPS"; }}
+tier_b_site_test_result_rows() {{
+  printf x >>"$CALLS"
+  return 1
+}}
+report_test_results() {{
+{function}
+}}
+report_test_results
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"CALLS": str(calls), "SLEEPS": str(sleeps)},
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == (
+        "The Tier A check results could not be read from the job or the platform workspace."
+    )
+    assert len(calls.read_text(encoding="utf-8")) == 11
+    assert len(sleeps.read_text(encoding="utf-8")) == 10
+
+
+def test_test_result_reporting_stops_at_release_removal_reserve(tmp_path: Path) -> None:
+    function = _function("report_test_results")
+    calls = tmp_path / "budget-calls"
+    sleeps = tmp_path / "budget-sleeps"
+    script = f"""
+set -euo pipefail
+TEMP_DIR=ignored
+RUN_ID={RUN}
+remaining=930
+tier_b_site_renew_proxy() {{ return 0; }}
+cp_remaining() {{ printf '%s\\n' "$remaining"; }}
+cp_sleep() {{
+  printf x >>"$SLEEPS"
+  remaining=$((remaining - 30))
+}}
+tier_b_site_test_result_rows() {{
+  printf x >>"$CALLS"
+  return 1
+}}
+report_test_results() {{
+{function}
+}}
+report_test_results
+"""
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=os.environ | {"CALLS": str(calls), "SLEEPS": str(sleeps)},
+        cwd=ROOT,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(calls.read_text(encoding="utf-8")) == 2
+    assert len(sleeps.read_text(encoding="utf-8")) == 1
 
 
 def test_stalled_flow_stops_with_release_cleanup_reserve(
