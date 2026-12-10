@@ -1182,13 +1182,20 @@ tier_b_site_report_failure() {
   if [ "${TIER_B_SITE_FLUX_REPORTED:-false}" != true ]; then
     tier_b_site_report_flux_objects "$flux" || true
   fi
+  # The aksarc extension can print a privacy notice before its first JSON document, so both
+  # reads go through the JSON normaliser.
   cluster="$(az aksarc show --name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
-    --resource-group "$RG_SITE" --query provisioningState -o tsv \
-    --only-show-errors 2>/dev/null || echo unavailable)"
+    --resource-group "$RG_SITE" -o json --only-show-errors 2>/dev/null |
+    tier_b_site_normalise_json 2>/dev/null |
+    jq -r '(.properties.provisioningState? // .provisioningState? // empty) | strings' \
+      2>/dev/null | head -n 1 || true)"
+  [ -n "$cluster" ] || cluster=unavailable
   node_pools="$(az aksarc nodepool list --cluster-name "$(tier_b_site_cluster_name "$CP_RUN_ID")" \
     --resource-group "$RG_SITE" -o json --only-show-errors 2>/dev/null |
-    jq -r '.[] | [(.name // "unknown"), (.provisioningState // "unknown")] | @tsv' 2>/dev/null ||
-    true)"
+    tier_b_site_normalise_json 2>/dev/null |
+    jq -r '.[]? | [(.name // "unknown"),
+      (.properties.provisioningState? // .provisioningState? // "unknown")] | @tsv' \
+      2>/dev/null || true)"
   sql_vm="$(az resource show --ids "${TIER_B_SITE_SQL_VM_ID:-}" --api-version 2024-01-01 \
     --query properties.provisioningState -o tsv --only-show-errors 2>/dev/null || echo unavailable)"
   sql_arc="$(az connectedmachine show --name "${TIER_B_SITE_SQL_VM_NAME:-}" \
