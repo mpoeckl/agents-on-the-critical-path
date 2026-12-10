@@ -73,6 +73,8 @@ Both adapters are validated as decided in [ADR-0016](adr/ADR-0016-site-adapters.
 
 **Platform bill of materials.** A versioned file, `infra/bom.yaml`, lists every platform component and version that a release is validated with, each with its support end, owner and validating tier ([infrastructure](../infra/README.md)). Upgrades follow a fixed order (Azure Local, AKS, extensions and third-party components, workloads), each step after Tier B; preview capabilities appear only in the capability matrix.
 
+For Azure Local platform updates, validate the sequence on real hardware in a pre-production instance before production. Check cluster, node and workload health before the update; update Azure Local first, then AKS, extensions and third-party components, and workloads. Drain nodes one at a time and confirm that remaining nodes have capacity for rescheduled workloads. Workloads with sufficient replicas and capacity continue on the available nodes; workloads without that capacity can be interrupted while their node is drained. After each layer, check node readiness, extension health, Flux compliance, workload readiness and service health before continuing.
+
 What the cloud cannot prove is tracked in the [assumptions register](12-test-environment.md#assumptions-register).
 
 ## 13.3 Release gates
@@ -115,6 +117,8 @@ Changes that affect safety-relevant functions also pass the operator's own modif
 | Azure SQL Database | Zone redundant | Point-in-time restore; geo-restore only with geo-redundant backup storage in a region that the data boundary permits | Per service objective |
 | Service Bus Premium | Zone redundant | Messages re-sent from the outbox of their source | In-flight messages, recovered from the outbox |
 | Cloud region | n/a | Manual continuity (default), below | Messages in the region's queues and cloud outbox are unavailable until the region recovers |
+
+For the local data platform, use two SQL Server instances in a Windows Server failover cluster with a witness in a third location. Configure an availability group listener and use connection strings with `MultiSubnetFailover=True`. Include the ledger database in the availability group so that its audit records fail over with the operational store. Validate failover and recovery on the production topology before relying on it.
 
 **Site failover.** Only one production cluster runs the deployment units at a time. Promotion of the standby site is a manual decision under the operator's incident process (default): platform operations fence the active site, fail over the availability group (forced only with explicit acceptance of possible data loss), scale up the standby units and move the ingress DNS name; failback repeats these steps after resynchronisation. The standby site keeps its own HSM key access, SQL Server logins and jobs, certificates, registry mirror, configuration and secrets. Each adopting organisation sets its recovery objectives and measures them in Tier C.
 
