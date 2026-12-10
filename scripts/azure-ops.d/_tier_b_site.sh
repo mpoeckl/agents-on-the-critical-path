@@ -601,6 +601,66 @@ tier_b_site_report_cluster_state() {
 # in model-serving that restarted or is not ready. The model server pods mount only the model
 # weights and scratch volumes and no service account token, so the model server receives no
 # credentials; it is the only container whose log a command prints.
+# Prints, for each data collection rule associated with the cluster, whether the rule exists,
+# the streams of its extension data source, whether it names a data collection endpoint and the
+# number of its data flows with a transformation. Rule contents are not printed.
+tier_b_site_report_collection_rules() {
+  local cluster_id="$1" rules rule state
+  [[ "$cluster_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || return 1
+  rules="$(az rest --method get --only-show-errors \
+    --url "${cluster_id}/providers/Microsoft.Insights/dataCollectionRuleAssociations?api-version=2024-03-11" \
+    -o json 2>/dev/null | jq -r '.value[]?.properties.dataCollectionRuleId // empty' 2>/dev/null)" ||
+    return 1
+  while IFS= read -r rule; do
+    [[ "$rule" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || continue
+    if state="$(az rest --method get --only-show-errors \
+      --url "${rule}?api-version=2024-03-11" -o json 2>/dev/null)"; then
+      jq -r --arg name "${rule##*/}" '
+        def clean: tostring | gsub("[^A-Za-z0-9 ._,:-]"; " ") | .[0:160];
+        [$name, "present",
+          ([.properties.dataSources.extensions[]?.streams[]?] | join(" ") | if . == "" then "none" else . end),
+          (if (.properties.dataCollectionEndpointId // "") == "" then "none" else "set" end),
+          ([.properties.dataFlows[]? | select((.transformKql // "") != "")] | length | tostring)]
+        | map(clean) | @tsv
+      ' <<<"$state" 2>/dev/null || printf '%s\tunreadable\t-\t-\t-\n' "${rule##*/}"
+    else
+      printf '%s\tabsent\t-\t-\t-\n' "${rule##*/}"
+    fi
+  done <<<"$rules" | { grep -E $'^[A-Za-z0-9._-]{1,64}\t' || true; } |
+    cp_table "Collection rule" "State" "Streams" "Endpoint" "Transformed flows"
+}
+
+# Prints the Container insights setup of the site cluster: the Azure side with
+# cp_monitoring_state and, through the cluster-connect proxy, the Kubernetes state of the agent
+# with the fixed, masked script that a cloud site runs on its node (_site-node-monitoring.sh). A
+# private shim maps the script's k3s kubectl calls to kubectl with the proxy's kubeconfig. The
+# script prints no log line or configuration value.
+tier_b_site_report_monitoring() {
+  local cluster_id kubeconfig="${TIER_B_SITE_TEMP_DIR:-}/kubeconfig" shim
+  cluster_id="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    --query id -o tsv --only-show-errors 2>/dev/null)" || cluster_id=""
+  cp_monitoring_state "$cluster_id" || echo "Monitoring state: unavailable"
+  tier_b_site_report_collection_rules "$cluster_id" || echo "Collection rules: unavailable"
+  [ -n "${TIER_B_SITE_TEMP_DIR:-}" ] || return 0
+  if ! tier_b_site_renew_proxy "$kubeconfig" "$TIER_B_SITE_TEMP_DIR/proxy.log" \
+    >/dev/null 2>&1; then
+    echo "Monitoring agent state: unavailable"
+    return 0
+  fi
+  shim="$TIER_B_SITE_TEMP_DIR/k3s-shim"
+  mkdir -p "$shim" && chmod 700 "$shim" || return 0
+  cat >"$shim/k3s" <<'SHIM'
+#!/usr/bin/env bash
+[ "${1:-}" = kubectl ] || exit 1
+shift
+exec kubectl --kubeconfig "$TIER_B_SITE_MONITORING_KUBECONFIG" --request-timeout=60s "$@"
+SHIM
+  chmod 700 "$shim/k3s"
+  echo "Monitoring agent state:"
+  TIER_B_SITE_MONITORING_KUBECONFIG="$kubeconfig" PATH="$shim:$PATH" timeout 300 \
+    bash "$(dirname "${BASH_SOURCE[0]}")/_site-node-monitoring.sh" 2>/dev/null || true
+}
+
 tier_b_site_report_model_server_log() {
   local kubeconfig="${TIER_B_SITE_TEMP_DIR:-}/kubeconfig" pods pod log
   [ -n "${TIER_B_SITE_TEMP_DIR:-}" ] || return 0
