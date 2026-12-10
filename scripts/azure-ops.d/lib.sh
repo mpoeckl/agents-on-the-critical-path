@@ -437,7 +437,7 @@ cp_release_read() (
       return 1
     fi
     attempt=$((attempt + 1))
-    sleep "$pause"
+    sleep "$pause" || return 1
   done
   printf '%s\n' "$summary"
 )
