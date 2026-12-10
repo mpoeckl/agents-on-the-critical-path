@@ -889,6 +889,7 @@ case "$1 $2 $3" in
     printf '%s\\n' "$AZ_FLUX_CONFIGURATIONS"
     ;;
   "vm boot-diagnostics get-boot-log") echo 'first-boot: ready' ;;
+  "vm run-command invoke") printf '%s\\n' "${AZ_BOOT_RESPONSE:-'{}'}" ;;
   "vm list "*) printf '%s\\n' "${AZ_EXISTING_VMS:-[]}" ;;
   resource\\ list\\ *)
     if [[ " $* " == *" --tag "* && " $* " == *" --resource-group "* ]]; then
@@ -1273,6 +1274,56 @@ def test_site_up_requires_release_summary_and_reports_failed_creation(
     assert ":true:" in release_parameters[0]
     assert ":false:" in release_parameters[1]
     assert "| Flux | Compliant |" in with_release.stdout
+
+
+@pytest.mark.parametrize("response", [True, False])
+def test_failed_arc_wait_reports_existing_nodes_before_failure_and_cleanup(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path, response: bool
+) -> None:
+    env, log = fake_az
+    env["AZ_CONNECTED_STATUS"] = "Offline"
+    env["AZ_EXISTING_VMS"] = json.dumps(
+        [
+            {"name": f"vm-cp-site-{RUN}-{suffix}", "tags": {"run": RUN, "layer": "site"}}
+            for suffix in ("0", "app-0")
+        ]
+    )
+    env["AZ_BOOT_RESPONSE"] = json.dumps(
+        {
+            "value": [
+                {
+                    "message": "[stdout]\nboot\tfirst-failed-stage\tarc\n[stderr]\n"
+                    if response
+                    else "[stdout]\nsecret-canary\n[stderr]\n"
+                }
+            ]
+        }
+    )
+    # Keep the real site-up and exit trap, but make the unsuccessful Arc poll immediate.
+    script = tmp_path / "site-up.sh"
+    script.write_text(UP.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "_site.sh").write_text(
+        f'source "{ROOT / "scripts/azure-ops.d/_site.sh"}"\ncp_wait() {{ shift 2; "$@"; }}\n',
+        encoding="utf-8",
+    )
+    result = run_command(script, env, RUN)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.index("| Node | Boot check | State |") < result.stdout.index(
+        "Failed phase: wait for Azure Arc connection"
+    )
+    for i in range(1, 3):
+        expected = (
+            f"| {i} | first-failed-stage | arc |"
+            if response
+            else (f"| {i} | Run Command | unavailable |")
+        )
+        assert expected in result.stdout
+    assert "secret-canary" not in result.stdout
+    calls = log.read_text(encoding="utf-8").splitlines()
+    probes = [i for i, call in enumerate(calls) if call.startswith("vm run-command invoke")]
+    assert len(probes) == 2
+    assert all("_site-node-boot.sh" in calls[i] for i in probes)
+    assert max(probes) < next(i for i, call in enumerate(calls) if "stack group delete" in call)
 
 
 def test_site_up_orders_suspended_platform_and_resumed_release_updates(

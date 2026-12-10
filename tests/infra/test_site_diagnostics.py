@@ -72,6 +72,8 @@ if args[:3] == ["stack", "group", "show"]:
 elif args[:2] == ["extension", "add"] or args[:2] == ["extension", "show"]:
     print("{}")
 elif args[:2] == ["connectedk8s", "show"]:
+    if os.environ["AZ_CLUSTER"] == "missing":
+        raise SystemExit(3)
     if args[args.index("--query") + 1] == "id" and os.environ.get("AZ_CLUSTER_ID"):
         print(os.environ["AZ_CLUSTER_ID"])
     else:
@@ -88,6 +90,11 @@ elif args[:3] == ["k8s-configuration", "flux", "list"]:
     print(os.environ["AZ_CONFIGURATIONS"])
 elif args[:3] == ["vm", "boot-diagnostics", "get-boot-log"]:
     print("first-boot: joined")
+elif args[:2] == ["vm", "list"]:
+    print(os.environ.get("AZ_VMS", "[]"))
+elif args[:3] == ["vm", "run-command", "invoke"]:
+    print(json.dumps({"value": [{"message":
+        "[stdout]\\nboot\\tregistry-https\\ttimeout\\n[stderr]\\n"}]}))
 else:
     print("{}")
 """,
@@ -227,6 +234,24 @@ def test_refuses_a_missing_site(tmp_path: Path) -> None:
     result = _run("/azure site-diagnostics r0b1a2e", _environment(tmp_path, stack="missing"))
     assert result.returncode != 0
     assert "The site run does not exist." in result.stdout
+
+
+@pytest.mark.parametrize("cluster", ["Offline", "missing"])
+def test_disconnected_diagnostics_runs_only_the_read_only_boot_report(
+    tmp_path: Path, cluster: str
+) -> None:
+    env = _environment(tmp_path, cluster=cluster)
+    env["AZ_VMS"] = json.dumps(
+        [{"name": "vm-cp-site-r0b1a2e-0", "tags": {"run": "r0b1a2e", "layer": "site"}}]
+    )
+    result = _run("/azure site-diagnostics r0b1a2e", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| 1 | registry-https | timeout |" in result.stdout
+    calls = Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
+    probes = [line for line in calls if line.startswith("vm run-command")]
+    assert len(probes) == 1 and "_site-node-boot.sh" in probes[0]
+    assert "--command-id RunShellScript" in probes[0]
+    assert not any(line.startswith(("stack group create", "stack group delete")) for line in calls)
 
 
 @pytest.mark.parametrize("command", ["", " R0B1A2E", " r0b1a2e extra"])

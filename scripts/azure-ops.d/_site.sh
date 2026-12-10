@@ -611,13 +611,17 @@ site_report_failure() {
 }
 
 # Prints the stack and connection state, the compliance of every Flux configuration, the first
-# boot lines and, for a connected cluster, the node diagnostics of a site run.
+# boot lines and node diagnostics of a site run. Without a connection, reads only the
+# fixed first-boot report, which does not need the cluster to exist.
 site_report_state() {
   local stack_state cluster_state vm_name serial flux
   stack_state="$(cp_stack_state "$SITE_STACK" "$RG_SITE" 2>/dev/null || echo unknown)"
   cluster_state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
     --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || echo unknown)"
   printf 'Site stack state: %s\nConnected cluster state: %s\n' "$stack_state" "$cluster_state"
+  if [ "$cluster_state" != Connected ] && [ "${SITE_BOOT_REPORTED:-false}" != true ]; then
+    site_node_boot_diagnostics || true
+  fi
   flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors 2>/dev/null || echo '[]')"
   site_flux_summary <<<"$flux" || true
@@ -641,12 +645,53 @@ site_monitoring_state() {
 # Prints the output of a fixed diagnostic script that Run Command runs on a site node. The
 # scripts print container states, Warning event reasons and masked error lines only.
 site_node_script() {
-  local vm_name="$1" script="$2" response
-  response="$(timeout 300 az vm run-command invoke --resource-group "$RG_SITE" --name "$vm_name" \
+  local vm_name="$1" script="$2" limit="${3:-300}" response
+  response="$(timeout "$limit" az vm run-command invoke --resource-group "$RG_SITE" --name "$vm_name" \
     --command-id RunShellScript --scripts "@$script" \
     --output json --only-show-errors 2>/dev/null)" || return 1
   jq -er '.value | select(type == "array" and length > 0) | .[0].message | strings
     | capture("\\[stdout\\]\\n(?<out>[\\s\\S]*?)\\n*\\[stderr\\]") | .out' <<<"$response"
+}
+
+# Reads only the run's tagged node machines, even when Arc has not created a cluster.
+# Run Command success is not a probe result: only the fixed result lines enter the table.
+site_node_boot_diagnostics() {
+  local machines vm_name output remaining kind check value extra rows="" index=0 found
+  local directory checks values
+  SITE_BOOT_REPORTED=true
+  directory="$(dirname "${BASH_SOURCE[0]}")"
+  checks='^(cloud-init|first-failed-stage|k3s-installed|k3s-service|node-ready|arc-namespace|arc-deployments-ready|first-boot-exit|(registry|arc-resource-manager|arc-dataplane|arc-login|arc-identity|arc-notification|entra-login|entra-legacy|entra-sts|arc-images)-(dns|https))$'
+  values='^(unknown|none|yes|no|timeout|private|public|not started|running|done|disabled|error|degraded|active|inactive|failed|activating|deactivating|reloading|True|False|Unknown|initialise|metadata-block|tools|node-config|kernel-limits|registry-credential|wait-server|gpu-driver|k3s|calico|arc|issuer|secrets|resolve|[0-9]{1,3}|[0-9]{1,6}/[0-9]{1,6})$'
+  if ! machines="$(cp_bounded az vm list --resource-group "$RG_SITE" \
+    -o json --only-show-errors 2>/dev/null)"; then
+    printf 'unknown\tRun Command\tunavailable\n' | cp_table "Node" "Boot check" "State"
+    return 0
+  fi
+  while IFS= read -r vm_name; do
+    [ -n "$vm_name" ] || continue
+    index=$((index + 1))
+    remaining="$(cp_remaining)"
+    (( remaining < 300 )) || remaining=300
+    found=false
+    if (( remaining > 0 )) &&
+      output="$(site_node_script "$vm_name" "$directory/_site-node-boot.sh" "$remaining")"; then
+      while IFS=$'\t' read -r kind check value extra; do
+        if [ "$kind" = boot ] && [ -z "$extra" ] &&
+          [[ "$check" =~ $checks && "$value" =~ $values ]]; then
+          rows+="$index"$'\t'"$check"$'\t'"$value"$'\n'
+          found=true
+        fi
+      done <<<"$output"
+    fi
+    if [ "$found" = false ]; then
+      rows+="$index"$'\t'"Run Command"$'\t'"unavailable"$'\n'
+    fi
+  done < <(jq -r --arg run "$CP_RUN_ID" --arg prefix "vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-" '
+    .[] | select(.tags.run == $run and .tags.layer == "site") | .name
+    | select(startswith($prefix))
+    | select(ltrimstr($prefix) | test("^(0|[a-z][a-z0-9]{0,7}-[0-9]+)$"))
+    ' <<<"$machines" 2>/dev/null)
+  printf '%s' "$rows" | cp_table "Node" "Boot check" "State"
 }
 
 site_node_diagnostics() {
@@ -804,6 +849,9 @@ site_on_exit() {
   if [ "${SITE_CREATED:-false}" = true ]; then
     # shellcheck disable=SC2034
     CP_DEADLINE=$((SECONDS + 1800))
+    if [ "${SITE_PHASE:-}" = "wait for Azure Arc connection" ]; then
+      site_node_boot_diagnostics || true
+    fi
     site_report_failure || true
     if [ "${CP_SITE_REMOVE_ON_FAILURE:-true}" != false ]; then
       site_remove_run || echo "Automatic cleanup failed; run /azure site-down $CP_RUN_ID."
