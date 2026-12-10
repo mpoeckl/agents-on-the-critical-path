@@ -77,8 +77,16 @@ cluster ([ADR-0013](../../../docs/adr/ADR-0013-local-workload-identity.md)).
 | --- | --- | --- |
 | `identityMode` | `certificate` | Gateway credential mode. `workload-identity` enables the cluster OIDC issuer and workload identity at creation. |
 | `configureCluster` | `true` | Creates the shared cluster configuration module. Set to `false` to stage infrastructure before operator secrets are installed. |
+| `kubernetesAuditEvents` | `true` | Collects Kubernetes API write operations through the AKS Arc monitoring extension. |
+| `auditExtensionVersion` | `''` | Pins the AKS Arc monitoring extension; empty follows the stable release train with minor upgrades. |
 | `modelServingReleasePath` | `./model-serving` | Release path passed to the shared cluster configuration. |
 | `localDataReleasePath` | `./local-data` | Release path passed to the shared cluster configuration. |
+
+When cluster configuration and `kubernetesAuditEvents` are enabled, the AKS Arc
+monitoring extension and a diagnostic setting collect `kube-audit-admin` events
+for write operations in the `ArcK8SAuditAdmin` table. The first records can
+take up to an hour. Set `kubernetesAuditEvents` to `false` to leave the audit
+source to the operator's own tooling.
 
 ## Site contract
 

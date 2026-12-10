@@ -48,6 +48,8 @@ param arcNetworkingExtensionVersion = '0.2.15'
 param k8sRuntimeFpaObjectId = '00000000-0000-0000-0000-000000000000'
 param identityMode = 'certificate'
 param configureCluster = true
+param kubernetesAuditEvents = true
+param auditExtensionVersion = ''
 param loadBalancerAddresses = [
   '192.0.2.110-192.0.2.119'
 ]

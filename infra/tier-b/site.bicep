@@ -45,6 +45,8 @@ param fluxExtensionVersion string
 param policyExtensionVersion string
 @description('Pinned Azure Monitor extension version.')
 param monitorExtensionVersion string
+@description('Pinned AKS Arc monitoring extension version; empty follows the stable release train with minor upgrades.')
+param auditExtensionVersion string = ''
 @description('Suspend reconciliation of workload releases.')
 param releasesSuspended bool = true
 param extraNamespaceVariables object = {}
@@ -264,6 +266,8 @@ module azureLocalSite '../sites/azure-local/main.bicep' = {
     platformPath: './azure-local-test'
     identityMode: 'workload-identity'
     configureCluster: configureCluster
+    kubernetesAuditEvents: true
+    auditExtensionVersion: auditExtensionVersion
     modelServingReleasePath: './model-serving'
     localDataReleasePath: './local-data-external'
     extraNamespaceVariables: extraNamespaceVariables

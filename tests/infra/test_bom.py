@@ -22,6 +22,7 @@ SECTIONS = (
 )
 TIERS = {"tier-0", "tier-a", "tier-b", "tier-c"}
 UNVALIDATED_ENTRIES = {
+    "AKS Arc monitoring extension (Microsoft.AKSArc.AzureMonitor)",
     "Azure Policy extension (microsoft.policyinsights)",
     "Qwen2.5-7B-Instruct",
 }

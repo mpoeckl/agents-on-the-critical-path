@@ -747,7 +747,7 @@ tier_b_site_workspace_query() {
   printf '%s\n' "$response"
 }
 
-# Prints the records that the Container insights tables of the platform workspace received from
+# Prints the records that the monitoring tables of the platform workspace received from
 # the site's connected cluster over the last two hours, by table with the newest time, and the
 # records of all clusters, without content.
 tier_b_site_report_workspace() {
@@ -764,7 +764,7 @@ tier_b_site_report_workspace() {
   query="let cluster = tolower('${cluster_id}');
 let since = ago(2h);
 let tables = union isfuzzy=true withsource=SourceTable
-  KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2;
+  KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2, ArcK8SAuditAdmin;
 union isfuzzy=true
   (tables
     | where TimeGenerated > since
@@ -786,7 +786,7 @@ union isfuzzy=true
   # The records of the cluster per hour over the last day show when ingestion stopped and
   # resumed, for comparison with the restarts of the monitoring agent.
   query="let cluster = tolower('${cluster_id}');
-union isfuzzy=true KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2
+union isfuzzy=true KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2, ArcK8SAuditAdmin
 | where TimeGenerated > ago(24h) and tolower(_ResourceId) == cluster
 | summarize Records = count(), Newest = max(TimeGenerated) by Hour = bin(TimeGenerated, 1h)
 | order by Hour asc

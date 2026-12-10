@@ -37,6 +37,22 @@ def test_site_template_and_parameter_file_compile(bicep: str) -> None:
     assert build(bicep, "build-params", "--stdout", str(SITE / "site.bicepparam"))
 
 
+def test_audit_version_default_and_environment_parameter(
+    bicep: str, template: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert template["parameters"]["auditExtensionVersion"]["defaultValue"] == ""
+    monkeypatch.delenv("CP_AUDIT_EXTENSION_VERSION", raising=False)
+    compiled = build(bicep, "build-params", "--stdout", str(SITE / "site.bicepparam"))
+    assert json.loads(compiled["parametersJson"])["parameters"]["auditExtensionVersion"] == {
+        "value": ""
+    }
+    monkeypatch.setenv("CP_AUDIT_EXTENSION_VERSION", "1.2.3")
+    compiled = build(bicep, "build-params", "--stdout", str(SITE / "site.bicepparam"))
+    assert json.loads(compiled["parametersJson"])["parameters"]["auditExtensionVersion"] == {
+        "value": "1.2.3"
+    }
+
+
 def test_site_resources_are_run_tagged(template: dict[str, Any]) -> None:
     tags = template["variables"]["siteTags"]
     assert "'layer', 'tier-b-site'" in tags
@@ -111,6 +127,8 @@ def test_tier_b_adapter_uses_localbox_contract_values(template: dict[str, Any]) 
     assert values["sqlIpAddress"] == "[parameters('sqlIpAddress')]"
     assert values["identityMode"] == "workload-identity"
     assert values["configureCluster"] == "[parameters('configureCluster')]"
+    assert values["kubernetesAuditEvents"] is True
+    assert values["auditExtensionVersion"] == "[parameters('auditExtensionVersion')]"
     assert values["platformPath"] == "./azure-local-test"
     assert values["modelServingReleasePath"] == "./model-serving"
     assert values["localDataReleasePath"] == "./local-data-external"
