@@ -215,7 +215,7 @@ local volume.
 
 The served names are `qwen2.5-1.5b-instruct` and `all-minilm-l6-v2`; the
 embedding model has 384 dimensions. The reasoning server requests 3 CPUs and
-10 GiB of memory, with limits of 4 CPUs and 10 GiB. It uses
+12 GiB of memory, with limits of 4 CPUs and 12 GiB. It uses
 `VLLM_CPU_KVCACHE_SPACE=1` (GiB, enough for one request of 8192 tokens in
 float32) and, because the container sees every CPU of
 the node but may use only its limit, `VLLM_CPU_OMP_THREADS_BIND=nobind` with
@@ -227,7 +227,8 @@ site its worker process ended at the first forward pass in bfloat16, in the
 start-up profile with compilation and at the first request in eager mode, and a
 restart could not load the compile cache of the earlier attempt. Float32 avoids
 the bfloat16 and AMX code paths, whose support differs between processors and
-virtual machines, and the weights of about 6.2 GB still fit the memory limit. A
+virtual machines; the weights then take about 7.75 GiB, which the 12 GiB limit
+holds with the cache and the server processes. A
 model for tests needs neither compiled kernels nor bfloat16; the GPU variant
 clears the arguments and keeps compilation, CUDA graphs and the model's own
 data type. The embedding server requests 0.5 CPU and 2 GiB and is limited to 1 CPU

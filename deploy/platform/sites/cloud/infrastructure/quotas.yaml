@@ -19,7 +19,7 @@ spec:
   hard:
     requests.cpu: "6"
     requests.memory: 16Gi
-    limits.memory: 16Gi
+    limits.memory: 18Gi
     pods: "10"
 ---
 apiVersion: v1

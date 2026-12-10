@@ -133,7 +133,8 @@ Kubernetes API egress for TokenReview and SubjectAccessReview.
 
 The cloud `local-data` quota is 1 CPU request, 4Gi memory requests, 6Gi memory
 limits and 10 pods. The `model-serving` quota is 6 CPU requests, 16Gi memory
-requests, 16Gi memory limits and 10 pods.
+requests, 18Gi memory limits and 10 pods, which hold the model servers, their
+proxies and the fetch job at the same time.
 
 ## Site contract and certificates
 
