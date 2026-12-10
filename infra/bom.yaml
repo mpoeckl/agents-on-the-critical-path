@@ -592,6 +592,8 @@ thirdParty:
       - tier-a
   # Support end: https://devguide.python.org/versions/
   - name: Python 3.12 slim base image on Debian 13
+    # Release eff6fc6-695 (10 December 2026): every image reports 0 critical and 56 high findings,
+    # down from 2 critical and 86 high on Debian 12; the residual findings are accepted (docs/09 section 9.7).
     version: 3.12-slim-trixie
     source: docker.io/library/python:3.12-slim-trixie
     digest: sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
@@ -931,6 +933,9 @@ azureLocal:
     validatedIn:
       - tier-b
   - name: AKS Arc monitoring extension (Microsoft.AKSArc.AzureMonitor)
+    # Installed on the Tier B cluster on 10 December 2026 (provisioning state Succeeded), but no
+    # ArcK8SAuditAdmin records reached the workspace within three hours of the release that enables
+    # Kubernetes audit events, so the collection of audit events is not validated.
     version: stable release train
     source: https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/kubernetes-monitor-audit-events
     supportEnd: unknown
