@@ -43,7 +43,9 @@ address, or not at all, and whether it answers HTTPS, without addresses. The rel
 build repeats a refused registry login up to five times, 20 seconds apart
 (`CP_REGISTRY_LOGIN_ATTEMPTS`, `CP_REGISTRY_LOGIN_PAUSE`), and reports the same state
 after the last attempt; the command then prints the Azure state of the path to the
-registry, as `/azure registry-check` does.
+registry, as `/azure registry-check` does. Unreadable private endpoint connection,
+DNS record and effective route responses are reported as `unavailable`, rather than
+as an absent connection, record or route.
 
 ## Azure operations command table
 
@@ -80,7 +82,7 @@ registry, as `/azure registry-check` does.
 | `/azure platform-up` | Creates or updates the platform layer stack. | Yes | 75 |
 | `/azure platform-whatif [fidelity]` | Previews platform changes and removes its temporary what-if stack. | Yes | |
 | `/azure providers` | Lists registration state for resource providers used by test deployments. | No | |
-| `/azure registry-check` | Checks that only the build machine can reach the private registry. When the build machine check fails, it reports which of its steps passed and the Azure state of the path: the registry's private endpoint connections, whether the private DNS record matches the private endpoint, and the source and next hop type of the build machine's route to it, without addresses. | Yes | 20 |
+| `/azure registry-check` | Checks that only the build machine can reach the private registry, requiring all four fixed result lines and no unknown lines. When the build machine check fails, it reports which of its steps passed and the Azure state of the path: the registry's private endpoint connections, whether the private DNS record matches the private endpoint, and the source and next hop type of the build machine's route to it, without addresses. | Yes | 20 |
 | `/azure release-admission-check <run>` | Verifies that admission refuses another unit's image and that a workload release cannot change an admission policy, then restores the release configuration. | Yes | 70 |
 | `/azure release-signature-check <run>` | Verifies that Flux rejects an invalidly signed release without applying it, then restores the release configuration. | Yes | 40 |
 | `/azure setup-check` | Inspects the test subscription setup and deployment capabilities without changes; reports gaps without failing the command. | No | 10 |

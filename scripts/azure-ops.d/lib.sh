@@ -538,7 +538,7 @@ cp_registry_path_state() {
     --query id --output tsv --only-show-errors 2>/dev/null)" || registry_id=""
   [[ "$registry_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || return 1
   connections="$(cp_bounded az network private-endpoint-connection list --id "$registry_id" \
-    --output json --only-show-errors 2>/dev/null)" || connections='[]'
+    --output json --only-show-errors 2>/dev/null)" || connections='unavailable'
   rows+="private endpoint connections"$'\t'"$(jq -r '
     [.[]? | (.properties.privateLinkServiceConnectionState.status // "unknown") | tostring
       | gsub("[^A-Za-z]"; "")] | if length == 0 then "none" else join(" ") end
@@ -559,25 +559,32 @@ cp_registry_path_state() {
     done <<<"$nic_ids"
   done <<<"$endpoint_ids"
   endpoint_addresses="$(awk 'NF' <<<"$endpoint_addresses" | sort -u)"
-  record_addresses="$(cp_bounded az network private-dns record-set a show \
+  if ! record_addresses="$(cp_bounded az network private-dns record-set a show \
     --resource-group "$RG_PLATFORM" --zone-name privatelink.azurecr.io --name "$name" \
-    --query 'aRecords[].ipv4Address' --output tsv --only-show-errors 2>/dev/null |
-    awk 'NF' | sort -u)" || record_addresses=""
-  if [ -z "$record_addresses" ]; then
-    rows+="private DNS record"$'\t'"missing"$'\n'
-  elif [ -z "$endpoint_addresses" ]; then
-    rows+="private DNS record"$'\t'"no endpoint address to compare"$'\n'
-  elif [ "$record_addresses" = "$endpoint_addresses" ]; then
-    rows+="private DNS record"$'\t'"matches the private endpoint"$'\n'
+    --query 'aRecords[].ipv4Address' --output tsv --only-show-errors 2>&1)"; then
+    if grep -qE '^(ERROR: )?\((ResourceNotFound|RecordSetNotFound)\)' <<<"$record_addresses"; then
+      rows+="private DNS record"$'\t'"missing"$'\n'
+    else
+      rows+="private DNS record"$'\t'"unavailable"$'\n'
+    fi
   else
-    rows+="private DNS record"$'\t'"differs from the private endpoint"$'\n'
+    record_addresses="$(awk 'NF' <<<"$record_addresses" | sort -u)"
+    if [ -z "$record_addresses" ]; then
+      rows+="private DNS record"$'\t'"missing"$'\n'
+    elif [ -z "$endpoint_addresses" ]; then
+      rows+="private DNS record"$'\t'"no endpoint address to compare"$'\n'
+    elif [ "$record_addresses" = "$endpoint_addresses" ]; then
+      rows+="private DNS record"$'\t'"matches the private endpoint"$'\n'
+    else
+      rows+="private DNS record"$'\t'"differs from the private endpoint"$'\n'
+    fi
   fi
   build_nic="$(cp_bounded az vm show --resource-group "$RG_PLATFORM" --name "$machine" \
     --query 'networkProfile.networkInterfaces[0].id' --output tsv --only-show-errors \
     2>/dev/null)" || build_nic=""
   if [[ "$build_nic" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] && [ -n "$endpoint_addresses" ]; then
     routes="$(cp_bounded az network nic show-effective-route-table --ids "$build_nic" \
-      --output json --only-show-errors 2>/dev/null)" || routes='{}'
+      --output json --only-show-errors 2>/dev/null)" || routes='unavailable'
     rows+="build machine route"$'\t'"$(python3 -c '
 import ipaddress
 import json

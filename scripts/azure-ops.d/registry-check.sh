@@ -125,7 +125,8 @@ main() {
   count="$(sed -n 's/^catalogue \([0-9]\{1,9\}\) repositories$/\1/p' <<<"$guest" | head -n 1)"
   [ -z "$count" ] || catalogue_result="$count repositories"
   if [ "$login_result" != private ] || [ "$data_result" != private ] ||
-    [ "$auth_result" != ok ] || [ -z "$count" ]; then
+    [ "$auth_result" != ok ] || [ -z "$count" ] ||
+    grep -qvE '^(resolve-login-server private|resolve-data-endpoint private|authenticate ok|catalogue [0-9]{1,9} repositories)$' <<<"$guest"; then
     cp_registry_path_state "$login" "$machine" || echo "Registry path state: unavailable"
     cp_fail "Build machine checks did not all pass."
   fi
