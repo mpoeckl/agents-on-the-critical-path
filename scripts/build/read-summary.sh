@@ -12,6 +12,15 @@ kind="$4"
 tool_dir="${CP_BUILD_TOOLS_DIR:-/var/lib/critical-path-build}"
 export PATH="$tool_dir/bin:$PATH"
 export HOME="${HOME:-/root}"
+
+# Standard error reaches the command only on a failed read, which prints its last lines masked.
+# The line number and the free space of the tool directory locate the failing step.
+report_failure() {
+  local free
+  free="$(df -Pk "$tool_dir" 2>/dev/null | awk 'NR == 2 { print $4 }')" || free=""
+  printf 'read-summary: line %s failed; free space %s KiB\n' "$1" "${free:-unknown}" >&2
+}
+trap 'report_failure "$LINENO"' ERR
 [[ "$registry" =~ ^[a-z0-9-]+\.azurecr\.io$ ]] || exit 1
 [[ "$version" =~ ^[0-9a-f]{7,40}-[0-9]+$ ]] || exit 1
 [[ "$client_id" =~ ^[0-9a-fA-F-]{36}$ ]] || exit 1
