@@ -137,7 +137,10 @@ def test_api_server_prefix_reaches_site_contract(template: dict[str, Any]) -> No
     )
     assert deployment["properties"]["parameters"]["addressPrefix"]["value"] == "10.10.0.0/24"
     adapter = deployment["properties"]["template"]
-    assert adapter["variables"]["site"]["apiServerPrefix"] == "[parameters('addressPrefix')]"
+    prefix = "[parameters('addressPrefix')]"
+    network = adapter["resources"]["logicalNetwork"]
+    assert network["properties"]["parameters"]["addressPrefix"]["value"] == prefix
+    assert adapter["variables"]["site"]["apiServerPrefix"] == prefix
     configuration = adapter["resources"]["clusterConfiguration"]
     assert configuration["properties"]["parameters"]["site"]["value"] == "[variables('site')]"
 
