@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: /azure tier-b-site-diagnostics <run>
-# Reports why the Azure Local site is not compliant without changing it: the cluster's distribution, its extensions and the extension versions offered for it, the Flux objects that are not compliant and, through the cluster-connect proxy, the pods and Flux objects that are not ready, the latest warning events and the masked log lines of a model server that restarts or is not ready, the Container insights records that the platform workspace received from the cluster, and the workspace's daily cap state and billable volume by data type.
+# Reports why the Azure Local site is not compliant without changing it: the cluster's distribution, its extensions and the extension versions offered for it, the Flux objects that are not compliant and, through the cluster-connect proxy, the pods and Flux objects that are not ready, the latest warning events and the masked log lines of a model server that restarts or is not ready, the Container insights records that the platform workspace received from the cluster, the workspace's daily cap state and billable volume by data type, and the Azure and Kubernetes state of the Container insights agent.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
 
@@ -105,6 +105,7 @@ main() {
   TIER_B_SITE_TEMP_DIR="$(mktemp -d)"
   chmod 700 "$TIER_B_SITE_TEMP_DIR"
   tier_b_site_report_cluster_state
+  tier_b_site_report_monitoring
   tier_b_site_report_model_server_log
 }
 

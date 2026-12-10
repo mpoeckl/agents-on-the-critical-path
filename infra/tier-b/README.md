@@ -209,6 +209,12 @@ cluster, and counts for all clusters, without content. It also reports the
 workspace's daily ingestion cap, ingestion status and next reset, and the
 billable volume of the last 24 hours for the ten largest data types: when the
 cap is reached, every table stops at the same time until the reset.
+For the Container insights agent it reports the Azure Monitor extension's state,
+version, setting names and status codes, each associated data collection rule
+with its streams, whether it names an endpoint and its transformed flows, and,
+through the proxy, the agent's workloads, pods, last terminations, probe
+messages and events with the masked script that a cloud site runs on its node,
+without log lines or configuration values.
 `/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
 retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
