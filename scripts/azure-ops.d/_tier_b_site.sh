@@ -647,8 +647,7 @@ tier_b_site_test_rows_from_lines() {
 # from the platform workspace, as /azure tier-a-test reads them for a cloud site. Only validated
 # check names, outcomes, codes and counts are printed.
 tier_b_site_test_result_rows() {
-  local run="$1" kubeconfig="${TIER_B_SITE_TEMP_DIR:-}/kubeconfig" lines customer_id query body
-  local response status=0
+  local run="$1" kubeconfig="${TIER_B_SITE_TEMP_DIR:-}/kubeconfig" lines query response
   [[ "$run" =~ ^t[0-9a-f]{6}$ ]] || return 1
   if [ -n "${TIER_B_SITE_TEMP_DIR:-}" ] && [ -f "$kubeconfig" ] &&
     lines="$(KUBECONFIG="$kubeconfig" kubectl -n tier-a-tests logs "job/tier-a-tests-${run}" \
@@ -656,8 +655,6 @@ tier_b_site_test_result_rows() {
     tier_b_site_test_rows_from_lines "$run" <<<"$lines"; then
     return 0
   fi
-  customer_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId |
-    jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))')" || return 1
   query="ContainerLogV2
 | where PodNamespace == 'tier-a-tests'
 | where PodName startswith 'tier-a-tests-${run}-'
@@ -665,6 +662,16 @@ tier_b_site_test_result_rows() {
 | where Line has '${run}'
 | order by TimeGenerated asc
 | project Line"
+  response="$(tier_b_site_workspace_query "$query")" || return 1
+  jq -r '.tables[]?.rows[]? | .[0] | strings' <<<"$response" |
+    tier_b_site_test_rows_from_lines "$run"
+}
+
+# Runs a query over the last day in the platform workspace and prints the response.
+tier_b_site_workspace_query() {
+  local query="$1" customer_id body response status=0
+  customer_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId |
+    jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))')" || return 1
   body="$(mktemp)" || return 1
   chmod 600 "$body"
   if jq -cn --arg query "$query" '{query:$query,timespan:"P1D"}' >"$body"; then
@@ -677,8 +684,45 @@ tier_b_site_test_result_rows() {
   fi
   rm -f -- "$body"
   [ "$status" -eq 0 ] || return 1
-  jq -r '.tables[]?.rows[]? | .[0] | strings' <<<"$response" |
-    tier_b_site_test_rows_from_lines "$run"
+  printf '%s\n' "$response"
+}
+
+# Prints the records that the Container insights tables of the platform workspace received from
+# the site's connected cluster over the last two hours, by table with the newest time, and the
+# records of all clusters, without content.
+tier_b_site_report_workspace() {
+  local cluster_id query response
+  cluster_id="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    --query id -o tsv --only-show-errors 2>/dev/null)" || {
+    echo "Workspace records: unavailable"
+    return 0
+  }
+  [[ "$cluster_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || {
+    echo "Workspace records: unavailable"
+    return 0
+  }
+  query="let cluster = tolower('${cluster_id}');
+let since = ago(2h);
+let tables = union isfuzzy=true withsource=SourceTable
+  KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2;
+union isfuzzy=true
+  (tables
+    | where TimeGenerated > since
+    | summarize Records = count() by SourceTable
+    | project Source = 'Table, all clusters', Item = SourceTable, Value = strcat(Records, ' records')),
+  (tables
+    | where TimeGenerated > since and tolower(_ResourceId) == cluster
+    | summarize Records = count(), Newest = max(TimeGenerated) by SourceTable
+    | project Source = 'Table, this cluster', Item = SourceTable,
+        Value = strcat(Records, ' records, newest ', format_datetime(Newest, 'yyyy-MM-dd HH:mm')))
+| order by Source asc, Item asc"
+  response="$(tier_b_site_workspace_query "$query")" || {
+    echo "Workspace records: unavailable"
+    return 0
+  }
+  jq -r '.tables[0].rows[]? | select(length == 3) | map(tostring) | @tsv' <<<"$response" |
+    { grep -E $'^(Table, all clusters|Table, this cluster)\t[A-Za-z0-9]{1,40}\t[A-Za-z0-9 :,-]{1,60}$' || true; } |
+    cp_table "Workspace, last two hours" "Table" "Records"
 }
 
 tier_b_site_connect_cluster() {
