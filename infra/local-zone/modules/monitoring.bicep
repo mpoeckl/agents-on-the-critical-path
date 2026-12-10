@@ -31,8 +31,11 @@ var inventoryStreams = [
   'Microsoft-InsightsMetrics'
 ]
 
+// One rule per cluster: sites that share a resource group must not share a rule, because a
+// shared rule would carry one site's data collection endpoint to the other site's agent and
+// would be removed together with the stack of the first site that is removed.
 resource containerInsights 'Microsoft.Insights/dataCollectionRules@2024-03-11' = {
-  name: 'container-insights'
+  name: 'container-insights-${connectedCluster.name}'
   location: resourceGroup().location
   kind: 'Linux'
   properties: {

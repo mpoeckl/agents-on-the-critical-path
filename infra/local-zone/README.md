@@ -155,7 +155,10 @@ extension omits this assignment too.
 
 The Container Insights data collection rule sends cluster events, pod, node
 and persistent-volume inventory, and `InsightsMetrics` to the supplied
-workspace. A DCR transformation filters only the `ContainerLogV2` stream to
+workspace. It is named `container-insights-<cluster name>`, so that sites in one
+resource group keep separate rules: a shared rule would carry one site's data
+collection endpoint to the other site's agent and would be deleted with the
+stack of the first site that is removed. A DCR transformation filters only the `ContainerLogV2` stream to
 the namespaces in `containerLogNamespaces`. When the list is empty, the rule
 omits the `ContainerLogV2` stream entirely. The namespace filter is not applied
 to inventory or metrics.
