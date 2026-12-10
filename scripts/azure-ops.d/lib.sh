@@ -422,8 +422,7 @@ cp_release_read() (
       response=""
       problem="The release summary could not be read on the build machine."
       if (( read_status >= 128 )); then
-        echo "$problem" >&2
-        return 1
+        attempts=$attempt
       fi
     fi
     if (( attempt >= attempts )) || (( $(cp_remaining) <= pause )); then

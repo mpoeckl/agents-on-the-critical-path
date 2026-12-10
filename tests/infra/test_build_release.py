@@ -1339,6 +1339,19 @@ def test_release_read_does_not_retry_signal_terminated_command(
     assert not Path(release_read_environment["SLEEP_LOG"]).exists()
 
 
+def test_release_read_reports_attempts_when_later_read_is_interrupted(
+    release_read_environment: dict[str, str],
+) -> None:
+    result, calls = _run_release_read(release_read_environment, [{"exit": 1}, {"exit": 143}])
+    assert result.returncode != 0
+    assert result.stderr.splitlines() == [
+        "The release summary could not be read on the build machine.",
+        "Release summary read attempts: 2.",
+    ]
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 2
+    assert _count_calls(calls, ["vm", "deallocate"]) == 1
+
+
 def test_release_read_stops_before_pause_exceeds_deadline(
     release_read_environment: dict[str, str],
 ) -> None:
