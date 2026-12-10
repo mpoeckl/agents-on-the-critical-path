@@ -16,8 +16,10 @@ import sys
 def run(arguments, timeout=10):
     try:
         return subprocess.run(arguments, capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
+    except subprocess.SubprocessError:
         return None
+    except OSError:
+        return subprocess.CompletedProcess(arguments, 127, "", "")
 
 
 def read(path):
@@ -81,15 +83,17 @@ line("k3s-service", state if state in {
 kubectl = ["k3s", "kubectl", "--request-timeout=10s"]
 hostname = run(["hostname"])
 name = hostname.stdout.strip() if hostname and hostname.returncode == 0 else ""
-nodes = document([*kubectl, "get", "nodes", "-o", "json"]) if installed else {}
+node_kubectl = kubectl + ([
+    "--kubeconfig", "/var/lib/rancher/k3s/agent/kubelet.kubeconfig"
+] if service == "k3s-agent" else [])
+node = document([*node_kubectl, "get", "node", name, "-o", "json"]) if installed and name else {}
 ready = "unknown"
-for node in nodes.get("items", []):
-    if node.get("metadata", {}).get("name") == name:
-        for condition in node.get("status", {}).get("conditions", []):
-            if condition.get("type") == "Ready" and condition.get("status") in {
-                "True", "False", "Unknown"
-            }:
-                ready = condition["status"]
+if node.get("metadata", {}).get("name") == name:
+    for condition in node.get("status", {}).get("conditions", []):
+        if condition.get("type") == "Ready" and condition.get("status") in {
+            "True", "False", "Unknown"
+        }:
+            ready = condition["status"]
 line("node-ready", ready)
 
 namespaces = document([*kubectl, "get", "namespaces", "-o", "json"]) if installed else {}
