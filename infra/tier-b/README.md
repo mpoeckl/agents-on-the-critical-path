@@ -203,7 +203,9 @@ that read fails. It prints the first 25 failure lines, the first 15 non-failure
 platform and memory lines, and the last 40 lines in log order, masked and cut
 at 240 characters. The model server pods mount no credentials and no service
 account token, so the model server log is the only container log that a command
-prints.
+prints. The command also counts the Container insights records that the platform
+workspace received from the cluster over the last two hours, by table, without
+content.
 `/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
 retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
