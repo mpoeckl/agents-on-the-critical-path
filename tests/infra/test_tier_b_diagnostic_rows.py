@@ -32,6 +32,47 @@ def _listing(items: list[dict[str, object]]) -> str:
     return json.dumps({"items": items})
 
 
+def test_log_rows_select_first_failures_and_platform_lines_then_tail_in_order() -> None:
+    prefix = []
+    expected = []
+    for index in range(30):
+        failure = f"CPU error {index}"
+        platform = f"CPU memory {index}"
+        prefix.extend([failure, platform, f"ordinary {index}"])
+        if index < 25:
+            expected.append(failure)
+        if index < 15:
+            expected.append(platform)
+    tail = [f"tail {index}" for index in range(40)]
+
+    result = _cluster_rows("log", "\n".join(prefix + tail))
+
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == expected + tail
+
+
+def test_log_rows_mask_and_clean_before_cutting() -> None:
+    token = "eyJ" + "a" * 12 + "." + "b" * 12
+    identifier = "12345678-1234-1234-1234-123456789abc"
+    address = "192.0.2.123"
+    encoded = "aB3_" * 14
+    long_line = "x " * 150
+    result = _cluster_rows("log", f"{token}\t{identifier}|{address}`{encoded}\n{long_line}\n")
+
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == ["<token> <id> <ip> <data>", long_line.strip()[:240]]
+    assert all(value not in result.stdout for value in (token, identifier, address, encoded))
+    assert not any(character in result.stdout for character in "\t|`")
+
+
+@pytest.mark.parametrize("lines", [[], ["one", "two", "three"]])
+def test_short_log_rows_are_printed_whole(lines: list[str]) -> None:
+    result = _cluster_rows("log", "\n".join(lines))
+
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == lines
+
+
 def test_pod_rows_skip_ready_and_succeeded_pods_and_report_failures() -> None:
     result = _cluster_rows(
         "pods",

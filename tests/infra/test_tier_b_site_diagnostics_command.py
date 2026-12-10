@@ -103,10 +103,22 @@ from pathlib import Path
 
 args = sys.argv[1:]
 with Path(os.environ["KUBECTL_LOG"]).open("a", encoding="utf-8") as log:
-    log.write(json.dumps(args) + "\\\\n")
+    log.write(json.dumps(args) + "\\n")
 if args[:2] == ["get", "--raw=/readyz"]:
     raise SystemExit(0)
-if args[:2] == ["get", "pods"]:
+if args[:4] == ["-n", "model-serving", "get", "pods"]:
+    pods = json.loads(os.environ["MODEL_PODS"])
+    print(json.dumps({{"items": [
+        pod for pod in pods if pod["metadata"]["namespace"] == "model-serving"
+    ]}}))
+elif args[:3] == ["-n", "model-serving", "logs"]:
+    pod = args[3]
+    logs = json.loads(os.environ["MODEL_LOGS"])
+    value = logs.get(pod, {{}}).get("previous" if "--previous" in args else "current")
+    if value is None:
+        raise SystemExit(1)
+    print(value)
+elif args[:2] == ["get", "pods"]:
     print(json.dumps({{"items": [{{
         "kind": "Pod",
         "metadata": {{"namespace": "flux-system", "name": "controller"}},
@@ -178,6 +190,8 @@ else:
         "CLUSTER_FACTS": "{}",
         "INSTALLED_EXTENSIONS": "[]",
         "VERSION_RESPONSES": "{}",
+        "MODEL_PODS": "[]",
+        "MODEL_LOGS": "{}",
     }
 
 
@@ -234,6 +248,153 @@ def _version_responses(value: str) -> dict[str, dict[str, str]]:
 def _calls(env: dict[str, str]) -> list[list[str]]:
     return [
         json.loads(line) for line in Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def _kubectl_calls(env: dict[str, str]) -> list[list[str]]:
+    return [
+        json.loads(line)
+        for line in Path(env["KUBECTL_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def _model_pod(
+    name: str, *, namespace: str = "model-serving", ready: bool = True, restarts: int = 0
+) -> dict[str, object]:
+    return {
+        "metadata": {"namespace": namespace, "name": name},
+        "status": {
+            "containerStatuses": [
+                {"name": "vllm", "ready": ready, "restartCount": restarts},
+                {"name": "proxy", "ready": False, "restartCount": 2},
+            ]
+        },
+    }
+
+
+def _report_model_log(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; "
+            'TIER_B_SITE_TEMP_DIR="$TMPDIR"; tier_b_site_report_model_server_log',
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+
+
+def test_model_log_report_limits_reads_and_falls_back_only_on_failure(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    env["MODEL_PODS"] = json.dumps(
+        [
+            _model_pod("restarted", restarts=1),
+            _model_pod("not-ready", ready=False),
+            _model_pod("healthy"),
+            _model_pod("other-namespace", namespace="other", ready=False),
+            _model_pod("-invalid", ready=False),
+            {
+                "metadata": {"namespace": "model-serving", "name": "proxy-only"},
+                "status": {"containerStatuses": [{"name": "proxy", "ready": False}]},
+            },
+        ]
+    )
+    env["MODEL_LOGS"] = json.dumps(
+        {
+            "restarted": {"previous": "error previous", "current": "must not read"},
+            "not-ready": {"current": "error current"},
+        }
+    )
+
+    result = _report_model_log(env)
+
+    assert result.returncode == 0, result.stderr
+    assert "| Model server log of model-serving/restarted (masked) |" in result.stdout
+    assert "| Model server log of model-serving/not-ready (masked) |" in result.stdout
+    assert "| error previous |" in result.stdout
+    assert "| error current |" in result.stdout
+    assert "must not read" not in result.stdout
+    assert _kubectl_calls(env) == [
+        ["-n", "model-serving", "get", "pods", "-o", "json", "--request-timeout=60s"],
+        [
+            "-n",
+            "model-serving",
+            "logs",
+            "restarted",
+            "-c",
+            "vllm",
+            "--previous",
+            "--tail=2000",
+            "--request-timeout=60s",
+        ],
+        [
+            "-n",
+            "model-serving",
+            "logs",
+            "not-ready",
+            "-c",
+            "vllm",
+            "--previous",
+            "--tail=2000",
+            "--request-timeout=60s",
+        ],
+        [
+            "-n",
+            "model-serving",
+            "logs",
+            "not-ready",
+            "-c",
+            "vllm",
+            "--tail=2000",
+            "--request-timeout=60s",
+        ],
+    ]
+
+
+def test_model_log_report_prints_nothing_when_no_pod_qualifies(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    env["MODEL_PODS"] = json.dumps([_model_pod("healthy")])
+
+    result = _report_model_log(env)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert _kubectl_calls(env) == [
+        ["-n", "model-serving", "get", "pods", "-o", "json", "--request-timeout=60s"]
+    ]
+
+
+def test_diagnostics_reports_model_log_after_cluster_state(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    env["MODEL_PODS"] = json.dumps([_model_pod("reasoning", restarts=1)])
+    env["MODEL_LOGS"] = json.dumps({"reasoning": {"previous": "error worker stopped"}})
+
+    result = _run([RUN], env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert result.stdout.index("| Warning event (UTC) |") < result.stdout.index(
+        "| Model server log of model-serving/reasoning (masked) |"
+    )
+    calls = _kubectl_calls(env)
+    events = next(index for index, call in enumerate(calls) if call[:2] == ["get", "events"])
+    assert calls[events + 1 :] == [
+        ["-n", "model-serving", "get", "pods", "-o", "json", "--request-timeout=60s"],
+        [
+            "-n",
+            "model-serving",
+            "logs",
+            "reasoning",
+            "-c",
+            "vllm",
+            "--previous",
+            "--tail=2000",
+            "--request-timeout=60s",
+        ],
     ]
 
 

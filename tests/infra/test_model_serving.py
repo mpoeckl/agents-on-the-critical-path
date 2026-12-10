@@ -144,6 +144,8 @@ def test_gpu_overlay_keeps_cpu_workloads_and_uses_a_node_local_gpu_claim(
     )
     assert vllm["resources"]["limits"]["nvidia.com/gpu"] == 1
     assert vllm["command"] == cpu_vllm["command"]
+    # Kustomize retains the empty list from the GPU patch.
+    assert vllm["args"] == []
     assert not any(
         env["name"].startswith("VLLM_CPU_") or env["name"] == "OMP_NUM_THREADS"
         for env in vllm["env"]
@@ -327,11 +329,13 @@ def test_servers_are_offline_and_proxies_authorize_their_service(
         assert command[command.index("--generation-config") + 1] == "vllm"
         assert not any(argument.endswith("log-requests") for argument in command)
         if name == "model-reasoning":
+            assert server["args"] == ["--enforce-eager"]
             assert command[command.index("--dtype") + 1] == "bfloat16"
             assert command[command.index("--max-model-len") + 1] == "8192"
             assert "--enable-auto-tool-choice" in command
             assert command[command.index("--tool-call-parser") + 1] == "hermes"
         else:
+            assert "args" not in server
             assert command[command.index("--runner") + 1] == "pooling"
         environment = {entry["name"]: entry["value"] for entry in server["env"]}
         assert environment["HF_HUB_OFFLINE"] == "1"
