@@ -484,11 +484,17 @@ def moment(event):
 
 mode = sys.argv[1]
 if mode == "log":
+    # The first lines that report a failure, the first lines about the platform and memory, and
+    # the last lines, in log order.
     lines = [line for line in sys.stdin.read().splitlines() if line.strip()]
-    tail = list(range(max(0, len(lines) - 40), len(lines)))
-    earlier = [index for index in range(0, tail[0] if tail else 0)
-               if re.search(r"(?i)\b(error|warning|exception|traceback)\b", lines[index])]
-    for index in earlier[-15:] + tail:
+    start = max(0, len(lines) - 40)
+    failure = re.compile(r"(?i)(error|exception|traceback|died|killed|signal|illegal|"
+                         r"unsupported|not supported|out of memory)")
+    platform = re.compile(r"(?i)(warning|avx|amx|bf16|numa|cpu|memory)")
+    first = [index for index in range(start) if failure.search(lines[index])][:25]
+    first += [index for index in range(start)
+              if platform.search(lines[index]) and not failure.search(lines[index])][:15]
+    for index in sorted(set(first)) + list(range(start, len(lines))):
         print(clean(mask(lines[index]), 240))
     sys.exit(0)
 try:
@@ -591,7 +597,7 @@ tier_b_site_report_cluster_state() {
     cp_table "Warning event (UTC)" "Object" "Reason" "Count" "Message"
 }
 
-# Prints the masked error lines and last lines of the previous log of each model server container
+# Prints the masked failure, platform and last lines of the previous log of each model server container
 # in model-serving that restarted or is not ready. The model server pods mount only the model
 # weights and scratch volumes and no service account token, so the model server receives no
 # credentials; it is the only container whose log a command prints.
@@ -607,9 +613,9 @@ tier_b_site_report_model_server_log() {
   while IFS= read -r pod; do
     [[ "$pod" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || continue
     log="$(KUBECONFIG="$kubeconfig" kubectl -n model-serving logs "$pod" -c vllm --previous \
-      --tail=400 --request-timeout=60s 2>/dev/null ||
+      --tail=2000 --request-timeout=60s 2>/dev/null ||
       KUBECONFIG="$kubeconfig" kubectl -n model-serving logs "$pod" -c vllm \
-        --tail=400 --request-timeout=60s 2>/dev/null || true)"
+        --tail=2000 --request-timeout=60s 2>/dev/null || true)"
     tier_b_site_cluster_rows log <<<"$log" |
       cp_table "Model server log of model-serving/${pod} (masked)"
   done <<<"$pods"
