@@ -1007,6 +1007,17 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 pass
             elif args[:3] == ["vm", "run-command", "invoke"]:
                 script = args[args.index("--scripts") + 1]
+                if script.endswith("/scripts/build/read-summary.sh"):
+                    calls = [
+                        json.loads(line)
+                        for line in Path(os.environ["AZ_COMMAND_LOG"]).read_text().splitlines()
+                    ]
+                    index = sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) - 1
+                    responses = json.loads(os.environ["AZ_RELEASE_RESPONSES"])
+                    response = responses[min(index, len(responses) - 1)]
+                    print(response.get("output", ""))
+                    print(response.get("error", ""), file=sys.stderr)
+                    raise SystemExit(response.get("exit", 0))
                 if script.endswith("/scripts/build/tools.sh"):
                     stdout = "build-tools: ready"
                 else:
@@ -1084,6 +1095,185 @@ def _run_build_command(environment: dict[str, str]) -> subprocess.CompletedProce
         cwd=ROOT,
         timeout=30,
     )
+
+
+@pytest.fixture
+def release_read_environment(build_command_environment: dict[str, str]) -> dict[str, str]:
+    environment = build_command_environment
+    fake_bin = Path(environment["PATH"].split(os.pathsep)[0])
+    _write_executable(
+        fake_bin / "sleep",
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "with Path(os.environ['SLEEP_LOG']).open('a', encoding='utf-8') as log:\n"
+        "    log.write(' '.join(sys.argv[1:]) + '\\n')\n",
+    )
+    environment.update(
+        {
+            "SLEEP_LOG": str(fake_bin / "sleep.log"),
+            "CP_RELEASE_READ_PAUSE": "0",
+            "CP_RELEASE_READ_ATTEMPTS": "3",
+        }
+    )
+    return environment
+
+
+def _run_release_read(
+    environment: dict[str, str],
+    responses: list[dict[str, Any]],
+    deadline: int = 120,
+) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+    environment["AZ_RELEASE_RESPONSES"] = json.dumps(responses)
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603
+        [
+            bash,
+            "-c",
+            "source scripts/azure-ops.d/lib.sh; CP_DEADLINE=$((SECONDS + $1)); "
+            'cp_release_read "$2" site',
+            "release-read",
+            str(deadline),
+            VERSION,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=environment,
+        cwd=ROOT,
+        timeout=30,
+    )
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    return result, calls
+
+
+def _release_response(message: str, code: str = "ProvisioningState/succeeded") -> str:
+    return json.dumps({"value": [{"code": code, "message": message}]})
+
+
+def _count_calls(calls: list[list[str]], prefix: list[str]) -> int:
+    return sum(call[: len(prefix)] == prefix for call in calls)
+
+
+def test_release_read_retries_invalid_then_prints_summary_and_cleans_up(
+    release_read_environment: dict[str, str],
+) -> None:
+    summary = json.dumps({"version": VERSION}, separators=(",", ":"))
+    result, calls = _run_release_read(
+        release_read_environment,
+        [
+            {"output": _release_response("[stdout]\ninvalid\nextra\n[stderr]\n")},
+            {"output": _release_response(f"[stdout]\n{summary}\n\n[stderr]\n")},
+        ],
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == summary + "\n"
+    assert result.stderr == ""
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 2
+    assert _count_calls(calls, ["vm", "start"]) == 1
+    assert _count_calls(calls, ["vm", "deallocate"]) == 1
+
+
+def test_release_read_reports_only_final_invalid_response_shape(
+    release_read_environment: dict[str, str],
+) -> None:
+    marker = "untrusted-output-marker"
+    response = _release_response(
+        f"Enable succeeded: \n[stdout]\n{marker}\nsecond\n\n[stderr]\n{marker}\nthird\n"
+    )
+    result, calls = _run_release_read(release_read_environment, [{"output": response}])
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        "The build machine returned an invalid release summary.",
+        "Run command status: ProvisioningState/succeeded; output lines: 2; error output lines: 2.",
+        "Release summary read attempts: 3.",
+    ]
+    assert marker not in result.stdout + result.stderr
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+    assert _count_calls(calls, ["vm", "start"]) == 1
+    assert _count_calls(calls, ["vm", "deallocate"]) == 1
+
+
+def test_release_read_reports_failed_run_command_without_shape(
+    release_read_environment: dict[str, str],
+) -> None:
+    marker = "untrusted-error-marker"
+    result, calls = _run_release_read(
+        release_read_environment, [{"output": marker, "error": marker, "exit": 1}]
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        "The release summary could not be read on the build machine.",
+        "Release summary read attempts: 3.",
+    ]
+    assert marker not in result.stdout + result.stderr
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+
+
+def test_release_read_stops_before_pause_exceeds_deadline(
+    release_read_environment: dict[str, str],
+) -> None:
+    release_read_environment["CP_RELEASE_READ_PAUSE"] = "30"
+    result, calls = _run_release_read(
+        release_read_environment, [{"output": _release_response("[stdout]\n\n[stderr]\n")}], 10
+    )
+    assert result.returncode != 0
+    assert result.stderr.splitlines() == [
+        "The build machine returned an invalid release summary.",
+        "Run command status: ProvisioningState/succeeded; output lines: 0; error output lines: 0.",
+    ]
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert not Path(release_read_environment["SLEEP_LOG"]).exists()
+    assert _count_calls(calls, ["vm", "deallocate"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("attempts", "pause"),
+    [("0", "-1"), ("invalid", "invalid")],
+)
+def test_release_read_invalid_settings_fall_back_to_defaults(
+    release_read_environment: dict[str, str], attempts: str, pause: str
+) -> None:
+    release_read_environment["CP_RELEASE_READ_ATTEMPTS"] = attempts
+    release_read_environment["CP_RELEASE_READ_PAUSE"] = pause
+    result, calls = _run_release_read(
+        release_read_environment, [{"output": _release_response("[stdout]\n\n[stderr]\n")}]
+    )
+    assert result.returncode != 0
+    assert result.stderr.endswith("Release summary read attempts: 3.\n")
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+    assert Path(release_read_environment["SLEEP_LOG"]).read_text(encoding="utf-8").splitlines() == [
+        "30",
+        "30",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("response", "shape"),
+    [
+        ("not JSON", "The run command response is not JSON."),
+        ('{"value":[]}', "The run command response holds no status."),
+        ('{"value":{}}', "The run command response holds no status."),
+    ],
+)
+def test_release_read_reports_non_json_or_missing_status_shape(
+    release_read_environment: dict[str, str], response: str, shape: str
+) -> None:
+    release_read_environment["CP_RELEASE_READ_ATTEMPTS"] = "1"
+    result, calls = _run_release_read(release_read_environment, [{"output": response}])
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        "The build machine returned an invalid release summary.",
+        shape,
+    ]
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
 
 
 def test_build_release_command_starts_and_deallocates_only_deallocated_machine(

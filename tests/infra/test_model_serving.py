@@ -335,6 +335,8 @@ def test_servers_are_offline_and_proxies_authorize_their_service(
         assert not any(argument.endswith("log-requests") for argument in command)
         assert "--dtype" not in command
         if name == "model-reasoning":
+            assert server["resources"]["requests"]["memory"] == "12Gi"
+            assert server["resources"]["limits"]["memory"] == "12Gi"
             assert server["args"] == ["--enforce-eager", "--dtype", "float32"]
             assert command[command.index("--max-model-len") + 1] == "8192"
             assert "--enable-auto-tool-choice" in command

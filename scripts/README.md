@@ -28,8 +28,13 @@ its script prints, not by the state of the Run Command call.
 
 A build machine that has just started can fail the first read of a release summary,
 so a command repeats a failed or invalid read up to three times, 30 seconds apart,
-within its deadline. When every read fails, it prints only the Run Command status and
-the number of output and error lines, never the output itself.
+within its deadline. `CP_RELEASE_READ_ATTEMPTS` and `CP_RELEASE_READ_PAUSE` override
+these defaults; invalid values use the defaults. The attempt count must be positive,
+and the pause can be zero. A retry stops when the remaining deadline is no longer
+than the pause. On final failure the command prints the problem and, if a response
+was received, its shape: the Run Command status and the number of non-empty output
+and error lines, or whether the response is not JSON or holds no status. It never
+prints the output itself. After more than one attempt it also prints the attempt count.
 
 ## Azure operations command table
 
