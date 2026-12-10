@@ -48,8 +48,12 @@ if "get cronjob" in " ".join(args):
         }}}
     }))
 elif "get pods" in " ".join(args):
-    print("e2e-pod")
+    if os.environ.get("K3S_NO_POD") != "true":
+        print("e2e-pod")
 elif "logs" in " ".join(args):
+    if os.environ.get("K3S_LOGS_FAIL") == "true":
+        print("container starting secret-canary", file=sys.stderr)
+        raise SystemExit(1)
     print(os.environ.get("K3S_LOGS", ""))
 elif "create -f -" in " ".join(args):
     print(sys.stdin.read(), file=Path(os.environ["K3S_JOB"]).open("w"))
@@ -183,34 +187,59 @@ def test_node_runner_close_refuses_an_existing_cleanup_job(tmp_path: Path) -> No
     assert not calls.read_text().count("get cronjob")
 
 
-def test_node_runner_filters_status_logs_and_caps_content(
-    tmp_path: Path,
+@pytest.mark.parametrize("condition", ["missing-pod", "unreadable-log"])
+def test_node_runner_status_returns_no_lines_while_container_is_starting(
+    tmp_path: Path, condition: str
 ) -> None:
-    environment, _ = _fake_node(
+    environment, calls = _fake_node(tmp_path)
+    if condition == "missing-pod":
+        environment["K3S_NO_POD"] = "true"
+    else:
+        environment["K3S_LOGS_FAIL"] = "true"
+
+    result = _run(environment, "status", RUN)
+
+    assert result.returncode == 0
+    assert result.stdout == ""
+    assert result.stderr == ""
+    commands = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert any("get pods" in " ".join(command) for command in commands)
+    assert any("logs" in command for command in commands) == (condition == "unreadable-log")
+
+
+def test_node_runner_filters_status_logs_and_caps_content(tmp_path: Path) -> None:
+    expected = {
+        "run": RUN,
+        "step": "handed-off",
+        "outcome": "passed",
+        "decisionId": DECISION,
+        "handoffId": HANDOFF,
+    }
+    environment, calls = _fake_node(
         tmp_path,
         "\n".join(
             [
-                json.dumps(
-                    {
-                        "run": RUN,
-                        "step": "handed-off",
-                        "outcome": "passed",
-                        "decisionId": DECISION,
-                        "handoffId": HANDOFF,
-                    }
-                ),
+                json.dumps(expected),
                 '{"run":"wrong","step":"ledger","outcome":"passed"}',
                 json.dumps({"run": RUN, "step": "ledger", "outcome": "passed", "token": "secret"}),
+                json.dumps({"run": RUN, "step": "ledger", "outcome": "passed", "code": "x" * 4096}),
                 "not json",
             ]
         ),
     )
     result = _run(environment, "status", RUN)
     assert result.returncode == 0
-    lines = result.stdout.splitlines()
-    assert len(lines) == 1
-    assert json.loads(lines[0])["handoffId"] == HANDOFF
+    assert [json.loads(line) for line in result.stdout.splitlines()] == [expected]
+    assert result.stderr == ""
     assert "secret" not in result.stdout
+    commands = [json.loads(line) for line in calls.read_text().splitlines()]
+    assert any(
+        "logs" in command
+        and "-c" in command
+        and "e2e" in command
+        and "--limit-bytes=4096" in command
+        for command in commands
+    )
 
 
 def test_node_runner_refuses_bad_arguments_before_kubectl(tmp_path: Path) -> None:

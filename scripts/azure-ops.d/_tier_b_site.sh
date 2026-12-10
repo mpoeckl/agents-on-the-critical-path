@@ -816,7 +816,7 @@ tier_b_site_report_workspace_capping() {
     --query properties.workspaceCapping -o json --only-show-errors 2>/dev/null)" || capping=""
   row="$(jq -r '
     def clean: tostring | gsub("[^A-Za-z0-9 .:+-]"; " ") | .[0:40];
-    select(type == "object")
+    select(type == "object" and length > 0)
     | [(.dailyQuotaGb // "-" | clean), (.dataIngestionStatus // "-" | clean),
        (.quotaNextResetTime // "-" | clean)] | @tsv
   ' <<<"$capping" 2>/dev/null)" || row=""

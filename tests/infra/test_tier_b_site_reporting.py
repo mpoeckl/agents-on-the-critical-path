@@ -467,3 +467,257 @@ def test_workspace_report_handles_empty_or_unavailable(case: str) -> None:
         ]
     else:
         assert result.stdout == "Workspace records: unavailable\n"
+
+
+def test_workspace_capping_reports_sanitised_cap_and_billable_volume(tmp_path: Path) -> None:
+    workspace_id = "/subscriptions/test/resourceGroups/platform/providers/workspaces/example"
+    response = {
+        "tables": [
+            {
+                "rows": [
+                    ["ContainerLogV2", "12.5 MB"],
+                    ["Kube_Events", "0 MB"],
+                    ["bad|type", "1 MB"],
+                    ["KubeEvents", "1 MB|injected"],
+                    ["KubeEvents"],
+                    ["KubeEvents", "1 MB", "extra"],
+                ]
+            }
+        ]
+    }
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        cp_stack_output() {{ printf '%s\\n' "$WORKSPACE_ID_JSON"; }}
+        az() {{ printf '%s\\n' "$@" >"$AZ_ARGS"; printf '%s\\n' "$CAP"; }}
+        tier_b_site_workspace_query() {{
+          printf '%s' "$1" >"$QUERY_FILE"
+          printf '%s\\n' "$RESPONSE"
+        }}
+        tier_b_site_report_workspace_capping
+        """,
+        env={
+            "RG_PLATFORM": "platform",
+            "WORKSPACE_ID_JSON": json.dumps(workspace_id),
+            "AZ_ARGS": str(tmp_path / "cap-args"),
+            "QUERY_FILE": str(tmp_path / "billable-query"),
+            "CAP": json.dumps(
+                {
+                    "dailyQuotaGb": 1.5,
+                    "dataIngestionStatus": "Approaching|limit",
+                    "quotaNextResetTime": "2026-12-11T00:00:00Z",
+                }
+            ),
+            "RESPONSE": json.dumps(response),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "| Workspace daily cap (GB) | Ingestion status | Next reset (UTC) |",
+        "| --- | --- | --- |",
+        "| 1.5 | Approaching limit | 2026-12-11T00:00:00Z |",
+        "| Billable data type, last 24 hours | Volume |",
+        "| --- | --- |",
+        "| ContainerLogV2 | 12.5 MB |",
+        "| Kube_Events | 0 MB |",
+    ]
+    assert (tmp_path / "cap-args").read_text().splitlines() == [
+        "resource",
+        "show",
+        "--ids",
+        workspace_id,
+        "--api-version",
+        "2025-07-01",
+        "--query",
+        "properties.workspaceCapping",
+        "-o",
+        "json",
+        "--only-show-errors",
+    ]
+    query = (tmp_path / "billable-query").read_text()
+    assert "Usage" in query
+    assert "ago(24h)" in query
+    assert "IsBillable == true" in query
+    assert "sum(Quantity)" in query
+    assert "by DataType" in query
+    assert "top 10 by MB desc" in query
+    assert workspace_id not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("cap", ["error", "not-json", "null", "{}"])
+def test_workspace_capping_continues_to_billable_query_when_cap_unavailable(cap: str) -> None:
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        cp_stack_output() {{ echo '"/subscriptions/test/workspaces/example"'; }}
+        az() {{ [ "$CAP" != error ] || return 1; printf '%s\\n' "$CAP"; }}
+        tier_b_site_workspace_query() {{ echo '{{"tables":[{{"rows":[]}}]}}'; }}
+        tier_b_site_report_workspace_capping
+        """,
+        env={"RG_PLATFORM": "platform", "CAP": cap},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Workspace daily cap: unavailable",
+        "| Billable data type, last 24 hours | Volume |",
+        "| --- | --- |",
+        "| none |  |",
+    ]
+
+
+def test_workspace_capping_limits_fields_to_forty_characters() -> None:
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        cp_stack_output() {{ echo '"/subscriptions/test/workspaces/example"'; }}
+        az() {{ printf '%s\\n' "$CAP"; }}
+        tier_b_site_workspace_query() {{ echo '{{"tables":[{{"rows":[]}}]}}'; }}
+        tier_b_site_report_workspace_capping
+        """,
+        env={
+            "RG_PLATFORM": "platform",
+            "CAP": json.dumps(
+                {
+                    "dailyQuotaGb": "1" * 45,
+                    "dataIngestionStatus": "A" * 45,
+                    "quotaNextResetTime": "2" * 45,
+                }
+            ),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[2] == f"| {'1' * 40} | {'A' * 40} | {'2' * 40} |"
+
+
+def test_workspace_capping_handles_billable_query_failure() -> None:
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        cp_stack_output() {{ echo '"/subscriptions/test/workspaces/example"'; }}
+        az() {{ echo '{{"dailyQuotaGb":2}}'; }}
+        tier_b_site_workspace_query() {{ return 1; }}
+        tier_b_site_report_workspace_capping
+        """,
+        env={"RG_PLATFORM": "platform"},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "| Workspace daily cap (GB) | Ingestion status | Next reset (UTC) |",
+        "| --- | --- | --- |",
+        "| 2 | - | - |",
+        "Workspace billable volume: unavailable",
+    ]
+
+
+def test_workspace_capping_rejects_invalid_id_before_accessing_azure(tmp_path: Path) -> None:
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        cp_stack_output() {{ echo '"/subscriptions/test/invalid;command"'; }}
+        az() {{ touch "$ACCESSED"; }}
+        tier_b_site_workspace_query() {{ touch "$ACCESSED"; }}
+        tier_b_site_report_workspace_capping
+        """,
+        env={"RG_PLATFORM": "platform", "ACCESSED": str(tmp_path / "accessed")},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Workspace daily cap: unavailable\n"
+    assert not (tmp_path / "accessed").exists()
+
+
+def test_workspace_hourly_report_filters_rows_and_scopes_query_to_cluster(tmp_path: Path) -> None:
+    cluster = "/subscriptions/test/resourceGroups/site/providers/cluster"
+    rows = [
+        ["2026-12-10 05:00", "12 records, newest 05:59"],
+        ["2026-12-10 06:00", "0 records, newest 06:00"],
+        ["bad time", "1 records, newest 05:30"],
+        ["2026-12-10 05:00", "1 records, newest 05:30|injected"],
+        ["2026-12-10 05:00"],
+        ["2026-12-10 05:00", "1 records, newest 05:30", "extra"],
+    ]
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        az() {{ printf '%s\\n' "$CLUSTER_ID"; }}
+        tier_b_site_workspace_query() {{
+          case "$1" in
+            *'bin(TimeGenerated, 1h)'*)
+              printf '%s' "$1" >"$QUERY_FILE"
+              printf '%s\\n' "$HOURLY_RESPONSE"
+              ;;
+            *) echo '{{"tables":[{{"rows":[]}}]}}' ;;
+          esac
+        }}
+        tier_b_site_report_workspace
+        """,
+        env={
+            "TIER_B_SITE_CLUSTER": "cluster",
+            "RG_SITE": "site",
+            "CLUSTER_ID": cluster,
+            "QUERY_FILE": str(tmp_path / "hourly-query"),
+            "HOURLY_RESPONSE": json.dumps({"tables": [{"rows": rows}]}),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "| Workspace, last two hours | Table | Records |",
+        "| --- | --- | --- |",
+        "| none |  |  |",
+        "| Hour (UTC), this cluster, last day | Records |",
+        "| --- | --- |",
+        "| 2026-12-10 05:00 | 12 records, newest 05:59 |",
+        "| 2026-12-10 06:00 | 0 records, newest 06:00 |",
+    ]
+    query = (tmp_path / "hourly-query").read_text()
+    assert f"tolower('{cluster}')" in query
+    assert "tolower(_ResourceId) == cluster" in query
+    assert "ago(24h)" in query
+    assert "bin(TimeGenerated, 1h)" in query
+    assert "order by Hour asc" in query
+    for table in (
+        "KubePodInventory",
+        "KubeNodeInventory",
+        "KubeEvents",
+        "InsightsMetrics",
+        "ContainerLogV2",
+    ):
+        assert table in query
+    assert cluster not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("hourly_result", ["empty", "failure"])
+def test_workspace_hourly_report_handles_no_rows_or_query_failure(hourly_result: str) -> None:
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        az() {{ echo "/subscriptions/test/cluster"; }}
+        tier_b_site_workspace_query() {{
+          case "$1" in
+            *'bin(TimeGenerated, 1h)'*)
+              [ "$HOURLY_RESULT" != failure ] || return 1
+              ;;
+          esac
+          echo '{{"tables":[{{"rows":[]}}]}}'
+        }}
+        tier_b_site_report_workspace
+        """,
+        env={
+            "TIER_B_SITE_CLUSTER": "cluster",
+            "RG_SITE": "site",
+            "HOURLY_RESULT": hourly_result,
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    if hourly_result == "empty":
+        assert result.stdout.endswith(
+            "| Hour (UTC), this cluster, last day | Records |\n| --- | --- |\n| none |  |\n"
+        )
+    else:
+        assert result.stdout.endswith("Workspace records per hour: unavailable\n")
