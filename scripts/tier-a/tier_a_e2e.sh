@@ -246,8 +246,12 @@ if [ "$action" = status ] && [ "$#" -eq 2 ]; then
       -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true
   )"
   [ -n "$pod" ] || exit 0
-  cp_kubectl -n tier-a-tests logs "$pod" -c e2e --limit-bytes=4096 2>/dev/null |
-    filter_result_lines "$run"
+  # The log of a container that is still starting cannot be read yet; the status then holds no
+  # result lines, as when the pod does not exist yet.
+  logs="$(cp_kubectl -n tier-a-tests logs "$pod" -c e2e --limit-bytes=4096 2>/dev/null)" ||
+    logs=""
+  [ -n "$logs" ] || exit 0
+  printf '%s\n' "$logs" | filter_result_lines "$run"
   exit 0
 fi
 
