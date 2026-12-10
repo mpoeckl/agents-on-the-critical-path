@@ -414,7 +414,16 @@ function Set-SqlCertificate([object]$Instance) {
         -or $certificate.PublicKey.Key.KeySize -ne 2048) {
         throw [System.Security.Cryptography.CryptographicException]::new()
     }
-    $eku = @($certificate.EnhancedKeyUsageList | ForEach-Object { $_.ObjectId.Value })
+    # The usages come from the certificate extension itself; the EnhancedKeyUsageList property
+    # that PowerShell adds holds the identifiers as strings.
+    $ekuExtension = $certificate.Extensions |
+        Where-Object { $_.Oid.Value -eq '2.5.29.37' } |
+        Select-Object -First 1
+    $eku = @()
+    if ($ekuExtension) {
+        $eku = @([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new(
+            $ekuExtension, $ekuExtension.Critical).EnhancedKeyUsages | ForEach-Object { $_.Value })
+    }
     $keyUsage = $certificate.Extensions |
         Where-Object { $_.Oid.Value -eq '2.5.29.15' } |
         Select-Object -First 1
@@ -436,7 +445,7 @@ function Set-SqlCertificate([object]$Instance) {
     $key = $certificate.PrivateKey
     if (-not ($key -is [System.Security.Cryptography.RSACryptoServiceProvider]) `
         -or $key.CspKeyContainerInfo.KeyNumber -ne
-        [System.Security.Cryptography.CspKeyContainerInfo+KeyNumber]::Exchange) {
+        [System.Security.Cryptography.KeyNumber]::Exchange) {
         throw [System.Security.Cryptography.CryptographicException]::new()
     }
     $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
@@ -477,8 +486,13 @@ function Set-SqlCertificate([object]$Instance) {
         Set-ItemProperty -LiteralPath $tls -Name ForceEncryption -Value 1
         $changed = $true
     }
+    # Earlier server certificates of this host from the same CA are replaced; the issued
+    # certificates have an empty subject, so the subject alone would match unrelated ones.
     foreach ($old in Get-ChildItem 'Cert:\LocalMachine\My' |
-        Where-Object { $_.Subject -eq $certificate.Subject -and $_.Thumbprint -ne $certificate.Thumbprint }) {
+        Where-Object {
+            $_.Thumbprint -ne $certificate.Thumbprint -and $_.Issuer -eq $certificate.Issuer -and
+            @($_.DnsNameList | ForEach-Object { $_.Unicode }) -contains $HostName
+        }) {
         Remove-Item -LiteralPath $old.PSPath -DeleteKey
         $changed = $true
     }
