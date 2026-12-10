@@ -65,7 +65,7 @@ The operations run from issue comments. In the fork, open an issue titled `Azure
 
 `/azure tier-a-run <version>` replaces step 6 and the Tier A verification: it deploys a site, runs the Tier A test job and removes the site in one job (deadline 110 minutes).
 
-The site and the cloud zone run the same release. A release that changes service code is deployed with `/azure cloud-zone-up` as well as `/azure site-up`; the flow checks refuse to start when the images of the cloud workers differ from the release of the site ([infrastructure guide](../infra/README.md#test-session)).
+The release version is optional for `/azure cloud-zone-up` and `/azure site-up`. This guide passes it explicitly so that the cloud zone and the site run the same signed release. A release that changes service code is deployed with `/azure cloud-zone-up` as well as `/azure site-up`; the flow checks refuse to start when the images of the cloud workers differ from the release of the site ([infrastructure guide](../infra/README.md#test-session)).
 
 ### Optional Tier B
 

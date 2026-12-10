@@ -223,15 +223,17 @@ The reference implementation does not test the following. Each entry is a gap in
 
 | Not tested | State |
 | --- | --- |
-| GPU node pools and GPU virtual machines | The `gpu` profile is validated by what-if only. The test subscription had no GPU quota in any region checked on 10 December 2026: `swedencentral`, `westeurope`, `northeurope`, `germanywestcentral`, `francecentral` and `uksouth`. Serving the target models on GPUs is open |
-| The availability group of SQL Server in the `fidelity` profile | A single SQL Server instance passed in Tier B; the availability group across instances is open |
-| The load balancer address of the local zone ingress | The storage class of AKS on Azure Local passed in Tier B; the tests do not verify the address of the load balancer class |
-| Azure Local updates of a running site | Open; Tier B per release and Tier C |
-| The Azure Policy extension on Azure Local | The extension service refused every version tried for the nested AKS on Azure Local cluster, a recorded gap. Tier B omits the extension and relies on the admission policies of the platform source, which verify the signature and registry of every unit image |
+| GPU node pools and GPU virtual machines | Not tested because no GPU capacity was available. The GPU quota of the test subscription was zero in every region checked on 10 December 2026: `swedencentral`, `westeurope`, `northeurope`, `germanywestcentral`, `francecentral` and `uksouth`. The `gpu` profile is validated by what-if only. Serving the target models on GPUs remains a Tier C assumption in the [assumptions register](12-test-environment.md#assumptions-register) |
+| SQL Server availability group of the `fidelity` profile | Documented as production guidance and tested as a single instance only. The guidance is to use two SQL Server instances, a Windows Server failover cluster with a witness, an availability group listener, connection strings with `MultiSubnetFailover=True`, and the ledger database in the availability group ([local data platform](13-deployment-and-operations.md#135-resilience-and-recovery)). The availability group remains open in the [assumptions register](12-test-environment.md#assumptions-register) |
+| Azure Local platform updates of a running site | Documented as production guidance and not tested. Adopters validate updates on real hardware in a pre-production instance ([deployment and operations](13-deployment-and-operations.md#132-infrastructure-as-code)). The assumption remains open in the [assumptions register](12-test-environment.md#assumptions-register) |
+| Load balancer address of the local zone ingress | A Tier B check of the ingress address is recorded in the [assumptions register](12-test-environment.md#assumptions-register) |
+| Azure Policy extension on Azure Local | Microsoft documents the extension as validated on AKS on Azure Local. Pinned versions were refused for the nested cluster of Tier B; the outcome of an installation on the stable release train is recorded in the [assumptions register](12-test-environment.md#assumptions-register). Tier B relies on the admission policies of the platform source, which verify the signature and registry of every unit image |
+| Kubernetes version upgrade of an Azure Local cluster | Not tested unless the [assumptions register](12-test-environment.md#assumptions-register) records a result |
+| Arc gateway, Foundry Local on GPUs and disconnected operation | Remain Tier C, as recorded in the [assumptions register](12-test-environment.md#assumptions-register) |
 | Agent output quality on the test sites | The small CPU model verifies the model contract, and the flows run through the rules-only fallback. The agent runs on `hello-v1` show that the evaluation works, not that a model is fit for a use case |
 | The certificate credential of the boundary gateway | The test environment uses the certificate credential only where it can register the gateway's application and otherwise the workload identity of the gateway ([section 12.5](12-test-environment.md#125-tier-a-design)), so the certificate path is not proven on every test site |
 
-Disconnected and semi-connected operation, HSM integration and ExpressRoute are likewise open in the register and need Tier C.
+HSM integration and ExpressRoute remain Tier C, as recorded in the assumptions register.
 
 ## 15.8 Milestones
 
