@@ -18,6 +18,18 @@ from critical_path.core.configuration import load_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = "r1a2b3c"
+# Supported keywords: https://learn.microsoft.com/dotnet/api/system.data.sqlclient.sqlconnectionstringbuilder
+SQL_CONNECTION_KEYWORDS = {
+    "Data Source",
+    "Initial Catalog",
+    "User ID",
+    "Password",
+    "Application Name",
+    "Connect Timeout",
+    "Pooling",
+    "Encrypt",
+    "TrustServerCertificate",
+}
 RELEASE_SUMMARY = {
     "platformRepository": "registry.azurecr.io/platform",
     "releaseRepository": "registry.azurecr.io/releases",
@@ -707,6 +719,12 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert "Start-SqlDependents $dependentServices" in source
     assert "Exception.Number -eq 18456" in source
     assert "$builder['Pooling'] = $false" in source
+    assert not re.search(r"\$builder\.\w+\s*=", source, re.IGNORECASE)
+    for function in ("New-SqlConnection", "Test-SqlServer"):
+        body = source.split(f"function {function}", 1)[1].split("\nfunction ", 1)[0]
+        keywords = re.findall(r"\$builder\['([^']+)'\]\s*=", body)
+        assert len(keywords) == len(SQL_CONNECTION_KEYWORDS)
+        assert set(keywords) == SQL_CONNECTION_KEYWORDS
     assert "Pooling=False" in source
     assert "Get-NetFirewallPortFilter -Protocol TCP" in source
     assert "Where-Object { @($_.LocalPort) -contains '1433' }" in source
@@ -837,6 +855,88 @@ foreach ($action in $actions) {
         *lines,
         "SQL configuration run command: state=Succeeded code=0",
     ]
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell is unavailable")
+def test_sql_connection_builder_keywords_and_values_with_powershell() -> None:
+    result = subprocess.run(
+        [
+            "pwsh",
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            """
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$provider = $null
+foreach ($candidate in @('System.Data.SqlClient', 'Microsoft.Data.SqlClient')) {
+    try {
+        Add-Type -AssemblyName $candidate
+        $null = New-Object "$candidate.SqlConnectionStringBuilder"
+        $provider = $candidate
+        break
+    }
+    catch {}
+}
+if (-not $provider) { Write-Output 'SQL_CLIENT_UNAVAILABLE'; exit 0 }
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+    $env:SQL_SCRIPT_PATH, [ref]$tokens, [ref]$errors)
+if ($errors.Count -gt 0) { exit 1 }
+$function = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'New-SqlConnection'
+}, $false)
+$definition = $function.Extent.Text.Replace('System.Data.SqlClient', $provider)
+. ([scriptblock]::Create($definition))
+$SqlAdminPassword = 'FAKE_SQL_BUILDER_PASSWORD'
+$results = foreach ($encrypt in @($true, $false)) {
+    $connection = New-SqlConnection 'sql.invalid' $encrypt (-not $encrypt)
+    try {
+        $builder = New-Object "$provider.SqlConnectionStringBuilder" $connection.ConnectionString
+        $values = @{}
+        foreach ($keyword in ($env:SQL_KEYWORDS | ConvertFrom-Json)) {
+            if (-not $builder.ShouldSerialize($keyword)) { exit 1 }
+            $values[$keyword] = $builder[$keyword]
+        }
+        @{ provider = $provider; values = $values; state = [string]$connection.State }
+    }
+    finally { $connection.Dispose() }
+}
+ConvertTo-Json -InputObject @($results) -Depth 3 -Compress
+""",
+        ],
+        env=os.environ
+        | {
+            "SQL_SCRIPT_PATH": str(ROOT / "infra/tier-b/sql/configure-sql.ps1"),
+            "SQL_KEYWORDS": json.dumps(sorted(SQL_CONNECTION_KEYWORDS)),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    if result.stdout.strip() == "SQL_CLIENT_UNAVAILABLE":
+        pytest.skip("PowerShell cannot load System.Data.SqlClient or Microsoft.Data.SqlClient")
+    results = json.loads(result.stdout)
+    assert len(results) == 2
+    for row, encrypt in zip(results, (True, False), strict=True):
+        assert row["provider"] in ("System.Data.SqlClient", "Microsoft.Data.SqlClient")
+        assert row["state"] == "Closed"
+        assert row["values"] == {
+            "Data Source": "sql.invalid",
+            "Initial Catalog": "master",
+            "User ID": "cpadmin",
+            "Password": "FAKE_SQL_BUILDER_PASSWORD",
+            "Application Name": "CP_SQL_CONFIG_BOOTSTRAP",
+            "Connect Timeout": 10,
+            "Pooling": False,
+            "Encrypt": encrypt,
+            "TrustServerCertificate": not encrypt,
+        }
 
 
 def test_tier_b_site_up_requires_a_succeeded_host_stack(tmp_path: Path) -> None:
