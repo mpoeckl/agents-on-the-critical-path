@@ -4,5 +4,6 @@ resources:
   - ../../azure-local/policies
   - model-serving.yaml
   - local-data.yaml
+  - ingress-probe.yaml
 components:
   - ../../../components/tier-a-tests/policies
