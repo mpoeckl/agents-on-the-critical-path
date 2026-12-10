@@ -167,6 +167,10 @@ spec:
         - --enable-auto-tool-choice
         - --tool-call-parser
         - hermes
+        # The CPU server runs without torch.compile; see deploy/README.md. The GPU variant
+        # clears the argument.
+        args:
+        - --enforce-eager
         env:
         - name: HF_HUB_OFFLINE
           value: "1"
