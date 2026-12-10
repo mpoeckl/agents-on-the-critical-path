@@ -441,7 +441,26 @@ def test_policy_assignment_and_container_insights_collection(
         "[parameters('excludedNamespaces')]"
     )
 
-    rule = _one_resource(resources, "Microsoft.Insights/dataCollectionRules", "container-insights")
+    rule = next(
+        resource
+        for resource in resources
+        if resource["type"] == "Microsoft.Insights/dataCollectionRules"
+    )
+    rule_name_expression = (
+        "[format('container-insights-{0}', last(split(parameters('clusterResourceId'), '/')))]"
+    )
+    assert rule["name"] == rule_name_expression
+    cluster_ids = [
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Kubernetes/"
+        "connectedClusters/cluster-a",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Kubernetes/"
+        "connectedClusters/cluster-b",
+    ]
+    rule_names = [
+        f"container-insights-{cluster_id.rsplit('/', 1)[-1]}" for cluster_id in cluster_ids
+    ]
+    assert all(name.startswith("container-insights-") for name in rule_names)
+    assert len(set(rule_names)) == 2
     extension_settings = rule["properties"]["dataSources"]["extensions"][0]
     assert extension_settings["extensionName"] == "ContainerInsights"
     settings = extension_settings["extensionSettings"]["dataCollectionSettings"]
@@ -461,10 +480,13 @@ def test_policy_assignment_and_container_insights_collection(
     assert "variables('containerLogStreams')" in streams
     assert "variables('inventoryStreams')" in streams
 
-    _one_resource(
+    association = _one_resource(
         resources,
         "Microsoft.Insights/dataCollectionRuleAssociations",
         "ContainerInsightsExtension",
+    )
+    assert association["properties"]["dataCollectionRuleId"] == (
+        f"[resourceId('Microsoft.Insights/dataCollectionRules', {rule_name_expression[1:-1]})]"
     )
     configuration_endpoint = _one_resource(
         resources,
@@ -573,10 +595,13 @@ def test_outputs_contain_names_only_and_site_variables_match_example(
     assert "fail(" in template["variables"]["checkedSite"]
 
     monitoring_template = _build_json(bicep, LOCAL_ZONE / "modules/monitoring.bicep")
-    monitoring = _one_resource(
-        _resources(monitoring_template),
-        "Microsoft.Insights/dataCollectionRules",
-        "container-insights",
+    monitoring = next(
+        resource
+        for resource in _resources(monitoring_template)
+        if resource["type"] == "Microsoft.Insights/dataCollectionRules"
+    )
+    assert monitoring["name"] == (
+        "[format('container-insights-{0}', last(split(parameters('clusterResourceId'), '/')))]"
     )
     filter_expression = _build_json(bicep, LOCAL_ZONE / "main.bicep")["resources"]["monitoring"][
         "properties"

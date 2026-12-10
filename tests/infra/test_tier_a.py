@@ -439,7 +439,8 @@ def tier_command_environment(tmp_path: Path) -> dict[str, str]:
                         "name": "ContainerInsightsExtension",
                         "properties": {"dataCollectionRuleId": (
                             "/subscriptions/sub/resourceGroups/rg-site/providers/"
-                            "Microsoft.Insights/dataCollectionRules/container-insights")},
+                            "Microsoft.Insights/dataCollectionRules/"
+                            "container-insights-arc-cp-r1a2b3c")},
                     }]}))
             elif args[:2] == ["rest", "--method"]:
                 body_path = Path(args[args.index("--body") + 1].removeprefix("@"))
@@ -649,7 +650,10 @@ def test_tier_a_test_reports_state_when_result_logs_do_not_arrive(
     assert "| extension | azuremonitor-containers | Succeeded, 3.9.1 |" in result.stdout
     assert "| extension settings | keys | amalogs.useAADAuth |" in result.stdout
     assert "| extension status | Healthy | Information |" in result.stdout
-    assert "| association | ContainerInsightsExtension | container-insights |" in result.stdout
+    assert (
+        "| association | ContainerInsightsExtension | container-insights-arc-cp-r1a2b3c |"
+        in result.stdout
+    )
     assert "message-canary" not in result.stdout
     assert "Node states:\nnode lines" in result.stdout
     assert "Node monitoring:\nnode lines" in result.stdout

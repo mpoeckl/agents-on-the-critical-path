@@ -165,7 +165,8 @@ def test_reports_the_monitoring_extension_without_values_or_messages(tmp_path: P
                     "properties": {
                         "dataCollectionRuleId": (
                             "/subscriptions/sub/resourceGroups/rg/providers/"
-                            "Microsoft.Insights/dataCollectionRules/container-insights"
+                            "Microsoft.Insights/dataCollectionRules/"
+                            "container-insights-arc-cp-r0b1a2e"
                         )
                     },
                 }
@@ -178,7 +179,9 @@ def test_reports_the_monitoring_extension_without_values_or_messages(tmp_path: P
     keys = "amalogs.useAADAuth logAnalyticsWorkspaceResourceID"
     assert f"| extension settings | keys | {keys} |" in output
     assert "| extension status | InstallationFailed | Error |" in output
-    assert "| association | ContainerInsightsExtension | container-insights |" in output
+    assert (
+        "| association | ContainerInsightsExtension | container-insights-arc-cp-r0b1a2e |" in output
+    )
     assert "secret-canary" not in output
     assert "value-canary" not in output
     arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
