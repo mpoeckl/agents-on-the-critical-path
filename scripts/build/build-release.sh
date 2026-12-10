@@ -81,12 +81,53 @@ source_repository() {
   [ "$(git -C "$repository" rev-parse HEAD)" = "$commit" ] || return 1
 }
 
+# Prints how the registry's login server resolves on this machine (private, public or none) and
+# whether it answers HTTPS, without addresses, so that a failed login can be told apart as a
+# name resolution, private endpoint or registry fault.
+registry_path_state() {
+  local addresses address state=none
+  addresses="$(timeout 5 getent ahostsv4 "$registry" 2>/dev/null | awk '{ print $1 }' |
+    sort -u)" || addresses=""
+  while IFS= read -r address; do
+    [ -n "$address" ] || continue
+    case "$address" in
+      10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*)
+        [ "$state" = public ] || state=private
+        ;;
+      *) state=public ;;
+    esac
+  done <<<"$addresses"
+  printf 'registry login server resolves: %s\n' "$state"
+  if curl --silent --output /dev/null --connect-timeout 10 --max-time 15 --proto '=https' \
+    "https://$registry/v2/" 2>/dev/null; then
+    printf 'registry login server answers HTTPS: yes\n'
+  else
+    printf 'registry login server answers HTTPS: no\n'
+  fi
+}
+
+# Builds and summary reads were refused the registry login for some minutes while a rerun
+# passed, so the login is repeated up to CP_REGISTRY_LOGIN_ATTEMPTS (default 5) times,
+# CP_REGISTRY_LOGIN_PAUSE (default 20) seconds apart. A final failure prints the state of the
+# path to the registry and the number of attempts.
 login_registry() {
   az login --identity --client-id "$client_id" --allow-no-subscriptions --output none || return 1
-  local token
-  token="$(az acr login --name "${registry%%.*}" --expose-token --query accessToken \
-    --output tsv --only-show-errors)" || return 1
-  [ -n "$token" ] || return 1
+  local token="" attempt=1
+  local attempts="${CP_REGISTRY_LOGIN_ATTEMPTS:-5}" pause="${CP_REGISTRY_LOGIN_PAUSE:-20}"
+  [[ "$attempts" =~ ^[1-9][0-9]?$ ]] || attempts=5
+  [[ "$pause" =~ ^[0-9]{1,3}$ ]] || pause=20
+  while :; do
+    token="$(az acr login --name "${registry%%.*}" --expose-token --query accessToken \
+      --output tsv --only-show-errors)" || token=""
+    [ -z "$token" ] || break
+    if (( attempt >= attempts )); then
+      registry_path_state
+      printf 'registry login attempts: %s\n' "$attempt"
+      return 1
+    fi
+    attempt=$((attempt + 1))
+    sleep "$pause"
+  done
   printf '%s' "$token" | docker login "$registry" --username 00000000-0000-0000-0000-000000000000 \
     --password-stdin >/dev/null || return 1
   printf '%s' "$token" | oras login "$registry" \
