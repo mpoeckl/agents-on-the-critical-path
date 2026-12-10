@@ -51,20 +51,8 @@ policy_pods_gone() {
   ' >/dev/null 2>&1
 }
 
-policy_extension_absent() {
-  local extensions
-  extensions="$(az k8s-extension list --cluster-name "$TIER_B_SITE_CLUSTER" \
-    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
-    --only-show-errors 2>/dev/null)" || return 1
-  jq -e 'type == "array" and all(.[]; (.name | ascii_downcase) != "azurepolicy")' \
-    <<<"$extensions" >/dev/null 2>&1
-}
-
 policy_delete_extension() {
-  az k8s-extension delete --cluster-name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
-    --cluster-type connectedClusters --name azurepolicy --yes --no-wait \
-    --only-show-errors >/dev/null 2>&1 || return 1
-  cp_wait "policy extension removal" 300 policy_extension_absent &&
+  tier_b_site_delete_policy_extension &&
     cp_wait "policy extension pod removal" 300 policy_pods_gone || return 1
   echo "policy-extension removed"
 }
@@ -170,7 +158,7 @@ main() {
   chmod 700 "$TIER_B_SITE_TEMP_DIR"
   tier_b_site_connect_cluster || return 1
   if ! extension="$(policy_extension_show)"; then
-    policy_extension_absent || {
+    tier_b_site_policy_extension_absent || {
       echo "The policy extension state could not be read."
       return 1
     }
@@ -189,7 +177,13 @@ main() {
       --release-train stable --auto-upgrade-minor-version true --no-wait \
       --only-show-errors -o none >/dev/null 2>&1; then
       echo "Policy extension creation failed."
-      policy_extension_absent || policy_delete_extension || true
+      state=0
+      tier_b_site_policy_extension_absent || state=$?
+      if [ "$state" -eq 1 ]; then
+        policy_delete_extension || echo "Policy extension removal is incomplete."
+      elif [ "$state" -eq 2 ]; then
+        echo "The policy extension state could not be read."
+      fi
       return 1
     fi
   fi
