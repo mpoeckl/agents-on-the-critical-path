@@ -611,13 +611,17 @@ site_report_failure() {
 }
 
 # Prints the stack and connection state, the compliance of every Flux configuration, the first
-# boot lines and, for a connected cluster, the node diagnostics of a site run.
+# boot lines and node diagnostics of a site run. Without a connection, reads only the
+# fixed first-boot report, which does not need the cluster to exist.
 site_report_state() {
   local stack_state cluster_state vm_name serial flux
   stack_state="$(cp_stack_state "$SITE_STACK" "$RG_SITE" 2>/dev/null || echo unknown)"
   cluster_state="$(az connectedk8s show --name "$(site_cluster_name)" --resource-group "$RG_SITE" \
     --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || echo unknown)"
   printf 'Site stack state: %s\nConnected cluster state: %s\n' "$stack_state" "$cluster_state"
+  if [ "$cluster_state" != Connected ] && [ "${SITE_BOOT_REPORTED:-false}" != true ]; then
+    site_node_boot_diagnostics || true
+  fi
   flux="$(az k8s-configuration flux list --cluster-name "$(site_cluster_name)" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters -o json --only-show-errors 2>/dev/null || echo '[]')"
   site_flux_summary <<<"$flux" || true
@@ -654,6 +658,7 @@ site_node_script() {
 site_node_boot_diagnostics() {
   local machines vm_name output remaining kind check value extra rows="" index=0 found
   local directory checks values
+  SITE_BOOT_REPORTED=true
   directory="$(dirname "${BASH_SOURCE[0]}")"
   checks='^(cloud-init|first-failed-stage|k3s-installed|k3s-service|node-ready|arc-namespace|arc-deployments-ready|first-boot-exit|(registry|arc-resource-manager|arc-dataplane|arc-login|arc-identity|arc-notification|entra-login|entra-legacy|entra-sts|arc-images)-(dns|https))$'
   values='^(unknown|none|yes|no|timeout|private|public|not started|running|done|disabled|error|degraded|active|inactive|failed|activating|deactivating|reloading|True|False|Unknown|initialise|metadata-block|tools|node-config|kernel-limits|registry-credential|wait-server|gpu-driver|k3s|calico|arc|issuer|secrets|resolve|[0-9]{1,3}|[0-9]{1,6}/[0-9]{1,6})$'
