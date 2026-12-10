@@ -202,6 +202,9 @@ def resource_key(resource: dict[str, Any]) -> tuple[str, str, str, str]:
                     )
                 ),
                 ("NetworkPolicy", "local-data", "allow-committer-provisioning-egress"),
+                ("NetworkPolicy", "tier-a-tests", "ingress-probe-egress"),
+                ("NetworkPolicy", "istio-ingress", "ingress-probe"),
+                ("NetworkPolicy", "boundary-gateway", "ingress-probe"),
             },
         ),
         ("egress/direct", set()),
@@ -228,6 +231,10 @@ def test_azure_local_test_renders_only_expected_additions(
     assert {(kind, namespace, name) for _, kind, namespace, name in additions} == (
         expected_additions
     )
+    probe_manifest = PLATFORM / "sites/azure-local-test/policies/ingress-probe.yaml"
+    probe_policies = {
+        resource_key(item): item for item in yaml.safe_load_all(probe_manifest.read_text())
+    }
     for key in additions:
         if key[1:] == ("Namespace", "", "model-serving"):
             assert test[key]["metadata"]["annotations"]["critical-path/images"] == (
@@ -238,6 +245,9 @@ def test_azure_local_test_renders_only_expected_additions(
             assert test[key] == expected
             continue
         if key[1:] == ("NetworkPolicy", "local-data", "allow-committer-provisioning-egress"):
+            continue
+        if key in probe_policies:
+            assert test[key] == probe_policies[key]
             continue
         assert test[key] == cloud[key]
 
