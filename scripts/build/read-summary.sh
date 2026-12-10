@@ -33,9 +33,31 @@ chmod 700 "$directory/docker"
 export DOCKER_CONFIG="$directory/docker"
 az login --identity --client-id "$client_id" --allow-no-subscriptions --output none \
   >/dev/null 2>&1
-token="$(az acr login --name "${registry%%.*}" --expose-token --query accessToken \
-  --output tsv --only-show-errors)"
-[ -n "$token" ]
+# A refused login prints how the login server resolves (private, public or none) and whether it
+# answers HTTPS, without addresses, before the failure line; the command repeats the read.
+if ! token="$(az acr login --name "${registry%%.*}" --expose-token --query accessToken \
+  --output tsv --only-show-errors)" || [ -z "$token" ]; then
+  addresses="$(timeout 5 getent ahostsv4 "$registry" 2>/dev/null | awk '{ print $1 }' |
+    sort -u)" || addresses=""
+  state=none
+  while IFS= read -r address; do
+    [ -n "$address" ] || continue
+    case "$address" in
+      10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*)
+        [ "$state" = public ] || state=private
+        ;;
+      *) state=public ;;
+    esac
+  done <<<"$addresses"
+  printf 'registry login server resolves: %s\n' "$state" >&2
+  if curl --silent --output /dev/null --connect-timeout 10 --max-time 15 --proto '=https' \
+    "https://$registry/v2/" 2>/dev/null; then
+    printf 'registry login server answers HTTPS: yes\n' >&2
+  else
+    printf 'registry login server answers HTTPS: no\n' >&2
+  fi
+  false
+fi
 printf '%s' "$token" | oras login "$registry" \
   --username 00000000-0000-0000-0000-000000000000 --password-stdin >/dev/null 2>&1
 oras pull "$registry/releases/summary:$version" --output "$directory" >/dev/null 2>&1

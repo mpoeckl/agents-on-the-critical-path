@@ -37,7 +37,12 @@ the number of non-empty output and error lines, or whether the response is not J
 or holds no status. It also prints the last five non-empty error lines, shortened
 and masked like the diagnostics of a failed build step, never the standard output.
 After more than one attempt it prints the attempt count. The summary script reports
-the line of a failed step and the free space of its tool directory.
+the line of a failed step and the free space of its tool directory, and after a
+refused registry login whether the login server resolves to a private or public
+address, or not at all, and whether it answers HTTPS, without addresses. The release
+build repeats a refused registry login up to five times, 20 seconds apart
+(`CP_REGISTRY_LOGIN_ATTEMPTS`, `CP_REGISTRY_LOGIN_PAUSE`), and reports the same state
+after the last attempt.
 
 ## Azure operations command table
 
