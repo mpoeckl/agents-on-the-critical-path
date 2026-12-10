@@ -91,6 +91,23 @@ def test_image_digests_are_recorded_in_bill_of_materials(bom: dict[str, Any]) ->
             assert f"sha256:{digest.lower()}" in recorded, path
 
 
+def test_python_image_stages_match_bill_of_materials(bom: dict[str, Any]) -> None:
+    entry = next(
+        entry
+        for entry in bom["thirdParty"]
+        if entry["name"] == "Python 3.12 slim base image on Debian 13"
+    )
+    reference = f"{entry['source'].removeprefix('docker.io/library/')}@{entry['digest']}"
+    assert entry["source"].endswith(f":{entry['version']}")
+    for path in (ROOT / "src/services/Dockerfile", ROOT / "tests/tier_a/Dockerfile"):
+        stages = [
+            line.split()[1]
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("FROM ")
+        ]
+        assert stages == [reference, reference], path
+
+
 def test_dated_support_ends_have_source_comments() -> None:
     lines = (ROOT / "infra/bom.yaml").read_text(encoding="utf-8").splitlines()
     entries = [index for index, line in enumerate(lines) if line.lstrip().startswith("- name:")]
