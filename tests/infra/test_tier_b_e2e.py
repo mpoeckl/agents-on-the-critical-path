@@ -211,9 +211,16 @@ if "get pods --all-namespaces" in " ".join(args) and os.environ.get(
                               "message":"ReleasePodNotReady"}}]})
     raise SystemExit(0)
 
-if "get cronjob tier-a-e2e" in " ".join(args):
+if "get services" in " ".join(args):
+    emit({"items": ([{"metadata":{"name":"istio-ingressgateway"},
+                      "spec":{"type":"LoadBalancer"}}] if "istio-ingress" in args else [])})
+elif "get service istio-ingressgateway" in " ".join(args):
+    emit({"spec":{"ports":[{"name":"https","port":8443}]},
+          "status":{"loadBalancer":{"ingress":[
+              {"ip":os.environ.get("INGRESS_ADDRESS", "10.10.0.20")}]}}})
+elif "get cronjob tier-a-e2e" in " ".join(args):
     emit({"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[
-        {"name":"e2e","env":[
+        {"name":"e2e","image":"test-image","env":[
             {"name":"SITE_TEST_RUN","value":""},
             {"name":"TIER_A_E2E_MODE","value":"flow"},
             {"name":"TIER_A_E2E_STARTED_AT","value":""},
@@ -245,6 +252,8 @@ elif "get pods" in " ".join(args):
         state["cleanup_logs"] = "-close" in args[args.index("-l") + 1]
         save()
     emit("e2e-pod" if "tier-a-e2e-" in " ".join(args) else "fake-pod")
+elif "logs job/ingress-probe-" in " ".join(args):
+    print("yes tls-ok")
 elif "logs" in " ".join(args) and "-c e2e" in " ".join(args):
     run = state["test_run"]
     if state["cleanup_logs"]:
@@ -573,6 +582,7 @@ def test_success_prints_content_free_step_table(
     )
     for step in (
         "test release",
+        "ingress-load-balancer-address",
         "test keys",
         "committer login",
         "sample record prepared",
@@ -602,6 +612,28 @@ def test_success_prints_content_free_step_table(
     assert any("tier-a-user-token-keys" in command and "delete" in command for command in commands)
     assert "PRIVATE KEY" not in result.stdout
     assert "sample-report" not in result.stdout
+
+
+def test_ingress_failure_is_reported_before_flow(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    configured, state_file = _full_environment(environment, tmp_path)
+    configured["INGRESS_ADDRESS"] = "10.10.0.30"
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode != 0
+    assert "| ingress-load-balancer-address | failed |" in result.stdout
+    assert "out-of-range" in result.stdout
+    assert "partner message submitted" not in result.stdout
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["updates"][-1]["variables"] == {}
 
 
 def test_flow_retries_empty_status_until_proposal(
