@@ -30,6 +30,11 @@ SQL_CONNECTION_KEYWORDS = {
     "Encrypt",
     "TrustServerCertificate",
 }
+WINDOWS_ONLY_SQL_TYPES = {
+    "System.Data.SqlClient.SqlConnection",
+    "System.Data.SqlClient.SqlConnectionStringBuilder",
+    "System.Data.SqlClient.SqlException",
+}
 RELEASE_SUMMARY = {
     "platformRepository": "registry.azurecr.io/platform",
     "releaseRepository": "registry.azurecr.io/releases",
@@ -743,6 +748,13 @@ def test_sql_vm_configuration_script_enforces_its_bootstrap_contract() -> None:
     assert "Key.KeySize -ne 2048" in source
     assert "1.3.6.1.5.5.7.3.1" in source
     assert "2.5.29.17" in source
+    assert "2.5.29.37" in source
+    assert "X509EnhancedKeyUsageExtension]::new(" in source
+    assert ".EnhancedKeyUsageList" not in source
+    assert "CspKeyContainerInfo+KeyNumber" not in source
+    assert "[System.Security.Cryptography.KeyNumber]::Exchange" in source
+    assert "$_.Issuer -eq $certificate.Issuer" in source
+    assert "@($_.DnsNameList | ForEach-Object { $_.Unicode }) -contains $HostName" in source
     assert "Import-PfxCertificate @importParameters" in source
     assert "Certificate -Value $thumbprint" in source
     assert "$script:CertificateThumbprint.ToLowerInvariant()" in source
@@ -783,6 +795,61 @@ def test_sql_vm_configuration_script_parses_with_powershell() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell is unavailable")
+def test_sql_vm_configuration_script_dotnet_types_resolve_with_powershell() -> None:
+    source = (ROOT / "infra/tier-b/sql/configure-sql.ps1").read_text(encoding="utf-8")
+    type_names = sorted(set(re.findall(r"\[(System\.[A-Za-z0-9_.+]+)\]", source)))
+    result = subprocess.run(
+        [
+            "pwsh",
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            """
+$types = ConvertFrom-Json $env:SQL_TYPE_NAMES
+$resolved = @()
+$unresolved = @()
+foreach ($name in $types) {
+    try {
+        $type = ([scriptblock]::Create("[$name]")).InvokeReturnAsIs()
+        if ($type -is [type] -and $type.FullName -eq $name) {
+            $resolved += $name
+        } else {
+            $unresolved += $name
+        }
+    }
+    catch {
+        $unresolved += $name
+    }
+}
+@{ resolved = $resolved; unresolved = $unresolved } |
+    ConvertTo-Json -Compress -Depth 3
+""",
+        ],
+        env=os.environ
+        | {
+            "SQL_TYPE_NAMES": json.dumps(type_names),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    outcome = json.loads(result.stdout)
+    resolved = set(outcome["resolved"])
+    unresolved = set(outcome["unresolved"])
+    assert resolved.isdisjoint(unresolved)
+    assert resolved | unresolved == set(type_names)
+    assert unresolved <= WINDOWS_ONLY_SQL_TYPES
+    if unresolved:
+        pytest.skip(
+            "System.Data.SqlClient types are Windows-only and unavailable in this PowerShell "
+            f"runtime: {', '.join(sorted(unresolved))}"
+        )
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell is unavailable")
