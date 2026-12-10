@@ -96,6 +96,7 @@ Controls against the OWASP Top 10 for large language model applications (2025):
 ## 9.7 Supply chain
 
 - Images are built in the pipeline from pinned base images and locked dependencies, scanned, signed and pushed to Azure Container Registry. A software bill of materials accompanies every release.
+- **Residual image findings.** The service images share one base image, pinned by digest. In the reference implementation, moving the base from Debian 12 to Debian 13 (`python:3.12-slim-trixie`) reduced the scan result of every image from 2 critical and 86 high findings to no critical and 56 high findings (release of 10 December 2026). The findings are identical in all eleven images, which places them in the shared base layers. They are accepted for the reference implementation, which processes test data only; adopters rebuild on the current base image, apply their own vulnerability threshold and track residual findings in their risk register.
 - The local cluster applies only releases whose signature Flux has verified, and admits only signed images from approved registries ([ADR-0014](adr/ADR-0014-gitops-signed-images.md)).
 - Models come from the Foundry catalogue or an approved registry, with verified hashes and approved licences, and are recorded in the model register.
 - Dependencies are updated through reviewed changes; automated updates open pull requests and never merge without checks.
@@ -135,6 +136,8 @@ Controls against the OWASP Top 10 for large language model applications (2025):
 | Azure Local machines, cluster nodes and local emergency accounts | Security event logs of the machines and nodes |
 | Source control, pipelines, signing and release approvals | Audit logs of the repository and pipeline platform |
 | Decision API: switches, resolution and erasure of actor references | Decision log (`config.switched`, `actor-reference.resolved`, `actor-reference.erased`) |
+
+On AKS enabled by Azure Arc on Azure Local, the Kubernetes audit events reach security tooling through the AKS Arc monitoring extension. In the Tier B test of the reference implementation on 10 December 2026, the extension was installed but no audit records arrived within three hours, so this source is not validated ([assumptions register](12-test-environment.md#assumptions-register)). Adopters confirm the source on their clusters before go-live; until it delivers, the Kubernetes API path is recorded as a detection gap with its compensating controls: Kubernetes roles only through Privileged Identity Management, privileged access workstations, and the Azure Activity Log entries of cluster connect credentials.
 
 ## 9.10 Security tests in the reference implementation
 

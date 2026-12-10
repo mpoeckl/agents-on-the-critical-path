@@ -95,7 +95,7 @@ Each folder listed above, except `reviews/`, holds a README that describes its c
 ## Scope and limits
 
 - The reference architecture is guidance and a starting point, not a product. Each organisation validates it against its own obligations, risk appetite and platform standards.
-- The reference implementation does not test GPU capacity, the SQL Server availability group of the `fidelity` profile, Azure Local platform updates, the local zone ingress address, the Azure Policy extension and Kubernetes upgrades on Azure Local, Arc gateway, GPU model serving, disconnected operation, test-site agent output quality or the boundary gateway certificate credential; see [known limitations](docs/15-implementation-plan.md#known-limitations).
+- The reference implementation does not test GPU capacity, the SQL Server availability group of the `fidelity` profile, Azure Local platform updates, the local zone ingress address, the Azure Policy extension, Kubernetes audit events and Kubernetes upgrades on Azure Local, Arc gateway, GPU model serving, disconnected operation, test-site agent output quality or the boundary gateway certificate credential; see [known limitations](docs/15-implementation-plan.md#known-limitations).
 - Statements about laws and regulations are design inputs, not legal advice.
 - Service names, features and release status reflect Microsoft documentation as of November 2026. Check the current status before use; preview features are marked and have a generally available fallback.
 
