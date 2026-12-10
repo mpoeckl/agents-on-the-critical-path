@@ -423,7 +423,10 @@ cp_release_read() (
     fi
     if (( attempt >= attempts )) || (( $(cp_remaining) <= pause )); then
       echo "$problem" >&2
-      [ -z "$response" ] || cp_release_read_shape "$response" >&2
+      if [ -n "$response" ]; then
+        cp_release_read_shape "$response" >&2
+        cp_release_read_errors "$response" "$registry" >&2
+      fi
       if (( attempt > 1 )); then
         printf 'Release summary read attempts: %s.\n' "$attempt" >&2
       fi
@@ -437,7 +440,7 @@ cp_release_read() (
 
 # Describes the shape of a run command response that held no valid release summary: the status
 # code and the number of non-empty standard output and standard error lines. It never prints
-# the output itself.
+# the standard output itself.
 cp_release_read_shape() {
   jq -r '
     def lines_in: split("\n") | map(select(length > 0)) | length;
@@ -456,6 +459,24 @@ cp_release_read_shape() {
           + "error output lines: \($stderr | lines_in)."
       end
   ' <<<"$1" 2>/dev/null || echo "The run command response is not JSON."
+}
+
+# Prints the last five non-empty standard error lines of a run command response that held no
+# valid release summary, shortened and masked like the build step diagnostics: anything that
+# looks like a token, a long encoded value or an identifier, and the registry name, are replaced.
+cp_release_read_errors() {
+  local registry="${2:-}" name
+  name="${registry%%.*}"
+  jq -r '
+    ((try .value[0].message catch null) // "") | tostring
+    | (index("[stderr]")) as $err
+    | if $err == null then "" else .[($err + 8):] end
+  ' <<<"$1" 2>/dev/null | sed '/^[[:space:]]*$/d' | tail -n 5 | cut -c1-240 |
+    sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g;
+      s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g;
+      s/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g' |
+    if [[ "$name" =~ ^[a-z0-9-]+$ ]]; then sed "s/$name/<registry>/g"; else cat; fi |
+    sed 's/^/Build machine error: /' || true
 }
 
 if ! declare -F cp_release_summary >/dev/null; then
