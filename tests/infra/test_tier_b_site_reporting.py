@@ -415,8 +415,13 @@ def test_workspace_report_filters_rows_and_keeps_cluster_id_in_query(tmp_path: P
         source {SITE_SCRIPT}
         az() {{ printf '%s\\n' "$CLUSTER_ID"; }}
         tier_b_site_workspace_query() {{
-          printf '%s' "$1" >"$QUERY_FILE"
-          printf '%s\\n' "$RESPONSE"
+          case "$1" in
+            *'ago(2h)'*)
+              printf '%s' "$1" >"$QUERY_FILE"
+              printf '%s\\n' "$RESPONSE"
+              ;;
+            *) echo '{{"tables":[{{"rows":[]}}]}}' ;;
+          esac
         }}
         tier_b_site_report_workspace
         """,
@@ -434,6 +439,9 @@ def test_workspace_report_filters_rows_and_keeps_cluster_id_in_query(tmp_path: P
         "| --- | --- | --- |",
         "| Table, all clusters | KubeEvents | 12 records |",
         "| Table, this cluster | ContainerLogV2 | 3 records, newest 2026-12-10 05:30 |",
+        "| Hour (UTC), this cluster, last day | Records |",
+        "| --- | --- |",
+        "| none |  |",
     ]
     query = (tmp_path / "query").read_text()
     assert f"tolower('{cluster}')" in query
@@ -464,6 +472,9 @@ def test_workspace_report_handles_empty_or_unavailable(case: str) -> None:
             "| Workspace, last two hours | Table | Records |",
             "| --- | --- | --- |",
             "| none |  |  |",
+            "| Hour (UTC), this cluster, last day | Records |",
+            "| --- | --- |",
+            "| none |  |",
         ]
     else:
         assert result.stdout == "Workspace records: unavailable\n"
