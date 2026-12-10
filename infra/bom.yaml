@@ -931,6 +931,12 @@ azureLocal:
     owner: Microsoft
     validatedIn:
       - tier-b
+  - name: AKS Arc monitoring extension (Microsoft.AKSArc.AzureMonitor)
+    version: stable release train
+    source: https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/kubernetes-monitor-audit-events
+    supportEnd: unknown
+    owner: Microsoft
+    validatedIn: []
   - name: Azure Arc networking extension
     # The MetalLB extension for Azure Arc (microsoft.arcnetworking). Listed for the Tier B
     # cluster by the cluster-scoped extension types API: 0.2.3, 0.2.5, 0.2.6 and 0.2.15 on the

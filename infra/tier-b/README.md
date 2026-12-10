@@ -206,7 +206,8 @@ account token, so the model server log is the only container log that a command
 prints. The command also reports Container insights records in the platform
 workspace over the last two hours, by table: counts and newest times for the
 cluster, and counts for all clusters, without content, and the cluster's records
-per hour over the last day. It also reports the workspace's daily ingestion
+per hour over the last day. The report also shows Kubernetes audit records
+alongside Container insights records. It also reports the workspace's daily ingestion
 cap, ingestion status and next reset, and the billable volume of the last 24
 hours for the ten largest data types: when the cap is reached, every table
 stops at the same time until the reset.

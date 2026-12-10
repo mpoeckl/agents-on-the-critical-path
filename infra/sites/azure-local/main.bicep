@@ -43,6 +43,10 @@ param k8sRuntimeFpaObjectId string
 param identityMode string = 'certificate'
 @description('Create the shared cluster configuration after the cluster and site infrastructure.')
 param configureCluster bool = true
+@description('Collect the write operations of the Kubernetes API through the AKS Arc monitoring extension.')
+param kubernetesAuditEvents bool = true
+@description('Pinned version of the AKS Arc monitoring extension; empty follows the stable release train with minor upgrades.')
+param auditExtensionVersion string = ''
 param loadBalancerAddresses string[]
 @allowed([
   'ARP'
@@ -437,6 +441,43 @@ var site siteContract = {
   identityMode: identityMode
   gatewayTenantId: gatewayTenantId
   gatewayClientId: gatewayClientId
+}
+
+resource auditExtension 'Microsoft.KubernetesConfiguration/extensions@2025-03-01' = if (configureCluster && kubernetesAuditEvents) {
+  scope: connectedCluster
+  name: 'aksarc-azuremonitor'
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    extensionType: 'Microsoft.AKSArc.AzureMonitor'
+    releaseTrain: 'stable'
+    autoUpgradeMinorVersion: empty(auditExtensionVersion)
+    version: empty(auditExtensionVersion) ? null : auditExtensionVersion
+  }
+  dependsOn: [
+    cluster
+  ]
+}
+
+// This API version supports resource-specific destination tables.
+#disable-next-line use-recent-api-versions
+resource auditDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (configureCluster && kubernetesAuditEvents) {
+  scope: connectedCluster
+  name: 'kubernetes-audit'
+  properties: {
+    workspaceId: logAnalyticsWorkspaceId
+    logAnalyticsDestinationType: 'Dedicated'
+    logs: [
+      {
+        category: 'kube-audit-admin'
+        enabled: true
+      }
+    ]
+  }
+  dependsOn: [
+    auditExtension
+  ]
 }
 
 module clusterConfiguration '../../local-zone/main.bicep' = if (configureCluster) {

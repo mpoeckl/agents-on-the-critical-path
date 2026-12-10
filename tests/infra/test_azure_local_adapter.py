@@ -242,6 +242,42 @@ def test_staged_configuration_and_identity_defaults(template: dict[str, Any]) ->
     assert template["variables"]["site"]["identityMode"] == "[parameters('identityMode')]"
 
 
+def test_kubernetes_audit_resources(template: dict[str, Any], example: dict[str, Any]) -> None:
+    parameters = template["parameters"]
+    assert parameters["kubernetesAuditEvents"]["defaultValue"] is True
+    assert parameters["auditExtensionVersion"]["defaultValue"] == ""
+    assert example["kubernetesAuditEvents"] is True
+    assert example["auditExtensionVersion"] == ""
+    extension = template["resources"]["auditExtension"]
+    diagnostics = template["resources"]["auditDiagnostics"]
+    condition = "[and(parameters('configureCluster'), parameters('kubernetesAuditEvents'))]"
+    scope = template["resources"]["arcNetworking"]["scope"]
+    for resource in (extension, diagnostics):
+        assert resource["condition"] == condition
+        assert resource["scope"] == scope
+    assert extension["type"] == "Microsoft.KubernetesConfiguration/extensions"
+    assert extension["apiVersion"] == "2025-03-01"
+    assert extension["name"] == "aksarc-azuremonitor"
+    assert extension["identity"] == {"type": "SystemAssigned"}
+    assert extension["properties"] == {
+        "extensionType": "Microsoft.AKSArc.AzureMonitor",
+        "releaseTrain": "stable",
+        "autoUpgradeMinorVersion": "[empty(parameters('auditExtensionVersion'))]",
+        "version": "[if(empty(parameters('auditExtensionVersion')), null(), "
+        "parameters('auditExtensionVersion'))]",
+    }
+    assert "cluster" in extension["dependsOn"]
+    assert diagnostics["type"] == "Microsoft.Insights/diagnosticSettings"
+    assert diagnostics["apiVersion"] == "2021-05-01-preview"
+    assert diagnostics["name"] == "kubernetes-audit"
+    assert diagnostics["properties"] == {
+        "workspaceId": "[parameters('logAnalyticsWorkspaceId')]",
+        "logAnalyticsDestinationType": "Dedicated",
+        "logs": [{"category": "kube-audit-admin", "enabled": True}],
+    }
+    assert "auditExtension" in diagnostics["dependsOn"]
+
+
 def test_networking_and_sql(template: dict[str, Any]) -> None:
     network = template["resources"]["arcNetworking"]["properties"]
     assert network["extensionType"] == "microsoft.arcnetworking"
