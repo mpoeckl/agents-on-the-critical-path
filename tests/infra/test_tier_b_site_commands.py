@@ -389,7 +389,7 @@ elif args[:3] == ["k8s-configuration", "flux", "list"]:
     save()
     output(configurations)
 elif args[:2] == ["aksarc", "show"]:
-    output("Succeeded")
+    output({"properties": {"provisioningState": "Succeeded"}})
 elif args[:3] == ["aksarc", "nodepool", "list"]:
     output([])
 else:
@@ -2110,9 +2110,11 @@ elif args[:2] == ["connectedk8s", "show"]:
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     print("[]")
 elif args[:2] == ["aksarc", "show"]:
-    print("Succeeded")
+    if os.environ.get("REPORT_CLUSTER_FAIL") == "true":
+        raise SystemExit(1)
+    print(os.environ["REPORT_CLUSTER"])
 elif args[:3] == ["aksarc", "nodepool", "list"]:
-    print("[]")
+    print(os.environ["REPORT_NODE_POOLS"])
 elif args[:2] == ["resource", "show"] or args[:2] == ["connectedmachine", "show"]:
     print("Succeeded")
 elif args[:4] == ["deployment", "operation", "group", "list"]:
@@ -2126,6 +2128,8 @@ else:
     env["REPORT_STACK_STATE"] = stack_state
     env["REPORT_CONNECTION"] = connection
     env["REPORT_STACK_ERROR"] = json.dumps(stack_error or {})
+    env["REPORT_CLUSTER"] = json.dumps({"properties": {"provisioningState": "Succeeded"}})
+    env["REPORT_NODE_POOLS"] = "[]"
     return env
 
 
@@ -2242,6 +2246,48 @@ def test_failure_report_lists_cluster_extension_versions_only_when_connected(
         if call[:2] == ["rest", "--method"] and "/extensionTypes/" in call[call.index("--url") + 1]
     ]
     assert bool(listing_calls) is (connection == "Connected")
+
+
+def test_failure_report_normalises_aksarc_responses_with_privacy_notice(tmp_path: Path) -> None:
+    env = _failure_report_environment(tmp_path, connection="Disconnected")
+    notice = "Azure CLI extension privacy notice"
+    env["REPORT_CLUSTER"] = (
+        notice + "\n" + json.dumps({"properties": {"provisioningState": "Succeeded"}})
+    )
+    env["REPORT_NODE_POOLS"] = (
+        notice
+        + "\n"
+        + json.dumps(
+            [
+                {"name": "system", "properties": {"provisioningState": "Succeeded"}},
+                {"name": "workload", "provisioningState": "Updating"},
+            ]
+        )
+    )
+    result = _run_failure_report(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| Cluster | Succeeded |" in result.stdout
+    assert "| system | Succeeded |" in result.stdout
+    assert "| workload | Updating |" in result.stdout
+    assert notice not in result.stdout
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    for prefix in (["aksarc", "show"], ["aksarc", "nodepool", "list"]):
+        call = next(call for call in calls if call[: len(prefix)] == prefix)
+        assert call[call.index("-o") + 1] == "json"
+        assert "--query" not in call
+
+
+@pytest.mark.parametrize("cluster_response", ["not JSON", "{}", "command failure"])
+def test_failure_report_marks_unreadable_cluster_unavailable(
+    tmp_path: Path, cluster_response: str
+) -> None:
+    env = _failure_report_environment(tmp_path, connection="Disconnected")
+    env["REPORT_CLUSTER"] = cluster_response
+    if cluster_response == "command failure":
+        env["REPORT_CLUSTER_FAIL"] = "true"
+    result = _run_failure_report(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| Cluster | unavailable |" in result.stdout
 
 
 def test_successful_stack_failure_report_omits_error_tables(tmp_path: Path) -> None:

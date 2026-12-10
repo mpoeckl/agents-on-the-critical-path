@@ -57,6 +57,8 @@ if os.environ.get("AZ_RELEASE_TEST"):
     if args[:2] in (["vm", "start"], ["vm", "deallocate"]):
         raise SystemExit(0)
     if args[:3] == ["vm", "run-command", "invoke"]:
+        if os.environ.get("AZ_RELEASE_FAIL"):
+            raise SystemExit(1)
         if os.environ.get("AZ_IGNORE_TERM"):
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         Path(os.environ["RELEASE_STARTED"]).write_text(str(os.getpid()))
@@ -1999,8 +2001,66 @@ bounded_call 400 cp_release_images abcdef0-1
         except subprocess.TimeoutExpired:
             pytest.fail(f"release cleanup timed out: {_calls(fake_az[1])}")
         assert process.returncode == 143
-        assert any(call[:2] == ["vm", "deallocate"] for call in _calls(fake_az[1]))
+        calls = _calls(fake_az[1])
+        assert sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) == 1
+        assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
         assert not Path(f"/proc/{int(started.read_text(encoding='utf-8'))}").exists()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=30)
+
+
+def test_interrupted_release_retry_pause_runs_cleanup(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path
+) -> None:
+    environment, log = fake_az
+    marker = tmp_path / "pause-started"
+    sleep = Path(environment["PATH"].split(os.pathsep)[0]) / "sleep"
+    sleep.write_text(
+        '#!/usr/bin/env bash\nif [ "$1" = 30 ]; then : >"$RETRY_PAUSE_MARKER"; fi\n'
+        'exec /bin/sleep "$@"\n',
+        encoding="utf-8",
+    )
+    sleep.chmod(0o755)
+    environment.update(
+        AZ_RELEASE_TEST="true",
+        AZ_RELEASE_FAIL="true",
+        RETRY_PAUSE_MARKER=str(marker),
+        CP_RELEASE_READ_ATTEMPTS="3",
+        CP_RELEASE_READ_PAUSE="30",
+    )
+    process = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            _source()
+            + """
+cp_init
+CP_DEADLINE=$((SECONDS + 600))
+FLOW_DEADLINE=$((SECONDS + 500))
+trap cleanup EXIT
+trap 'exit 143' TERM
+CALL_RELEASE=true
+bounded_call 400 cp_release_images abcdef0-1
+""",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=environment,
+        cwd=ROOT,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert marker.exists()
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=60)
+        assert process.returncode == 143
+        calls = _calls(log)
+        assert sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) == 1
+        assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
     finally:
         if process.poll() is None:
             process.kill()

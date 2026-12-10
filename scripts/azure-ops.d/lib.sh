@@ -398,7 +398,7 @@ cp_release_read() (
   # A build machine that has just started can fail the first read (for example while its
   # managed identity endpoint is not ready yet), so a failed or invalid read is repeated up to
   # CP_RELEASE_READ_ATTEMPTS times, CP_RELEASE_READ_PAUSE seconds apart, within the deadline.
-  local root attempt=1 problem
+  local root attempt=1 problem read_status
   local attempts="${CP_RELEASE_READ_ATTEMPTS:-3}" pause="${CP_RELEASE_READ_PAUSE:-30}"
   [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=3
   [[ "$pause" =~ ^[0-9]+$ ]] || pause=30
@@ -418,8 +418,12 @@ cp_release_read() (
       [ -z "$summary" ] || break
       problem="The build machine returned an invalid release summary."
     else
+      read_status=$?
       response=""
       problem="The release summary could not be read on the build machine."
+      if (( read_status >= 128 )); then
+        attempts=$attempt
+      fi
     fi
     if (( attempt >= attempts )) || (( $(cp_remaining) <= pause )); then
       echo "$problem" >&2
@@ -433,7 +437,7 @@ cp_release_read() (
       return 1
     fi
     attempt=$((attempt + 1))
-    sleep "$pause"
+    sleep "$pause" || return 1
   done
   printf '%s\n' "$summary"
 )
@@ -469,13 +473,17 @@ cp_release_read_errors() {
   name="${registry%%.*}"
   jq -r '
     ((try .value[0].message catch null) // "") | tostring
-    | (index("[stderr]")) as $err
-    | if $err == null then "" else .[($err + 8):] end
-  ' <<<"$1" 2>/dev/null | sed '/^[[:space:]]*$/d' | tail -n 5 | cut -c1-240 |
+    | (try capture("(?s)(?:^|\\n)\\[stdout\\]\\n(?<body>.*)").body catch "")
+    | if startswith("[stderr]\n") then .[9:]
+      else (rindex("\n[stderr]\n")) as $err
+        | if $err == null then "" else .[($err + 10):] end
+      end
+  ' <<<"$1" 2>/dev/null | sed '/^[[:space:]]*$/d' | tail -n 5 |
     sed -E 's/eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+)*/<token>/g;
       s/[A-Za-z0-9+\/=_-]{40,}/<redacted>/g;
       s/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g' |
     if [[ "$name" =~ ^[a-z0-9-]+$ ]]; then sed "s/$name/<registry>/g"; else cat; fi |
+    cut -c1-240 |
     sed 's/^/Build machine error: /' || true
 }
 

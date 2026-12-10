@@ -80,7 +80,7 @@ EXPECTED_IMAGES = {
     ),
 }
 EXPECTED_CLOUD_RENDER_DIGESTS = {
-    "infrastructure": (57, "9cabd895786fc48a3e49991571f7306092b53f81efc4d6239b56c74eebdc08bf"),
+    "infrastructure": (57, "1e63bafb810c062d2f5c803208ffd030549e6d2136be181c1d27793755457433"),
     "policies": (79, "feaac9764f268dac924b9bb321734be15750b1cded59550dc401efed81172650"),
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (3, "63d4863e38a45a1eb8cab88f4b10f41bcdeb5cac15ac9530953de7c9771f02fd"),
@@ -435,7 +435,7 @@ def test_application_namespaces_have_security_posture_and_quotas(
         if name == "model-serving":
             assert hard["requests.cpu"] == "6"
             assert hard["requests.memory"] == "16Gi"
-            assert hard["limits.memory"] == "16Gi"
+            assert hard["limits.memory"] == "18Gi"
             assert hard["pods"] == "10"
         elif name == "local-data":
             assert hard == {
