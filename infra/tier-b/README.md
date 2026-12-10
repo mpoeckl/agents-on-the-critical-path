@@ -205,10 +205,11 @@ at 240 characters. The model server pods mount no credentials and no service
 account token, so the model server log is the only container log that a command
 prints. The command also reports Container insights records in the platform
 workspace over the last two hours, by table: counts and newest times for the
-cluster, and counts for all clusters, without content. It also reports the
-workspace's daily ingestion cap, ingestion status and next reset, and the
-billable volume of the last 24 hours for the ten largest data types: when the
-cap is reached, every table stops at the same time until the reset.
+cluster, and counts for all clusters, without content, and the cluster's records
+per hour over the last day. It also reports the workspace's daily ingestion
+cap, ingestion status and next reset, and the billable volume of the last 24
+hours for the ten largest data types: when the cap is reached, every table
+stops at the same time until the reset.
 For the Container insights agent it reports the Azure Monitor extension's state,
 version, setting names and status codes, each associated data collection rule
 with its streams, whether it names an endpoint and its transformed flows, and,
