@@ -1283,7 +1283,10 @@ def test_failed_arc_wait_reports_existing_nodes_before_failure_and_cleanup(
     env, log = fake_az
     env["AZ_CONNECTED_STATUS"] = "Offline"
     env["AZ_EXISTING_VMS"] = json.dumps(
-        [{"name": f"vm-cp-site-{RUN}-{i}", "tags": {"run": RUN, "layer": "site"}} for i in range(2)]
+        [
+            {"name": f"vm-cp-site-{RUN}-{suffix}", "tags": {"run": RUN, "layer": "site"}}
+            for suffix in ("0", "app-0")
+        ]
     )
     env["AZ_BOOT_RESPONSE"] = json.dumps(
         {

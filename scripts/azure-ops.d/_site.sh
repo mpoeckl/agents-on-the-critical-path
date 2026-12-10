@@ -688,7 +688,8 @@ site_node_boot_diagnostics() {
     fi
   done < <(jq -r --arg run "$CP_RUN_ID" --arg prefix "vm-${CP_NAME_PREFIX}-site-${CP_RUN_ID}-" '
     .[] | select(.tags.run == $run and .tags.layer == "site") | .name
-    | select(startswith($prefix)) | select(ltrimstr($prefix) | test("^[0-9]+$"))
+    | select(startswith($prefix))
+    | select(ltrimstr($prefix) | test("^(0|[a-z][a-z0-9]{0,7}-[0-9]+)$"))
     ' <<<"$machines" 2>/dev/null)
   printf '%s' "$rows" | cp_table "Node" "Boot check" "State"
 }

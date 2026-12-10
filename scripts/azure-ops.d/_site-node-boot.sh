@@ -5,6 +5,7 @@ set -u
 python3 - <<'PY'
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -13,9 +14,10 @@ import subprocess
 import sys
 
 
-def run(arguments, timeout=10):
+def run(arguments, timeout=10, environment=None):
     try:
-        return subprocess.run(arguments, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(arguments, capture_output=True, text=True, timeout=timeout,
+                              env=environment)
     except subprocess.SubprocessError:
         return None
     except OSError:
@@ -44,7 +46,10 @@ def line(check, state):
 
 settings = {}
 for entry in read("/opt/critical-path/settings").splitlines():
-    match = re.fullmatch(r"(SITE_REGISTRY|SITE_LOCATION|SITE_NODE_ROLE)=(.*)", entry)
+    match = re.fullmatch(
+        r"(SITE_REGISTRY|SITE_LOCATION|SITE_NODE_ROLE|SITE_EGRESS_PROXY|SITE_EGRESS_NO_PROXY)=(.*)",
+        entry
+    )
     if match:
         try:
             values = shlex.split(match[2], comments=True)
@@ -52,6 +57,14 @@ for entry in read("/opt/critical-path/settings").splitlines():
                 settings[match[1]] = values[0]
         except ValueError:
             pass
+
+probe_environment = dict(os.environ)
+proxy = settings.get("SITE_EGRESS_PROXY", "")
+if re.fullmatch(r"http://[a-zA-Z0-9.-]+:[0-9]{1,5}", proxy):
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        probe_environment[key] = proxy
+    for key in ("NO_PROXY", "no_proxy"):
+        probe_environment[key] = settings.get("SITE_EGRESS_NO_PROXY", "")
 
 cloud = document(["cloud-init", "status", "--format", "json"])
 status = cloud.get("status")
@@ -151,7 +164,8 @@ for label, host in endpoints:
     https = "no"
     if host:
         result = run(["curl", "--silent", "--output", "/dev/null", "--max-time", "10",
-                      "--proto", "=https", f"https://{host}/"], timeout=11)
+                      "--proto", "=https", f"https://{host}/"], timeout=11,
+                     environment=probe_environment)
         https = "timeout" if result is None or result.returncode == 28 else (
             "yes" if result.returncode == 0 else "no"
         )

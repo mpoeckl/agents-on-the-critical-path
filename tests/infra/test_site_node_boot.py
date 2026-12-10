@@ -40,6 +40,7 @@ def _report(
     boot: str = "first-boot: arc failed\n",
     log: str = "",
     role: str = "server",
+    proxy: bool = False,
 ) -> tuple[dict[str, str], list[list[str]]]:
     source = SCRIPT.read_text(encoding="utf-8").split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
     calls = []
@@ -52,7 +53,13 @@ def _report(
                 "SITE_REGISTRY='secret-canary.azurecr.io'\n"
                 "SITE_LOCATION='swedencentral'\n"
                 f"SITE_NODE_ROLE='{role}'\n"
-                "SITE_REGISTRY_TOKEN='secret-canary'\n"
+                + (
+                    "SITE_EGRESS_PROXY='http://proxy.internal:3128'\n"
+                    "SITE_EGRESS_NO_PROXY='localhost,127.0.0.1'\n"
+                    if proxy
+                    else ""
+                )
+                + "SITE_REGISTRY_TOKEN='secret-canary'\n"
                 "SITE_LOCATION=$(touch /tmp/must-not-execute)\n"
             )
         return boot if str(path).endswith("cloud-init-output.log") else log
@@ -90,6 +97,9 @@ def _report(
                 }
             )
         elif arguments[0] == "curl":
+            if proxy:
+                assert kwargs["env"]["HTTPS_PROXY"] == "http://proxy.internal:3128"
+                assert kwargs["env"]["no_proxy"] == "localhost,127.0.0.1"
             if https == -1:
                 raise subprocess.TimeoutExpired(arguments, 11)
             output, code = "secret-canary", https
@@ -209,6 +219,13 @@ def test_agent_reads_its_own_ready_condition_with_the_kubelet_identity(
     assert ready[ready.index("node") + 1] == "node-0"
 
 
+def test_https_probes_use_the_same_egress_proxy_as_first_boot(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    states, _ = _report(monkeypatch, capsys, proxy=True)
+    assert states["entra-login-https"] == "yes"
+
+
 @pytest.mark.parametrize("remaining", [0, 7, 400])
 def test_run_command_obeys_remaining_deadline_and_filters_output(remaining: int) -> None:
     result = subprocess.run(
@@ -224,6 +241,7 @@ cp_remaining() { echo "$2"; }
             + r"""
 cp_bounded() {
   echo '[{"name":"vm-cp-site-r123abc-0","tags":{"run":"r123abc","layer":"site"}},
+         {"name":"vm-cp-site-r123abc-app-0","tags":{"run":"r123abc","layer":"site"}},
          {"name":"vm-cp-site-r123abc-1","tags":{"run":"other","layer":"site"}},
          {"name":"vm-cp-site-r123abc-2","tags":{"run":"r123abc","layer":"other"}}]'
 }
@@ -247,9 +265,12 @@ site_node_boot_diagnostics
     assert "10.20.30.40" not in result.stdout
     if remaining:
         assert "| 1 | registry-https | timeout |" in result.stdout
-        assert result.stderr.strip() == (
-            f"CALL vm-cp-site-r123abc-0 {SCRIPT} {min(remaining, 300)}"
-        )
+        assert "| 2 | registry-https | timeout |" in result.stdout
+        assert result.stderr.splitlines() == [
+            f"CALL vm-cp-site-r123abc-{suffix} {SCRIPT} {min(remaining, 300)}"
+            for suffix in ("0", "app-0")
+        ]
     else:
         assert "| 1 | Run Command | unavailable |" in result.stdout
+        assert "| 2 | Run Command | unavailable |" in result.stdout
         assert result.stderr == ""
