@@ -972,6 +972,45 @@ def test_read_summary_prints_only_site_or_cloud_image_fields(
     )
 
 
+@pytest.mark.parametrize("df_fails", [False, True])
+def test_read_summary_reports_failed_acr_login_and_removes_temporary_directory(
+    tmp_path: Path, df_fails: bool
+) -> None:
+    tool_dir = tmp_path / "tools"
+    fake_bin = tool_dir / "bin"
+    fake_bin.mkdir(parents=True)
+    log = tmp_path / "az.log"
+    _write_executable(
+        fake_bin / "az",
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >> "$AZ_LOG"\n'
+        'if [ "$1" = login ]; then exit 0; fi\n'
+        'if [ "$1" = acr ] && [ "$2" = login ]; then exit 1; fi\n'
+        "exit 2\n",
+    )
+    if df_fails:
+        _write_executable(fake_bin / "df", "#!/usr/bin/env bash\nexit 1\n")
+    environment = os.environ | {"CP_BUILD_TOOLS_DIR": str(tool_dir), "AZ_LOG": str(log)}
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(  # noqa: S603
+        [bash, str(ROOT / "scripts/build/read-summary.sh"), REGISTRY, VERSION, CLIENT_ID, "site"],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    free = "unknown" if df_fails else r"\d+"
+    assert re.search(rf"read-summary: line \d+ failed; free space {free} KiB\n\Z", result.stderr)
+    assert [line.split()[:2] for line in log.read_text(encoding="utf-8").splitlines()] == [
+        ["login", "--identity"],
+        ["acr", "login"],
+    ]
+    assert not list(tool_dir.glob("summary.*"))
+
+
 @pytest.fixture
 def build_command_environment(tmp_path: Path) -> dict[str, str]:
     fake_bin = tmp_path / "fake-bin"
@@ -1178,12 +1217,12 @@ def test_release_read_retries_invalid_then_prints_summary_and_cleans_up(
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
 
 
-def test_release_read_reports_only_final_invalid_response_shape(
+def test_release_read_reports_final_invalid_response_shape_and_errors(
     release_read_environment: dict[str, str],
 ) -> None:
     marker = "untrusted-output-marker"
     response = _release_response(
-        f"Enable succeeded: \n[stdout]\n{marker}\nsecond\n\n[stderr]\n{marker}\nthird\n"
+        f"Enable succeeded: \n[stdout]\n{marker}\nsecond\n\n[stderr]\nfirst\nthird\n"
     )
     result, calls = _run_release_read(release_read_environment, [{"output": response}])
     assert result.returncode != 0
@@ -1191,12 +1230,71 @@ def test_release_read_reports_only_final_invalid_response_shape(
     assert result.stderr.splitlines() == [
         "The build machine returned an invalid release summary.",
         "Run command status: ProvisioningState/succeeded; output lines: 2; error output lines: 2.",
+        "Build machine error: first",
+        "Build machine error: third",
         "Release summary read attempts: 3.",
     ]
     assert marker not in result.stdout + result.stderr
     assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
     assert _count_calls(calls, ["vm", "start"]) == 1
     assert _count_calls(calls, ["vm", "deallocate"]) == 1
+
+
+def test_release_read_masks_and_limits_final_error_lines(
+    release_read_environment: dict[str, str],
+) -> None:
+    token = "ey" + "J" + "a" * 10 + ".payload.signature"
+    long_value = "A1b2" * 12
+    identifier = CLIENT_ID
+    registry_name = REGISTRY.split(".")[0]
+    marker = "untrusted-output-marker"
+    errors = [
+        "omitted first line",
+        "omitted second line",
+        f"token {token}",
+        f"value {long_value}",
+        f"identifier {identifier}",
+        f"registry {registry_name}",
+        "x " * 150,
+    ]
+    response = _release_response(f"[stdout]\n{marker}\n[stderr]\n" + "\n\n".join(errors) + "\n")
+    result, calls = _run_release_read(release_read_environment, [{"output": response}])
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert marker not in result.stderr
+    diagnostic_lines = [
+        line for line in result.stderr.splitlines() if line.startswith("Build machine error: ")
+    ]
+    assert diagnostic_lines == [
+        "Build machine error: token <token>",
+        "Build machine error: value <redacted>",
+        "Build machine error: identifier <id>",
+        "Build machine error: registry <registry>",
+        "Build machine error: " + ("x " * 120),
+    ]
+    assert all(len(line) <= 240 + len("Build machine error: ") for line in diagnostic_lines)
+    assert all(
+        value not in result.stderr for value in (token, long_value, identifier, registry_name)
+    )
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
+
+
+def test_release_read_without_stderr_prints_no_error_lines(
+    release_read_environment: dict[str, str],
+) -> None:
+    release_read_environment["CP_RELEASE_READ_ATTEMPTS"] = "1"
+    marker = "untrusted-output-marker"
+    result, calls = _run_release_read(
+        release_read_environment, [{"output": _release_response(f"[stdout]\n{marker}\n")}]
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [
+        "The build machine returned an invalid release summary.",
+        "Run command status: ProvisioningState/succeeded; output lines: 0; error output lines: 0.",
+    ]
+    assert marker not in result.stderr
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
 
 
 def test_release_read_reports_failed_run_command_without_shape(
