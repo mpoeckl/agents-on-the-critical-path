@@ -150,14 +150,12 @@ def test_api_server_prefix_reaches_site_contract(template: dict[str, Any]) -> No
     ],
 )
 def test_api_server_prefix_documented_as_service_addresses(path: Path, section: str) -> None:
-    text = next(
-        paragraph
-        for paragraph in path.read_text(encoding="utf-8").split("\n\n")
-        if section in paragraph
-    )
+    content = path.read_text(encoding="utf-8")
+    parts = content.splitlines() if section.startswith("|") else content.split("\n\n")
+    text = next(part for part in parts if section in part)
     assert "`kubernetes` Service" in text
     assert "network policies match" in text
-    assert "logical network" in text
+    assert "logical network" in text.lower()
     assert "control plane" in text
 
 
