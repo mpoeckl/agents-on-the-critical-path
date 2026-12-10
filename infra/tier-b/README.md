@@ -197,10 +197,13 @@ and Flux objects that are not ready and the latest warning events of the
 cluster. Diagnostic messages mask tokens, identifiers, IPv4 addresses and long
 encoded values; container logs and terminated container messages are not printed.
 `/azure tier-b-site-diagnostics <run>` reports the same at any time without
-changing the site. It also prints the masked error lines and last lines of the
-previous log of a model server container that restarts or is not ready: the
-model server pods mount no credentials and no service account token, so the
-model server log is the only container log that a command prints.
+changing the site. For each model server container that restarts or is not
+ready, it reads up to 2000 lines of the previous log, or the current log if
+that read fails. It prints the first 25 failure lines, the first 15 non-failure
+platform and memory lines, and the last 40 lines in log order, masked and cut
+at 240 characters. The model server pods mount no credentials and no service
+account token, so the model server log is the only container log that a command
+prints.
 `/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
 retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
