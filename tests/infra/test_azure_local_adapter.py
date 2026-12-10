@@ -327,7 +327,7 @@ def test_contract_and_example_variables(
     site = template["variables"]["site"]
     assert site["identityMode"] == "[parameters('identityMode')]"
     assert site["gatewayClass"] == "istio"
-    assert "controlPlaneIp" in site["apiServerPrefix"] and "/32" in site["apiServerPrefix"]
+    assert site["apiServerPrefix"] == "[parameters('addressPrefix')]"
     assert "sqlHostName" in site["sqlEndpoint"] and ",1433" in site["sqlEndpoint"]
     assert _module_params(template, "clusterConfiguration")["site"] == "[variables('site')]"
     assert (
@@ -364,7 +364,7 @@ def test_contract_and_example_variables(
         "sqlEndpoint": f"{example['sqlHostName']},1433",
         "sqlServerPrefix": f"{example['sqlIpAddress']}/32",
         "sqlAuthentication": "sql-login",
-        "apiServerPrefix": f"{example['controlPlaneIp']}/32",
+        "apiServerPrefix": example["addressPrefix"],
     }
     for key in evaluated_site.keys() - {
         "gatewayClass",
@@ -396,7 +396,7 @@ def test_contract_and_example_variables(
     assert variables["SITE_SQL_ENDPOINT"] == "sql.example.invalid,1433"
     assert variables["SITE_SQL_SERVER_PREFIX"] == "192.0.2.11/32"
     assert variables["SITE_MODEL_SERVING_NAMESPACE"] == "foundry-local"
-    assert variables["SITE_API_SERVER_PREFIX"] == "192.0.2.10/32"
+    assert variables["SITE_API_SERVER_PREFIX"] == "192.0.2.0/24"
     assert example["gpuNodeCount"] == 0
 
 

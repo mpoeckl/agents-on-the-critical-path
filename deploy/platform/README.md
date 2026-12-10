@@ -143,7 +143,12 @@ Flux post-build substitution supplies `${SITE_REGISTRY}`,
 `${SITE_OPERATOR_NETWORK_PREFIX}`, `${SITE_SQL_SERVER_PREFIX}` and
 `${SITE_MODEL_SERVING_NAMESPACE}`. The private endpoint, API server, operator
 network and SQL Server values are CIDR prefixes or namespace names as
-appropriate. No site-specific values are committed in the shared manifests.
+appropriate. The API server prefix must contain the addresses that the
+`kubernetes` Service translates to, because network policies match the
+translated address: the node subnet on the cloud site and the logical network
+on Azure Local, whose control plane nodes take their addresses from the IP
+pool rather than the control plane IP. No site-specific values are committed
+in the shared manifests.
 
 Every site provides the `registry-pull` credential in `flux-system`, in the
 platform namespaces `cert-manager`, `kyverno`, `istio-system` and

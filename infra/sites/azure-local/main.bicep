@@ -429,7 +429,9 @@ var site siteContract = {
   egress: egress
   dnsServers: dnsServers
   privateEndpointPrefix: privateEndpointPrefix
-  apiServerPrefix: '${controlPlaneIp}/32'
+  // Pods reach the API server through the kubernetes Service, whose endpoints are the control
+  // plane node addresses from the IP pool, and network policies match the translated address.
+  apiServerPrefix: addressPrefix
   operatorNetworkPrefix: operatorNetworkPrefix
   exchangeNamespace: exchangeNamespace
   identityMode: identityMode

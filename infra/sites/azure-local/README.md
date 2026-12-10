@@ -98,7 +98,7 @@ cluster ([ADR-0013](../../../docs/adr/ADR-0013-local-workload-identity.md)).
 | `egress` | Parameter for the operator's proxy URL, proxy address range and bypass list. |
 | `dnsServers` | Parameter used by the logical network. |
 | `privateEndpointPrefix` | Parameter for private endpoints in Azure. |
-| `apiServerPrefix` | Control plane IP parameter with `/32`. |
+| `apiServerPrefix` | Logical network address prefix: pods reach the API server through the `kubernetes` Service at the control plane node addresses from the IP pool, and network policies match these translated addresses, not the control plane IP. The policies allow only port 6443. |
 | `operatorNetworkPrefix` | Parameter for the operator network. |
 | `exchangeNamespace` | Parameter for the Service Bus host name. |
 | `identityMode` | Parameter `identityMode`. |
