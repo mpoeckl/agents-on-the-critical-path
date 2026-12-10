@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: /azure tier-b-site-diagnostics <run>
-# Reports why the Azure Local site is not compliant without changing it: the cluster's distribution, its extensions and the extension versions offered for it, the Flux objects that are not compliant and, through the cluster-connect proxy, the pods and Flux objects that are not ready, the latest warning events and the masked log lines of a model server that restarts or is not ready, and the Container insights records that the platform workspace received from the cluster.
+# Reports why the Azure Local site is not compliant without changing it: the cluster's distribution, its extensions and the extension versions offered for it, the Flux objects that are not compliant and, through the cluster-connect proxy, the pods and Flux objects that are not ready, the latest warning events and the masked log lines of a model server that restarts or is not ready, the Container insights records that the platform workspace received from the cluster, and the workspace's daily cap state and billable volume by data type.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
 
@@ -97,6 +97,7 @@ main() {
   tier_b_site_diagnostics_extensions || true
   tier_b_site_report_flux_objects || true
   tier_b_site_report_workspace || true
+  tier_b_site_report_workspace_capping || true
   if ! tier_b_site_cluster_connected; then
     echo "The connected cluster is not Connected; its workloads cannot be read."
     return 0

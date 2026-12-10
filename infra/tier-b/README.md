@@ -205,7 +205,10 @@ at 240 characters. The model server pods mount no credentials and no service
 account token, so the model server log is the only container log that a command
 prints. The command also reports Container insights records in the platform
 workspace over the last two hours, by table: counts and newest times for the
-cluster, and counts for all clusters, without content.
+cluster, and counts for all clusters, without content. It also reports the
+workspace's daily ingestion cap, ingestion status and next reset, and the
+billable volume of the last 24 hours for the ten largest data types: when the
+cap is reached, every table stops at the same time until the reset.
 `/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
 retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
