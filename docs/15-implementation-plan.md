@@ -217,6 +217,22 @@ The evaluation set `hello-v1` has four case families. Its cases are public and s
 
 Not exercised by the sample, and provided as interfaces and templates only: drafting into a controlled template (R2), the optional action executor of the cloud zone, consents per option, the detection of a conversion of an action by the read-back of the binding commit, the Microsoft Graph adapter of the notification service, status notices to partners, the partner mailbox intake, rule checks of the cloud tool gateway (the cloud instance of `tool-gateway` is not deployed in Tier A) and disconnected operation. The test environment of the reference implementation deploys the `lean` site profile and previews `gpu` and `fidelity` with what-if only; its sites use the workload identity of the boundary gateway, because its pipeline cannot register the application that the certificate credential needs ([section 12.5](12-test-environment.md#125-tier-a-design)); and its small CPU model verifies the model contract, while the flows on its test site run through the rules-only fallback ([section 12.7](12-test-environment.md#127-model-serving-in-test-environments)). Tier B deploys the `azure-local` adapter on a nested two-node instance without GPU, omits the Azure Policy extension, which the extension service refused for the nested cluster, uses the gateway's workload identity, and does not exercise Azure Local updates, Kubernetes audit events or disconnected operation ([assumptions register](12-test-environment.md#assumptions-register)). Tier C follows [section 12.4](12-test-environment.md#124-recommended-strategy-test-tiers); legal applicability, model quality in operation, and performance and recovery targets are checked by adopters.
 
+### Known limitations
+
+The reference implementation does not test the following. Each entry is a gap in what the tests prove, not a defect that the tests hide; the evidence and the status of each assumption are in the [assumptions register](12-test-environment.md#assumptions-register) of the test environment.
+
+| Not tested | State |
+| --- | --- |
+| GPU node pools and GPU virtual machines | The `gpu` profile is validated by what-if only. The test subscription had no GPU quota in any region checked on 10 December 2026: `swedencentral`, `westeurope`, `northeurope`, `germanywestcentral`, `francecentral` and `uksouth`. Serving the target models on GPUs is open |
+| The availability group of SQL Server in the `fidelity` profile | A single SQL Server instance passed in Tier B; the availability group across instances is open |
+| The load balancer address of the local zone ingress | The storage class of AKS on Azure Local passed in Tier B; the tests do not verify the address of the load balancer class |
+| Azure Local updates of a running site | Open; Tier B per release and Tier C |
+| The Azure Policy extension on Azure Local | The extension service refused every version tried for the nested AKS on Azure Local cluster, a recorded gap. Tier B omits the extension and relies on the admission policies of the platform source, which verify the signature and registry of every unit image |
+| Agent output quality on the test sites | The small CPU model verifies the model contract, and the flows run through the rules-only fallback. The agent runs on `hello-v1` show that the evaluation works, not that a model is fit for a use case |
+| The certificate credential of the boundary gateway | The test environment uses the certificate credential only where it can register the gateway's application and otherwise the workload identity of the gateway ([section 12.5](12-test-environment.md#125-tier-a-design)), so the certificate path is not proven on every test site |
+
+Disconnected and semi-connected operation, HSM integration and ExpressRoute are likewise open in the register and need Tier C.
+
 ## 15.8 Milestones
 
 | Milestone | Content | Done when |

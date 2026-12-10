@@ -24,6 +24,7 @@ The guidance describes a reference architecture for bounded AI agents that suppo
 | 13 | [Deployment and operations](13-deployment-and-operations.md) | Environments, delivery, resilience and day-two operations |
 | 14 | [Evaluation and governance](14-evaluation-and-governance.md) | Evaluation against the rules-only baseline, change control, regulatory considerations |
 | 15 | [Implementation plan](15-implementation-plan.md) | Scope of the deployable reference implementation |
+| 16 | [Getting started](16-getting-started.md) | One path from an empty subscription to a running deployment |
 | | [Glossary](glossary.md) | Terms used throughout |
 | | [References](references.md) | Microsoft documentation and other sources |
 
@@ -33,9 +34,9 @@ The guidance describes a reference architecture for bounded AI agents that suppo
 | --- | --- |
 | Enterprise architect | 01, 02, 03, 08 (overview and planes), 14 |
 | Solution architect | 01 to 07, 10, 11 |
-| Platform and cloud architect | 03, 07, 08, 12, 13 |
+| Platform and cloud architect | 03, 07, 08, 12, 13, 16 |
 | Security architect | 02, 07, 09, 06, 08 (planes between the zones) |
-| Developer of agents and connectors | 04, 05, 06, 10, 11, 15 |
+| Developer of agents and connectors | 04, 05, 06, 10, 11, 15, 16 |
 | Risk, compliance and governance | 01, 05, 06, 14 |
 
 ## Conventions

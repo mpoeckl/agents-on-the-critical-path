@@ -25,7 +25,9 @@ deployment also needs the items listed in the
 
 ## Test session
 
-The subscription owner prepares the subscription once, as described in
+The [getting started guide](../docs/16-getting-started.md) describes the path
+from an empty subscription. The subscription owner prepares the subscription
+once, as described in
 [preparing a test subscription](../docs/12-test-environment.md#129-preparing-a-test-subscription).
 Then use the commands in this order:
 

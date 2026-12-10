@@ -166,7 +166,7 @@ The cloud site cannot prove everything that production depends on. The register 
 
 ## 12.9 Preparing a test subscription
 
-The test environment of the reference implementation lives in one resource group of a dedicated subscription. A subscription owner prepares the subscription once with [`scripts/bootstrap-test-subscription.sh`](../scripts/bootstrap-test-subscription.sh). Everything else is deployed, verified and removed by the Azure operations commands of the pipeline ([command table](../scripts/README.md#azure-operations-command-table)), which sign in with a managed identity that only workflows on the main branch of the repository can use.
+The test environment of the reference implementation lives in one resource group of a dedicated subscription. A subscription owner prepares the subscription once with [`scripts/bootstrap-test-subscription.sh`](../scripts/bootstrap-test-subscription.sh). Everything else is deployed, verified and removed by the Azure operations commands of the pipeline ([command table](../scripts/README.md#azure-operations-command-table)), which sign in with a managed identity that only workflows on the main branch of the repository can use. The [getting started guide](16-getting-started.md) puts the setup, the deployment, the verification and the removal in one order; this section holds the reasons for the requirements and the modes of the setup.
 
 ### Requirements
 

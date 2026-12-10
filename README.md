@@ -23,9 +23,13 @@ The reference architecture is designed to meet these conditions. Its short form 
 | Deliverable | Content | Status |
 | --- | --- | --- |
 | Guidance | Principles, logical and Azure architecture, the rules and agent framework, the decision and action protocol, the decision log, the zone exchange, security, APIs, extension guide, test environment, operations and governance | Available for review |
-| Deployable reference implementation | A generic framework with templates and placeholders for agents, tools, rule sets, system-of-record connectors, non-binding action adapters and message types; hello-world agents that demonstrate the framework end to end; infrastructure as code for both zones, with site adapters of the local zone for Azure Local and for a cloud site used for tests and development; basic tests | Planned after the review of the guidance ([implementation plan](docs/15-implementation-plan.md)) |
+| Deployable reference implementation | A generic framework with templates and placeholders for agents, tools, rule sets, system-of-record connectors, non-binding action adapters and message types; hello-world agents that demonstrate the framework end to end; infrastructure as code for both zones, with site adapters of the local zone for Azure Local and for a cloud site used for tests and development; basic tests | Available ([implementation plan](docs/15-implementation-plan.md), [getting started](docs/16-getting-started.md)) |
 
 The reference architecture contains no use-case logic, no simulators and no end-user application. Client applications use the [Decision API](docs/10-api-reference.md).
+
+## Deploy it
+
+The [getting started guide](docs/16-getting-started.md) describes one path from an empty Azure subscription to a running deployment: prerequisites, the owner bootstrap script, the deployment commands, the verification and the removal.
 
 ## Principles in brief
 
@@ -60,6 +64,7 @@ The full set of principles and the architecture decisions are in [Principles and
 | [Deployment and operations](docs/13-deployment-and-operations.md) | Environments, infrastructure as code, GitOps, release gates, resilience, degraded modes |
 | [Evaluation and governance](docs/14-evaluation-and-governance.md) | Evaluation against the rules-only baseline, change control, regulatory considerations |
 | [Implementation plan](docs/15-implementation-plan.md) | Scope and structure of the deployable reference implementation |
+| [Getting started](docs/16-getting-started.md) | One path from an empty subscription to a running deployment, its verification and its removal |
 | [Glossary](docs/glossary.md) and [references](docs/references.md) | Terms and sources |
 
 Reading routes per role are in the [documentation overview](docs/README.md).
@@ -69,27 +74,28 @@ Reading routes per role are in the [documentation overview](docs/README.md).
 ```text
 agents-on-the-critical-path/
 ├── docs/                 Guidance, diagrams and architecture decision records
-├── contracts/            Message, event, decision-log and API contracts (planned)
-├── config/               Configuration as code: model roles, agents, rule sets, decision types, release contracts (planned)
+├── contracts/            Message, event, decision-log and API contracts
+├── config/               Configuration as code: model roles, agents, rule sets, decision types, release contracts
 ├── src/
-│   ├── framework/        Shared framework packages (planned)
-│   └── services/         Deployment units of both zones (planned)
-├── templates/            Copy-and-adapt templates for extensions (planned)
-├── samples/hello-world/  Hello-world agents, workflow, rule set, connector, message types and evaluation set (planned)
-├── infra/                Bicep for the cloud zone and the local-zone site adapters for Azure Local and a cloud site (planned)
-├── deploy/               Kubernetes manifests and GitOps configuration for the local zone (planned)
-├── tests/                Basic tests of the framework (planned)
-├── scripts/              Deployment and verification scripts (planned)
+│   ├── framework/        Shared framework packages
+│   └── services/         Deployment units of both zones
+├── templates/            Copy-and-adapt templates for extensions
+├── samples/hello-world/  Hello-world agents, workflow, rule set, connector, message types and evaluation set
+├── infra/                Bicep for the cloud zone and the local-zone site adapters for Azure Local and a cloud site
+├── deploy/               Kubernetes manifests and GitOps configuration for the local zone
+├── tests/                Basic tests of the framework
+├── scripts/              Deployment and verification scripts
 ├── reviews/              External reviews of the guidance and their disposition
 ├── tools/diagrams/       Scripts that generate the diagrams in docs/images
 └── LICENSE               MIT License
 ```
 
-Each folder listed above, except `reviews/`, holds a README that describes its intended content.
+Each folder listed above, except `reviews/`, holds a README that describes its content.
 
 ## Scope and limits
 
 - The reference architecture is guidance and a starting point, not a product. Each organisation validates it against its own obligations, risk appetite and platform standards.
+- The reference implementation does not test everything. GPU node pools, the availability group of the `fidelity` profile, the load balancer address of the local zone ingress, Azure Local updates of a running site, the Azure Policy extension on Azure Local, agent output quality on the test sites and the certificate credential of the boundary gateway are open. See the [known limitations](docs/15-implementation-plan.md#known-limitations).
 - Statements about laws and regulations are design inputs, not legal advice.
 - Service names, features and release status reflect Microsoft documentation as of November 2026. Check the current status before use; preview features are marked and have a generally available fallback.
 
