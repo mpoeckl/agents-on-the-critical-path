@@ -783,6 +783,23 @@ union isfuzzy=true
   jq -r '.tables[0].rows[]? | select(length == 3) | map(tostring) | @tsv' <<<"$response" |
     { grep -E $'^(Table, all clusters|Table, this cluster)\t[A-Za-z0-9]{1,40}\t[A-Za-z0-9 :,-]{1,60}$' || true; } |
     cp_table "Workspace, last two hours" "Table" "Records"
+  # The records of the cluster per hour over the last day show when ingestion stopped and
+  # resumed, for comparison with the restarts of the monitoring agent.
+  query="let cluster = tolower('${cluster_id}');
+union isfuzzy=true KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2
+| where TimeGenerated > ago(24h) and tolower(_ResourceId) == cluster
+| summarize Records = count(), Newest = max(TimeGenerated) by Hour = bin(TimeGenerated, 1h)
+| order by Hour asc
+| project Hour = format_datetime(Hour, 'yyyy-MM-dd HH:mm'),
+    Value = strcat(Records, ' records, newest ', format_datetime(Newest, 'HH:mm'))"
+  response="$(tier_b_site_workspace_query "$query")" || {
+    echo "Workspace records per hour: unavailable"
+    return 0
+  }
+  jq -r '.tables[0].rows[]? | select(length == 2) | map(tostring) | @tsv' <<<"$response" |
+    { grep -E $'^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\t[0-9]{1,12} records, newest [0-9]{2}:[0-9]{2}$' ||
+      true; } |
+    cp_table "Hour (UTC), this cluster, last day" "Records"
 }
 
 # Prints the daily ingestion cap of the platform workspace with its ingestion status and next
