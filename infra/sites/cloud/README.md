@@ -224,6 +224,19 @@ before Azure reports a failure.
 without changing it, for example when a check leaves a Flux configuration
 that does not recover.
 
+When the Arc connection wait fails, `_site-node-boot.sh` runs read-only through
+Run Command on each existing run-tagged site node, including worker pools,
+before the failure report and normal cleanup. It reports cloud-init status,
+the first failed boot stage name, k3s installation and service state, the node's
+Ready condition, the Arc namespace and ready deployment count, and the recorded
+boot exit status when available. For the registry, fixed Arc endpoints and the
+Entra login hosts, it reports private, public or absent DNS resolution and
+HTTPS response as yes, no or timeout within 10 seconds, without host values,
+addresses or log content. Each call is capped at five minutes and the remaining
+reporting deadline; unavailable evidence is explicit. The same boot table is
+available through `/azure site-diagnostics <run>` when Arc is absent or
+disconnected, without changing the site.
+
 At deployment, the site configures the platform and application namespaces
 listed by the cloud stack. The `tier-a-tests` namespace remains in the
 platform's container-log collection scope but is deliberately excluded from
