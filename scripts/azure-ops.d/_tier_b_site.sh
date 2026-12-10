@@ -1385,9 +1385,16 @@ tier_b_site_set_extra_namespace_variables() {
   local variables="$1" parameters="$2" root="$3" key_vault_id="$4" current remaining
   current="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query parameters -o json --only-show-errors 2>/dev/null)" || return 1
+  # The stack reports every parameter with all of its fields, including null ones such as
+  # expression, which a new deployment refuses; each parameter keeps only its value or reference.
   jq -e --argjson variables "$variables" --arg vault "$key_vault_id" \
     --arg secret "tierb-${CP_RUN_ID}-sql" '
+    def parameter:
+      if type == "object" and (.reference // null) != null then {reference: .reference}
+      elif type == "object" then {value: .value}
+      else {value: .} end;
     (if has("parameters") then .parameters else . end)
+    | map_values(parameter)
     | .extraNamespaceVariables = {value: $variables}
     | .sqlAdminPassword = {
         reference: {keyVault: {id: $vault}, secretName: $secret}
