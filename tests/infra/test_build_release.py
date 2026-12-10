@@ -1325,6 +1325,20 @@ def test_release_read_reports_failed_run_command_without_shape(
     assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
 
 
+@pytest.mark.parametrize("exit_status", [137, 143])
+def test_release_read_does_not_retry_signal_terminated_command(
+    release_read_environment: dict[str, str], exit_status: int
+) -> None:
+    result, calls = _run_release_read(release_read_environment, [{"exit": exit_status}])
+    assert result.returncode != 0
+    assert result.stderr.splitlines() == [
+        "The release summary could not be read on the build machine."
+    ]
+    assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+    assert _count_calls(calls, ["vm", "deallocate"]) == 1
+    assert not Path(release_read_environment["SLEEP_LOG"]).exists()
+
+
 def test_release_read_stops_before_pause_exceeds_deadline(
     release_read_environment: dict[str, str],
 ) -> None:

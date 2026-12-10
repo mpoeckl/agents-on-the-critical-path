@@ -398,7 +398,7 @@ cp_release_read() (
   # A build machine that has just started can fail the first read (for example while its
   # managed identity endpoint is not ready yet), so a failed or invalid read is repeated up to
   # CP_RELEASE_READ_ATTEMPTS times, CP_RELEASE_READ_PAUSE seconds apart, within the deadline.
-  local root attempt=1 problem
+  local root attempt=1 problem read_status
   local attempts="${CP_RELEASE_READ_ATTEMPTS:-3}" pause="${CP_RELEASE_READ_PAUSE:-30}"
   [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=3
   [[ "$pause" =~ ^[0-9]+$ ]] || pause=30
@@ -418,8 +418,13 @@ cp_release_read() (
       [ -z "$summary" ] || break
       problem="The build machine returned an invalid release summary."
     else
+      read_status=$?
       response=""
       problem="The release summary could not be read on the build machine."
+      if (( read_status >= 128 )); then
+        echo "$problem" >&2
+        return 1
+      fi
     fi
     if (( attempt >= attempts )) || (( $(cp_remaining) <= pause )); then
       echo "$problem" >&2

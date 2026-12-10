@@ -1999,7 +1999,9 @@ bounded_call 400 cp_release_images abcdef0-1
         except subprocess.TimeoutExpired:
             pytest.fail(f"release cleanup timed out: {_calls(fake_az[1])}")
         assert process.returncode == 143
-        assert any(call[:2] == ["vm", "deallocate"] for call in _calls(fake_az[1]))
+        calls = _calls(fake_az[1])
+        assert sum(call[:3] == ["vm", "run-command", "invoke"] for call in calls) == 1
+        assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
         assert not Path(f"/proc/{int(started.read_text(encoding='utf-8'))}").exists()
     finally:
         if process.poll() is None:
