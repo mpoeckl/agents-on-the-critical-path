@@ -119,9 +119,12 @@ The adapter runs in resumable stages:
    step prints its error code, the script line, the exception type and the
    command, never the error message, which can repeat parameter values. A new
    run command can be unreadable for a short time after it is created, so
-   the command repeats a failed status read for up to five minutes before
-   it reports the run command as unavailable with the error code of the
-   last read.
+   the command repeats failed status reads until five minutes pass without
+   a successful read (`TIER_B_SITE_RUN_COMMAND_READ_SECONDS`, default 300)
+   or the command budget ends, whichever comes first. It then reports the
+   run command as unavailable with only the error code of the last read.
+   A missing `LoginMode` registry value is treated as Windows authentication
+   only; the login step writes mixed authentication mode as a DWORD.
 5. Resume the same site stack with `configureCluster` set to `true` and
    `releasesSuspended` set to `false`. The command finishes only when the site
    stack has succeeded, the cluster is connected, the SQL VM and its Arc
