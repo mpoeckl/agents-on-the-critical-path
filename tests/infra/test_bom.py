@@ -22,17 +22,8 @@ SECTIONS = (
 )
 TIERS = {"tier-0", "tier-a", "tier-b", "tier-c"}
 UNVALIDATED_ENTRIES = {
-    "SQL Server 2025 on Windows Server 2025, Enterprise Developer",
-    "Jumpstart LocalBox",
-    "Azure Local nested instance image",
-    "AKS on Azure Local Kubernetes",
-    "Azure Arc networking extension",
-    "WindowsAgent.SqlServer extension",
-    "aksarc Azure CLI extension",
-    "k8s-extension Azure CLI extension",
-    "connectedmachine Azure CLI extension",
-    "Azure Arc Run Command API",
     "Azure Policy extension (microsoft.policyinsights)",
+    "Qwen2.5-7B-Instruct",
 }
 
 
