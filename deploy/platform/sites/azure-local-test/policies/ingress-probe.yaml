@@ -21,6 +21,8 @@ spec:
               kubernetes.io/metadata.name: boundary-gateway
       ports:
         - protocol: TCP
+          port: 443
+        - protocol: TCP
           port: 8443
 ---
 apiVersion: networking.k8s.io/v1
@@ -41,6 +43,8 @@ spec:
             matchLabels:
               critical-path/ingress-probe: "true"
       ports:
+        - protocol: TCP
+          port: 443
         - protocol: TCP
           port: 8443
 ---
@@ -64,5 +68,7 @@ spec:
             matchLabels:
               critical-path/ingress-probe: "true"
       ports:
+        - protocol: TCP
+          port: 443
         - protocol: TCP
           port: 8443
