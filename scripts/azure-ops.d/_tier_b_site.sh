@@ -429,8 +429,9 @@ tier_b_site_report_flux_objects() {
 }
 
 # Prints tab-separated rows from a kubectl JSON list, by the first argument: pods that are not
-# ready, Flux objects that are not ready, or the latest warning events. Masks diagnostic
-# messages as in scripts/azure-ops.d/_site-node-flux.sh and prints nothing for other input.
+# ready, Flux objects that are not ready, or the latest warning events; with "log", the
+# error lines and the last lines of a plain text container log. Masks diagnostic messages as
+# in scripts/azure-ops.d/_site-node-flux.sh and prints nothing for other input.
 tier_b_site_cluster_rows() {
   python3 -c '
 import json
@@ -482,6 +483,14 @@ def moment(event):
 
 
 mode = sys.argv[1]
+if mode == "log":
+    lines = [line for line in sys.stdin.read().splitlines() if line.strip()]
+    tail = list(range(max(0, len(lines) - 40), len(lines)))
+    earlier = [index for index in range(0, tail[0] if tail else 0)
+               if re.search(r"(?i)\b(error|warning|exception|traceback)\b", lines[index])]
+    for index in earlier[-15:] + tail:
+        print(clean(mask(lines[index]), 240))
+    sys.exit(0)
 try:
     items = json.load(sys.stdin).get("items") or []
 except (ValueError, AttributeError):
@@ -580,6 +589,30 @@ tier_b_site_report_cluster_state() {
     --field-selector type=Warning -o json --request-timeout=60s 2>/dev/null || true)"
   tier_b_site_cluster_rows events <<<"$listing" |
     cp_table "Warning event (UTC)" "Object" "Reason" "Count" "Message"
+}
+
+# Prints the masked error lines and last lines of the previous log of each model server container
+# in model-serving that restarted or is not ready. The model server pods mount only the model
+# weights and scratch volumes and no service account token, so the model server receives no
+# credentials; it is the only container whose log a command prints.
+tier_b_site_report_model_server_log() {
+  local kubeconfig="${TIER_B_SITE_TEMP_DIR:-}/kubeconfig" pods pod log
+  [ -n "${TIER_B_SITE_TEMP_DIR:-}" ] || return 0
+  pods="$(KUBECONFIG="$kubeconfig" kubectl -n model-serving get pods -o json \
+    --request-timeout=60s 2>/dev/null | jq -r '
+      .items[]? | select(any(.status.containerStatuses[]?; .name == "vllm"
+        and (.ready != true or (.restartCount // 0) > 0))) | .metadata.name
+    ' 2>/dev/null || true)"
+  [ -n "$pods" ] || return 0
+  while IFS= read -r pod; do
+    [[ "$pod" =~ ^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$ ]] || continue
+    log="$(KUBECONFIG="$kubeconfig" kubectl -n model-serving logs "$pod" -c vllm --previous \
+      --tail=400 --request-timeout=60s 2>/dev/null ||
+      KUBECONFIG="$kubeconfig" kubectl -n model-serving logs "$pod" -c vllm \
+        --tail=400 --request-timeout=60s 2>/dev/null || true)"
+    tier_b_site_cluster_rows log <<<"$log" |
+      cp_table "Model server log of model-serving/${pod} (masked)"
+  done <<<"$pods"
 }
 
 tier_b_site_connect_cluster() {
