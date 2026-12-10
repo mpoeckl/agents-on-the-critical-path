@@ -283,18 +283,22 @@ def test_pods_use_restricted_security_and_only_pinned_approved_images(
     ]
 
 
+@pytest.mark.parametrize(
+    "quota_file",
+    [
+        "sites/cloud/infrastructure/quotas.yaml",
+        "sites/azure-local-test/infrastructure/model-serving.yaml",
+    ],
+)
 def test_all_pod_resources_fit_model_serving_quota(
-    workloads: list[dict[str, Any]],
+    workloads: list[dict[str, Any]], quota_file: str
 ) -> None:
-    quota = list(
-        yaml.safe_load_all(
-            (PLATFORM / "sites/cloud/infrastructure/quotas.yaml").read_text(encoding="utf-8")
-        )
-    )
+    quota = list(yaml.safe_load_all((PLATFORM / quota_file).read_text(encoding="utf-8")))
     hard = next(
         resource["spec"]["hard"]
         for resource in quota
-        if resource.get("metadata", {}).get("namespace") == "model-serving"
+        if resource.get("kind") == "ResourceQuota"
+        and resource.get("metadata", {}).get("namespace") == "model-serving"
     )
     pods = [workload["spec"]["template"]["spec"] for workload in workloads]
     assert sum((_pod_resources(pod, "requests", "cpu") for pod in pods), Decimal(0)) <= _quantity(
@@ -306,6 +310,7 @@ def test_all_pod_resources_fit_model_serving_quota(
     assert sum((_pod_resources(pod, "limits", "memory") for pod in pods), Decimal(0)) <= _quantity(
         hard["limits.memory"]
     )
+    assert len(pods) <= int(hard["pods"])
 
 
 def test_servers_are_offline_and_proxies_authorize_their_service(
@@ -328,9 +333,9 @@ def test_servers_are_offline_and_proxies_authorize_their_service(
         assert command[command.index("--served-model-name") + 1] == model["servedName"]
         assert command[command.index("--generation-config") + 1] == "vllm"
         assert not any(argument.endswith("log-requests") for argument in command)
+        assert "--dtype" not in command
         if name == "model-reasoning":
             assert server["args"] == ["--enforce-eager", "--dtype", "float32"]
-            assert "--dtype" not in command
             assert command[command.index("--max-model-len") + 1] == "8192"
             assert "--enable-auto-tool-choice" in command
             assert command[command.index("--tool-call-parser") + 1] == "hermes"

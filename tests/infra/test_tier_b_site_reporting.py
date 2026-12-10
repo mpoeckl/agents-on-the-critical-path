@@ -347,3 +347,123 @@ def test_test_result_rows_rejects_invalid_run_before_accessing_tools(
 
     assert result.returncode != 0
     assert result.stdout == ""
+
+
+@pytest.mark.parametrize("az_status", [0, 1])
+def test_workspace_query_sends_body_and_removes_it(tmp_path: Path, az_status: int) -> None:
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        cp_stack_output() {{ printf '"%s"\\n' "$CUSTOMER_ID"; }}
+        az() {{
+          printf '%s\\n' "$@" >"$AZ_ARGS"
+          while [ "$1" != "--body" ]; do shift; done
+          printf '%s\\n' "${{2#@}}" >"$BODY_PATH"
+          cat "${{2#@}}" >"$BODY_COPY"
+          [ "$AZ_STATUS" = 0 ] || return 1
+          printf '%s\\n' '{{"tables":[]}}'
+        }}
+        tier_b_site_workspace_query "$QUERY"
+        """,
+        env={
+            "RG_PLATFORM": "platform",
+            "CUSTOMER_ID": "123e4567-e89b-12d3-a456-426614174000",
+            "AZ_STATUS": str(az_status),
+            "AZ_ARGS": str(tmp_path / "args"),
+            "BODY_PATH": str(tmp_path / "path"),
+            "BODY_COPY": str(tmp_path / "body"),
+            "QUERY": "ContainerLogV2 | take 1",
+        },
+    )
+    assert result.returncode == az_status
+    assert json.loads((tmp_path / "body").read_text()) == {
+        "query": "ContainerLogV2 | take 1",
+        "timespan": "P1D",
+    }
+    assert not Path((tmp_path / "path").read_text().strip()).exists()
+    assert (tmp_path / "args").read_text().splitlines()[:3] == ["rest", "--method", "post"]
+    assert result.stdout == ('{"tables":[]}\n' if az_status == 0 else "")
+
+
+def test_workspace_query_rejects_invalid_customer_id_without_azure(tmp_path: Path) -> None:
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        cp_stack_output() {{ printf '"invalid"\\n'; }}
+        az() {{ touch "$AZ_CALLED"; }}
+        tier_b_site_workspace_query "query"
+        """,
+        env={"RG_PLATFORM": "platform", "AZ_CALLED": str(tmp_path / "called")},
+    )
+    assert result.returncode != 0
+    assert not (tmp_path / "called").exists()
+
+
+def test_workspace_report_filters_rows_and_keeps_cluster_id_in_query(tmp_path: Path) -> None:
+    cluster = "/subscriptions/test/resourceGroups/site/providers/cluster"
+    rows = [
+        ["Table, all clusters", "KubeEvents", "12 records"],
+        ["Table, this cluster", "ContainerLogV2", "3 records, newest 2026-12-10 05:30"],
+        ["other source", "KubeEvents", "1 records"],
+        ["Table, all clusters", "bad/table", "1 records"],
+        ["Table, this cluster", "KubeEvents", "bad|value"],
+        ["Table, this cluster", "KubeEvents"],
+        ["Table, this cluster", "KubeEvents", "1 records", "extra"],
+    ]
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        az() {{ printf '%s\\n' "$CLUSTER_ID"; }}
+        tier_b_site_workspace_query() {{
+          printf '%s' "$1" >"$QUERY_FILE"
+          printf '%s\\n' "$RESPONSE"
+        }}
+        tier_b_site_report_workspace
+        """,
+        env={
+            "TIER_B_SITE_CLUSTER": "cluster",
+            "RG_SITE": "site",
+            "CLUSTER_ID": cluster,
+            "QUERY_FILE": str(tmp_path / "query"),
+            "RESPONSE": json.dumps({"tables": [{"rows": rows}]}),
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "| Workspace, last two hours | Table | Records |",
+        "| --- | --- | --- |",
+        "| Table, all clusters | KubeEvents | 12 records |",
+        "| Table, this cluster | ContainerLogV2 | 3 records, newest 2026-12-10 05:30 |",
+    ]
+    query = (tmp_path / "query").read_text()
+    assert f"tolower('{cluster}')" in query
+    assert "ago(2h)" in query
+    assert cluster not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("case", ["empty", "unreadable", "invalid", "query-failed"])
+def test_workspace_report_handles_empty_or_unavailable(case: str) -> None:
+    result = _bash(
+        f"""
+        source {SITE_SCRIPT}
+        az() {{
+          [ "$CASE" != unreadable ] || return 1
+          if [ "$CASE" = invalid ]; then echo "not-an-id"; else echo "/subscriptions/test"; fi
+        }}
+        tier_b_site_workspace_query() {{
+          [ "$CASE" != query-failed ] || return 1
+          echo '{{"tables":[{{"rows":[]}}]}}'
+        }}
+        tier_b_site_report_workspace
+        """,
+        env={"TIER_B_SITE_CLUSTER": "cluster", "RG_SITE": "site", "CASE": case},
+    )
+    assert result.returncode == 0, result.stderr
+    if case == "empty":
+        assert result.stdout.splitlines() == [
+            "| Workspace, last two hours | Table | Records |",
+            "| --- | --- | --- |",
+            "| none |  |  |",
+        ]
+    else:
+        assert result.stdout == "Workspace records: unavailable\n"
