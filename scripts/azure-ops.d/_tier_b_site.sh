@@ -725,6 +725,44 @@ union isfuzzy=true
     cp_table "Workspace, last two hours" "Table" "Records"
 }
 
+# Prints the daily ingestion cap of the platform workspace with its ingestion status and next
+# reset, and the billable volume of the last 24 hours by data type, so that a stop of every
+# record can be told apart from a collection fault. It prints no record content.
+tier_b_site_report_workspace_capping() {
+  local workspace_id capping row query response
+  workspace_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsWorkspaceId 2>/dev/null |
+    jq -er 'select(type == "string" and test("^/subscriptions/[A-Za-z0-9/._()-]+$"))')" || {
+    echo "Workspace daily cap: unavailable"
+    return 0
+  }
+  capping="$(az resource show --ids "$workspace_id" --api-version 2025-07-01 \
+    --query properties.workspaceCapping -o json --only-show-errors 2>/dev/null)" || capping=""
+  row="$(jq -r '
+    def clean: tostring | gsub("[^A-Za-z0-9 .:+-]"; " ") | .[0:40];
+    select(type == "object")
+    | [(.dailyQuotaGb // "-" | clean), (.dataIngestionStatus // "-" | clean),
+       (.quotaNextResetTime // "-" | clean)] | @tsv
+  ' <<<"$capping" 2>/dev/null)" || row=""
+  if [ -n "$row" ]; then
+    printf '%s\n' "$row" |
+      cp_table "Workspace daily cap (GB)" "Ingestion status" "Next reset (UTC)"
+  else
+    echo "Workspace daily cap: unavailable"
+  fi
+  query="Usage
+| where TimeGenerated > ago(24h) and IsBillable == true
+| summarize MB = round(sum(Quantity), 1) by DataType
+| top 10 by MB desc
+| project Item = DataType, Value = strcat(MB, ' MB')"
+  response="$(tier_b_site_workspace_query "$query")" || {
+    echo "Workspace billable volume: unavailable"
+    return 0
+  }
+  jq -r '.tables[0].rows[]? | select(length == 2) | map(tostring) | @tsv' <<<"$response" |
+    { grep -E $'^[A-Za-z0-9_]{1,60}\t[0-9.]{1,12} MB$' || true; } |
+    cp_table "Billable data type, last 24 hours" "Volume"
+}
+
 tier_b_site_connect_cluster() {
   local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig"
   local proxy_log="$TIER_B_SITE_TEMP_DIR/proxy.log"
