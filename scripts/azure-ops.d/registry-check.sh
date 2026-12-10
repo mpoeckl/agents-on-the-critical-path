@@ -41,100 +41,6 @@ run_bounded() {
   timeout "$remaining" "$@"
 }
 
-# Prints the Azure side of the path from the build machine to the registry's private endpoint
-# after a failed machine check: the state of each private endpoint connection of the registry,
-# whether the private DNS record of the login server holds exactly the private endpoint's
-# addresses for it, and the source and next hop type of the build machine's effective route to
-# those addresses. No address, name or identifier is printed.
-registry_path_state() {
-  local login="$1" name registry_id connections endpoint_ids endpoint_id nic_ids nic_id nic
-  local endpoint_addresses="" record_addresses build_nic routes rows=""
-  name="${login%%.*}"
-  registry_id="$(run_bounded az acr show --resource-group "$RG_PLATFORM" --name "$name" \
-    --query id --output tsv --only-show-errors 2>/dev/null)" || registry_id=""
-  [[ "$registry_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || return 1
-  connections="$(run_bounded az network private-endpoint-connection list --id "$registry_id" \
-    --output json --only-show-errors 2>/dev/null)" || connections='[]'
-  rows+="private endpoint connections"$'\t'"$(jq -r '
-    [.[]? | (.properties.privateLinkServiceConnectionState.status // "unknown") | tostring
-      | gsub("[^A-Za-z]"; "")] | if length == 0 then "none" else join(" ") end
-  ' <<<"$connections" 2>/dev/null || echo unavailable)"$'\n'
-  endpoint_ids="$(jq -r '.[]?.properties.privateEndpoint.id // empty' <<<"$connections" \
-    2>/dev/null)" || endpoint_ids=""
-  while IFS= read -r endpoint_id; do
-    [[ "$endpoint_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || continue
-    nic_ids="$(run_bounded az network private-endpoint show --ids "$endpoint_id" \
-      --query 'networkInterfaces[].id' --output tsv --only-show-errors 2>/dev/null)" || nic_ids=""
-    while IFS= read -r nic_id; do
-      [[ "$nic_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || continue
-      nic="$(run_bounded az network nic show --ids "$nic_id" --output json \
-        --only-show-errors 2>/dev/null)" || continue
-      endpoint_addresses+="$(jq -r --arg login "$login" '
-        .ipConfigurations[]? | select((.privateLinkConnectionProperties.fqdns // [])
-          | index($login)) | .privateIPAddress // empty' <<<"$nic" 2>/dev/null)"$'\n'
-    done <<<"$nic_ids"
-  done <<<"$endpoint_ids"
-  endpoint_addresses="$(awk 'NF' <<<"$endpoint_addresses" | sort -u)"
-  record_addresses="$(run_bounded az network private-dns record-set a show \
-    --resource-group "$RG_PLATFORM" --zone-name privatelink.azurecr.io --name "$name" \
-    --query 'aRecords[].ipv4Address' --output tsv --only-show-errors 2>/dev/null |
-    awk 'NF' | sort -u)" || record_addresses=""
-  if [ -z "$record_addresses" ]; then
-    rows+="private DNS record"$'\t'"missing"$'\n'
-  elif [ -z "$endpoint_addresses" ]; then
-    rows+="private DNS record"$'\t'"no endpoint address to compare"$'\n'
-  elif [ "$record_addresses" = "$endpoint_addresses" ]; then
-    rows+="private DNS record"$'\t'"matches the private endpoint"$'\n'
-  else
-    rows+="private DNS record"$'\t'"differs from the private endpoint"$'\n'
-  fi
-  build_nic="$(run_bounded az vm show --resource-group "$RG_PLATFORM" --name "$machine" \
-    --query 'networkProfile.networkInterfaces[0].id' --output tsv --only-show-errors \
-    2>/dev/null)" || build_nic=""
-  if [[ "$build_nic" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] && [ -n "$endpoint_addresses" ]; then
-    routes="$(run_bounded az network nic show-effective-route-table --ids "$build_nic" \
-      --output json --only-show-errors 2>/dev/null)" || routes='{}'
-    rows+="build machine route"$'\t'"$(python3 -c '
-import ipaddress
-import json
-import sys
-
-addresses = [ipaddress.ip_address(item) for item in sys.argv[1].split()]
-try:
-    document = json.loads(sys.stdin.read() or "{}")
-except ValueError:
-    print("unavailable")
-    raise SystemExit(0)
-routes = document.get("value", []) if isinstance(document, dict) else document
-results = set()
-for address in addresses:
-    best = None
-    for route in routes if isinstance(routes, list) else []:
-        if str(route.get("state", "")).lower() != "active":
-            continue
-        for prefix in route.get("addressPrefix") or []:
-            try:
-                network = ipaddress.ip_network(prefix, strict=False)
-            except ValueError:
-                continue
-            if address in network and (best is None or network.prefixlen > best[0]):
-                best = (network.prefixlen, route)
-    if best is None:
-        results.add("none")
-    else:
-        source = "".join(ch for ch in str(best[1].get("source", "")) if ch.isalpha())
-        hop = "".join(ch for ch in str(best[1].get("nextHopType", "")) if ch.isalpha())
-        results.add((source or "unknown") + " " + (hop or "unknown"))
-print(", ".join(sorted(results)) or "unavailable")
-' "$endpoint_addresses" <<<"$routes" 2>/dev/null || echo unavailable)"$'\n'
-  else
-    rows+="build machine route"$'\t'"unavailable"$'\n'
-  fi
-  printf '%s' "$rows" | awk 'NF' |
-    { grep -E $'^(private endpoint connections|private DNS record|build machine route)\t[A-Za-z ,]{1,80}$' || true; } |
-    cp_table "Registry path" "State"
-}
-
 main() {
   trap cleanup EXIT
   trap 'exit 1' INT TERM
@@ -220,7 +126,7 @@ main() {
   [ -z "$count" ] || catalogue_result="$count repositories"
   if [ "$login_result" != private ] || [ "$data_result" != private ] ||
     [ "$auth_result" != ok ] || [ -z "$count" ]; then
-    registry_path_state "$login" || echo "Registry path state: unavailable"
+    cp_registry_path_state "$login" "$machine" || echo "Registry path state: unavailable"
     cp_fail "Build machine checks did not all pass."
   fi
 }

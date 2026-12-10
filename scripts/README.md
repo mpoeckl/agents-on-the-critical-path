@@ -42,7 +42,8 @@ refused registry login whether the login server resolves to a private or public
 address, or not at all, and whether it answers HTTPS, without addresses. The release
 build repeats a refused registry login up to five times, 20 seconds apart
 (`CP_REGISTRY_LOGIN_ATTEMPTS`, `CP_REGISTRY_LOGIN_PAUSE`), and reports the same state
-after the last attempt.
+after the last attempt; the command then prints the Azure state of the path to the
+registry, as `/azure registry-check` does.
 
 ## Azure operations command table
 

@@ -160,8 +160,14 @@ main() {
     cp_fail "Release build returned invalid output."
   summary="${guest##*$'\n'}"
   if [[ "$summary" =~ ^build-release:\ ([a-z][a-z ]{0,40})\ failed$ ]]; then
+    local failed_step="${BASH_REMATCH[1]}"
     print_diagnostics "build-release" "$guest"
-    cp_fail "Release build failed in the step ${BASH_REMATCH[1]}."
+    # A refused registry login also prints the Azure state of the path to the registry while
+    # the build machine still runs.
+    if [ "$failed_step" = login ]; then
+      cp_registry_path_state "$registry" "$machine" || echo "Registry path state: unavailable"
+    fi
+    cp_fail "Release build failed in the step $failed_step."
   fi
   jq -e --arg version "$version" --arg commit "$commit" '
     type == "object" and .version == $version and .commit == $commit and
