@@ -249,6 +249,12 @@ elif "logs" in " ".join(args) and "-c e2e" in " ".join(args):
     run = state["test_run"]
     if state["cleanup_logs"]:
         print(json.dumps({"run":run,"step":"cleanup","outcome":"passed","closedCases":0}))
+    elif state.get("status_reads", 0) < int(os.environ.get("EMPTY_STATUS_READS", "0")):
+        state["status_reads"] = state.get("status_reads", 0) + 1
+        save()
+        if state["status_reads"] == 1:
+            print("container still starting", file=sys.stderr)
+            raise SystemExit(1)
     elif os.environ.get("FAIL_FLOW") == "1":
         print(json.dumps({"run":run,"step":"proposal","outcome":"failed","code":"failed"}))
     elif os.environ.get("STALL_FLOW") == "1":
@@ -596,6 +602,31 @@ def test_success_prints_content_free_step_table(
     assert any("tier-a-user-token-keys" in command and "delete" in command for command in commands)
     assert "PRIVATE KEY" not in result.stdout
     assert "sample-report" not in result.stdout
+
+
+def test_flow_retries_empty_status_until_proposal(
+    environment: dict[str, str], tmp_path: Path
+) -> None:
+    configured, state_file = _full_environment(environment, tmp_path, sleep_advance=20)
+    configured["EMPTY_STATUS_READS"] = "2"
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=180,
+    )
+
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.count("| proposal on site | passed |") == 1
+    assert "| latest verification read | passed |" in result.stdout
+    assert "container still starting" not in result.stdout + result.stderr
+    assert json.loads(state_file.read_text(encoding="utf-8"))["status_reads"] == 2
+    commands = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
+    status_logs = [command for command in commands if "logs" in command and "-c" in command]
+    assert len(status_logs) >= 4  # Cleanup plus the two empty reads and the successful read.
 
 
 @pytest.mark.parametrize(

@@ -165,7 +165,8 @@ def test_reports_the_monitoring_extension_without_values_or_messages(tmp_path: P
                     "properties": {
                         "dataCollectionRuleId": (
                             "/subscriptions/sub/resourceGroups/rg/providers/"
-                            "Microsoft.Insights/dataCollectionRules/container-insights"
+                            "Microsoft.Insights/dataCollectionRules/"
+                            "container-insights-arc-cp-r0b1a2e"
                         )
                     },
                 }
@@ -178,7 +179,9 @@ def test_reports_the_monitoring_extension_without_values_or_messages(tmp_path: P
     keys = "amalogs.useAADAuth logAnalyticsWorkspaceResourceID"
     assert f"| extension settings | keys | {keys} |" in output
     assert "| extension status | InstallationFailed | Error |" in output
-    assert "| association | ContainerInsightsExtension | container-insights |" in output
+    assert (
+        "| association | ContainerInsightsExtension | container-insights-arc-cp-r0b1a2e |" in output
+    )
     assert "secret-canary" not in output
     assert "value-canary" not in output
     arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8").splitlines()
@@ -193,6 +196,31 @@ def test_reports_unavailable_monitoring_state_without_a_cluster_id(tmp_path: Pat
     assert "Monitoring state: unavailable" in result.stdout
     arguments = Path(env["AZ_LOG"]).read_text(encoding="utf-8")
     assert "rest --method" not in arguments
+
+
+@pytest.mark.parametrize("cluster_id", ["", "not-an-id", "/subscriptions/sub/cluster?query"])
+def test_monitoring_state_rejects_invalid_cluster_id_before_azure(
+    tmp_path: Path, cluster_id: str
+) -> None:
+    env = _environment(tmp_path)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; cp_monitoring_state "$2"',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/lib.sh"),
+            cluster_id,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+    )
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == ""
+    assert not Path(env["AZ_LOG"]).exists()
 
 
 def test_refuses_a_missing_site(tmp_path: Path) -> None:

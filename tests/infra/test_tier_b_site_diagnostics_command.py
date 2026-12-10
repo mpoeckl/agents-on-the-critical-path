@@ -395,9 +395,8 @@ def test_diagnostics_reports_model_log_after_cluster_state(tmp_path: Path) -> No
     assert result.stdout.index("| Warning event (UTC) |") < result.stdout.index(
         "| Model server log of model-serving/reasoning (masked) |"
     )
-    calls = _kubectl_calls(env)
-    events = next(index for index, call in enumerate(calls) if call[:2] == ["get", "events"])
-    assert calls[events + 1 :] == [
+    calls = [call for call in _kubectl_calls(env) if call[:2] == ["-n", "model-serving"]]
+    assert calls == [
         ["-n", "model-serving", "get", "pods", "-o", "json", "--request-timeout=60s"],
         [
             "-n",

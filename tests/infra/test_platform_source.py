@@ -959,7 +959,7 @@ def test_cert_manager_images_and_bom_are_pinned(cloud: list[dict[str, Any]]) -> 
         entry for entry in bom["thirdParty"] if entry["name"].startswith("cert-manager")
     ]
     assert cert_manager_entries
-    assert all(entry["validatedIn"] == ["tier-a"] for entry in cert_manager_entries)
+    assert all(entry["validatedIn"] == ["tier-a", "tier-b"] for entry in cert_manager_entries)
 
 
 def test_platform_source_uses_only_site_contract_variables() -> None:

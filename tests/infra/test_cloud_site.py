@@ -1663,7 +1663,7 @@ def test_site_modules_are_versioned_and_listed_in_bom() -> None:
     assert image["version"] == "24.04.202611301"
     sql_image = next(entry for entry in bom["site"] if entry["name"].startswith("SQL Server 2025"))
     assert sql_image["version"] == "17.0.251204"
-    assert sql_image["validatedIn"] == []
+    assert sql_image["validatedIn"] == ["tier-b"]
     tools = {entry["name"]: entry["version"] for entry in bom["tools"]}
     assert tools["connectedk8s Azure CLI extension"] == "1.11.6"
     assert tools["k8s-configuration Azure CLI extension"] == "2.3.0"
