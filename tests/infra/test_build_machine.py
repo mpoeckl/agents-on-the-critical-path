@@ -547,6 +547,79 @@ def test_registry_check_cleans_up_and_rejects_bad_guest_output(
     assert any(call[:2] == ["vm", "deallocate"] for call in calls)
 
 
+@pytest.mark.parametrize("passed", range(5))
+def test_registry_check_reports_each_guest_prefix(
+    registry_az: tuple[dict[str, str], Path], passed: int
+) -> None:
+    env, log = registry_az
+    lines = [
+        "resolve-login-server private",
+        "resolve-data-endpoint private",
+        "authenticate ok",
+        "catalogue 120 repositories",
+    ]
+    env["REGISTRY_GUEST"] = "[stdout]\n" + "\n".join(lines[:passed]) + "\n[stderr]\n"
+    result = run_azure("registry-check", env)
+    assert (result.returncode == 0) is (passed == 4), result.stdout + result.stderr
+    for index, (check, success) in enumerate(
+        [
+            ("resolve-login-server", "private"),
+            ("resolve-data-endpoint", "private"),
+            ("authenticate", "ok"),
+            ("catalogue", "120 repositories"),
+        ]
+    ):
+        assert f"| {check} | {success if index < passed else 'failed'} |" in result.stdout
+    if passed < 4:
+        assert "Build machine checks did not all pass." in result.stdout + result.stderr
+        assert "Registry path state: unavailable" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:2] == ["vm", "start"] for call in calls) == 1
+    assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
+
+
+@pytest.mark.parametrize(
+    "guest",
+    [
+        "resolve-login-server public\nresolve-data-endpoint private\nauthenticate ok\n"
+        "catalogue 120 repositories",
+        "resolve-login-server private \nresolve-data-endpoint private\nauthenticate ok\n"
+        "catalogue 120 repositories",
+        "resolve-login-server private\nresolve-data-endpoint private\nAuthenticate ok\n"
+        "catalogue 120 repositories",
+        "resolve-login-server private\nresolve-data-endpoint private\nauthenticate ok\n"
+        "catalogue 120 repositories extra",
+        "resolve-login-server private\nresolve-data-endpoint private\nauthenticate ok\n"
+        "catalogue 120 repositories\nunknown private message",
+        r"resolve-login-server private\nresolve-data-endpoint private\nauthenticate ok\n"
+        r"catalogue 120 repositories",
+    ],
+)
+def test_registry_check_rejects_noncanonical_guest_lines(
+    registry_az: tuple[dict[str, str], Path], guest: str
+) -> None:
+    env, log = registry_az
+    env["REGISTRY_GUEST"] = "[stdout]\n" + guest + "\n[stderr]\n"
+    result = run_azure("registry-check", env)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "Build machine checks did not all pass." in output
+    assert "unknown private message" not in output
+    assert "example.azurecr.io" not in output
+    assert "10.0.0." not in output
+    for check, success in (
+        ("resolve-login-server", "private"),
+        ("resolve-data-endpoint", "private"),
+        ("authenticate", "ok"),
+        ("catalogue", "120 repositories"),
+    ):
+        expected = success if f"{check} {success}" in guest.splitlines() else "failed"
+        assert f"| {check} | {expected} |" in result.stdout
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert sum(call[:2] == ["vm", "start"] for call in calls) == 1
+    assert sum(call[:2] == ["vm", "deallocate"] for call in calls) == 1
+
+
 @pytest.mark.parametrize("failure", ["none", "public-address", "unsafe-link", "missing-tenant"])
 def test_registry_guest_authenticates_and_counts_pages(tmp_path: Path, failure: str) -> None:
     tenant = "12345678-9abc-4def-8123-456789abcdef"

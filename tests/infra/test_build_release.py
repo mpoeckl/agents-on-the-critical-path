@@ -1124,6 +1124,15 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                 pass
             elif args[:2] == ["vm", "deallocate"]:
                 pass
+            elif args[:2] == ["acr", "show"]:
+                print("/subscriptions/test/resourceGroups/rg-platform/providers/"
+                      "Microsoft.ContainerRegistry/registries/private-registry")
+            elif args[:3] == ["network", "private-endpoint-connection", "list"]:
+                print("[]")
+            elif args[:4] == ["network", "private-dns", "record-set", "a"]:
+                pass
+            elif args[:2] == ["vm", "show"]:
+                pass
             elif args[:3] == ["vm", "run-command", "invoke"]:
                 script = args[args.index("--scripts") + 1]
                 if script.endswith("/scripts/build/read-summary.sh"):
@@ -1168,11 +1177,12 @@ def build_command_environment(tmp_path: Path) -> dict[str, str]:
                             },
                         },
                     }
-                    if os.environ.get("AZ_BUILD_STEP_FAILURE") == "1":
+                    if os.environ.get("AZ_BUILD_STEP_FAILURE"):
+                        step = os.environ["AZ_BUILD_STEP_FAILURE"]
                         stdout = (
-                            "build-release: scan and bill of materials\\n"
-                            "build-release: | trivy scan diagnostic\\n"
-                            "build-release: scan and bill of materials failed"
+                            "build-release: " + step + "\\n"
+                            "build-release: | failed step diagnostic\\n"
+                            "build-release: " + step + " failed"
                         )
                     else:
                         stdout = "build-release: source\\nbuild-release: summary\\n" + json.dumps(
@@ -1576,12 +1586,35 @@ def test_build_release_command_refuses_wrong_receipt(
     assert "invalid summary" in result.stdout
 
 
+@pytest.mark.parametrize("step", ["login", "scan and bill of materials"])
 def test_build_release_command_reports_failed_step_diagnostics(
     build_command_environment: dict[str, str],
+    step: str,
 ) -> None:
     environment = build_command_environment
-    environment["AZ_BUILD_STEP_FAILURE"] = "1"
+    environment["AZ_BUILD_STEP_FAILURE"] = step
     result = _run_build_command(environment)
     assert result.returncode == 1
-    assert "scan and bill of materials" in result.stdout
-    assert "trivy scan diagnostic" in result.stdout
+    assert f"Release build failed in the step {step}." in result.stdout
+    assert "failed step diagnostic" in result.stdout
+    calls = [
+        json.loads(line)
+        for line in Path(environment["AZ_COMMAND_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(call[:2] == ["acr", "show"] for call in calls) is (step == "login")
+    if step == "login":
+        assert "| private endpoint connections | none |" in result.stdout
+        assert "| private DNS record | missing |" in result.stdout
+        assert "| build machine route | unavailable |" in result.stdout
+        assert (
+            result.stdout.index("failed step diagnostic")
+            < result.stdout.index("| Registry path | State |")
+            < result.stdout.index("Release build failed in the step login.")
+        )
+        report_index = next(i for i, call in enumerate(calls) if call[:2] == ["acr", "show"])
+        cleanup_index = next(i for i, call in enumerate(calls) if call[:2] == ["vm", "deallocate"])
+        assert report_index < cleanup_index
+    else:
+        assert "Registry path" not in result.stdout
+    for private_value in (REGISTRY, "private-registry", "/subscriptions/", "vm-build"):
+        assert private_value not in result.stdout + result.stderr
