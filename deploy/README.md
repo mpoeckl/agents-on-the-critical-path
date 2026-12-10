@@ -216,17 +216,21 @@ local volume.
 The served names are `qwen2.5-1.5b-instruct` and `all-minilm-l6-v2`; the
 embedding model has 384 dimensions. The reasoning server requests 3 CPUs and
 10 GiB of memory, with limits of 4 CPUs and 10 GiB. It uses
-`VLLM_CPU_KVCACHE_SPACE=2` (GiB) and, because the container sees every CPU of
+`VLLM_CPU_KVCACHE_SPACE=1` (GiB, enough for one request of 8192 tokens in
+float32) and, because the container sees every CPU of
 the node but may use only its limit, `VLLM_CPU_OMP_THREADS_BIND=nobind` with
 `OMP_NUM_THREADS=3`: three inference threads and one CPU left for the serving
 framework, instead of one bound thread per CPU of the node competing for the
-limit. The reasoning server runs in eager mode, with `--enforce-eager` as its
-only argument, without torch.compile: on the nested Azure Local test site its
-worker process ended during the compilation at the first start, before the
-server was ready, and every restart compiled again because the compile cache
-could not be loaded. A model for tests does not need the faster compiled
-kernels; the GPU variant clears the argument and keeps compilation and CUDA
-graphs. The embedding server requests 0.5 CPU and 2 GiB and is limited to 1 CPU
+limit. The reasoning server's arguments, `--enforce-eager --dtype float32`,
+run it without torch.compile and in float32. On the nested Azure Local test
+site its worker process ended at the first forward pass in bfloat16, in the
+start-up profile with compilation and at the first request in eager mode, and a
+restart could not load the compile cache of the earlier attempt. Float32 avoids
+the bfloat16 and AMX code paths, whose support differs between processors and
+virtual machines, and the weights of about 6.2 GB still fit the memory limit. A
+model for tests needs neither compiled kernels nor bfloat16; the GPU variant
+clears the arguments and keeps compilation, CUDA graphs and the model's own
+data type. The embedding server requests 0.5 CPU and 2 GiB and is limited to 1 CPU
 and 3 GiB, with `VLLM_CPU_KVCACHE_SPACE=1` and one thread. These settings
 follow the [vLLM CPU documentation](https://docs.vllm.ai/en/latest/getting_started/installation/cpu.html).
 Request logging is off by default in the pinned release, which no longer

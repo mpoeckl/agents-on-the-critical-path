@@ -329,8 +329,8 @@ def test_servers_are_offline_and_proxies_authorize_their_service(
         assert command[command.index("--generation-config") + 1] == "vllm"
         assert not any(argument.endswith("log-requests") for argument in command)
         if name == "model-reasoning":
-            assert server["args"] == ["--enforce-eager"]
-            assert command[command.index("--dtype") + 1] == "bfloat16"
+            assert server["args"] == ["--enforce-eager", "--dtype", "float32"]
+            assert "--dtype" not in command
             assert command[command.index("--max-model-len") + 1] == "8192"
             assert "--enable-auto-tool-choice" in command
             assert command[command.index("--tool-call-parser") + 1] == "hermes"
@@ -344,7 +344,7 @@ def test_servers_are_offline_and_proxies_authorize_their_service(
         assert environment["DO_NOT_TRACK"] == "1"
         assert environment["VLLM_CPU_OMP_THREADS_BIND"] == "nobind"
         if name == "model-reasoning":
-            assert environment["VLLM_CPU_KVCACHE_SPACE"] == "2"
+            assert environment["VLLM_CPU_KVCACHE_SPACE"] == "1"
             assert environment["OMP_NUM_THREADS"] == "3"
         else:
             assert environment["VLLM_CPU_KVCACHE_SPACE"] == "1"
