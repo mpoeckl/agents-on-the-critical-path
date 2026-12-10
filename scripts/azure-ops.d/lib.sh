@@ -487,6 +487,35 @@ cp_release_read_errors() {
     sed 's/^/Build machine error: /' || true
 }
 
+# Prints the Azure side of the Container insights setup of a connected cluster: the provisioning
+# state and installed version of the Azure Monitor extension, the names of its configuration
+# settings, the code and level of each of its statuses, and the data collection rule associations
+# of the cluster with the name of their rule. Setting values and status messages are not printed.
+cp_monitoring_state() {
+  local cluster_id="${1:-}" extension associations
+  [[ "$cluster_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || return 1
+  extension="$(az rest --method get --only-show-errors \
+    --url "${cluster_id}/providers/Microsoft.KubernetesConfiguration/extensions/azuremonitor-containers?api-version=2025-03-01" \
+    -o json 2>/dev/null || echo '{}')"
+  associations="$(az rest --method get --only-show-errors \
+    --url "${cluster_id}/providers/Microsoft.Insights/dataCollectionRuleAssociations?api-version=2024-03-11" \
+    -o json 2>/dev/null || echo '{}')"
+  {
+    jq -r '["extension", "azuremonitor-containers",
+        ((.properties.provisioningState // "absent") + ", "
+          + (.properties.currentVersion // "no installed version"))] | @tsv' <<<"$extension"
+    jq -r '["extension settings", "keys",
+        ((.properties.configurationSettings // {}) | keys | join(" ")
+          | if . == "" then "none" else . end)] | @tsv' <<<"$extension"
+    jq -r '(.properties.statuses // [])[] |
+        ["extension status", (.code // "unknown"), (.level // "unknown")] | @tsv' <<<"$extension"
+    jq -r '(.value // [])[] | ["association", (.name // "unknown"),
+        ((.properties.dataCollectionRuleId // "") | split("/") | last
+          | if . == null or . == "" then "no rule" else . end)] | @tsv' <<<"$associations"
+  } | { grep -E $'^(extension|extension settings|extension status|association)\t[A-Za-z0-9 ._:/-]{1,80}\t[A-Za-z0-9 ._,:-]{1,160}$' || true; } |
+    cp_table "Monitoring" "Item" "Value"
+}
+
 if ! declare -F cp_release_summary >/dev/null; then
   cp_release_summary() {
     cp_release_read "${1:-}" site
