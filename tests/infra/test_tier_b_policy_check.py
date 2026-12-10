@@ -89,7 +89,13 @@ elif args[:3] == ["policy", "assignment", "create"]:
     assignment.write_text(json.dumps({"name":option("--name"),"scope":option("--scope"),
         "parameters":json.loads(option("--params"))}))
 elif args[:3] == ["policy", "assignment", "delete"]:
+    if not assignment.exists():
+        print("ERROR: (ResourceNotFound) " + os.environ["CANARY"], file=sys.stderr)
+        raise SystemExit(1)
     assignment.unlink(missing_ok=True)
+elif args[:3] == ["policy", "assignment", "show"]:
+    print("ERROR: (ResourceNotFound) " + os.environ["CANARY"], file=sys.stderr)
+    raise SystemExit(1)
 else:
     raise SystemExit(90)
 """,
@@ -195,6 +201,7 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
         assert any(call[:3] == ["policy", "assignment", "delete"] for call in calls)
         if mode == "assignment-refused":
             assert sum(call[:3] == ["policy", "assignment", "create"] for call in calls) == 1
+            assert "| assignment removed | Yes |" in result.stdout
     if mode == "build-stopped":
         assert not any(call[:2] == ["vm", "start"] for call in calls)
         assert not any(call[:3] == ["policy", "assignment", "create"] for call in calls)

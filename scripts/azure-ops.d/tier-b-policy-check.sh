@@ -99,15 +99,23 @@ policy_constraint_ready() {
 }
 
 policy_on_exit() {
-  local status=$?
+  local status=$? assignment_error
   trap - EXIT INT TERM
   if [ "$POLICY_ASSIGNMENT_STARTED" = true ]; then
     if az policy assignment delete --name "$POLICY_ASSIGNMENT" --scope "$POLICY_SCOPE" \
       --only-show-errors >/dev/null 2>&1; then
       POLICY_ASSIGNMENT_REMOVED=Yes
     else
-      POLICY_ASSIGNMENT_REMOVED=No
-      status=1
+      assignment_error="$(az policy assignment show --name "$POLICY_ASSIGNMENT" \
+        --scope "$POLICY_SCOPE" --only-show-errors -o none 2>&1)" || {
+        if grep -Eq '\((ResourceNotFound|PolicyAssignmentNotFound)\)' <<<"$assignment_error"; then
+          POLICY_ASSIGNMENT_REMOVED=Yes
+        fi
+      }
+      if [ "$POLICY_ASSIGNMENT_REMOVED" != Yes ]; then
+        POLICY_ASSIGNMENT_REMOVED=No
+        status=1
+      fi
     fi
   fi
   tier_b_site_stop_proxy || true
