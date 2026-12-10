@@ -621,6 +621,50 @@ tier_b_site_report_model_server_log() {
   done <<<"$pods"
 }
 
+# Prints the content-free results of the Tier A test job of a run on the site from the platform
+# workspace, as /azure tier-a-test reads them for a cloud site: one row per check with its outcome
+# and code, then the summary counts. Fails until the summary has arrived and matches the checks.
+tier_b_site_test_result_rows() {
+  local run="$1" customer_id query body response status=0
+  [[ "$run" =~ ^t[0-9a-f]{6}$ ]] || return 1
+  customer_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId |
+    jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))')" || return 1
+  query="ContainerLogV2
+| where PodNamespace == 'tier-a-tests'
+| where PodName startswith 'tier-a-tests-${run}-'
+| extend Line = tostring(LogMessage)
+| where Line has '${run}'
+| order by TimeGenerated asc
+| project Line"
+  body="$(mktemp)" || return 1
+  chmod 600 "$body"
+  if jq -cn --arg query "$query" '{query:$query,timespan:"P1D"}' >"$body"; then
+    response="$(az rest --method post \
+      --url "https://api.loganalytics.io/v1/workspaces/${customer_id}/query" \
+      --resource https://api.loganalytics.io --body "@$body" \
+      -o json --only-show-errors 2>/dev/null)" || status=1
+  else
+    status=1
+  fi
+  rm -f -- "$body"
+  [ "$status" -eq 0 ] || return 1
+  jq -er --arg run "$run" '
+    [.tables[]?.rows[]? | .[0] | select(type == "string") | fromjson? |
+      select(type == "object" and .run == $run)] as $records
+    | [$records[] | select(has("check"))] as $checks
+    | [$records[] | select(.summary == "tier-a-tests")] as $summaries
+    | select(($summaries | length) == 1)
+    | select($checks | all(
+        (.check | type == "string" and test("^[a-z0-9-]+$")) and
+        (.outcome == "passed" or .outcome == "failed") and
+        (.code == null or (.code | type == "string" and test("^[a-z0-9-]+$")))))
+    | select($summaries[0].passed == ([$checks[] | select(.outcome == "passed")] | length)
+        and $summaries[0].failed == ([$checks[] | select(.outcome == "failed")] | length))
+    | ($checks[] | [.check, .outcome, (.code // "-")] | @tsv),
+      (["summary", "passed \($summaries[0].passed)", "failed \($summaries[0].failed)"] | @tsv)
+  ' <<<"$response"
+}
+
 tier_b_site_connect_cluster() {
   local kubeconfig="$TIER_B_SITE_TEMP_DIR/kubeconfig"
   local proxy_log="$TIER_B_SITE_TEMP_DIR/proxy.log"

@@ -306,7 +306,9 @@ tier_b_test_configuration_terminal() {
       ((.statusConditions // .properties.statusConditions // [])[]?),
       ((.statuses // .properties.statuses // [])[]?.statusConditions[]?)
     ]
-    | map(select(.type == "Ready") | .reason // empty)
+    | map(select(.type == "Ready"))
+    | map(select((.status // "") != "True")) + map(select((.status // "") == "True"))
+    | map(.reason // empty)
     | map(select(type == "string" and test("^[A-Za-z0-9._-]{1,80}$")))
     | first // "unknown"
   ' <<<"$configuration")" || reason=unknown
@@ -316,6 +318,32 @@ tier_b_test_configuration_terminal() {
     compliant|noncompliant|non-compliant|failed) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# Prints the content-free check results of the test job, waiting up to five minutes for them to
+# arrive in the platform workspace.
+report_test_results() {
+  local rows="" waited=0
+  while :; do
+    rows="$(tier_b_site_test_result_rows "$RUN_ID" 2>/dev/null)" && break
+    rows=""
+    (( waited < 300 && $(cp_remaining) > 900 )) || break
+    cp_sleep 30
+    waited=$((waited + 30))
+  done
+  if [ -n "$rows" ]; then
+    printf '%s\n' "$rows" | cp_table "Tier A check" "Outcome" "Code"
+  else
+    echo "The Tier A check results did not arrive in the platform workspace in time."
+  fi
+}
+
+# Prints the Flux objects that are not compliant and, through the cluster-connect proxy, the pods
+# and Flux objects that are not ready and the latest warning events, before the test release is
+# removed.
+report_test_release_failure() {
+  tier_b_site_report_flux_objects || true
+  TIER_B_SITE_TEMP_DIR="$TEMP_DIR" tier_b_site_report_cluster_state || true
 }
 
 remove_test_release() {
@@ -462,11 +490,16 @@ main() {
     echo "The Tier B test release did not become terminal."
     printf 'Tier B test configuration: %s (reason: %s)\n' \
       "${TIER_TEST_CONFIGURATION_STATE:-unknown}" "${TIER_TEST_CONFIGURATION_REASON:-unknown}"
+    report_test_release_failure
     return 1
   fi
   printf 'Tier B test configuration: %s (reason: %s)\n' \
     "$TIER_TEST_CONFIGURATION_STATE" "$TIER_TEST_CONFIGURATION_REASON"
-  [ "$TIER_TEST_CONFIGURATION_STATE" = compliant ] || return 1
+  report_test_results
+  if [ "$TIER_TEST_CONFIGURATION_STATE" != compliant ]; then
+    report_test_release_failure
+    return 1
+  fi
   record_step "test release" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
   begin_step "test keys" || return 1
