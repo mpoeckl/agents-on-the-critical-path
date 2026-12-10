@@ -490,7 +490,7 @@ def test_pinned_model_manifest_and_disabled_substitution(rendered: list[dict[str
         weight = next(file for file in model["files"] if file["path"].endswith(".safetensors"))
         assert entry["source"] == f"https://huggingface.co/{model['repository']}"
         assert entry["digest"] == f"sha256:{weight['sha256']}"
-        assert entry["validatedIn"] == ["tier-a"]
+        assert entry["validatedIn"] == ["tier-a", "tier-b"]
 
     text = "\n".join(json.dumps(resource, sort_keys=True) for resource in rendered)
     assert "$(" not in text

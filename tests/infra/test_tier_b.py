@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from tests.infra.tools import require_tool
 
@@ -202,8 +203,10 @@ def test_tier_b_vm_disks_are_deleted_with_the_host(template: dict[str, Any]) -> 
 
 
 def test_tier_b_bom_pins_the_nested_instance_image() -> None:
-    bom = (ROOT / "infra/bom.yaml").read_text(encoding="utf-8")
-    assert "name: Azure Local nested instance image" in bom
-    assert "version: '2608'" in bom
-    assert "source: https://azlocalvhds.blob.core.windows.net/images/AzLocal2608.vhdx" in bom
-    assert "validatedIn: []" in bom
+    bom = yaml.safe_load((ROOT / "infra/bom.yaml").read_text(encoding="utf-8"))
+    image = next(
+        entry for entry in bom["azureLocal"] if entry["name"] == "Azure Local nested instance image"
+    )
+    assert image["version"] == "2608"
+    assert image["source"] == "https://azlocalvhds.blob.core.windows.net/images/AzLocal2608.vhdx"
+    assert image["validatedIn"] == ["tier-b"]
