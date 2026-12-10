@@ -221,7 +221,23 @@ def release_environment(tmp_path: Path) -> dict[str, Any]:
             raise SystemExit(0)
         if name == "az":
             if any("expose-token" in arg for arg in args):
+                attempts = sum(
+                    1
+                    for line in log.read_text(encoding="utf-8").splitlines()
+                    if (call := json.loads(line))["tool"] == "az"
+                    and "--expose-token" in call["args"]
+                )
+                if attempts <= int(os.environ.get("FAKE_REGISTRY_REFUSALS", "0")):
+                    print("registry login refused", file=sys.stderr)
+                    raise SystemExit(1)
                 print("fake-registry-token")
+            raise SystemExit(0)
+        if name == "sleep":
+            raise SystemExit(0)
+        if name == "getent":
+            print("10.0.0.1 STREAM registry")
+            raise SystemExit(0)
+        if name == "curl":
             raise SystemExit(0)
         if name == "flux":
             reference = args[2]
@@ -343,6 +359,63 @@ def _calls(release_environment: dict[str, Any]) -> list[dict[str, Any]]:
         json.loads(line)
         for line in release_environment["log"].read_text(encoding="utf-8").splitlines()
     ]
+
+
+def _fake_registry_path(release_environment: dict[str, Any]) -> None:
+    fake_bin = release_environment["fake_bin"]
+    for tool in ("sleep", "getent", "curl"):
+        shutil.copy2(fake_bin / "az", fake_bin / tool)
+
+
+def test_registry_login_retries_before_logging_in_clients(
+    release_environment: dict[str, Any],
+) -> None:
+    _fake_registry_path(release_environment)
+    release_environment["env"].update(
+        FAKE_REGISTRY_REFUSALS="1", CP_REGISTRY_LOGIN_ATTEMPTS="5", CP_REGISTRY_LOGIN_PAUSE="0"
+    )
+    result = _run_build(release_environment)
+    assert result.returncode == 0, result.stderr + result.stdout
+    calls = _calls(release_environment)
+    assert len([call for call in calls if "--expose-token" in call["args"]]) == 2
+    assert [call["args"] for call in calls if call["tool"] == "sleep"] == [["0"]]
+    client_logins = [
+        call["tool"]
+        for call in calls
+        if call["tool"] in {"docker", "oras"} and call["args"][0] == "login"
+    ]
+    assert client_logins == ["docker", "oras"]
+
+
+@pytest.mark.parametrize(
+    ("attempts", "pause", "expected_pause"),
+    [("5", "0", "0"), ("0", "invalid", "20"), ("invalid", "1000", "20")],
+)
+def test_registry_login_failure_reports_state_and_uses_validated_settings(
+    release_environment: dict[str, Any], attempts: str, pause: str, expected_pause: str
+) -> None:
+    _fake_registry_path(release_environment)
+    release_environment["env"].update(
+        FAKE_REGISTRY_REFUSALS="5",
+        CP_REGISTRY_LOGIN_ATTEMPTS=attempts,
+        CP_REGISTRY_LOGIN_PAUSE=pause,
+    )
+    result = _run_build(release_environment)
+    assert result.returncode != 0
+    lines = result.stdout.splitlines()
+    assert lines[-1] == "build-release: login failed"
+    assert lines[-4:-1] == [
+        "build-release: | registry login server resolves: private",
+        "build-release: | registry login server answers HTTPS: yes",
+        "build-release: | registry login attempts: 5",
+    ]
+    assert len([line for line in lines if line.startswith("build-release: | ")]) == 5
+    calls = _calls(release_environment)
+    assert len([call for call in calls if "--expose-token" in call["args"]]) == 5
+    assert [call["args"] for call in calls if call["tool"] == "sleep"] == [[expected_pause]] * 4
+    assert not any(
+        call["tool"] in {"docker", "oras"} and call["args"][0] == "login" for call in calls
+    )
 
 
 def test_builds_scans_attests_and_signs_each_image_and_both_artefacts(
@@ -988,6 +1061,8 @@ def test_read_summary_reports_failed_acr_login_and_removes_temporary_directory(
         'if [ "$1" = acr ] && [ "$2" = login ]; then exit 1; fi\n'
         "exit 2\n",
     )
+    _write_executable(fake_bin / "getent", "#!/usr/bin/env bash\necho '10.0.0.1 STREAM registry'\n")
+    _write_executable(fake_bin / "curl", "#!/usr/bin/env bash\nexit 0\n")
     if df_fails:
         _write_executable(fake_bin / "df", "#!/usr/bin/env bash\nexit 1\n")
     environment = os.environ | {"CP_BUILD_TOOLS_DIR": str(tool_dir), "AZ_LOG": str(log)}
@@ -1003,7 +1078,12 @@ def test_read_summary_reports_failed_acr_login_and_removes_temporary_directory(
     )
     assert result.returncode != 0
     free = "unknown" if df_fails else r"\d+"
-    assert re.search(rf"read-summary: line \d+ failed; free space {free} KiB\n\Z", result.stderr)
+    assert re.fullmatch(
+        r"registry login server resolves: private\n"
+        r"registry login server answers HTTPS: yes\n"
+        rf"read-summary: line \d+ failed; free space {free} KiB\n",
+        result.stderr,
+    )
     assert [line.split()[:2] for line in log.read_text(encoding="utf-8").splitlines()] == [
         ["login", "--identity"],
         ["acr", "login"],
