@@ -64,22 +64,30 @@ elif args[:3] == ["stack", "group", "show"]:
     if os.environ["MISSING_SITE"] == "true":
         print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
         raise SystemExit(3)
-    print("Succeeded")
+    if "outputs.logAnalyticsCustomerId.value" in args:
+        print(json.dumps("123e4567-e89b-12d3-a456-426614174000"))
+    else:
+        print("Succeeded")
 elif args[:2] == ["connectedk8s", "show"]:
     if "-o" in args and args[args.index("-o") + 1] == "json":
         print(os.environ["CLUSTER_FACTS"])
+    elif "--query" in args and args[args.index("--query") + 1] == "id":
+        print("/subscriptions/test/resourceGroups/site/providers/cluster")
     else:
         print(os.environ["CONNECTIVITY"])
 elif args[:2] == ["k8s-extension", "list"]:
     print(os.environ["INSTALLED_EXTENSIONS"])
 elif args[:1] == ["rest"]:
     url = args[args.index("--url") + 1]
-    extension = url.split("/extensionTypes/")[1].split("/")[0]
-    api = url.split("api-version=")[1].split("&")[0]
-    response = json.loads(os.environ["VERSION_RESPONSES"]).get(extension, {}).get(api)
-    if response is None:
-        raise SystemExit(1)
-    print(response)
+    if args[args.index("--method") + 1] == "post":
+        print(os.environ["WORKSPACE_RESPONSE"])
+    else:
+        extension = url.split("/extensionTypes/")[1].split("/")[0]
+        api = url.split("api-version=")[1].split("&")[0]
+        response = json.loads(os.environ["VERSION_RESPONSES"]).get(extension, {}).get(api)
+        if response is None:
+            raise SystemExit(1)
+        print(response)
 elif args[:3] == ["k8s-configuration", "flux", "list"]:
     print(os.environ["FLUX_CONFIGURATIONS"])
 elif args[:2] == ["connectedk8s", "proxy"]:
@@ -192,6 +200,9 @@ else:
         "VERSION_RESPONSES": "{}",
         "MODEL_PODS": "[]",
         "MODEL_LOGS": "{}",
+        "WORKSPACE_RESPONSE": json.dumps(
+            {"tables": [{"rows": [["Table, this cluster", "KubeEvents", "3 records"]]}]}
+        ),
     }
 
 
@@ -223,7 +234,11 @@ def _run(arguments: list[str], env: dict[str, str]) -> subprocess.CompletedProce
             if args[:2] == ["k8s-configuration", "flux"]:
                 assert args[2] == "list", args
             if args[0] == "rest":
-                assert args[2] == "get", args
+                assert args[2] in ("get", "post"), args
+                if args[2] == "post":
+                    assert args[args.index("--url") + 1].startswith(
+                        "https://api.loganalytics.io/v1/workspaces/"
+                    )
     return result
 
 
@@ -437,6 +452,13 @@ def test_disconnected_cluster_skips_workload_diagnostics(tmp_path: Path) -> None
     assert result.returncode == 0, result.stderr + result.stdout
     assert "Stack state: succeeded" in result.stdout
     assert "| Flux configuration |" in result.stdout
+    assert _rows(result.stdout, "Workspace, last two hours") == [
+        ["Table, this cluster", "KubeEvents", "3 records"]
+    ]
+    assert result.stdout.index("| Flux configuration |") < result.stdout.index(
+        "| Workspace, last two hours |"
+    )
+    assert "/subscriptions/test/resourceGroups/site/providers/cluster" not in result.stdout
     assert "The connected cluster is not Connected; its workloads cannot be read." in result.stdout
     assert not Path(env["PROXY_PID"]).exists()
     assert not Path(env["KUBECTL_LOG"]).exists()
@@ -548,7 +570,7 @@ def test_offered_versions_are_numeric_newest_six_with_compact_capped_json(
         for extension in EXTENSION_TYPES
         for version in expected_versions
     ]
-    rest_calls = [args for args in _calls(env) if args[0] == "rest"]
+    rest_calls = [args for args in _calls(env) if args[:3] == ["rest", "--method", "get"]]
     assert len(rest_calls) == len(EXTENSION_TYPES)
     for extension, args in zip(EXTENSION_TYPES, rest_calls, strict=True):
         url = args[args.index("--url") + 1]
