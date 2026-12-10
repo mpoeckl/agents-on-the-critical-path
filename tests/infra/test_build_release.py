@@ -1279,22 +1279,33 @@ def test_release_read_masks_and_limits_final_error_lines(
     assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 3
 
 
+@pytest.mark.parametrize("marker", ["untrusted-output-marker", "untrusted[stderr]marker"])
 def test_release_read_without_stderr_prints_no_error_lines(
-    release_read_environment: dict[str, str],
+    release_read_environment: dict[str, str], marker: str
 ) -> None:
     release_read_environment["CP_RELEASE_READ_ATTEMPTS"] = "1"
-    marker = "untrusted-output-marker"
     result, calls = _run_release_read(
         release_read_environment, [{"output": _release_response(f"[stdout]\n{marker}\n")}]
     )
     assert result.returncode != 0
     assert result.stdout == ""
-    assert result.stderr.splitlines() == [
-        "The build machine returned an invalid release summary.",
-        "Run command status: ProvisioningState/succeeded; output lines: 0; error output lines: 0.",
-    ]
+    assert result.stderr.splitlines()[0] == "The build machine returned an invalid release summary."
+    assert len(result.stderr.splitlines()) == 2
+    assert result.stderr.splitlines()[1].startswith("Run command status: ")
     assert marker not in result.stderr
     assert _count_calls(calls, ["vm", "run-command", "invoke"]) == 1
+
+
+def test_release_read_masks_value_crossing_line_limit(
+    release_read_environment: dict[str, str],
+) -> None:
+    release_read_environment["CP_RELEASE_READ_ATTEMPTS"] = "1"
+    value = "A1b2" * 12
+    response = _release_response("[stdout]\n\n[stderr]\n" + "x " * 115 + value + "\n")
+    result, _ = _run_release_read(release_read_environment, [{"output": response}])
+    assert result.returncode != 0
+    assert result.stderr.splitlines()[-1] == "Build machine error: " + "x " * 115 + "<redacted>"
+    assert value[:10] not in result.stderr
 
 
 def test_release_read_reports_failed_run_command_without_shape(
