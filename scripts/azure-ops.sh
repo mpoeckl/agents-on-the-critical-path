@@ -62,7 +62,7 @@ EOF
       echo "| VM family | Used | Limit |"
       echo "| --- | --- | --- |"
       az vm list-usage -l "$r" -o json | jq -r '
-        .[] | select(.name.value | test("^(cores|standardDS?v[56]Family|standardDDS?v[56]Family|standardES?v[56]Family|standardEDS?v[56]Family|standardBS?v2Family|standardBasv2Family|standardNC[A-Za-z0-9]*Family|standardNV[A-Za-z0-9]*Family)$"; "i"))
+        .[] | select(.name.value | test("^(cores|standardDS?v[56]Family|standardDDS?v[56]Family|standardES?v[56]Family|standardEDS?v[56]Family|standardBS?v2Family|standardBasv2Family|standardNC[A-Za-z0-9_]*Family|standardNV[A-Za-z0-9_]*Family)$"; "i"))
         | "| \(.localName) | \(.currentValue) | \(.limit) |"'
       echo
       echo "| Azure OpenAI quota | Used | Limit |"
