@@ -320,12 +320,14 @@ tier_b_test_configuration_terminal() {
   esac
 }
 
-# Prints the content-free check results of the test job, waiting up to five minutes for them to
-# arrive in the platform workspace.
+# Prints the content-free check results of the test job, from the job while it exists, otherwise
+# waiting up to five minutes for them to arrive in the platform workspace.
 report_test_results() {
   local rows="" waited=0
+  tier_b_site_renew_proxy "$TEMP_DIR/kubeconfig" "$TEMP_DIR/proxy.log" >/dev/null 2>&1 || true
   while :; do
-    rows="$(tier_b_site_test_result_rows "$RUN_ID" 2>/dev/null)" && break
+    rows="$(TIER_B_SITE_TEMP_DIR="$TEMP_DIR" tier_b_site_test_result_rows "$RUN_ID" \
+      2>/dev/null)" && break
     rows=""
     (( waited < 300 && $(cp_remaining) > 900 )) || break
     cp_sleep 30
@@ -334,7 +336,7 @@ report_test_results() {
   if [ -n "$rows" ]; then
     printf '%s\n' "$rows" | cp_table "Tier A check" "Outcome" "Code"
   else
-    echo "The Tier A check results did not arrive in the platform workspace in time."
+    echo "The Tier A check results could not be read from the job or the platform workspace."
   fi
 }
 

@@ -621,12 +621,41 @@ tier_b_site_report_model_server_log() {
   done <<<"$pods"
 }
 
-# Prints the content-free results of the Tier A test job of a run on the site from the platform
-# workspace, as /azure tier-a-test reads them for a cloud site: one row per check with its outcome
-# and code, then the summary counts. Fails until the summary has arrived and matches the checks.
+# Prints validated result rows from the JSON result lines of a Tier A test run on standard input:
+# one row per check with its outcome and code, then the summary counts. Fails until the summary
+# has arrived and matches the checks; other lines are ignored and never printed.
+tier_b_site_test_rows_from_lines() {
+  local run="$1"
+  jq -R 'fromjson? | select(type == "object")' | jq -ser --arg run "$run" '
+    [.[] | select(.run == $run)] as $records
+    | [$records[] | select(has("check"))] as $checks
+    | [$records[] | select(.summary == "tier-a-tests")] as $summaries
+    | select(($summaries | length) == 1)
+    | select($checks | all(
+        (.check | type == "string" and test("^[a-z0-9-]+$")) and
+        (.outcome == "passed" or .outcome == "failed") and
+        (.code == null or (.code | type == "string" and test("^[a-z0-9-]+$")))))
+    | select($summaries[0].passed == ([$checks[] | select(.outcome == "passed")] | length)
+        and $summaries[0].failed == ([$checks[] | select(.outcome == "failed")] | length))
+    | ($checks[] | [.check, .outcome, (.code // "-")] | @tsv),
+      (["summary", "passed \($summaries[0].passed)", "failed \($summaries[0].failed)"] | @tsv)
+  '
+}
+
+# Prints the content-free results of the Tier A test job of a run on the site: from the result
+# lines of the job's log, read through the cluster-connect proxy while the job exists, otherwise
+# from the platform workspace, as /azure tier-a-test reads them for a cloud site. Only validated
+# check names, outcomes, codes and counts are printed.
 tier_b_site_test_result_rows() {
-  local run="$1" customer_id query body response status=0
+  local run="$1" kubeconfig="${TIER_B_SITE_TEMP_DIR:-}/kubeconfig" lines customer_id query body
+  local response status=0
   [[ "$run" =~ ^t[0-9a-f]{6}$ ]] || return 1
+  if [ -n "${TIER_B_SITE_TEMP_DIR:-}" ] && [ -f "$kubeconfig" ] &&
+    lines="$(KUBECONFIG="$kubeconfig" kubectl -n tier-a-tests logs "job/tier-a-tests-${run}" \
+      -c checks --tail=2000 --request-timeout=60s 2>/dev/null)" &&
+    tier_b_site_test_rows_from_lines "$run" <<<"$lines"; then
+    return 0
+  fi
   customer_id="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId |
     jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))')" || return 1
   query="ContainerLogV2
@@ -648,21 +677,8 @@ tier_b_site_test_result_rows() {
   fi
   rm -f -- "$body"
   [ "$status" -eq 0 ] || return 1
-  jq -er --arg run "$run" '
-    [.tables[]?.rows[]? | .[0] | select(type == "string") | fromjson? |
-      select(type == "object" and .run == $run)] as $records
-    | [$records[] | select(has("check"))] as $checks
-    | [$records[] | select(.summary == "tier-a-tests")] as $summaries
-    | select(($summaries | length) == 1)
-    | select($checks | all(
-        (.check | type == "string" and test("^[a-z0-9-]+$")) and
-        (.outcome == "passed" or .outcome == "failed") and
-        (.code == null or (.code | type == "string" and test("^[a-z0-9-]+$")))))
-    | select($summaries[0].passed == ([$checks[] | select(.outcome == "passed")] | length)
-        and $summaries[0].failed == ([$checks[] | select(.outcome == "failed")] | length))
-    | ($checks[] | [.check, .outcome, (.code // "-")] | @tsv),
-      (["summary", "passed \($summaries[0].passed)", "failed \($summaries[0].failed)"] | @tsv)
-  ' <<<"$response"
+  jq -r '.tables[]?.rows[]? | .[0] | strings' <<<"$response" |
+    tier_b_site_test_rows_from_lines "$run"
 }
 
 tier_b_site_connect_cluster() {
