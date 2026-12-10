@@ -26,6 +26,11 @@ whenever the script ran, so every script that a command generates for such a
 machine starts with `#!/usr/bin/env bash`, and a step decides by the result that
 its script prints, not by the state of the Run Command call.
 
+A build machine that has just started can fail the first read of a release summary,
+so a command repeats a failed or invalid read up to three times, 30 seconds apart,
+within its deadline. When every read fails, it prints only the Run Command status and
+the number of output and error lines, never the output itself.
+
 ## Azure operations command table
 
 | Command | Purpose | Changes Azure | Deadline (minutes) |

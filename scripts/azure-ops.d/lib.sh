@@ -395,25 +395,68 @@ cp_release_read() (
       ;;
   esac
 
-  local root
+  # A build machine that has just started can fail the first read (for example while its
+  # managed identity endpoint is not ready yet), so a failed or invalid read is repeated up to
+  # CP_RELEASE_READ_ATTEMPTS times, CP_RELEASE_READ_PAUSE seconds apart, within the deadline.
+  local root attempt=1 problem
+  local attempts="${CP_RELEASE_READ_ATTEMPTS:-3}" pause="${CP_RELEASE_READ_PAUSE:-30}"
+  [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=3
+  [[ "$pause" =~ ^[0-9]+$ ]] || pause=30
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" --name "$machine" \
-    --command-id RunShellScript --scripts "@$root/scripts/build/read-summary.sh" \
-    --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind" \
-    --output json --only-show-errors 2>/dev/null)" || {
-    echo "The release summary could not be read on the build machine." >&2
-    return 1
-  }
-  summary="$(jq -er '
-    .value | select(type == "array" and length == 1) | .[0] |
-    select(.code == "ProvisioningState/succeeded") | .message | strings |
-    capture("^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n?\\[stderr\\]\\n$") | .out
-  ' <<<"$response")" || {
-    echo "The build machine returned an invalid release summary." >&2
-    return 1
-  }
+  while :; do
+    summary=""
+    if response="$(run_bounded az vm run-command invoke --resource-group "$RG_PLATFORM" \
+      --name "$machine" --command-id RunShellScript \
+      --scripts "@$root/scripts/build/read-summary.sh" \
+      --parameters "arg1=$registry" "arg2=$version" "arg3=$client_id" "arg4=$kind" \
+      --output json --only-show-errors 2>/dev/null)"; then
+      summary="$(jq -er '
+        .value | select(type == "array" and length == 1) | .[0] |
+        select(.code == "ProvisioningState/succeeded") | .message | strings |
+        capture("^(?:Enable succeeded: ?\\n)?\\[stdout\\]\\n(?<out>[^\\n]+)\\n\\n?\\[stderr\\]\\n$") | .out
+      ' <<<"$response" 2>/dev/null)" || summary=""
+      [ -z "$summary" ] || break
+      problem="The build machine returned an invalid release summary."
+    else
+      response=""
+      problem="The release summary could not be read on the build machine."
+    fi
+    if (( attempt >= attempts )) || (( $(cp_remaining) <= pause )); then
+      echo "$problem" >&2
+      [ -z "$response" ] || cp_release_read_shape "$response" >&2
+      if (( attempt > 1 )); then
+        printf 'Release summary read attempts: %s.\n' "$attempt" >&2
+      fi
+      return 1
+    fi
+    attempt=$((attempt + 1))
+    sleep "$pause"
+  done
   printf '%s\n' "$summary"
 )
+
+# Describes the shape of a run command response that held no valid release summary: the status
+# code and the number of non-empty standard output and standard error lines. It never prints
+# the output itself.
+cp_release_read_shape() {
+  jq -r '
+    def lines_in: split("\n") | map(select(length > 0)) | length;
+    (.value? // null) as $value
+    | if ($value | type) != "array" or ($value | length) == 0 then
+        "The run command response holds no status."
+      else
+        ($value[0].code // "unknown" | tostring | gsub("[^A-Za-z0-9/._-]"; "")) as $code
+        | ($value[0].message // "" | tostring) as $message
+        | ($message | index("[stdout]")) as $out
+        | ($message | index("[stderr]")) as $err
+        | (if $out != null and $err != null and $err > $out
+            then $message[($out + 8):$err] else "" end) as $stdout
+        | (if $err != null then $message[($err + 8):] else "" end) as $stderr
+        | "Run command status: \($code); output lines: \($stdout | lines_in); "
+          + "error output lines: \($stderr | lines_in)."
+      end
+  ' <<<"$1" 2>/dev/null || echo "The run command response is not JSON."
+}
 
 if ! declare -F cp_release_summary >/dev/null; then
   cp_release_summary() {
