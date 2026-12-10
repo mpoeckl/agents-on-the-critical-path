@@ -44,6 +44,8 @@ def test_log_rows_select_first_failures_and_platform_lines_then_tail_in_order() 
         if index < 15:
             expected.append(platform)
     tail = [f"tail {index}" for index in range(40)]
+    tail[0] = "CPU error in tail"
+    tail[1] = "CPU memory in tail"
 
     result = _cluster_rows("log", "\n".join(prefix + tail))
 
@@ -65,7 +67,7 @@ def test_log_rows_mask_and_clean_before_cutting() -> None:
     assert not any(character in result.stdout for character in "\t|`")
 
 
-@pytest.mark.parametrize("lines", [[], ["one", "two", "three"]])
+@pytest.mark.parametrize("lines", [[], ["one", "two", "three"], [f"line {i}" for i in range(39)]])
 def test_short_log_rows_are_printed_whole(lines: list[str]) -> None:
     result = _cluster_rows("log", "\n".join(lines))
 
