@@ -75,6 +75,7 @@ def test_assigned_address_passes_and_job_is_deleted(
     output = capsys.readouterr().out
     assert "istio-ingress/gateway\t192.0.2.12\tyes\tyes\tyes\ttls-ok" in output
     assert "istio-ingress/gateway (pod network)\t192.0.2.12\tyes\tyes\tno\trefused" in output
+    assert output.index("istio-ingress/gateway\t") < output.index("istio-ingress/gateway (pod")
     job = json.loads((cluster / "manifest").read_text())
     pod = job["spec"]["template"]["spec"]
     assert pod["containers"][0]["image"] == "release-image"

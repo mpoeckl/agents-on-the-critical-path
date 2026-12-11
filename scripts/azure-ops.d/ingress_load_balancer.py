@@ -245,6 +245,7 @@ def main(root, run):
     success = True
     for namespace, name in services:
         service = found.get((namespace, name))
+        pod_row = None
         address, assigned, inside, answers, code = "-", "no", "no", "no", "not-assigned"
         if service:
             try:
@@ -280,11 +281,10 @@ def main(root, run):
                                 ("no", "refused"),
                                 ("timeout", "timeout"),
                             )
-                            print(
+                            pod_row = (
                                 f"{namespace}/{name} (pod network)\t{address}\t{assigned}\t"
                                 f"{inside}\t{'no' if refused else pod_answers}\t"
-                                f"{'refused' if refused else pod_code}",
-                                flush=True,
+                                f"{'refused' if refused else pod_code}"
                             )
                             success &= refused
                         else:
@@ -298,6 +298,8 @@ def main(root, run):
             except ValueError:
                 code = "invalid-address"
         print(f"{namespace}/{name}\t{address}\t{assigned}\t{inside}\t{answers}\t{code}", flush=True)
+        if pod_row:
+            print(pod_row, flush=True)
         success &= assigned == inside == answers == "yes"
     return 0 if success else 1
 
