@@ -1,0 +1,386 @@
+"""Tests for the Azure Local Tier B audit diagnostics command."""
+
+# ruff: noqa: S603, S607
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+DISPATCHER = ROOT / "scripts/azure-ops.sh"
+RUN = "r1a2b3c"
+CLUSTER_ID = (
+    "/subscriptions/test/resourceGroups/rg-(test)/providers/"
+    "Microsoft.Kubernetes/connectedClusters/aks-tb1a2b3c"
+)
+WORKSPACE_ID = (
+    "/subscriptions/test/resourceGroups/rg-test/providers/"
+    "Microsoft.OperationalInsights/workspaces/platform"
+)
+CUSTOMER_ID = "123e4567-e89b-12d3-a456-426614174000"
+CANARY = "c3ludGhldGljLXN0YWdlZC1zZWNyZXQtbWFya2VyLTAxMjM0NTY3ODlhYmNkZWY="
+
+
+def _environment(
+    tmp_path: Path,
+    *,
+    refuse_instance_settings: bool = False,
+    invalid_customer_id: bool = False,
+    audit_table: str = "ArcK8sAuditAdmin",
+    control_table: str = "ArcK8sControlPlane",
+    diagnostics_table: str = "AzureDiagnostics",
+) -> dict[str, str]:
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    az = fakebin / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a", encoding="utf-8") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:2] == ["extension", "show"]:
+    print({
+        "aksarc": "1.5.117",
+        "connectedk8s": "1.11.6",
+        "k8s-configuration": "2.3.0",
+        "k8s-extension": "1.9.5",
+        "connectedmachine": "3.1.0",
+    }[args[args.index("--name") + 1]])
+elif args[:3] == ["stack", "group", "show"]:
+    query = args[args.index("--query") + 1]
+    if query == "provisioningState":
+        print("Succeeded")
+    elif query == "outputs.logAnalyticsWorkspaceId.value":
+        print(json.dumps(os.environ["WORKSPACE_ID"]))
+    elif query == "outputs.logAnalyticsCustomerId.value":
+        print(json.dumps(os.environ["CUSTOMER_ID"]))
+    else:
+        raise SystemExit(90)
+elif args[:2] == ["connectedk8s", "show"]:
+    query = args[args.index("--query") + 1]
+    print({
+        "id": os.environ["CLUSTER_ID"],
+        "connectivityStatus": "Connected",
+    }[query])
+elif args[:2] == ["k8s-extension", "show"]:
+    if "--query" in args and args[args.index("--query") + 1] == "properties.namespace":
+        print("azure-monitor")
+    else:
+        print(json.dumps({
+            "extensionType": "Microsoft.AKSArc.AzureMonitor",
+            "version": "1.2.3",
+            "provisioningState": "Succeeded",
+            "properties": {
+                "releaseTrain": "stable",
+                "autoUpgradeMinorVersion": True,
+                "namespace": "azure-monitor",
+                "scope": {"cluster": {"releaseNamespace": "azure-monitor"}},
+            },
+            "statuses": [{"code": "Installed"}],
+        }))
+elif args[:4] == ["monitor", "diagnostic-settings", "list", "--resource"]:
+    print(json.dumps({"value": [{
+        "name": "kubernetes-audit",
+        "properties": {
+            "workspaceId": os.environ["WORKSPACE_ID"],
+            "logAnalyticsDestinationType": "Dedicated",
+            "logs": [{"category": "kube-audit-admin", "enabled": True}],
+        },
+    }]}))
+elif args[:5] == ["monitor", "diagnostic-settings", "categories", "list", "--resource"]:
+    print(json.dumps({"value": [
+        {"category": "kube-audit-admin", "categoryType": "Logs"},
+        {"category": "kube-audit", "categoryType": "Logs"},
+    ]}))
+elif args[:1] == ["rest"]:
+    method = args[args.index("--method") + 1]
+    url = args[args.index("--url") + 1]
+    if method == "get" and "HybridContainerService" in url:
+        if os.environ["REFUSE_INSTANCE_SETTINGS"] == "true":
+            print("ERROR: (NoRegisteredProviderFound) " + os.environ["CANARY"], file=sys.stderr)
+            raise SystemExit(1)
+        print(json.dumps({"value": [{
+            "name": "instance-audit",
+            "properties": {
+                "workspaceId": os.environ["WORKSPACE_ID"],
+                "logAnalyticsDestinationType": "AzureDiagnostics",
+                "logs": [{"category": "kube-audit", "enabled": True}],
+            },
+        }]}))
+    elif method == "get" and url.endswith("/tables?api-version=2022-10-01"):
+        print(json.dumps({"value": [
+            {"name": os.environ["AUDIT_TABLE"]},
+            {"name": os.environ["CONTROL_TABLE"]},
+            {"name": os.environ["DIAGNOSTICS_TABLE"]},
+        ]}))
+    elif method == "post":
+        body_path = args[args.index("--body") + 1][1:]
+        query = json.loads(Path(body_path).read_text(encoding="utf-8"))["query"]
+        with Path(os.environ["QUERY_LOG"]).open("a", encoding="utf-8") as log:
+            log.write(json.dumps(query) + "\\n")
+        if query.startswith("_LogOperation") and "| summarize Count" in query:
+            rows = [["4", "Extension", "Microsoft.Insights/diagnosticSettings/write", "Warning"]]
+        elif query.startswith("_LogOperation"):
+            rows = [[
+                "2026-12-11 17:00:00",
+                "Extension",
+                "Microsoft.Insights/diagnosticSettings/write",
+                "Warning",
+                "Details contain " + os.environ["CANARY"],
+            ]]
+        elif query.startswith("Usage"):
+            rows = [["12.5"]]
+        elif query.splitlines()[0] == os.environ["AUDIT_TABLE"]:
+            rows = [["4", "2026-12-11 16:59:00"]]
+        elif query.splitlines()[0] == os.environ["CONTROL_TABLE"]:
+            rows = [["1", "2026-12-11 16:58:00"]]
+        elif query.splitlines()[0] == os.environ["DIAGNOSTICS_TABLE"]:
+            rows = [["2", "2026-12-11 16:57:00"]]
+        else:
+            raise SystemExit(90)
+        print(json.dumps({"tables": [{"rows": rows}]}))
+    else:
+        raise SystemExit(90)
+elif args[:2] == ["resource", "show"]:
+    print(json.dumps({
+        "dailyQuotaGb": 1,
+        "dataIngestionStatus": "OverQuota",
+        "quotaNextResetTime": "2026-12-12T00:00:00Z",
+    }))
+elif args[:2] == ["connectedk8s", "proxy"]:
+    target = Path(args[args.index("--file") + 1])
+    target.write_text("apiVersion: v1\\n", encoding="utf-8")
+    signal.pause()
+else:
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    az.chmod(0o755)
+    kubectl = fakebin / "kubectl"
+    kubectl.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path(os.environ["KUBECTL_LOG"]).open("a", encoding="utf-8") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:2] == ["get", "--raw=/readyz"]:
+    raise SystemExit(0)
+if args[:3] == ["get", "pods", "--all-namespaces"]:
+    print(json.dumps({"items": [
+        {
+            "metadata": {
+                "namespace": "kube-system",
+                "name": "audit-agent-123",
+                "labels": {"component": "audit-collector"},
+            },
+            "status": {
+                "phase": "Running",
+                "containerStatuses": [{"ready": True, "restartCount": 0}],
+            },
+        },
+        {
+            "metadata": {
+                "namespace": "azure-monitor",
+                "name": "ama-logs-abc",
+                "labels": {"app.kubernetes.io/name": "ama-logs"},
+            },
+            "status": {
+                "phase": "Running",
+                "containerStatuses": [{"ready": False, "restartCount": 2}],
+            },
+        },
+        {
+            "metadata": {
+                "namespace": "other",
+                "name": "audit-unrelated",
+                "labels": {},
+            },
+            "status": {"phase": "Running", "containerStatuses": []},
+        },
+    ]}))
+elif args[0] == "-n" and args[2] == "logs":
+    print("error collection failed for " + os.environ["CANARY"])
+    print("denied: 403")
+elif args[:3] == ["-n", "tier-a-tests", "create"]:
+    raise SystemExit(0)
+elif args[:3] == ["-n", "tier-a-tests", "delete"]:
+    raise SystemExit(0)
+else:
+    raise SystemExit(90)
+""",
+        encoding="utf-8",
+    )
+    kubectl.chmod(0o755)
+    return os.environ | {
+        "AZ_LOG": str(tmp_path / "az.jsonl"),
+        "QUERY_LOG": str(tmp_path / "queries.jsonl"),
+        "KUBECTL_LOG": str(tmp_path / "kubectl.jsonl"),
+        "PATH": f"{fakebin}:{os.environ['PATH']}",
+        "TMPDIR": str(tmp_path),
+        "AZURE_RESOURCE_GROUP": "rg-test",
+        "AZURE_LOCATION": "westeurope",
+        "CLUSTER_ID": CLUSTER_ID,
+        "WORKSPACE_ID": WORKSPACE_ID,
+        "CUSTOMER_ID": "-" * 36 if invalid_customer_id else CUSTOMER_ID,
+        "CANARY": CANARY,
+        "AUDIT_TABLE": audit_table,
+        "CONTROL_TABLE": control_table,
+        "DIAGNOSTICS_TABLE": diagnostics_table,
+        "REFUSE_INSTANCE_SETTINGS": str(refuse_instance_settings).lower(),
+    }
+
+
+def _run(arguments: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(DISPATCHER), f"/azure tier-b-audit-diagnostics {RUN}{arguments}"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        env=env,
+        timeout=30,
+    )
+
+
+def _calls(env: dict[str, str], key: str) -> list[list[str]]:
+    path = Path(env[key])
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _write_calls(calls: list[list[str]]) -> list[list[str]]:
+    verbs = {"create", "delete", "apply", "patch", "replace", "edit"}
+    return [args for args in calls if any(argument in verbs for argument in args)]
+
+
+def test_read_only_report_sanitises_data_and_reports_absent_table(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (
+        "| Connected cluster | kubernetes-audit | kube-audit-admin | Dedicated | yes | read |"
+        in result.stdout
+    )
+    assert (
+        "| Provisioned cluster instance | instance-audit | kube-audit | AzureDiagnostics | "
+        "yes | read |" in result.stdout
+    )
+    assert "kube-audit-admin" in result.stdout
+    assert "Microsoft.AKSArc.AzureMonitor" in result.stdout
+    assert "1.2.3" in result.stdout
+    assert "| ArcK8sAuditAdmin | 4 | 2026-12-11 16:59:00 |" in result.stdout
+    assert "| ArcK8sAudit | table absent |" in result.stdout
+    assert "OverQuota" in result.stdout and "yes" in result.stdout
+    assert "audit-agent-123" in result.stdout and "ama-logs-abc" in result.stdout
+    assert "Pattern 1" in result.stdout
+    assert (
+        "| 4 | Extension | Microsoft.Insights/diagnosticSettings/write | Warning |" in result.stdout
+    )
+    assert "Details contain <value>" in result.stdout
+    assert CANARY not in result.stdout + result.stderr
+    assert _write_calls(_calls(env, "AZ_LOG")) == []
+    assert _write_calls(_calls(env, "KUBECTL_LOG")) == []
+    assert all(
+        "--tail=200" in args
+        for args in _calls(env, "KUBECTL_LOG")
+        if args[0] == "-n" and args[2] == "logs"
+    )
+    assert any(
+        args[:3] == ["rest", "--method", "get"]
+        and "HybridContainerService/provisionedClusterInstances/default/providers/"
+        "Microsoft.Insights/diagnosticSettings"
+        in args[args.index("--url") + 1]
+        for args in _calls(env, "AZ_LOG")
+    )
+
+
+@pytest.mark.parametrize(
+    ("audit_table", "control_table", "diagnostics_table"),
+    [
+        ("ArcK8sAuditAdmin", "ArcK8sControlPlane", "AzureDiagnostics"),
+        ("arck8sauditadmin", "ARCK8SCONTROLPLANE", "azurediagnostics"),
+    ],
+)
+def test_query_uses_exact_workspace_table_name(
+    tmp_path: Path, audit_table: str, control_table: str, diagnostics_table: str
+) -> None:
+    env = _environment(
+        tmp_path,
+        audit_table=audit_table,
+        control_table=control_table,
+        diagnostics_table=diagnostics_table,
+    )
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    queries = [
+        json.loads(line) for line in Path(env["QUERY_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert {audit_table, control_table, diagnostics_table} <= {
+        query.splitlines()[0] for query in queries
+    }
+    assert "| ArcK8sAuditAdmin | 4 | 2026-12-11 16:59:00 |" in result.stdout
+    assert "| ArcK8sAudit | table absent |" in result.stdout
+
+
+def test_probe_creates_and_deletes_only_one_configmap_in_test_namespace(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+
+    result = _run(" probe", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    writes = _write_calls(_calls(env, "KUBECTL_LOG"))
+    assert len(writes) == 2
+    create, delete = writes
+    assert create[:4] == ["-n", "tier-a-tests", "create", "configmap"]
+    assert delete[:4] == ["-n", "tier-a-tests", "delete", "configmap"]
+    assert create[4] == delete[4]
+    assert re.fullmatch(r"audit-probe-[0-9a-f]{6}", create[4])
+    assert re.search(
+        r"Probe ConfigMap created at \(UTC\): \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", result.stdout
+    )
+    assert re.search(
+        r"Probe ConfigMap deleted at \(UTC\): \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", result.stdout
+    )
+    assert CANARY not in result.stdout + result.stderr
+    assert _write_calls(_calls(env, "AZ_LOG")) == []
+
+
+def test_refused_provisioned_instance_read_reports_only_error_code(tmp_path: Path) -> None:
+    env = _environment(tmp_path, refuse_instance_settings=True)
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "not supported (NoRegisteredProviderFound)" in result.stdout
+    assert CANARY not in result.stdout + result.stderr
+
+
+def test_malformed_customer_id_is_not_used_in_a_workspace_query(tmp_path: Path) -> None:
+    env = _environment(tmp_path, invalid_customer_id=True)
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "Platform workspace query: unavailable" in result.stdout
+    assert all(args[:3] != ["rest", "--method", "post"] for args in _calls(env, "AZ_LOG"))
+    assert CANARY not in result.stdout + result.stderr

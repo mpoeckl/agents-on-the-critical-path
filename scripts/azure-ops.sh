@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Allowlisted Azure operations of the build, called by the "Azure operations" workflow.
-# The only input is the first line of a comment of the repository owner; anything outside
-# the allowlist is refused. The current operations are read-only on Azure; deployment, test
-# and teardown operations are added here, so that the workflow itself stays unchanged.
+# The only input is the first line of a comment of the repository owner; an operation is
+# allowlisted only when a matching command file exists. Resource changes are documented per
+# command, so the workflow itself stays unchanged.
 # model-digests pulls container images and models only on the runner, for pinning.
 set -euo pipefail
 
