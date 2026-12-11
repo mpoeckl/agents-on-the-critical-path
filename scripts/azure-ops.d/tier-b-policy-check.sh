@@ -64,7 +64,7 @@ policy_extension_ready() {
   case "$state" in
     Succeeded)
       POLICY_STATE=Succeeded
-      POLICY_VERSION="$(jq -r '(.version // "Unknown") | if test("^[0-9A-Za-z.+-]{1,40}$") then . else "Unknown" end' <<<"$extension")"
+      POLICY_VERSION="$(jq -r '(.currentVersion // .version // "Unknown") | if test("^[0-9A-Za-z.+-]{1,40}$") then . else "Unknown" end' <<<"$extension")"
       policy_pods_ready && { POLICY_PODS=Yes; return 0; }
       ;;
     Failed|Canceled) POLICY_STATE="$state"; return 2 ;;
@@ -208,8 +208,8 @@ main() {
   version="$(jq -er '.releaseArtefact.tag | strings | select(test("^[0-9a-f]{7,40}-[0-9]+$"))' <<<"$release")" || return 1
   registry="$(cp_stack_output cp-platform "$RG_PLATFORM" registryLoginServer 2>/dev/null |
     jq -er 'strings | select(test("^[a-z0-9-]+\\.azurecr\\.io$"))')" || return 1
-  images="$(cp_release_read "$version" images running-only 2>/dev/null)" || {
-    echo "The release summary is unavailable; the build machine must already be running."
+  images="$(cp_release_read "$version" images 2>/dev/null)" || {
+    echo "The release summary is unavailable."
     return 1
   }
   jq -e --arg version "$version" --arg registry "$registry" '

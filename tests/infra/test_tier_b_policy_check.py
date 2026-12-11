@@ -66,6 +66,8 @@ elif args[:2] == ["k8s-extension", "show"]:
     if not extension.exists():
         raise SystemExit(3)
     print(json.dumps({"provisioningState":"Failed" if mode == "extension-fails" else "Succeeded",
+        "currentVersion":None if mode == "version-fallback" else
+            ("invalid version" if mode == "version-invalid" else "1.22.0"),
         "version":"1.21.0", "error":{"code":"InstallFailed","message":os.environ["CANARY"]}}))
 elif args[:2] == ["k8s-extension", "list"]:
     print(json.dumps([{"name":"azurepolicy"}] if extension.exists() else []))
@@ -74,8 +76,13 @@ elif args[:2] == ["k8s-extension", "create"]:
 elif args[:2] == ["k8s-extension", "delete"]:
     extension.unlink(missing_ok=True)
 elif args[:2] == ["vm", "get-instance-view"]:
-    print("PowerState/deallocated" if mode == "build-stopped" else "PowerState/running")
+    print("PowerState/deallocated" if mode in ("build-stopped", "build-read-fails")
+        else "PowerState/running")
+elif args[:2] in (["vm", "start"], ["vm", "deallocate"]):
+    pass
 elif args[:3] == ["vm", "run-command", "invoke"]:
+    if mode == "build-read-fails":
+        raise SystemExit(1)
     images = {"decision-service":"registry.azurecr.io/decision-service@sha256:" + "a"*64,
         "tier-a-tests":"registry.azurecr.io/tier-a-tests@sha256:" + "b"*64}
     summary = json.dumps({"version":"abcdef0-1","images":images}, separators=(",",":"))
@@ -153,6 +160,7 @@ else:
         "MODE": mode,
         "CANARY": CANARY,
         "CP_WAIT_INTERVAL": "1",
+        "CP_RELEASE_READ_ATTEMPTS": "1",
     }
 
 
@@ -164,7 +172,10 @@ else:
         ("kyverno", 1, "Kyverno denied the probe"),
         ("assignment-refused", 1, "AuthorizationFailed"),
         ("admitted", 1, "admitted"),
-        ("build-stopped", 1, "build machine must already be running"),
+        ("build-stopped", 0, "validation.gatekeeper.sh"),
+        ("build-read-fails", 1, "The release summary is unavailable."),
+        ("version-fallback", 0, "validation.gatekeeper.sh"),
+        ("version-invalid", 0, "validation.gatekeeper.sh"),
     ],
 )
 def test_policy_check_cleans_up_and_reports_only_safe_fields(
@@ -184,12 +195,17 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
     assert CANARY not in result.stdout + result.stderr
     assert not Path(env["ASSIGNMENT"]).exists()
     assert Path(env["EXTENSION"]).exists() == (mode != "extension-fails")
+    if mode != "extension-fails":
+        installed_version = {"version-fallback": "1.21.0", "version-invalid": "Unknown"}.get(
+            mode, "1.22.0"
+        )
+        assert f"| installed version | {installed_version} |" in result.stdout
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     create = next(call for call in calls if call[:2] == ["k8s-extension", "create"])
     assert "--version" not in create
     assert create[create.index("--release-train") + 1] == "stable"
     assert create[create.index("--auto-upgrade-minor-version") + 1] == "true"
-    if mode not in ("extension-fails", "build-stopped"):
+    if mode not in ("extension-fails", "build-read-fails"):
         assignment = next(call for call in calls if call[:3] == ["policy", "assignment", "create"])
         parameters = json.loads(assignment[assignment.index("--params") + 1])
         assert parameters["effect"]["value"] == "deny"
@@ -202,8 +218,22 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
         if mode == "assignment-refused":
             assert sum(call[:3] == ["policy", "assignment", "create"] for call in calls) == 1
             assert "| assignment removed | Yes |" in result.stdout
+    if mode in ("build-stopped", "build-read-fails"):
+        start = next(i for i, call in enumerate(calls) if call[:2] == ["vm", "start"])
+        read = next(
+            i for i, call in enumerate(calls) if call[:3] == ["vm", "run-command", "invoke"]
+        )
+        deallocate = next(i for i, call in enumerate(calls) if call[:2] == ["vm", "deallocate"])
+        assert start < read < deallocate
     if mode == "build-stopped":
-        assert not any(call[:2] == ["vm", "start"] for call in calls)
+        assignment = next(
+            i for i, call in enumerate(calls) if call[:3] == ["policy", "assignment", "create"]
+        )
+        assert deallocate < assignment
+        assert "| constraint present | Yes |" in result.stdout
+        assert "| probe denied by Gatekeeper | Yes |" in result.stdout
+        assert "| assignment removed | Yes |" in result.stdout
+    if mode == "build-read-fails":
         assert not any(call[:3] == ["policy", "assignment", "create"] for call in calls)
 
 
