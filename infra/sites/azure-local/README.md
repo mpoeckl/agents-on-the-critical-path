@@ -229,8 +229,9 @@ extension on the stable train without a version pin, outside the site stack.
 It tests a temporary deny assignment limited to `tier-a-tests`, removes that
 assignment afterwards and retains the extension only if it becomes ready.
 The test excludes the release's decision-service probe image from its
-digest-pinned allowlist and reads the release using the already running build
-machine. A Kyverno-only denial does not prove Gatekeeper enforcement.
+digest-pinned allowlist and starts the build machine to read the release if
+needed, deallocating it afterwards. A Kyverno-only denial does not prove
+Gatekeeper enforcement.
 `/azure tier-b-site-down <run>` removes the extension before the stack.
 
 The Tier B SQL VM uses a single-address entry in the logical network IP pool.
