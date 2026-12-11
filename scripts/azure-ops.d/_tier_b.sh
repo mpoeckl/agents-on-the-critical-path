@@ -294,7 +294,7 @@ tier_b_cleanup_targets() {
     .[] | select((.type | ascii_downcase) == "microsoft.extendedlocation/customlocations")
     | select((.name | ascii_downcase) == "jumpstart") | .id
   ' <<<"$resources" | head -n 1)"
-  jq -r --arg run "$run" --arg custom "$custom_id" '
+  jq -r --arg run "$run" --arg custom "$custom_id" --arg sql "sql-t${run#r}" --arg site_sql "sql-tb${run#r}" '
     def layer_ok:
       (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"))
       or (((.tags // {}).layer == "tier-b-site")
@@ -314,6 +314,7 @@ tier_b_cleanup_targets() {
         elif $type == "microsoft.resourceconnector/appliances" then 70
         elif $type == "microsoft.azurestackhci/clusters"
           or ($type | startswith("microsoft.azurestackhci/clusters/")) then 80
+        elif $type == "microsoft.azurearcdata/sqlserverinstances" then 85
         elif $type == "microsoft.hybridcompute/machines" then 90
         elif $type == "microsoft.keyvault/vaults"
           or ($type | startswith("microsoft.keyvault/vaults/")) then 100
@@ -340,6 +341,20 @@ tier_b_cleanup_targets() {
           and ($r.kind // "" | ascii_downcase) == "provisionedcluster")
         or (($r.type | ascii_downcase) == "microsoft.hybridcontainerservice/provisionedclusters"
           and (($r.kind // "" | ascii_downcase) == "provisionedcluster" or ($r | on_custom)))
+        or (
+          (($r.tags // {}).run // $run) == $run
+          and (
+            ((["microsoft.azurestackhci/logicalnetworks",
+               "microsoft.azurestackhci/storagecontainers",
+               "microsoft.azurestackhci/galleryimages"] | index($r.type | ascii_downcase)) != null
+              and ($r.extendedLocation.name // "" | ascii_downcase | split("/") | last) == "jumpstart")
+            or (($r.type | ascii_downcase) == "microsoft.attestation/attestationproviders"
+              and ($r.name | test("^localb[0-9a-f]+$")))
+            or (($r.type | ascii_downcase) == "microsoft.azurearcdata/sqlserverinstances"
+              and ([$sql, $site_sql] | any(. as $prefix
+                | $r.name == $prefix or ($r.name | startswith($prefix + "_")))))
+          )
+        )
         or ($r | on_custom)
       )
     | [$r, ($r | rank)]

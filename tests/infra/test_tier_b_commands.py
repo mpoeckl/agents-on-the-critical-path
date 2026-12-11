@@ -1192,6 +1192,71 @@ def _resource(
     return resource
 
 
+def test_tier_b_cleanup_targets_find_orphans_and_preserve_other_runs(tmp_path: Path) -> None:
+    kinds_and_names = [
+        ("Microsoft.AzureStackHCI/logicalNetworks", "localboxcluster-InfraLNET"),
+        ("Microsoft.AzureStackHCI/storageContainers", "UserStorage1-test"),
+        ("Microsoft.AzureStackHCI/galleryImages", "localimage"),
+        ("Microsoft.Attestation/attestationProviders", "localb123abc"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-t{RUN[1:]}"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-t{RUN[1:]}_SSIS_2025"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-tb{RUN[1:]}"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-tb{RUN[1:]}_MSAS17_MSSQLSERVER"),
+    ]
+    resources = [
+        _resource(
+            kind,
+            name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
+            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID.upper()}},
+        )
+        if index < 3
+        else _resource(kind, name, f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}")
+        for index, (kind, name) in enumerate(kinds_and_names)
+    ]
+    expected_ids = {resource["id"] for resource in resources}
+    for kind, name in kinds_and_names:
+        for tags in ({"layer": "platform"}, {"layer": "tier-b", "run": "rffffff"}):
+            resources.append(
+                _resource(
+                    kind,
+                    name,
+                    f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}-protected-{len(resources)}",
+                    tags=tags,
+                    properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+                )
+            )
+    for kind, name in (
+        ("Microsoft.AzureArcData/SqlServerInstances", "sql-tffffff"),
+        ("Microsoft.AzureArcData/SqlServerInstances", "sql-tffffff_SSIS_2025"),
+        ("Microsoft.AzureArcData/SqlServerInstances", "sql-tbffffff"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-t{RUN[1:]}extra"),
+        ("Microsoft.AzureArcData/SqlServerInstances/Databases", f"sql-t{RUN[1:]}/master"),
+        ("Microsoft.Attestation/attestationProviders", "localbnothex"),
+        ("Microsoft.AzureStackHCI/logicalNetworks", "other-network"),
+    ):
+        resources.append(
+            _resource(kind, name, f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}")
+        )
+    env = _environment(tmp_path, resources=resources)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; RG_SITE=rg; tier_b_cleanup_targets "$2"',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_tier_b.sh"),
+            RUN,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {row.split("\t")[2] for row in result.stdout.splitlines()} == expected_ids
+
+
 def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     tmp_path: Path,
 ) -> None:
