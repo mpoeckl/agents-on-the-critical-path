@@ -58,7 +58,7 @@ upgrade_report_final() {
       .complianceState == "Pending" then .complianceState else "unknown" end)] | @tsv' \
     <<<"$flux" 2>/dev/null || true)"
   printf '%s\n' "$rows" | cp_table "Flux configuration" "Compliance"
-  if [ "${1:-}" = failure ]; then
+  if [ "${1:-}" = failure ] || [ "$connection" != Connected ]; then
     rows="$(jq '
       def safe: if type == "string" and test("^[A-Za-z0-9._/-]{1,63}$")
         then . else "unknown" end;
@@ -141,6 +141,7 @@ main() {
     ' 2>/dev/null)"
   fi
   [ -n "$target" ] || { echo "No upgrade is offered for the cluster."; return 0; }
+  [ "$(cp_remaining)" -gt 0 ] || { echo "The upgrade deadline has elapsed."; return 1; }
   printf 'Upgrade target: %s\n' "$target"
   if ! az aksarc upgrade --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     --kubernetes-version "$target" --yes --no-wait -o none --only-show-errors >/dev/null 2>&1; then
@@ -181,10 +182,7 @@ main() {
     return 1
   fi
   upgrade_report_final
-  if [ "$UPGRADE_CONNECTION" != Connected ]; then
-    upgrade_report_final failure
-    return 1
-  fi
+  [ "$UPGRADE_CONNECTION" = Connected ]
 }
 
 main "$@"
