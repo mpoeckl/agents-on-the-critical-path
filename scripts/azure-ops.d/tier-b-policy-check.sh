@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# Usage: /azure tier-b-policy-check <run>
+# Checks the stable Azure Policy extension and its Gatekeeper admission on the Tier B cluster.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
+
+TIER_B_SITE_TEMP_DIR=""
+# shellcheck disable=SC2034
+TIER_B_SITE_PROXY_PID=""
+POLICY_SCOPE=""
+POLICY_ASSIGNMENT=""
+POLICY_ASSIGNMENT_STARTED=false
+POLICY_ASSIGNMENT_REMOVED="Not run"
+POLICY_OFFERED="Unavailable"
+POLICY_VERSION="Unknown"
+POLICY_STATE="Unknown"
+POLICY_PODS="Not run"
+POLICY_CONSTRAINT="Not run"
+POLICY_PROBE="Not run"
+POLICY_KIND="K8sAzureV2ContainerAllowedImages"
+POLICY_CONSTRAINT_NAME=""
+
+policy_extension_show() {
+  az k8s-extension show --cluster-name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    --cluster-type connectedClusters --name azurepolicy -o json --only-show-errors 2>/dev/null
+}
+
+policy_pods() {
+  KUBECONFIG="$TIER_B_SITE_TEMP_DIR/kubeconfig" kubectl get pods -A -o json 2>/dev/null
+}
+
+policy_pods_ready() {
+  policy_pods | jq -e '
+    [.items[]? | select((.metadata.namespace == "kube-system" and
+      (.metadata.name | startswith("azure-policy"))) or
+      (.metadata.namespace == "gatekeeper-system" and
+      (.metadata.name | startswith("gatekeeper"))))] as $pods |
+    ([$pods[] | select(.metadata.namespace == "kube-system")] | length > 0) and
+    ([$pods[] | select(.metadata.namespace == "gatekeeper-system")] | length > 0) and
+    all($pods[]; .metadata.deletionTimestamp == null and .status.phase == "Running" and
+      any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+  ' >/dev/null 2>&1
+}
+
+policy_pods_gone() {
+  policy_pods | jq -e '
+    [.items[]? | select((.metadata.namespace == "kube-system" and
+      (.metadata.name | startswith("azure-policy"))) or
+      (.metadata.namespace == "gatekeeper-system" and
+      (.metadata.name | startswith("gatekeeper"))))] | length == 0
+  ' >/dev/null 2>&1
+}
+
+policy_delete_extension() {
+  tier_b_site_delete_policy_extension &&
+    cp_wait "policy extension pod removal" 300 policy_pods_gone || return 1
+  echo "policy-extension removed"
+}
+
+policy_extension_ready() {
+  local extension state
+  extension="$(policy_extension_show)" || return 1
+  state="$(jq -r '.provisioningState // "Unknown"' <<<"$extension")"
+  case "$state" in
+    Succeeded)
+      POLICY_STATE=Succeeded
+      POLICY_VERSION="$(jq -r '(.version // "Unknown") | if test("^[0-9A-Za-z.+-]{1,40}$") then . else "Unknown" end' <<<"$extension")"
+      policy_pods_ready && { POLICY_PODS=Yes; return 0; }
+      ;;
+    Failed|Canceled) POLICY_STATE="$state"; return 2 ;;
+  esac
+  return 1
+}
+
+policy_wait_extension() {
+  local stop=$((SECONDS + 1200)) result
+  while (( SECONDS < stop && SECONDS < CP_DEADLINE )); do
+    result=0
+    policy_extension_ready || result=$?
+    [ "$result" -ne 0 ] || return 0
+    [ "$result" -ne 2 ] || return 1
+    cp_sleep 15
+  done
+  return 1
+}
+
+policy_constraint_ready() {
+  local constraints
+  tier_b_site_renew_proxy "$TIER_B_SITE_TEMP_DIR/kubeconfig" "$TIER_B_SITE_TEMP_DIR/proxy.log" ||
+    return 1
+  constraints="$(KUBECONFIG="$TIER_B_SITE_TEMP_DIR/kubeconfig" kubectl get \
+    k8sazurev2containerallowedimages.constraints.gatekeeper.sh -o json 2>/dev/null)" || return 1
+  POLICY_CONSTRAINT_NAME="$(jq -er --arg assignment "$POLICY_SCOPE/providers/Microsoft.Authorization/policyAssignments/$POLICY_ASSIGNMENT" '
+    [.items[]? | select((.metadata.annotations["azure-policy-assignment-id"] // "" | ascii_downcase)
+      == ($assignment | ascii_downcase)) | .metadata.name |
+      select(type == "string" and test("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"))] |
+    if length == 1 then .[0] else empty end
+  ' <<<"$constraints" 2>/dev/null)" || return 1
+}
+
+policy_on_exit() {
+  local status=$? assignment_error
+  trap - EXIT INT TERM
+  if [ "$POLICY_ASSIGNMENT_STARTED" = true ]; then
+    if az policy assignment delete --name "$POLICY_ASSIGNMENT" --scope "$POLICY_SCOPE" \
+      --only-show-errors >/dev/null 2>&1; then
+      POLICY_ASSIGNMENT_REMOVED=Yes
+    else
+      assignment_error="$(az policy assignment show --name "$POLICY_ASSIGNMENT" \
+        --scope "$POLICY_SCOPE" --only-show-errors -o none 2>&1)" || {
+        if grep -Eq '\((ResourceNotFound|PolicyAssignmentNotFound)\)' <<<"$assignment_error"; then
+          POLICY_ASSIGNMENT_REMOVED=Yes
+        fi
+      }
+      if [ "$POLICY_ASSIGNMENT_REMOVED" != Yes ]; then
+        POLICY_ASSIGNMENT_REMOVED=No
+        status=1
+      fi
+    fi
+  fi
+  tier_b_site_stop_proxy || true
+  [ -z "$TIER_B_SITE_TEMP_DIR" ] || rm -rf -- "$TIER_B_SITE_TEMP_DIR"
+  printf '%s\t%s\n' "offered versions" "$POLICY_OFFERED" "installed version" "$POLICY_VERSION" \
+    "extension state" "$POLICY_STATE" "pods ready" "$POLICY_PODS" \
+    "constraint present" "$POLICY_CONSTRAINT" "probe denied by Gatekeeper" "$POLICY_PROBE" \
+    "assignment removed" "$POLICY_ASSIGNMENT_REMOVED" | cp_table "Check" "Result"
+  exit "$status"
+}
+
+main() {
+  trap policy_on_exit EXIT
+  trap 'exit 1' INT TERM
+  if [ "$#" -ne 1 ] || ! cp_run_id_ok "$1"; then
+    echo "Usage: /azure tier-b-policy-check <run>"
+    return 1
+  fi
+  cp_init || return 1
+  cp_deadline 60 || return 1
+  if [ -z "${AZURE_RESOURCE_GROUP:-}" ] || [ "$RG_SITE" != "$AZURE_RESOURCE_GROUP" ] ||
+    [ "$RG_PLATFORM" != "$AZURE_RESOURCE_GROUP" ]; then
+    echo "The Tier B check requires the test resource group."
+    return 1
+  fi
+  CP_RUN_ID="$1"
+  TIER_B_SITE_STACK="$(tier_b_site_stack_name "$1")"
+  TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$1")"
+  tier_b_site_install_extensions || return 1
+  [ "$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" = succeeded ] || {
+    echo "The Tier B site stack must have succeeded."
+    return 1
+  }
+  local cluster subscription facts offered extension state release version images image regex parameters error probe webhook registry
+  subscription="$(az account show --query id -o tsv --only-show-errors 2>/dev/null)" || return 1
+  [[ "$subscription" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+  POLICY_SCOPE="/subscriptions/$subscription/resourceGroups/$RG_SITE/providers/Microsoft.Kubernetes/connectedClusters/$TIER_B_SITE_CLUSTER"
+  cluster="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    -o json --only-show-errors 2>/dev/null)" || return 1
+  facts="$(jq -r '[.kind, .distribution, .distributionVersion, .infrastructure,
+    .kubernetesVersion, .agentVersion] | map(if type == "string" and
+      test("^[a-zA-Z0-9._+-]{1,60}$") then . else "-" end) | @tsv' <<<"$cluster")" || return 1
+  printf '%s\n' "$facts" | cp_table "Cluster kind" "Distribution" "Distribution version" \
+    "Infrastructure" "Kubernetes version" "Agent version"
+  offered="$(tier_b_site_cluster_extension_versions microsoft.policyinsights || true)"
+  [ -z "$offered" ] || POLICY_OFFERED="$(paste -sd ',' <<<"$offered")"
+  TIER_B_SITE_TEMP_DIR="$(mktemp -d)"
+  chmod 700 "$TIER_B_SITE_TEMP_DIR"
+  tier_b_site_connect_cluster || return 1
+  if ! extension="$(policy_extension_show)"; then
+    tier_b_site_policy_extension_absent || {
+      echo "The policy extension state could not be read."
+      return 1
+    }
+    extension='{}'
+  fi
+  state="$(jq -r '.provisioningState // "Absent"' <<<"$extension" 2>/dev/null || echo Unknown)"
+  case "$state" in
+    Failed|Canceled) policy_delete_extension || return 1; state=Absent ;;
+    Succeeded) ;;
+    Absent) ;;
+    *) echo "The existing policy extension is not in a final state."; return 1 ;;
+  esac
+  if [ "$state" = Absent ]; then
+    if ! az k8s-extension create --cluster-name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+      --cluster-type connectedClusters --name azurepolicy --extension-type microsoft.policyinsights \
+      --release-train stable --auto-upgrade-minor-version true --no-wait \
+      --only-show-errors -o none >/dev/null 2>&1; then
+      echo "Policy extension creation failed."
+      state=0
+      tier_b_site_policy_extension_absent || state=$?
+      if [ "$state" -eq 1 ]; then
+        policy_delete_extension || echo "Policy extension removal is incomplete."
+      elif [ "$state" -eq 2 ]; then
+        echo "The policy extension state could not be read."
+      fi
+      return 1
+    fi
+  fi
+  if ! policy_wait_extension; then
+    extension="$(policy_extension_show || echo '{}')"
+    POLICY_STATE="$(jq -r '(.provisioningState // "Unknown") | if test("^[A-Za-z]{1,30}$") then . else "Unknown" end' <<<"$extension")"
+    error="$(jq -r '(.error.code // .statuses[0].code // "Unknown") | if type == "string" and test("^[A-Za-z0-9_.-]{1,80}$") then . else "Unknown" end' <<<"$extension")"
+    printf 'Policy extension state: %s; error code: %s; message: <masked>\n' "$POLICY_STATE" "$error"
+    policy_delete_extension || echo "Policy extension removal is incomplete."
+    return 1
+  fi
+  release="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query parameters.release.value -o json --only-show-errors 2>/dev/null)" || return 1
+  version="$(jq -er '.releaseArtefact.tag | strings | select(test("^[0-9a-f]{7,40}-[0-9]+$"))' <<<"$release")" || return 1
+  registry="$(cp_stack_output cp-platform "$RG_PLATFORM" registryLoginServer 2>/dev/null |
+    jq -er 'strings | select(test("^[a-z0-9-]+\\.azurecr\\.io$"))')" || return 1
+  images="$(cp_release_read "$version" images running-only 2>/dev/null)" || {
+    echo "The release summary is unavailable; the build machine must already be running."
+    return 1
+  }
+  jq -e --arg version "$version" --arg registry "$registry" '
+    .version == $version and (.images | type == "object" and length > 1) and
+    all(.images | to_entries[]; . as $entry |
+      ($entry.key | test("^[a-z0-9-]+$")) and
+      ($entry.value | type == "string" and
+        startswith($registry + "/" + $entry.key + "@sha256:") and
+        test("@sha256:[0-9a-f]{64}$")))
+  ' <<<"$images" >/dev/null 2>&1 || {
+    echo "The release image summary is invalid."
+    return 1
+  }
+  image="$(jq -er '.images["decision-service"] | strings | select(test("^[a-z0-9-]+\\.azurecr\\.io/decision-service@sha256:[0-9a-f]{64}$"))' <<<"$images")" || return 1
+  regex="$(jq -er --arg probe "$image" '[.images | to_entries[] | .value | select(. != $probe)
+    | select(test("^[a-z0-9-]+\\.azurecr\\.io/[a-z0-9-]+@sha256:[0-9a-f]{64}$"))
+    | split(".") | join("\\.") ] | unique | select(length > 0) | "^(" + join("|") + ")$"' <<<"$images")" || return 1
+  parameters="$(jq -cn --arg regex "$regex" '{effect:{value:"deny"},namespaces:{value:["tier-a-tests"]},
+    allowedContainerImagesRegex:{value:$regex}}')"
+  POLICY_ASSIGNMENT="cp-policy-${CP_RUN_ID}-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  POLICY_ASSIGNMENT_STARTED=true
+  if ! az policy assignment create --name "$POLICY_ASSIGNMENT" --scope "$POLICY_SCOPE" \
+    --policy "/providers/Microsoft.Authorization/policyDefinitions/febd0533-8e55-448f-b837-bd0e06f16469" \
+    --params "$parameters" -o none --only-show-errors >"$TIER_B_SITE_TEMP_DIR/assignment.out" 2>&1; then
+    error="$(grep -oE '\([A-Za-z][A-Za-z0-9_.-]{0,79}\)' "$TIER_B_SITE_TEMP_DIR/assignment.out" | head -n 1 | tr -d '()' || true)"
+    printf 'Policy assignment creation refused; error code: %s.\n' "${error:-Unknown}"
+    return 1
+  fi
+  cp_wait "policy constraint" 1800 policy_constraint_ready || return 1
+  POLICY_CONSTRAINT=Yes
+  probe="$(jq -cn --arg image "$image" '{apiVersion:"v1",kind:"Pod",metadata:{name:"policy-admission-probe",namespace:"tier-a-tests"},
+    spec:{automountServiceAccountToken:false,restartPolicy:"Never",
+      securityContext:{runAsNonRoot:true,runAsUser:10001,seccompProfile:{type:"RuntimeDefault"}},
+      containers:[{name:"probe",image:$image,resources:{requests:{cpu:"10m",memory:"16Mi"},limits:{cpu:"100m",memory:"64Mi"}},
+        securityContext:{allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]},
+          readOnlyRootFilesystem:true,runAsNonRoot:true,runAsUser:10001}}]}}')"
+  if printf '%s' "$probe" | KUBECONFIG="$TIER_B_SITE_TEMP_DIR/kubeconfig" kubectl create \
+    --dry-run=server -f - >"$TIER_B_SITE_TEMP_DIR/probe.out" 2>&1; then
+    echo "Webhook: none; constraint kind: none; admitted"
+    POLICY_PROBE=No
+    return 1
+  fi
+  webhook="$(sed -nE 's/.*admission webhook "([a-z0-9.-]+)" denied the request.*/\1/p' "$TIER_B_SITE_TEMP_DIR/probe.out" | head -n 1)"
+  if [ "$webhook" = validation.gatekeeper.sh ] &&
+    grep -Fq "[$POLICY_CONSTRAINT_NAME]" "$TIER_B_SITE_TEMP_DIR/probe.out"; then
+    printf 'Webhook: %s; constraint kind: %s; denied\n' "$webhook" "$POLICY_KIND"
+    POLICY_PROBE=Yes
+    return 0
+  fi
+  if [[ "$webhook" = *kyverno* ]]; then
+    printf 'Webhook: %s; constraint kind: none; denied\n' "$webhook"
+    echo "Kyverno denied the probe; Gatekeeper denial not observed."
+  else
+    echo "Gatekeeper denial by the assigned constraint was not observed."
+  fi
+  POLICY_PROBE=No
+  return 1
+}
+
+main "$@" 2>&1 | cp_sanitise

@@ -19,7 +19,7 @@ main() {
   TIER_B_SITE_STACK="$(tier_b_site_stack_name "$CP_RUN_ID")"
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$CP_RUN_ID")"
   tier_b_load_platform || return 1
-  local removed=0 state registry disk_name remaining resources leftovers
+  local removed=0 state registry disk_name remaining resources leftovers extension_status
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   if ! tier_b_site_stack_state_final "$state"; then
     remaining="$(cp_remaining)"
@@ -30,6 +30,21 @@ main() {
   if ! tier_b_site_cleanup_import_disk "$disk_name"; then
     echo "Could not remove the SQL image import disk."
     return 1
+  fi
+  if az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    --only-show-errors --output none >/dev/null 2>&1; then
+    extension_status=0
+    tier_b_site_policy_extension_absent || extension_status=$?
+    if [ "$extension_status" -eq 2 ]; then
+      echo "Could not read the policy extension state."
+      return 1
+    elif [ "$extension_status" -eq 1 ]; then
+      tier_b_site_delete_policy_extension || {
+        echo "Could not remove the policy extension."
+        return 1
+      }
+      removed=1
+    fi
   fi
   if [ "$state" != not-found ]; then
     cp_stack_down "$TIER_B_SITE_STACK" "$RG_SITE" || {

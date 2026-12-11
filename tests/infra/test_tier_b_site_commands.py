@@ -240,6 +240,8 @@ elif args[:2] == ["vm", "run-command"] and args[2:3] == ["invoke"]:
         message = "[stdout]\\n" + json.dumps(release) + "\\n\\n[stderr]\\n"
         output({"value": [{"code": "ProvisioningState/succeeded", "message": message}]})
 elif args[:3] == ["stack", "group", "create"]:
+    if os.environ.get("FAIL_ON_POLICY_EXTENSION") and Path(os.environ["POLICY_EXTENSION"]).exists():
+        raise SystemExit(8)
     if os.environ.get("SITE_FAIL") == "stack-create":
         raise SystemExit(7)
     parameter_arg = option("--parameters")
@@ -649,7 +651,7 @@ def _site_down_environment(tmp_path: Path, resources: list[dict[str, object]]) -
         """#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
-if os.environ.get("DOWN_STATE"):
+if os.environ.get("DOWN_STATE") or os.environ.get("POLICY_EXTENSION"):
    with open(os.environ["AZ_LOG"], "a") as log:
        log.write(json.dumps(args) + "\\n")
 if args[:3] == ["stack", "group", "show"]:
@@ -680,6 +682,16 @@ elif args[:2] == ["resource", "list"]:
     print(json.dumps(json.loads(__import__("os").environ["SITE_RESOURCES"])))
 elif args[:2] == ["disk", "show"]:
     raise SystemExit(3)
+elif args[:2] == ["connectedk8s", "show"]:
+    if not os.environ.get("POLICY_EXTENSION"):
+        raise SystemExit(3)
+elif args[:2] == ["k8s-extension", "list"]:
+    from pathlib import Path
+    present = Path(os.environ["POLICY_EXTENSION"]).exists()
+    print(json.dumps([{"name": "azurepolicy"}] if present else []))
+elif args[:2] == ["k8s-extension", "delete"]:
+    from pathlib import Path
+    Path(os.environ["POLICY_EXTENSION"]).unlink()
 elif args[:2] == ["aksarc", "show"] or args[:2] == ["acr", "token"]:
     raise SystemExit(3)
 elif args[0] == "rest":
@@ -3209,6 +3221,68 @@ def test_tier_b_site_down_is_idempotent_and_retains_gallery_image(tmp_path: Path
     assert result.returncode == 0, result.stdout + result.stderr
     assert "already removed" in result.stdout
     assert image["name"] not in result.stdout
+
+
+def test_tier_b_site_down_removes_external_policy_before_redeployment(tmp_path: Path) -> None:
+    down_dir = tmp_path / "down"
+    up_dir = tmp_path / "up"
+    down_dir.mkdir()
+    up_dir.mkdir()
+    extension = tmp_path / "policy-extension"
+    extension.touch()
+    down_env = _site_down_environment(down_dir, []) | {
+        "POLICY_EXTENSION": str(extension),
+        "AZ_LOG": str(down_dir / "az.jsonl"),
+    }
+    down = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
+        env=down_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert down.returncode == 0, down.stdout + down.stderr
+    assert not extension.exists()
+    calls = [json.loads(line) for line in Path(down_env["AZ_LOG"]).read_text().splitlines()]
+    deleted = next(call for call in calls if call[:2] == ["k8s-extension", "delete"])
+    assert deleted[deleted.index("--name") + 1] == "azurepolicy"
+    assert deleted[deleted.index("--cluster-name") + 1] == "aks-tb1a2b3c"
+    up_env = _full_site_environment(up_dir) | {
+        "POLICY_EXTENSION": str(extension),
+        "FAIL_ON_POLICY_EXTENSION": "1",
+    }
+    up = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=up_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert up.returncode == 0, up.stdout + up.stderr
+
+
+def test_tier_b_site_up_keeps_external_policy_extension(tmp_path: Path) -> None:
+    env = _full_site_environment(tmp_path, site_state="Succeeded", configured=True, suspended=False)
+    extension = tmp_path / "policy-extension"
+    extension.touch()
+    env.update(POLICY_EXTENSION=str(extension), SITE_RELEASE_READ="empty")
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert extension.exists()
+    versions = [
+        json.loads(line)
+        for line in Path(env["SITE_EXTENSION_VERSION_CAPTURE"]).read_text().splitlines()
+    ]
+    assert versions and all(version["policy"] == "" for version in versions)
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert any(call[:3] == ["stack", "group", "create"] for call in calls)
+    assert not any(call[:2] == ["k8s-extension", "delete"] for call in calls)
 
 
 def test_tier_b_site_down_fails_when_a_tagged_site_resource_remains(tmp_path: Path) -> None:

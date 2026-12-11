@@ -381,6 +381,10 @@ cp_release_read() (
   }
   case "$state" in
     PowerState/deallocated)
+      if [ "${3:-}" = running-only ]; then
+        echo "The build machine must already be running to read the release." >&2
+        return 1
+      fi
       started_machine=true
       run_bounded az vm start --resource-group "$RG_PLATFORM" --name "$machine" \
         --output none --only-show-errors >/dev/null 2>&1 || {

@@ -351,6 +351,24 @@ tier_b_site_cluster_extension_versions() {
   return 1
 }
 
+tier_b_site_policy_extension_absent() {
+  local extensions
+  extensions="$(az k8s-extension list --cluster-name "$TIER_B_SITE_CLUSTER" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+    --only-show-errors 2>/dev/null)" || return 2
+  jq -e 'type == "array" and all(.[]; (.name | type) == "string")' \
+    <<<"$extensions" >/dev/null 2>&1 || return 2
+  jq -e 'all(.[]; (.name | ascii_downcase) != "azurepolicy")' \
+    <<<"$extensions" >/dev/null 2>&1
+}
+
+tier_b_site_delete_policy_extension() {
+  az k8s-extension delete --cluster-name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    --cluster-type connectedClusters --name azurepolicy --yes --no-wait \
+    --only-show-errors >/dev/null 2>&1 || return 1
+  cp_wait "policy extension removal" 300 tier_b_site_policy_extension_absent
+}
+
 # Checks a pinned extension version against the versions Azure offers for the existing Tier B
 # cluster before the stack is applied again. A listing that does not answer leaves the check to
 # the deployment.
