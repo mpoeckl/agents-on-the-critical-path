@@ -61,7 +61,55 @@ elif args[:2] == ["connectedk8s", "proxy"]:
     Path(option("--file")).write_text("kubeconfig")
     signal.pause()
 elif args[:2] == ["rest", "--method"]:
-    print(json.dumps({"value":[{"properties":{"version":"1.21.0"}}]}))
+    method, url = option("--method"), option("--url")
+    definition = ("/providers/Microsoft.Authorization/policyDefinitions/"
+        "febd0533-8e55-448f-b837-bd0e06f16469")
+    definition_url = "https://management.azure.com" + definition + "?api-version=2023-04-01"
+    if method == "get" and url == definition_url:
+        if mode == "definition-not-found":
+            print(os.environ["CANARY"], file=sys.stderr)
+            raise SystemExit(1)
+        invalid = mode == "definition-invalid"
+        print(json.dumps({"properties":{"mode":"invalid mode" if invalid
+            else "Microsoft.Kubernetes.Data",
+            "version":"invalid version" if invalid else "1.0.0"}}))
+    elif method == "get" and "/extensionTypes/microsoft.policyinsights/versions?" in url:
+        print(json.dumps({"value":[{"properties":{"version":"1.21.0"}}]}))
+    elif (method in ("put", "delete") and
+          "/providers/Microsoft.Authorization/policyAssignments/" in url):
+        prefix = "https://management.azure.com"
+        suffix = "?api-version=2023-04-01"
+        assert url.startswith(prefix) and url.endswith(suffix)
+        resource = url[len(prefix):-len(suffix)]
+        scope, name = resource.split("/providers/Microsoft.Authorization/policyAssignments/")
+        if method == "put":
+            body_path = Path(option("--body").removeprefix("@"))
+            assert body_path.stat().st_mode & 0o777 == 0o600
+            body = json.loads(body_path.read_text())
+            Path(os.environ["ASSIGNMENT_BODY"]).write_text(json.dumps(body))
+            if mode in ("assignment-refused", "assignment-refused-json"):
+                if mode == "assignment-refused":
+                    print("ERROR: (AuthorizationFailed) " + os.environ["CANARY"], file=sys.stderr)
+                else:
+                    print('ERROR: {"error":{"code":"PolicyDefinitionNotFound","message":"' +
+                        os.environ["CANARY"] + '"}}', file=sys.stderr)
+                raise SystemExit(1)
+            assignment.write_text(json.dumps({"name":name,"scope":scope}))
+        elif mode == "delete-fails":
+            print('ERROR: {"error":{"code":"AuthorizationFailed","message":"' +
+                os.environ["CANARY"] + '"}}', file=sys.stderr)
+            raise SystemExit(1)
+        elif not assignment.exists():
+            if mode == "assignment-refused-json":
+                print('ERROR: {"error":{"code":"PolicyAssignmentNotFound","message":"' +
+                    os.environ["CANARY"] + '"}}', file=sys.stderr)
+            else:
+                print("ERROR: (ResourceNotFound) " + os.environ["CANARY"], file=sys.stderr)
+            raise SystemExit(1)
+        else:
+            assignment.unlink()
+    else:
+        raise SystemExit(90)
 elif args[:2] == ["k8s-extension", "show"]:
     if not extension.exists():
         raise SystemExit(3)
@@ -89,20 +137,6 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
     message = "[stdout]\\\\n" + summary + "\\\\n\\\\n[stderr]\\\\n"
     print(json.dumps({"value":[{"code":"ProvisioningState/succeeded",
         "message":message}]}).replace("\\\\\\\\n", "\\\\n"))
-elif args[:3] == ["policy", "assignment", "create"]:
-    if mode == "assignment-refused":
-        print("ERROR: (AuthorizationFailed) " + os.environ["CANARY"], file=sys.stderr)
-        raise SystemExit(1)
-    assignment.write_text(json.dumps({"name":option("--name"),"scope":option("--scope"),
-        "parameters":json.loads(option("--params"))}))
-elif args[:3] == ["policy", "assignment", "delete"]:
-    if not assignment.exists():
-        print("ERROR: (ResourceNotFound) " + os.environ["CANARY"], file=sys.stderr)
-        raise SystemExit(1)
-    assignment.unlink(missing_ok=True)
-elif args[:3] == ["policy", "assignment", "show"]:
-    print("ERROR: (ResourceNotFound) " + os.environ["CANARY"], file=sys.stderr)
-    raise SystemExit(1)
 else:
     raise SystemExit(90)
 """,
@@ -156,6 +190,7 @@ else:
         "KUBECTL_LOG": str(tmp_path / "kubectl.jsonl"),
         "EXTENSION": str(tmp_path / "extension"),
         "ASSIGNMENT": str(tmp_path / "assignment"),
+        "ASSIGNMENT_BODY": str(tmp_path / "assignment-body"),
         "POD": str(tmp_path / "pod"),
         "MODE": mode,
         "CANARY": CANARY,
@@ -171,6 +206,10 @@ else:
         ("extension-fails", 1, "policy-extension removed"),
         ("kyverno", 1, "Kyverno denied the probe"),
         ("assignment-refused", 1, "AuthorizationFailed"),
+        ("assignment-refused-json", 1, "PolicyDefinitionNotFound"),
+        ("definition-not-found", 1, "The built-in policy definition could not be found."),
+        ("definition-invalid", 0, "validation.gatekeeper.sh"),
+        ("delete-fails", 1, "validation.gatekeeper.sh"),
         ("admitted", 1, "admitted"),
         ("build-stopped", 0, "validation.gatekeeper.sh"),
         ("build-read-fails", 1, "The release summary is unavailable."),
@@ -193,7 +232,7 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
     assert result.returncode == expected, result.stdout + result.stderr
     assert text in result.stdout
     assert CANARY not in result.stdout + result.stderr
-    assert not Path(env["ASSIGNMENT"]).exists()
+    assert Path(env["ASSIGNMENT"]).exists() == (mode == "delete-fails")
     assert Path(env["EXTENSION"]).exists() == (mode != "extension-fails")
     if mode != "extension-fails":
         installed_version = {"version-fallback": "1.21.0", "version-invalid": "Unknown"}.get(
@@ -205,19 +244,36 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
     assert "--version" not in create
     assert create[create.index("--release-train") + 1] == "stable"
     assert create[create.index("--auto-upgrade-minor-version") + 1] == "true"
-    if mode not in ("extension-fails", "build-read-fails"):
-        assignment = next(call for call in calls if call[:3] == ["policy", "assignment", "create"])
-        parameters = json.loads(assignment[assignment.index("--params") + 1])
+    assert not any(call[:2] == ["policy", "assignment"] for call in calls)
+    puts = [call for call in calls if call[:3] == ["rest", "--method", "put"]]
+    deletes = [call for call in calls if call[:3] == ["rest", "--method", "delete"]]
+    if mode not in ("extension-fails", "build-read-fails", "definition-not-found"):
+        assert len(puts) == len(deletes) == 1
+        assert puts[0][puts[0].index("--url") + 1] == deletes[0][deletes[0].index("--url") + 1]
+        body = json.loads(Path(env["ASSIGNMENT_BODY"]).read_text())
+        assert body["properties"]["displayName"] == "Tier B approved-registry check"
+        assert body["properties"]["policyDefinitionId"] == (
+            "/providers/Microsoft.Authorization/policyDefinitions/"
+            "febd0533-8e55-448f-b837-bd0e06f16469"
+        )
+        parameters = body["properties"]["parameters"]
         assert parameters["effect"]["value"] == "deny"
         assert parameters["namespaces"]["value"] == ["tier-a-tests"]
         allowed = parameters["allowedContainerImagesRegex"]["value"]
         assert re.fullmatch(allowed, "registry.azurecr.io/tier-a-tests@sha256:" + "b" * 64)
         assert not re.fullmatch(allowed, "registry.azurecr.io/decision-service@sha256:" + "a" * 64)
         assert not re.fullmatch(allowed, "registryXazurecrXio/tier-a-tests@sha256:" + "b" * 64)
-        assert any(call[:3] == ["policy", "assignment", "delete"] for call in calls)
-        if mode == "assignment-refused":
-            assert sum(call[:3] == ["policy", "assignment", "create"] for call in calls) == 1
+        if mode in ("assignment-refused", "assignment-refused-json"):
             assert "| assignment removed | Yes |" in result.stdout
+        if mode == "delete-fails":
+            assert "| assignment removed | No |" in result.stdout
+        if mode == "definition-invalid":
+            assert "| Yes | Unknown | Unknown |" in result.stdout
+        else:
+            assert "| Yes | Microsoft.Kubernetes.Data | 1.0.0 |" in result.stdout
+    elif mode == "definition-not-found":
+        assert not puts and not deletes
+        assert "| No | Unknown | Unknown |" in result.stdout
     if mode in ("build-stopped", "build-read-fails"):
         start = next(i for i, call in enumerate(calls) if call[:2] == ["vm", "start"])
         read = next(
@@ -227,14 +283,14 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
         assert start < read < deallocate
     if mode == "build-stopped":
         assignment = next(
-            i for i, call in enumerate(calls) if call[:3] == ["policy", "assignment", "create"]
+            i for i, call in enumerate(calls) if call[:3] == ["rest", "--method", "put"]
         )
         assert deallocate < assignment
         assert "| constraint present | Yes |" in result.stdout
         assert "| probe denied by Gatekeeper | Yes |" in result.stdout
         assert "| assignment removed | Yes |" in result.stdout
     if mode == "build-read-fails":
-        assert not any(call[:3] == ["policy", "assignment", "create"] for call in calls)
+        assert not puts
 
 
 def test_policy_check_reuses_a_succeeded_extension(tmp_path: Path) -> None:
