@@ -4,6 +4,7 @@
 
 import ipaddress
 import json
+import os
 import re
 import signal
 import subprocess
@@ -18,7 +19,15 @@ try:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    with socket.create_connection((ip, int(port)), timeout=10) as raw:
+    try:
+        raw = socket.create_connection((ip, int(port)), timeout=10)
+    except ConnectionRefusedError:
+        print("no refused")
+        sys.exit(0)
+    except (socket.timeout, TimeoutError):
+        print("timeout timeout")
+        sys.exit(0)
+    with raw:
         with context.wrap_socket(raw, server_hostname=hostname) as connection:
             if path:
                 connection.sendall(("GET " + path + " HTTP/1.1\r\nHost: " + hostname +
@@ -38,7 +47,7 @@ try:
             else:
                 print("yes tls-ok")
 except (socket.timeout, TimeoutError):
-    print("timeout timeout")
+    print("no tls-error")
 except (OSError, ssl.SSLError):
     print("no tls-error")
 """
@@ -141,15 +150,15 @@ def probe(name, image, ip, port, namespace):
                 output = kubectl("-n", "tier-a-tests", "logs", "job/" + name).strip()
                 if re.fullmatch(
                     r"(yes tls-ok|(?:yes|no) http-[1-5][0-9]{2}|"
-                    r"no (?:tls-error|http-invalid)|timeout timeout)",
+                    r"no (?:tls-error|http-invalid|refused)|timeout timeout)",
                     output,
                 ):
-                    return output.split()
+                    return tuple(output.split())
                 return ("no", "invalid-result")
             if status.get("failed"):
                 return ("no", "job-failed")
             time.sleep(2)
-        return ("timeout", "timeout")
+        return ("no", "job-timeout")
     finally:
         subprocess.run(
             [
@@ -169,7 +178,43 @@ def probe(name, image, ip, port, namespace):
         )
 
 
+def operator_probe(root, address, port, remaining):
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1/scripts/azure-ops.d/_tier_b_site.sh"; '
+            "CP_DEADLINE=$((SECONDS + $4)); "
+            'tier_b_site_run_sql_command "$CP_INGRESS_REGION" "$2" '
+            '"$1/scripts/azure-ops.d/ingress_probe.ps1" "$CP_INGRESS_WORK" "" "" ingress "$3"',
+            "ingress",
+            str(root),
+            address,
+            str(port),
+            str(remaining),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=remaining,
+        check=False,
+    )
+    if result.stderr:
+        for line in result.stderr.splitlines():
+            if re.fullmatch(
+                r"Ingress run command: state=[A-Za-z0-9._-]+ code=(?:-?[0-9]+|unknown)", line
+            ):
+                print(line, file=sys.stderr)
+    if result.returncode == 0 and result.stdout.strip() in (
+        "yes tls-ok",
+        "no tls-error",
+        "timeout timeout",
+    ):
+        return result.stdout.strip().split()
+    return ("no", "run-command-failed")
+
+
 def main(root, run):
+    deadline_budget = time.monotonic() + int(os.environ["CP_INGRESS_REMAINING"])
     address_ranges = ranges(root)
     cron = json.loads(kubectl("-n", "tier-a-tests", "get", "cronjob", "tier-a-e2e", "-o", "json"))
     image = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["image"]
@@ -185,7 +230,7 @@ def main(root, run):
     if not services or not any(namespace == "istio-ingress" for namespace, _ in services):
         raise ValueError("ingress service unavailable")
     print("Service\tAddress\tAddress-assigned\tIn-range\tAnswers\tCode", flush=True)
-    deadline = time.monotonic() + 300
+    deadline = min(time.monotonic() + 300, deadline_budget - 30)
     pending = set(services)
     found = {}
     while pending and time.monotonic() < deadline:
@@ -221,9 +266,31 @@ def main(root, run):
                         )
                     ]
                     if len(ports) == 1 and isinstance(ports[0].get("port"), int):
-                        answers, code = probe(
-                            "ingress-probe-" + run, image, address, ports[0]["port"], namespace
-                        )
+                        if namespace == "istio-ingress":
+                            remaining = int(deadline_budget - time.monotonic()) - 150
+                            if remaining <= 0:
+                                raise ValueError("deadline")
+                            answers, code = operator_probe(
+                                root, address, ports[0]["port"], remaining
+                            )
+                            pod_answers, pod_code = probe(
+                                "ingress-probe-" + run, image, address, ports[0]["port"], namespace
+                            )
+                            refused = (pod_answers, pod_code) in (
+                                ("no", "refused"),
+                                ("timeout", "timeout"),
+                            )
+                            print(
+                                f"{namespace}/{name} (pod network)\t{address}\t{assigned}\t"
+                                f"{inside}\t{'no' if refused else pod_answers}\t"
+                                f"{'refused' if refused else pod_code}",
+                                flush=True,
+                            )
+                            success &= refused
+                        else:
+                            answers, code = probe(
+                                "ingress-probe-" + run, image, address, ports[0]["port"], namespace
+                            )
                     else:
                         code = "tls-port-unavailable"
                 else:
