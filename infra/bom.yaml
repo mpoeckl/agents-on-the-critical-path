@@ -940,14 +940,16 @@ azureLocal:
     validatedIn:
       - tier-b
   - name: AKS Arc monitoring extension (Microsoft.AKSArc.AzureMonitor)
-    # Installed on the Tier B cluster on 10 December 2026 (provisioning state Succeeded), but no
-    # ArcK8SAuditAdmin records reached the workspace within three hours of the release that enables
-    # Kubernetes audit events, so the collection of audit events is not validated.
+    # Validated in Tier B on 11 December 2026: write operations of the cluster reached the
+    # case-sensitive table ArcK8sAuditAdmin through the diagnostic setting kube-audit-admin on the
+    # connected cluster. The result of 10 December (no records) came from a query that spelt the
+    # table ArcK8SAuditAdmin.
     version: stable release train
     source: https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/kubernetes-monitor-audit-events
     supportEnd: unknown
     owner: Microsoft
-    validatedIn: []
+    validatedIn:
+      - tier-b
   - name: Azure Arc networking extension
     # The MetalLB extension for Azure Arc (microsoft.arcnetworking). Listed for the Tier B
     # cluster by the cluster-scoped extension types API: 0.2.3, 0.2.5, 0.2.6 and 0.2.15 on the
