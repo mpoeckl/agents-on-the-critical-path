@@ -78,31 +78,34 @@ elif args[:2] == ["k8s-extension", "show"]:
     if "--query" in args and args[args.index("--query") + 1] == "properties.namespace":
         print("azure-monitor")
     else:
-        print(json.dumps({
+        print(os.environ.get("EXTENSION_JSON", json.dumps({
             "extensionType": "Microsoft.AKSArc.AzureMonitor",
-            "version": "1.2.3",
+            "version": None,
+            "releaseTrain": "stable",
+            "autoUpgradeMinorVersion": True,
             "provisioningState": "Succeeded",
             "properties": {
-                "releaseTrain": "stable",
-                "autoUpgradeMinorVersion": True,
                 "namespace": "azure-monitor",
                 "scope": {"cluster": {"releaseNamespace": "azure-monitor"}},
             },
             "statuses": [{"code": "Installed"}],
-        }))
+        })))
 elif args[:4] == ["monitor", "diagnostic-settings", "list", "--resource"]:
-    print(json.dumps({"value": [{
-        "name": "kubernetes-audit",
+    settings = [{
+        "name": os.environ.get("SETTING_NAME", "kubernetes-audit"),
         "properties": {
             "workspaceId": os.environ["WORKSPACE_ID"],
             "logAnalyticsDestinationType": "Dedicated",
-            "logs": [{"category": "kube-audit-admin", "enabled": True}],
+            "logs": [{"category": os.environ.get("SETTING_CATEGORY", "kube-audit-admin"),
+                      "enabled": True}],
         },
-    }]}))
+    }]
+    print(json.dumps({"value": settings} if os.environ.get("CLI_OBJECT") else settings))
 elif args[:5] == ["monitor", "diagnostic-settings", "categories", "list", "--resource"]:
     print(json.dumps({"value": [
         {"category": "kube-audit-admin", "categoryType": "Logs"},
         {"category": "kube-audit", "categoryType": "Logs"},
+        {"category": os.environ.get("OFFERED_CATEGORY", "-"), "categoryType": "-"},
     ]}))
 elif args[:1] == ["rest"]:
     method = args[args.index("--method") + 1]
@@ -111,14 +114,15 @@ elif args[:1] == ["rest"]:
         if os.environ["REFUSE_INSTANCE_SETTINGS"] == "true":
             print("ERROR: (NoRegisteredProviderFound) " + os.environ["CANARY"], file=sys.stderr)
             raise SystemExit(1)
-        print(json.dumps({"value": [{
+        settings = [{
             "name": "instance-audit",
             "properties": {
                 "workspaceId": os.environ["WORKSPACE_ID"],
                 "logAnalyticsDestinationType": "AzureDiagnostics",
                 "logs": [{"category": "kube-audit", "enabled": True}],
             },
-        }]}))
+        }]
+        print(json.dumps(settings if os.environ.get("REST_ARRAY") else {"value": settings}))
     elif method == "get" and url.endswith("/tables?api-version=2022-10-01"):
         print(json.dumps({"value": [
             {"name": os.environ["AUDIT_TABLE"]},
@@ -284,8 +288,9 @@ def test_read_only_report_sanitises_data_and_reports_absent_table(tmp_path: Path
         "yes | read |" in result.stdout
     )
     assert "kube-audit-admin" in result.stdout
-    assert "Microsoft.AKSArc.AzureMonitor" in result.stdout
-    assert "1.2.3" in result.stdout
+    assert (
+        "| Microsoft.AKSArc.AzureMonitor | not pinned | stable | yes | Succeeded |" in result.stdout
+    )
     assert "| ArcK8sAuditAdmin | 4 | 2026-12-11 16:59:00 |" in result.stdout
     assert "| ArcK8sAudit | table absent |" in result.stdout
     assert "OverQuota" in result.stdout and "yes" in result.stdout
@@ -310,6 +315,97 @@ def test_read_only_report_sanitises_data_and_reports_absent_table(tmp_path: Path
         in args[args.index("--url") + 1]
         for args in _calls(env, "AZ_LOG")
     )
+
+
+@pytest.mark.parametrize("cli_object", [False, True])
+@pytest.mark.parametrize("rest_array", [False, True])
+def test_settings_support_array_and_object_responses(
+    tmp_path: Path, cli_object: bool, rest_array: bool
+) -> None:
+    env = _environment(tmp_path)
+    if cli_object:
+        env["CLI_OBJECT"] = "1"
+    if rest_array:
+        env["REST_ARRAY"] = "1"
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (
+        "| Connected cluster | kubernetes-audit | kube-audit-admin | Dedicated | yes | read |"
+        in result.stdout
+    )
+    assert (
+        "| Provisioned cluster instance | instance-audit | kube-audit | AzureDiagnostics | "
+        "yes | read |" in result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("extension", "expected"),
+    [
+        (
+            {
+                "properties": {
+                    "version": "1.2.3",
+                    "releaseTrain": "stable",
+                    "autoUpgradeMinorVersion": False,
+                }
+            },
+            "| - | 1.2.3 | stable | no | - |",
+        ),
+        (
+            {
+                "version": "2.0",
+                "releaseTrain": "preview",
+                "autoUpgradeMinorVersion": False,
+                "properties": {
+                    "version": "1.0",
+                    "releaseTrain": "stable",
+                    "autoUpgradeMinorVersion": True,
+                },
+            },
+            "| - | 2.0 | preview | no | - |",
+        ),
+        ({}, "| - | not pinned | - | unknown | - |"),
+        (
+            {
+                "extensionType": "bad | data",
+                "version": "bad | data",
+                "releaseTrain": "bad | data",
+                "provisioningState": "bad | data",
+            },
+            "| withheld | withheld | withheld | unknown | withheld |",
+        ),
+    ],
+)
+def test_extension_fields_and_placeholders(
+    tmp_path: Path, extension: dict[str, object], expected: str
+) -> None:
+    env = _environment(tmp_path)
+    env["EXTENSION_JSON"] = json.dumps(extension)
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert expected in result.stdout
+
+
+@pytest.mark.parametrize(("value", "expected"), [("-", "-"), ("bad | data", "withheld")])
+def test_setting_and_category_values_are_sanitised(
+    tmp_path: Path, value: str, expected: str
+) -> None:
+    env = _environment(tmp_path)
+    env.update(SETTING_NAME=value, SETTING_CATEGORY=value, OFFERED_CATEGORY=value)
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (
+        f"| Connected cluster | {expected} | {expected} | Dedicated | yes | read |" in result.stdout
+    )
+    assert f"| {expected} | - |" in result.stdout
+    assert "bad | data" not in result.stdout
 
 
 @pytest.mark.parametrize(
