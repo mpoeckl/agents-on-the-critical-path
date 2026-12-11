@@ -61,13 +61,25 @@ uses fixed Azure Local resource names.
    the two-node instance, the writes to that account in the last day with
    the kind of caller, and the policy assignments that refer to storage or
    key-based access.
-3. `/azure tier-b-down <run>` removes the LocalBox resources, then the host
-   stack, which deletes the host machine with its network and disks, then the
-   role assignments of the LocalBox principals, and disables the temporary
-   password secret. If the update of the secret is refused, it
+3. `/azure tier-b-down <run>` removes the LocalBox resources, including the
+   logical networks, storage containers and gallery images on the `jumpstart`
+   custom location, the `localb<hex>` attestation provider and the run's
+   top-level Arc SQL Server instances. The `jumpstart` name in a resource's
+   extended location identifies it even after the custom location is deleted.
+   Arc SQL instances named `sql-t<run without r>` or `sql-tb<run without r>`,
+   including names with an underscore suffix, are removed after the cluster
+   and before the machines; their databases go with them. It then removes the
+   host stack, which deletes the host machine with its network and disks,
+   and makes one more ranked removal pass over all remaining targets within
+   the 60-minute command deadline. It then removes the role assignments of
+   the LocalBox principals and disables the temporary password secret.
+   Success follows the final state: no target and no host stack may remain,
+   even if the first pass had failures. Otherwise every remaining target and
+   host stack is listed and cleanup fails. Role assignment removal or secret
+   disable failures still fail the command.
+   If the update of the secret is refused, it
    replaces the secret with a disabled random value. It lists role
-   assignments without principal names, so it needs no directory access. Its
-   deadline is 60 minutes.
+   assignments without principal names, so it needs no directory access.
 
 After the host deployment succeeds, `/azure tier-b-site-up <run> <release
 version>` requires a deployed host, succeeded platform and cloud-zone stacks,
@@ -231,7 +243,8 @@ with its streams, whether it names an endpoint and its transformed flows, and,
 through the proxy, the agent's workloads, pods, last terminations, probe
 messages and events with the masked script that a cloud site runs on its node,
 without log lines or configuration values.
-`/azure tier-b-site-down <run>` removes the site stack, SQL image import disk,
+`/azure tier-b-site-down <run>` removes the site stack, the site's Arc SQL
+Server instances after its SQL Server VM, the SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
 retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
 removes the site first when it is still present.

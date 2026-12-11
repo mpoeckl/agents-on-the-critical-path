@@ -679,7 +679,16 @@ if args[:3] == ["stack", "group", "show"]:
         print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
         raise SystemExit(3)
 elif args[:2] == ["resource", "list"]:
-    print(json.dumps(json.loads(__import__("os").environ["SITE_RESOURCES"])))
+    from pathlib import Path
+    print(Path(os.environ["SITE_RESOURCES_FILE"]).read_text())
+elif args[:2] == ["resource", "delete"]:
+    from pathlib import Path
+    if os.environ.get("SQL_DELETE_FAIL"):
+        raise SystemExit(1)
+    resource_id = args[args.index("--ids") + 1]
+    path = Path(os.environ["SITE_RESOURCES_FILE"])
+    resources = json.loads(path.read_text())
+    path.write_text(json.dumps([r for r in resources if r["id"] != resource_id]))
 elif args[:2] == ["disk", "show"]:
     raise SystemExit(3)
 elif args[:2] == ["connectedk8s", "show"]:
@@ -703,11 +712,13 @@ else:
         encoding="utf-8",
     )
     az.chmod(0o755)
+    resource_file = tmp_path / "resources.json"
+    resource_file.write_text(json.dumps(resources), encoding="utf-8")
     return os.environ | {
         "PATH": f"{fakebin}:{os.environ['PATH']}",
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "westeurope",
-        "SITE_RESOURCES": json.dumps(resources),
+        "SITE_RESOURCES_FILE": str(resource_file),
     }
 
 
@@ -3221,6 +3232,55 @@ def test_tier_b_site_down_is_idempotent_and_retains_gallery_image(tmp_path: Path
     assert result.returncode == 0, result.stdout + result.stderr
     assert "already removed" in result.stdout
     assert image["name"] not in result.stdout
+
+
+@pytest.mark.parametrize("delete_fails", [False, True])
+def test_tier_b_site_down_removes_only_its_arc_sql_instances(
+    tmp_path: Path, delete_fails: bool
+) -> None:
+    resources = [
+        {
+            "type": "Microsoft.AzureArcData/SqlServerInstances",
+            "name": name,
+            "id": f"/subscriptions/sub/resourceGroups/rg-test/providers/"
+            f"Microsoft.AzureArcData/SqlServerInstances/{name}-{index}",
+            "tags": tags,
+        }
+        for index, (name, tags) in enumerate(
+            [
+                (f"sql-t{RUN[1:]}", {}),
+                (f"sql-t{RUN[1:]}_SSIS_2025", {"layer": "tier-b-site", "run": RUN}),
+                (f"sql-tb{RUN[1:]}", {}),
+                (f"sql-tb{RUN[1:]}_MSAS17_MSSQLSERVER", {}),
+                ("sql-tffffff", {}),
+                ("sql-tbffffff_SSIS_2025", {}),
+                (f"sql-t{RUN[1:]}extra", {}),
+                (f"sql-t{RUN[1:]}", {"layer": "platform"}),
+                (f"sql-t{RUN[1:]}", {"layer": "tier-b-site", "run": "rffffff"}),
+            ]
+        )
+    ]
+    env = _site_down_environment(tmp_path, resources)
+    env.update(POLICY_EXTENSION=str(tmp_path / "extension"), AZ_LOG=str(tmp_path / "az.jsonl"))
+    if delete_fails:
+        env["SQL_DELETE_FAIL"] = "true"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if delete_fails:
+        assert result.returncode != 0
+        assert (
+            "Could not remove resource: Microsoft.AzureArcData/SqlServerInstances" in result.stdout
+        )
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        remaining = json.loads(Path(env["SITE_RESOURCES_FILE"]).read_text())
+        assert remaining == resources[4:]
+        assert "Tier B site resources removed" in result.stdout
 
 
 def test_tier_b_site_down_removes_external_policy_before_redeployment(tmp_path: Path) -> None:

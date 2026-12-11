@@ -140,6 +140,8 @@ elif args[:3] == ["stack", "group", "create"]:
     if os.environ["AZ_STACK_CREATE_FAIL"] == "true":
         raise SystemExit(1)
 elif args[:3] == ["stack", "group", "delete"]:
+    if os.environ.get("AZ_STACK_DELETE_FAIL") == "true":
+        raise SystemExit(1)
     value = [r for r in resources()
              if not ((r.get("tags") or {}).get("layer") == "tier-b"
                      and (r.get("tags") or {}).get("run") == os.environ["AZ_RUN"]
@@ -201,6 +203,12 @@ elif args[:2] == ["resource", "show"]:
             print(json.dumps(found))
 elif args[:2] == ["resource", "delete"]:
     resource_id = option("--ids").lower()
+    found = next((r for r in resources() if r.get("id", "").lower() == resource_id), {})
+    if found.get("deleteBlockedByCluster") and any(
+        r["type"].lower() == "microsoft.azurestackhci/clusters" for r in resources()
+    ):
+        print("ERROR: (BadRequest) cluster still exists", file=sys.stderr)
+        raise SystemExit(1)
     if resource_id == os.environ["AZ_DELETE_FAIL_ID"].lower():
         print(os.environ["AZ_DELETE_FAIL_ERROR"], file=sys.stderr)
         raise SystemExit(1)
@@ -249,7 +257,8 @@ elif args[:3] == ["role", "assignment", "list"]:
         raise SystemExit(3)
     print(os.environ["AZ_ROLE_ASSIGNMENTS"])
 elif args[:3] == ["role", "assignment", "delete"]:
-    pass
+    if os.environ.get("AZ_ROLE_DELETE_FAIL") == "true":
+        raise SystemExit(1)
 elif args[:3] == ["monitor", "activity-log", "list"]:
     print(os.environ["AZ_ACTIVITY"])
 elif args[:3] == ["policy", "assignment", "list"]:
@@ -1192,6 +1201,71 @@ def _resource(
     return resource
 
 
+def test_tier_b_cleanup_targets_find_orphans_and_preserve_other_runs(tmp_path: Path) -> None:
+    kinds_and_names = [
+        ("Microsoft.AzureStackHCI/logicalNetworks", "localboxcluster-InfraLNET"),
+        ("Microsoft.AzureStackHCI/storageContainers", "UserStorage1-test"),
+        ("Microsoft.AzureStackHCI/galleryImages", "localimage"),
+        ("Microsoft.Attestation/attestationProviders", "localb123abc"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-t{RUN[1:]}"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-t{RUN[1:]}_SSIS_2025"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-tb{RUN[1:]}"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-tb{RUN[1:]}_MSAS17_MSSQLSERVER"),
+    ]
+    resources = [
+        _resource(
+            kind,
+            name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
+            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID.upper()}},
+        )
+        if index < 3
+        else _resource(kind, name, f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}")
+        for index, (kind, name) in enumerate(kinds_and_names)
+    ]
+    expected_ids = {resource["id"] for resource in resources}
+    for kind, name in kinds_and_names:
+        for tags in ({"layer": "platform"}, {"layer": "tier-b", "run": "rffffff"}):
+            resources.append(
+                _resource(
+                    kind,
+                    name,
+                    f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}-protected-{len(resources)}",
+                    tags=tags,
+                    properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+                )
+            )
+    for kind, name in (
+        ("Microsoft.AzureArcData/SqlServerInstances", "sql-tffffff"),
+        ("Microsoft.AzureArcData/SqlServerInstances", "sql-tffffff_SSIS_2025"),
+        ("Microsoft.AzureArcData/SqlServerInstances", "sql-tbffffff"),
+        ("Microsoft.AzureArcData/SqlServerInstances", f"sql-t{RUN[1:]}extra"),
+        ("Microsoft.AzureArcData/SqlServerInstances/Databases", f"sql-t{RUN[1:]}/master"),
+        ("Microsoft.Attestation/attestationProviders", "localbnothex"),
+        ("Microsoft.AzureStackHCI/logicalNetworks", "other-network"),
+    ):
+        resources.append(
+            _resource(kind, name, f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}")
+        )
+    env = _environment(tmp_path, resources=resources)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; RG_SITE=rg; tier_b_cleanup_targets "$2"',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/_tier_b.sh"),
+            RUN,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {row.split("\t")[2] for row in result.stdout.splitlines()} == expected_ids
+
+
 def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     tmp_path: Path,
 ) -> None:
@@ -1345,6 +1419,63 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     assert not any(call[:3] == ["keyvault", "secret", "delete"] for call in calls)
 
 
+@pytest.mark.parametrize("network_remains", [False, True])
+def test_tier_b_down_retries_dependency_failure_after_host_stack_removal(
+    tmp_path: Path, network_remains: bool
+) -> None:
+    resources = [
+        _resource(
+            kind,
+            name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
+        )
+        for kind, name in [
+            ("Microsoft.AzureStackHCI/logicalNetworks", "localboxcluster-InfraLNET"),
+            ("Microsoft.ExtendedLocation/customLocations", "jumpstart"),
+            ("Microsoft.AzureStackHCI/clusters", "localboxcluster"),
+            ("Microsoft.AzureArcData/SqlServerInstances", f"sql-t{RUN[1:]}"),
+            ("Microsoft.HybridCompute/machines", "AzLHOST1"),
+        ]
+    ]
+    network, custom, cluster, sql, machine = resources
+    network["extendedLocation"] = {"name": custom["id"]}
+    network["deleteBlockedByCluster"] = True
+    env = _environment(tmp_path, resources=resources, stack_state="Succeeded")
+    if network_remains:
+        env["AZ_DELETE_FAIL_ID"] = network["id"]
+    result = _run(f"tier-b-down {RUN}", env)
+    calls = _calls(env)
+    network_deletes = [
+        i
+        for i, call in enumerate(calls)
+        if call[:2] == ["resource", "delete"] and network["id"] in call
+    ]
+    stack_delete = next(
+        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
+    )
+    assert len(network_deletes) == 2, result.stdout + result.stderr
+    assert network_deletes[0] < stack_delete < network_deletes[1]
+    removed_ids = [
+        call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
+    ]
+    assert removed_ids.index(cluster["id"]) < removed_ids.index(sql["id"])
+    assert removed_ids.index(sql["id"]) < removed_ids.index(machine["id"])
+    remaining = json.loads(Path(env["AZ_RESOURCES_FILE"]).read_text())
+    if network_remains:
+        assert remaining == [network]
+        assert result.returncode != 0
+        assert result.stdout.count("Remaining resource:") == 1
+        assert f"Remaining resource: {network['type']} {network['name']}" in result.stdout
+        assert "Tier B cleanup is incomplete." in result.stdout
+        assert "Tier B resources removed." not in result.stdout
+    else:
+        assert remaining == []
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Tier B resources removed." in result.stdout
+        assert "Remaining resource:" not in result.stdout
+        assert "Tier B cleanup is incomplete." not in result.stdout
+
+
 def test_tier_b_down_removes_host_resource_left_by_stack_after_stack_deletion(
     tmp_path: Path,
 ) -> None:
@@ -1455,6 +1586,38 @@ def test_tier_b_down_fails_when_role_assignment_listing_fails(tmp_path: Path) ->
     assert "Could not list role assignments" in result.stdout
 
 
+def test_tier_b_down_fails_when_role_assignment_removal_fails(tmp_path: Path) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    env = _environment(
+        tmp_path,
+        role_assignments=[
+            {
+                "id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/provider-role",
+                "scope": scope,
+                "principalId": PROVIDER_ID,
+                "roleDefinitionName": "provider-role",
+            }
+        ],
+    )
+    env["AZ_ROLE_DELETE_FAIL"] = "true"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert "Could not remove resource: Microsoft.Authorization/roleAssignments" in result.stdout
+    assert "Tier B cleanup is incomplete." in result.stdout
+    assert "Tier B resources removed." not in result.stdout
+
+
+def test_tier_b_down_reports_a_remaining_host_stack(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_state="Succeeded")
+    env["AZ_STACK_DELETE_FAIL"] = "true"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert (
+        f"Remaining resource: Microsoft.Resources/deploymentStacks cp-tierb-{RUN}" in result.stdout
+    )
+    assert "Tier B cleanup is incomplete." in result.stdout
+
+
 def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None:
     remaining = _resource(
         "Microsoft.KeyVault/vaults",
@@ -1470,13 +1633,15 @@ def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode != 0
     assert f"Remaining resource: {remaining['type']} {remaining['name']}" in result.stdout
+    assert "Tier B cleanup is incomplete." in result.stdout
+    assert "Tier B resources removed." not in result.stdout
 
     clean_path = tmp_path / "clean"
     clean_path.mkdir()
     clean_env = _environment(clean_path, stack_state="missing")
     result = _run(f"tier-b-down {RUN}", clean_env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "already removed" in result.stdout
+    assert "Tier B resources removed." in result.stdout
 
 
 def test_tier_b_down_removes_and_reports_run_gallery_image(tmp_path: Path) -> None:
