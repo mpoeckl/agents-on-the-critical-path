@@ -127,7 +127,7 @@ main() {
   }
   cp_init
   cp_deadline 60
-  local run="$1" target type name id removed=0 failed=0 targets_json site_stack stacks
+  local run="$1" target type name id failed=0 targets_json site_stack stacks
   local stack_state stack_resource_ids='[]' resources_json='[]' skipped_ids='[]'
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   CP_RUN_ID="$run"
@@ -171,20 +171,14 @@ main() {
       <<<"$skipped_ids" >/dev/null; then
       continue
     fi
-    if tier_b_remove_resource "$type" "$name" "$id"; then
-      removed=1
-    else
-      failed=1
-    fi
+    tier_b_remove_resource "$type" "$name" "$id" || true
   done
 
   if [ "$stack_state" != not-found ]; then
     if cp_stack_down "$TIER_B_STACK" "$RG_SITE"; then
       printf 'Removed resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
-      removed=1
     else
       printf 'Could not remove resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
-      failed=1
     fi
   fi
 
@@ -193,11 +187,7 @@ main() {
   for target in "${targets[@]}"; do
     IFS=$'\t' read -r type name id <<<"$target"
     [ -n "$id" ] || continue
-    if tier_b_remove_resource "$type" "$name" "$id"; then
-      removed=1
-    else
-      failed=1
-    fi
+    tier_b_remove_resource "$type" "$name" "$id" || true
   done
 
   tier_b_remove_localbox_roles || failed=1
@@ -235,11 +225,7 @@ main() {
     echo "Tier B cleanup is incomplete."
     return 1
   fi
-  if [ "$removed" -eq 0 ]; then
-    echo "Tier B run already removed."
-  else
-    echo "Tier B resources removed."
-  fi
+  echo "Tier B resources removed."
 }
 
 main "$@" 2>&1 | cp_sanitise

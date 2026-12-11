@@ -1453,6 +1453,10 @@ def test_tier_b_down_retries_dependency_failure_after_host_stack_removal(tmp_pat
     assert removed_ids.index(cluster["id"]) < removed_ids.index(sql["id"])
     assert removed_ids.index(sql["id"]) < removed_ids.index(machine["id"])
     assert json.loads(Path(env["AZ_RESOURCES_FILE"]).read_text()) == []
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Tier B resources removed." in result.stdout
+    assert "Remaining resource:" not in result.stdout
+    assert "Tier B cleanup is incomplete." not in result.stdout
 
 
 def test_tier_b_down_removes_host_resource_left_by_stack_after_stack_deletion(
@@ -1580,13 +1584,15 @@ def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode != 0
     assert f"Remaining resource: {remaining['type']} {remaining['name']}" in result.stdout
+    assert "Tier B cleanup is incomplete." in result.stdout
+    assert "Tier B resources removed." not in result.stdout
 
     clean_path = tmp_path / "clean"
     clean_path.mkdir()
     clean_env = _environment(clean_path, stack_state="missing")
     result = _run(f"tier-b-down {RUN}", clean_env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "already removed" in result.stdout
+    assert "Tier B resources removed." in result.stdout
 
 
 def test_tier_b_down_removes_and_reports_run_gallery_image(tmp_path: Path) -> None:
