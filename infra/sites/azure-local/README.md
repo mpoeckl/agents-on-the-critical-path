@@ -230,6 +230,8 @@ For a Tier B site, `/azure tier-b-policy-check <run>` tries the Azure Policy
 extension on the stable train without a version pin, outside the site stack.
 It tests a temporary deny assignment limited to `tier-a-tests`, removes that
 assignment afterwards and retains the extension only if it becomes ready.
+It reads the built-in definition first and creates and removes the assignment
+through Azure Resource Manager, as the site template does.
 The test excludes the release's decision-service probe image from its
 digest-pinned allowlist and starts the build machine to read the release if
 needed, deallocating it afterwards. A Kyverno-only denial does not prove
