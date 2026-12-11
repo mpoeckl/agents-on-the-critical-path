@@ -137,28 +137,29 @@ tier_b_audit_workspace_tables() {
   response="$(az rest --method get --only-show-errors \
     --url "${TIER_B_AUDIT_WORKSPACE_ID}/tables?api-version=2022-10-01" \
     -o json 2>/dev/null)" || return 1
-  jq -r '.value[]?.name | strings | ascii_downcase' <<<"$response" 2>/dev/null
+  jq -r '.value[]?.name | strings' <<<"$response" 2>/dev/null
 }
 
 tier_b_audit_report_records() {
-  local tables table query response rows=""
+  local tables table matched_table query response rows=""
   tables="$(tier_b_audit_workspace_tables)" || tables=""
-  for table in ArcK8SAuditAdmin ArcK8SAudit ArcK8SControlPlane AzureDiagnostics; do
+  for table in ArcK8sAuditAdmin ArcK8sAudit ArcK8sControlPlane AzureDiagnostics; do
     if [ -z "$tables" ]; then
       rows+="${table}"$'\t'"unavailable"$'\t'"-"$'\n'
       continue
     fi
-    if ! grep -Fxqi "$table" <<<"$tables"; then
+    matched_table="$(LC_ALL=C grep -Fxim 1 -- "$table" <<<"$tables" || true)"
+    if [ -z "$matched_table" ]; then
       rows+="${table}"$'\t'"table absent"$'\t'"-"$'\n'
       continue
     fi
     if [ "$table" = AzureDiagnostics ]; then
-      query="AzureDiagnostics
+      query="${matched_table}
 | where TimeGenerated > ago(24h) and Category in ('kube-audit', 'kube-audit-admin')
 | summarize Records = count(), Latest = max(TimeGenerated)
 | project Records = tostring(Records), Latest = iff(isnull(Latest), '-', format_datetime(Latest, 'yyyy-MM-dd HH:mm:ss'))"
     else
-      query="${table}
+      query="${matched_table}
 | where TimeGenerated > ago(24h)
 | summarize Records = count(), Latest = max(TimeGenerated)
 | project Records = tostring(Records), Latest = iff(isnull(Latest), '-', format_datetime(Latest, 'yyyy-MM-dd HH:mm:ss'))"

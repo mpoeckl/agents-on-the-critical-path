@@ -10,6 +10,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 DISPATCHER = ROOT / "scripts/azure-ops.sh"
 RUN = "r1a2b3c"
@@ -26,7 +28,13 @@ CANARY = "c3ludGhldGljLXN0YWdlZC1zZWNyZXQtbWFya2VyLTAxMjM0NTY3ODlhYmNkZWY="
 
 
 def _environment(
-    tmp_path: Path, *, refuse_instance_settings: bool = False, invalid_customer_id: bool = False
+    tmp_path: Path,
+    *,
+    refuse_instance_settings: bool = False,
+    invalid_customer_id: bool = False,
+    audit_table: str = "ArcK8sAuditAdmin",
+    control_table: str = "ArcK8sControlPlane",
+    diagnostics_table: str = "AzureDiagnostics",
 ) -> dict[str, str]:
     fakebin = tmp_path / "bin"
     fakebin.mkdir()
@@ -113,13 +121,15 @@ elif args[:1] == ["rest"]:
         }]}))
     elif method == "get" and url.endswith("/tables?api-version=2022-10-01"):
         print(json.dumps({"value": [
-            {"name": "ArcK8SAuditAdmin"},
-            {"name": "ArcK8SControlPlane"},
-            {"name": "AzureDiagnostics"},
+            {"name": os.environ["AUDIT_TABLE"]},
+            {"name": os.environ["CONTROL_TABLE"]},
+            {"name": os.environ["DIAGNOSTICS_TABLE"]},
         ]}))
     elif method == "post":
         body_path = args[args.index("--body") + 1][1:]
         query = json.loads(Path(body_path).read_text(encoding="utf-8"))["query"]
+        with Path(os.environ["QUERY_LOG"]).open("a", encoding="utf-8") as log:
+            log.write(json.dumps(query) + "\\n")
         if query.startswith("_LogOperation") and "| summarize Count" in query:
             rows = [["4", "Extension", "Microsoft.Insights/diagnosticSettings/write", "Warning"]]
         elif query.startswith("_LogOperation"):
@@ -132,11 +142,11 @@ elif args[:1] == ["rest"]:
             ]]
         elif query.startswith("Usage"):
             rows = [["12.5"]]
-        elif query.startswith("ArcK8SAuditAdmin"):
+        elif query.splitlines()[0] == os.environ["AUDIT_TABLE"]:
             rows = [["4", "2026-12-11 16:59:00"]]
-        elif query.startswith("ArcK8SControlPlane"):
+        elif query.splitlines()[0] == os.environ["CONTROL_TABLE"]:
             rows = [["1", "2026-12-11 16:58:00"]]
-        elif query.startswith("AzureDiagnostics"):
+        elif query.splitlines()[0] == os.environ["DIAGNOSTICS_TABLE"]:
             rows = [["2", "2026-12-11 16:57:00"]]
         else:
             raise SystemExit(90)
@@ -220,6 +230,7 @@ else:
     kubectl.chmod(0o755)
     return os.environ | {
         "AZ_LOG": str(tmp_path / "az.jsonl"),
+        "QUERY_LOG": str(tmp_path / "queries.jsonl"),
         "KUBECTL_LOG": str(tmp_path / "kubectl.jsonl"),
         "PATH": f"{fakebin}:{os.environ['PATH']}",
         "TMPDIR": str(tmp_path),
@@ -229,6 +240,9 @@ else:
         "WORKSPACE_ID": WORKSPACE_ID,
         "CUSTOMER_ID": "-" * 36 if invalid_customer_id else CUSTOMER_ID,
         "CANARY": CANARY,
+        "AUDIT_TABLE": audit_table,
+        "CONTROL_TABLE": control_table,
+        "DIAGNOSTICS_TABLE": diagnostics_table,
         "REFUSE_INSTANCE_SETTINGS": str(refuse_instance_settings).lower(),
     }
 
@@ -272,8 +286,8 @@ def test_read_only_report_sanitises_data_and_reports_absent_table(tmp_path: Path
     assert "kube-audit-admin" in result.stdout
     assert "Microsoft.AKSArc.AzureMonitor" in result.stdout
     assert "1.2.3" in result.stdout
-    assert "ArcK8SAuditAdmin" in result.stdout
-    assert "ArcK8SAudit" in result.stdout and "table absent" in result.stdout
+    assert "| ArcK8sAuditAdmin | 4 | 2026-12-11 16:59:00 |" in result.stdout
+    assert "| ArcK8sAudit | table absent |" in result.stdout
     assert "OverQuota" in result.stdout and "yes" in result.stdout
     assert "audit-agent-123" in result.stdout and "ama-logs-abc" in result.stdout
     assert "Pattern 1" in result.stdout
@@ -296,6 +310,36 @@ def test_read_only_report_sanitises_data_and_reports_absent_table(tmp_path: Path
         in args[args.index("--url") + 1]
         for args in _calls(env, "AZ_LOG")
     )
+
+
+@pytest.mark.parametrize(
+    ("audit_table", "control_table", "diagnostics_table"),
+    [
+        ("ArcK8sAuditAdmin", "ArcK8sControlPlane", "AzureDiagnostics"),
+        ("arck8sauditadmin", "ARCK8SCONTROLPLANE", "azurediagnostics"),
+    ],
+)
+def test_query_uses_exact_workspace_table_name(
+    tmp_path: Path, audit_table: str, control_table: str, diagnostics_table: str
+) -> None:
+    env = _environment(
+        tmp_path,
+        audit_table=audit_table,
+        control_table=control_table,
+        diagnostics_table=diagnostics_table,
+    )
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    queries = [
+        json.loads(line) for line in Path(env["QUERY_LOG"]).read_text(encoding="utf-8").splitlines()
+    ]
+    assert {audit_table, control_table, diagnostics_table} <= {
+        query.splitlines()[0] for query in queries
+    }
+    assert "| ArcK8sAuditAdmin | 4 | 2026-12-11 16:59:00 |" in result.stdout
+    assert "| ArcK8sAudit | table absent |" in result.stdout
 
 
 def test_probe_creates_and_deletes_only_one_configmap_in_test_namespace(tmp_path: Path) -> None:
