@@ -4,6 +4,19 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
 
+tier_b_site_sql_instances() {
+  local run="$1"
+  jq -r --arg run "$run" --arg sql "sql-t${run#r}" --arg site_sql "sql-tb${run#r}" '
+    .[] as $r
+    | select(($r.type | ascii_downcase) == "microsoft.azurearcdata/sqlserverinstances")
+    | select((["", "tier-b", "tier-b-site"] | index(($r.tags // {}).layer // "")) != null)
+    | select((($r.tags // {}).run // $run) == $run)
+    | select([$sql, $site_sql] | any(. as $prefix
+        | $r.name == $prefix or ($r.name | startswith($prefix + "_"))))
+    | $r | [.type, .name, .id] | @tsv
+  '
+}
+
 main() {
   [ "$#" -eq 1 ] || {
     echo "Usage: /azure tier-b-site-down <run>"
@@ -20,6 +33,7 @@ main() {
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$CP_RUN_ID")"
   tier_b_load_platform || return 1
   local removed=0 state registry disk_name remaining resources leftovers extension_status
+  local sql_instances sql_leftovers type name id
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   if ! tier_b_site_stack_state_final "$state"; then
     remaining="$(cp_remaining)"
@@ -73,6 +87,20 @@ main() {
     return 1
   fi
 
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  sql_instances="$(tier_b_site_sql_instances "$CP_RUN_ID" <<<"$resources")" || return 1
+  while IFS=$'\t' read -r type name id; do
+    [ -n "$id" ] || continue
+    remaining="$(cp_remaining)"
+    (( remaining > 0 )) || return 1
+    if ! timeout "$remaining" az resource delete --ids "$id" --only-show-errors >/dev/null 2>&1; then
+      printf 'Could not remove resource: %s %s\n' "$type" "$name"
+      return 1
+    fi
+    printf 'Removed resource: %s %s\n' "$type" "$name"
+    removed=1
+  done <<<"$sql_instances"
+
   registry="$(cp_stack_output cp-platform "$RG_PLATFORM" registryLoginServer |
     jq -er 'select(type == "string" and length > 0)')" || return 1
   TIER_B_SITE_TOKEN="tierb-${CP_RUN_ID}"
@@ -93,8 +121,10 @@ main() {
     | select((.type | ascii_downcase) != "microsoft.azurestackhci/galleryimages")
     | [.type, .name] | @tsv
   ' <<<"$resources")"
-  if [ -n "$leftovers" ]; then
-    printf '%s\n' "$leftovers" | while IFS=$'\t' read -r type name; do
+  sql_leftovers="$(tier_b_site_sql_instances "$CP_RUN_ID" <<<"$resources")" || return 1
+  if [ -n "$leftovers" ] || [ -n "$sql_leftovers" ]; then
+    printf '%s\n' "$leftovers" "$sql_leftovers" | while IFS=$'\t' read -r type name _; do
+      [ -n "$type" ] || continue
       printf 'Remaining Tier B site resource: %s %s\n' "$type" "$name"
     done
     echo "Tier B site cleanup is incomplete."
