@@ -931,6 +931,8 @@ azureLocal:
     validatedIn:
       - tier-b
   - name: AKS on Azure Local Kubernetes
+    # On 11 December 2026 no upgrade was offered for the Tier B cluster on 1.33.5
+    # (az aksarc get-upgrades returned an empty list), so the in-place upgrade is not tested.
     version: 1.33.5
     source: https://learn.microsoft.com/azure/aks-hybrid-edge/supported-kubernetes-versions
     supportEnd: unknown
