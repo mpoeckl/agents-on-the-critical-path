@@ -140,6 +140,8 @@ elif args[:3] == ["stack", "group", "create"]:
     if os.environ["AZ_STACK_CREATE_FAIL"] == "true":
         raise SystemExit(1)
 elif args[:3] == ["stack", "group", "delete"]:
+    if os.environ.get("AZ_STACK_DELETE_FAIL") == "true":
+        raise SystemExit(1)
     value = [r for r in resources()
              if not ((r.get("tags") or {}).get("layer") == "tier-b"
                      and (r.get("tags") or {}).get("run") == os.environ["AZ_RUN"]
@@ -255,7 +257,8 @@ elif args[:3] == ["role", "assignment", "list"]:
         raise SystemExit(3)
     print(os.environ["AZ_ROLE_ASSIGNMENTS"])
 elif args[:3] == ["role", "assignment", "delete"]:
-    pass
+    if os.environ.get("AZ_ROLE_DELETE_FAIL") == "true":
+        raise SystemExit(1)
 elif args[:3] == ["monitor", "activity-log", "list"]:
     print(os.environ["AZ_ACTIVITY"])
 elif args[:3] == ["policy", "assignment", "list"]:
@@ -1416,7 +1419,10 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     assert not any(call[:3] == ["keyvault", "secret", "delete"] for call in calls)
 
 
-def test_tier_b_down_retries_dependency_failure_after_host_stack_removal(tmp_path: Path) -> None:
+@pytest.mark.parametrize("network_remains", [False, True])
+def test_tier_b_down_retries_dependency_failure_after_host_stack_removal(
+    tmp_path: Path, network_remains: bool
+) -> None:
     resources = [
         _resource(
             kind,
@@ -1435,6 +1441,8 @@ def test_tier_b_down_retries_dependency_failure_after_host_stack_removal(tmp_pat
     network["extendedLocation"] = {"name": custom["id"]}
     network["deleteBlockedByCluster"] = True
     env = _environment(tmp_path, resources=resources, stack_state="Succeeded")
+    if network_remains:
+        env["AZ_DELETE_FAIL_ID"] = network["id"]
     result = _run(f"tier-b-down {RUN}", env)
     calls = _calls(env)
     network_deletes = [
@@ -1452,11 +1460,20 @@ def test_tier_b_down_retries_dependency_failure_after_host_stack_removal(tmp_pat
     ]
     assert removed_ids.index(cluster["id"]) < removed_ids.index(sql["id"])
     assert removed_ids.index(sql["id"]) < removed_ids.index(machine["id"])
-    assert json.loads(Path(env["AZ_RESOURCES_FILE"]).read_text()) == []
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "Tier B resources removed." in result.stdout
-    assert "Remaining resource:" not in result.stdout
-    assert "Tier B cleanup is incomplete." not in result.stdout
+    remaining = json.loads(Path(env["AZ_RESOURCES_FILE"]).read_text())
+    if network_remains:
+        assert remaining == [network]
+        assert result.returncode != 0
+        assert result.stdout.count("Remaining resource:") == 1
+        assert f"Remaining resource: {network['type']} {network['name']}" in result.stdout
+        assert "Tier B cleanup is incomplete." in result.stdout
+        assert "Tier B resources removed." not in result.stdout
+    else:
+        assert remaining == []
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Tier B resources removed." in result.stdout
+        assert "Remaining resource:" not in result.stdout
+        assert "Tier B cleanup is incomplete." not in result.stdout
 
 
 def test_tier_b_down_removes_host_resource_left_by_stack_after_stack_deletion(
@@ -1567,6 +1584,38 @@ def test_tier_b_down_fails_when_role_assignment_listing_fails(tmp_path: Path) ->
     result = _run(f"tier-b-down {RUN}", env)
     assert result.returncode != 0
     assert "Could not list role assignments" in result.stdout
+
+
+def test_tier_b_down_fails_when_role_assignment_removal_fails(tmp_path: Path) -> None:
+    scope = "/subscriptions/sub/resourceGroups/rg"
+    env = _environment(
+        tmp_path,
+        role_assignments=[
+            {
+                "id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/provider-role",
+                "scope": scope,
+                "principalId": PROVIDER_ID,
+                "roleDefinitionName": "provider-role",
+            }
+        ],
+    )
+    env["AZ_ROLE_DELETE_FAIL"] = "true"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert "Could not remove resource: Microsoft.Authorization/roleAssignments" in result.stdout
+    assert "Tier B cleanup is incomplete." in result.stdout
+    assert "Tier B resources removed." not in result.stdout
+
+
+def test_tier_b_down_reports_a_remaining_host_stack(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_state="Succeeded")
+    env["AZ_STACK_DELETE_FAIL"] = "true"
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode != 0
+    assert (
+        f"Remaining resource: Microsoft.Resources/deploymentStacks cp-tierb-{RUN}" in result.stdout
+    )
+    assert "Tier B cleanup is incomplete." in result.stdout
 
 
 def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None:
