@@ -5,33 +5,61 @@ set -euo pipefail
 # shellcheck source=scripts/azure-ops.d/_tier_b_site.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
 
+upgrade_read_error() {
+  local step="$1" error_file="$2" code
+  code="$(sed -nE 's/^ERROR: \(([A-Za-z][A-Za-z0-9]{0,63})\).*/\1/p' "$error_file" | head -n 1)"
+  printf '%s' "$step"
+  [ -z "$code" ] || printf ': %s' "$code"
+  printf '\n'
+}
+
 upgrade_read_cluster() {
-  local response
+  local response error_file
+  error_file="$(mktemp)" || return 1
   response="$(az aksarc show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
-    -o json --only-show-errors 2>/dev/null)" || return 1
-  UPGRADE_CLUSTER="$(tier_b_site_normalise_json <<<"$response" 2>/dev/null)" || return 1
-  response="$(az aksarc nodepool list --cluster-name "$TIER_B_SITE_CLUSTER" \
-    --resource-group "$RG_SITE" -o json --only-show-errors 2>/dev/null)" || return 1
-  UPGRADE_POOLS="$(tier_b_site_normalise_json <<<"$response" 2>/dev/null)" || return 1
+    -o json --only-show-errors 2>"$error_file")" || {
+    upgrade_read_error "cluster read failed" "$error_file"; rm -f "$error_file"; return 1
+  }
+  rm -f "$error_file"
+  UPGRADE_CLUSTER="$(tier_b_site_normalise_json <<<"$response" 2>/dev/null)" || {
+    echo "cluster read failed"; return 1
+  }
   jq -e '
     def version: type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$");
-    (.properties.kubernetesVersion | version)
-  ' <<<"$UPGRADE_CLUSTER" >/dev/null 2>&1 &&
-    jq -e '
-      def version: type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$");
-      type == "array" and length > 0 and
-      all(.[]; ((.properties.kubernetesVersion // .kubernetesVersion) | version))
-    ' <<<"$UPGRADE_POOLS" >/dev/null 2>&1
+    (.properties.kubernetesVersion // .kubernetesVersion | version)
+  ' <<<"$UPGRADE_CLUSTER" >/dev/null 2>&1 || {
+    echo "control plane version invalid"; return 1
+  }
+  error_file="$(mktemp)" || return 1
+  response="$(az aksarc nodepool list --cluster-name "$TIER_B_SITE_CLUSTER" \
+    --resource-group "$RG_SITE" -o json --only-show-errors 2>"$error_file")" || {
+    upgrade_read_error "node pool read failed" "$error_file"; rm -f "$error_file"; return 1
+  }
+  rm -f "$error_file"
+  UPGRADE_POOLS="$(tier_b_site_normalise_json <<<"$response" 2>/dev/null)" || {
+    echo "node pool read failed"; return 1
+  }
+  UPGRADE_POOLS="$(jq 'if type == "object" then .value else . end' <<<"$UPGRADE_POOLS")"
+  jq -e '
+    def version: . == null or (type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"));
+    type == "array" and length > 0 and
+    all(.[]; type == "object" and
+      (if .properties.kubernetesVersion != null then .properties.kubernetesVersion
+       else .kubernetesVersion end | version))
+  ' <<<"$UPGRADE_POOLS" >/dev/null 2>&1 || {
+    echo "node pool version invalid"; return 1
+  }
 }
 
 upgrade_table() {
   local offered="${1:-}" version
   {
-    jq -r '["Control plane", .properties.kubernetesVersion,
+    jq -r '["Control plane", (.properties.kubernetesVersion // .kubernetesVersion),
       (.properties.provisioningState // .provisioningState // "unknown")] | @tsv' <<<"$UPGRADE_CLUSTER"
-    jq -r '.[] | [("Node pool " + (if (.name | type) == "string" and
+    jq -r --arg version "$(jq -r '.properties.kubernetesVersion // .kubernetesVersion' <<<"$UPGRADE_CLUSTER")" \
+      '.[] | [("Node pool " + (if (.name | type) == "string" and
       (.name | test("^[A-Za-z0-9-]{1,63}$")) then .name else "unknown" end)),
-      (.properties.kubernetesVersion // .kubernetesVersion),
+      (.properties.kubernetesVersion // .kubernetesVersion // ($version + " (inherited)")),
       (.properties.provisioningState // .provisioningState // "unknown")] | @tsv' <<<"$UPGRADE_POOLS"
     [ -z "$offered" ] || while IFS= read -r version; do
       printf 'Offered\t%s\t-\n' "$version"
@@ -126,7 +154,7 @@ main() {
     fi
   }
   upgrade_table "$offered"
-  current="$(jq -r '.properties.kubernetesVersion' <<<"$UPGRADE_CLUSTER")"
+  current="$(jq -r '.properties.kubernetesVersion // .kubernetesVersion' <<<"$UPGRADE_CLUSTER")"
   target="${2:-}"
   if [ -n "$target" ]; then
     grep -Fxq -- "$target" <<<"$offered" || { echo "The requested version is not offered."; return 1; }
@@ -175,9 +203,9 @@ main() {
   state="$(jq -r '.properties.provisioningState // .provisioningState // "unknown"' <<<"$UPGRADE_CLUSTER")"
   upgrade_table
   if [ "$finished" != true ] || [ "$state" != Succeeded ] ||
-    ! jq -e --arg v "$target" '.properties.kubernetesVersion == $v' <<<"$UPGRADE_CLUSTER" >/dev/null ||
+    ! jq -e --arg v "$target" '(.properties.kubernetesVersion // .kubernetesVersion) == $v' <<<"$UPGRADE_CLUSTER" >/dev/null ||
     ! jq -e --arg v "$target" 'all(.[];
-      (.properties.kubernetesVersion // .kubernetesVersion) == $v and
+      (.properties.kubernetesVersion // .kubernetesVersion // $v) == $v and
       (.properties.provisioningState // .provisioningState) == "Succeeded")' \
       <<<"$UPGRADE_POOLS" >/dev/null; then
     upgrade_report_final failure
