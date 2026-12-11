@@ -48,7 +48,7 @@ tier_b_audit_read_settings() {
   fi
   rm -f -- "$error_file"
   rows="$(jq -r --arg workspace "$platform_workspace" '
-    def safe: tostring | if test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
+    def safe: tostring | if . == "-" or test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
     (if type == "array" then .[] else .value[]? end) as $setting
     | ($setting.properties // {}) as $properties
     | ([$properties.logs[]? | select(.enabled == true) | .category] | unique) as $categories
@@ -80,7 +80,7 @@ tier_b_audit_read_categories() {
   if response="$(az monitor diagnostic-settings categories list --resource "$resource" -o json \
     --only-show-errors 2>/dev/null)"; then
     rows="$(jq -r '
-      def safe: tostring | if test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
+      def safe: tostring | if . == "-" or test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
       .value[]? | [(.category // .name // "unknown" | safe),
         (.categoryType // "unknown" | safe)] | @tsv
     ' <<<"$response" 2>/dev/null)" || rows=""
@@ -98,11 +98,13 @@ tier_b_audit_extension() {
     --name aksarc-azuremonitor -o json --only-show-errors 2>/dev/null)" || response='{}'
   TIER_B_AUDIT_EXTENSION_JSON="$response"
   facts="$(jq -r '
-    def safe: tostring | if test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
-    [(.extensionType // "-"), (.version // "-"),
-     (.properties.releaseTrain // "-"),
-     (if .properties.autoUpgradeMinorVersion == true then "yes"
-       elif .properties.autoUpgradeMinorVersion == false then "no" else "unknown" end),
+    def safe: tostring | if . == "-" or . == "not pinned" or test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
+    (if .autoUpgradeMinorVersion != null then .autoUpgradeMinorVersion
+     else .properties.autoUpgradeMinorVersion end) as $auto_upgrade
+    | [(.extensionType // "-"), (.version // .properties.version // "not pinned"),
+     (.releaseTrain // .properties.releaseTrain // "-"),
+     (if $auto_upgrade == true then "yes"
+       elif $auto_upgrade == false then "no" else "unknown" end),
      (.provisioningState // "-")] | map(safe) | @tsv
   ' <<<"$response" 2>/dev/null)" || facts=""
   statuses="$(jq -r '
