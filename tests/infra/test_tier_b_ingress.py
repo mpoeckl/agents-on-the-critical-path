@@ -54,7 +54,7 @@ elif "create" in args:
 elif "get" in args and "job" in args:
     print('{"status":{"succeeded":1}}')
 elif "logs" in args:
-    print(os.environ.get("PROBE_RESULT", "yes tls-ok"))
+    print(os.environ.get("PROBE_RESULT", "no refused"))
 """,
         encoding="utf-8",
     )
@@ -63,6 +63,8 @@ elif "logs" in args:
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     monkeypatch.setenv("CALLS", str(tmp_path / "calls"))
     monkeypatch.setenv("MANIFEST", str(tmp_path / "manifest"))
+    monkeypatch.setenv("CP_INGRESS_REMAINING", "600")
+    monkeypatch.setattr(ingress, "operator_probe", lambda *_: ("yes", "tls-ok"))
     return tmp_path
 
 
@@ -72,6 +74,8 @@ def test_assigned_address_passes_and_job_is_deleted(
     assert ingress.main(ROOT, "t123456") == 0
     output = capsys.readouterr().out
     assert "istio-ingress/gateway\t192.0.2.12\tyes\tyes\tyes\ttls-ok" in output
+    assert "istio-ingress/gateway (pod network)\t192.0.2.12\tyes\tyes\tno\trefused" in output
+    assert output.index("istio-ingress/gateway\t") < output.index("istio-ingress/gateway (pod")
     job = json.loads((cluster / "manifest").read_text())
     pod = job["spec"]["template"]["spec"]
     assert pod["containers"][0]["image"] == "release-image"
@@ -96,7 +100,7 @@ def test_no_address_fails_after_wait(
     ("address", "result", "row"),
     [
         ("192.0.2.21", "yes tls-ok", "yes\tno\tno\tout-of-range"),
-        ("192.0.2.12", "timeout timeout", "yes\tyes\ttimeout\ttimeout"),
+        ("192.0.2.12", "yes tls-ok", "yes\tyes\tyes\ttls-ok"),
         ("192.0.2.12", "certificate secret-canary", "yes\tyes\tno\tinvalid-result"),
     ],
 )
@@ -117,3 +121,17 @@ def test_failures_are_content_free(
     assert "secret-canary" not in output
     if (cluster / "manifest").exists():
         assert '"delete", "job", "ingress-probe-t123456"' in (cluster / "calls").read_text()
+
+
+@pytest.mark.parametrize("result", [("timeout", "timeout"), ("no", "run-command-failed")])
+def test_operator_failure_stops_check(
+    cluster: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, result: tuple
+) -> None:
+    monkeypatch.setattr(ingress, "operator_probe", lambda *_: result)
+    assert ingress.main(ROOT, "t123456") == 1
+    assert "\t".join(result) in capsys.readouterr().out
+
+
+def test_pod_timeout_is_refused(cluster: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROBE_RESULT", "timeout timeout")
+    assert ingress.main(ROOT, "t123456") == 0

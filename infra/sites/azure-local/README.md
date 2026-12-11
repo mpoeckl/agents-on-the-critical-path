@@ -220,9 +220,11 @@ prerequisites to the Azure Local configuration.
 
 The Tier B end-to-end command checks each ingress load balancer service through
 cluster connect, waiting up to five minutes for an address in the range from
-the site template. A short-lived job in `tier-a-tests` checks the TLS handshake
-and the boundary gateway readiness path where applicable. The result reports
-only the address and content-free outcomes; the probe job is removed afterwards.
+the site template. The SQL Server VM on the operator network checks the ingress
+TLS handshake through Azure Arc Run Command. A short-lived job in `tier-a-tests`
+checks that the pod network is refused by the source ranges and checks the
+boundary gateway readiness path where applicable. The result reports only the
+address and content-free outcomes; the run command and probe job are removed.
 
 For a Tier B site, `/azure tier-b-policy-check <run>` tries the Azure Policy
 extension on the stable train without a version pin, outside the site stack.
