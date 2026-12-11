@@ -365,6 +365,8 @@ cleanup() {
     record_step "$CURRENT_STEP" failed "$((SECONDS - CURRENT_STEP_STARTED))"
   fi
   if [ -n "$TEMP_DIR" ] && [ -f "$TEMP_DIR/kubeconfig" ]; then
+    KUBECONFIG="$TEMP_DIR/kubeconfig" kubectl --request-timeout=10s -n tier-a-tests \
+      delete job "ingress-probe-$RUN_ID" --ignore-not-found --wait=false >/dev/null 2>&1
     [ "$E2E_JOB_STARTED" != true ] ||
       run_tool tier_a_e2e.sh remove "$RUN_ID" >/dev/null 2>&1
     [ "$COMMITTER_STARTED" != true ] ||
@@ -503,6 +505,11 @@ main() {
     return 1
   fi
   record_step "test release" passed "$((SECONDS - CURRENT_STEP_STARTED))"
+
+  begin_step "ingress-load-balancer-address" || return 1
+  KUBECONFIG="$TEMP_DIR/kubeconfig" python "$SCRIPT_ROOT/scripts/azure-ops.d/ingress_load_balancer.py" \
+    "$SCRIPT_ROOT" "$RUN_ID" || return 1
+  record_step "ingress-load-balancer-address" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
   begin_step "test keys" || return 1
   TOKEN_KEYS_STARTED=true

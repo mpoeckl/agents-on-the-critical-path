@@ -218,6 +218,12 @@ shared cluster configuration module. Tier B selects `./azure-local-test` for
 the platform, which adds the test namespace and CPU model serving
 prerequisites to the Azure Local configuration.
 
+The Tier B end-to-end command checks each ingress load balancer service through
+cluster connect, waiting up to five minutes for an address in the range from
+the site template. A short-lived job in `tier-a-tests` checks the TLS handshake
+and the boundary gateway readiness path where applicable. The result reports
+only the address and content-free outcomes; the probe job is removed afterwards.
+
 The Tier B SQL VM uses a single-address entry in the logical network IP pool.
 The SQL network interface is created before the AKS cluster, reserving that
 address before the cluster can allocate its node addresses. The node address
