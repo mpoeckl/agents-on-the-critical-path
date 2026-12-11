@@ -547,12 +547,15 @@ cluster:
     # 1.21.0 (November 2026) states Kubernetes 1.30 or later. The extension service refused 1.17.1
     # and 1.21.0 as pins for the Tier B cluster (AKS on Azure Local, Kubernetes 1.33.5). Without a
     # pin, on the stable release train, /azure tier-b-policy-check installed 1.21.0 there on
-    # 11 December 2026 (Succeeded, pods ready); the site stack keeps the extension omitted.
+    # 11 December 2026 (Succeeded, pods ready), and a temporary approved-registry assignment
+    # denied an image outside the allowlist through Gatekeeper; the site stack keeps the
+    # extension omitted.
     version: 1.21.0
     source: https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions-release
     supportEnd: unknown
     owner: Microsoft
-    validatedIn: []
+    validatedIn:
+      - tier-b
   - name: Azure Monitor Containers extension (microsoft.azuremonitor.containers)
     # The versions of the agent releases (3.1.36, 3.9.1) are not published as extension versions;
     # the extension follows the stable train until a Tier A site reports the version to pin.
@@ -569,6 +572,7 @@ cluster:
     owner: Microsoft
     validatedIn:
       - tier-a
+      - tier-b
 thirdParty:
   # Support end: https://learn.microsoft.com/en-us/lifecycle/products/sql-server-2025
   - name: SQL Server
