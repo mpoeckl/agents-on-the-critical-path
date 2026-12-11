@@ -176,7 +176,9 @@ main() {
   upgrade_table
   if [ "$finished" != true ] || [ "$state" != Succeeded ] ||
     ! jq -e --arg v "$target" '.properties.kubernetesVersion == $v' <<<"$UPGRADE_CLUSTER" >/dev/null ||
-    ! jq -e --arg v "$target" 'all(.[]; (.properties.kubernetesVersion // .kubernetesVersion) == $v)' \
+    ! jq -e --arg v "$target" 'all(.[];
+      (.properties.kubernetesVersion // .kubernetesVersion) == $v and
+      (.properties.provisioningState // .provisioningState) == "Succeeded")' \
       <<<"$UPGRADE_POOLS" >/dev/null; then
     upgrade_report_final failure
     return 1

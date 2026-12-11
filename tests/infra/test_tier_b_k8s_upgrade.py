@@ -66,7 +66,8 @@ elif args[:2] == ["aksarc", "show"]:
 elif args[:3] == ["aksarc", "nodepool", "list"]:
     version = target if target and mode not in ("failed", "pool-mismatch") else "1.33.5"
     emit([{"name": "system", "properties": {"kubernetesVersion": version,
-        "provisioningState": "Failed" if target and mode == "failed" else "Succeeded",
+        "provisioningState": "Failed" if target and mode in ("failed", "pool-failed")
+            else "Succeeded",
         "error": {"code": "PoolFailed", "message": os.environ["CANARY"]}}},
         {"name": "user", "properties": {"kubernetesVersion": version,
         "provisioningState": "Succeeded"}}])
@@ -173,7 +174,8 @@ def test_preconditions_stop_before_upgrade(
 
 
 @pytest.mark.parametrize(
-    "mode", ["failed", "control-mismatch", "pool-mismatch", "disconnected", "start-failed"]
+    "mode",
+    ["failed", "pool-failed", "control-mismatch", "pool-mismatch", "disconnected", "start-failed"],
 )
 def test_failure_is_safe(tmp_path: Path, mode: str) -> None:
     env = _environment(tmp_path, mode=mode)
