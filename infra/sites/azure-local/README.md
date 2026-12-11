@@ -218,6 +218,12 @@ shared cluster configuration module. Tier B selects `./azure-local-test` for
 the platform, which adds the test namespace and CPU model serving
 prerequisites to the Azure Local configuration.
 
+The Tier B end-to-end command checks each ingress load balancer service through
+cluster connect, waiting up to five minutes for an address in the range from
+the site template. A short-lived job in `tier-a-tests` checks the TLS handshake
+and the boundary gateway readiness path where applicable. The result reports
+only the address and content-free outcomes; the probe job is removed afterwards.
+
 For a Tier B site, `/azure tier-b-policy-check <run>` tries the Azure Policy
 extension on the stable train without a version pin, outside the site stack.
 It tests a temporary deny assignment limited to `tier-a-tests`, removes that
