@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Usage: /azure tier-b-k8s-upgrade <run> [<version>]
+# Upgrades the Kubernetes control plane and node pools of the Tier B site.
+set -euo pipefail
+# shellcheck source=scripts/azure-ops.d/_tier_b_site.sh
+source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
+
+upgrade_read_cluster() {
+  local response
+  response="$(az aksarc show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    -o json --only-show-errors 2>/dev/null)" || return 1
+  UPGRADE_CLUSTER="$(tier_b_site_normalise_json <<<"$response" 2>/dev/null)" || return 1
+  response="$(az aksarc nodepool list --cluster-name "$TIER_B_SITE_CLUSTER" \
+    --resource-group "$RG_SITE" -o json --only-show-errors 2>/dev/null)" || return 1
+  UPGRADE_POOLS="$(tier_b_site_normalise_json <<<"$response" 2>/dev/null)" || return 1
+  jq -e '
+    def version: type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$");
+    (.properties.kubernetesVersion | version)
+  ' <<<"$UPGRADE_CLUSTER" >/dev/null 2>&1 &&
+    jq -e '
+      def version: type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$");
+      type == "array" and length > 0 and
+      all(.[]; ((.properties.kubernetesVersion // .kubernetesVersion) | version))
+    ' <<<"$UPGRADE_POOLS" >/dev/null 2>&1
+}
+
+upgrade_table() {
+  local offered="${1:-}" version
+  {
+    jq -r '["Control plane", .properties.kubernetesVersion,
+      (.properties.provisioningState // .provisioningState // "unknown")] | @tsv' <<<"$UPGRADE_CLUSTER"
+    jq -r '.[] | [("Node pool " + (if (.name | type) == "string" and
+      (.name | test("^[A-Za-z0-9-]{1,63}$")) then .name else "unknown" end)),
+      (.properties.kubernetesVersion // .kubernetesVersion),
+      (.properties.provisioningState // .provisioningState // "unknown")] | @tsv' <<<"$UPGRADE_POOLS"
+    [ -z "$offered" ] || while IFS= read -r version; do
+      printf 'Offered\t%s\t-\n' "$version"
+    done <<<"$offered"
+  } | awk -F '\t' 'BEGIN { OFS="\t" } {
+    if ($3 !~ /^[A-Za-z][A-Za-z0-9]{0,63}$/) $3="unknown"; print
+  }' | cp_table "Resource" "Kubernetes version" "Provisioning state"
+}
+
+upgrade_report_final() {
+  local connection flux rows
+  connection="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    --query connectivityStatus -o tsv --only-show-errors 2>/dev/null || true)"
+  case "$connection" in Connected|Connecting|Disconnected|Offline|Expired) ;; *) connection=unknown ;; esac
+  UPGRADE_CONNECTION="$connection"
+  printf 'Arc connection: %s\n' "$connection"
+  flux="$(az k8s-configuration flux list --cluster-name "$TIER_B_SITE_CLUSTER" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+    --only-show-errors 2>/dev/null || echo '[]')"
+  rows="$(jq -r '.[] | [
+    (if (.name | type) == "string" and (.name | test("^[A-Za-z0-9-]{1,63}$"))
+      then .name else "unknown" end),
+    (if .complianceState == "Compliant" or .complianceState == "NonCompliant" or
+      .complianceState == "Pending" then .complianceState else "unknown" end)] | @tsv' \
+    <<<"$flux" 2>/dev/null || true)"
+  printf '%s\n' "$rows" | cp_table "Flux configuration" "Compliance"
+  if [ "${1:-}" = failure ]; then
+    rows="$(jq '
+      def safe: if type == "string" and test("^[A-Za-z0-9._/-]{1,63}$")
+        then . else "unknown" end;
+      [.[] | {name: (.name | safe), statuses: [
+        .statuses[]? | {kind: (.kind | safe), namespace: (.namespace | safe),
+          name: (.name | safe), complianceState: (.complianceState | safe),
+          statusConditions: [.statusConditions[]? | {type: (.type | safe),
+            status: (.status | safe), reason: (.reason | safe)}]}
+      ]}]
+    ' \
+      <<<"$flux" 2>/dev/null | tier_b_flux_object_rows || true)"
+    [ -z "$rows" ] || printf '%s\n' "$rows" |
+      cp_table "Flux configuration" "Object not compliant" "Compliance" "Condition"
+    jq -r '[.. | objects | .code? | strings |
+      select(test("^[A-Za-z][A-Za-z0-9]{0,63}$"))] | unique[]' \
+      < <(printf '%s\n%s\n' "$UPGRADE_CLUSTER" "$UPGRADE_POOLS") 2>/dev/null | while IFS= read -r code; do
+        printf 'Error code: %s\n' "$code"
+      done
+  fi
+}
+
+main() {
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || ! cp_run_id_ok "$1"; then
+    echo "Usage: /azure tier-b-k8s-upgrade <run> [<version>]"
+    return 1
+  fi
+  if [ "$#" -eq 2 ] && [[ ! "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Invalid Kubernetes version."
+    return 1
+  fi
+  cp_init || return 1
+  cp_deadline 110 || return 1
+  if [ -z "${AZURE_RESOURCE_GROUP:-}" ] || [ "$RG_SITE" != "$AZURE_RESOURCE_GROUP" ] ||
+    [ "$RG_PLATFORM" != "$AZURE_RESOURCE_GROUP" ]; then
+    echo "The Tier B upgrade requires the test resource group."
+    return 1
+  fi
+  TIER_B_SITE_STACK="$(tier_b_site_stack_name "$1")"
+  TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$1")"
+  tier_b_site_install_extensions >/dev/null 2>&1 || { echo "Azure extensions are unavailable."; return 1; }
+  [ "$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" = succeeded ] || {
+    echo "The Tier B site stack must have succeeded."
+    return 1
+  }
+  az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    -o json --only-show-errors >/dev/null 2>&1 || {
+    echo "The connected cluster could not be read."
+    return 1
+  }
+  local response offered current target state started next_progress remaining interval finished=false
+  upgrade_read_cluster || { echo "The cluster versions could not be read."; return 1; }
+  response="$(az aksarc get-upgrades --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    -o json --only-show-errors 2>/dev/null)" || { echo "The offered upgrades could not be read."; return 1; }
+  response="$(tier_b_site_normalise_json <<<"$response" 2>/dev/null)" || return 1
+  offered="$(jq -er '
+    (.controlPlaneProfile.upgrades // .properties.controlPlaneProfile.upgrades) |
+    if type != "array" or any(.[]; (.kubernetesVersion | type) != "string" or
+      (.kubernetesVersion | test("^[0-9]+\\.[0-9]+\\.[0-9]+$") | not))
+    then error("invalid versions") else .[].kubernetesVersion end
+  ' <<<"$response" 2>/dev/null)" || {
+    # jq -e returns 4 for an empty list.
+    if jq -e '(.controlPlaneProfile.upgrades // .properties.controlPlaneProfile.upgrades) == []' \
+      <<<"$response" >/dev/null 2>&1; then offered=""; else
+      echo "The offered upgrades are invalid."; return 1
+    fi
+  }
+  upgrade_table "$offered"
+  current="$(jq -r '.properties.kubernetesVersion' <<<"$UPGRADE_CLUSTER")"
+  target="${2:-}"
+  if [ -n "$target" ]; then
+    grep -Fxq -- "$target" <<<"$offered" || { echo "The requested version is not offered."; return 1; }
+  else
+    target="$(jq -nr --arg current "$current" --arg offered "$offered" '
+      ($current | split(".") | map(tonumber)) as $c |
+      [$offered | split("\n")[] | select(length > 0) | {text: ., parts: (split(".") | map(tonumber))}] |
+      ([.[] | select(.parts[0] == $c[0] and .parts[1] == ($c[1] + 1))] |
+        sort_by(.parts) | .[0].text // empty) //
+      ([.[] | select(.parts[0] == $c[0] and .parts[1] == $c[1] and .parts[2] > $c[2])] |
+        sort_by(.parts) | .[-1].text // empty)
+    ' 2>/dev/null)"
+  fi
+  [ -n "$target" ] || { echo "No upgrade is offered for the cluster."; return 0; }
+  printf 'Upgrade target: %s\n' "$target"
+  if ! az aksarc upgrade --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    --kubernetes-version "$target" --yes --no-wait -o none --only-show-errors >/dev/null 2>&1; then
+    echo "The upgrade could not be started."
+    upgrade_table
+    upgrade_report_final failure
+    return 1
+  fi
+  started=$SECONDS
+  next_progress=60
+  interval="${CP_WAIT_INTERVAL:-15}"
+  [[ "$interval" =~ ^[1-9][0-9]*$ ]] || interval=15
+  state=unknown
+  while (( SECONDS < CP_DEADLINE )); do
+    if upgrade_read_cluster; then
+      state="$(jq -r '.properties.provisioningState // .provisioningState // "unknown"' <<<"$UPGRADE_CLUSTER")"
+      case "$state" in Succeeded|Failed) finished=true; break ;; esac
+    fi
+    if (( SECONDS - started >= next_progress )); then
+      printf 'Waiting for the Kubernetes upgrade (%ss elapsed).\n' "$((SECONDS - started))"
+      next_progress=$((SECONDS - started + 60))
+    fi
+    remaining=$((CP_DEADLINE - SECONDS))
+    if (( remaining < interval )); then cp_sleep "$remaining"; else cp_sleep "$interval"; fi
+  done
+  if ! upgrade_read_cluster; then
+    echo "The final cluster versions could not be read."
+    upgrade_report_final failure
+    return 1
+  fi
+  state="$(jq -r '.properties.provisioningState // .provisioningState // "unknown"' <<<"$UPGRADE_CLUSTER")"
+  upgrade_table
+  if [ "$finished" != true ] || [ "$state" != Succeeded ] ||
+    ! jq -e --arg v "$target" '.properties.kubernetesVersion == $v' <<<"$UPGRADE_CLUSTER" >/dev/null ||
+    ! jq -e --arg v "$target" 'all(.[]; (.properties.kubernetesVersion // .kubernetesVersion) == $v)' \
+      <<<"$UPGRADE_POOLS" >/dev/null; then
+    upgrade_report_final failure
+    return 1
+  fi
+  upgrade_report_final
+  if [ "$UPGRADE_CONNECTION" != Connected ]; then
+    upgrade_report_final failure
+    return 1
+  fi
+}
+
+main "$@"
