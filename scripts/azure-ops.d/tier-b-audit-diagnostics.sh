@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: /azure tier-b-audit-diagnostics <run> [probe]
-# Reports Kubernetes audit collection configuration, delivery and workspace capacity without
-# changing Azure resources. The optional probe is added separately from the read-only report.
+# Reports Kubernetes audit collection configuration, delivery and workspace capacity. The
+# optional probe creates and deletes one ConfigMap in the Tier A test namespace.
 set -euo pipefail
 # shellcheck source=scripts/azure-ops.d/_tier_b_site.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
@@ -377,6 +377,43 @@ print("\t".join(fields))
   done <<<"$pods"
 }
 
+tier_b_audit_probe() {
+  local kubeconfig name suffix status=0
+  if ! tier_b_site_cluster_connected; then
+    echo "Probe not run: the connected cluster is not Connected."
+    return 1
+  fi
+  if [ -z "$TIER_B_SITE_TEMP_DIR" ]; then
+    TIER_B_SITE_TEMP_DIR="$(mktemp -d)"
+    chmod 700 "$TIER_B_SITE_TEMP_DIR"
+  fi
+  kubeconfig="${TIER_B_SITE_TEMP_DIR}/kubeconfig"
+  if ! tier_b_site_connect_cluster; then
+    echo "Probe not run: the cluster-connect proxy could not be established."
+    return 1
+  fi
+  suffix="$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "$suffix" =~ ^[0-9a-f]{6}$ ]] || {
+    echo "Probe not run: a temporary name could not be generated."
+    return 1
+  }
+  name="audit-probe-${suffix}"
+  if ! KUBECONFIG="$kubeconfig" kubectl -n tier-a-tests create configmap "$name" \
+    --request-timeout=60s >/dev/null 2>&1; then
+    echo "Probe ConfigMap creation failed."
+    return 1
+  fi
+  printf 'Probe ConfigMap created at (UTC): %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if KUBECONFIG="$kubeconfig" kubectl -n tier-a-tests delete configmap "$name" \
+    --wait=true --request-timeout=60s >/dev/null 2>&1; then
+    printf 'Probe ConfigMap deleted at (UTC): %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  else
+    echo "Probe ConfigMap deletion failed."
+    status=1
+  fi
+  return "$status"
+}
+
 tier_b_audit_report() {
   local cluster_id instance_id state
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
@@ -414,8 +451,10 @@ tier_b_audit_report() {
     echo "The connected cluster is not Connected; Kubernetes audit collector pods cannot be read."
     return 0
   fi
-  TIER_B_SITE_TEMP_DIR="$(mktemp -d)"
-  chmod 700 "$TIER_B_SITE_TEMP_DIR"
+  if [ -z "$TIER_B_SITE_TEMP_DIR" ]; then
+    TIER_B_SITE_TEMP_DIR="$(mktemp -d)"
+    chmod 700 "$TIER_B_SITE_TEMP_DIR"
+  fi
   if tier_b_site_connect_cluster; then
     tier_b_audit_report_pods
   else
@@ -424,10 +463,14 @@ tier_b_audit_report() {
 }
 
 main() {
-  [ "$#" -eq 1 ] || {
+  if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     echo "Usage: /azure tier-b-audit-diagnostics <run> [probe]"
     return 1
-  }
+  fi
+  if [ "$#" -eq 2 ] && [ "$2" != probe ]; then
+    echo "Usage: /azure tier-b-audit-diagnostics <run> [probe]"
+    return 1
+  fi
   cp_run_id_ok "$1" || {
     echo "Invalid run ID; expected r followed by six lower-case hexadecimal characters."
     return 1
@@ -440,7 +483,17 @@ main() {
   # Used by the sourced cluster connectivity and proxy helpers.
   # shellcheck disable=SC2034
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$CP_RUN_ID")"
-  tier_b_audit_report
+  local state probe_status=0
+  state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
+  [ "$state" != not-found ] || {
+    echo "The Tier B site does not exist."
+    return 1
+  }
+  if [ "${2:-}" = probe ]; then
+    tier_b_audit_probe || probe_status=$?
+  fi
+  tier_b_audit_report || return $?
+  return "$probe_status"
 }
 
 tier_b_audit_run() {
