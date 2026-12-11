@@ -52,6 +52,12 @@ elif args[:2] == ["connectedk8s", "show"]:
     else:
         emit({"connectivityStatus": "Connected"})
 elif args[:2] == ["aksarc", "show"]:
+    if mode == "cluster-read-failed":
+        print("ERROR: (ClusterUnavailable) " + os.environ["CANARY"], file=sys.stderr)
+        sys.exit(1)
+    if mode == "cluster-malformed":
+        print(os.environ["CANARY"])
+        sys.exit(0)
     poll = Path(os.environ["STARTED"] + ".poll")
     if target and mode == "poll" and not poll.exists():
         state = "Upgrading"
@@ -61,16 +67,24 @@ elif args[:2] == ["aksarc", "show"]:
     version = target if target and mode not in ("failed", "control-mismatch") else "1.33.5"
     if mode == "invalid-current":
         version = "1.33.5 bad"
-    emit({"properties": {"kubernetesVersion": version, "provisioningState": state,
-        "error": {"code": "UpgradeFailed", "message": os.environ["CANARY"]}}})
+    emit({"kubernetesVersion": version, "provisioningState": state,
+        "error": {"code": "UpgradeFailed", "message": os.environ["CANARY"]}})
 elif args[:3] == ["aksarc", "nodepool", "list"]:
+    if mode == "pool-read-failed":
+        print("ERROR: (PoolUnavailable) " + os.environ["CANARY"], file=sys.stderr)
+        sys.exit(1)
+    if mode == "pool-malformed":
+        print(os.environ["CANARY"])
+        sys.exit(0)
     version = target if target and mode not in ("failed", "pool-mismatch") else "1.33.5"
-    emit([{"name": "system", "properties": {"kubernetesVersion": version,
+    if mode == "invalid-pool":
+        version = "1.33.5 bad"
+    pools = [{"name": "system", "kubernetesVersion": version,
         "provisioningState": "Failed" if target and mode in ("failed", "pool-failed")
             else "Succeeded",
-        "error": {"code": "PoolFailed", "message": os.environ["CANARY"]}}},
-        {"name": "user", "properties": {"kubernetesVersion": version,
-        "provisioningState": "Succeeded"}}])
+        "error": {"code": "PoolFailed", "message": os.environ["CANARY"]}},
+        {"name": "user", "provisioningState": "Succeeded"}]
+    emit({"value": pools} if mode == "pool-wrapper" else pools)
 elif args[:2] == ["aksarc", "get-upgrades"]:
     emit({"controlPlaneProfile": {"upgrades": [
         {"kubernetesVersion": value} for value in os.environ["OFFERED"].split(",") if value]}})
@@ -146,6 +160,7 @@ def test_target_selection(tmp_path: Path, offered: str, override: str, target: s
         assert "Arc connection: Connected" in result.stdout
         assert "| Node pool system |" in result.stdout
         assert "| Node pool user |" in result.stdout
+        assert f"| Node pool user | {target} (inherited) | Succeeded |" in result.stdout
         assert "| platform | NonCompliant |" in result.stdout
     else:
         assert not upgrades
@@ -171,6 +186,34 @@ def test_preconditions_stop_before_upgrade(
     assert result.returncode != 0
     assert not any(call[:2] == ["aksarc", "upgrade"] for call in _calls(env))
     assert CANARY not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("mode", "message", "code"),
+    [
+        ("cluster-read-failed", "cluster read failed", "ClusterUnavailable"),
+        ("cluster-malformed", "cluster read failed", ""),
+        ("invalid-current", "control plane version invalid", ""),
+        ("pool-read-failed", "node pool read failed", "PoolUnavailable"),
+        ("pool-malformed", "node pool read failed", ""),
+        ("invalid-pool", "node pool version invalid", ""),
+    ],
+)
+def test_read_failures_are_content_free(tmp_path: Path, mode: str, message: str, code: str) -> None:
+    env = _environment(tmp_path, mode=mode)
+    result = _run(env)
+    assert result.returncode != 0
+    assert message in result.stdout
+    if code:
+        assert f"{message}: {code}" in result.stdout
+    assert CANARY not in result.stdout + result.stderr
+    assert not any(call[:2] == ["aksarc", "upgrade"] for call in _calls(env))
+
+
+def test_wrapped_node_pools(tmp_path: Path) -> None:
+    result = _run(_environment(tmp_path, mode="pool-wrapper"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| Node pool user | 1.34.2 (inherited) | Succeeded |" in result.stdout
 
 
 @pytest.mark.parametrize(
