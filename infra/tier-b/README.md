@@ -192,6 +192,13 @@ policies of the platform source still verify image signatures and the registry
 of every unit image. `/azure tier-b-site-diagnostics <run>` lists the extension
 versions that Azure offers for the cluster.
 
+`/azure tier-b-k8s-upgrade <run> [<version>]` upgrades the control plane and
+node pools to an offered Kubernetes version, then reports their versions, Arc
+connection and Flux compliance. Run it as the last test on a site, followed by
+`/azure tier-b-e2e <run>`, before removing the site. The site stack retains its
+pinned version, so a later `/azure tier-b-site-up` over the upgraded cluster is
+not supported.
+
 Use `/azure tier-b-status <run>` to inspect host and site progress, including
 whether workload releases are suspended, the compliance of every Flux
 configuration and the Flux objects that are not compliant, with their `Ready`
