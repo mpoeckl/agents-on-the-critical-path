@@ -129,7 +129,6 @@ main() {
   cp_deadline 60
   local run="$1" target type name id removed=0 failed=0 targets_json site_stack stacks
   local stack_state stack_resource_ids='[]' resources_json='[]' skipped_ids='[]'
-  local stack_removed=false post_stack_resources='[]'
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   CP_RUN_ID="$run"
   export CP_RUN_ID
@@ -183,33 +182,23 @@ main() {
     if cp_stack_down "$TIER_B_STACK" "$RG_SITE"; then
       printf 'Removed resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
       removed=1
-      stack_removed=true
     else
       printf 'Could not remove resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
       failed=1
     fi
   fi
 
-  if [ "$stack_removed" = true ] && [ "$skipped_ids" != '[]' ]; then
-    post_stack_resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || {
-      echo "Could not verify host stack resources after removal."
+  targets_json="$(tier_b_cleanup_targets "$run")" || return 1
+  mapfile -t targets <<<"$targets_json"
+  for target in "${targets[@]}"; do
+    IFS=$'\t' read -r type name id <<<"$target"
+    [ -n "$id" ] || continue
+    if tier_b_remove_resource "$type" "$name" "$id"; then
+      removed=1
+    else
       failed=1
-      post_stack_resources='[]'
-    }
-    for target in "${targets[@]}"; do
-      IFS=$'\t' read -r type name id <<<"$target"
-      [ -n "$id" ] || continue
-      jq -e --arg id "${id,,}" 'any(.[]; ascii_downcase == $id)' \
-        <<<"$skipped_ids" >/dev/null || continue
-      jq -e --arg id "${id,,}" 'any(.[]; (.id // "" | ascii_downcase) == $id)' \
-        <<<"$post_stack_resources" >/dev/null || continue
-      if tier_b_remove_resource "$type" "$name" "$id"; then
-        removed=1
-      else
-        failed=1
-      fi
-    done
-  fi
+    fi
+  done
 
   tier_b_remove_localbox_roles || failed=1
 

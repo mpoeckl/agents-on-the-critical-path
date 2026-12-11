@@ -201,6 +201,12 @@ elif args[:2] == ["resource", "show"]:
             print(json.dumps(found))
 elif args[:2] == ["resource", "delete"]:
     resource_id = option("--ids").lower()
+    found = next((r for r in resources() if r.get("id", "").lower() == resource_id), {})
+    if found.get("deleteBlockedByCluster") and any(
+        r["type"].lower() == "microsoft.azurestackhci/clusters" for r in resources()
+    ):
+        print("ERROR: (BadRequest) cluster still exists", file=sys.stderr)
+        raise SystemExit(1)
     if resource_id == os.environ["AZ_DELETE_FAIL_ID"].lower():
         print(os.environ["AZ_DELETE_FAIL_ERROR"], file=sys.stderr)
         raise SystemExit(1)
@@ -1408,6 +1414,45 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     assert Path(env["AZ_SECRET_STATE"]).read_text(encoding="utf-8") == "disabled"
     assert not any(call[:3] == ["keyvault", "secret", "show"] for call in calls)
     assert not any(call[:3] == ["keyvault", "secret", "delete"] for call in calls)
+
+
+def test_tier_b_down_retries_dependency_failure_after_host_stack_removal(tmp_path: Path) -> None:
+    resources = [
+        _resource(
+            kind,
+            name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
+        )
+        for kind, name in [
+            ("Microsoft.AzureStackHCI/logicalNetworks", "localboxcluster-InfraLNET"),
+            ("Microsoft.ExtendedLocation/customLocations", "jumpstart"),
+            ("Microsoft.AzureStackHCI/clusters", "localboxcluster"),
+            ("Microsoft.AzureArcData/SqlServerInstances", f"sql-t{RUN[1:]}"),
+            ("Microsoft.HybridCompute/machines", "AzLHOST1"),
+        ]
+    ]
+    network, custom, cluster, sql, machine = resources
+    network["extendedLocation"] = {"name": custom["id"]}
+    network["deleteBlockedByCluster"] = True
+    env = _environment(tmp_path, resources=resources, stack_state="Succeeded")
+    result = _run(f"tier-b-down {RUN}", env)
+    calls = _calls(env)
+    network_deletes = [
+        i
+        for i, call in enumerate(calls)
+        if call[:2] == ["resource", "delete"] and network["id"] in call
+    ]
+    stack_delete = next(
+        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
+    )
+    assert len(network_deletes) == 2, result.stdout + result.stderr
+    assert network_deletes[0] < stack_delete < network_deletes[1]
+    removed_ids = [
+        call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
+    ]
+    assert removed_ids.index(cluster["id"]) < removed_ids.index(sql["id"])
+    assert removed_ids.index(sql["id"]) < removed_ids.index(machine["id"])
+    assert json.loads(Path(env["AZ_RESOURCES_FILE"]).read_text()) == []
 
 
 def test_tier_b_down_removes_host_resource_left_by_stack_after_stack_deletion(
