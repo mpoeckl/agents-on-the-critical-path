@@ -84,8 +84,10 @@ cluster ([ADR-0013](../../../docs/adr/ADR-0013-local-workload-identity.md)).
 
 When cluster configuration and `kubernetesAuditEvents` are enabled, the AKS Arc
 monitoring extension and a diagnostic setting collect `kube-audit-admin` events
-for write operations in the `ArcK8SAuditAdmin` table. The first records can
-take up to an hour. Set `kubernetesAuditEvents` to `false` to leave the audit
+for write operations in the `ArcK8sAuditAdmin` table. Log Analytics table
+names are case-sensitive: the table is `ArcK8sAuditAdmin`, while the article
+on audit events writes `ArcK8SAuditAdmin`, and a query on that spelling returns
+nothing. The first records can take up to an hour. Set `kubernetesAuditEvents` to `false` to leave the audit
 source to the operator's own tooling.
 
 ## Site contract

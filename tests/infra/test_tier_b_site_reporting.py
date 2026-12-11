@@ -404,8 +404,8 @@ def test_workspace_report_filters_rows_and_keeps_cluster_id_in_query(tmp_path: P
     rows = [
         ["Table, all clusters", "KubeEvents", "12 records"],
         ["Table, this cluster", "ContainerLogV2", "3 records, newest 2026-12-10 05:30"],
-        ["Table, this cluster", "ArcK8SAuditAdmin", "2 records, newest 2026-12-10 05:31"],
-        ["Table, this cluster", "ArcK8SAuditAdmin", "2 records", "extra"],
+        ["Table, this cluster", "ArcK8sAuditAdmin", "2 records, newest 2026-12-10 05:31"],
+        ["Table, this cluster", "ArcK8sAuditAdmin", "2 records", "extra"],
         ["other source", "KubeEvents", "1 records"],
         ["Table, all clusters", "bad/table", "1 records"],
         ["Table, this cluster", "KubeEvents", "bad|value"],
@@ -441,7 +441,7 @@ def test_workspace_report_filters_rows_and_keeps_cluster_id_in_query(tmp_path: P
         "| --- | --- | --- |",
         "| Table, all clusters | KubeEvents | 12 records |",
         "| Table, this cluster | ContainerLogV2 | 3 records, newest 2026-12-10 05:30 |",
-        "| Table, this cluster | ArcK8SAuditAdmin | 2 records, newest 2026-12-10 05:31 |",
+        "| Table, this cluster | ArcK8sAuditAdmin | 2 records, newest 2026-12-10 05:31 |",
         "| Hour (UTC), this cluster, last day | Records |",
         "| --- | --- |",
         "| none |  |",
@@ -449,7 +449,7 @@ def test_workspace_report_filters_rows_and_keeps_cluster_id_in_query(tmp_path: P
     query = (tmp_path / "query").read_text()
     assert f"tolower('{cluster}')" in query
     assert "ago(2h)" in query
-    assert "ArcK8SAuditAdmin" in query
+    assert "ArcK8sAuditAdmin" in query
     assert cluster not in result.stdout + result.stderr
 
 
@@ -701,7 +701,7 @@ def test_workspace_hourly_report_filters_rows_and_scopes_query_to_cluster(tmp_pa
         "KubeEvents",
         "InsightsMetrics",
         "ContainerLogV2",
-        "ArcK8SAuditAdmin",
+        "ArcK8sAuditAdmin",
     ):
         assert table in query
     assert cluster not in result.stdout + result.stderr
