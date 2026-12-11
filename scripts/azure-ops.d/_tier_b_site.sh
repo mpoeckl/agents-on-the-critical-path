@@ -782,7 +782,7 @@ tier_b_site_report_workspace() {
   query="let cluster = tolower('${cluster_id}');
 let since = ago(2h);
 let tables = union isfuzzy=true withsource=SourceTable
-  KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2, ArcK8SAuditAdmin;
+  KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2, ArcK8sAuditAdmin;
 union isfuzzy=true
   (tables
     | where TimeGenerated > since
@@ -804,7 +804,7 @@ union isfuzzy=true
   # The records of the cluster per hour over the last day show when ingestion stopped and
   # resumed, for comparison with the restarts of the monitoring agent.
   query="let cluster = tolower('${cluster_id}');
-union isfuzzy=true KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2, ArcK8SAuditAdmin
+union isfuzzy=true KubePodInventory, KubeNodeInventory, KubeEvents, InsightsMetrics, ContainerLogV2, ArcK8sAuditAdmin
 | where TimeGenerated > ago(24h) and tolower(_ResourceId) == cluster
 | summarize Records = count(), Newest = max(TimeGenerated) by Hour = bin(TimeGenerated, 1h)
 | order by Hour asc
