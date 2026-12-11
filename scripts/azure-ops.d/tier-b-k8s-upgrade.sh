@@ -43,7 +43,9 @@ upgrade_read_cluster() {
   jq -e '
     def version: . == null or (type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"));
     type == "array" and length > 0 and
-    all(.[]; type == "object" and ((.properties.kubernetesVersion // .kubernetesVersion) | version))
+    all(.[]; type == "object" and
+      (if .properties.kubernetesVersion != null then .properties.kubernetesVersion
+       else .kubernetesVersion end | version))
   ' <<<"$UPGRADE_POOLS" >/dev/null 2>&1 || {
     echo "node pool version invalid"; return 1
   }

@@ -67,8 +67,9 @@ elif args[:2] == ["aksarc", "show"]:
     version = target if target and mode not in ("failed", "control-mismatch") else "1.33.5"
     if mode == "invalid-current":
         version = "1.33.5 bad"
-    emit({"kubernetesVersion": version, "provisioningState": state,
-        "error": {"code": "UpgradeFailed", "message": os.environ["CANARY"]}})
+    cluster = {"kubernetesVersion": version, "provisioningState": state,
+        "error": {"code": "UpgradeFailed", "message": os.environ["CANARY"]}}
+    emit({"properties": cluster} if mode == "nested" else cluster)
 elif args[:3] == ["aksarc", "nodepool", "list"]:
     if mode == "pool-read-failed":
         print("ERROR: (PoolUnavailable) " + os.environ["CANARY"], file=sys.stderr)
@@ -79,11 +80,17 @@ elif args[:3] == ["aksarc", "nodepool", "list"]:
     version = target if target and mode not in ("failed", "pool-mismatch") else "1.33.5"
     if mode == "invalid-pool":
         version = "1.33.5 bad"
+    if mode == "invalid-pool-boolean":
+        version = False
     pools = [{"name": "system", "kubernetesVersion": version,
         "provisioningState": "Failed" if target and mode in ("failed", "pool-failed")
             else "Succeeded",
         "error": {"code": "PoolFailed", "message": os.environ["CANARY"]}},
         {"name": "user", "provisioningState": "Succeeded"}]
+    if mode == "nested":
+        pools = [{"name": pool["name"],
+                  "properties": {k: v for k, v in pool.items() if k != "name"}}
+                 for pool in pools]
     emit({"value": pools} if mode == "pool-wrapper" else pools)
 elif args[:2] == ["aksarc", "get-upgrades"]:
     emit({"controlPlaneProfile": {"upgrades": [
@@ -197,6 +204,7 @@ def test_preconditions_stop_before_upgrade(
         ("pool-read-failed", "node pool read failed", "PoolUnavailable"),
         ("pool-malformed", "node pool read failed", ""),
         ("invalid-pool", "node pool version invalid", ""),
+        ("invalid-pool-boolean", "node pool version invalid", ""),
     ],
 )
 def test_read_failures_are_content_free(tmp_path: Path, mode: str, message: str, code: str) -> None:
@@ -210,8 +218,9 @@ def test_read_failures_are_content_free(tmp_path: Path, mode: str, message: str,
     assert not any(call[:2] == ["aksarc", "upgrade"] for call in _calls(env))
 
 
-def test_wrapped_node_pools(tmp_path: Path) -> None:
-    result = _run(_environment(tmp_path, mode="pool-wrapper"))
+@pytest.mark.parametrize("mode", ["pool-wrapper", "nested"])
+def test_alternate_response_shapes(tmp_path: Path, mode: str) -> None:
+    result = _run(_environment(tmp_path, mode=mode))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "| Node pool user | 1.34.2 (inherited) | Succeeded |" in result.stdout
 
