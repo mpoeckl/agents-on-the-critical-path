@@ -9,6 +9,7 @@ TIER_B_SITE_TEMP_DIR=""
 TIER_B_SITE_PROXY_PID=""
 POLICY_SCOPE=""
 POLICY_ASSIGNMENT=""
+POLICY_ASSIGNMENT_URL=""
 POLICY_ASSIGNMENT_STARTED=false
 POLICY_ASSIGNMENT_REMOVED="Not run"
 POLICY_OFFERED="Unavailable"
@@ -19,6 +20,17 @@ POLICY_CONSTRAINT="Not run"
 POLICY_PROBE="Not run"
 POLICY_KIND="K8sAzureV2ContainerAllowedImages"
 POLICY_CONSTRAINT_NAME=""
+POLICY_DEFINITION="/providers/Microsoft.Authorization/policyDefinitions/febd0533-8e55-448f-b837-bd0e06f16469"
+
+policy_error_code() {
+  local error
+  error="$(grep -oE '"code"[[:space:]]*:[[:space:]]*"[A-Za-z][A-Za-z0-9_.-]{0,79}"' "$1" |
+    head -n 1 | sed -E 's/.*"([A-Za-z][A-Za-z0-9_.-]{0,79})"$/\1/' || true)"
+  if [ -z "$error" ]; then
+    error="$(grep -oE '\([A-Za-z][A-Za-z0-9_.-]{0,79}\)' "$1" | head -n 1 | tr -d '()' || true)"
+  fi
+  printf '%s' "${error:-Unknown}"
+}
 
 policy_extension_show() {
   az k8s-extension show --cluster-name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
@@ -102,16 +114,14 @@ policy_on_exit() {
   local status=$? assignment_error
   trap - EXIT INT TERM
   if [ "$POLICY_ASSIGNMENT_STARTED" = true ]; then
-    if az policy assignment delete --name "$POLICY_ASSIGNMENT" --scope "$POLICY_SCOPE" \
-      --only-show-errors >/dev/null 2>&1; then
+    if az rest --method delete --url "$POLICY_ASSIGNMENT_URL" \
+      --only-show-errors >"$TIER_B_SITE_TEMP_DIR/assignment-delete.out" 2>&1; then
       POLICY_ASSIGNMENT_REMOVED=Yes
     else
-      assignment_error="$(az policy assignment show --name "$POLICY_ASSIGNMENT" \
-        --scope "$POLICY_SCOPE" --only-show-errors -o none 2>&1)" || {
-        if grep -Eq '\((ResourceNotFound|PolicyAssignmentNotFound)\)' <<<"$assignment_error"; then
-          POLICY_ASSIGNMENT_REMOVED=Yes
-        fi
-      }
+      assignment_error="$(policy_error_code "$TIER_B_SITE_TEMP_DIR/assignment-delete.out")"
+      case "$assignment_error" in
+        ResourceNotFound|PolicyAssignmentNotFound) POLICY_ASSIGNMENT_REMOVED=Yes ;;
+      esac
       if [ "$POLICY_ASSIGNMENT_REMOVED" != Yes ]; then
         POLICY_ASSIGNMENT_REMOVED=No
         status=1
@@ -149,7 +159,7 @@ main() {
     echo "The Tier B site stack must have succeeded."
     return 1
   }
-  local cluster subscription facts offered extension state release version images image regex parameters error probe webhook registry
+  local cluster subscription facts offered extension state release version images image regex parameters error probe webhook registry definition definition_facts
   subscription="$(az account show --query id -o tsv --only-show-errors 2>/dev/null)" || return 1
   [[ "$subscription" =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
   POLICY_SCOPE="/subscriptions/$subscription/resourceGroups/$RG_SITE/providers/Microsoft.Kubernetes/connectedClusters/$TIER_B_SITE_CLUSTER"
@@ -229,13 +239,29 @@ main() {
     | split(".") | join("\\.") ] | unique | select(length > 0) | "^(" + join("|") + ")$"' <<<"$images")" || return 1
   parameters="$(jq -cn --arg regex "$regex" '{effect:{value:"deny"},namespaces:{value:["tier-a-tests"]},
     allowedContainerImagesRegex:{value:$regex}}')"
+  if definition="$(az rest --method get \
+    --url "https://management.azure.com${POLICY_DEFINITION}?api-version=2023-04-01" \
+    --only-show-errors 2>/dev/null)"; then
+    definition_facts="$(jq -r '[.properties.mode, .properties.version] |
+      map(if type == "string" and test("^[A-Za-z0-9.+-]{1,40}$") then . else "Unknown" end) | @tsv' \
+      <<<"$definition" 2>/dev/null)" || definition_facts=$'Unknown\tUnknown'
+    printf 'Yes\t%s\n' "$definition_facts" | cp_table "Definition found" "Mode" "Version"
+  else
+    printf 'No\tUnknown\tUnknown\n' | cp_table "Definition found" "Mode" "Version"
+    echo "The built-in policy definition could not be found."
+    return 1
+  fi
   POLICY_ASSIGNMENT="cp-policy-${CP_RUN_ID}-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  POLICY_ASSIGNMENT_URL="https://management.azure.com${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments/${POLICY_ASSIGNMENT}?api-version=2023-04-01"
+  (umask 077; jq -cn --arg definition "$POLICY_DEFINITION" --argjson parameters "$parameters" \
+    '{properties:{displayName:"Tier B approved-registry check",policyDefinitionId:$definition,
+      parameters:$parameters}}' >"$TIER_B_SITE_TEMP_DIR/assignment.json")
   POLICY_ASSIGNMENT_STARTED=true
-  if ! az policy assignment create --name "$POLICY_ASSIGNMENT" --scope "$POLICY_SCOPE" \
-    --policy "/providers/Microsoft.Authorization/policyDefinitions/febd0533-8e55-448f-b837-bd0e06f16469" \
-    --params "$parameters" -o none --only-show-errors >"$TIER_B_SITE_TEMP_DIR/assignment.out" 2>&1; then
-    error="$(grep -oE '\([A-Za-z][A-Za-z0-9_.-]{0,79}\)' "$TIER_B_SITE_TEMP_DIR/assignment.out" | head -n 1 | tr -d '()' || true)"
-    printf 'Policy assignment creation refused; error code: %s.\n' "${error:-Unknown}"
+  if ! az rest --method put --url "$POLICY_ASSIGNMENT_URL" \
+    --body "@$TIER_B_SITE_TEMP_DIR/assignment.json" --only-show-errors \
+    >"$TIER_B_SITE_TEMP_DIR/assignment.out" 2>&1; then
+    error="$(policy_error_code "$TIER_B_SITE_TEMP_DIR/assignment.out")"
+    printf 'Policy assignment creation refused; error code: %s.\n' "$error"
     return 1
   fi
   cp_wait "policy constraint" 1800 policy_constraint_ready || return 1
