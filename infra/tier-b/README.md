@@ -142,6 +142,11 @@ new server certificate with its private key. The temporary PFX, its password
 and the Kubernetes certificate resources are removed from the runner and
 cluster.
 
+The Tier B end-to-end ingress check uses Azure Arc Run Command on the SQL
+Server VM to verify TLS reachability from the operator network. It also checks
+that the pod network is refused by the ingress source ranges. The temporary
+run command and probe job are removed afterwards.
+
 The Tier B gateway uses workload identity because the test pipeline cannot
 register an application; the adapter enables the OIDC issuer and workload
 identity when the cluster is created. This AKS enabled by Azure Arc feature is

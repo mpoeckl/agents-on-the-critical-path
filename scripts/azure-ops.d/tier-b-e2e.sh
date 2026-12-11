@@ -28,6 +28,7 @@ KEY_VAULT_ID=""
 GATEWAY=""
 TIER_TEST_CONFIGURATION_STATE=""
 TIER_TEST_CONFIGURATION_REASON=""
+INGRESS_RUN_COMMAND_URL=""
 
 new_run_id() {
   printf 't%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
@@ -374,6 +375,10 @@ cleanup() {
     [ "$TOKEN_KEYS_STARTED" != true ] ||
       run_tool user_token_keys.sh remove >/dev/null 2>&1
   fi
+  if [ -n "$INGRESS_RUN_COMMAND_URL" ]; then
+    timeout 30 az rest --method delete --url "$INGRESS_RUN_COMMAND_URL" \
+      --only-show-errors --output none >/dev/null 2>&1 || status=1
+  fi
   remove_test_release || status=1
   remove_role_assignments || status=1
   tier_b_site_stop_proxy || status=1
@@ -413,7 +418,8 @@ main() {
   cp_init || return 1
   cp_deadline 110 || return 1
 
-  local state parameters variables registry_data site_check node_result
+  local state parameters variables registry_data site_check node_result ingress_region
+  local ingress_subscription ingress_api ingress_remaining
   tier_b_site_require_deployed_host || return 1
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   [ "$state" = succeeded ] || {
@@ -507,8 +513,21 @@ main() {
   record_step "test release" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
   begin_step "ingress-load-balancer-address" || return 1
-  KUBECONFIG="$TEMP_DIR/kubeconfig" python "$SCRIPT_ROOT/scripts/azure-ops.d/ingress_load_balancer.py" \
+  ingress_region="$(cp_stack_output "$(tier_b_stack_name "$CP_RUN_ID")" "$RG_SITE" \
+    azureLocalInstanceLocation | jq -er 'strings | select(length > 0)')" || return 1
+  ingress_subscription="$(az account show --query id -o tsv --only-show-errors)" || return 1
+  ingress_api="$(tier_b_site_bom_version 'Azure Arc Run Command API')" || return 1
+  ingress_remaining="$(cp_remaining)"
+  (( ingress_remaining > 180 )) || return 1
+  INGRESS_RUN_COMMAND_URL="https://management.azure.com/subscriptions/${ingress_subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.HybridCompute/machines/sql-tb${CP_RUN_ID#r}/runCommands/ingress-probe-${CP_RUN_ID}?api-version=${ingress_api}"
+  KUBECONFIG="$TEMP_DIR/kubeconfig" RG_SITE="$RG_SITE" \
+    TIER_B_SITE_SUBSCRIPTION_ID="$ingress_subscription" \
+    TIER_B_SITE_SQL_VM_NAME="sql-tb${CP_RUN_ID#r}" CP_INGRESS_REGION="$ingress_region" \
+    CP_INGRESS_WORK="$TEMP_DIR/work" CP_INGRESS_REMAINING="$ingress_remaining" \
+    timeout --signal=TERM --kill-after=5 "$((ingress_remaining - 30))" \
+    python "$SCRIPT_ROOT/scripts/azure-ops.d/ingress_load_balancer.py" \
     "$SCRIPT_ROOT" "$RUN_ID" || return 1
+  INGRESS_RUN_COMMAND_URL=""
   record_step "ingress-load-balancer-address" passed "$((SECONDS - CURRENT_STEP_STARTED))"
 
   begin_step "test keys" || return 1

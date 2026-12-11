@@ -253,7 +253,7 @@ elif "get pods" in " ".join(args):
         save()
     emit("e2e-pod" if "tier-a-e2e-" in " ".join(args) else "fake-pod")
 elif "logs job/ingress-probe-" in " ".join(args):
-    print("yes tls-ok")
+    print(os.environ.get("INGRESS_POD_RESULT", "no refused"))
 elif "logs" in " ".join(args) and "-c e2e" in " ".join(args):
     run = state["test_run"]
     if state["cleanup_logs"]:
@@ -400,7 +400,8 @@ elif args[:3] == ["stack", "group", "show"]:
             "registryLoginServer":"registry.azurecr.io","registryDataHost":"registry.data.azurecr.io",
             "pullTokenName":"pull-token","buildMachineName":"buildmachine",
             "buildIdentityPrincipalId":"11111111-2222-4333-8444-555555555555",
-            "partnerGatewayHost":"partner.example.org"
+            "partnerGatewayHost":"partner.example.org",
+            "azureLocalInstanceLocation":"eastus"
         }
         print(json.dumps(values[key]))
     else: emit({"tags":{"createdAt":"2026-12-01T00:00:00Z"}})
@@ -490,6 +491,15 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
           "message":"[stdout]\\n\\n[stderr]\\n"}]})
 elif args[:2] == ["resource", "list"]:
     emit([])
+elif args[:1] == ["rest"]:
+    method = option("--method")
+    if method == "get":
+        fail = os.environ.get("INGRESS_RUN_FAILURE") == "1"
+        emit({"properties":{"instanceView":{
+            "executionState":"Failed" if fail else "Succeeded",
+            "exitCode":1 if fail else 0,
+            "output":os.environ.get("INGRESS_VM_RESULT", "yes tls-ok") + "\\nsecret-canary"
+                if fail else os.environ.get("INGRESS_VM_RESULT", "yes tls-ok")}}})
 else:
     emit({})
 """,
@@ -606,6 +616,14 @@ def test_success_prints_content_free_step_table(
     assert not Path(configured["FAKE_MOUNTED_KEY"]).exists()
     assert Path(configured["FAKE_MOUNTED_KEY"]).with_suffix(".stale").exists()
     commands = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
+    assert "istio-ingress/istio-ingressgateway\t10.10.0.20\tyes\tyes\tyes\ttls-ok" in result.stdout
+    assert (
+        "istio-ingress/istio-ingressgateway (pod network)\t10.10.0.20\tyes\tyes\tno\trefused"
+        in result.stdout
+    )
+    assert any(
+        "delete" in command and "ingress-probe-" in " ".join(command) for command in commands
+    )
     assert (
         sum("exec" in command and "deploy/decision-service" in command for command in commands) >= 2
     )
@@ -634,6 +652,38 @@ def test_ingress_failure_is_reported_before_flow(
     assert "partner message submitted" not in result.stdout
     state = json.loads(state_file.read_text(encoding="utf-8"))
     assert state["updates"][-1]["variables"] == {}
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "expected"),
+    [
+        ("INGRESS_VM_RESULT", "timeout timeout", "\ttimeout\ttimeout"),
+        ("INGRESS_POD_RESULT", "yes tls-ok", "(pod network)\t10.10.0.20\tyes\tyes\tyes\ttls-ok"),
+        ("INGRESS_RUN_FAILURE", "1", "Ingress run command: state=Failed code=1"),
+    ],
+)
+def test_ingress_probe_failure_cleans_run_command(
+    environment: dict[str, str], tmp_path: Path, variable: str, value: str, expected: str
+) -> None:
+    configured, _ = _full_environment(environment, tmp_path)
+    configured[variable] = value
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode != 0
+    assert expected in result.stdout + result.stderr
+    assert "secret-canary" not in result.stdout + result.stderr
+    assert "partner message submitted" not in result.stdout
+    commands = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
+    assert any(
+        "delete" in command and "ingress-probe-" in " ".join(command) for command in commands
+    )
 
 
 def test_flow_retries_empty_status_until_proposal(

@@ -930,18 +930,30 @@ pathlib.Path(sys.argv[2]).write_bytes(base64.b64decode(encoded, validate=True))
 tier_b_site_run_sql_command() {
   local region="$1" host="$2" script_path="$3" work="$4"
   local network_prefix="$5" pod_prefix="$6"
-  local api_version command_name machine_id url body output state code deadline
+  local mode="${7:-sql}" port="${8:-}"
+  local api_version command_name machine_id url body output state=unknown code=unknown deadline
   local result=1 delete_result=0 line terminal=false remaining read_since
   local read_window="${TIER_B_SITE_RUN_COMMAND_READ_SECONDS:-300}"
   api_version="$(tier_b_site_bom_version 'Azure Arc Run Command API')" || return 1
   command_name="sql-config-${CP_RUN_ID}"
+  [ "$mode" != ingress ] || command_name="ingress-probe-${CP_RUN_ID}"
   machine_id="/subscriptions/${TIER_B_SITE_SUBSCRIPTION_ID}/resourceGroups/${RG_SITE}/providers/Microsoft.HybridCompute/machines/${TIER_B_SITE_SQL_VM_NAME}/runCommands/${command_name}"
   url="https://management.azure.com${machine_id}?api-version=${api_version}"
   body="$work/run-command.json"
   output="$work/run-command-response.json"
   (umask 077; : >"$body"; : >"$output")
   chmod 600 "$body" "$output"
-  if ! jq -n --arg location "$region" --arg host "$host" \
+  if [ "$mode" = ingress ]; then
+    jq -n --arg location "$region" --arg address "$host" --arg port "$port" \
+      --rawfile script "$script_path" '{
+        location: $location,
+        properties: {
+          source: {script: $script},
+          parameters: [{name: "Address", value: $address}, {name: "Port", value: $port}],
+          asyncExecution: false, timeoutInSeconds: 60
+        }
+      }' >"$body" || return 1
+  elif ! jq -n --arg location "$region" --arg host "$host" \
     --arg network "$network_prefix" --arg pod "$pod_prefix" \
     --rawfile script "$script_path" --rawfile password "$work/sql-admin-password" \
     --rawfile pfx "$work/sql-server.pfx.base64" \
@@ -968,9 +980,13 @@ tier_b_site_run_sql_command() {
       }
     ' >"$body"; then
     echo "Could not prepare the SQL configuration request."
-  elif az rest --method put --url "$url" --headers Content-Type=application/json \
+    rm -f -- "$body" "$output"
+    return 1
+  fi
+  if az rest --method put --url "$url" --headers Content-Type=application/json \
     --body "@$body" --only-show-errors --output none >/dev/null 2>"$work/run-command-error.log"; then
     deadline=$((SECONDS + 1800))
+    [ "$mode" != ingress ] || deadline=$((SECONDS + 60))
     read_since=$SECONDS
     while (( SECONDS < deadline )); do
       # The Hybrid Compute API returns the instance view without an expand parameter; the
@@ -988,7 +1004,8 @@ tier_b_site_run_sql_command() {
           # Only the error code is printed; the message can repeat request values.
           line="$(grep -oE '"code": ?"[A-Za-z0-9.]{1,64}"' "$work/run-command-error.log" \
             2>/dev/null | head -n 1 | sed -E 's/.*"([A-Za-z0-9.]+)"$/\1/' || true)"
-          [ -z "$line" ] || printf 'Run command read error code: %s\n' "$line"
+          [ "$mode" = ingress ] || [ -z "$line" ] ||
+            printf 'Run command read error code: %s\n' "$line"
           break
         fi
         sleep "${CP_WAIT_INTERVAL:-5}"
@@ -1023,34 +1040,48 @@ tier_b_site_run_sql_command() {
       ''|*[!A-Za-z0-9._-]*) state=unknown ;;
     esac
     [[ "$code" =~ ^-?[0-9]+$ ]] || code=unknown
-    while IFS= read -r line; do
-      line="${line%$'\r'}"
-      [[ "$line" =~ ^sql-config\ (login|network|firewall|certificate|check|instance):\ (changed|unchanged|passed|failed\ [0-9]+(\ line\ [0-9]+\ [A-Za-z0-9_.+]{1,120}\ [A-Za-z0-9_.-]{1,80})?)$ ]] &&
-        printf '%s\n' "$line"
-    done < <(jq -r '.properties.instanceView.output // "" | strings | split("\n")[]' \
-      "$output" 2>/dev/null || true)
-    printf 'SQL configuration run command: state=%s code=%s\n' "$state" "$code"
+    if [ "$mode" = ingress ]; then
+      if [[ "${state,,}" = succeeded ]] && [ "$code" = 0 ]; then
+        line="$(jq -r '.properties.instanceView.output // ""' "$output" 2>/dev/null |
+          tr -d '\r' || true)"
+        [[ "$line" =~ ^(yes\ tls-ok|no\ tls-error|timeout\ timeout)$ ]] && printf '%s\n' "$line"
+      else
+        printf 'Ingress run command: state=%s code=%s\n' "$state" "$code" >&2
+      fi
+    else
+      while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^sql-config\ (login|network|firewall|certificate|check|instance):\ (changed|unchanged|passed|failed\ [0-9]+(\ line\ [0-9]+\ [A-Za-z0-9_.+]{1,120}\ [A-Za-z0-9_.-]{1,80})?)$ ]] &&
+          printf '%s\n' "$line"
+      done < <(jq -r '.properties.instanceView.output // "" | strings | split("\n")[]' \
+        "$output" 2>/dev/null || true)
+      printf 'SQL configuration run command: state=%s code=%s\n' "$state" "$code"
+    fi
     if [[ "${state,,}" = succeeded ]] && [ "$code" = 0 ]; then
       result=0
     else
-      echo "SQL VM configuration did not succeed."
+      [ "$mode" = ingress ] || echo "SQL VM configuration did not succeed."
     fi
   else
     state=Failed
     code=unknown
-    printf 'SQL configuration run command: state=%s code=%s\n' "$state" "$code"
-    echo "SQL VM configuration could not be started."
+    if [ "$mode" = ingress ]; then
+      printf 'Ingress run command: state=%s code=%s\n' "$state" "$code" >&2
+    else
+      printf 'SQL configuration run command: state=%s code=%s\n' "$state" "$code"
+      echo "SQL VM configuration could not be started."
+    fi
     # Only the error code is printed; the message can repeat request values.
     line="$(grep -oE '"code": ?"[A-Za-z0-9.]{1,64}"' "$work/run-command-error.log" 2>/dev/null |
       head -n 1 | sed -E 's/.*"([A-Za-z0-9.]+)"$/\1/' || true)"
-    [ -z "$line" ] || printf 'Run command error code: %s\n' "$line"
+    [ "$mode" = ingress ] || [ -z "$line" ] || printf 'Run command error code: %s\n' "$line"
   fi
   rm -f -- "$work/run-command-error.log"
 
   if ! az rest --method delete --url "$url" --only-show-errors --output none \
     >/dev/null 2>&1; then
     delete_result=1
-    echo "Could not remove the temporary SQL configuration run command."
+    echo "Could not remove the temporary run command." >&2
   fi
   rm -f -- "$body" "$output"
   [ "$result" -eq 0 ] && [ "$delete_result" -eq 0 ]
