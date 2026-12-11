@@ -11,6 +11,7 @@ TIER_B_SITE_TEMP_DIR=""
 TIER_B_SITE_PROXY_PID=""
 TIER_B_AUDIT_WORKSPACE_ID=""
 TIER_B_AUDIT_WORKSPACE_CUSTOMER_ID=""
+TIER_B_AUDIT_EXTENSION_JSON="{}"
 
 tier_b_audit_error_code() {
   python3 -c '
@@ -47,7 +48,7 @@ tier_b_audit_read_settings() {
   fi
   rm -f -- "$error_file"
   rows="$(jq -r --arg workspace "$platform_workspace" '
-    def safe: tostring | if test("^[A-Za-z][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
+    def safe: tostring | if test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
     .value[]? as $setting
     | ($setting.properties // {}) as $properties
     | ([$properties.logs[]? | select(.enabled == true) | .category] | unique) as $categories
@@ -79,7 +80,7 @@ tier_b_audit_read_categories() {
   if response="$(az monitor diagnostic-settings categories list --resource "$resource" -o json \
     --only-show-errors 2>/dev/null)"; then
     rows="$(jq -r '
-      def safe: tostring | if test("^[A-Za-z][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
+      def safe: tostring | if test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
       .value[]? | [(.category // .name // "unknown" | safe),
         (.categoryType // "unknown" | safe)] | @tsv
     ' <<<"$response" 2>/dev/null)" || rows=""
@@ -91,24 +92,23 @@ tier_b_audit_read_categories() {
 }
 
 tier_b_audit_extension() {
-  local response rows
+  local response facts statuses
   response="$(az k8s-extension show --cluster-name "$TIER_B_SITE_CLUSTER" \
     --resource-group "$RG_SITE" --cluster-type connectedClusters \
     --name aksarc-azuremonitor -o json --only-show-errors 2>/dev/null)" || response='{}'
-  rows="$(jq -r '
-    def safe: tostring | if test("^[A-Za-z][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
+  TIER_B_AUDIT_EXTENSION_JSON="$response"
+  facts="$(jq -r '
+    def safe: tostring | if test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
     [(.extensionType // "-"), (.version // "-"),
      (.properties.releaseTrain // "-"),
      (if .properties.autoUpgradeMinorVersion == true then "yes"
        elif .properties.autoUpgradeMinorVersion == false then "no" else "unknown" end),
-     (.provisioningState // "-")] | map(safe) | @tsv,
-    ((.statuses // .properties.statuses // [])[]? | .code // empty
-      | tostring | select(test("^[A-Za-z][A-Za-z0-9._-]{0,63}$")) | "status\t\(.)")
-  ' <<<"$response" 2>/dev/null)" || rows=""
-  local facts="${rows%%$'\n'status$'\t'*}" statuses=""
-  if [[ "$rows" == *$'\n'status$'\t'* ]]; then
-    statuses="${rows#*$'\n'}"
-  fi
+     (.provisioningState // "-")] | map(safe) | @tsv
+  ' <<<"$response" 2>/dev/null)" || facts=""
+  statuses="$(jq -r '
+    (.statuses // .properties.statuses // [])[]?
+    | .code // empty | tostring | select(test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"))
+  ' <<<"$response" 2>/dev/null)" || statuses=""
   printf '%s\n' "$facts" | cp_table "Type" "Version" "Release train" "Auto upgrade" "Provisioning state"
   printf '%s\n' "$statuses" | cp_table "Extension status code"
 }
@@ -166,8 +166,8 @@ tier_b_audit_report_records() {
     if response="$(tier_b_audit_workspace_query "$query" PT24H)"; then
       local result
       result="$(jq -r '
-        .tables[0].rows[0] // empty
-        | [.[0] | tostring, (.[1] // "-" | tostring)]
+        (.tables[0].rows[0] // empty) as $row
+        | [($row[0] | tostring), ($row[1] // "-" | tostring)]
         | select(.[0] | test("^[0-9]{1,12}$"))
         | select(.[1] == "-" or (.[1] | test("^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$")))
         | @tsv
@@ -190,9 +190,12 @@ tier_b_audit_report_capacity() {
     --query properties.workspaceCapping -o json --only-show-errors 2>/dev/null)" || cap='{}'
   local row
   row="$(jq -r '
-    [(.dailyQuotaGb // "unknown" | tostring),
-     (.dataIngestionStatus // "unknown" | tostring),
-     (.quotaNextResetTime // "unknown" | tostring)] | @tsv
+    [(.dailyQuotaGb | tostring | if test("^[0-9]+([.][0-9]+)?$") then . else "unknown" end),
+     (if .dataIngestionStatus == "OverQuota" or .dataIngestionStatus == "ForceOff"
+       or .dataIngestionStatus == "RespectQuota" or .dataIngestionStatus == "ForceOn"
+       then .dataIngestionStatus else "unknown" end),
+     (.quotaNextResetTime | tostring
+       | if test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?$") then . else "unknown" end)] | @tsv
   ' <<<"$cap" 2>/dev/null)" || row=$'unknown\tunknown\tunknown'
   stopped="$(jq -r '
     if .dataIngestionStatus == "OverQuota" or .dataIngestionStatus == "ForceOff"
@@ -216,26 +219,6 @@ tier_b_audit_report_capacity() {
   fi
 }
 
-tier_b_audit_mask_text() {
-  python3 -c '
-import re
-import sys
-
-value = " ".join(sys.stdin.read().split())
-for pattern, replacement in (
-    (r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){0,2}", "<token>"),
-    (r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", "<id>"),
-    (r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", "<ip>"),
-    (r"https?://\S+", "<url>"),
-    (r"[A-Za-z0-9+/=_-]{32,}", "<value>"),
-    (r"\b[A-Za-z0-9._/-]{16,}\b", "<id>"),
-    (r"\b[0-9]+\b", "<n>"),
-):
-    value = re.sub(pattern, replacement, value)
-print(value[:120])
-'
-}
-
 tier_b_audit_report_operations() {
   local query response rows
   query="_LogOperation
@@ -246,7 +229,7 @@ tier_b_audit_report_operations() {
   if response="$(tier_b_audit_workspace_query "$query" PT48H)"; then
     jq -r '.tables[0].rows[]? | [.[0], .[1], .[2], .[3]] | map(tostring) | @tsv' \
       <<<"$response" 2>/dev/null |
-      { grep -E $'^[0-9]{1,12}\t[A-Za-z0-9._-]{1,80}\t[A-Za-z0-9._-]{1,80}\t[A-Za-z0-9._-]{1,40}$' || true; } |
+      { grep -E $'^[0-9]{1,12}\t[A-Za-z0-9._-]{1,80}\t[A-Za-z0-9/._-]{1,80}\t[A-Za-z0-9._-]{1,40}$' || true; } |
       cp_table "Operation count, last 48 hours" "Category" "Operation" "Level"
   else
     echo "Operation counts, last 48 hours: unavailable"
@@ -273,14 +256,21 @@ for row in rows[:3]:
     time, category, operation, level, detail = (str(value or "-") for value in row)
     time = time if re.fullmatch(r"[0-9T: .+-]{19,35}", time) else "unknown"
     fields = [category, operation, level]
-    fields = [value if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", value) else "withheld" for value in fields]
+    fields = [
+        value if re.fullmatch(r"[A-Za-z0-9/._-]{1,80}", value) else "withheld"
+        for value in fields
+    ]
     detail = " ".join(detail.split())
     for pattern, replacement in (
         (r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){0,2}", "<token>"),
         (r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", "<id>"),
         (r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", "<ip>"),
+        (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "<email>"),
         (r"https?://\S+", "<url>"),
+        (r"\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b", "<host>"),
+        (r"(?:/[A-Za-z0-9._-]+){2,}", "<path>"),
         (r"[A-Za-z0-9+/=_-]{32,}", "<value>"),
+        (r"\b[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*\b", "<id>"),
         (r"\b[A-Za-z0-9._/-]{16,}\b", "<id>"),
         (r"\b[0-9]+\b", "<n>"),
     ):
@@ -297,10 +287,10 @@ for row in rows[:3]:
 
 tier_b_audit_report_pods() {
   local kubeconfig="${TIER_B_SITE_TEMP_DIR}/kubeconfig" extension_namespace listing pods
-  extension_namespace="$(az k8s-extension show --cluster-name "$TIER_B_SITE_CLUSTER" \
-    --resource-group "$RG_SITE" --cluster-type connectedClusters \
-    --name aksarc-azuremonitor --query properties.namespace -o tsv \
-    --only-show-errors 2>/dev/null || true)"
+  extension_namespace="$(jq -r '
+    .properties.scope.cluster.releaseNamespace // .properties.namespace // empty
+    | strings
+  ' <<<"$TIER_B_AUDIT_EXTENSION_JSON" 2>/dev/null || true)"
   [[ "$extension_namespace" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] ||
     extension_namespace=kube-system
   listing="$(KUBECONFIG="$kubeconfig" kubectl get pods --all-namespaces -o json \
@@ -359,8 +349,12 @@ def mask(value):
         (r"eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+){0,2}", "<token>"),
         (r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", "<id>"),
         (r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}", "<ip>"),
+        (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "<email>"),
         (r"https?://\S+", "<url>"),
+        (r"\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b", "<host>"),
+        (r"(?:/[A-Za-z0-9._-]+){2,}", "<path>"),
         (r"[A-Za-z0-9+/=_-]{32,}", "<value>"),
+        (r"\b[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*\b", "<id>"),
         (r"\b[A-Za-z0-9._/-]{16,}\b", "<id>"),
         (r"\b[0-9]+\b", "<n>"),
     ):
@@ -368,7 +362,7 @@ def mask(value):
     return re.sub(r"[\t\r\n|`]", " ", value)[:80]
 
 patterns = collections.Counter(mask(line) for line in lines if re.search(r"error|fail|denied|401|403|429", line, re.I))
-top = [f"{pattern} ({count})" for pattern, count in patterns.most_common(3)]
+top = [f"{pattern[:68]} ({count})" for pattern, count in patterns.most_common(3)]
 fields = [str(len(lines)), *map(str, counts), *(top + ["-"] * (3 - len(top)))]
 print("\t".join(fields))
 ' <<<"$log")" || summary=$'0\t0\t0\t0\t0\t0\t0\t-\t-\t-'
@@ -428,13 +422,17 @@ tier_b_audit_report() {
     return 0
   }
   TIER_B_AUDIT_WORKSPACE_CUSTOMER_ID="$(cp_stack_output cp-platform "$RG_PLATFORM" logAnalyticsCustomerId 2>/dev/null |
-    jq -er 'select(type == "string" and test("^[0-9a-fA-F-]{36}$"))')" || {
+    jq -er '
+      select(type == "string" and test(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+      ))
+    ')" || {
     echo "Platform workspace query: unavailable"
-    return 0
+    TIER_B_AUDIT_WORKSPACE_CUSTOMER_ID=""
   }
   cluster_id="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
     --query id -o tsv --only-show-errors 2>/dev/null)" || cluster_id=""
-  [[ "$cluster_id" =~ ^/subscriptions/[A-Za-z0-9/._-]+$ ]] || {
+  [[ "$cluster_id" =~ ^/subscriptions/[A-Za-z0-9/._()-]+$ ]] || {
     echo "Connected cluster resource ID: unavailable"
     return 0
   }
