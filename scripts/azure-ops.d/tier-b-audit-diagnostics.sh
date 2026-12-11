@@ -49,7 +49,7 @@ tier_b_audit_read_settings() {
   rm -f -- "$error_file"
   rows="$(jq -r --arg workspace "$platform_workspace" '
     def safe: tostring | if test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
-    .value[]? as $setting
+    (if type == "array" then .[] else .value[]? end) as $setting
     | ($setting.properties // {}) as $properties
     | ([$properties.logs[]? | select(.enabled == true) | .category] | unique) as $categories
     | (if ($categories | length) == 0 then ["none"] else $categories end)[]
