@@ -545,8 +545,9 @@ cluster:
       - tier-b
   - name: Azure Policy extension (microsoft.policyinsights)
     # 1.21.0 (November 2026) states Kubernetes 1.30 or later. The extension service refused 1.17.1
-    # and 1.21.0 for the Tier B cluster (AKS on Azure Local, Kubernetes 1.33.5), which therefore
-    # omits the extension.
+    # and 1.21.0 as pins for the Tier B cluster (AKS on Azure Local, Kubernetes 1.33.5). Without a
+    # pin, on the stable release train, /azure tier-b-policy-check installed 1.21.0 there on
+    # 11 December 2026 (Succeeded, pods ready); the site stack keeps the extension omitted.
     version: 1.21.0
     source: https://learn.microsoft.com/azure/azure-arc/kubernetes/extensions-release
     supportEnd: unknown
@@ -944,7 +945,8 @@ azureLocal:
   - name: Azure Arc networking extension
     # The MetalLB extension for Azure Arc (microsoft.arcnetworking). Listed for the Tier B
     # cluster by the cluster-scoped extension types API: 0.2.3, 0.2.5, 0.2.6 and 0.2.15 on the
-    # stable release train.
+    # stable release train. On 11 December 2026 the Tier B ingress gateway received its address
+    # from the site's range and answered a TLS handshake from the operator network.
     version: 0.2.15
     source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli
     supportEnd: unknown
