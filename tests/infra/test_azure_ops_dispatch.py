@@ -11,16 +11,14 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/azure-ops-dispatch.sh"
 ORIGIN = "https://github.com/example/project/issues/1#issuecomment-10"
 URL = "https://github.com/example/project/actions/runs/99"
-GH = ROOT / "gh"
-DATE = ROOT / "date"
-CALLS = ROOT / ".dispatch-test-calls"
-MARKER = ROOT / ".dispatch-test-marker"
 
 
 @pytest.fixture
-def tools():
-    assert not any(path.exists() for path in (GH, DATE, CALLS, MARKER))
-    GH.write_text(
+def tools(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_DISPATCH_DIR", str(tmp_path))
+    gh = tmp_path / "gh"
+    date = tmp_path / "date"
+    gh.write_text(
         """#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
@@ -28,10 +26,17 @@ with open(os.environ["TEST_CALLS"], "a") as out:
     out.write(json.dumps(args) + "\\n")
 if args[:1] == ["api"]:
     endpoint = args[-1]
-    key = "TEST_COMMENTS" if "/comments?" in endpoint else "TEST_RUNS"
+    key = ("TEST_COMMENTS" if "/comments?" in endpoint else
+           "TEST_JOBS" if "/jobs?" in endpoint else "TEST_RUNS")
     if os.environ.get("TEST_FAIL") == key:
         sys.exit(1)
-    print(os.environ[key])
+    if key == "TEST_JOBS" and "TEST_JOB_RESPONSES" in os.environ:
+        with open(os.environ["TEST_CALLS"]) as calls:
+            count = sum("/jobs?" in json.loads(line)[-1] for line in calls)
+        responses = json.loads(os.environ["TEST_JOB_RESPONSES"])
+        print(json.dumps(responses[min(count - 1, len(responses) - 1)]))
+    else:
+        print(os.environ[key])
 elif args[:2] == ["workflow", "run"]:
     if os.environ.get("TEST_FAIL") == "TEST_DISPATCH":
         print("private diagnostic", file=sys.stderr)
@@ -42,12 +47,9 @@ else:
 """,
         encoding="utf-8",
     )
-    DATE.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_NOW"\n', encoding="utf-8")
-    GH.chmod(0o755)
-    DATE.chmod(0o755)
-    yield
-    for path in (GH, DATE, CALLS, MARKER):
-        path.unlink(missing_ok=True)
+    date.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_NOW"\n', encoding="utf-8")
+    gh.chmod(0o755)
+    date.chmod(0o755)
 
 
 def comment(
@@ -60,34 +62,54 @@ def comment(
 
 
 def invoke(**changes):
+    directory = Path(os.environ["TEST_DISPATCH_DIR"])
+    marker_path = directory / "marker"
+    calls_path = directory / "calls"
     env = os.environ | {
-        "PATH": f"{ROOT}:{os.environ['PATH']}",
+        "PATH": f"{directory}:{os.environ['PATH']}",
         "GITHUB_REPOSITORY": "example/project",
         "GITHUB_RUN_ID": "50",
         "DEFAULT_BRANCH": "main",
         "CP_ORIGIN": ORIGIN,
-        "CP_CONTINUATION_MARKER": str(MARKER),
+        "CP_CONTINUATION_MARKER": str(marker_path),
         "CP_CONTINUATION": "0",
         "CP_MAX_CONTINUATIONS": "4",
         "TEST_NOW": "2026-12-12T12:00:00Z",
-        "TEST_CALLS": str(CALLS),
+        "TEST_CALLS": str(calls_path),
         "TEST_COMMENTS": json.dumps([[comment(10, "example")]]),
         "TEST_RUNS": json.dumps(
-            [{"workflow_runs": [{"id": 50, "status": "in_progress", "head_branch": "main"}]}]
+            [
+                {
+                    "workflow_runs": [
+                        {
+                            "id": 50,
+                            "status": "in_progress",
+                            "head_branch": "main",
+                            "event": "workflow_dispatch",
+                        }
+                    ]
+                }
+            ]
         ),
+        "TEST_JOBS": json.dumps([{"jobs": [{"name": "run", "status": "in_progress"}]}]),
         "TEST_DISPATCH": URL,
     }
     marker = changes.pop("marker", "tier-b-up r123abc eastus --force")
     if marker is not None:
-        MARKER.write_text(marker, encoding="utf-8")
+        marker_path.write_text(marker, encoding="utf-8")
     env.update(changes)
     result = subprocess.run(  # noqa: S603
         ["bash", str(SCRIPT)],  # noqa: S607
         env=env,
+        cwd=directory,
         text=True,
         capture_output=True,
     )
-    calls = [json.loads(line) for line in CALLS.read_text().splitlines()] if CALLS.exists() else []
+    calls = (
+        [json.loads(line) for line in calls_path.read_text().splitlines()]
+        if calls_path.exists()
+        else []
+    )
     return result, calls
 
 
@@ -141,11 +163,105 @@ def test_invalid_or_uncertain_evidence_never_dispatches(tools, changes):
 def test_other_active_run_on_any_page_blocks(tools, status):
     runs = [
         {"workflow_runs": []},
-        {"workflow_runs": [{"id": 51, "status": status, "head_branch": "main"}]},
+        {
+            "workflow_runs": [
+                {"id": 51, "status": status, "head_branch": "main", "event": "workflow_dispatch"}
+            ]
+        },
     ]
     result, calls = invoke(TEST_RUNS=json.dumps(runs))
     assert result.returncode != 0
+    assert not result.stdout
+    assert "already queued or running" in result.stderr
+    assert not any("/jobs?" in call[-1] for call in calls)
     assert not any(call[:2] == ["workflow", "run"] for call in calls)
+
+
+@pytest.mark.parametrize(
+    "status", ["queued", "waiting", "in_progress", "completed", "skipped", "pending"]
+)
+def test_issue_comment_depends_on_run_job(tools, status):
+    runs = [
+        {
+            "workflow_runs": [
+                {"id": 51, "status": "in_progress", "head_branch": "main", "event": "issue_comment"}
+            ]
+        }
+    ]
+    jobs = [
+        {"jobs": [{"name": "other", "status": "in_progress"}]},
+        {"jobs": [{"name": "run", "status": status}]},
+    ]
+    result, calls = invoke(TEST_RUNS=json.dumps(runs), TEST_JOBS=json.dumps(jobs))
+    assert any("/jobs?" in call[-1] for call in calls)
+    if status in {"queued", "waiting", "in_progress"}:
+        assert result.returncode != 0
+        assert not result.stdout
+        assert "already queued or running" in result.stderr
+    else:
+        assert result.returncode == 0
+        assert not result.stderr
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_other_events_do_not_block(tools, event):
+    runs = [
+        {
+            "workflow_runs": [
+                {"id": 51, "status": "in_progress", "head_branch": "main", "event": event}
+            ]
+        }
+    ]
+    result, calls = invoke(TEST_RUNS=json.dumps(runs))
+    assert result.returncode == 0
+    assert not any("/jobs?" in call[-1] for call in calls)
+
+
+def test_missing_run_job_retries_then_blocks(tools):
+    runs = [
+        {
+            "workflow_runs": [
+                {"id": 51, "status": "in_progress", "head_branch": "main", "event": "issue_comment"}
+            ]
+        }
+    ]
+    result, calls = invoke(TEST_RUNS=json.dumps(runs), TEST_JOBS='[{"jobs": []}]')
+    assert result.returncode != 0
+    assert not result.stdout
+    assert "unknown" in result.stderr
+    assert sum("/jobs?" in call[-1] for call in calls) == 4
+    assert not any(call[:2] == ["workflow", "run"] for call in calls)
+
+
+def test_missing_run_job_then_skipped_allows_dispatch(tools):
+    runs = [
+        {
+            "workflow_runs": [
+                {"id": 51, "status": "in_progress", "head_branch": "main", "event": "issue_comment"}
+            ]
+        }
+    ]
+    responses = [[{"jobs": []}], [{"jobs": [{"name": "run", "status": "skipped"}]}]]
+    result, calls = invoke(TEST_RUNS=json.dumps(runs), TEST_JOB_RESPONSES=json.dumps(responses))
+    assert result.returncode == 0
+    assert URL in result.stdout
+    assert not result.stderr
+    assert sum("/jobs?" in call[-1] for call in calls) == 2
+    assert sum(call[:2] == ["workflow", "run"] for call in calls) == 1
+
+
+@pytest.mark.parametrize("event", ["workflow_dispatch", "issue_comment"])
+@pytest.mark.parametrize("status", ["action_required", "stale"])
+def test_unlisted_run_status_does_not_block(tools, event, status):
+    runs = [
+        {"workflow_runs": [{"id": 51, "status": status, "head_branch": "main", "event": event}]}
+    ]
+    result, calls = invoke(TEST_RUNS=json.dumps(runs))
+    assert result.returncode == 0
+    assert URL in result.stdout
+    assert not result.stderr
+    assert not any("/jobs?" in call[-1] for call in calls)
+    assert sum(call[:2] == ["workflow", "run"] for call in calls) == 1
 
 
 def test_owner_comment_on_later_page_blocks_even_at_same_second(tools):
@@ -157,7 +273,18 @@ def test_owner_comment_on_later_page_blocks_even_at_same_second(tools):
 
 def test_other_author_comment_and_completed_run_do_not_block(tools):
     comments = [[comment(10, "example"), comment(11, "another", "2026-12-12T11:00:00Z")]]
-    runs = [{"workflow_runs": [{"id": 51, "status": "completed", "head_branch": "main"}]}]
+    runs = [
+        {
+            "workflow_runs": [
+                {
+                    "id": 51,
+                    "status": "completed",
+                    "head_branch": "main",
+                    "event": "workflow_dispatch",
+                }
+            ]
+        }
+    ]
     result, _ = invoke(TEST_COMMENTS=json.dumps(comments), TEST_RUNS=json.dumps(runs))
     assert result.returncode == 0
 
@@ -186,7 +313,13 @@ def test_run_origin_is_rejected(tools):
 
 def test_unrelated_owner_comment_and_other_branch_run_do_not_block(tools):
     comments = [[comment(10, "example"), comment(11, "example", body="/azure help")]]
-    runs = [{"workflow_runs": [{"id": 51, "status": "queued", "head_branch": "other"}]}]
+    runs = [
+        {
+            "workflow_runs": [
+                {"id": 51, "status": "queued", "head_branch": "other", "event": "workflow_dispatch"}
+            ]
+        }
+    ]
     result, _ = invoke(TEST_COMMENTS=json.dumps(comments), TEST_RUNS=json.dumps(runs))
     assert result.returncode == 0
 
@@ -230,7 +363,7 @@ if tier_b_site_wait_progress import ready snapshot; then exit 90; fi
 tier_b_site_continue "$CP_RUN_ID" abcdef0-1
 """
     generated = subprocess.run(  # noqa: S603
-        ["bash", "-c", source, "bash", str(MARKER)],  # noqa: S607
+        ["bash", "-c", source, "bash", str(Path(os.environ["TEST_DISPATCH_DIR"]) / "marker")],  # noqa: S607
         cwd=ROOT,
         text=True,
         capture_output=True,
@@ -242,16 +375,10 @@ tier_b_site_continue "$CP_RUN_ID" abcdef0-1
 
 
 def test_midnight_reports_known_step_from_result(tools):
-    result_file = ROOT / "result.md"
-    assert not result_file.exists()
-    try:
-        result_file.write_text(
-            "| configure SQL Server | In progress | ongoing |\n", encoding="utf-8"
-        )
-        result, _ = invoke(TEST_NOW="2026-12-12T22:00:00Z")
-        assert "Step: configure SQL Server." in result.stderr
-    finally:
-        result_file.unlink(missing_ok=True)
+    result_file = Path(os.environ["TEST_DISPATCH_DIR"]) / "result.md"
+    result_file.write_text("| configure SQL Server | In progress | ongoing |\n", encoding="utf-8")
+    result, _ = invoke(TEST_NOW="2026-12-12T22:00:00Z")
+    assert "Step: configure SQL Server." in result.stderr
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -164,8 +165,7 @@ try:
         ):
             fail("An owner comment with the same command prevents continuation.")
 
-    active = {"queued", "in_progress", "waiting", "pending", "requested"}
-    known = active | {"completed"}
+    active = {"queued", "in_progress", "waiting"}
     current = os.environ.get("GITHUB_RUN_ID", "")
     for page in pages(f"repos/{repo}/actions/workflows/azure-ops.yml/runs?per_page=100"):
         if not isinstance(page, dict) or not isinstance(page.get("workflow_runs"), list):
@@ -174,13 +174,37 @@ try:
             if not isinstance(run, dict) or not isinstance(run.get("id"), int):
                 raise ValueError("Invalid workflow run")
             status = run.get("status")
-            if status not in known:
-                raise ValueError("Unknown workflow status")
+            event = run.get("event")
+            if not isinstance(status, str) or not isinstance(event, str):
+                raise ValueError("Invalid workflow run")
             run_branch = run.get("head_branch")
             if not isinstance(run_branch, str) or not run_branch:
                 raise ValueError("Invalid workflow branch")
-            if status in active and run_branch == branch and str(run["id"]) != current:
+            if (status not in active | {"pending", "requested"} or
+                event not in {"workflow_dispatch", "issue_comment"} or
+                run_branch != branch or str(run["id"]) == current):
+                continue
+            if event == "workflow_dispatch":
                 fail("An Azure operations run is already queued or running.")
+            for attempt in range(4):
+                jobs = []
+                for jobs_page in pages(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"):
+                    if not isinstance(jobs_page, dict) or not isinstance(jobs_page.get("jobs"), list):
+                        raise ValueError("Invalid workflow jobs")
+                    jobs.extend(jobs_page["jobs"])
+                if any(not isinstance(job, dict) or not isinstance(job.get("name"), str)
+                       for job in jobs):
+                    raise ValueError("Invalid workflow job")
+                run_jobs = [job for job in jobs if job["name"] == "run"]
+                if run_jobs:
+                    if any(not isinstance(job.get("status"), str) for job in run_jobs):
+                        raise ValueError("Invalid workflow job status")
+                    if any(job["status"] in active for job in run_jobs):
+                        fail("An Azure operations run is already queued or running.")
+                    break
+                if attempt == 3:
+                    fail("An Azure operations run has unknown job status.")
+                time.sleep(10)
 
     check_midnight(count, maximum, command)
     dispatch = subprocess.run(
