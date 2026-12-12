@@ -10,9 +10,13 @@ run_step() {
   shift 2
   remaining="$(cp_remaining)"
   (( remaining < limit )) || remaining="$limit"
+  local -a step_env=()
+  if [ "$step" = site-up ]; then
+    step_env+=("CP_SITE_UP_BUDGET_SECONDS=$remaining")
+  fi
   cp_section "$step"
   if (( remaining > 0 )); then
-    timeout --kill-after=1 "$remaining" bash "$CP_COMMAND_DIR/$step.sh" "$@" &
+    env "${step_env[@]}" timeout --kill-after=1 "$remaining" bash "$CP_COMMAND_DIR/$step.sh" "$@" &
     child=$!
     wait "$child" || result=1
     child=""
