@@ -111,10 +111,11 @@ progress-based and consider an operation stalled after 1200 seconds without
 progress. `CP_STALL_SECONDS` overrides this limit. The SQL gallery image import
 tracks increasing progress percentage or downloaded size and considers it
 stalled after 1800 seconds without progress; `CP_IMAGE_STALL_SECONDS` overrides
-that limit. Recognised transient failures of safe, read-only Azure CLI
-operations in `tier-b-up`, `tier-b-site-up` and `tier-b-status` are retried up
-to three times, for at most four attempts, within the command and wait
-deadlines. Azure changes are not replayed by this retry policy.
+that limit. Recognised transient failures of safe Azure CLI reads and idempotent
+writes in `tier-b-up`, `tier-b-site-up` and `tier-b-status` are retried up to
+three times, for at most four attempts, with pauses of 30, 60 and 120 seconds,
+within the command and wait deadlines. Non-idempotent Azure changes are not
+replayed.
 
 **Site warning:** Starting `tier-b-site-up` near the 00:00 UTC nightly stop
 risks interruption if the host stops before the site is ready. Allow enough time
@@ -123,14 +124,14 @@ and check the host state before continuing.
 **Continuation warning:** At a resumable deadline, `tier-b-up` and
 `tier-b-site-up` print a continuation command and, when
 `CP_CONTINUATION_MARKER` is set and the operation is eligible, write it to a
-marker file for the workflow dispatcher. Automatic continuation requires the
-target Azure operations workflow, including its `workflow_dispatch` inputs and
-dispatcher step, to be applied. That update is still pending, so the current workflow does not
-automatically continue Tier B runs. Until it is applied, check the operation
-state and run the printed command manually. When enabled, the dispatcher allows
-at most four continuations and will not dispatch if another Azure operations
-run on the default branch is active, the owner has posted the same command after
-the originating comment, or the next 120-minute run could reach midnight UTC.
+marker file for the workflow dispatcher. The Azure operations workflow
+automatically dispatches eligible continuation markers. The dispatcher allows
+at most four continuations and will not dispatch if another Azure
+operations run on the default branch is active, the owner has posted the same
+command after the originating comment, or the next 120-minute run could reach
+midnight UTC. If the continuation limit or nightly stop prevents dispatch,
+check the operation state and run the printed command manually only when enough
+time remains before the stop.
 
 Tier B selects `./azure-local-test` in the signed platform artefact. This
 layout combines the Azure Local configuration with the test namespace and

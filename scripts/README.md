@@ -60,20 +60,20 @@ command prints a continuation and, when `CP_CONTINUATION_MARKER` is set and
 the operation is eligible, writes its command to that marker file.
 
 `tier-b-up`, `tier-b-site-up` and `tier-b-status` retry recognised transient
-failures of safe, read-only Azure CLI operations up to three times, for at most
-four attempts, with pauses of 30, 60 and 120 seconds. Retries remain within the
-command and wait deadlines; operations that change Azure are not replayed by
-this retry policy.
+failures of safe Azure CLI reads and idempotent writes up to three times, for at
+most four attempts, with pauses of 30, 60 and 120 seconds. Retries remain within
+the command and wait deadlines; non-idempotent Azure changes are not replayed.
 
-The continuation marker is consumed by `scripts/azure-ops-dispatch.sh` only when
-the Azure operations workflow has the required `workflow_dispatch` inputs and
-dispatcher step. That workflow update is still pending, so automatic continuations
-are not active in the current workflow. Until the target workflow is applied, use
-the printed continuation command manually after checking the operation state.
-When enabled, the dispatcher permits at most four continuations, refuses a
+The Azure operations workflow automatically dispatches eligible continuation
+markers. The dispatcher permits at most four continuations, refuses a
 continuation if another Azure operations run on the default branch is active or
 the owner has posted the same command after the originating comment, and will
-not dispatch a run that could reach midnight UTC.
+not dispatch a run that could reach midnight UTC. If the continuation limit or
+nightly stop prevents dispatch, check the operation state and run the printed
+continuation command manually only when enough time remains before the stop.
+Workflow concurrency serialises runs, and resumption does not restart a
+completed step, so the remaining race in the duplicate-command check is
+acceptable.
 
 Starting `tier-b-site-up` near the 00:00 UTC nightly stop risks interruption:
 the host may stop before the site is ready. Allow enough time and check the

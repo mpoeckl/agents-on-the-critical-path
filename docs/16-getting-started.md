@@ -81,8 +81,10 @@ The bootstrap wait treats 1200 seconds without progress as stalled; the site
 stack, cluster, SQL VM and Flux waits use the same default. Set
 `CP_STALL_SECONDS` to override it. The SQL gallery image import wait uses
 `CP_IMAGE_STALL_SECONDS`, default 1800 seconds without progress. The host,
-site-up and status commands retry recognised transient failures of safe,
-read-only Azure CLI operations up to three times, for at most four attempts.
+site-up and status commands retry recognised transient failures of safe Azure
+CLI reads and idempotent writes up to three times, for at most four attempts,
+with pauses of 30, 60 and 120 seconds, within the command and wait deadlines.
+Non-idempotent Azure changes are not replayed.
 
 **Warning:** A new `/azure tier-b-up` run that may cross the 00:00 UTC nightly
 stop is refused unless `--force` is supplied. This option only bypasses the
@@ -93,14 +95,13 @@ interruption if the host stops before the site is ready.
 The site command can reach its 110-minute deadline before finishing. At a
 resumable deadline, it prints a continuation command and, when
 `CP_CONTINUATION_MARKER` is set and the operation is eligible, writes it to a
-marker file. Automatic continuation depends on the target Azure operations
-workflow being applied with its dispatch inputs and dispatcher step. That
-workflow update is still pending, so the current workflow does not automatically
-continue Tier B commands. Until it is applied, check `/azure tier-b-status <run>`
-and run the printed command manually. When enabled, the dispatcher permits at
-most four continuations and refuses one if another operations run on the default
-branch is active, the owner has posted the same command after the originating
-comment, or the next 120-minute run could reach midnight UTC.
+marker file. The Azure operations workflow automatically dispatches eligible
+continuation markers. The dispatcher permits at most four continuations and
+refuses one if another operations run on the default branch is active, the owner
+has posted the same command after the originating comment, or the next
+120-minute run could reach midnight UTC. If the continuation limit or nightly
+stop prevents dispatch, check `/azure tier-b-status <run>` and run the printed
+command manually only when enough time remains before the stop.
 
 ## 16.4 Verify
 
