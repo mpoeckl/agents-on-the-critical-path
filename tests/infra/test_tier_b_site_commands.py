@@ -366,6 +366,9 @@ elif args[:2] == ["k8s-extension", "extension-types"]:
     output([{"version": "0.2.15"}])
 elif args[:3] == ["connectedmachine", "extension", "image"]:
     output([{"version": "1.1.3518.465"}])
+elif args[:3] == ["connectedmachine", "extension", "show"]:
+    print("ResourceNotFound", file=sys.stderr)
+    raise SystemExit(3)
 elif args[:2] == ["connectedk8s", "proxy"]:
     Path(option("--file")).write_text("apiVersion: v1\\n")
     while True:
@@ -4048,6 +4051,55 @@ def _wait_clock_hook(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     return hook
+
+
+@pytest.mark.parametrize("states", [["Creating", "Succeeded"], []])
+def test_site_stack_waits_for_existing_sql_extension(tmp_path: Path, states: list[str]) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+if args[:3] == ["connectedmachine", "extension", "show"]:
+    path = Path(os.environ["STATES"])
+    states = json.loads(path.read_text())
+    if not states:
+        print("ResourceNotFound", file=sys.stderr)
+        raise SystemExit(3)
+    print(states.pop(0))
+    path.write_text(json.dumps(states))
+elif args[:3] == ["stack", "group", "create"]:
+    pass
+else:
+    raise SystemExit(1)
+""",
+    )
+    states_file = tmp_path / "states.json"
+    states_file.write_text(json.dumps(states), encoding="utf-8")
+    env["STATES"] = str(states_file)
+    env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; "
+        "RG_SITE=rg-test; TIER_B_SITE_STACK=site; CP_DEADLINE=$((SECONDS + 1800)); "
+        "cp_stack_up() { az stack group create; }; cp_wait() { return 0; }; "
+        "tier_b_site_stack_succeeded() { return 0; }; "
+        "tier_b_site_apply_stack abcdef0-1 . params"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 1
+    assert sum(call[:3] == ["connectedmachine", "extension", "show"] for call in calls) == (
+        2 if states else 1
+    )
+    assert ("SQL Server extension provisioning state: Creating" in result.stdout) == bool(states)
+    assert "settings" not in result.stdout + result.stderr
 
 
 def _make_platform_flux_pending(env: dict[str, str]) -> None:

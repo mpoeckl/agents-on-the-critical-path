@@ -1241,6 +1241,38 @@ tier_b_site_continue() {
   TIER_B_SITE_CONTINUATION=true
 }
 
+tier_b_site_sql_extension_state() {
+  local state
+  if state="$(az connectedmachine extension show --machine-name "$TIER_B_SITE_SQL_VM_NAME" \
+    --name WindowsAgent.SqlServer --resource-group "$RG_SITE" \
+    --query provisioningState -o tsv --only-show-errors 2>&1)"; then
+    [[ "$state" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || state=unknown
+    printf '%s\n' "$state"
+  elif [[ "$state" =~ (ResourceNotFound|ResourceNotFoundError|ExtensionNotFound|could\ not\ be\ found) ]]; then
+    echo not-found
+  else
+    echo "Could not read the SQL Server extension state." >&2
+    return 1
+  fi
+}
+
+tier_b_site_wait_sql_extension() {
+  local state stop=$((SECONDS + 1200)) remaining delay
+  while true; do
+    state="$(tier_b_site_sql_extension_state)" || return 1
+    case "$state" in
+      not-found|Succeeded|Failed|Canceled) return 0 ;;
+    esac
+    printf 'SQL Server extension provisioning state: %s\n' "$state"
+    remaining="$(cp_remaining)"
+    (( remaining > 1 && SECONDS < stop )) || return 0
+    delay=$((stop - SECONDS))
+    (( delay <= remaining )) || delay="$remaining"
+    (( delay <= 60 )) || delay=60
+    cp_sleep "$delay"
+  done
+}
+
 tier_b_site_wait_stack() {
   local version="$1" remaining
   remaining="$(cp_remaining)"
@@ -1265,6 +1297,12 @@ tier_b_site_wait_stack() {
 tier_b_site_apply_stack() {
   local version="$1" root="$2" parameters="$3" remaining
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
+  tier_b_site_wait_sql_extension || return 1
+  remaining="$(cp_remaining)"
+  if (( remaining <= 1 )); then
+    tier_b_site_continue "$CP_RUN_ID" "$version"
+    return 0
+  fi
   CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
     "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
   remaining="$(cp_remaining)"
