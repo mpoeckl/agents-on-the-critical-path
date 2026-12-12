@@ -3071,6 +3071,9 @@ with Path(os.environ["AZ_LOG"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
 if args[:3] == ["stack", "group", "create"]:
     pass
+elif args[:3] == ["connectedmachine", "extension", "show"]:
+    print("ResourceNotFound", file=sys.stderr)
+    raise SystemExit(3)
 elif args[:3] == ["stack", "group", "show"]:
     query = args[args.index("--query") + 1]
     if query == "tags.generation":
@@ -3088,6 +3091,7 @@ else:
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         f"CP_RUN_ID={RUN}; TIER_B_SITE_STACK=cp-tierb-site-{RUN}; RG_SITE=rg-test; "
+        "TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; "
         "CP_WAIT_INTERVAL=1; CP_DEADLINE=$((SECONDS + 30)); "
         "tier_b_site_apply_stack abcdef0-1 . /tmp/parameters.json"
     )
