@@ -149,6 +149,7 @@ def test_tier_a_run_orders_steps_and_always_removes_run(
             f"""#!/usr/bin/env bash
 echo "{step}:$1" >> "$STATE/order"
 echo "${{CP_SITE_REMOVE_ON_FAILURE:-unset}}" > "$STATE/{step}.cleanup"
+echo "${{CP_SITE_UP_BUDGET_SECONDS:-unset}}" > "$STATE/{step}.budget"
 echo "result $1 11111111-2222-3333-4444-555555555555"
 [ "${{FAIL_STEP:-}}" != "{step}" ]
 """
@@ -166,6 +167,9 @@ echo "result $1 11111111-2222-3333-4444-555555555555"
     for step in set(expected):
         assert (state / f"{step}.cleanup").read_text().strip() == (
             "false" if step == "site-up" else "unset"
+        )
+        assert (state / f"{step}.budget").read_text().strip() == (
+            "4200" if step == "site-up" else "unset"
         )
     runs = {line.split(":")[1] for line in (state / "order").read_text().splitlines()}
     assert len(runs) == 1
@@ -207,6 +211,33 @@ echo "deadline:$CP_DEADLINE"
     assert int(limits["site-up"]) == 4200
     assert int(limits["tier-a-test"]) == test_limit
     assert int(limits["site-down"]) - test_limit >= 1500
+
+
+def test_tier_a_run_passes_effective_site_up_limit(
+    commands: tuple[dict[str, str], Path],
+) -> None:
+    env, state = commands
+    (Path(env["CP_COMMAND_DIR"]) / "site-up.sh").write_text(
+        'echo "$CP_SITE_UP_BUDGET_SECONDS" > "$STATE/effective-budget"\n'
+    )
+    script = (COMMANDS / "tier-a-run.sh").read_text()
+    run_step = script.split("run_step() {", 1)[1].split("\nfinish()", 1)[0]
+    harness = f"""
+source "{COMMANDS / "lib.sh"}"
+run_step() {{{run_step}
+cp_remaining() {{ echo 42; }}
+declare -A results minutes
+run_step site-up 4200 run version
+"""
+    subprocess.run(  # noqa: S603
+        ["/bin/bash", "-c", harness],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert (state / "effective-budget").read_text().strip() == "42"
 
 
 def test_tier_a_run_preserves_sanitised_output_after_step_timeout(
