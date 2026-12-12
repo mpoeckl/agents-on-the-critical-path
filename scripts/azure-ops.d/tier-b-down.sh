@@ -72,46 +72,6 @@ tier_b_remove_localbox_roles() {
   [ "$failed" -eq 0 ]
 }
 
-tier_b_resource_absent_id() {
-  local id="$1" resources
-  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
-  ! jq -e --arg id "${id,,}" '.[] | select((.id | ascii_downcase) == $id)' \
-    <<<"$resources" >/dev/null
-}
-
-tier_b_remove_resource() {
-  local type="$1" name="$2" id="$3" remaining wait_for response status code
-  remaining="$(cp_remaining)"
-  (( remaining > 0 )) || {
-    printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
-    return 1
-  }
-  wait_for="${TIER_B_DELETE_WAIT_SECONDS:-300}"
-  (( wait_for <= remaining )) || wait_for="$remaining"
-  if response="$(timeout "$wait_for" az resource delete --ids "$id" --only-show-errors 2>&1)"; then
-    :
-  else
-    status=$?
-    if [ "$status" -eq 124 ]; then
-      printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
-      return 1
-    fi
-    code="$(grep -Eo '\([A-Za-z0-9]+\)' <<<"$response" | head -n 1 || true)"
-    if [ -n "$code" ]; then
-      printf 'Could not remove resource: %s %s [%s]\n' "$type" "$name" "${code:1:${#code}-2}"
-    else
-      printf 'Could not remove resource: %s %s\n' "$type" "$name"
-    fi
-    return 1
-  fi
-  if cp_wait "resource deletion" "$wait_for" tier_b_resource_absent_id "$id"; then
-    printf 'Removed resource: %s %s\n' "$type" "$name"
-    return 0
-  fi
-  printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
-  return 1
-}
-
 tier_b_secret_remove() {
   tier_b_disable_admin_secret "$1"
 }
