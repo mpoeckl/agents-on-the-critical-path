@@ -1373,6 +1373,69 @@ def test_site_up_orders_suspended_platform_and_resumed_release_updates(
         assert f"| {phase} |" in result.stdout
 
 
+@pytest.mark.parametrize("budgeted", [True, False])
+def test_site_up_wait_budget_and_failure_report(
+    fake_az: tuple[dict[str, str], Path], tmp_path: Path, budgeted: bool
+) -> None:
+    env, log = fake_az
+    env["AZ_FLUX_CONFIGURATIONS"] = json.dumps(
+        [
+            {"name": "platform", "complianceState": "Compliant"},
+            {
+                "name": "release-decision-service",
+                "complianceState": "Non-Compliant" if budgeted else "Compliant",
+            },
+        ]
+    )
+    env["CP_SITE_REMOVE_ON_FAILURE"] = "false"
+    env.pop("CP_SITE_UP_BUDGET_SECONDS", None)
+    if budgeted:
+        env["CP_SITE_UP_BUDGET_SECONDS"] = "1000"
+    release_stub = tmp_path / "release-summary.sh"
+    release_stub.write_text(
+        """cp_release_summary() {
+  printf '%s\\n' '{"platformRepository":"oci://registry/releases/platform","releaseRepository":"oci://registry/releases/local-zone","platformArtefact":{"tag":"v1"},"releaseArtefact":{"tag":"v1"},"platformPublicKey":"platform-key","releasePublicKey":"release-key"}'
+}
+""",
+        encoding="utf-8",
+    )
+    env["BASH_ENV"] = str(release_stub)
+    script = tmp_path / "site-up.sh"
+    script.write_text(UP.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "_site.sh").write_text(
+        f"""source "{ROOT / "scripts/azure-ops.d/_site.sh"}"
+eval "$(declare -f cp_wait | sed '1s/cp_wait/cp_wait_original/')"
+cp_wait() {{ echo "wait-limit:$2" >> "$AZ_LOG"; cp_wait_original "$@"; }}
+eval "$(declare -f site_stack_up | sed '1s/site_stack_up/site_stack_up_original/')"
+site_stack_up() {{
+  site_stack_up_original "$@" || return
+  if [ "${{4:-}}" = false ] && [ -n "${{CP_SITE_UP_BUDGET_SECONDS:-}}" ]; then
+    SECONDS=$((SITE_UP_STARTED + CP_SITE_UP_BUDGET_SECONDS - 301))
+  fi
+}}
+""",
+        encoding="utf-8",
+    )
+
+    result = run_command(script, env, RUN, "abcdef0-1")
+    lines = log.read_text(encoding="utf-8").splitlines()
+    limits = [
+        int(line.removeprefix("wait-limit:")) for line in lines if line.startswith("wait-limit:")
+    ]
+    assert len(limits) == 3
+    if budgeted:
+        assert result.returncode == 1
+        assert limits[-1] <= 1
+        assert "Failed phase: wait for Flux compliance" in result.stdout
+        assert "Flux release-decision-service: Non-Compliant" in result.stdout
+        assert "Site stack state:" in result.stdout
+        assert not any(line.startswith("stack group delete") for line in lines)
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert limits[:2] == [1800, 1500]
+        assert 2390 <= limits[-1] <= 2400
+
+
 def test_site_up_does_not_resume_releases_when_platform_wait_fails(
     fake_az: tuple[dict[str, str], Path], tmp_path: Path
 ) -> None:

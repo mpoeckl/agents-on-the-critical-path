@@ -2,7 +2,22 @@
 # Usage: /azure site-up <run> [<release version>] [<profile>]
 # Creates the cloud site for a Tier A run.
 set -euo pipefail
+SITE_UP_STARTED="$SECONDS"
 source "$(dirname "${BASH_SOURCE[0]}")/_site.sh"
+
+site_wait() {
+  local description="$1" limit="$2" remaining
+  shift 2
+  if [ -n "${CP_SITE_UP_BUDGET_SECONDS:-}" ]; then
+    remaining=$((SITE_UP_STARTED + 10#$CP_SITE_UP_BUDGET_SECONDS - SECONDS - 300))
+    if (( remaining <= 0 )); then
+      echo "No time remains to $SITE_PHASE."
+      return 1
+    fi
+    (( remaining >= limit )) || limit="$remaining"
+  fi
+  cp_wait "$description" "$limit" "$@"
+}
 
 site_write_run_secret() (
   umask 077
@@ -78,6 +93,11 @@ site_check_run_secret_expiry() {
 }
 
 main() {
+  if [ -n "${CP_SITE_UP_BUDGET_SECONDS:-}" ] &&
+    [[ ! "$CP_SITE_UP_BUDGET_SECONDS" =~ ^[0-9]{1,6}$ ]]; then
+    echo "Invalid site-up time budget; expected seconds."
+    return 1
+  fi
   [ "$#" -ge 1 ] && [ "$#" -le 3 ] || {
     echo "Usage: /azure site-up <run> [<release version>] [<profile>]"
     return 1
@@ -191,7 +211,7 @@ main() {
 
   SITE_PHASE="wait for Azure Arc connection"
   started="$SECONDS"
-  cp_wait "Azure Arc cluster connection" 1800 site_cluster_connected || return 1
+  site_wait "Azure Arc cluster connection" 1800 site_cluster_connected || return 1
   duration=$((SECONDS - started))
   rows+="Arc connection"$'\t'"Connected"$'\t'"${duration}s"$'\n'
 
@@ -218,7 +238,7 @@ main() {
     started="$SECONDS"
     SITE_FLUX_VERIFICATION_FAILED=false
     SITE_VERIFICATION_SINCE=""
-    cp_wait "Flux platform configuration to become Compliant" 1500 \
+    site_wait "Flux platform configuration to become Compliant" 1500 \
       site_flux_platform_settled || return 1
     if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then
       echo "A Flux source kept failing signature verification, so the wait ended early."
@@ -241,7 +261,7 @@ main() {
     SITE_FLUX_VERIFICATION_FAILED=false
     # shellcheck disable=SC2034
     SITE_VERIFICATION_SINCE=""
-    cp_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled || return 1
+    site_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled || return 1
     if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then
       echo "A Flux source kept failing signature verification, so the wait ended early."
       return 1

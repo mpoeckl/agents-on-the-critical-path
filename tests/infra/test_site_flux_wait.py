@@ -246,10 +246,40 @@ printf '%s\\n' "$((CP_DEADLINE - SECONDS))"
 def test_site_up_fails_when_the_wait_ended_on_a_verification_error() -> None:
     source = (COMMANDS / "site-up.sh").read_text(encoding="utf-8")
     assert "cp_deadline 80" in source
-    assert 'cp_wait "Flux platform configuration to become Compliant" 1500' in source
+    assert 'site_wait "Flux platform configuration to become Compliant" 1500' in source
     assert "release_timeout=$((2400 - duration))" in source
     assert "(( release_timeout >= 900 )) || release_timeout=900" in source
     assert (
-        'cp_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled'
+        'site_wait "Flux configurations to become Compliant" "$release_timeout" site_flux_settled'
     ) in source
     assert 'if [ "$SITE_FLUX_VERIFICATION_FAILED" = true ]; then' in source
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "wait for Azure Arc connection",
+        "wait for Flux platform compliance",
+        "wait for Flux compliance",
+    ],
+)
+def test_site_wait_fails_immediately_when_reporting_reserve_is_exhausted(phase: str) -> None:
+    source = (COMMANDS / "site-up.sh").read_text(encoding="utf-8")
+    site_wait = source.split("site_wait() {", 1)[1].split("\nsite_write_run_secret()", 1)[0]
+    script = f"""
+site_wait() {{{site_wait}
+cp_wait() {{ echo unexpected-poll; }}
+SITE_UP_STARTED=$SECONDS
+CP_SITE_UP_BUDGET_SECONDS=300
+SITE_PHASE="$1"
+site_wait description 1800 true
+"""
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", phase],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert phase in result.stdout
+    assert "unexpected-poll" not in result.stdout
