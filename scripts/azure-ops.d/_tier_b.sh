@@ -3,6 +3,64 @@
 # shellcheck shell=bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+tier_b_resource_absent_id() {
+  local id="$1" resources present
+  if [ "$#" -gt 1 ]; then
+    resources="$(timeout "$2" az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  else
+    resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  fi
+  present="$(jq -er --arg id "${id,,}" '
+    if type == "array" then any(.[]; (.id // "" | ascii_downcase) == $id)
+    else error("Invalid resource list") end | tostring
+  ' <<<"$resources")" || return 1
+  [ "$present" = false ]
+}
+
+tier_b_delete_resource() {
+  local type="$1" name="$2" id="$3" wait_for="$4" not_found="${5:-false}" response status code
+  if response="$(timeout "$wait_for" az resource delete --ids "$id" --only-show-errors 3>&1 1>/dev/null 2>&3)"; then
+    return 0
+  else
+    status=$?
+  fi
+  if [ "$status" -eq 124 ]; then
+    printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
+    return 1
+  fi
+  code="$(grep -E '^ERROR: \([A-Za-z0-9]+\)' <<<"$response" | head -n 1 |
+    grep -Eo '\([A-Za-z0-9]+\)' || true)"
+  [ -n "$code" ] || code="$(grep -Eo '\([A-Za-z0-9]+\)' <<<"$response" | head -n 1 || true)"
+  code="${code:1:${#code}-2}"
+  if [ "$not_found" = true ] && [ "$code" = ResourceNotFound ]; then
+    return 0
+  fi
+  if [ -n "$code" ]; then
+    printf 'Could not remove resource: %s %s [%s]\n' "$type" "$name" "$code"
+  else
+    printf 'Could not remove resource: %s %s\n' "$type" "$name"
+  fi
+  return 1
+}
+
+tier_b_remove_resource() {
+  local type="$1" name="$2" id="$3" remaining wait_for
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || {
+    printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
+    return 1
+  }
+  wait_for="${TIER_B_DELETE_WAIT_SECONDS:-300}"
+  (( wait_for <= remaining )) || wait_for="$remaining"
+  tier_b_delete_resource "$type" "$name" "$id" "$wait_for" || return 1
+  if cp_wait "resource deletion" "$wait_for" tier_b_resource_absent_id "$id"; then
+    printf 'Removed resource: %s %s\n' "$type" "$name"
+    return 0
+  fi
+  printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
+  return 1
+}
+
 # shellcheck disable=SC2034
 TIER_B_STACK=""
 # shellcheck disable=SC2034
