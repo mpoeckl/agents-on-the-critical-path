@@ -17,6 +17,54 @@ tier_b_site_sql_instances() {
   '
 }
 
+tier_b_site_remove_sql_instance() {
+  local type="$1" name="$2" id="$3" remaining wait_for started stop elapsed next_progress=60
+  local retried=false interval="${CP_WAIT_INTERVAL:-15}"
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || return 1
+  wait_for="${TIER_B_SQL_DELETE_WAIT_SECONDS:-600}"
+  (( wait_for <= remaining )) || wait_for="$remaining"
+  started="$SECONDS"
+  stop=$((started + wait_for))
+  tier_b_delete_resource "$type" "$name" "$id" "$wait_for" true || return 1
+  while true; do
+    remaining=$((stop - SECONDS))
+    if (( remaining > 0 )) && tier_b_resource_absent_id "$id" "$remaining"; then
+      printf 'Removed resource: %s %s\n' "$type" "$name"
+      return 0
+    fi
+    elapsed=$((SECONDS - started))
+    remaining=$((stop - SECONDS))
+    (( remaining > 0 )) || return 1
+    if [ "$retried" = false ] && (( elapsed * 2 >= wait_for )); then
+      retried=true
+      tier_b_delete_resource "$type" "$name" "$id" "$remaining" true || return 1
+      continue
+    fi
+    if (( elapsed >= next_progress )); then
+      printf 'Waiting for SQL Server instance removal (%ss elapsed).\n' "$elapsed"
+      next_progress=$((elapsed + 60))
+    fi
+    cp_keep_signed_in
+    remaining=$((stop - SECONDS))
+    (( remaining > 0 )) || return 1
+    if (( remaining < interval )); then
+      cp_sleep "$remaining"
+    else
+      cp_sleep "$interval"
+    fi
+  done
+}
+
+tier_b_site_remove_sql_instances() {
+  local instances="$1" type name id
+  while IFS=$'\t' read -r type name id; do
+    [ -n "$id" ] || continue
+    tier_b_site_remove_sql_instance "$type" "$name" "$id" || true
+    removed=1
+  done <<<"$instances"
+}
+
 main() {
   [ "$#" -eq 1 ] || {
     echo "Usage: /azure tier-b-site-down <run>"
@@ -33,7 +81,7 @@ main() {
   TIER_B_SITE_CLUSTER="$(tier_b_site_cluster_name "$CP_RUN_ID")"
   tier_b_load_platform || return 1
   local removed=0 state registry disk_name remaining resources leftovers extension_status
-  local sql_instances sql_leftovers type name id
+  local sql_instances sql_leftovers type name
   state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   if ! tier_b_site_stack_state_final "$state"; then
     remaining="$(cp_remaining)"
@@ -89,17 +137,7 @@ main() {
 
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   sql_instances="$(tier_b_site_sql_instances "$CP_RUN_ID" <<<"$resources")" || return 1
-  while IFS=$'\t' read -r type name id; do
-    [ -n "$id" ] || continue
-    remaining="$(cp_remaining)"
-    (( remaining > 0 )) || return 1
-    if ! timeout "$remaining" az resource delete --ids "$id" --only-show-errors >/dev/null 2>&1; then
-      printf 'Could not remove resource: %s %s\n' "$type" "$name"
-      return 1
-    fi
-    printf 'Removed resource: %s %s\n' "$type" "$name"
-    removed=1
-  done <<<"$sql_instances"
+  tier_b_site_remove_sql_instances "$sql_instances"
 
   registry="$(cp_stack_output cp-platform "$RG_PLATFORM" registryLoginServer |
     jq -er 'select(type == "string" and length > 0)')" || return 1
@@ -116,6 +154,9 @@ main() {
     jq -er 'select(type == "string" and length > 0)')" || return 1
   tier_b_disable_admin_secret "tierb-${CP_RUN_ID}-sql" || return 1
   resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+  sql_instances="$(tier_b_site_sql_instances "$CP_RUN_ID" <<<"$resources")" || return 1
+  tier_b_site_remove_sql_instances "$sql_instances"
+  resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   leftovers="$(jq -r --arg run "$CP_RUN_ID" '
     .[] | select((.tags // {}).layer == "tier-b-site" and (.tags // {}).run == $run)
     | select((.type | ascii_downcase) != "microsoft.azurestackhci/galleryimages")
@@ -123,7 +164,7 @@ main() {
   ' <<<"$resources")"
   sql_leftovers="$(tier_b_site_sql_instances "$CP_RUN_ID" <<<"$resources")" || return 1
   if [ -n "$leftovers" ] || [ -n "$sql_leftovers" ]; then
-    printf '%s\n' "$leftovers" "$sql_leftovers" | while IFS=$'\t' read -r type name _; do
+    printf '%s\n' "$leftovers" "$sql_leftovers" | cut -f1,2 | sort -u | while IFS=$'\t' read -r type name; do
       [ -n "$type" ] || continue
       printf 'Remaining Tier B site resource: %s %s\n' "$type" "$name"
     done

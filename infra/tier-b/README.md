@@ -282,7 +282,8 @@ through the proxy, the agent's workloads, pods, last terminations, probe
 messages and events with the masked script that a cloud site runs on its node,
 without log lines or configuration values.
 `/azure tier-b-site-down <run>` removes the site stack, the site's Arc SQL
-Server instances after its SQL Server VM, the SQL image import disk,
+Server instances after its SQL Server VM, waiting for each instance to disappear
+and checking again for late registrations, the SQL image import disk,
 run-specific registry token and temporary SQL administrator secret, while
 retaining the reusable SQL gallery image. `/azure tier-b-down <run>` also
 removes the site first when it is still present.

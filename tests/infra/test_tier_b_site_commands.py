@@ -654,7 +654,7 @@ def _site_down_environment(tmp_path: Path, resources: list[dict[str, object]]) -
         """#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
-if os.environ.get("DOWN_STATE") or os.environ.get("POLICY_EXTENSION"):
+if os.environ.get("AZ_LOG"):
    with open(os.environ["AZ_LOG"], "a") as log:
        log.write(json.dumps(args) + "\\n")
 if args[:3] == ["stack", "group", "show"]:
@@ -683,15 +683,46 @@ if args[:3] == ["stack", "group", "show"]:
         raise SystemExit(3)
 elif args[:2] == ["resource", "list"]:
     from pathlib import Path
-    print(Path(os.environ["SITE_RESOURCES_FILE"]).read_text())
+    path = Path(os.environ["SITE_RESOURCES_FILE"])
+    resources = json.loads(path.read_text())
+    state_path = os.environ.get("SQL_STATE")
+    if state_path:
+        state = json.loads(Path(state_path).read_text())
+        for resource_id in list(state):
+            state[resource_id]["polls"] += 1
+            entry = state[resource_id]
+            delay = int(os.environ.get("SQL_POLL_DELAY", "0"))
+            if delay >= 0 and entry["polls"] > delay and (
+                not os.environ.get("SQL_REQUIRE_RETRY") or entry["deletes"] >= 2
+            ):
+                resources = [r for r in resources if r["id"] != resource_id]
+        Path(state_path).write_text(json.dumps(state))
+        path.write_text(json.dumps(resources))
+    if os.environ.get("SQL_LIST_NOTICE"):
+        print("NOTICE: diagnostic text", file=sys.stderr)
+    print(json.dumps(resources))
 elif args[:2] == ["resource", "delete"]:
     from pathlib import Path
     if os.environ.get("SQL_DELETE_FAIL"):
+        print("ERROR: (Forbidden) private details", file=sys.stderr)
+        print("(ResourceNotFound) misleading standard output")
         raise SystemExit(1)
     resource_id = args[args.index("--ids") + 1]
     path = Path(os.environ["SITE_RESOURCES_FILE"])
     resources = json.loads(path.read_text())
-    path.write_text(json.dumps([r for r in resources if r["id"] != resource_id]))
+    if os.environ.get("SQL_NOT_FOUND"):
+        path.write_text(json.dumps([r for r in resources if r["id"] != resource_id]))
+        print("NOTICE: (NewVersion) diagnostic text", file=sys.stderr)
+        print("ERROR: (ResourceNotFound) private details", file=sys.stderr)
+        raise SystemExit(1)
+    if os.environ.get("SQL_STATE"):
+        state_path = Path(os.environ["SQL_STATE"])
+        state = json.loads(state_path.read_text())
+        entry = state.setdefault(resource_id, {"polls": 0, "deletes": 0})
+        entry["deletes"] += 1
+        state_path.write_text(json.dumps(state))
+    else:
+        path.write_text(json.dumps([r for r in resources if r["id"] != resource_id]))
 elif args[:2] == ["disk", "show"]:
     raise SystemExit(3)
 elif args[:2] == ["connectedk8s", "show"]:
@@ -704,6 +735,16 @@ elif args[:2] == ["k8s-extension", "list"]:
 elif args[:2] == ["k8s-extension", "delete"]:
     from pathlib import Path
     Path(os.environ["POLICY_EXTENSION"]).unlink()
+elif args[:3] == ["acr", "token", "show"] and os.environ.get("SQL_LATE_INSTANCE"):
+    from pathlib import Path
+    late_path = Path(os.environ["SQL_LATE_INSTANCE"])
+    if late_path.exists():
+        path = Path(os.environ["SITE_RESOURCES_FILE"])
+        resources = json.loads(path.read_text())
+        resources.append(json.loads(late_path.read_text()))
+        path.write_text(json.dumps(resources))
+        late_path.unlink()
+    raise SystemExit(3)
 elif args[:2] == ["aksarc", "show"] or args[:2] == ["acr", "token"]:
     raise SystemExit(3)
 elif args[0] == "rest":
@@ -722,6 +763,7 @@ else:
         "AZURE_RESOURCE_GROUP": "rg-test",
         "AZURE_LOCATION": "westeurope",
         "SITE_RESOURCES_FILE": str(resource_file),
+        "AZ_LOG": str(tmp_path / "az.jsonl"),
     }
 
 
@@ -3301,11 +3343,167 @@ def test_tier_b_site_down_removes_only_its_arc_sql_instances(
         assert (
             "Could not remove resource: Microsoft.AzureArcData/SqlServerInstances" in result.stdout
         )
+        assert "[Forbidden]" in result.stdout
+        assert "private details" not in result.stdout + result.stderr
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         remaining = json.loads(Path(env["SITE_RESOURCES_FILE"]).read_text())
         assert remaining == resources[4:]
         assert "Tier B site resources removed" in result.stdout
+
+
+def _site_sql_instance(suffix: str = "") -> dict[str, object]:
+    name = f"sql-tb{RUN[1:]}{suffix}"
+    return {
+        "type": "Microsoft.AzureArcData/SqlServerInstances",
+        "name": name,
+        "id": f"/subscriptions/sub/resourceGroups/rg-test/providers/"
+        f"Microsoft.AzureArcData/SqlServerInstances/{name}",
+        "tags": {},
+    }
+
+
+@pytest.mark.parametrize(
+    ("delay", "require_retry", "suffixes"),
+    [
+        (1, False, [""]),
+        (3, False, ["_MSAS17_MSSQLSERVER", "_SSIS_2025"]),
+        (1, True, ["_SSIS_2025"]),
+    ],
+)
+def test_tier_b_site_down_waits_for_sql_instances(
+    tmp_path: Path, delay: int, require_retry: bool, suffixes: list[str]
+) -> None:
+    resources = [_site_sql_instance(suffix) for suffix in suffixes]
+    env = _site_down_environment(tmp_path, resources)
+    state = tmp_path / "sql-state.json"
+    state.write_text("{}")
+    clock = tmp_path / "clock.sh"
+    clock.write_text("unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + $1)); }\n")
+    env.update(
+        BASH_ENV=str(clock),
+        SQL_STATE=str(state),
+        SQL_POLL_DELAY=str(delay),
+        TIER_B_SQL_DELETE_WAIT_SECONDS="16",
+        CP_WAIT_INTERVAL="2",
+        SQL_LIST_NOTICE="1",
+    )
+    if require_retry:
+        env["SQL_REQUIRE_RETRY"] = "1"
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    counts = json.loads(state.read_text())
+    for resource in resources:
+        assert result.stdout.count(f"Removed resource: {resource['type']} {resource['name']}") == 1
+        assert counts[resource["id"]]["deletes"] == (2 if require_retry else 1)
+
+
+def test_tier_b_site_down_reports_sql_instance_remaining_at_deadline(tmp_path: Path) -> None:
+    resource = _site_sql_instance("_SSIS_2025")
+    env = _site_down_environment(tmp_path, [resource])
+    state = tmp_path / "sql-state.json"
+    state.write_text("{}")
+    clock = tmp_path / "clock.sh"
+    clock.write_text("unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + $1)); }\n")
+    env.update(
+        BASH_ENV=str(clock),
+        SQL_STATE=str(state),
+        SQL_POLL_DELAY="-1",
+        TIER_B_SQL_DELETE_WAIT_SECONDS="8",
+        CP_WAIT_INTERVAL="2",
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode != 0
+    assert f"Remaining Tier B site resource: {resource['type']} {resource['name']}" in result.stdout
+    assert "Tier B site cleanup is incomplete." in result.stdout
+    assert json.loads(state.read_text())[resource["id"]]["deletes"] == 4
+
+
+def test_tier_b_site_down_reports_wait_progress(tmp_path: Path) -> None:
+    resource = _site_sql_instance()
+    env = _site_down_environment(tmp_path, [resource])
+    state = tmp_path / "sql-state.json"
+    state.write_text("{}")
+    clock = tmp_path / "clock.sh"
+    clock.write_text("unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + $1)); }\n")
+    env.update(
+        BASH_ENV=str(clock),
+        SQL_STATE=str(state),
+        SQL_POLL_DELAY="1",
+        SQL_REQUIRE_RETRY="1",
+        TIER_B_SQL_DELETE_WAIT_SECONDS="150",
+        CP_WAIT_INTERVAL="15",
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("Waiting for SQL Server instance removal (60s elapsed).") == 1
+    assert json.loads(state.read_text())[resource["id"]]["deletes"] == 2
+
+
+def test_tier_b_site_down_removes_late_sql_instance(tmp_path: Path) -> None:
+    resource = _site_sql_instance("_SSIS_2025")
+    env = _site_down_environment(tmp_path, [])
+    late = tmp_path / "late.json"
+    late.write_text(json.dumps(resource))
+    state = tmp_path / "sql-state.json"
+    state.write_text("{}")
+    clock = tmp_path / "clock.sh"
+    clock.write_text("unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + $1)); }\n")
+    env.update(
+        BASH_ENV=str(clock),
+        SQL_LATE_INSTANCE=str(late),
+        SQL_STATE=str(state),
+        SQL_POLL_DELAY="1",
+        TIER_B_SQL_DELETE_WAIT_SECONDS="8",
+        CP_WAIT_INTERVAL="2",
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Removed resource: {resource['type']} {resource['name']}" in result.stdout
+    assert json.loads(state.read_text())[resource["id"]]["polls"] >= 2
+
+
+def test_tier_b_site_down_accepts_sql_resource_not_found(tmp_path: Path) -> None:
+    resource = _site_sql_instance()
+    env = _site_down_environment(tmp_path, [resource]) | {"SQL_NOT_FOUND": "1"}
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-down.sh"), RUN],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Removed resource: {resource['type']} {resource['name']}" in result.stdout
+    assert "private details" not in result.stdout + result.stderr
 
 
 def test_tier_b_site_down_removes_external_policy_before_redeployment(tmp_path: Path) -> None:
