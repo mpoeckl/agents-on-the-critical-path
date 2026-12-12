@@ -40,6 +40,24 @@ tier_b_stack_name() {
   printf 'cp-tierb-%s\n' "$1"
 }
 
+tier_b_host_stack_state() {
+  local error status
+  {
+    if error="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
+      --query provisioningState -o tsv --only-show-errors 2>&1 1>&3)"; then
+      :
+    else
+      status=$?
+      if grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$error"; then
+        echo not-found
+      else
+        echo "Unable to read Tier B stack state." >&2
+        return "$status"
+      fi
+    fi
+  } 3>&1
+}
+
 tier_b_region_ok() {
   local region="$1" allowed
   for allowed in "${TIER_B_INSTANCE_REGIONS[@]}"; do
@@ -279,6 +297,13 @@ tier_b_vm_name() {
 tier_b_extension_state() {
   az vm extension show --resource-group "$RG_SITE" --vm-name "$(tier_b_vm_name "$1")" \
     --name Bootstrap --query provisioningState -o tsv --only-show-errors 2>/dev/null
+}
+
+tier_b_extension_present() {
+  local extensions
+  extensions="$(az vm extension list --resource-group "$RG_SITE" --vm-name "$(tier_b_vm_name "$1")" \
+    -o json --only-show-errors 2>/dev/null)" || return 2
+  jq -e 'any(.[]; (.name // "") == "Bootstrap")' <<<"$extensions" >/dev/null
 }
 
 tier_b_extension_code() {
