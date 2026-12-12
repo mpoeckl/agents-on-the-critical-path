@@ -1,10 +1,18 @@
 from pathlib import Path
 
+import yaml
+
 
 def test_azure_operations_continuation_workflow_contract() -> None:
     workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/azure-ops.yml").read_text(
         encoding="utf-8"
     )
+    parsed = yaml.safe_load(workflow)
+    assert "concurrency" not in parsed
+    assert parsed["jobs"]["run"]["concurrency"] == {
+        "group": "azure-operations",
+        "cancel-in-progress": False,
+    }
     for required in (
         "github.event.issue.pull_request == null",
         "github.event.issue.title == 'Azure operations'",
