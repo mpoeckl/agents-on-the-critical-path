@@ -35,3 +35,22 @@ def test_dispatch_refuses_invalid_input(
     )
     assert result.returncode != 0
     assert result.stdout.strip() == "InvalidDispatch"
+
+
+@pytest.mark.parametrize("command", ["tier-b-up", "tier-b-site-up"])
+def test_dispatch_accepts_allowlisted_command(command: str) -> None:
+    env = os.environ | {
+        "CP_DISPATCH": "1",
+        "CP_CONTINUATION": "1",
+        "CP_MAX_CONTINUATIONS": "4",
+        "CP_ORIGIN": ORIGIN,
+    }
+    result = subprocess.run(
+        ["bash", str(SCRIPT), f"/azure {command}"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "InvalidDispatch" not in result.stdout
