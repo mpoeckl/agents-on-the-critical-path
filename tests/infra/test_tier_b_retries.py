@@ -120,6 +120,15 @@ def test_exhaustion_and_non_transient_errors(azure: tuple[dict[str, str], Path])
     [
         ("ERROR: (AuthorizationFailed) HTTP 429 secret", "AuthorizationFailed"),
         ("HCRP409 invalid input secret", "HCRP409"),
+        ("ERROR: (InvalidResourceType) HTTP 503 secret", "InvalidResourceType"),
+        (
+            'ERROR: (DeploymentFailed) HTTP 503 {"code":"InvalidTemplate","message":"secret"}',
+            "InvalidTemplate",
+        ),
+        (
+            'ERROR: (DeploymentFailed) HTTP 429 {"code":"QuotaExceeded","message":"secret"}',
+            "QuotaExceeded",
+        ),
     ],
 )
 def test_real_errors_fail_fast(azure: tuple[dict[str, str], Path], error: str, code: str) -> None:
@@ -153,10 +162,11 @@ def test_not_found_is_only_retried_for_explicit_post_create_reads(
 @pytest.mark.parametrize(
     "command",
     [
-        "az resource create",
         "az vm run-command invoke",
         "az rest --method post",
+        "az rest --method get --method post",
         "az resource delete",
+        "az stack group delete",
     ],
 )
 def test_mutations_are_not_replayed(azure: tuple[dict[str, str], Path], command: str) -> None:
@@ -247,10 +257,171 @@ def test_bounded_mutation_is_not_replayed(azure: tuple[dict[str, str], Path]) ->
     result, count = run(
         azure,
         [{"status": 1, "err": "ERROR: 429 secret"}],
-        "CP_DEADLINE=$((SECONDS + 120)); cp_bounded az resource create",
+        "CP_DEADLINE=$((SECONDS + 120)); cp_bounded az resource delete",
     )
     assert result.returncode == 1
     assert count == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "az stack group create",
+        "az rest --method put --url example",
+        "az rest --method=PUT --url example",
+        "az resource create",
+        "az resource update",
+        "CP_DEADLINE=$((SECONDS + 500)); cp_bounded az resource update",
+    ],
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR: (TooManyRequests) secret",
+        "ERROR: (DeploymentFailed) HTTP status code: 503 secret",
+        "ERROR: (HCRP409) secret",
+        "ERROR: (Conflict) another operation is in progress secret",
+        'ERROR: {"code":"AnotherOperationInProgress","message":"secret"}',
+        "Connection reset by peer secret",
+    ],
+)
+def test_safe_writes_retry_transient_errors(
+    azure: tuple[dict[str, str], Path], command: str, error: str
+) -> None:
+    result, count = run(
+        azure, [{"status": 1, "err": error, "out": "secret"}, {"out": "result\n"}], command
+    )
+    assert result.returncode == 0
+    assert count == 2
+    assert result.stdout == "result\n"
+    assert "secret" not in result.stderr
+    assert (azure[1].parent / "delays").read_text().splitlines() == ["30"]
+
+
+def test_write_retries_are_exhausted_with_backoff(azure: tuple[dict[str, str], Path]) -> None:
+    result, count = run(azure, [{"status": 1, "err": "ERROR: 429 secret"}], "az resource update")
+    assert result.returncode == 1
+    assert count == 4
+    assert (azure[1].parent / "delays").read_text().splitlines() == ["30", "60", "120"]
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        ("ERROR: (TooManyRequests) secret", 75, "TooManyRequests"),
+        ("ERROR: (InvalidResourceType) HTTP 429 secret", 1, "InvalidResourceType"),
+        ("ERROR: (SECRET_CANARY) secret", 1, "Unknown"),
+    ],
+)
+def test_external_retry_classifies_without_replay_or_message_leak(
+    azure: tuple[dict[str, str], Path], error: str, status: int, code: str
+) -> None:
+    result, count = run(
+        azure,
+        [{"status": 1, "err": error, "out": "secret"}],
+        "CP_AZ_RETRY_NO_REPLAY=true CP_AZ_RETRY_TRANSIENT_EXIT=true az resource create",
+    )
+    assert result.returncode == status
+    assert count == 1
+    assert result.stdout == ""
+    assert result.stderr == f"ERROR: ({code}) attempt 1\n"
+
+
+def test_external_retry_does_not_retry_unsafe_commands(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    result, count = run(
+        azure,
+        [{"status": 75, "err": "HTTP 429 secret"}],
+        "CP_AZ_RETRY_NO_REPLAY=true CP_AZ_RETRY_TRANSIENT_EXIT=true az rest --method post",
+    )
+    assert result.returncode == 1
+    assert count == 1
+
+
+def test_stack_external_retry_preserves_generation_read_retries(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    result, count = run(
+        azure,
+        [
+            {"status": 1, "err": "ERROR: 429 secret"},
+            {"out": "generation\n"},
+            {"status": 1, "err": "ERROR: 429 secret"},
+        ],
+        "CP_STACK_EXTERNAL_RETRY=true cp_stack_up cp-platform group template params none",
+    )
+    assert count == 3
+    assert result.returncode == 75
+    assert result.stderr == "ERROR: (429) attempt 1\nERROR: (429) attempt 1\n"
+    assert (azure[1].parent / "delays").read_text().splitlines() == ["30"]
+
+
+def test_external_backoff_respects_deadline(azure: tuple[dict[str, str], Path]) -> None:
+    result, _ = run(
+        azure,
+        [],
+        """sleep() { printf '%s\\n' "$1"; }
+        cp_az_retry_delay 1; cp_az_retry_delay 2; cp_az_retry_delay 3
+        CP_DEADLINE=$((SECONDS + 30)); cp_az_retry_delay 1; printf 'status=%s\\n' "$?"
+        CP_DEADLINE=0; CP_AZ_WAIT_DEADLINE=$((SECONDS + 60)); cp_az_retry_delay 2
+        printf 'status=%s\\n' "$?"
+        cp_az_retry_delay 4; printf 'status=%s\\n' "$?" """,
+    )
+    assert result.stdout == "30\n60\n120\nstatus=1\nstatus=1\nstatus=1\n"
+
+
+def test_release_read_bounded_reads_retry(azure: tuple[dict[str, str], Path]) -> None:
+    outputs = json.dumps(
+        {
+            "registryLoginServer": {"value": "example.azurecr.io"},
+            "buildIdentityClientId": {"value": "1" * 36},
+            "buildMachineName": {"value": "machine"},
+        }
+    )
+    result, count = run(
+        azure,
+        [
+            {"status": 1, "err": "ERROR: 429 secret"},
+            {"out": outputs},
+            {"status": 1, "err": "ERROR: 429 secret"},
+            {"out": "PowerState/unknown"},
+        ],
+        "AZURE_RESOURCE_GROUP=rg AZURE_LOCATION=region cp_release_read abcdef0-1 site",
+    )
+    assert result.returncode == 1
+    assert count == 4
+    assert result.stderr == (
+        "ERROR: (429) attempt 1\nERROR: (429) attempt 1\nBuild machine state is unavailable.\n"
+    )
+    assert "secret" not in result.stdout
+
+
+def test_release_read_does_not_replay_unsafe_bounded_calls(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    outputs = json.dumps(
+        {
+            "registryLoginServer": {"value": "example.azurecr.io"},
+            "buildIdentityClientId": {"value": "1" * 36},
+            "buildMachineName": {"value": "machine"},
+        }
+    )
+    result, count = run(
+        azure,
+        [
+            {"out": outputs},
+            {"out": "PowerState/deallocated"},
+            {},
+            {"status": 1, "err": "ERROR: 429 secret"},
+            {"status": 1, "err": "ERROR: 429 secret"},
+        ],
+        "AZURE_RESOURCE_GROUP=rg AZURE_LOCATION=region CP_RELEASE_READ_ATTEMPTS=3 "
+        "cp_release_read abcdef0-1 site",
+    )
+    assert result.returncode == 1
+    assert count == 5
+    assert "secret" not in result.stdout + result.stderr
 
 
 def test_not_found_probes_keep_404_code(azure: tuple[dict[str, str], Path]) -> None:

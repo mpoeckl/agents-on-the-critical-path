@@ -72,9 +72,24 @@ cp_remaining() {
   printf '%s\n' "$remaining"
 }
 
-# Tier B opts in with CP_AZ_RETRY=true and cp_enable_az_retries. Only read
-# operations are replayed. CP_AZ_RETRY_NOT_FOUND=true is reserved for reads
-# immediately after a create.
+# Tier B opts in with CP_AZ_RETRY=true and cp_enable_az_retries.
+# CP_AZ_RETRY_NOT_FOUND=true is reserved for reads immediately after a create.
+cp_az_retry_delay() {
+  local attempt="${1:-}" delay deadline
+  case "$attempt" in
+    1) delay=30 ;;
+    2) delay=60 ;;
+    3) delay=120 ;;
+    *) return 1 ;;
+  esac
+  for deadline in "${CP_DEADLINE:-0}" "${CP_AZ_WAIT_DEADLINE:-0}"; do
+    if (( deadline > 0 && deadline - SECONDS <= delay )); then
+      return 1
+    fi
+  done
+  sleep "$delay"
+}
+
 cp_az_retry() {
   if [ "${CP_AZ_RETRY:-false}" != true ]; then
     command az "$@"
@@ -111,36 +126,45 @@ for arg in args:
     if arg.startswith("-"):
         break
     positionals.append(arg.lower())
-safe = bool(positionals) and (
+read = bool(positionals) and (
     positionals[-1] in {"show", "list", "get-upgrades", "get-versions",
                         "get-instance-view", "show-effective-route-table"}
-    or (positionals == ["rest"] and any(
-        arg.lower() == "--method=get" or (
-            arg.lower() == "--method" and i + 1 < len(args) and args[i + 1].lower() == "get"
-        ) for i, arg in enumerate(args)
-    ))
 )
-not_found_retry = os.environ.get("CP_AZ_RETRY_NOT_FOUND") == "true"
+methods = []
+for i, arg in enumerate(args):
+    if arg.lower().startswith("--method="):
+        methods.append(arg.split("=", 1)[1].lower())
+    elif arg.lower() == "--method" and i + 1 < len(args):
+        methods.append(args[i + 1].lower())
+read = read or (positionals == ["rest"] and methods == ["get"])
+write = (positionals in (["stack", "group", "create"], ["resource", "create"],
+                         ["resource", "update"])
+         or (positionals == ["rest"] and methods == ["put"]))
+safe = read or write
+no_replay = os.environ.get("CP_AZ_RETRY_NO_REPLAY") == "true"
+transient_exit = os.environ.get("CP_AZ_RETRY_TRANSIENT_EXIT") == "true"
+not_found_retry = read and os.environ.get("CP_AZ_RETRY_NOT_FOUND") == "true"
 
 def code_for(error):
-    match = re.search(r"(?im)^\s*ERROR:\s*\(([A-Za-z][A-Za-z0-9_.-]{0,63})\)", error)
-    if not match:
-        match = re.search(r"\"code\"\s*:\s*\"([A-Za-z][A-Za-z0-9_.-]{0,63})\"", error)
-    code = match.group(1) if match else None
+    codes = re.findall(r"(?im)^\s*ERROR:\s*\(([A-Za-z][A-Za-z0-9_.-]{0,63})\)", error)
+    codes += re.findall(r"\"code\"\s*:\s*\"([A-Za-z][A-Za-z0-9_.-]{0,63})\"", error, re.I)
+    code = codes[0] if codes else None
+    # A nested validation or authorisation error overrides an enclosing transient status.
+    for candidate in codes:
+        if re.search(r"invalid|validation|authoriz|forbidden|badrequest|bad_request|quota",
+                     candidate, re.I):
+            return candidate, False
+    if re.search(r"\binvalid (?:input|template|parameter|request)\b", error, re.I):
+        return code or ("HCRP409" if re.search(r"HCRP409", error, re.I) else "InvalidInput"), False
     in_progress = bool(re.search(
-        r"operation.{0,100}in progress|in progress.{0,100}operation", error, re.I | re.S
+        r"operation.{0,100}in[\s_-]*progress|in[\s_-]*progress.{0,100}operation",
+        error, re.I | re.S
     ))
-    if code:
-        lower = code.lower()
-        if lower in {"resourcenotfound", "deploymentstacknotfound", "extensionnotfound",
-                     "policyassignmentnotfound", "secretnotfound"}:
-            return code, not_found_retry
-        if lower == "hcrp409":
-            return code, in_progress
-        if lower in {"toomanyrequests", "throttled", "throttling", "internalservererror",
-                     "serviceunavailable", "badgateway", "gatewaytimeout"}:
-            return code, True
-        return code, False
+    for candidate in codes:
+        if candidate.lower() in {"resourcenotfound", "deploymentstacknotfound",
+                                 "extensionnotfound", "policyassignmentnotfound",
+                                 "secretnotfound"}:
+            return candidate, not_found_retry
     missing = re.search(
         r"ResourceNotFound|DeploymentStackNotFound|ExtensionNotFound|PolicyAssignmentNotFound"
         r"|SecretNotFound|could not be found", error, re.I
@@ -151,11 +175,13 @@ def code_for(error):
     if re.search(r"(?:status(?: code)?|http(?: error)?|error|response)[^0-9\r\n]{0,20}404(?![0-9])"
                  r"|\(404\)", error, re.I):
         return "404", False
-    if re.search(r"HCRP409", error, re.I) and in_progress:
+    if re.search(r"HCRP409", error, re.I):
         return "HCRP409", True
+    if in_progress:
+        return code or "OperationInProgress", True
     if re.search(r"connection (?:reset|aborted)|connectionreseterror|remote end closed connection",
                  error, re.I):
-        return "ConnectionReset", True
+        return code or "ConnectionReset", True
     if re.search(r"TooManyRequests|Throttl(?:ed|ing)|(?<![0-9])429(?![0-9])", error, re.I):
         return code or "429", True
     if re.search(r"InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout", error, re.I):
@@ -163,16 +189,29 @@ def code_for(error):
     if re.search(r"(?:status(?: code)?|http(?: error)?|error|response)[^0-9\r\n]{0,20}5[0-9]{2}(?![0-9])"
                  r"|\(5[0-9]{2}\)|(?<![0-9])5[0-9]{2} server error", error, re.I):
         return code or "5xx", True
-    if re.search(r"HCRP409", error, re.I):
-        return "HCRP409", False
     return code or "Unknown", False
 
 def notice(code, attempt):
+    code = safe_code(code)
     message = f"ERROR: ({code}) attempt {attempt}\n".encode()
     try:
         os.write(int(os.environ["CP_AZ_RETRY_NOTICE_FD"]), message)
     except (KeyError, ValueError, OSError):
         sys.stderr.buffer.write(message)
+
+def safe_code(code):
+    allowed = (
+        "Unknown", "404", "429", "5xx", "ConnectionReset", "HCRP409",
+        "OperationInProgress", "AnotherOperationInProgress", "Conflict",
+        "ResourceNotFound", "DeploymentStackNotFound", "ExtensionNotFound",
+        "PolicyAssignmentNotFound", "SecretNotFound", "RecordSetNotFound", "NotFound",
+        "TooManyRequests", "Throttled", "Throttling", "InternalServerError",
+        "ServiceUnavailable", "BadGateway", "GatewayTimeout", "AuthorizationFailed",
+        "Forbidden", "BadRequest", "InvalidInput", "InvalidTemplate", "InvalidResourceType",
+        "InvalidTemplateDeployment", "ValidationFailed", "QuotaExceeded",
+        "DeploymentFailed",
+    )
+    return next((item for item in allowed if item.lower() == code.lower()), "Unknown")
 
 for attempt in range(1, 5):
     remaining = None if deadline is None else deadline - time.monotonic()
@@ -192,12 +231,16 @@ for attempt in range(1, 5):
         sys.stdout.buffer.write(result.stdout)
         sys.exit(0)
     code, transient = code_for(result.stderr.decode("utf-8", errors="replace"))
-    if not safe or not transient or attempt == 4:
-        print(f"ERROR: ({code}) attempt {attempt}", file=sys.stderr)
+    if not safe or not transient or no_replay or attempt == 4:
+        print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
+        if transient_exit and safe and transient:
+            sys.exit(75)
+        if transient_exit and result.returncode == 75:
+            sys.exit(1)
         sys.exit(result.returncode if result.returncode > 0 else 1)
     delay = 30 * 2 ** (attempt - 1)
     if deadline is not None and time.monotonic() + delay >= deadline:
-        print(f"ERROR: ({code}) attempt {attempt}", file=sys.stderr)
+        print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
         sys.exit(result.returncode if result.returncode > 0 else 1)
     notice(code, attempt)
     time.sleep(delay)
@@ -337,7 +380,11 @@ cp_stack_up() {
   args+=(--tags "${tags[@]}" --yes --only-show-errors --output none)
   [ "${CP_STACK_NO_WAIT:-false}" != true ] || args+=(--no-wait)
   args+=("${overrides[@]}")
-  az "${args[@]}"
+  if [ "${CP_STACK_EXTERNAL_RETRY:-false}" = true ]; then
+    CP_AZ_RETRY_NO_REPLAY=true CP_AZ_RETRY_TRANSIENT_EXIT=true az "${args[@]}"
+  else
+    az "${args[@]}"
+  fi
 }
 
 cp_stack_down() {
@@ -482,7 +529,7 @@ cp_release_read() (
       local remaining
       remaining="$(cp_remaining)"
       if (( remaining > 0 )); then
-        timeout "$remaining" az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine" \
+        cp_bounded az vm deallocate --resource-group "$RG_PLATFORM" --name "$machine" \
           --output none --only-show-errors >/dev/null 2>&1 || status=1
       else
         status=1
@@ -494,7 +541,7 @@ cp_release_read() (
     local remaining
     remaining="$(cp_remaining)"
     (( remaining > 0 )) || return 124
-    timeout "$remaining" "$@"
+    cp_bounded "$@"
   }
   trap cleanup EXIT
 
@@ -543,6 +590,8 @@ cp_release_read() (
   local attempts="${CP_RELEASE_READ_ATTEMPTS:-3}" pause="${CP_RELEASE_READ_PAUSE:-30}"
   [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=3
   [[ "$pause" =~ ^[0-9]+$ ]] || pause=30
+  # Tier B must not replay a run-command invocation.
+  [ "${CP_AZ_RETRY:-false}" != true ] || attempts=1
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   while :; do
     summary=""

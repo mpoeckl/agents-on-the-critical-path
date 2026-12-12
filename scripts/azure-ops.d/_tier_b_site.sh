@@ -17,6 +17,10 @@ TIER_B_SITE_FLUX_REPORTED=false
 TIER_B_SITE_PROGRESS_OBSERVED=false
 TIER_B_SITE_MARKER_ELIGIBLE=false
 TIER_B_SITE_WAIT_STOP=""
+TIER_B_SITE_WAIT_DESCRIPTION=""
+TIER_B_SITE_WAIT_SUMMARY=""
+TIER_B_SITE_WAIT_LAST_AT=""
+TIER_B_SITE_WAIT_ELAPSED=""
 TIER_B_SITE_STACK_APPLIED=false
 
 tier_b_site_nightly_warning() {
@@ -1034,6 +1038,10 @@ tier_b_site_wait_progress() {
   local interval="${CP_WAIT_INTERVAL:-15}" next_notice=$((SECONDS + 60))
   [[ "$stall" =~ ^[0-9]+$ ]] && (( stall > 0 )) || stall=1200
   TIER_B_SITE_WAIT_STOP=""
+  TIER_B_SITE_WAIT_DESCRIPTION="$description"
+  TIER_B_SITE_WAIT_SUMMARY=""
+  TIER_B_SITE_WAIT_LAST_AT=""
+  TIER_B_SITE_WAIT_ELAPSED=""
   TIER_B_SITE_PROGRESS_OBSERVED=false
   TIER_B_SITE_MARKER_ELIGIBLE=false
   while true; do
@@ -1046,6 +1054,9 @@ tier_b_site_wait_progress() {
       summary="$(tier_b_site_progress_summary "$snapshot" "$current")"
       if tier_b_site_progress_terminal "$snapshot" "$current"; then
         TIER_B_SITE_WAIT_STOP=terminal
+        TIER_B_SITE_WAIT_SUMMARY="$summary"
+        TIER_B_SITE_WAIT_LAST_AT="$last_at"
+        TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
         printf '%s failed: %s.\n' "$description" "$summary"
         return 1
       fi
@@ -1060,12 +1071,18 @@ tier_b_site_wait_progress() {
     remaining="$(cp_remaining)"
     if (( SECONDS - last_at >= stall )); then
       TIER_B_SITE_WAIT_STOP=stalled
+      TIER_B_SITE_WAIT_SUMMARY="$summary"
+      TIER_B_SITE_WAIT_LAST_AT="$last_at"
+      TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
       printf '%s stalled: %s; last progress %ss ago (%ss elapsed).\n' \
         "$description" "$summary" "$((SECONDS - last_at))" "$((SECONDS - started))"
       return 1
     fi
     if (( remaining <= 1 )); then
       TIER_B_SITE_WAIT_STOP=deadline
+      TIER_B_SITE_WAIT_SUMMARY="$summary"
+      TIER_B_SITE_WAIT_LAST_AT="$last_at"
+      TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
       TIER_B_SITE_MARKER_ELIGIBLE="$TIER_B_SITE_PROGRESS_OBSERVED"
       return 1
     fi
@@ -1509,15 +1526,18 @@ tier_b_site_sql_extension_conflict() {
   cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" |
     awk -F '\t' -v name="${TIER_B_SITE_SQL_VM_NAME}/WindowsAgent.SqlServer" '
       tolower($1) == "microsoft.hybridcompute/machines/extensions" &&
-      tolower($2) == tolower(name) && $4 == "HCRP409" { found = 1 }
-      END { exit !found }
+      tolower($2) == tolower(name) && $4 == "HCRP409" { found = 1; next }
+      tolower($1) == "microsoft.resources/deployments" && $4 == "DeploymentFailed" { next }
+      NF { other = 1 }
+      END { exit (!found || other) }
     '
 }
 
 tier_b_site_apply_stack() {
-  local version="$1" root="$2" parameters="$3" remaining attempt
+  local version="$1" root="$2" parameters="$3" remaining attempt status
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
-  for attempt in 1 2; do
+  # Submission failures and accepted asynchronous conflicts share one retry budget.
+  for attempt in 1 2 3 4; do
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
@@ -1529,8 +1549,20 @@ tier_b_site_apply_stack() {
       tier_b_site_continue "$CP_RUN_ID" "$version"
       return 0
     fi
-    CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
-      "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
+    status=0
+    CP_STACK_NO_WAIT=true CP_STACK_EXTERNAL_RETRY=true \
+      cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
+      "$root/infra/tier-b/site.bicep" "$parameters" none || status=$?
+    if (( status != 0 )); then
+      (( status == 75 && attempt < 4 )) || return 1
+      if ! cp_az_retry_delay "$attempt"; then
+        remaining="$(cp_remaining)"
+        (( remaining <= 1 )) || return 1
+        tier_b_site_continue "$CP_RUN_ID" "$version"
+        return 0
+      fi
+      continue
+    fi
     TIER_B_SITE_STACK_APPLIED=true
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
@@ -1543,8 +1575,14 @@ tier_b_site_apply_stack() {
         return 0
       fi
       [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
-      if [ "$attempt" -eq 1 ] && tier_b_site_sql_extension_conflict; then
-        echo "SQL Server extension operation is in progress; repeating the site stack apply."
+      if [ "$attempt" -lt 4 ] && tier_b_site_sql_extension_conflict; then
+        printf 'ERROR: (HCRP409) attempt %s\n' "$attempt" >&2
+        if ! cp_az_retry_delay "$attempt"; then
+          remaining="$(cp_remaining)"
+          (( remaining <= 1 )) || return 1
+          tier_b_site_continue "$CP_RUN_ID" "$version"
+          return 0
+        fi
         continue
       fi
       echo "Tier B site stack deployment did not succeed."
@@ -1557,6 +1595,7 @@ tier_b_site_apply_stack() {
     fi
     return 1
   done
+  return 1
 }
 
 # Prints the error tree of a failed Tier B site stack and the resources it could not manage, at
@@ -1588,6 +1627,13 @@ tier_b_site_report_failure() {
   local offered
   [ -n "${CP_RUN_ID:-}" ] || return 0
   echo "Failed step: ${TIER_B_SITE_FAILED_STEP:-unknown}"
+  if [ -n "${TIER_B_SITE_WAIT_STOP:-}" ] && [ -n "${TIER_B_SITE_WAIT_LAST_AT:-}" ]; then
+    echo "Wait failure:"
+    printf 'Wait: %s\nStop reason: %s\nLast observed progress: %s\n' \
+      "$TIER_B_SITE_WAIT_DESCRIPTION" "$TIER_B_SITE_WAIT_STOP" "$TIER_B_SITE_WAIT_SUMMARY"
+    printf 'Last progress: %ss ago; wait elapsed: %ss.\n' \
+      "$((SECONDS - TIER_B_SITE_WAIT_LAST_AT))" "$TIER_B_SITE_WAIT_ELAPSED"
+  fi
   stack_state="$(cp_stack_state "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
     "$RG_SITE" 2>/dev/null || echo unavailable)"
   releases_suspended="$(az stack group show --name "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \

@@ -3,10 +3,20 @@
 # shellcheck shell=bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+tier_b_timed_az() {
+  local wait_for="$1"
+  shift
+  if [ "${CP_AZ_RETRY:-false}" = true ] && declare -F az >/dev/null; then
+    timeout "$wait_for" bash -c 'az "$@"' -- "$@"
+  else
+    timeout "$wait_for" az "$@"
+  fi
+}
+
 tier_b_resource_absent_id() {
   local id="$1" resources present
   if [ "$#" -gt 1 ]; then
-    resources="$(timeout "$2" az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+    resources="$(tier_b_timed_az "$2" resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   else
     resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   fi
@@ -19,7 +29,7 @@ tier_b_resource_absent_id() {
 
 tier_b_delete_resource() {
   local type="$1" name="$2" id="$3" wait_for="$4" not_found="${5:-false}" response status code
-  if response="$(timeout "$wait_for" az resource delete --ids "$id" --only-show-errors 3>&1 1>/dev/null 2>&3)"; then
+  if response="$(tier_b_timed_az "$wait_for" resource delete --ids "$id" --only-show-errors 3>&1 1>/dev/null 2>&3)"; then
     return 0
   else
     status=$?
