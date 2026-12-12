@@ -4058,7 +4058,9 @@ def _wait_clock_hook(tmp_path: Path) -> Path:
     return hook
 
 
-@pytest.mark.parametrize("states", [["Creating", "Succeeded"], []])
+@pytest.mark.parametrize(
+    "states", [["Creating", "Succeeded"], [], ["Succeeded"], ["Failed"], ["Canceled"]]
+)
 def test_site_stack_waits_for_existing_sql_extension(tmp_path: Path, states: list[str]) -> None:
     env = _environment(
         tmp_path,
@@ -4100,10 +4102,62 @@ else:
     assert result.returncode == 0, result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert sum(call[:3] == ["stack", "group", "create"] for call in calls) == 1
-    assert sum(call[:3] == ["connectedmachine", "extension", "show"] for call in calls) == (
-        2 if states else 1
+    assert sum(call[:3] == ["connectedmachine", "extension", "show"] for call in calls) == max(
+        len(states), 1
     )
-    assert ("SQL Server extension provisioning state: Creating" in result.stdout) == bool(states)
+    assert ("SQL Server extension provisioning state: Creating" in result.stdout) == (
+        states == ["Creating", "Succeeded"]
+    )
+    assert "settings" not in result.stdout + result.stderr
+
+
+def test_site_sql_extension_wait_is_bounded_and_renews_sign_in(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+print("Creating")
+""",
+    )
+    env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        "TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; RG_SITE=rg-test; "
+        "CP_DEADLINE=$((SECONDS + 1800)); "
+        'cp_keep_signed_in() { echo renewed >>"$RENEWALS"; }; '
+        'started=$SECONDS; tier_b_site_wait_sql_extension; echo "Elapsed: $((SECONDS - started))"'
+    )
+    env["RENEWALS"] = str(tmp_path / "renewals")
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Elapsed: 1200" in result.stdout
+    assert result.stdout.count("SQL Server extension provisioning state: Creating") == 21
+    assert len(Path(env["RENEWALS"]).read_text().splitlines()) == 20
+
+
+def test_site_sql_extension_read_failure_does_not_print_response(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env bash
+echo 'private extension settings' >&2
+exit 1
+""",
+    )
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        "TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; RG_SITE=rg-test; "
+        "CP_DEADLINE=$((SECONDS + 1800)); tier_b_site_wait_sql_extension"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode != 0
+    assert "Could not read the SQL Server extension state." in result.stderr
     assert "settings" not in result.stdout + result.stderr
 
 
