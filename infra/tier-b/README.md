@@ -94,6 +94,13 @@ networking extension version against the versions that Azure offers for that
 cluster before it applies the site stack again, and stops with the offered
 versions when the pin is not among them.
 
+Before each site stack apply, the command waits up to 20 minutes for an existing
+SQL Server extension operation to reach a terminal provisioning state. It
+reports the state without settings and does not delete the extension. If a
+stack apply fails with `HCRP409` on that extension, the command waits again and
+repeats the apply once. If the command deadline is reached, it prints the
+continuation command instead.
+
 Tier B selects `./azure-local-test` in the signed platform artefact. This
 layout combines the Azure Local configuration with the test namespace and
 the resources needed for the CPU model release. Production Azure Local sites

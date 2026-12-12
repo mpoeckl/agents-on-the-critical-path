@@ -1241,6 +1241,45 @@ tier_b_site_continue() {
   TIER_B_SITE_CONTINUATION=true
 }
 
+tier_b_site_sql_extension_state() {
+  local state error_file error
+  error_file="$(mktemp)" || return 1
+  if state="$(az connectedmachine extension show --machine-name "$TIER_B_SITE_SQL_VM_NAME" \
+    --name WindowsAgent.SqlServer --resource-group "$RG_SITE" \
+    --query provisioningState -o tsv --only-show-errors 2>"$error_file")"; then
+    rm -f -- "$error_file"
+    state="$(awk 'NF { line = $0 } END { print line }' <<<"$state")"
+    [[ "$state" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || state=unknown
+    printf '%s\n' "$state"
+  else
+    error="$(<"$error_file")"
+    rm -f -- "$error_file"
+    if [[ "$error" =~ (ResourceNotFound|ResourceNotFoundError|ExtensionNotFound|could\ not\ be\ found) ]]; then
+      echo not-found
+    else
+      echo "Could not read the SQL Server extension state." >&2
+      return 1
+    fi
+  fi
+}
+
+tier_b_site_wait_sql_extension() {
+  local state stop=$((SECONDS + 1200)) remaining delay
+  while true; do
+    state="$(tier_b_site_sql_extension_state)" || return 1
+    case "$state" in
+      not-found|Succeeded|Failed|Canceled) return 0 ;;
+    esac
+    printf 'SQL Server extension provisioning state: %s\n' "$state"
+    remaining="$(cp_remaining)"
+    (( remaining > 1 && SECONDS < stop )) || return 0
+    delay=$((stop - SECONDS))
+    (( delay <= remaining )) || delay="$remaining"
+    (( delay <= 60 )) || delay=60
+    cp_sleep "$delay"
+  done
+}
+
 tier_b_site_wait_stack() {
   local version="$1" remaining
   remaining="$(cp_remaining)"
@@ -1262,29 +1301,60 @@ tier_b_site_wait_stack() {
   }
 }
 
+tier_b_site_sql_extension_conflict() {
+  local deployment_id
+  deployment_id="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query deploymentId -o tsv --only-show-errors 2>/dev/null)" || return 1
+  [[ "$deployment_id" =~ ^/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/Microsoft\.Resources/deployments/([^/]+)$ ]] ||
+    return 1
+  cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" |
+    awk -F '\t' -v name="${TIER_B_SITE_SQL_VM_NAME}/WindowsAgent.SqlServer" '
+      tolower($1) == "microsoft.hybridcompute/machines/extensions" &&
+      tolower($2) == tolower(name) && $4 == "HCRP409" { found = 1 }
+      END { exit !found }
+    '
+}
+
 tier_b_site_apply_stack() {
-  local version="$1" root="$2" parameters="$3" remaining
+  local version="$1" root="$2" parameters="$3" remaining attempt
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
-  CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
-    "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
-  remaining="$(cp_remaining)"
-  if (( remaining <= 1 )); then
-    tier_b_site_continue "$CP_RUN_ID" "$version"
-    return 0
-  fi
-  if cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished; then
-    if ! tier_b_site_stack_succeeded; then
+  for attempt in 1 2; do
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$version"
+      return 0
+    fi
+    tier_b_site_wait_sql_extension || return 1
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$version"
+      return 0
+    fi
+    CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
+      "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$version"
+      return 0
+    fi
+    if cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished; then
+      if tier_b_site_stack_succeeded; then
+        return 0
+      fi
+      if [ "$attempt" -eq 1 ] && tier_b_site_sql_extension_conflict; then
+        echo "SQL Server extension operation is in progress; repeating the site stack apply."
+        continue
+      fi
       echo "Tier B site stack deployment did not succeed."
       return 1
     fi
-  else
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
       return 0
     fi
     return 1
-  fi
+  done
 }
 
 # Prints the error tree of a failed Tier B site stack and the resources it could not manage, at
@@ -1312,7 +1382,7 @@ tier_b_site_report_stack_error() {
 }
 
 tier_b_site_report_failure() {
-  local stack_state releases_suspended connection flux rows cluster node_pools sql_vm sql_arc
+  local stack_state releases_suspended connection flux rows cluster node_pools sql_vm sql_arc sql_extension
   local offered
   [ -n "${CP_RUN_ID:-}" ] || return 0
   echo "Failed step: ${TIER_B_SITE_FAILED_STEP:-unknown}"
@@ -1365,6 +1435,10 @@ tier_b_site_report_failure() {
   sql_arc="$(az connectedmachine show --name "${TIER_B_SITE_SQL_VM_NAME:-}" \
     --resource-group "$RG_SITE" --query status -o tsv --only-show-errors 2>/dev/null ||
     echo unavailable)"
+  sql_extension=unavailable
+  if [ -n "${TIER_B_SITE_SQL_VM_NAME:-}" ]; then
+    sql_extension="$(tier_b_site_sql_extension_state 2>/dev/null || echo unavailable)"
+  fi
   printf '%s\t%s\n' "Cluster" "$cluster" |
     cp_table "Resource" "Provisioning state"
   printf '%s\n' "$node_pools" | cp_table "Node pool" "Provisioning state"
@@ -1374,7 +1448,8 @@ tier_b_site_report_failure() {
       printf 'Azure Arc networking extension versions offered for the cluster: %s\n' \
         "$(tier_b_site_join_lines "$offered")"
   fi
-  printf '%s\t%s\n' "SQL VM" "$sql_vm" "SQL Arc machine" "$sql_arc" |
+  printf '%s\t%s\n' "SQL VM" "$sql_vm" "SQL Arc machine" "$sql_arc" \
+    "SQL Server extension" "$sql_extension" |
     cp_table "Resource" "State"
 }
 
