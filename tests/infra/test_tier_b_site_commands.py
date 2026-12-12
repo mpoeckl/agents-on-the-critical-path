@@ -4568,6 +4568,68 @@ tier_b_site_apply_stack abcdef0-1 . params
     ]
 
 
+@pytest.mark.parametrize("kind", ["submission", "async"])
+@pytest.mark.parametrize(("stop_attempt", "remaining"), [(1, 15), (2, 45), (3, 90)])
+def test_site_retry_delay_exceeding_deadline_continues_without_marker(
+    tmp_path: Path, kind: str, stop_attempt: int, remaining: int
+) -> None:
+    marker = tmp_path / "continuation"
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_RUN_ID=r1a2b3c; CP_DEADLINE=10000; RG_SITE=rg-test; TIER_B_SITE_STACK=site
+CP_CONTINUATION_MARKER="$1"; TIER_B_SITE_MARKER_ELIGIBLE=true
+submissions=0
+sleep() { SECONDS=$((SECONDS + $1)); }
+tier_b_site_wait_sql_extension() { return 0; }
+cp_stack_up() {
+  submissions=$((submissions + 1))
+  if [ "$2" = submission ]; then
+    if (( submissions == $3 )); then CP_DEADLINE=$((SECONDS + $4)); fi
+    return 75
+  fi
+}
+tier_b_site_wait_progress() { TIER_B_SITE_PROGRESS_OBSERVED=true; return 0; }
+tier_b_site_stack_succeeded() { return 1; }
+tier_b_site_sql_extension_conflict() {
+  if (( submissions == $3 )); then CP_DEADLINE=$((SECONDS + $4)); fi
+  return 0
+}
+tier_b_site_apply_stack abcdef0-1 . params
+printf 'submissions=%s applied=%s\\n' "$submissions" "$TIER_B_SITE_STACK_APPLIED"
+"""
+    # Function positional parameters shadow the script arguments.
+    command = (
+        command.replace('CP_CONTINUATION_MARKER="$1"', f'CP_CONTINUATION_MARKER="{marker}"')
+        .replace('"$2" = submission', f'"{kind}" = submission')
+        .replace("$3", str(stop_attempt))
+        .replace("$4", str(remaining))
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
+    assert f"submissions={stop_attempt} applied={str(kind == 'async').lower()}" in result.stdout
+    assert not marker.exists()
+
+
+def test_site_retry_delay_error_is_not_treated_as_deadline() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+CP_RUN_ID=r1a2b3c; CP_DEADLINE=$((SECONDS + 1000)); RG_SITE=rg-test
+tier_b_site_wait_sql_extension() { return 0; }
+cp_stack_up() { return 75; }
+cp_az_retry_delay() { return 1; }
+tier_b_site_apply_stack abcdef0-1 . params
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode != 0
+    assert "Continue with" not in result.stdout
+
+
 @pytest.mark.parametrize("extra_code", ["", "InvalidTemplate", "QuotaExceeded"])
 def test_site_async_conflict_allows_nested_parent_but_not_other_failures(extra_code: str) -> None:
     command = """

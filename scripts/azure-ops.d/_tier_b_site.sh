@@ -1536,6 +1536,7 @@ tier_b_site_sql_extension_conflict() {
 tier_b_site_apply_stack() {
   local version="$1" root="$2" parameters="$3" remaining attempt status
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
+  TIER_B_SITE_MARKER_ELIGIBLE=false
   # Submission failures and accepted asynchronous conflicts share one retry budget.
   for attempt in 1 2 3 4; do
     remaining="$(cp_remaining)"
@@ -1555,9 +1556,11 @@ tier_b_site_apply_stack() {
       "$root/infra/tier-b/site.bicep" "$parameters" none || status=$?
     if (( status != 0 )); then
       (( status == 75 && attempt < 4 )) || return 1
-      if ! cp_az_retry_delay "$attempt"; then
-        remaining="$(cp_remaining)"
-        (( remaining <= 1 )) || return 1
+      status=0
+      cp_az_retry_delay "$attempt" || status=$?
+      if (( status != 0 )); then
+        (( status == 124 )) || return 1
+        TIER_B_SITE_MARKER_ELIGIBLE=false
         tier_b_site_continue "$CP_RUN_ID" "$version"
         return 0
       fi
@@ -1577,9 +1580,11 @@ tier_b_site_apply_stack() {
       [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
       if [ "$attempt" -lt 4 ] && tier_b_site_sql_extension_conflict; then
         printf 'ERROR: (HCRP409) attempt %s\n' "$attempt" >&2
-        if ! cp_az_retry_delay "$attempt"; then
-          remaining="$(cp_remaining)"
-          (( remaining <= 1 )) || return 1
+        status=0
+        cp_az_retry_delay "$attempt" || status=$?
+        if (( status != 0 )); then
+          (( status == 124 )) || return 1
+          TIER_B_SITE_MARKER_ELIGIBLE=false
           tier_b_site_continue "$CP_RUN_ID" "$version"
           return 0
         fi

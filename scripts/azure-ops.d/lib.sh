@@ -84,7 +84,7 @@ cp_az_retry_delay() {
   esac
   for deadline in "${CP_DEADLINE:-0}" "${CP_AZ_WAIT_DEADLINE:-0}"; do
     if (( deadline > 0 && deadline - SECONDS <= delay )); then
-      return 1
+      return 124
     fi
   done
   sleep "$delay"

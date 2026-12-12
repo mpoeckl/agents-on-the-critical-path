@@ -368,7 +368,7 @@ def test_external_backoff_respects_deadline(azure: tuple[dict[str, str], Path]) 
         printf 'status=%s\\n' "$?"
         cp_az_retry_delay 4; printf 'status=%s\\n' "$?" """,
     )
-    assert result.stdout == "30\n60\n120\nstatus=1\nstatus=1\nstatus=1\n"
+    assert result.stdout == "30\n60\n120\nstatus=124\nstatus=124\nstatus=1\n"
 
 
 def test_release_read_bounded_reads_retry(azure: tuple[dict[str, str], Path]) -> None:
