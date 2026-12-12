@@ -1294,35 +1294,60 @@ tier_b_site_wait_stack() {
   }
 }
 
+tier_b_site_sql_extension_conflict() {
+  local deployment_id
+  deployment_id="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query deploymentId -o tsv --only-show-errors 2>/dev/null)" || return 1
+  [[ "$deployment_id" =~ ^/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/Microsoft\.Resources/deployments/([^/]+)$ ]] ||
+    return 1
+  cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" |
+    awk -F '\t' -v name="${TIER_B_SITE_SQL_VM_NAME}/WindowsAgent.SqlServer" '
+      tolower($1) == "microsoft.hybridcompute/machines/extensions" &&
+      tolower($2) == tolower(name) && $4 == "HCRP409" { found = 1 }
+      END { exit !found }
+    '
+}
+
 tier_b_site_apply_stack() {
-  local version="$1" root="$2" parameters="$3" remaining
+  local version="$1" root="$2" parameters="$3" remaining attempt
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
-  tier_b_site_wait_sql_extension || return 1
-  remaining="$(cp_remaining)"
-  if (( remaining <= 1 )); then
-    tier_b_site_continue "$CP_RUN_ID" "$version"
-    return 0
-  fi
-  CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
-    "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
-  remaining="$(cp_remaining)"
-  if (( remaining <= 1 )); then
-    tier_b_site_continue "$CP_RUN_ID" "$version"
-    return 0
-  fi
-  if cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished; then
-    if ! tier_b_site_stack_succeeded; then
+  for attempt in 1 2; do
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$version"
+      return 0
+    fi
+    tier_b_site_wait_sql_extension || return 1
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$version"
+      return 0
+    fi
+    CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
+      "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
+    remaining="$(cp_remaining)"
+    if (( remaining <= 1 )); then
+      tier_b_site_continue "$CP_RUN_ID" "$version"
+      return 0
+    fi
+    if cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished; then
+      if tier_b_site_stack_succeeded; then
+        return 0
+      fi
+      if [ "$attempt" -eq 1 ] && tier_b_site_sql_extension_conflict; then
+        echo "SQL Server extension operation is in progress; repeating the site stack apply."
+        continue
+      fi
       echo "Tier B site stack deployment did not succeed."
       return 1
     fi
-  else
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
       return 0
     fi
     return 1
-  fi
+  done
 }
 
 # Prints the error tree of a failed Tier B site stack and the resources it could not manage, at

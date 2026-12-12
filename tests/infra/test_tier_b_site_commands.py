@@ -4102,6 +4102,88 @@ else:
     assert "settings" not in result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    ("code", "resource", "deadline", "second_fails", "applies", "success"),
+    [
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, False, 2, True),
+        ("Other", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, False, 1, False),
+        ("HCRP409", "sql-tb1a2b3c/Other", False, False, 1, False),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", True, False, 1, True),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, True, 2, False),
+    ],
+)
+def test_site_stack_retries_only_sql_extension_conflict(
+    tmp_path: Path,
+    code: str,
+    resource: str,
+    deadline: bool,
+    second_fails: bool,
+    applies: int,
+    success: bool,
+) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(os.environ["AZ_LOG"]).open("a") as log:
+    log.write(json.dumps(args) + "\\n")
+counter = Path(os.environ["APPLIES"])
+if args[:3] == ["connectedmachine", "extension", "show"]:
+    count = int(counter.read_text())
+    reads = Path(os.environ["READS"])
+    reads.write_text(str(int(reads.read_text()) + 1))
+    print("Creating" if count == 1 and int(reads.read_text()) == 2 else "Succeeded")
+elif args[:3] == ["stack", "group", "create"]:
+    counter.write_text(str(int(counter.read_text()) + 1))
+elif args[:3] == ["stack", "group", "show"]:
+    print("/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/site")
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    print(json.dumps([{"properties": {
+        "provisioningState": "Failed",
+        "targetResource": {"resourceType": "Microsoft.HybridCompute/machines/extensions",
+                           "resourceName": os.environ["RESOURCE"]},
+        "statusMessage": {"error": {"code": os.environ["CODE"],
+                                    "message": "settings must not be printed"}}
+    }}]))
+else:
+    raise SystemExit(1)
+""",
+    )
+    counter = tmp_path / "applies"
+    counter.write_text("0", encoding="utf-8")
+    reads = tmp_path / "reads"
+    reads.write_text("0", encoding="utf-8")
+    env.update(
+        APPLIES=str(counter),
+        READS=str(reads),
+        CODE=code,
+        RESOURCE=resource,
+        EXPIRE=str(deadline).lower(),
+        SECOND_FAILS=str(second_fails).lower(),
+        BASH_ENV=str(_wait_clock_hook(tmp_path)),
+    )
+    command = (
+        "source scripts/azure-ops.d/_tier_b_site.sh; "
+        f"CP_RUN_ID={RUN}; TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; "
+        "RG_SITE=rg-test; TIER_B_SITE_STACK=site; CP_DEADLINE=$((SECONDS + 1800)); "
+        "cp_stack_up() { az stack group create; }; cp_wait() { return 0; }; "
+        'tier_b_site_stack_succeeded() { if [ "$(cat "$APPLIES")" -eq 1 ]; then '
+        '[ "$EXPIRE" != true ] || CP_DEADLINE=$((SECONDS + 1)); return 1; fi; '
+        '[ "$SECOND_FAILS" != true ]; }; '
+        "tier_b_site_apply_stack abcdef0-1 . params"
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert (result.returncode == 0) == success, result.stdout + result.stderr
+    assert int(counter.read_text()) == applies
+    assert (f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout) == deadline
+    assert ("SQL Server extension provisioning state: Creating" in result.stdout) == (applies == 2)
+    assert "settings" not in result.stdout + result.stderr
+
+
 def _make_platform_flux_pending(env: dict[str, str]) -> None:
     fake_az = Path(env["PATH"].split(os.pathsep)[0]) / "az"
     source = fake_az.read_text(encoding="utf-8")
