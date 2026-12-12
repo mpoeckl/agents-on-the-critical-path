@@ -4063,9 +4063,19 @@ def _wait_clock_hook(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize(
-    "states", [["Creating", "Succeeded"], [], ["Succeeded"], ["Failed"], ["Canceled"]]
+    ("states", "notice"),
+    [
+        (["Creating", "Succeeded"], False),
+        ([], False),
+        (["Succeeded"], False),
+        (["Failed"], False),
+        (["Canceled"], False),
+        (["Succeeded"], True),
+    ],
 )
-def test_site_stack_waits_for_existing_sql_extension(tmp_path: Path, states: list[str]) -> None:
+def test_site_stack_waits_for_existing_sql_extension(
+    tmp_path: Path, states: list[str], notice: bool
+) -> None:
     env = _environment(
         tmp_path,
         """#!/usr/bin/env python3
@@ -4080,7 +4090,11 @@ if args[:3] == ["connectedmachine", "extension", "show"]:
     if not states:
         print("ResourceNotFound", file=sys.stderr)
         raise SystemExit(3)
+    if os.environ["SQL_EXTENSION_NOTICE"] == "true":
+        print("Please see the privacy statement for more information", file=sys.stderr)
+        print("Azure CLI output")
     print(states.pop(0))
+    print("   ")
     path.write_text(json.dumps(states))
 elif args[:3] == ["stack", "group", "create"]:
     pass
@@ -4091,6 +4105,7 @@ else:
     states_file = tmp_path / "states.json"
     states_file.write_text(json.dumps(states), encoding="utf-8")
     env["STATES"] = str(states_file)
+    env["SQL_EXTENSION_NOTICE"] = str(notice).lower()
     env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
@@ -4112,6 +4127,9 @@ else:
     assert ("SQL Server extension provisioning state: Creating" in result.stdout) == (
         states == ["Creating", "Succeeded"]
     )
+    if notice:
+        assert "SQL Server extension provisioning state:" not in result.stdout
+        assert "privacy statement" not in result.stdout + result.stderr
     assert "settings" not in result.stdout + result.stderr
 
 

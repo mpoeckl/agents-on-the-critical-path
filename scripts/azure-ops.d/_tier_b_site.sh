@@ -1242,17 +1242,24 @@ tier_b_site_continue() {
 }
 
 tier_b_site_sql_extension_state() {
-  local state
+  local state error_file error
+  error_file="$(mktemp)" || return 1
   if state="$(az connectedmachine extension show --machine-name "$TIER_B_SITE_SQL_VM_NAME" \
     --name WindowsAgent.SqlServer --resource-group "$RG_SITE" \
-    --query provisioningState -o tsv --only-show-errors 2>&1)"; then
+    --query provisioningState -o tsv --only-show-errors 2>"$error_file")"; then
+    rm -f -- "$error_file"
+    state="$(awk 'NF { line = $0 } END { print line }' <<<"$state")"
     [[ "$state" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || state=unknown
     printf '%s\n' "$state"
-  elif [[ "$state" =~ (ResourceNotFound|ResourceNotFoundError|ExtensionNotFound|could\ not\ be\ found) ]]; then
-    echo not-found
   else
-    echo "Could not read the SQL Server extension state." >&2
-    return 1
+    error="$(<"$error_file")"
+    rm -f -- "$error_file"
+    if [[ "$error" =~ (ResourceNotFound|ResourceNotFoundError|ExtensionNotFound|could\ not\ be\ found) ]]; then
+      echo not-found
+    else
+      echo "Could not read the SQL Server extension state." >&2
+      return 1
+    fi
   fi
 }
 
