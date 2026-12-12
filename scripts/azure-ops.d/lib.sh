@@ -72,6 +72,146 @@ cp_remaining() {
   printf '%s\n' "$remaining"
 }
 
+# Tier B opts in with CP_AZ_RETRY=true and cp_enable_az_retries. Only read
+# operations are replayed. CP_AZ_RETRY_NOT_FOUND=true is reserved for reads
+# immediately after a create.
+cp_az_retry() {
+  if [ "${CP_AZ_RETRY:-false}" != true ]; then
+    command az "$@"
+    return $?
+  fi
+
+  local executable deadline=0 budget=-1
+  executable="$(type -P az)" || { echo "AzureCliUnavailable attempt 1" >&2; return 127; }
+  if (( ${CP_DEADLINE:-0} > 0 )); then deadline=$CP_DEADLINE; fi
+  if (( ${CP_AZ_WAIT_DEADLINE:-0} > 0 )) &&
+    (( deadline == 0 || CP_AZ_WAIT_DEADLINE < deadline )); then
+    deadline=$CP_AZ_WAIT_DEADLINE
+  fi
+  if (( deadline > 0 )); then
+    budget=$((deadline - SECONDS))
+    if (( budget <= 0 )); then
+      echo "DeadlineExceeded attempt 1" >&2
+      return 124
+    fi
+  fi
+
+  CP_AZ_RETRY_BUDGET="$budget" python3 -c '
+import os
+import re
+import subprocess
+import sys
+import time
+
+executable, *args = sys.argv[1:]
+budget = int(os.environ["CP_AZ_RETRY_BUDGET"])
+deadline = time.monotonic() + budget if budget >= 0 else None
+positionals = []
+for arg in args:
+    if arg.startswith("-"):
+        break
+    positionals.append(arg.lower())
+safe = bool(positionals) and (
+    positionals[-1] in {"show", "list", "get-upgrades", "get-versions",
+                        "get-instance-view", "show-effective-route-table"}
+    or (positionals == ["rest"] and any(
+        arg.lower() == "--method=get" or (
+            arg.lower() == "--method" and i + 1 < len(args) and args[i + 1].lower() == "get"
+        ) for i, arg in enumerate(args)
+    ))
+)
+not_found_retry = os.environ.get("CP_AZ_RETRY_NOT_FOUND") == "true"
+
+def code_for(error):
+    match = re.search(r"(?im)^\s*ERROR:\s*\(([A-Za-z][A-Za-z0-9_.-]{0,63})\)", error)
+    if not match:
+        match = re.search(r"\"code\"\s*:\s*\"([A-Za-z][A-Za-z0-9_.-]{0,63})\"", error)
+    code = match.group(1) if match else None
+    in_progress = bool(re.search(
+        r"operation.{0,100}in progress|in progress.{0,100}operation", error, re.I | re.S
+    ))
+    if code:
+        lower = code.lower()
+        if lower in {"resourcenotfound", "deploymentstacknotfound", "extensionnotfound",
+                     "policyassignmentnotfound", "secretnotfound"}:
+            return code, not_found_retry
+        if lower == "hcrp409":
+            return code, in_progress
+        if lower in {"toomanyrequests", "throttled", "throttling", "internalservererror",
+                     "serviceunavailable", "badgateway", "gatewaytimeout"}:
+            return code, True
+        return code, False
+    missing = re.search(
+        r"ResourceNotFound|DeploymentStackNotFound|ExtensionNotFound|PolicyAssignmentNotFound"
+        r"|SecretNotFound|could not be found", error, re.I
+    )
+    if missing:
+        return code or ("ResourceNotFound" if "could not be found" in missing.group(0).lower()
+                        else missing.group(0)), not_found_retry
+    if re.search(r"(?:status(?: code)?|http(?: error)?|error|response)[^0-9\r\n]{0,20}404(?![0-9])"
+                 r"|\(404\)", error, re.I):
+        return "404", False
+    if re.search(r"HCRP409", error, re.I) and in_progress:
+        return "HCRP409", True
+    if re.search(r"connection (?:reset|aborted)|connectionreseterror|remote end closed connection",
+                 error, re.I):
+        return "ConnectionReset", True
+    if re.search(r"TooManyRequests|Throttl(?:ed|ing)|(?<![0-9])429(?![0-9])", error, re.I):
+        return code or "429", True
+    if re.search(r"InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout", error, re.I):
+        return code or "5xx", True
+    if re.search(r"(?:status(?: code)?|http(?: error)?|error|response)[^0-9\r\n]{0,20}5[0-9]{2}(?![0-9])"
+                 r"|\(5[0-9]{2}\)|(?<![0-9])5[0-9]{2} server error", error, re.I):
+        return code or "5xx", True
+    if re.search(r"HCRP409", error, re.I):
+        return "HCRP409", False
+    return code or "Unknown", False
+
+def notice(code, attempt):
+    message = f"ERROR: ({code}) attempt {attempt}\n".encode()
+    try:
+        os.write(int(os.environ["CP_AZ_RETRY_NOTICE_FD"]), message)
+    except (KeyError, ValueError, OSError):
+        sys.stderr.buffer.write(message)
+
+for attempt in range(1, 5):
+    remaining = None if deadline is None else deadline - time.monotonic()
+    if remaining is not None and remaining <= 0:
+        print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
+        sys.exit(124)
+    try:
+        result = subprocess.run([executable, *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=remaining, check=False)
+    except subprocess.TimeoutExpired:
+        print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
+        sys.exit(124)
+    except OSError:
+        print(f"AzureCliUnavailable attempt {attempt}", file=sys.stderr)
+        sys.exit(127)
+    if result.returncode == 0:
+        sys.stdout.buffer.write(result.stdout)
+        sys.exit(0)
+    code, transient = code_for(result.stderr.decode("utf-8", errors="replace"))
+    if not safe or not transient or attempt == 4:
+        print(f"ERROR: ({code}) attempt {attempt}", file=sys.stderr)
+        sys.exit(result.returncode if result.returncode > 0 else 1)
+    delay = 30 * 2 ** (attempt - 1)
+    if deadline is not None and time.monotonic() + delay >= deadline:
+        print(f"ERROR: ({code}) attempt {attempt}", file=sys.stderr)
+        sys.exit(result.returncode if result.returncode > 0 else 1)
+    notice(code, attempt)
+    time.sleep(delay)
+' "$executable" "$@"
+}
+
+cp_enable_az_retries() {
+  [ "${CP_AZ_RETRY:-false}" = true ] || return 0
+  exec {CP_AZ_RETRY_NOTICE_FD}>&2
+  export CP_AZ_RETRY_NOTICE_FD
+  az() { cp_az_retry "$@"; }
+  export -f az cp_az_retry
+}
+
 # The workflow signs in with a GitHub OIDC token as federated assertion. The assertion is valid
 # for five minutes and the first access tokens for about an hour, so later in a long command no
 # token for a new audience could be obtained and no expired token renewed. cp_keep_signed_in
@@ -126,6 +266,7 @@ cp_wait() {
   local description="$1" timeout="$2"
   shift 2
   local started="$SECONDS" stop=$((SECONDS + timeout)) next_progress=60 elapsed remaining
+  local CP_AZ_WAIT_DEADLINE=$stop
   local interval="${CP_WAIT_INTERVAL:-15}"
   while true; do
     if "$@" >/dev/null 2>&1; then
@@ -521,6 +662,12 @@ cp_bounded() {
   local remaining
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || return 124
+  if [ "${1:-}" = az ] && [ "${CP_AZ_RETRY:-false}" = true ] &&
+    declare -F az >/dev/null; then
+    shift
+    timeout "$remaining" bash -c 'az "$@"' -- "$@"
+    return $?
+  fi
   timeout "$remaining" "$@"
 }
 
