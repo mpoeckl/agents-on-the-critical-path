@@ -1375,7 +1375,7 @@ tier_b_site_report_stack_error() {
 }
 
 tier_b_site_report_failure() {
-  local stack_state releases_suspended connection flux rows cluster node_pools sql_vm sql_arc
+  local stack_state releases_suspended connection flux rows cluster node_pools sql_vm sql_arc sql_extension
   local offered
   [ -n "${CP_RUN_ID:-}" ] || return 0
   echo "Failed step: ${TIER_B_SITE_FAILED_STEP:-unknown}"
@@ -1428,6 +1428,10 @@ tier_b_site_report_failure() {
   sql_arc="$(az connectedmachine show --name "${TIER_B_SITE_SQL_VM_NAME:-}" \
     --resource-group "$RG_SITE" --query status -o tsv --only-show-errors 2>/dev/null ||
     echo unavailable)"
+  sql_extension=unavailable
+  if [ -n "${TIER_B_SITE_SQL_VM_NAME:-}" ]; then
+    sql_extension="$(tier_b_site_sql_extension_state 2>/dev/null || echo unavailable)"
+  fi
   printf '%s\t%s\n' "Cluster" "$cluster" |
     cp_table "Resource" "Provisioning state"
   printf '%s\n' "$node_pools" | cp_table "Node pool" "Provisioning state"
@@ -1437,7 +1441,8 @@ tier_b_site_report_failure() {
       printf 'Azure Arc networking extension versions offered for the cluster: %s\n' \
         "$(tier_b_site_join_lines "$offered")"
   fi
-  printf '%s\t%s\n' "SQL VM" "$sql_vm" "SQL Arc machine" "$sql_arc" |
+  printf '%s\t%s\n' "SQL VM" "$sql_vm" "SQL Arc machine" "$sql_arc" \
+    "SQL Server extension" "$sql_extension" |
     cp_table "Resource" "State"
 }
 

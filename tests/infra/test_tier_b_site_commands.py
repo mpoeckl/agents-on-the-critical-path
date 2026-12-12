@@ -3167,6 +3167,9 @@ elif args[:4] == ["deployment", "operation", "group", "list"]:
             "error": {"code": "InvalidWidget", "message": "Invalid configuration"}
         }
     }}]))
+elif args[:3] == ["connectedmachine", "extension", "show"]:
+    assert args[args.index("--query") + 1] == "provisioningState"
+    print("Creating")
 elif args[:3] in (["k8s-configuration", "flux", "list"], ["aksarc", "nodepool", "list"]):
     print("[]")
 else:
@@ -3176,6 +3179,7 @@ else:
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         f"CP_RUN_ID={RUN}; TIER_B_SITE_STACK=cp-tierb-site-{RUN}; RG_SITE=rg-test; "
+        "TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; "
         "tier_b_site_report_failure"
     )
     result = subprocess.run(
@@ -3186,6 +3190,7 @@ else:
         "| Microsoft.Example/widgets | widget | BadRequest | InvalidWidget | "
         "Invalid configuration |" in result.stdout
     )
+    assert "| SQL Server extension | Creating |" in result.stdout
 
 
 def test_sql_step_deadline_prints_continuation_before_configuration(tmp_path: Path) -> None:
