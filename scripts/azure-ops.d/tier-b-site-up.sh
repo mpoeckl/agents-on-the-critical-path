@@ -3,6 +3,8 @@
 # Deploys the Azure Local site in resumable infrastructure, staging and configuration phases.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/_tier_b_site.sh"
+export CP_AZ_RETRY=true
+cp_enable_az_retries
 
 TIER_B_SITE_TEMP_DIR=""
 # shellcheck disable=SC2034
@@ -78,7 +80,12 @@ tier_b_site_release_deployed() {
 tier_b_site_report_flux_progress() {
   # shellcheck disable=SC2034
   TIER_B_SITE_FLUX_REPORTED=true
-  tier_b_site_report_flux_objects || true
+  # Diagnostics still need one read after the wait has exhausted its deadline.
+  if (( $(cp_remaining) <= 1 )); then
+    CP_AZ_RETRY=false tier_b_site_report_flux_objects || true
+  else
+    tier_b_site_report_flux_objects || true
+  fi
   tier_b_site_report_cluster_state || true
 }
 
@@ -187,6 +194,7 @@ main() {
   }
   cp_init || return 1
   cp_deadline 110 || return 1
+  tier_b_site_nightly_warning || return 1
   tier_b_site_install_extensions || return 1
   CP_RUN_ID="$1"
   CP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -308,9 +316,11 @@ main() {
         return 0
       fi
       started="$SECONDS"
-      if ! cp_wait "Tier B Flux configurations to become Compliant" "$remaining" \
-        tier_b_site_flux_settled; then
+      if ! CP_AZ_RETRY_NOT_FOUND="$TIER_B_SITE_STACK_APPLIED" tier_b_site_wait_progress \
+        "Tier B Flux configurations to become Compliant" \
+        tier_b_site_flux_settled tier_b_site_flux_progress all; then
         tier_b_site_report_flux_progress || true
+        [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
         remaining="$(cp_remaining)"
         if (( remaining <= 1 )); then
           tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -413,7 +423,10 @@ main() {
     return 0
   fi
   started="$SECONDS"
-  if ! cp_wait "Azure Local connected cluster" "$remaining" tier_b_site_cluster_connected; then
+  if ! CP_AZ_RETRY_NOT_FOUND="$TIER_B_SITE_STACK_APPLIED" tier_b_site_wait_progress \
+    "Azure Local connected cluster" \
+    tier_b_site_cluster_connected tier_b_site_cluster_progress; then
+    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -430,8 +443,10 @@ main() {
     return 0
   fi
   started="$SECONDS"
-  if ! cp_wait "SQL VM running and SQL Arc machine Connected" "$remaining" \
-    tier_b_site_sql_ready; then
+  if ! CP_AZ_RETRY_NOT_FOUND="$TIER_B_SITE_STACK_APPLIED" tier_b_site_wait_progress \
+    "SQL VM running and SQL Arc machine Connected" \
+    tier_b_site_sql_ready tier_b_site_sql_progress; then
+    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -494,9 +509,11 @@ main() {
     return 0
   fi
   started="$SECONDS"
-  if ! cp_wait "Tier B platform Flux configuration to become Compliant" "$remaining" \
-    tier_b_site_flux_platform_settled; then
+  if ! CP_AZ_RETRY_NOT_FOUND="$TIER_B_SITE_STACK_APPLIED" tier_b_site_wait_progress \
+    "Tier B platform Flux configuration to become Compliant" \
+    tier_b_site_flux_platform_settled tier_b_site_flux_progress platform; then
     tier_b_site_report_flux_progress || true
+    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"
@@ -529,9 +546,11 @@ main() {
     return 0
   fi
   started="$SECONDS"
-  if ! cp_wait "Tier B Flux configurations to become Compliant" "$remaining" \
-    tier_b_site_flux_settled; then
+  if ! CP_AZ_RETRY_NOT_FOUND="$TIER_B_SITE_STACK_APPLIED" tier_b_site_wait_progress \
+    "Tier B Flux configurations to become Compliant" \
+    tier_b_site_flux_settled tier_b_site_flux_progress all; then
     tier_b_site_report_flux_progress || true
+    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$2"
