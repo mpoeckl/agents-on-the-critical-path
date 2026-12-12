@@ -123,7 +123,12 @@ try:
         raise ValueError("Invalid continuation limit")
     count, maximum = int(count_text), int(max_text)
     if count >= maximum:
-        fail("Continuation limit reached.")
+        fail(
+            "Continuation limit reached: "
+            f"{count}/{maximum} "
+            f"(CP_CONTINUATION={count}, CP_MAX_CONTINUATIONS={maximum}). "
+            f"Post `/azure {command}` to continue."
+        )
 
     check_midnight(count, maximum, command)
 

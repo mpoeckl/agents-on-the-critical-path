@@ -198,6 +198,17 @@ def test_midnight_stop_reports_step_and_command(tools):
     assert "After 00:00 UTC" in result.stderr
 
 
+@pytest.mark.parametrize("count,maximum", [("4", "4"), ("5", "4")])
+def test_continuation_limit_names_limit_and_posts_command(tools, count, maximum):
+    result, calls = invoke(CP_CONTINUATION=count, CP_MAX_CONTINUATIONS=maximum)
+    assert result.returncode != 0
+    assert f"{count}/{maximum}" in result.stderr
+    assert f"CP_CONTINUATION={count}" in result.stderr
+    assert f"CP_MAX_CONTINUATIONS={maximum}" in result.stderr
+    assert "`/azure tier-b-up r123abc eastus --force`" in result.stderr
+    assert not any(call[:2] == ["workflow", "run"] for call in calls)
+
+
 def test_site_continuation_is_accepted(tools):
     result, calls = invoke(marker="tier-b-site-up r123abc abcdef0-1")
     assert result.returncode == 0
