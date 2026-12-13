@@ -191,14 +191,18 @@ def test_status_run_command_parses_stdout(azure: tuple[dict[str, str], Path]) ->
         "tier_b_log_progress r123456",
         [
             {
-                "out": json.dumps({"value": [{"message": "__TIERB_STEP:1/5\n__TIERB_ERROR:is corrupt"}]}),
+                "out": json.dumps(
+                    {"value": [{"message": "__TIERB_STEP:1/5\n__TIERB_ERROR:is corrupt"}]}
+                ),
                 "err": "discard warning",
             }
         ],
     )
     assert result.returncode == 0
     assert count == 1
-    assert result.stdout == "[Build cluster - Step 1/5]\nErrors in logs: yes\nLog error categories: is corrupt\n"
+    assert result.stdout == (
+        "[Build cluster - Step 1/5]\nErrors in logs: yes\nLog error categories: is corrupt\n"
+    )
     assert result.stderr == ""
 
 
