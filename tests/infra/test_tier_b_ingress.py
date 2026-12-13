@@ -297,7 +297,7 @@ def test_diagnosis_masks_untrusted_fields(
                     }
                 ]
             }
-        if "ipaddresspools.metallb.io" in args:
+        if args[2:4] == ("get", "ipaddresspools.metallb.io"):
             return {
                 "items": [
                     {

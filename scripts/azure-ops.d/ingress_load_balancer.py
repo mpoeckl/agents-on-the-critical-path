@@ -186,7 +186,9 @@ def probe(name, image, ip, port, namespace):
         )
 
 
-def operator_command(root, address, port, remaining, *, diagnose=False):
+def operator_command(
+    root: Path, address: str, port: int, remaining: int, *, diagnose: bool = False
+) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
         [
             "bash",
@@ -241,7 +243,9 @@ def azure_resource(run: str, suffix: str) -> dict:
         + "/providers/"
         + suffix
     )
-    value = json.loads(command("az", "rest", "--method", "get", "--url", url, "--only-show-errors"))
+    value = json.loads(
+        command("az", "rest", "--method", "get", "--url", url, "--only-show-errors", "-o", "json")
+    )
     return value if isinstance(value, dict) else {}
 
 
