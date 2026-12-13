@@ -14,6 +14,24 @@ TIER_B_SITE_FAILED_STEP="preconditions"
 TIER_B_SITE_CONTINUATION=false
 TIER_B_SITE_ROWS=""
 TIER_B_SITE_FLUX_REPORTED=false
+TIER_B_SITE_PROGRESS_OBSERVED=false
+TIER_B_SITE_MARKER_ELIGIBLE=false
+TIER_B_SITE_WAIT_STOP=""
+TIER_B_SITE_WAIT_DESCRIPTION=""
+TIER_B_SITE_WAIT_SUMMARY=""
+TIER_B_SITE_WAIT_LAST_AT=""
+TIER_B_SITE_WAIT_ELAPSED=""
+TIER_B_SITE_STACK_APPLIED=false
+
+tier_b_site_nightly_warning() {
+  local utc seconds_today
+  utc="$(date -u +%H%M%S)" || return 1
+  [[ "$utc" =~ ^[0-9]{6}$ ]] || return 1
+  seconds_today=$((10#${utc:0:2} * 3600 + 10#${utc:2:2} * 60 + 10#${utc:4:2}))
+  if (( seconds_today + 110 * 60 >= 86400 )); then
+    echo "Warning: the site deployment may cross the 00:00 UTC nightly stop."
+  fi
+}
 
 tier_b_site_stack_name() {
   printf 'cp-tierb-site-%s\n' "$1"
@@ -880,12 +898,215 @@ tier_b_site_stack_state_final() {
 
 tier_b_site_stack_finished() {
   local state
-  state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
+  state="$(tier_b_site_stack_wait_state)" || return 1
   tier_b_site_stack_state_final "$state"
 }
 
+tier_b_site_stack_wait_state() {
+  local state error_file error
+  error_file="$(mktemp)" || return 1
+  if state="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query provisioningState -o tsv --only-show-errors 2>"$error_file")"; then
+    rm -f -- "$error_file"
+  else
+    error="$(<"$error_file")"
+    rm -f -- "$error_file"
+    if [[ "$error" =~ (DeploymentStackNotFound|ResourceNotFound|could\ not\ be\ found) ]]; then
+      echo not-found
+      return 0
+    fi
+    return 1
+  fi
+  [[ "$state" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || return 1
+  printf '%s\n' "${state,,}"
+}
+
 tier_b_site_stack_succeeded() {
-  [ "$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" = succeeded ]
+  [ "$(tier_b_site_stack_wait_state)" = succeeded ]
+}
+
+# Captures operation identities and states, not messages or timestamps, including nested deployments.
+tier_b_site_stack_operations() {
+  local group="$1" deployment="$2" depth="${3:-0}" json nested_group nested_name
+  (( depth < 4 )) || return 0
+  json="$(az deployment operation group list --resource-group "$group" --name "$deployment" \
+    -o json --only-show-errors 2>/dev/null)" || return 1
+  jq -ce 'if type == "array" then . else error("invalid operations") end |
+    [.[] | [(.operationId // .id // ""), (.properties.targetResource.id // ""),
+      (.properties.provisioningState // "")]] | sort' <<<"$json" || return 1
+  while IFS=$'\t' read -r nested_group nested_name; do
+    [ -n "$nested_name" ] || continue
+    tier_b_site_stack_operations "$nested_group" "$nested_name" "$((depth + 1))" || return 1
+  done < <(jq -r '.[] | select(.properties.targetResource.resourceType ==
+    "Microsoft.Resources/deployments") | (.properties.targetResource.id // "") | split("/") |
+    select(length >= 9) | [.[4], .[8]] | @tsv' <<<"$json")
+}
+
+tier_b_site_stack_progress() {
+  local state deployment_id operations
+  state="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query provisioningState -o tsv --only-show-errors 2>/dev/null)" || return 1
+  [[ "$state" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || return 1
+  deployment_id="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query deploymentId -o tsv --only-show-errors 2>/dev/null)" || return 1
+  if [[ "$deployment_id" =~ ^/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/Microsoft\.Resources/deployments/([^/]+)$ ]]; then
+    operations="$(tier_b_site_stack_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}")" ||
+      return 1
+  else
+    operations=""
+  fi
+  printf '%s\n%s\n' "${state,,}" "$operations"
+}
+
+tier_b_site_cluster_progress() {
+  local json
+  json="$(az connectedk8s show --name "$TIER_B_SITE_CLUSTER" --resource-group "$RG_SITE" \
+    -o json --only-show-errors 2>/dev/null)" || return 1
+  jq -ce 'select(type == "object") |
+    [(.connectivityStatus // .properties.connectivityStatus // ""),
+     (.provisioningState // .properties.provisioningState // ""),
+     ([ (.conditions // .properties.conditions // [])[]? | [.type, .status, .reason] ] | sort)]' \
+    <<<"$json" 2>/dev/null
+}
+
+tier_b_site_sql_progress() {
+  local vm arc
+  vm="$(az resource show --ids "$TIER_B_SITE_SQL_VM_ID" --api-version 2024-01-01 \
+    -o json --only-show-errors 2>/dev/null)" || return 1
+  arc="$(az connectedmachine show --name "$TIER_B_SITE_SQL_VM_NAME" --resource-group "$RG_SITE" \
+    -o json --only-show-errors 2>/dev/null)" || return 1
+  jq -cn --argjson vm "$vm" --argjson arc "$arc" '
+    select(($vm | type) == "object" and ($arc | type) == "object") |
+    [($vm.properties.provisioningState // ""), ($vm.properties.status.powerState //
+      $vm.properties.powerState // $vm.properties.powerStateDisplayStatus // ""),
+     ($arc.status // $arc.properties.status // ""),
+     ($arc.provisioningState // $arc.properties.provisioningState // ""),
+     ([ ($arc.conditions // $arc.properties.conditions // [])[]? | [.type, .status, .reason] ] | sort)]' \
+    2>/dev/null
+}
+
+tier_b_site_flux_progress() {
+  local configurations
+  configurations="$(az k8s-configuration flux list --cluster-name "$TIER_B_SITE_CLUSTER" \
+    --resource-group "$RG_SITE" --cluster-type connectedClusters -o json \
+    --only-show-errors 2>/dev/null)" || return 1
+  jq -ce --arg scope "$1" 'select(type == "array") |
+    [ .[] | select($scope == "all" or .name == "platform") |
+      [.name, .provisioningState, .complianceState,
+       ([ (.statuses // [])[] | [.kind, .namespace, .name, .complianceState,
+         ([ (.statusConditions // [])[] | [.type, .status, .reason] ] | sort)] ] | sort)] ] | sort' \
+    <<<"$configurations" 2>/dev/null
+}
+
+tier_b_site_progress_summary() {
+  local source="$1" snapshot="$2" state count
+  case "$source" in
+    tier_b_site_stack_progress)
+      state="${snapshot%%$'\n'*}"
+      case "$state" in
+        accepted|initializing|validating|waiting|deploying|creating|updating|running|inprogress|\
+        provisioning|updatingdenyassignments|deletingresources|canceling|deleting|succeeded|\
+        failed|canceled) ;;
+        *) state=unknown ;;
+      esac
+      count="$(tail -n +2 <<<"$snapshot" | jq -s 'add // [] | length' 2>/dev/null)" || count=0
+      printf 'stack state %s, %s operations' "$state" "$count"
+      ;;
+    tier_b_site_cluster_progress)
+      state="$(jq -r '.[0] // ""' <<<"$snapshot" 2>/dev/null)" || state=""
+      case "$state" in Connected|Connecting|Disconnected|Offline) ;; *) state=unknown ;; esac
+      printf 'cluster connectivity %s' "$state"
+      ;;
+    tier_b_site_sql_progress)
+      state="$(jq -r '.[2] // ""' <<<"$snapshot" 2>/dev/null)" || state=""
+      case "$state" in Connected|Connecting|Disconnected|Offline) ;; *) state=unknown ;; esac
+      printf 'SQL Arc connectivity %s' "$state"
+      ;;
+    tier_b_site_flux_progress)
+      count="$(jq -r 'length as $total | "\(map(select(.[2] == "Compliant")) | length)/\($total)"' \
+        <<<"$snapshot" 2>/dev/null)" || count=unknown
+      printf 'Flux configurations compliant %s' "$count"
+      ;;
+    *) printf 'state observed' ;;
+  esac
+}
+
+tier_b_site_progress_terminal() {
+  local source="$1" snapshot="$2"
+  case "$source" in
+    tier_b_site_cluster_progress) jq -e '.[1] | ascii_downcase | . == "failed" or . == "canceled" or . == "cancelled"' <<<"$snapshot" >/dev/null 2>&1 ;;
+    tier_b_site_sql_progress) jq -e '[.[0], .[3]] | any(.[]; ascii_downcase | . == "failed" or . == "canceled" or . == "cancelled")' <<<"$snapshot" >/dev/null 2>&1 ;;
+    tier_b_site_flux_progress) jq -e 'any(.[]; (.[1] // "" | ascii_downcase) as $s | $s == "failed" or $s == "canceled" or $s == "cancelled")' <<<"$snapshot" >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+tier_b_site_wait_progress() {
+  local description="$1" ready="$2" snapshot="$3" scope="${4:-}"
+  local started="$SECONDS" last_at="$SECONDS" last="" current remaining delay summary="unavailable"
+  local stall="${CP_STALL_SECONDS:-1200}"
+  local CP_AZ_WAIT_DEADLINE
+  local interval="${CP_WAIT_INTERVAL:-15}" next_notice=$((SECONDS + 60))
+  [[ "$stall" =~ ^[0-9]+$ ]] && (( stall > 0 )) || stall=1200
+  TIER_B_SITE_WAIT_STOP=""
+  TIER_B_SITE_WAIT_DESCRIPTION="$description"
+  TIER_B_SITE_WAIT_SUMMARY=""
+  TIER_B_SITE_WAIT_LAST_AT=""
+  TIER_B_SITE_WAIT_ELAPSED=""
+  TIER_B_SITE_PROGRESS_OBSERVED=false
+  TIER_B_SITE_MARKER_ELIGIBLE=false
+  while true; do
+    CP_AZ_WAIT_DEADLINE=$((last_at + stall + 1))
+    if "$ready" >/dev/null 2>&1; then
+      [ -z "$last" ] || TIER_B_SITE_PROGRESS_OBSERVED=true
+      return 0
+    fi
+    if current="$("$snapshot" "$scope" 2>/dev/null)" && [ -n "$current" ]; then
+      summary="$(tier_b_site_progress_summary "$snapshot" "$current")"
+      if tier_b_site_progress_terminal "$snapshot" "$current"; then
+        TIER_B_SITE_WAIT_STOP=terminal
+        TIER_B_SITE_WAIT_SUMMARY="$summary"
+        TIER_B_SITE_WAIT_LAST_AT="$last_at"
+        TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
+        printf '%s failed: %s.\n' "$description" "$summary"
+        return 1
+      fi
+      if [ -z "$last" ]; then
+        last="$current"
+      elif [ "$current" != "$last" ]; then
+        last="$current"
+        last_at="$SECONDS"
+        TIER_B_SITE_PROGRESS_OBSERVED=true
+      fi
+    fi
+    remaining="$(cp_remaining)"
+    if (( SECONDS - last_at >= stall )); then
+      TIER_B_SITE_WAIT_STOP=stalled
+      TIER_B_SITE_WAIT_SUMMARY="$summary"
+      TIER_B_SITE_WAIT_LAST_AT="$last_at"
+      TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
+      printf '%s stalled: %s; last progress %ss ago (%ss elapsed).\n' \
+        "$description" "$summary" "$((SECONDS - last_at))" "$((SECONDS - started))"
+      return 1
+    fi
+    if (( remaining <= 1 )); then
+      TIER_B_SITE_WAIT_STOP=deadline
+      TIER_B_SITE_WAIT_SUMMARY="$summary"
+      TIER_B_SITE_WAIT_LAST_AT="$last_at"
+      TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
+      TIER_B_SITE_MARKER_ELIGIBLE="$TIER_B_SITE_PROGRESS_OBSERVED"
+      return 1
+    fi
+    if (( SECONDS >= next_notice )); then
+      printf 'Waiting for %s (%ss elapsed, last progress %ss ago).\n' \
+        "$description" "$((SECONDS - started))" "$((SECONDS - last_at))"
+      next_notice=$((SECONDS + 60))
+    fi
+    delay=$((stall - (SECONDS - last_at)))
+    (( delay <= remaining )) || delay="$remaining"
+    (( delay <= interval )) || delay="$interval"
+    cp_sleep "$delay"
+  done
 }
 
 tier_b_site_stack_configure_cluster() {
@@ -991,9 +1212,9 @@ tier_b_site_run_sql_command() {
     while (( SECONDS < deadline )); do
       # The Hybrid Compute API returns the instance view without an expand parameter; the
       # request without it is the fallback if the service rejects the parameter.
-      if ! az rest --method get --url "${url}&\$expand=instanceView" \
+      if ! CP_AZ_RETRY_NOT_FOUND=true az rest --method get --url "${url}&\$expand=instanceView" \
         --only-show-errors --output json >"$output" 2>/dev/null &&
-        ! az rest --method get --url "$url" \
+        ! CP_AZ_RETRY_NOT_FOUND=true az rest --method get --url "$url" \
           --only-show-errors --output json >"$output" 2>"$work/run-command-error.log"; then
         # A run command can be unreadable for a short time after the create request, so a
         # read fails the step only after the read window without a successful read.
@@ -1237,6 +1458,10 @@ tier_b_site_continue() {
     printf '%s\n' "$TIER_B_SITE_ROWS" | cp_table "Step" "State" "Duration"
   fi
   printf 'Continue with /azure tier-b-site-up %s %s\n' "$1" "$2"
+  if [ -n "${CP_CONTINUATION_MARKER:-}" ] && [ "$TIER_B_SITE_MARKER_ELIGIBLE" = true ]; then
+    printf 'tier-b-site-up %s %s\n' "$1" "$2" >"$CP_CONTINUATION_MARKER"
+  fi
+  TIER_B_SITE_MARKER_ELIGIBLE=false
   # shellcheck disable=SC2034
   TIER_B_SITE_CONTINUATION=true
 }
@@ -1287,7 +1512,9 @@ tier_b_site_wait_stack() {
     tier_b_site_continue "$CP_RUN_ID" "$version"
     return 0
   fi
-  if ! cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished; then
+  if ! tier_b_site_wait_progress "Tier B site stack deployment" \
+    tier_b_site_stack_finished tier_b_site_stack_progress; then
+    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
@@ -1310,15 +1537,19 @@ tier_b_site_sql_extension_conflict() {
   cp_failed_operations "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" |
     awk -F '\t' -v name="${TIER_B_SITE_SQL_VM_NAME}/WindowsAgent.SqlServer" '
       tolower($1) == "microsoft.hybridcompute/machines/extensions" &&
-      tolower($2) == tolower(name) && $4 == "HCRP409" { found = 1 }
-      END { exit !found }
+      tolower($2) == tolower(name) && $4 == "HCRP409" { found = 1; next }
+      tolower($1) == "microsoft.resources/deployments" && $4 == "DeploymentFailed" { next }
+      NF { other = 1 }
+      END { exit (!found || other) }
     '
 }
 
 tier_b_site_apply_stack() {
-  local version="$1" root="$2" parameters="$3" remaining attempt
+  local version="$1" root="$2" parameters="$3" remaining attempt status
   TIER_B_SITE_FAILED_STEP="apply the Tier B site stack"
-  for attempt in 1 2; do
+  TIER_B_SITE_MARKER_ELIGIBLE=false
+  # Submission failures and accepted asynchronous conflicts share one retry budget.
+  for attempt in 1 2 3 4; do
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
@@ -1330,19 +1561,45 @@ tier_b_site_apply_stack() {
       tier_b_site_continue "$CP_RUN_ID" "$version"
       return 0
     fi
-    CP_STACK_NO_WAIT=true cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
-      "$root/infra/tier-b/site.bicep" "$parameters" none || return 1
+    status=0
+    CP_STACK_NO_WAIT=true CP_STACK_EXTERNAL_RETRY=true \
+      cp_stack_up "$TIER_B_SITE_STACK" "$RG_SITE" \
+      "$root/infra/tier-b/site.bicep" "$parameters" none || status=$?
+    if (( status != 0 )); then
+      (( status == 75 && attempt < 4 )) || return 1
+      status=0
+      cp_az_retry_delay "$attempt" || status=$?
+      if (( status != 0 )); then
+        (( status == 124 )) || return 1
+        TIER_B_SITE_MARKER_ELIGIBLE=false
+        tier_b_site_continue "$CP_RUN_ID" "$version"
+        return 0
+      fi
+      continue
+    fi
+    # shellcheck disable=SC2034
+    TIER_B_SITE_STACK_APPLIED=true
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
       return 0
     fi
-    if cp_wait "Tier B site stack deployment" "$remaining" tier_b_site_stack_finished; then
+    if CP_AZ_RETRY_NOT_FOUND=true tier_b_site_wait_progress "Tier B site stack deployment" \
+      tier_b_site_stack_finished tier_b_site_stack_progress; then
       if tier_b_site_stack_succeeded; then
         return 0
       fi
-      if [ "$attempt" -eq 1 ] && tier_b_site_sql_extension_conflict; then
-        echo "SQL Server extension operation is in progress; repeating the site stack apply."
+      [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
+      if [ "$attempt" -lt 4 ] && tier_b_site_sql_extension_conflict; then
+        printf 'ERROR: (HCRP409) attempt %s\n' "$attempt" >&2
+        status=0
+        cp_az_retry_delay "$attempt" || status=$?
+        if (( status != 0 )); then
+          (( status == 124 )) || return 1
+          TIER_B_SITE_MARKER_ELIGIBLE=false
+          tier_b_site_continue "$CP_RUN_ID" "$version"
+          return 0
+        fi
         continue
       fi
       echo "Tier B site stack deployment did not succeed."
@@ -1355,6 +1612,7 @@ tier_b_site_apply_stack() {
     fi
     return 1
   done
+  return 1
 }
 
 # Prints the error tree of a failed Tier B site stack and the resources it could not manage, at
@@ -1386,6 +1644,13 @@ tier_b_site_report_failure() {
   local offered
   [ -n "${CP_RUN_ID:-}" ] || return 0
   echo "Failed step: ${TIER_B_SITE_FAILED_STEP:-unknown}"
+  if [ -n "${TIER_B_SITE_WAIT_STOP:-}" ] && [ -n "${TIER_B_SITE_WAIT_LAST_AT:-}" ]; then
+    echo "Wait failure:"
+    printf 'Wait: %s\nStop reason: %s\nLast observed progress: %s\n' \
+      "$TIER_B_SITE_WAIT_DESCRIPTION" "$TIER_B_SITE_WAIT_STOP" "$TIER_B_SITE_WAIT_SUMMARY"
+    printf 'Last progress: %ss ago; wait elapsed: %ss.\n' \
+      "$((SECONDS - TIER_B_SITE_WAIT_LAST_AT))" "$TIER_B_SITE_WAIT_ELAPSED"
+  fi
   stack_state="$(cp_stack_state "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
     "$RG_SITE" 2>/dev/null || echo unavailable)"
   releases_suspended="$(az stack group show --name "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
@@ -1545,7 +1810,7 @@ tier_b_site_create_sql_image() {
       echo "SQL gallery image import could not be started."
       return 1
     }
-  tier_b_site_wait_image "$image_id" || return
+  CP_AZ_RETRY_NOT_FOUND=true tier_b_site_wait_image "$image_id" || return
   tier_b_site_cleanup_import_disk "$disk_name"
 }
 
@@ -1581,13 +1846,22 @@ tier_b_site_image_progress() {
 # every five minutes. Returns 0 when the import succeeded, 1 when it failed and 2 when the
 # deadline is reached, so that the command prints its continuation.
 tier_b_site_wait_image() {
-  local image_id="$1" started="$SECONDS" next_progress state remaining
+  local image_id="$1" started="$SECONDS" next_progress state remaining delay
+  local image metrics percent size max_percent="" max_size="" last_at="$SECONDS" seen_pending=false
+  local stall="${CP_IMAGE_STALL_SECONDS:-1800}"
+  local CP_AZ_WAIT_DEADLINE
   local interval="${CP_WAIT_INTERVAL:-30}" progress_interval="${CP_IMAGE_PROGRESS_INTERVAL:-300}"
+  [[ "$stall" =~ ^[0-9]+$ ]] && (( stall > 0 )) || stall=1800
+  TIER_B_SITE_PROGRESS_OBSERVED=false
+  TIER_B_SITE_MARKER_ELIGIBLE=false
   next_progress=$((SECONDS + progress_interval))
   while true; do
+    # shellcheck disable=SC2034
+    CP_AZ_WAIT_DEADLINE=$((last_at + stall + 1))
     state="$(tier_b_site_image_state "$image_id")"
     case "${state,,}" in
       succeeded)
+        [ "$seen_pending" = false ] || TIER_B_SITE_PROGRESS_OBSERVED=true
         return 0
         ;;
       failed|canceled|cancelled)
@@ -1596,16 +1870,57 @@ tier_b_site_wait_image() {
         return 1
         ;;
     esac
+    seen_pending=true
+    image="$(az resource show --ids "$image_id" --api-version 2024-01-01 -o json \
+      --only-show-errors 2>/dev/null)" || image=""
+    metrics="$(jq -r '
+      def metric: if type == "number" and . >= 0 then tostring else "unknown" end;
+      [(.properties.status.progressPercentage | metric),
+       (.properties.status.downloadStatus.downloadSizeInMB | metric)] | join(" ")
+    ' <<<"$image" 2>/dev/null)" || metrics="unknown unknown"
+    read -r percent size <<<"$metrics"
+    if [ "$percent" != unknown ] && [ -n "$percent" ]; then
+      if [ -n "$max_percent" ] &&
+        awk -v value="$percent" -v maximum="$max_percent" 'BEGIN { exit !(value > maximum) }'; then
+        last_at="$SECONDS"
+        TIER_B_SITE_PROGRESS_OBSERVED=true
+      fi
+      if [ -z "$max_percent" ] ||
+        awk -v value="$percent" -v maximum="$max_percent" 'BEGIN { exit !(value > maximum) }'; then
+        max_percent="$percent"
+      fi
+    fi
+    if [ "$size" != unknown ] && [ -n "$size" ]; then
+      if [ -n "$max_size" ] &&
+        awk -v value="$size" -v maximum="$max_size" 'BEGIN { exit !(value > maximum) }'; then
+        last_at="$SECONDS"
+        TIER_B_SITE_PROGRESS_OBSERVED=true
+      fi
+      if [ -z "$max_size" ] ||
+        awk -v value="$size" -v maximum="$max_size" 'BEGIN { exit !(value > maximum) }'; then
+        max_size="$size"
+      fi
+    fi
     if (( SECONDS >= next_progress )); then
       tier_b_site_image_progress "$image_id" "$((SECONDS - started))"
       next_progress=$((SECONDS + progress_interval))
     fi
     remaining="$(cp_remaining)"
-    if (( remaining <= interval + 5 )); then
+    if (( SECONDS - last_at >= stall )); then
       tier_b_site_image_progress "$image_id" "$((SECONDS - started))"
+      printf 'SQL gallery image import stalled: progress %s percent, downloaded %s MB; last progress %ss ago (%ss elapsed).\n' \
+        "${max_percent:-unknown}" "${max_size:-unknown}" "$((SECONDS - last_at))" "$((SECONDS - started))"
+      return 1
+    fi
+    if (( remaining <= 5 )); then
+      tier_b_site_image_progress "$image_id" "$((SECONDS - started))"
+      TIER_B_SITE_MARKER_ELIGIBLE="$TIER_B_SITE_PROGRESS_OBSERVED"
       return 2
     fi
-    cp_sleep "$interval"
+    delay=$((stall - (SECONDS - last_at)))
+    (( delay <= remaining - 5 )) || delay=$((remaining - 5))
+    (( delay <= interval )) || delay="$interval"
+    cp_sleep "$delay"
   done
 }
 

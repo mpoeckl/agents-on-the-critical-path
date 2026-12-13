@@ -111,11 +111,13 @@ if args[:3] == ["stack", "group", "show"]:
         else:
             print("{}")
     elif (
-        os.environ["AZ_STACK_STATE"] != "missing"
+        (os.environ["AZ_STACK_STATE"] != "missing"
+         or Path(os.environ["AZ_STACK_CREATED"]).exists())
         and not Path(os.environ["AZ_STACK_REMOVED"]).exists()
     ):
         if query == "provisioningState":
-            print(os.environ["AZ_STACK_STATE"])
+            print("Succeeded" if Path(os.environ["AZ_STACK_CREATED"]).exists()
+                  else os.environ["AZ_STACK_STATE"])
         elif query == "resources[].id":
             print(os.environ["AZ_STACK_RESOURCE_IDS"])
         elif query:
@@ -139,6 +141,7 @@ elif args[:3] == ["stack", "group", "create"]:
     )
     if os.environ["AZ_STACK_CREATE_FAIL"] == "true":
         raise SystemExit(1)
+    Path(os.environ["AZ_STACK_CREATED"]).write_text("yes", encoding="utf-8")
 elif args[:3] == ["stack", "group", "delete"]:
     if os.environ.get("AZ_STACK_DELETE_FAIL") == "true":
         raise SystemExit(1)
@@ -176,8 +179,12 @@ elif args[:3] == ["vm", "list-usage", "--location"]:
         {"name": {"value": "cores"}, "currentValue": "12", "limit": str(cores_limit + 12)},
     ]))
 elif args[:2] == ["resource", "list"]:
+    visible = resources()
+    if (os.environ.get("AZ_RESOURCES_AFTER_CREATE") == "true"
+            and not Path(os.environ["AZ_STACK_CREATED"]).exists()):
+        visible = []
     print(json.dumps([{key: value for key, value in resource.items() if key != "properties"}
-                      for resource in resources()]))
+                      for resource in visible]))
 elif args[:2] == ["resource", "show"]:
     resource_id = option("--ids").lower()
     if resource_id.endswith("/deploymentsettings/default"):
@@ -222,9 +229,13 @@ elif args[:2] == ["vm", "extension"] and args[2] == "show":
         print("Succeeded")
     else:
         print(json.dumps({"instanceView": {"statuses": [{"code": "ProvisioningState/succeeded"}]}}))
+elif args[:3] == ["vm", "extension", "list"]:
+    print(json.dumps([] if Path(os.environ["AZ_EXTENSION_REMOVED"]).exists()
+                     else [{"name": "Bootstrap"}]))
 elif args[:3] == ["vm", "extension", "delete"]:
     if os.environ["AZ_EXTENSION_DELETE_FAIL"] == "true":
         raise SystemExit(1)
+    Path(os.environ["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
 elif args[:2] == ["vm", "run-command"]:
     print(json.dumps({"value": [{"message": os.environ["AZ_VM_MESSAGE"]}]}))
 elif args[:3] == ["deployment", "group", "show"]:
@@ -273,6 +284,13 @@ else:
         encoding="utf-8",
     )
     az.chmod(0o755)
+    date = tmp_path / "date"
+    date.write_text(
+        '#!/bin/sh\ncase "$*" in *+%H) echo "${TEST_UTC_HOUR:-10}";; '
+        '*+%M|*+%S) echo 00;; *) exec /bin/date "$@";; esac\n',
+        encoding="utf-8",
+    )
+    date.chmod(0o755)
     group_tags = (
         tags
         if tags is not None
@@ -299,6 +317,8 @@ else:
         "AZ_STACK_SAW_SECRET": str(tmp_path / "stack-saw-secret"),
         "AZ_PARAMETERS_AT_STACK": str(tmp_path / "parameters-at-stack.json"),
         "AZ_STACK_REMOVED": str(tmp_path / "stack-removed"),
+        "AZ_STACK_CREATED": str(tmp_path / "stack-created"),
+        "AZ_EXTENSION_REMOVED": str(tmp_path / "extension-removed"),
         "AZ_SECRET_STATE": str(secret_state),
         "AZ_SECRET_BODY": str(tmp_path / "secret-body.json"),
         "AZ_POWER_CODE": power,
@@ -502,7 +522,30 @@ def test_tier_b_up_refuses_preconditions_before_any_change(
 
 
 def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -> None:
-    env = _environment(tmp_path)
+    env = _environment(
+        tmp_path,
+        resources=[
+            {
+                "type": "Microsoft.AzureStackHCI/clusters",
+                "name": "localboxcluster",
+                "id": "/clusters/localboxcluster",
+                "properties": {"provisioningState": "Succeeded"},
+            },
+            {
+                "type": "Microsoft.ResourceConnector/appliances",
+                "name": "localbox-appliance",
+                "id": "/appliances/localbox-appliance",
+                "properties": {"status": "Running"},
+            },
+            {
+                "type": "Microsoft.ExtendedLocation/customLocations",
+                "name": "jumpstart",
+                "id": CUSTOM_LOCATION_ID,
+                "properties": {"provisioningState": "Succeeded"},
+            },
+        ],
+    )
+    env["AZ_RESOURCES_AFTER_CREATE"] = "true"
     result = _run(f"tier-b-up {RUN} westeurope", env)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(env)
@@ -515,7 +558,7 @@ def test_tier_b_up_writes_the_secret_before_creating_the_stack(tmp_path: Path) -
     assert "Bootstrap extension" in result.stdout
     assert "westeurope" in result.stdout
     assert "7d50a3e0f50800527909a725b3dcda5d1217178f" in result.stdout
-    assert "five to six hours" in result.stdout
+    assert result.stdout.rstrip().endswith("deployed")
     logged = json.dumps(calls)
     assert "adminPassword" not in logged
     assert "test-only" not in logged
@@ -595,6 +638,144 @@ def test_tier_b_up_failure_disables_secret_through_management_plane(tmp_path: Pa
     assert (
         "Disabled resource: Microsoft.KeyVault/vaults/secrets tierb-r1a2b3c-admin" in result.stdout
     )
+
+
+def _mock_host_wait(tmp_path: Path) -> None:
+    bash = tmp_path / "bash"
+    bash.write_text(
+        """#!/usr/bin/env python3
+import os
+import sys
+import time
+from pathlib import Path
+
+args = sys.argv[1:]
+if args and args[0].endswith("/tier-b-status.sh"):
+    if args[-1] == "--wait" and os.environ.get("TEST_HOST_DEADLINE") == "true":
+        raise SystemExit(2)
+    if args[-1] == "--wait" and os.environ.get("TEST_HOST_DEADLINE") == "no-progress":
+        raise SystemExit(1)
+    if len(args) == 2 and os.environ.get("TEST_SNAPSHOTS"):
+        counter = Path(os.environ["AZ_LOG"] + ".snapshots")
+        n = int(counter.read_text()) if counter.exists() else 0
+        counter.write_text(str(n + 1))
+        time.sleep(1)
+        snapshots = os.environ["TEST_SNAPSHOTS"].split(",")
+        value = snapshots[min(n, len(snapshots) - 1)]
+        if value == "deployed" or value == "failed":
+            print(value)
+        else:
+            print("[Build cluster - Step " + value + "/11]")
+            print("deploying")
+        raise SystemExit(0)
+os.execv("/bin/bash", ["bash", *args])
+""",
+        encoding="utf-8",
+    )
+    bash.chmod(0o755)
+
+
+@pytest.mark.parametrize(("hour", "refused"), [("17", False), ("18", True), ("23", True)])
+def test_tier_b_up_midnight_guard_only_blocks_new_runs(
+    tmp_path: Path, hour: str, refused: bool
+) -> None:
+    env = _environment(tmp_path, tags={})
+    env["TEST_UTC_HOUR"] = hour
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode != 0
+    assert ("use --force" in result.stdout) is refused
+    assert not _has_mutation(_calls(env))
+
+
+def test_tier_b_up_force_overrides_guard_and_resume_does_not_restart(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_state="Succeeded")
+    env["TEST_UTC_HOUR"] = "23"
+    env["TEST_HOST_DEADLINE"] = "true"
+    env["CP_CONTINUATION_MARKER"] = str(tmp_path / "continuation")
+    Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
+    _mock_host_wait(tmp_path)
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Warning" in result.stdout
+    assert Path(env["CP_CONTINUATION_MARKER"]).read_text(encoding="utf-8") == f"tier-b-up {RUN}\n"
+    assert not _has_mutation(_calls(env))
+    assert not any(call[:3] == ["vm", "extension", "delete"] for call in _calls(env))
+
+
+def test_tier_b_up_force_allows_new_run_past_guard(tmp_path: Path) -> None:
+    env = _environment(tmp_path, tags={})
+    env["TEST_UTC_HOUR"] = "23"
+    result = _run(f"tier-b-up {RUN} --force", env)
+    assert result.returncode != 0
+    assert "Warning" in result.stdout
+    assert "bootstrap-test-subscription.sh" in result.stdout
+    assert not _has_mutation(_calls(env))
+
+
+def test_tier_b_up_does_not_continue_without_progress(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_state="Succeeded")
+    env["TEST_HOST_DEADLINE"] = "no-progress"
+    env["CP_CONTINUATION_MARKER"] = str(tmp_path / "continuation")
+    Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
+    _mock_host_wait(tmp_path)
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode != 0
+    assert not Path(env["CP_CONTINUATION_MARKER"]).exists()
+    assert not _has_mutation(_calls(env))
+
+
+def test_tier_b_status_wait_resets_stall_only_on_new_step(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    _mock_host_wait(tmp_path)
+    env.update(
+        TEST_SNAPSHOTS="1,2,deployed",
+        CP_STALL_SECONDS="2",
+        CP_HOST_WAIT_SECONDS="15",
+    )
+    result = _run(f"tier-b-status {RUN} --wait", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Step 1/11" in result.stdout
+    assert "Step 2/11" in result.stdout
+    assert result.stdout.rstrip().endswith("deployed")
+
+
+def test_tier_b_status_wait_distinguishes_stall_and_deadline(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    _mock_host_wait(tmp_path)
+    env.update(TEST_SNAPSHOTS="3", CP_STALL_SECONDS="2", CP_HOST_WAIT_SECONDS="15")
+    result = _run(f"tier-b-status {RUN} --wait", env)
+    assert result.returncode != 0
+    assert "stalled" in result.stdout
+    assert "Step 3/11" in result.stdout
+    assert "no new step for" in result.stdout
+    env["CP_HOST_WAIT_SECONDS"] = "0"
+    result = _run(f"tier-b-status {RUN} --wait", env)
+    assert result.returncode == 1
+    assert "deadline reached" in result.stdout
+    assert "without observed progress" in result.stdout
+    assert "stalled" not in result.stdout
+
+
+@pytest.mark.parametrize(("snapshots", "expected"), [("1", 1), ("1,2", 2)])
+def test_tier_b_status_deadline_requires_observed_progress(
+    tmp_path: Path, snapshots: str, expected: int
+) -> None:
+    env = _environment(tmp_path)
+    _mock_host_wait(tmp_path)
+    env.update(TEST_SNAPSHOTS=snapshots, CP_STALL_SECONDS="30", CP_HOST_WAIT_SECONDS="4")
+    result = _run(f"tier-b-status {RUN} --wait", env)
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert ("without observed progress" in result.stdout) is (expected == 1)
+
+
+def test_tier_b_status_wait_fails_on_terminal_failure(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    _mock_host_wait(tmp_path)
+    env.update(TEST_SNAPSHOTS="failed", CP_HOST_WAIT_SECONDS="10")
+    result = _run(f"tier-b-status {RUN} --wait", env)
+    assert result.returncode != 0
+    assert result.stdout.rstrip().endswith("failed")
+    assert "stalled" not in result.stdout
 
 
 @pytest.mark.parametrize(

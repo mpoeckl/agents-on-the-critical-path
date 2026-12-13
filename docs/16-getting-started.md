@@ -69,13 +69,39 @@ The release version is optional for `/azure cloud-zone-up` and `/azure site-up`.
 
 ### Optional Tier B
 
-Tier B deploys a nested Azure Local instance and an Azure Local site. It needs the Esv6 quota and a subscription without the automation described in the prerequisites. Deploy it early in the day: the nested build takes several hours.
+Tier B deploys a nested Azure Local instance and an Azure Local site. It needs the Esv6 quota and a subscription without the automation described in the prerequisites. Deploy it early in the day: the nested build takes several hours and the host may be affected by the 00:00 UTC nightly stop.
 
 | Step | Command | Result |
 | --- | --- | --- |
-| 1 | `/azure tier-b-up <run> [<instance region>]` | Creates the nested Azure Local host (deadline 60 minutes). The instance registers in `westeurope` by default |
+| 1 | `/azure tier-b-up <run> [<instance region>] [--force]` | Creates the nested Azure Local host (deadline 110 minutes). The instance registers in `westeurope` by default |
 | 2 | `/azure tier-b-status <run>` | Repeat until it reports `deployed`; it also reports LocalBox progress and every Flux configuration state |
 | 3 | `/azure tier-b-site-up <run> <version>` | Deploys the Azure Local site, configures its SQL Server and succeeds when every Flux configuration is `Compliant` (deadline 110 minutes) |
+
+The bootstrap wait treats 1200 seconds without progress as stalled; the site
+stack, cluster, SQL VM and Flux waits use the same default. Set
+`CP_STALL_SECONDS` to override it. The SQL gallery image import wait uses
+`CP_IMAGE_STALL_SECONDS`, default 1800 seconds without progress. The host,
+site-up and status commands retry recognised transient failures of safe Azure
+CLI reads and idempotent writes up to three times, for at most four attempts,
+with pauses of 30, 60 and 120 seconds, within the command and wait deadlines.
+Non-idempotent Azure changes are not replayed.
+
+**Warning:** A new `/azure tier-b-up` run that may cross the 00:00 UTC nightly
+stop is refused unless `--force` is supplied. This option only bypasses the
+preflight refusal; it does not prevent the nightly stop from affecting the
+host. Starting `/azure tier-b-site-up` near the nightly stop also risks
+interruption if the host stops before the site is ready.
+
+The site command can reach its 110-minute deadline before finishing. At a
+resumable deadline, it prints a continuation command and, when
+`CP_CONTINUATION_MARKER` is set and the operation is eligible, writes it to a
+marker file. The Azure operations workflow automatically dispatches eligible
+continuation markers. The dispatcher permits at most four continuations and
+refuses one if another operations run on the default branch is active, the owner
+has posted the same command after the originating comment, or the next
+120-minute run could reach midnight UTC. If the continuation limit or nightly
+stop prevents dispatch, check `/azure tier-b-status <run>` and run the printed
+command manually only when enough time remains before the stop.
 
 ## 16.4 Verify
 

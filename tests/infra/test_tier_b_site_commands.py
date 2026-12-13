@@ -2385,6 +2385,9 @@ with Path(os.environ["AZ_LOG"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
 url = args[args.index("--url") + 1]
 method = args[args.index("--method") + 1]
+if os.environ.get("RETRY_TRACE"):
+    with Path(os.environ["RETRY_TRACE"]).open("a") as trace:
+        trace.write(method + ":" + os.environ.get("CP_AZ_RETRY_NOT_FOUND", "false") + "\\n")
 if method == "put" and os.environ.get("RUN_COMMAND_START_FAIL") == "1":
     print('{"error":{"code":"InvalidRunCommand",'
           '"message":"FAKE_PROTECTED_SQL_PASSWORD"}}', file=sys.stderr)
@@ -2472,6 +2475,16 @@ def test_sql_run_command_falls_back_without_instance_view_expand(tmp_path: Path)
     assert len(gets) == 2
     assert "$expand=instanceView" in gets[0][gets[0].index("--url") + 1]
     assert "$expand=instanceView" not in gets[1][gets[1].index("--url") + 1]
+
+
+def test_sql_run_command_retries_not_found_only_on_reads(tmp_path: Path) -> None:
+    work = _sql_run_command_workdir(tmp_path)
+    env = _sql_run_command_environment(tmp_path)
+    trace = tmp_path / "retry-trace"
+    env["RETRY_TRACE"] = str(trace)
+    result = _run_sql_command(env, work)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert trace.read_text().splitlines() == ["put:false", "get:true", "get:true", "delete:false"]
 
 
 def test_sql_run_command_start_failure_reports_only_error_code(tmp_path: Path) -> None:
@@ -3193,6 +3206,45 @@ def test_site_down_waits_for_deleting_stack(tmp_path: Path) -> None:
     assert not any(call[:3] == ["stack", "group", "delete"] for call in calls)
 
 
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "exit_code", "expected", "status"),
+    [
+        ("Deleting", "notice", 0, "deleting", 0),
+        ("", "ERROR: (DeploymentStackNotFound) private", 3, "not-found", 0),
+        ("", "ERROR: (AuthorizationFailed) private", 3, "", 1),
+        ("ResourceNotFound", "ERROR: (AuthorizationFailed) private", 3, "", 1),
+    ],
+)
+def test_site_stack_wait_state_separates_output_and_errors(
+    tmp_path: Path, stdout: str, stderr: str, exit_code: int, expected: str, status: int
+) -> None:
+    env = _environment(
+        tmp_path,
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "print(os.environ['FAKE_STDOUT'])\n"
+        "print(os.environ['FAKE_STDERR'], file=sys.stderr)\n"
+        "sys.exit(int(os.environ['FAKE_EXIT']))\n",
+    )
+    env.update(FAKE_STDOUT=stdout, FAKE_STDERR=stderr, FAKE_EXIT=str(exit_code))
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; "
+            "TIER_B_SITE_STACK=site; RG_SITE=rg-test; tier_b_site_stack_wait_state",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == status
+    assert result.stdout.strip() == expected
+    assert not result.stderr
+
+
 def test_site_failure_reports_failed_deployment_operations(tmp_path: Path) -> None:
     env = _environment(
         tmp_path,
@@ -3742,6 +3794,8 @@ import sys
 from pathlib import Path
 args = sys.argv[1:]
 mode = os.environ["IMAGE_MODE"]
+with Path(os.environ["IMAGE_RETRY_LOG"]).open("a") as log:
+    log.write(json.dumps([args[:2], os.environ.get("CP_AZ_RETRY_NOT_FOUND", "false")]) + "\\n")
 state_file = Path(os.environ["IMAGE_STATE"])
 state = json.loads(state_file.read_text())
 with Path(os.environ["AZ_LOG"]).open("a") as log:
@@ -3804,6 +3858,7 @@ else:
         IMAGE_STATE=str(state),
         IMAGE_BODY=str(tmp_path / "body.json"),
         IMAGE_URL=url,
+        IMAGE_RETRY_LOG=str(tmp_path / "image-retry.jsonl"),
         CP_WAIT_INTERVAL="1",
         CP_IMAGE_PROGRESS_INTERVAL="1",
     )
@@ -3820,6 +3875,16 @@ else:
     assert result.returncode == expected, result.stdout + result.stderr
     output = result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    retry_calls = [
+        json.loads(line) for line in Path(env["IMAGE_RETRY_LOG"]).read_text().splitlines()
+    ]
+    if mode == "success":
+        put_index = next(i for i, call in enumerate(retry_calls) if call[0] == ["rest", "--method"])
+        assert retry_calls[put_index][1] == "false"
+        image_reads = [
+            call for call in retry_calls[put_index + 1 :] if call[0] == ["resource", "show"]
+        ]
+        assert image_reads and all(call[1] == "true" for call in image_reads)
     assert url not in output
     assert all(url not in argument for call in calls for argument in call)
     if mode == "empty":
@@ -4309,7 +4374,7 @@ else:
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         f"CP_RUN_ID={RUN}; TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; "
         "RG_SITE=rg-test; TIER_B_SITE_STACK=site; CP_DEADLINE=$((SECONDS + 1800)); "
-        "cp_stack_up() { az stack group create; }; cp_wait() { return 0; }; "
+        "cp_stack_up() { az stack group create; }; tier_b_site_wait_progress() { return 0; }; "
         "tier_b_site_stack_succeeded() { return 0; }; "
         "tier_b_site_apply_stack abcdef0-1 . params"
     )
@@ -4382,13 +4447,15 @@ exit 1
 
 
 @pytest.mark.parametrize(
-    ("code", "resource", "deadline", "second_fails", "applies", "success"),
+    ("code", "resource", "deadline", "conflicts", "applies", "success"),
     [
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, False, 2, True),
-        ("Other", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, False, 1, False),
-        ("HCRP409", "sql-tb1a2b3c/Other", False, False, 1, False),
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", True, False, 1, True),
-        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, True, 2, False),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 2, True),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 2, 3, True),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 3, 4, True),
+        ("Other", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 1, 1, False),
+        ("HCRP409", "sql-tb1a2b3c/Other", False, 1, 1, False),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", True, 1, 1, True),
+        ("HCRP409", "sql-tb1a2b3c/WindowsAgent.SqlServer", False, 4, 4, False),
     ],
 )
 def test_site_stack_retries_only_sql_extension_conflict(
@@ -4396,7 +4463,7 @@ def test_site_stack_retries_only_sql_extension_conflict(
     code: str,
     resource: str,
     deadline: bool,
-    second_fails: bool,
+    conflicts: int,
     applies: int,
     success: bool,
 ) -> None:
@@ -4440,17 +4507,19 @@ else:
         CODE=code,
         RESOURCE=resource,
         EXPIRE=str(deadline).lower(),
-        SECOND_FAILS=str(second_fails).lower(),
+        CONFLICTS=str(conflicts),
+        RETRY_DELAYS=str(tmp_path / "retry-delays"),
         BASH_ENV=str(_wait_clock_hook(tmp_path)),
     )
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
         f"CP_RUN_ID={RUN}; TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; "
         "RG_SITE=rg-test; TIER_B_SITE_STACK=site; CP_DEADLINE=$((SECONDS + 1800)); "
-        "cp_stack_up() { az stack group create; }; cp_wait() { return 0; }; "
+        "cp_stack_up() { az stack group create; }; tier_b_site_wait_progress() { return 0; }; "
         'tier_b_site_stack_succeeded() { if [ "$(cat "$APPLIES")" -eq 1 ]; then '
-        '[ "$EXPIRE" != true ] || CP_DEADLINE=$((SECONDS + 1)); return 1; fi; '
-        '[ "$SECOND_FAILS" != true ]; }; '
+        '[ "$EXPIRE" != true ] || CP_DEADLINE=$((SECONDS + 1)); fi; '
+        '[ "$(cat "$APPLIES")" -gt "$CONFLICTS" ]; }; '
+        'sleep() { echo "$1" >> "$RETRY_DELAYS"; SECONDS=$((SECONDS + $1)); }; '
         "tier_b_site_apply_stack abcdef0-1 . params"
     )
     result = subprocess.run(
@@ -4459,7 +4528,12 @@ else:
     assert (result.returncode == 0) == success, result.stdout + result.stderr
     assert int(counter.read_text()) == applies
     assert (f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout) == deadline
-    assert ("SQL Server extension provisioning state: Creating" in result.stdout) == (applies == 2)
+    assert ("SQL Server extension provisioning state: Creating" in result.stdout) == (applies >= 2)
+    delays = Path(env["RETRY_DELAYS"])
+    expected_delays = ["30", "60", "120"][: applies - 1]
+    if applies >= 2:
+        expected_delays.insert(1, "60")  # The preserved SQL extension wait.
+    assert (delays.read_text().splitlines() if delays.exists() else []) == expected_delays
     assert "settings" not in result.stdout + result.stderr
 
 
@@ -4493,6 +4567,168 @@ def _make_platform_flux_pending(env: dict[str, str]) -> None:
     env["SITE_FAIL"] = "platform-flux"
 
 
+@pytest.mark.parametrize(("failures", "expected_status"), [(2, 0), (4, 1)])
+def test_site_stack_submission_and_async_conflicts_share_retry_budget(
+    tmp_path: Path, failures: int, expected_status: int
+) -> None:
+    trace = tmp_path / "retry-trace"
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_RUN_ID=r1a2b3c; CP_DEADLINE=6000; RG_SITE=rg-test; TIER_B_SITE_STACK=site
+submissions=0
+tier_b_site_wait_sql_extension() { echo extension-wait >> "$1_TRACE"; }
+cp_stack_up() {
+  [ "$CP_STACK_EXTERNAL_RETRY" = true ] || return 91
+  [ "${CP_AZ_RETRY_NO_REPLAY:-false}" = false ] || return 92
+  submissions=$((submissions + 1))
+  echo "apply $submissions" >> "$1_TRACE"
+  (( submissions != 1 )) || return 75
+}
+tier_b_site_wait_progress() { return 0; }
+tier_b_site_stack_succeeded() { (( submissions > $1_FAILURES )); }
+tier_b_site_sql_extension_conflict() { return 0; }
+sleep() { echo "delay $1" >> "$1_TRACE"; SECONDS=$((SECONDS + $1)); }
+tier_b_site_apply_stack abcdef0-1 . params
+""".replace("$1_TRACE", str(trace)).replace("$1_FAILURES", str(failures))
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == expected_status, result.stdout + result.stderr
+    applies = failures + 1 if failures < 4 else 4
+    assert trace.read_text().splitlines() == [
+        value
+        for attempt in range(1, applies + 1)
+        for value in (
+            ["extension-wait", f"apply {attempt}", f"delay {30 * 2 ** (attempt - 1)}"]
+            if attempt < applies
+            else ["extension-wait", f"apply {attempt}"]
+        )
+    ]
+
+
+@pytest.mark.parametrize("kind", ["submission", "async"])
+@pytest.mark.parametrize(("stop_attempt", "remaining"), [(1, 15), (2, 45), (3, 90)])
+def test_site_retry_delay_exceeding_deadline_continues_without_marker(
+    tmp_path: Path, kind: str, stop_attempt: int, remaining: int
+) -> None:
+    marker = tmp_path / "continuation"
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_RUN_ID=r1a2b3c; CP_DEADLINE=10000; RG_SITE=rg-test; TIER_B_SITE_STACK=site
+CP_CONTINUATION_MARKER="$1"; TIER_B_SITE_MARKER_ELIGIBLE=true
+submissions=0
+sleep() { SECONDS=$((SECONDS + $1)); }
+tier_b_site_wait_sql_extension() { return 0; }
+cp_stack_up() {
+  submissions=$((submissions + 1))
+  if [ "$2" = submission ]; then
+    if (( submissions == $3 )); then CP_DEADLINE=$((SECONDS + $4)); fi
+    return 75
+  fi
+}
+tier_b_site_wait_progress() { TIER_B_SITE_PROGRESS_OBSERVED=true; return 0; }
+tier_b_site_stack_succeeded() { return 1; }
+tier_b_site_sql_extension_conflict() {
+  if (( submissions == $3 )); then CP_DEADLINE=$((SECONDS + $4)); fi
+  return 0
+}
+tier_b_site_apply_stack abcdef0-1 . params
+printf 'submissions=%s applied=%s\\n' "$submissions" "$TIER_B_SITE_STACK_APPLIED"
+"""
+    # Function positional parameters shadow the script arguments.
+    command = (
+        command.replace('CP_CONTINUATION_MARKER="$1"', f'CP_CONTINUATION_MARKER="{marker}"')
+        .replace('"$2" = submission', f'"{kind}" = submission')
+        .replace("$3", str(stop_attempt))
+        .replace("$4", str(remaining))
+    )
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
+    assert f"submissions={stop_attempt} applied={str(kind == 'async').lower()}" in result.stdout
+    assert not marker.exists()
+
+
+def test_site_retry_delay_error_is_not_treated_as_deadline() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+CP_RUN_ID=r1a2b3c; CP_DEADLINE=$((SECONDS + 1000)); RG_SITE=rg-test
+tier_b_site_wait_sql_extension() { return 0; }
+cp_stack_up() { return 75; }
+cp_az_retry_delay() { return 1; }
+tier_b_site_apply_stack abcdef0-1 . params
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode != 0
+    assert "Continue with" not in result.stdout
+
+
+@pytest.mark.parametrize("extra_code", ["", "InvalidTemplate", "QuotaExceeded"])
+def test_site_async_conflict_allows_nested_parent_but_not_other_failures(extra_code: str) -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+TIER_B_SITE_SQL_VM_NAME=sql-tb1a2b3c; TIER_B_SITE_STACK=site; RG_SITE=rg-test
+az() {
+  echo /subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/site
+}
+cp_failed_operations() {
+  printf 'Microsoft.Resources/deployments\\tchild\\tConflict\\tDeploymentFailed\\tparent\\n'
+  printf '%s\\tsql-tb1a2b3c/WindowsAgent.SqlServer\\tConflict\\tHCRP409\\tuntrusted\\n' \\
+    Microsoft.HybridCompute/machines/extensions
+  if [ -n "$1_EXTRA" ]; then
+    printf 'Microsoft.Resources/deployments\\tother\\tBadRequest\\t%s\\tuntrusted\\n' "$1_EXTRA"
+  fi
+}
+tier_b_site_sql_extension_conflict
+""".replace("$1_EXTRA", extra_code)
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == (1 if extra_code else 0)
+    assert "untrusted" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("source", "snapshot", "summary"),
+    [
+        ("tier_b_site_stack_progress", "deploying\\n[]", "stack state deploying, 0 operations"),
+        (
+            "tier_b_site_flux_progress",
+            '[["platform","Succeeded","Noncompliant",[]]]',
+            "Flux configurations compliant 0/1",
+        ),
+    ],
+)
+def test_site_stall_failure_report_retains_last_progress_and_time(
+    tmp_path: Path, source: str, snapshot: str, summary: str
+) -> None:
+    env = _failure_report_environment(tmp_path)
+    marker = tmp_path / "continuation"
+    command = f"""
+unset SECONDS; SECONDS=0
+CP_DEADLINE=6000; CP_STALL_SECONDS=1200; CP_WAIT_INTERVAL=300
+CP_CONTINUATION_MARKER="{marker}"
+sleep() {{ SECONDS=$((SECONDS + $1)); }}
+ready() {{ return 1; }}
+{source}() {{ printf '%b\\n' '{snapshot}'; }}
+tier_b_site_wait_progress "test wait" ready {source} all || :
+SECONDS=$((SECONDS + 30))
+tier_b_site_report_failure
+"""
+    result = _run_failure_report(env, command)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Wait failure:\nWait: test wait\nStop reason: stalled\n" in result.stdout
+    assert f"Last observed progress: {summary}" in result.stdout
+    assert "Last progress: 1230s ago; wait elapsed: 1200s." in result.stdout
+    assert not marker.exists()
+
+
 def test_platform_flux_deadline_reports_diagnostics_before_continuation(
     tmp_path: Path,
 ) -> None:
@@ -4500,6 +4736,7 @@ def test_platform_flux_deadline_reports_diagnostics_before_continuation(
     _make_platform_flux_pending(env)
     env["BASH_ENV"] = str(_wait_clock_hook(tmp_path))
     env["CP_WAIT_INTERVAL"] = "999999"
+    env["CP_STALL_SECONDS"] = "9000"
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
         env=env,
@@ -4545,6 +4782,213 @@ def test_failed_platform_flux_wait_reports_diagnostics_once_in_failure_report(
     assert result.stdout.count("| Flux object not ready | Ready | Message |") == 1
     assert result.stdout.count("| Warning event (UTC) | Object | Reason | Count | Message |") == 1
     assert result.stdout.count("Kustomization flux-system/platform") == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_stop", "marker", "elapsed"),
+    [
+        ("stall", "stalled", False, 1200),
+        ("progress", "stalled", False, 1800),
+        ("deadline-progress", "deadline", True, 900),
+        ("deadline-static", "deadline", False, 900),
+        ("both", "stalled", False, 1200),
+    ],
+)
+def test_site_progress_wait_and_continuation_marker(
+    tmp_path: Path, mode: str, expected_stop: str, marker: bool, elapsed: int
+) -> None:
+    marker_file = tmp_path / "continuation"
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=300; CP_STALL_SECONDS=1200
+CP_DEADLINE=$((SECONDS + $1))
+CP_CONTINUATION_MARKER="$2"; mode="$3"; n=0
+sleep() { SECONDS=$((SECONDS + $1)); }
+ready() { n=$((n + 1)); return 1; }
+snapshot() {
+  if [ "$n" = 3 ] && [[ "$mode" = *progress* ]]; then echo changed
+  elif [ "$n" -gt 3 ] && [[ "$mode" = *progress* ]]; then echo changed
+  else echo initial; fi
+}
+if tier_b_site_wait_progress test ready snapshot; then exit 90; fi
+echo "stop=$TIER_B_SITE_WAIT_STOP elapsed=$SECONDS"
+if [ "$TIER_B_SITE_WAIT_STOP" = deadline ]; then tier_b_site_continue "$CP_RUN_ID" abcdef0-1; fi
+"""
+    deadline = 900 if mode.startswith("deadline") else (1201 if mode == "both" else 6000)
+    result = subprocess.run(
+        ["bash", "-c", command, "bash", str(deadline), str(marker_file), mode],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert f"stop={expected_stop} elapsed={elapsed}" in result.stdout
+    assert marker_file.exists() is marker
+    if marker:
+        assert marker_file.read_text() == f"tier-b-site-up {RUN} abcdef0-1\n"
+    if expected_stop == "deadline":
+        assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
+    else:
+        assert "last progress 1200s ago" in result.stdout
+
+
+def test_site_marker_not_inherited_from_previous_wait(tmp_path: Path) -> None:
+    marker = tmp_path / "continuation"
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=1; CP_STALL_SECONDS=30
+CP_CONTINUATION_MARKER="$1"; CP_DEADLINE=$((SECONDS + 100))
+sleep() { SECONDS=$((SECONDS + $1)); }
+n=0
+ready() { n=$((n + 1)); (( n >= 3 )); }
+snapshot() { echo "$n"; }
+tier_b_site_wait_progress first ready snapshot
+CP_DEADLINE=$((SECONDS + 2))
+ready() { return 1; }
+snapshot() { echo static; }
+tier_b_site_wait_progress second ready snapshot || :
+tier_b_site_continue "$CP_RUN_ID" abcdef0-1
+"""
+    result = subprocess.run(
+        ["bash", "-c", command, "bash", str(marker)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert not marker.exists()
+    assert "Continue with /azure tier-b-site-up" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("utc", "warning"),
+    [("220959", False), ("221000", True), ("235959", True), ("000000", False)],
+)
+def test_site_nightly_warning_uses_110_minutes(utc: str, warning: bool) -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+date() { echo "$1_CLOCK"; }
+tier_b_site_nightly_warning
+""".replace("$1_CLOCK", utc)
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert ("00:00 UTC nightly stop" in result.stdout) is warning
+
+
+def test_site_flux_terminal_state_fails_without_continuation() -> None:
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+CP_DEADLINE=$((SECONDS + 300)); CP_STALL_SECONDS=1
+ready() { return 1; }
+tier_b_site_flux_progress() { echo '[["platform","Failed","Noncompliant",[]]]'; }
+tier_b_site_wait_progress Flux ready tier_b_site_flux_progress all
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 1
+    assert "Flux failed:" in result.stdout
+    assert "stalled" not in result.stdout
+    assert "Continue with" not in result.stdout
+
+
+def test_site_image_stall_uses_increasing_high_water_marks(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+print("notice on stderr", file=sys.stderr)
+if "--query" in sys.argv:
+    print("Accepted")
+else:
+    path = Path(os.environ["READS"])
+    count = int(path.read_text())
+    path.write_text(str(count + 1))
+    values = [(42, 500), (43, 500), (42, 510), (43, 500), (43, 510)]
+    percent, size = values[min(count, len(values) - 1)]
+    print(json.dumps({"properties": {"provisioningState": "Accepted", "status": {
+        "progressPercentage": percent, "downloadStatus": {"downloadSizeInMB": size}
+    }}}))
+""",
+    )
+    reads = tmp_path / "reads"
+    reads.write_text("0")
+    env["READS"] = str(reads)
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_WAIT_INTERVAL=300; CP_STALL_SECONDS=1; CP_IMAGE_PROGRESS_INTERVAL=99999
+CP_DEADLINE=$((SECONDS + 6000))
+sleep() { SECONDS=$((SECONDS + $1)); }
+tier_b_site_wait_image image
+"""
+    result = subprocess.run(
+        ["bash", "-c", command],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert re.search(
+        r"progress 43 percent, downloaded 510 MB; last progress 180[0-2]s ago "
+        r"\(240[0-2]s elapsed\)",
+        result.stdout,
+    )
+    assert "notice on stderr" not in result.stdout + result.stderr
+
+
+def test_site_progress_snapshots_ignore_order_messages_and_stderr(tmp_path: Path) -> None:
+    env = _environment(
+        tmp_path,
+        """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+print("private warning", file=sys.stderr)
+args = sys.argv[1:]
+if args[:3] == ["stack", "group", "show"]:
+    print("Deploying" if "provisioningState" in args else
+          "/subscriptions/sub/resourceGroups/rg-test/providers/Microsoft.Resources/deployments/site")
+elif args[:4] == ["deployment", "operation", "group", "list"]:
+    operations = [
+        {"operationId": "a", "properties": {"provisioningState": "Running"}},
+        {"operationId": "b", "properties": {"provisioningState": "Succeeded"}},
+    ]
+    if Path(os.environ["REVERSE"]).exists():
+        operations.reverse()
+    print(json.dumps(operations))
+elif args[:3] == ["k8s-configuration", "flux", "list"]:
+    message = "another secret" if Path(os.environ["REVERSE"]).exists() else "secret"
+    print(json.dumps([{"name": "platform", "complianceState": "Noncompliant", "statuses": [{
+        "name": "platform", "statusConditions": [{"type": "Ready", "status": "False",
+                                                    "message": message}]
+    }]}]))
+else:
+    raise SystemExit(90)
+""",
+    )
+    env["REVERSE"] = str(tmp_path / "reverse")
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+TIER_B_SITE_STACK=site; TIER_B_SITE_CLUSTER=cluster; RG_SITE=rg-test
+a="$(tier_b_site_stack_progress)"; x="$(tier_b_site_flux_progress all)"
+touch "$REVERSE"
+b="$(tier_b_site_stack_progress)"; y="$(tier_b_site_flux_progress all)"
+[ -n "$a" ] && [ -n "$x" ] && [ "$a" = "$b" ] && [ "$x" = "$y" ]
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "private" not in result.stdout + result.stderr
 
 
 def test_standalone_diagnostics_continues_when_proxy_cannot_start(tmp_path: Path) -> None:

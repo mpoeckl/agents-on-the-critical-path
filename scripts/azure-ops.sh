@@ -14,6 +14,21 @@ op="${words[1]:-help}"
 rg="${AZURE_RESOURCE_GROUP:-}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+if [ "${CP_DISPATCH:-0}" = 1 ]; then
+  continuation="${CP_CONTINUATION:-}"
+  maximum="${CP_MAX_CONTINUATIONS:-4}"
+  origin="${CP_ORIGIN:-}"
+  if [ "$input" != "$line" ] || [ "${words[0]:-}" != /azure ] ||
+    [[ ! "$op" =~ ^(tier-b-up|tier-b-site-up)$ ]] ||
+    [[ ! "$continuation" =~ ^[1-9][0-9]{0,5}$ ]] ||
+    [[ ! "$maximum" =~ ^[1-9][0-9]{0,5}$ ]] ||
+    (( 10#$continuation > 10#$maximum )) ||
+    [[ ! "$origin" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*#issuecomment-[1-9][0-9]*$ ]]; then
+    echo "InvalidDispatch"
+    exit 1
+  fi
+fi
+
 region_ok() { [[ "$1" =~ ^[a-z0-9]{3,30}$ ]]; }
 size_ok() { [[ "$1" =~ ^Standard_[A-Za-z0-9_]{2,40}$ ]]; }
 

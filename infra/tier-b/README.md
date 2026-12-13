@@ -41,12 +41,17 @@ default is `westeurope`.
 Only one Tier B run can exist in the resource group at a time because LocalBox
 uses fixed Azure Local resource names.
 
-1. `/azure tier-b-up <run> [<instance region>]` deploys the host and waits for
-   its bootstrap extension to succeed, then removes the extension. The command
-   deadline is 60 minutes. The host's administrator password is a Key Vault
-   reference, so the command refuses before any change unless the platform
-   vault allows template deployment.
+1. `/azure tier-b-up <run> [<instance region>] [--force]` deploys the host and
+   waits for its bootstrap extension to succeed, then removes the extension.
+   The command deadline is 110 minutes. Its progress-based bootstrap wait
+   considers the operation stalled after 1200 seconds without a change;
+   `CP_STALL_SECONDS` overrides that limit. The host's administrator password
+   is a Key Vault reference, so the command refuses before any change unless
+   the platform vault allows template deployment.
    The nested build then takes about five to six hours.
+   A new run is refused when it may cross the 00:00 UTC nightly stop. The
+   command prints a warning and `--force` bypasses this preflight refusal, but
+   does not prevent the nightly stop from affecting the host.
 2. `/azure tier-b-status <run>` reports the allowlisted progress and state
    fields without exposing logs or credentials. Its deadline is 15 minutes.
    It also lists the power operations of the host VM from the activity log
@@ -100,6 +105,33 @@ reports the state without settings and does not delete the extension. If a
 stack apply fails with `HCRP409` on that extension, the command waits again and
 repeats the apply once. If the command deadline is reached, it prints the
 continuation command instead.
+
+The site stack, connected cluster, SQL VM and Flux readiness waits are
+progress-based and consider an operation stalled after 1200 seconds without
+progress. `CP_STALL_SECONDS` overrides this limit. The SQL gallery image import
+tracks increasing progress percentage or downloaded size and considers it
+stalled after 1800 seconds without progress; `CP_IMAGE_STALL_SECONDS` overrides
+that limit. Recognised transient failures of safe Azure CLI reads and idempotent
+writes in `tier-b-up`, `tier-b-site-up` and `tier-b-status` are retried up to
+three times, for at most four attempts, with pauses of 30, 60 and 120 seconds,
+within the command and wait deadlines. Non-idempotent Azure changes are not
+replayed.
+
+**Site warning:** Starting `tier-b-site-up` near the 00:00 UTC nightly stop
+risks interruption if the host stops before the site is ready. Allow enough time
+and check the host state before continuing.
+
+**Continuation warning:** At a resumable deadline, `tier-b-up` and
+`tier-b-site-up` print a continuation command and, when
+`CP_CONTINUATION_MARKER` is set and the operation is eligible, write it to a
+marker file for the workflow dispatcher. The Azure operations workflow
+automatically dispatches eligible continuation markers. The dispatcher allows
+at most four continuations and will not dispatch if another Azure
+operations run on the default branch is active, the owner has posted the same
+command after the originating comment, or the next 120-minute run could reach
+midnight UTC. If the continuation limit or nightly stop prevents dispatch,
+check the operation state and run the printed command manually only when enough
+time remains before the stop.
 
 Tier B selects `./azure-local-test` in the signed platform artefact. This
 layout combines the Azure Local configuration with the test namespace and

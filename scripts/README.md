@@ -49,6 +49,36 @@ registry, as `/azure registry-check` does. Unreadable private endpoint connectio
 DNS record and effective route responses are reported as `unavailable`, rather than
 as an absent connection, record or route.
 
+Tier B waits use reported progress rather than elapsed time alone. The host
+bootstrap wait treats no change for 1200 seconds as stalled; `CP_STALL_SECONDS`
+overrides that limit. The site stack, connected cluster, SQL VM and Flux waits use
+the same 1200-second default and override. The SQL gallery image import wait tracks
+increasing progress percentage or downloaded size and treats 1800 seconds without
+progress as stalled; `CP_IMAGE_STALL_SECONDS` overrides that limit. A command
+deadline can end a wait before its stall limit. At a resumable deadline, the
+command prints a continuation and, when `CP_CONTINUATION_MARKER` is set and
+the operation is eligible, writes its command to that marker file.
+
+`tier-b-up`, `tier-b-site-up` and `tier-b-status` retry recognised transient
+failures of safe Azure CLI reads and idempotent writes up to three times, for at
+most four attempts, with pauses of 30, 60 and 120 seconds. Retries remain within
+the command and wait deadlines; non-idempotent Azure changes are not replayed.
+
+The Azure operations workflow automatically dispatches eligible continuation
+markers. The dispatcher permits at most four continuations, refuses a
+continuation if another Azure operations run on the default branch is active or
+the owner has posted the same command after the originating comment, and will
+not dispatch a run that could reach midnight UTC. If the continuation limit or
+nightly stop prevents dispatch, check the operation state and run the printed
+continuation command manually only when enough time remains before the stop.
+Workflow concurrency serialises runs, and resumption does not restart a
+completed step, so the remaining race in the duplicate-command check is
+acceptable.
+
+Starting `tier-b-site-up` near the 00:00 UTC nightly stop risks interruption:
+the host may stop before the site is ready. Allow enough time and check the
+host state before continuing.
+
 ## Azure operations command table
 
 | Command | Purpose | Changes Azure | Deadline (minutes) |
@@ -109,8 +139,8 @@ as an absent connection, record or route.
 | `/azure tier-b-site-down <run>` | Removes the Azure Policy extension, Azure Local site stack, the site's Arc SQL Server instances after its SQL Server VM, SQL image import disk, run-specific registry token and temporary SQL administrator secret; retains the reusable SQL gallery image. | Yes | 60 |
 | `/azure tier-b-site-diagnostics <run>` | Reports the cluster's distribution, extensions and offered extension versions, the Flux objects of the Azure Local site that are not compliant, and the platform workspace's Container insights counts by table for all clusters and counts and newest times for this cluster over the last two hours, this cluster's records per hour over the last day, the workspace's daily cap state and billable volume by data type over the last 24 hours, and the Azure state of the monitoring extension and its data collection rules. Through the cluster-connect proxy, reports pods and Flux objects that are not ready, latest warning events, the state of the monitoring agent and masked log lines of a model server that restarts or is not ready, without other container logs or secret values. | No | 20 |
 | `/azure tier-b-status <run>` | Reports LocalBox progress, site release suspension and every Flux configuration state without exposing logs or credentials. | No | 15 |
-| `/azure tier-b-site-up <run> <release version>` | Checks prerequisites and pinned versions, waits up to 20 minutes for an existing SQL Server extension operation before each site stack apply and repeats the apply once after an extension `HCRP409` conflict. Stages the Azure Local site and operator secrets, configures SQL Server through Azure Arc Run Command, resumes workload releases and waits for every Flux configuration to become Compliant. | Yes | 110 |
-| `/azure tier-b-up <run> [<instance region>]` | Creates the nested Azure Local host, waits for its bootstrap extension and removes the extension. | Yes | 60 |
+| `/azure tier-b-site-up <run> <release version>` | Checks prerequisites and pinned versions, waits up to 20 minutes for an existing SQL Server extension operation before each site stack apply and repeats the apply once after an extension `HCRP409` conflict. Uses progress-based waits for the site stack, cluster, SQL VM and Flux configurations, and a separate image import progress wait. Stages the site and operator secrets, configures SQL Server through Azure Arc Run Command and resumes workload releases. | Yes | 110 |
+| `/azure tier-b-up <run> [<instance region>] [--force]` | Creates the nested Azure Local host and waits for its bootstrap extension. The progress-based wait stalls after 20 minutes without a change. A new run that may cross the 00:00 UTC nightly stop is refused unless `--force` is supplied. | Yes | 110 |
 | `/azure vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
 
 `soft-deleted purge` requires subscription-scope purge rights. If the pipeline

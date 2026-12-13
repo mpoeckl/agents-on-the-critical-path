@@ -3,10 +3,20 @@
 # shellcheck shell=bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+tier_b_timed_az() {
+  local wait_for="$1"
+  shift
+  if [ "${CP_AZ_RETRY:-false}" = true ] && declare -F az >/dev/null; then
+    timeout "$wait_for" bash -c 'az "$@"' -- "$@"
+  else
+    timeout "$wait_for" az "$@"
+  fi
+}
+
 tier_b_resource_absent_id() {
   local id="$1" resources present
   if [ "$#" -gt 1 ]; then
-    resources="$(timeout "$2" az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+    resources="$(tier_b_timed_az "$2" resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   else
     resources="$(az resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
   fi
@@ -19,7 +29,7 @@ tier_b_resource_absent_id() {
 
 tier_b_delete_resource() {
   local type="$1" name="$2" id="$3" wait_for="$4" not_found="${5:-false}" response status code
-  if response="$(timeout "$wait_for" az resource delete --ids "$id" --only-show-errors 3>&1 1>/dev/null 2>&3)"; then
+  if response="$(tier_b_timed_az "$wait_for" resource delete --ids "$id" --only-show-errors 3>&1 1>/dev/null 2>&3)"; then
     return 0
   else
     status=$?
@@ -96,6 +106,24 @@ TIER_B_PROVIDERS=(
 
 tier_b_stack_name() {
   printf 'cp-tierb-%s\n' "$1"
+}
+
+tier_b_host_stack_state() {
+  local error status
+  {
+    if error="$(az stack group show --name "$TIER_B_STACK" --resource-group "$RG_SITE" \
+      --query provisioningState -o tsv --only-show-errors 2>&1 1>&3)"; then
+      :
+    else
+      status=$?
+      if grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$error"; then
+        echo not-found
+      else
+        echo "Unable to read Tier B stack state." >&2
+        return "$status"
+      fi
+    fi
+  } 3>&1
 }
 
 tier_b_region_ok() {
@@ -337,6 +365,13 @@ tier_b_vm_name() {
 tier_b_extension_state() {
   az vm extension show --resource-group "$RG_SITE" --vm-name "$(tier_b_vm_name "$1")" \
     --name Bootstrap --query provisioningState -o tsv --only-show-errors 2>/dev/null
+}
+
+tier_b_extension_present() {
+  local extensions
+  extensions="$(az vm extension list --resource-group "$RG_SITE" --vm-name "$(tier_b_vm_name "$1")" \
+    -o json --only-show-errors 2>/dev/null)" || return 2
+  jq -e 'any(.[]; (.name // "") == "Bootstrap")' <<<"$extensions" >/dev/null
 }
 
 tier_b_extension_code() {

@@ -93,7 +93,7 @@ def test_tier_b_command_table_records_azure_changes_and_deadlines() -> None:
     expected = {
         "down": ("Yes", "60"),
         "status": ("No", "15"),
-        "up": ("Yes", "60"),
+        "up": ("Yes", "110"),
     }
     lines = README.read_text(encoding="utf-8").splitlines()
     for action, values in expected.items():
@@ -103,7 +103,7 @@ def test_tier_b_command_table_records_azure_changes_and_deadlines() -> None:
             rows = [
                 line
                 for line in lines
-                if line.startswith("| `/azure tier-b-up <run> [<instance region>]` |")
+                if line.startswith("| `/azure tier-b-up <run> [<instance region>] [--force]` |")
             ]
         assert len(rows) == 1
         columns = [column.strip() for column in rows[0].strip("|").split("|")]

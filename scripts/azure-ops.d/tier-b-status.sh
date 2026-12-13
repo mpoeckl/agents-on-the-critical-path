@@ -52,7 +52,7 @@ foreach ($category in $categories.Keys) {
 }
 POWERSHELL
 )"
-  response="$(timeout 300 az vm run-command invoke --resource-group "$RG_SITE" --name "$vm_name" \
+  response="$(tier_b_timed_az 300 vm run-command invoke --resource-group "$RG_SITE" --name "$vm_name" \
     --command-id RunPowerShellScript --scripts "$script" -o json --only-show-errors 2>/dev/null)" || {
     echo "Log progress: unavailable"
     echo "Errors in logs: no"
@@ -275,7 +275,7 @@ tier_b_storage_policy_rows() {
   ' <<<"$assignments" 2>/dev/null || true
 }
 
-main() {
+tier_b_status_snapshot() {
   [ "$#" -eq 1 ] || {
     echo "Usage: /azure tier-b-status <run>"
     return 1
@@ -512,6 +512,77 @@ main() {
     echo "deploying"
   fi
   return 0
+}
+
+tier_b_status_wait() {
+  local run="$1" limit="${CP_HOST_WAIT_SECONDS:-900}" stall="${CP_STALL_SECONDS:-1200}"
+  local interval="${CP_WAIT_INTERVAL:-60}" started=$SECONDS changed=$SECONDS
+  local remaining snapshot="" latest="" seen=$'\n' step last_step=none summary new elapsed delay
+  local baseline=false progressed=false
+  [[ "$limit" =~ ^[0-9]+$ && "$stall" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] || {
+    echo "Invalid Tier B wait setting."
+    return 1
+  }
+  while true; do
+    remaining=$((limit - (SECONDS - started)))
+    if (( remaining <= 0 )); then
+      if [ "$progressed" = true ]; then
+        echo "Tier B nested build deadline reached."
+        return 2
+      fi
+      echo "Tier B nested build deadline reached without observed progress."
+      [ -z "$latest" ] || printf '%s\n' "$latest"
+      return 1
+    fi
+    if snapshot="$(timeout "$remaining" bash "${BASH_SOURCE[0]}" "$run" 2>/dev/null)"; then
+      latest="$snapshot"
+      summary="$(tail -n 1 <<<"$snapshot")"
+      case "$summary" in
+        deployed) printf '%s\n' "$snapshot"; return 0 ;;
+        failed) printf '%s\n' "$snapshot"; return 1 ;;
+      esac
+      new=false
+      while IFS= read -r step; do
+        [ -n "$step" ] || continue
+        if [[ "$seen" != *$'\n'"$step"$'\n'* ]]; then
+          seen+="$step"$'\n'
+          last_step="$step"
+          new=true
+        fi
+      done < <(grep -E '^\[Build cluster - Step [0-9]+/[0-9]+\]$' <<<"$snapshot" || true)
+      if [ "$new" = true ]; then
+        changed=$SECONDS
+        [ "$baseline" = false ] || progressed=true
+        printf 'Nested build progress: %s\n' "$(grep -E '^\[Build cluster - Step [0-9]+/[0-9]+\]$' \
+          <<<"$snapshot" | tail -n 1)"
+      fi
+      baseline=true
+    fi
+    elapsed=$((SECONDS - changed))
+    if (( elapsed >= stall )); then
+      printf 'Tier B nested build stalled: last progress %s; no new step for %ss.\n' \
+        "$last_step" "$elapsed"
+      [ -z "$latest" ] || printf '%s\n' "$latest"
+      return 1
+    fi
+    remaining=$((limit - (SECONDS - started)))
+    (( remaining > 0 )) || continue
+    delay="$interval"
+    (( delay <= remaining )) || delay="$remaining"
+    (( delay <= stall - elapsed )) || delay=$((stall - elapsed))
+    cp_sleep "$delay"
+  done
+}
+
+main() {
+  export CP_AZ_RETRY=true
+  cp_enable_az_retries
+  if [ "$#" -eq 2 ] && [ "$2" = "--wait" ]; then
+    cp_run_id_ok "$1" || { echo "Invalid run ID."; return 1; }
+    tier_b_status_wait "$1"
+  else
+    tier_b_status_snapshot "$@"
+  fi
 }
 
 main "$@" 2>&1 | cp_sanitise
