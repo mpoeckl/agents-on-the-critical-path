@@ -2,30 +2,59 @@ name: Azure operations
 
 # Allowlisted Azure operations of the build: checks of quotas, sizes and models, the state
 # of the test resource group, and the deployment, test and teardown commands that
-# scripts/azure-ops.sh offers. Runs only for comments of the repository owner on the issue
-# titled "Azure operations", from the default branch, with the workload identity of the
-# test environment. Results are posted back to the issue with identifiers replaced.
+# scripts/azure-ops.sh offers. Runs for comments of the repository owner on the issue
+# titled "Azure operations", and for continuations that this workflow dispatches itself,
+# always from the default branch, with the workload identity of the test environment.
+# Results are posted back to the issue with identifiers replaced.
+#
+# Continuations: when a long command reaches its deadline while progress is still
+# observed, scripts/azure-ops.sh writes a continuation marker, and the last step of the
+# same job runs scripts/azure-ops-dispatch.sh, which dispatches this workflow once more
+# for the same command. scripts/azure-ops.sh accepts a dispatched command only from its
+# allowlist of continuable commands and with a valid continuation number. No polling or
+# scheduled job exists.
 
 on:
   issue_comment:
     types: [created]
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Continuable command with its arguments, without the "/azure " prefix
+        required: true
+        type: string
+      continuation:
+        description: Number of this continuation (1 to CP_MAX_CONTINUATIONS)
+        required: true
+        type: string
+      origin:
+        description: URL of the issue comment that started the chain
+        required: true
+        type: string
 
 permissions:
+  actions: write
   contents: read
   id-token: write
   issues: write
 
-concurrency:
-  group: azure-operations
-  cancel-in-progress: false
-
 jobs:
   run:
+    concurrency:
+      group: azure-operations
+      cancel-in-progress: false
     if: >-
-      github.event.issue.pull_request == null &&
-      github.event.issue.title == 'Azure operations' &&
-      github.event.comment.user.login == github.repository_owner &&
-      startsWith(github.event.comment.body, '/azure ')
+      (
+        github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request == null &&
+        github.event.issue.title == 'Azure operations' &&
+        github.event.comment.user.login == github.repository_owner &&
+        startsWith(github.event.comment.body, '/azure ')
+      ) || (
+        github.event_name == 'workflow_dispatch' &&
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+        (github.actor == github.repository_owner || github.actor == 'github-actions[bot]')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -34,6 +63,9 @@ jobs:
       AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
       AZURE_LOCATION: ${{ vars.AZURE_LOCATION }}
+      CP_MAX_CONTINUATIONS: ${{ vars.CP_MAX_CONTINUATIONS || '4' }}
+      CP_CONTINUATION_MARKER: ${{ github.workspace }}/cp-continuation
+      CP_DISPATCH_RESULT: ${{ github.workspace }}/cp-dispatch.md
     steps:
       - uses: actions/checkout@v4
 
@@ -51,8 +83,25 @@ jobs:
 
       - name: Run the command
         env:
-          COMMAND: ${{ github.event.comment.body }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          DISPATCH_COMMAND: ${{ inputs.command }}
+          DISPATCH_CONTINUATION: ${{ inputs.continuation }}
+          DISPATCH_ORIGIN: ${{ inputs.origin }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
         run: |
+          rm -f "$CP_CONTINUATION_MARKER" "$CP_DISPATCH_RESULT"
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            export CP_DISPATCH=1
+            export CP_CONTINUATION="$DISPATCH_CONTINUATION"
+            export CP_ORIGIN="$DISPATCH_ORIGIN"
+            COMMAND="/azure $DISPATCH_COMMAND"
+          else
+            export CP_DISPATCH=0
+            export CP_CONTINUATION=0
+            export CP_ORIGIN="$COMMENT_URL"
+            COMMAND="$COMMENT_BODY"
+          fi
           if bash scripts/azure-ops.sh "$COMMAND" > result.md 2>&1; then
             echo "Command completed."
           else
@@ -60,20 +109,64 @@ jobs:
             echo "The command failed." >> result.md
           fi
 
+      - name: Dispatch the continuation
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_CONTINUATION: ${{ inputs.continuation }}
+          DISPATCH_ORIGIN: ${{ inputs.origin }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [ -s "$CP_CONTINUATION_MARKER" ] || exit 0
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            export CP_CONTINUATION="$DISPATCH_CONTINUATION"
+            export CP_ORIGIN="$DISPATCH_ORIGIN"
+          else
+            export CP_CONTINUATION=0
+            export CP_ORIGIN="$COMMENT_URL"
+          fi
+          bash scripts/azure-ops-dispatch.sh > "$CP_DISPATCH_RESULT" 2>&1 ||
+            echo "The continuation was not dispatched." >> "$CP_DISPATCH_RESULT"
+
       - name: Post the result
         if: always()
         uses: actions/github-script@v7
+        env:
+          DISPATCH_CONTINUATION: ${{ inputs.continuation }}
+          DISPATCH_ORIGIN: ${{ inputs.origin }}
         with:
           script: |
             const fs = require('fs');
             let body = fs.existsSync('result.md') ? fs.readFileSync('result.md', 'utf8') : 'No result.';
+            const dispatchResult = process.env.CP_DISPATCH_RESULT;
+            if (dispatchResult && fs.existsSync(dispatchResult)) {
+              body += '\n\n' + fs.readFileSync(dispatchResult, 'utf8');
+            }
             for (const id of [process.env.AZURE_SUBSCRIPTION_ID, process.env.AZURE_TENANT_ID, process.env.AZURE_CLIENT_ID]) {
               if (id) { body = body.split(id).join('<redacted>'); }
             }
             if (body.length > 60000) { body = body.slice(0, 60000) + '\n\n(truncated)'; }
+            let origin = context.payload.comment ? context.payload.comment.html_url : '';
+            let issueNumber = context.payload.issue ? context.payload.issue.number : 0;
+            let suffix = '';
+            if (context.eventName === 'workflow_dispatch') {
+              origin = process.env.DISPATCH_ORIGIN || '';
+              const prefix = `https://github.com/${context.repo.owner}/${context.repo.repo}/issues/`;
+              const match = origin.startsWith(prefix) ? origin.slice(prefix.length).match(/^(\d+)#issuecomment-\d+$/) : null;
+              if (!match) { core.setFailed('The origin of the continuation is not an issue comment of this repository.'); return; }
+              issueNumber = Number(match[1]);
+              const issue = await github.rest.issues.get({ owner: context.repo.owner, repo: context.repo.repo, issue_number: issueNumber });
+              if (issue.data.title !== 'Azure operations' || issue.data.pull_request) {
+                core.setFailed('The origin of the continuation is not on the Azure operations issue.');
+                return;
+              }
+              suffix = ` (continuation ${process.env.DISPATCH_CONTINUATION} of ${process.env.CP_MAX_CONTINUATIONS})`;
+            }
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: `Result for ${context.payload.comment.html_url}\n\n${body}`,
+              issue_number: issueNumber,
+              body: `Result for ${origin}${suffix}\n\n${body}`,
             });
