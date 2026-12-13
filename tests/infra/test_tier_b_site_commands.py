@@ -2242,7 +2242,7 @@ elif args[:3] == ["aksarc", "nodepool", "list"]:
 elif args[:2] == ["resource", "show"] or args[:2] == ["connectedmachine", "show"]:
     print("Succeeded")
 elif args[:4] == ["deployment", "operation", "group", "list"]:
-    print("[]")
+    print(os.environ.get("REPORT_DEPLOYMENT_OPERATIONS", "[]"))
 elif args[:2] == ["rest", "--method"]:
     print(json.dumps({"value": [{"properties": {"version": "0.2.15"}}]}))
 else:
@@ -2334,22 +2334,22 @@ def test_failed_stack_report_sanitises_deduplicates_and_bounds_tables(
         if line.startswith("| ") and "---" not in line
     ]
     assert len(stack_rows) == len(resource_rows) == 12
-    assert all(len(line.strip().split("|")) == 4 for line in stack_rows)
-    assert all(len(line.strip().split("|")) == 5 for line in resource_rows)
-    assert stack_rows[0].count("x" * 1200) == 1
+    assert all(len(line.strip().split("|")) == 3 for line in stack_rows)
+    assert all(len(line.strip().split("|")) == 4 for line in resource_rows)
+    assert "| A00 |" in stack_rows[0]
     assert sum("| A00 |" in line for line in stack_rows) == 1
-    assert "x" * 1201 not in result.stdout
-    assert "y" * 1200 in result.stdout
-    assert "y" * 1201 not in result.stdout
-    assert "tab newline pipe tick " in result.stdout
-    assert "tab\t" not in result.stdout and "newline\npipe" not in result.stdout
+    assert "root" not in result.stdout
+    assert "message 2" not in result.stdout
+    assert "resource 2" not in result.stdout
+    assert "| R00 |" in result.stdout
     assert sum("| widgets/r00 | R00 |" in line for line in resource_rows) == 1
-    assert "tab\t" not in "\n".join(resource_rows)
-    assert "newline\npipe" not in "\n".join(resource_rows)
+    assert "Message" not in result.stdout
+    assert "tab" not in result.stdout
+    assert "newline" not in result.stdout
     failure_result = _run_failure_report(env)
     assert failure_result.returncode == 0, failure_result.stdout + failure_result.stderr
-    assert "| Stack error code | Message |" in failure_result.stdout
-    assert "| Failed resource | Code | Message |" in failure_result.stdout
+    assert "| Stack error code |" in failure_result.stdout
+    assert "| Failed resource | Code |" in failure_result.stdout
     assert failure_result.stdout.count("| A00 |") == 1
     assert failure_result.stdout.count("| widgets/r00 | R00 |") == 1
 
@@ -5009,6 +5009,11 @@ tier_b_site_wait_image image
         ("final", "stalled", 600, False),
         ("limit", "operation limit", 900, False),
         ("timestamp", "operation limit", 0, False),
+        ("start-time", "operation limit", 0, False),
+        ("short-duration", "operation limit", 0, False),
+        ("recent-long-duration", "operation limit", 0, False),
+        ("continuation-duration", "operation limit", 0, False),
+        ("bad-duration", "operation limit", 900, False),
         ("deadline", "deadline", 900, True),
         ("terminal", "terminal", 0, False),
     ],
@@ -5039,6 +5044,20 @@ def test_site_stack_active_operations(
             },
         }
     ]
+    durations = {
+        "recent-long-duration": "PT1H2M3.4567S",
+        "continuation-duration": "P1DT2H",
+        "bad-duration": "not-an-ISO-duration",
+        "short-duration": "PT45S",
+    }
+    timestamps = {
+        "timestamp": "1970-01-01T02:33:19.0000000+00:00",
+        "recent-long-duration": "1970-01-01T05:33:10.0000000+00:00",
+        "continuation-duration": "1970-01-01T05:33:19.0000000+00:00",
+        "bad-duration": "1970-01-01T05:33:19.0000000+00:00",
+        "short-duration": "1970-01-01T05:33:19.0000000+00:00",
+    }
+    start_times = {"start-time": "1970-01-01T05:17:59.0000000+00:00"}
     active_operations = [
         {
             "operationId": f"private-operation-{index}",
@@ -5046,8 +5065,9 @@ def test_site_stack_active_operations(
                 "provisioningState": (
                     "Failed" if mode == "terminal" else "Succeeded" if mode == "final" else state
                 ),
-                "timestamp": "1970-01-01T02:33:19.0000000+00:00" if mode == "timestamp" else "",
-                "duration": "PT30S",
+                "startTime": start_times.get(mode, ""),
+                "timestamp": timestamps.get(mode, ""),
+                "duration": durations.get(mode, "PT30S"),
                 "statusCode": "BadRequest" if mode == "terminal" else "Accepted",
                 "statusMessage": {"error": {"message": "PRIVATE MESSAGE MUST NOT APPEAR"}},
                 "targetResource": {
@@ -5073,7 +5093,7 @@ CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=300; CP_STALL_SECONDS=600
 CP_DEADLINE=6000; TIER_B_SITE_STACK=site; RG_SITE=rg-test
 CP_CONTINUATION_MARKER="$1"; mode="$2"; wait="$3"
 CP_STACK_OPERATION_MAX_SECONDS=900
-if [ "$mode" = timestamp ]; then unset CP_STACK_OPERATION_MAX_SECONDS; fi
+if [ "$mode" = short-duration ]; then CP_STACK_OPERATION_MAX_SECONDS=40; fi
 if [ "$mode" = deadline ]; then CP_DEADLINE=900; CP_STACK_OPERATION_MAX_SECONDS=10800; fi
 date() { echo 20000; }
 sleep() { SECONDS=$((SECONDS + $1)); }
@@ -5123,7 +5143,11 @@ printf 'stop=%s elapsed=%s status=%s\\n' "$TIER_B_SITE_WAIT_STOP" "$SECONDS" "$s
         assert "extension-0-<id>" in result.stdout
         assert ("BadRequest" if mode == "terminal" else "Accepted") in result.stdout
         assert all(mask in result.stdout for mask in ("<token>", "<ip>", "<data>"))
-    if mode in {"success", "limit", "deadline"}:
+    if mode in {
+        "success",
+        "limit",
+        "deadline",
+    }:
         progress = [line for line in result.stdout.splitlines() if line.startswith("Waiting for")]
         assert progress
         assert "extension-0-<id> Running 300s" in progress[0]
@@ -5141,6 +5165,57 @@ printf 'stop=%s elapsed=%s status=%s\\n' "$TIER_B_SITE_WAIT_STOP" "$SECONDS" "$s
         "x" * 60,
     ):
         assert private not in result.stdout + result.stderr
+
+
+def test_failed_stack_after_wait_reports_operation_details_and_stack_errors(tmp_path: Path) -> None:
+    errors = {
+        "error": {"code": "DeploymentFailed", "message": "PRIVATE STACK MESSAGE"},
+        "failedResources": [
+            {
+                "id": "/subscriptions/sub/providers/Microsoft.Example/widgets/widget-a",
+                "error": {"code": "ResourceFailed", "message": "PRIVATE RESOURCE MESSAGE"},
+            }
+        ],
+    }
+    env = _failure_report_environment(tmp_path, stack_state="Failed", stack_error=errors)
+    env["REPORT_DEPLOYMENT_OPERATIONS"] = json.dumps(
+        [
+            {
+                "properties": {
+                    "provisioningState": "Failed",
+                    "targetResource": {
+                        "resourceType": "Microsoft.Example/widgets",
+                        "resourceName": "widget-a",
+                    },
+                    "statusCode": "BadRequest",
+                    "statusMessage": {
+                        "error": {"code": "OperationFailed", "message": "PRIVATE OP MESSAGE"}
+                    },
+                }
+            }
+        ]
+    )
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+CP_RUN_ID=r1a2b3c; RG_SITE=rg-test; TIER_B_SITE_STACK=cp-tierb-site-r1a2b3c
+TIER_B_SITE_STACK_DETAILS='{"rows":"Microsoft.Example/widgets\\twidget-a\\tFailed\\t30s\\tBadRequest"}'
+tier_b_site_report_stack_operations
+tier_b_site_report_failure
+"""
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "| Resource type | Name | Provisioning state | Duration | Status code |" in result.stdout
+    assert "| Stack error code |" in result.stdout
+    assert "| DeploymentFailed |" in result.stdout
+    assert "| Failed resource | Code |" in result.stdout
+    assert "| widgets/widget-a | ResourceFailed |" in result.stdout
+    assert "| Resource type | Name | Status | Code |" in result.stdout
+    assert "| BadRequest | OperationFailed |" in result.stdout
+    assert "PRIVATE STACK MESSAGE" not in result.stdout
+    assert "PRIVATE RESOURCE MESSAGE" not in result.stdout
+    assert "PRIVATE OP MESSAGE" not in result.stdout
 
 
 def test_site_progress_snapshots_ignore_order_messages_and_stderr(tmp_path: Path) -> None:

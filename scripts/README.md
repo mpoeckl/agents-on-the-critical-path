@@ -64,9 +64,10 @@ deployment or its nested deployments counts as activity even if its state does
 not change. The stall window applies only when no operation is active and nothing
 changes. An active operation reaching `CP_STACK_OPERATION_MAX_SECONDS` (default
 10800 seconds) stops the wait with reason `operation limit`. Its age uses Azure's
-operation timestamp where available, including after a continuation, or its first
-observation in the current job otherwise. A deadline with an active operation is
-eligible for the existing automatic continuation, within `CP_MAX_CONTINUATIONS`.
+operation start time, or timestamp minus duration where available, including
+after a continuation. Otherwise it uses the first observation in the current job.
+A deadline with an active operation is eligible for the existing automatic
+continuation, within `CP_MAX_CONTINUATIONS`.
 Progress lines name at most five active operations. Stack wait stop reports list
 active and failed operations with resource type, short name, state, duration and
 status code. These details are masked and contain no status messages.

@@ -940,7 +940,8 @@ tier_b_site_stack_operations() {
       state: ($p.provisioningState // ""),
       type: ($p.targetResource.resourceType // "-"),
       name: (($p.targetResource.resourceName // "-") | split("/") | last),
-      timestamp: ($p.startTime // $p.timestamp // ""),
+      startTime: ($p.startTime // ""),
+      timestamp: ($p.timestamp // ""),
       duration: ($p.duration // ""),
       code: ($p.statusCode // "-")
     }] | sort_by(.key)' <<<"$json" || return 1
@@ -985,6 +986,10 @@ operations = [op for line in snapshot.splitlines()[1:] if line
 final = {"succeeded", "failed", "canceled", "cancelled", "deleted", "completed", "skipped"}
 running, rows, stable = [], [], []
 limited = False
+duration_pattern = re.compile(
+    r"^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?"
+    r"(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$"
+)
 
 
 def clean(value):
@@ -1004,11 +1009,29 @@ for op in operations:
     stable.append([key, state])
     active = bool(state) and state.lower() not in final
     age = max(0, clock - seen.setdefault(key, clock))
-    try:
-        timestamp = datetime.datetime.fromisoformat(op["timestamp"].replace("Z", "+00:00"))
-        age = max(age, max(0, int(now - timestamp.timestamp())))
-    except (ValueError, TypeError, AttributeError, OverflowError):
-        pass
+    operation_start = None
+    if op["startTime"]:
+        try:
+            operation_start = datetime.datetime.fromisoformat(
+                op["startTime"].replace("Z", "+00:00")
+            ).timestamp()
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            pass
+    if operation_start is None and op["timestamp"]:
+        try:
+            timestamp = datetime.datetime.fromisoformat(
+                op["timestamp"].replace("Z", "+00:00")
+            ).timestamp()
+            duration_match = duration_pattern.fullmatch(op["duration"])
+            if duration_match and any(duration_match.groups()):
+                parts = [float(part or 0) for part in duration_match.groups()]
+                operation_start = timestamp - (
+                    parts[0] * 86400 + parts[1] * 3600 + parts[2] * 60 + parts[3]
+                )
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            pass
+    if operation_start is not None:
+        age = max(age, max(0, int(now - operation_start)))
     duration = f"{age}s" if active else clean(op["duration"] or "-")
     fields = [clean(op["type"]), clean(op["name"]), clean(state), duration, clean(op["code"])]
     if active:
@@ -1729,28 +1752,24 @@ tier_b_site_apply_stack() {
   return 1
 }
 
-# Prints the error tree of a failed Tier B site stack and the resources it could not manage, at
-# most twelve rows each with up to 1200 characters per message. The stack is submitted without
-# waiting, so the Azure CLI prints no error, and a module deployment that fails its validation
-# has no failed resource operation.
+# Prints error codes for a failed Tier B site stack and the resources it could not manage.
 tier_b_site_report_stack_error() {
   local stack="$1" json rows
   json="$(az stack group show --name "$stack" --resource-group "$RG_SITE" \
     --query "{error: error, failedResources: failedResources}" -o json \
     --only-show-errors 2>/dev/null)" || return 0
   rows="$(jq -r '
-    def clean: tostring | gsub("[\t\r\n|`]"; " ") | .[0:1200];
-    [.error | .. | objects | select(has("code") and has("message"))
-      | [(.code | clean), (.message | clean)]] | unique | .[0:12][] | @tsv
+    [.error | .. | objects | select(has("code"))
+      | [(.code | tostring | gsub("[\t\r\n|`]"; " "))]] | unique | .[0:12][] | @tsv
   ' <<<"$json" 2>/dev/null || true)"
-  [ -z "$rows" ] || printf '%s\n' "$rows" | cp_table "Stack error code" "Message"
+  [ -z "$rows" ] || printf '%s\n' "$rows" | cp_table "Stack error code"
   rows="$(jq -r '
-    def clean: tostring | gsub("[\t\r\n|`]"; " ") | .[0:1200];
-    [.failedResources[]? | [((.id // "-") | split("/") | .[-2:] | join("/") | clean),
-      ((.error.code // "-") | clean), ((.error.message // "") | clean)]]
+    [.failedResources[]? | [((.id // "-") | split("/") | .[-2:] | join("/")
+      | gsub("[\t\r\n|`]"; " ")),
+      ((.error.code // "-") | tostring | gsub("[\t\r\n|`]"; " "))]]
     | unique | .[0:12][] | @tsv
   ' <<<"$json" 2>/dev/null || true)"
-  [ -z "$rows" ] || printf '%s\n' "$rows" | cp_table "Failed resource" "Code" "Message"
+  [ -z "$rows" ] || printf '%s\n' "$rows" | cp_table "Failed resource" "Code"
 }
 
 tier_b_site_report_failure() {
@@ -1785,11 +1804,11 @@ tier_b_site_report_failure() {
     <<<"$flux" 2>/dev/null || true)"
   printf 'Stack state: %s\nReleases suspended: %s\nCluster connectivity: %s\n' \
     "$stack_state" "$releases_suspended" "$connection"
-  if [ "$stack_state" = failed ] && [ -z "${TIER_B_SITE_STACK_DETAILS:-}" ]; then
+  if [ "$stack_state" = failed ]; then
     tier_b_site_report_stack_error \
       "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" || true
     cp_report_stack_failure "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
-      "$RG_SITE" || true
+      "$RG_SITE" false || true
   fi
   printf '%s\n' "$rows" | cp_table "Flux configuration" "Compliance"
   if [ "${TIER_B_SITE_FLUX_REPORTED:-false}" != true ]; then
