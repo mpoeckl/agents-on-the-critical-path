@@ -59,6 +59,19 @@ deadline can end a wait before its stall limit. At a resumable deadline, the
 command prints a continuation and, when `CP_CONTINUATION_MARKER` is set and
 the operation is eligible, writes its command to that marker file.
 
+In the site stack apply and resume waits, a non-final resource operation in the
+deployment or its nested deployments counts as activity even if its state does
+not change. The stall window applies only when no operation is active and nothing
+changes. An active operation reaching `CP_STACK_OPERATION_MAX_SECONDS` (default
+10800 seconds) stops the wait with reason `operation limit`. Its age uses Azure's
+operation start time, or timestamp minus duration where available, including
+after a continuation. Otherwise it uses the first observation in the current job.
+A deadline with an active operation is eligible for the existing automatic
+continuation, within `CP_MAX_CONTINUATIONS`.
+Progress lines name at most five active operations. Stack wait stop reports list
+active and failed operations with resource type, short name, state, duration and
+status code. These details are masked and contain no status messages.
+
 `tier-b-up`, `tier-b-site-up` and `tier-b-status` retry recognised transient
 failures of safe Azure CLI reads and idempotent writes up to three times, for at
 most four attempts, with pauses of 30, 60 and 120 seconds. Retries remain within

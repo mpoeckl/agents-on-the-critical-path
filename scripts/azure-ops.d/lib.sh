@@ -432,21 +432,24 @@ cp_stack_state() {
 # deployments below it, at most four levels deep: resource type, name, status code, error code
 # and the start of the error message.
 cp_failed_operations() {
-  local resource_group="$1" deployment="$2" depth="${3:-0}" operations nested_group nested_name
+  local resource_group="$1" deployment="$2" depth="${3:-0}" messages="${4:-true}"
+  local operations nested_group nested_name
   (( depth < 4 )) || return 0
   operations="$(az deployment operation group list --resource-group "$resource_group" \
     --name "$deployment" -o json --only-show-errors 2>/dev/null)" || return 0
-  jq -r '.[]? | select(.properties.provisioningState == "Failed")
+  jq -r --arg messages "$messages" '.[]? | select(.properties.provisioningState == "Failed")
     | select(.properties.targetResource.resourceType != "Microsoft.Resources/deployments")
     | [(.properties.targetResource.resourceType // "-"),
       (.properties.targetResource.resourceName // "-"),
       (.properties.statusCode // "-" | tostring),
-      (.properties.statusMessage.error.code // "-" | tostring),
-      ((.properties.statusMessage.error.message // "") | tostring
-        | gsub("[\t\r\n|`]"; " ") | .[0:240])] | @tsv' <<<"$operations" 2>/dev/null || true
+      (.properties.statusMessage.error.code // "-" | tostring)] +
+      (if $messages == "true" then
+        [((.properties.statusMessage.error.message // "") | tostring
+          | gsub("[\t\r\n|`]"; " ") | .[0:240])]
+       else [] end) | @tsv' <<<"$operations" 2>/dev/null || true
   while IFS=$'\t' read -r nested_group nested_name; do
     [ -n "$nested_name" ] || continue
-    cp_failed_operations "$nested_group" "$nested_name" "$((depth + 1))"
+    cp_failed_operations "$nested_group" "$nested_name" "$((depth + 1))" "$messages"
   done < <(jq -r '.[]? | select(.properties.provisioningState == "Failed"
       and .properties.targetResource.resourceType == "Microsoft.Resources/deployments")
     | (.properties.targetResource.id // "") | split("/") | select(length >= 9)
@@ -456,6 +459,7 @@ cp_failed_operations() {
 # Lists the failed resource operations of a stack's last deployment, at most 20 rows.
 cp_report_stack_failure() {
   local stack="$1" resource_group="$2" deployment_id deployment_group deployment_name rows
+  local messages="${3:-true}"
   deployment_id="$(az stack group show --name "$stack" --resource-group "$resource_group" \
     --query deploymentId -o tsv --only-show-errors 2>/dev/null)" || deployment_id=""
   if [[ "$deployment_id" =~ ^/subscriptions/[^/]+/resourceGroups/([^/]+)/providers/Microsoft\.Resources/deployments/([^/]+)$ ]]; then
@@ -465,12 +469,16 @@ cp_report_stack_failure() {
     echo "The deployment of the stack could not be read."
     return 0
   fi
-  rows="$(cp_failed_operations "$deployment_group" "$deployment_name" | head -n 20)" || true
+  rows="$(cp_failed_operations "$deployment_group" "$deployment_name" 0 "$messages" | head -n 20)" || true
   if [ -z "$rows" ]; then
     echo "No failed deployment operations were found."
     return 0
   fi
-  printf '%s\n' "$rows" | cp_table "Resource type" "Name" "Status" "Code" "Message"
+  if [ "$messages" = true ]; then
+    printf '%s\n' "$rows" | cp_table "Resource type" "Name" "Status" "Code" "Message"
+  else
+    printf '%s\n' "$rows" | cp_table "Resource type" "Name" "Status" "Code"
+  fi
 }
 
 cp_az_extension() {
