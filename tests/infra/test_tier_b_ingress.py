@@ -362,7 +362,7 @@ def test_diagnosis_reports_announcing_and_ready_endpoint_nodes(
             return json.dumps(
                 {"spec": {"externalTrafficPolicy": "Local", "internalTrafficPolicy": "Cluster"}}
             )
-        if "endpointslices.discovery.k8s.io" in args:
+        if args[2:4] == ("get", "endpointslices.discovery.k8s.io"):
             return json.dumps(
                 {
                     "items": [
@@ -392,7 +392,7 @@ def test_diagnosis_reports_announcing_and_ready_endpoint_nodes(
                     ]
                 }
             )
-        if "servicel2statuses.metallb.io" in args:
+        if args[2:4] == ("get", "servicel2statuses.metallb.io"):
             assert args[:2] == ("-n", "kube-system")
             if announcing_node is None:
                 raise subprocess.CalledProcessError(1, args, stderr="resource unavailable")
