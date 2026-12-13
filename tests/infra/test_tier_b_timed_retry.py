@@ -61,7 +61,7 @@ def run(
         [
             "bash",
             "-c",
-            'source scripts/azure-ops.d/_tier_b.sh; cp_enable_az_retries; ' + command,
+            "source scripts/azure-ops.d/_tier_b.sh; cp_enable_az_retries; " + command,
         ],
         cwd=ROOT,
         env=env | {"AZ_RESPONSES": json.dumps(responses), "CP_AZ_RETRY": str(retry).lower()},
@@ -145,9 +145,7 @@ def test_disabled_retry_uses_az_executable_unchanged(azure: tuple[dict[str, str]
 
 
 def test_timed_absence_respects_timeout(azure: tuple[dict[str, str], Path]) -> None:
-    result, count = run(
-        azure, 'tier_b_resource_absent_id "/gone" 1', [{"delay": 2, "out": "[]"}]
-    )
+    result, count = run(azure, 'tier_b_resource_absent_id "/gone" 1', [{"delay": 2, "out": "[]"}])
     assert result.returncode == 1
     assert count == 1
     assert result.stdout == ""
