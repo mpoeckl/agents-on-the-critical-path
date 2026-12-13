@@ -111,17 +111,16 @@ policy_constraint_ready() {
 }
 
 policy_on_exit() {
-  local status=$? assignment_error
+  local status=$?
   trap - EXIT INT TERM
   if [ "$POLICY_ASSIGNMENT_STARTED" = true ]; then
     if az rest --method delete --url "$POLICY_ASSIGNMENT_URL" \
       --only-show-errors >"$TIER_B_SITE_TEMP_DIR/assignment-delete.out" 2>&1; then
       POLICY_ASSIGNMENT_REMOVED=Yes
     else
-      assignment_error="$(policy_error_code "$TIER_B_SITE_TEMP_DIR/assignment-delete.out")"
-      case "$assignment_error" in
-        ResourceNotFound|PolicyAssignmentNotFound) POLICY_ASSIGNMENT_REMOVED=Yes ;;
-      esac
+      if cp_is_not_found "$(<"$TIER_B_SITE_TEMP_DIR/assignment-delete.out")"; then
+        POLICY_ASSIGNMENT_REMOVED=Yes
+      fi
       if [ "$POLICY_ASSIGNMENT_REMOVED" != Yes ]; then
         POLICY_ASSIGNMENT_REMOVED=No
         status=1

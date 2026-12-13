@@ -42,15 +42,37 @@ cp_new_run_id() {
   printf 'r%s\n' "$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 }
 
+# Accepts raw Azure CLI errors and the sanitised retry wrapper output.
+cp_is_not_found() {
+  grep -Eiq 'NotFound|not[[:space:]]+found|could[[:space:]]+not[[:space:]]+be[[:space:]]+found|(status( code)?|http(/[0-9]+(\.[0-9]+)?)?( error)?|error|response)[^0-9]{0,20}404([^0-9]|$)|\(404\)' <<<"$1"
+}
+
+# Reports only recognised codes, never arbitrary text from an Azure response.
+cp_az_error_code() {
+  local code
+  code="$(sed -nE 's/^[[:space:]]*(ERROR:[[:space:]]*)?\(([A-Za-z0-9]+)\).*/\2/p' <<<"$1" | head -n 1)"
+  case "$code" in
+    Unknown|404|429|5xx|ConnectionReset|HCRP409|OperationInProgress|AnotherOperationInProgress|Conflict|\
+      ResourceNotFound|DeploymentStackNotFound|ExtensionNotFound|PolicyAssignmentNotFound|\
+      SecretNotFound|RecordSetNotFound|NotFound|TooManyRequests|Throttled|Throttling|\
+      InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout|AuthorizationFailed|\
+      Forbidden|BadRequest|InvalidInput|InvalidTemplate|InvalidResourceType|\
+      InvalidTemplateDeployment|ValidationFailed|QuotaExceeded|DeploymentFailed)
+      printf '%s\n' "$code" ;;
+    *) echo Unknown ;;
+  esac
+}
+
 cp_generation() {
   local stack="$1" resource_group="$2" generation response
   if response="$(az stack group show --name "$stack" --resource-group "$resource_group" \
     --query tags.generation -o tsv --only-show-errors 2>&1)"; then
     generation="$response"
-  elif grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$response"; then
+  elif cp_is_not_found "$response"; then
     generation=""
   else
-    echo "Unable to read deployment stack generation." >&2
+    printf 'Unable to read deployment stack generation (code %s).\n' \
+      "$(cp_az_error_code "$response")" >&2
     return 1
   fi
   if [ -n "$generation" ] && [ "$generation" != "None" ]; then
@@ -160,21 +182,10 @@ def code_for(error):
         r"operation.{0,100}in[\s_-]*progress|in[\s_-]*progress.{0,100}operation",
         error, re.I | re.S
     ))
-    for candidate in codes:
-        if candidate.lower() in {"resourcenotfound", "deploymentstacknotfound",
-                                 "extensionnotfound", "policyassignmentnotfound",
-                                 "secretnotfound"}:
-            return candidate, not_found_retry
-    missing = re.search(
-        r"ResourceNotFound|DeploymentStackNotFound|ExtensionNotFound|PolicyAssignmentNotFound"
-        r"|SecretNotFound|could not be found", error, re.I
-    )
-    if missing:
-        return code or ("ResourceNotFound" if "could not be found" in missing.group(0).lower()
-                        else missing.group(0)), not_found_retry
-    if re.search(r"(?:status(?: code)?|http(?: error)?|error|response)[^0-9\r\n]{0,20}404(?![0-9])"
-                 r"|\(404\)", error, re.I):
-        return "404", False
+    if re.search(r"NotFound|not\s+found|could\s+not\s+be\s+found"
+                 r"|(?:status(?: code)?|http(?:/\d+(?:\.\d+)?)?(?: error)?|error|response)"
+                 r"[^0-9\r\n]{0,20}404(?![0-9])|\(404\)", error, re.I):
+        return "ResourceNotFound", not_found_retry
     if re.search(r"HCRP409", error, re.I):
         return "HCRP409", True
     if in_progress:
@@ -408,10 +419,11 @@ cp_stack_state() {
     --query provisioningState -o tsv --only-show-errors 2>&1)"; then
     state="${state:-unknown}"
     printf '%s\n' "${state,,}"
-  elif grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$state"; then
+  elif cp_is_not_found "$state"; then
     printf 'not-found\n'
   else
-    echo "Unable to read deployment stack state." >&2
+    printf 'Unable to read deployment stack state (code %s).\n' \
+      "$(cp_az_error_code "$state")" >&2
     return 1
   fi
 }
@@ -758,7 +770,7 @@ cp_registry_path_state() {
   if ! record_addresses="$(cp_bounded az network private-dns record-set a show \
     --resource-group "$RG_PLATFORM" --zone-name privatelink.azurecr.io --name "$name" \
     --query 'aRecords[].ipv4Address' --output tsv --only-show-errors 2>&1)"; then
-    if grep -qE '^(ERROR: )?\((ResourceNotFound|RecordSetNotFound)\)' <<<"$record_addresses"; then
+    if cp_is_not_found "$record_addresses"; then
       rows+="private DNS record"$'\t'"missing"$'\n'
     else
       rows+="private DNS record"$'\t'"unavailable"$'\n'

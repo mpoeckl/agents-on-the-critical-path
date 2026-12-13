@@ -1,0 +1,21 @@
+{
+  "provenance": {
+    "stack_group_show": "The missing stack stderr is reconstructed from the recorded GET response and the CLI, SDK and logger formatters below. Only the resource group and stack identifiers are replaced. Other cases are synthetic classification variants.",
+    "response": "https://github.com/Azure/azure-cli/blob/0494144e9222fce4728adc76410c8210530dc279/src/azure-cli/azure/cli/command_modules/resource/tests/latest/recordings/test_show_deployment_stack_resource_group.yaml#L1-L48",
+    "show": "https://github.com/Azure/azure-cli/blob/0494144e9222fce4728adc76410c8210530dc279/src/azure-cli/azure/cli/command_modules/resource/custom.py#L2671-L2680",
+    "cli": "https://github.com/Azure/azure-cli/blob/0494144e9222fce4728adc76410c8210530dc279/src/azure-cli-core/azure/cli/core/util.py#L85-L90",
+    "sdk": "https://github.com/Azure/azure-sdk-for-python/blob/azure-core_1.31.0/sdk/core/azure-core/azure/core/exceptions.py",
+    "logger": "https://github.com/microsoft/knack/blob/v0.11.0/knack/log.py"
+  },
+  "cases": {
+    "stack_group_show": "ERROR: (DeploymentStackResourceNotFound) The deployment stack '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.Resources/deploymentStacks/stack-example' could not be found.\nCode: DeploymentStackResourceNotFound\nMessage: The deployment stack '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.Resources/deploymentStacks/stack-example' could not be found.\n",
+    "deployment_stack": "ERROR: (DeploymentStackNotFound) The deployment stack was not found.\n",
+    "resource": "ERROR: (ResourceNotFound) The resource was not found.\n",
+    "not_found": "ERROR: (NotFound) The deployment stack was not found.\n",
+    "message_only": "ERROR: The deployment stack could not be found.\n",
+    "http_status": "HTTP status: 404\n",
+    "http_status_line": "HTTP/1.1 404\n",
+    "unknown_code": "ERROR: (UnrecognisedCode) The resource was not found.\n",
+    "not_found_suffix": "ERROR: (CustomResourceNotFound) Missing resource.\n"
+  }
+}

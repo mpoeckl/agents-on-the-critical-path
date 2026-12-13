@@ -911,7 +911,7 @@ tier_b_site_stack_wait_state() {
   else
     error="$(<"$error_file")"
     rm -f -- "$error_file"
-    if [[ "$error" =~ (DeploymentStackNotFound|ResourceNotFound|could\ not\ be\ found) ]]; then
+    if cp_is_not_found "$error"; then
       echo not-found
       return 0
     fi
@@ -1479,7 +1479,7 @@ tier_b_site_sql_extension_state() {
   else
     error="$(<"$error_file")"
     rm -f -- "$error_file"
-    if [[ "$error" =~ (ResourceNotFound|ResourceNotFoundError|ExtensionNotFound|could\ not\ be\ found) ]]; then
+    if cp_is_not_found "$error"; then
       echo not-found
     else
       echo "Could not read the SQL Server extension state." >&2

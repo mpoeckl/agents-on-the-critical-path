@@ -102,7 +102,7 @@ ensure_pull_token_password() {
     --output json --only-show-errors 2>&1)"; then
     secret_exists="$(jq -r '.name // empty' <<<"$secret_details")"
     current_expiry="$(jq -r '.expiry // empty' <<<"$secret_details")"
-  elif grep -Eiq 'ResourceNotFound|could not be found|NotFound' <<<"$secret_details"; then
+  elif cp_is_not_found "$secret_details"; then
     secret_exists=""
     current_expiry=""
   else

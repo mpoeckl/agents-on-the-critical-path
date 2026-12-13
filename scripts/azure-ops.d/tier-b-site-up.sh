@@ -278,6 +278,7 @@ main() {
   export CP_SQL_EXTENSION_VERSION
 
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  TIER_B_SITE_FAILED_STEP="read the site stack state"
   site_state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
   if ! tier_b_site_stack_state_final "$site_state"; then
     TIER_B_SITE_FAILED_STEP="resume site stack deployment"

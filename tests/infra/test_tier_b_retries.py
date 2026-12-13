@@ -10,6 +10,9 @@ from pathlib import Path
 import pytest
 
 LIBRARY = Path(__file__).resolve().parents[2] / "scripts/azure-ops.d/lib.sh"
+NOT_FOUND_ERRORS = json.loads(
+    (Path(__file__).parent / "fixtures/azure_not_found.json").read_text(encoding="utf-8")
+)["cases"]
 
 
 @pytest.fixture
@@ -146,17 +149,64 @@ def test_real_errors_fail_fast(azure: tuple[dict[str, str], Path], error: str, c
         ("CP_AZ_RETRY_NOT_FOUND=true az resource create", 1, False),
     ],
 )
+@pytest.mark.parametrize("error", NOT_FOUND_ERRORS.values(), ids=NOT_FOUND_ERRORS)
 def test_not_found_is_only_retried_for_explicit_post_create_reads(
-    azure: tuple[dict[str, str], Path], command: str, count: int, success: bool
+    azure: tuple[dict[str, str], Path], command: str, count: int, success: bool, error: str
 ) -> None:
     result, calls = run(
         azure,
-        [{"status": 1, "err": "(ResourceNotFound) secret"}, {"out": "{}\n"}],
+        [{"status": 1, "err": error}, {"out": "{}\n"}],
         command,
     )
     assert calls == count
     assert (result.returncode == 0) is success
     assert result.stderr == "ERROR: (ResourceNotFound) attempt 1\n"
+
+
+@pytest.mark.parametrize("error", NOT_FOUND_ERRORS.values(), ids=NOT_FOUND_ERRORS)
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("cp_stack_state stack rg", "not-found\n"),
+        ("CP_NEW_GENERATION=example cp_generation stack rg", "gexample\n"),
+        ("tier_b_host_stack_state", "not-found\n"),
+        ("tier_b_site_stack_wait_state", "not-found\n"),
+        ("tier_b_site_sql_extension_state", "not-found\n"),
+    ],
+)
+def test_missing_resource_readers_accept_raw_and_wrapped_errors(
+    azure: tuple[dict[str, str], Path], error: str, wrapped: bool, command: str, expected: str
+) -> None:
+    result, count = run(
+        azure,
+        [{"status": 3, "err": error}],
+        'source "$(dirname "$CP_LIBRARY")/_tier_b_site.sh"; '
+        f"CP_AZ_RETRY={str(wrapped).lower()}; {command}",
+    )
+    assert result.returncode == 0
+    assert count == 1
+    assert result.stdout == expected
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("reader", ["state", "generation"])
+@pytest.mark.parametrize("code", ["AuthorizationFailed", "UnrecognisedCode"])
+def test_stack_read_failures_report_only_sanitised_codes(
+    azure: tuple[dict[str, str], Path], wrapped: bool, reader: str, code: str
+) -> None:
+    command = "cp_stack_state" if reader == "state" else "cp_generation"
+    result, count = run(
+        azure,
+        [{"status": 3, "err": f"ERROR: ({code}) private response\n", "out": "private output\n"}],
+        f"CP_AZ_RETRY={str(wrapped).lower()}; {command} stack rg",
+    )
+    assert result.returncode != 0
+    assert count == 1
+    assert result.stdout == ""
+    expected_code = "AuthorizationFailed" if code == "AuthorizationFailed" else "Unknown"
+    assert result.stderr == f"Unable to read deployment stack {reader} (code {expected_code}).\n"
 
 
 @pytest.mark.parametrize(
@@ -424,11 +474,11 @@ def test_release_read_does_not_replay_unsafe_bounded_calls(
     assert "secret" not in result.stdout + result.stderr
 
 
-def test_not_found_probes_keep_404_code(azure: tuple[dict[str, str], Path]) -> None:
+def test_not_found_probes_normalise_404_code(azure: tuple[dict[str, str], Path]) -> None:
     result, count = run(azure, [{"status": 1, "err": "HTTP status: 404 secret"}])
     assert result.returncode == 1
     assert count == 1
-    assert result.stderr == "ERROR: (404) attempt 1\n"
+    assert result.stderr == "ERROR: (ResourceNotFound) attempt 1\n"
 
 
 def test_wait_timeout_bounds_retry_budget(azure: tuple[dict[str, str], Path]) -> None:
