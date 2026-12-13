@@ -392,7 +392,7 @@ def test_stack_up_fails_on_non_not_found_error(
         env=env | {"AZ_STACK_ERROR": "InternalServerError"},
     )
     assert result.returncode != 0
-    assert "Unable to read deployment stack generation." in result.stderr
+    assert "Unable to read deployment stack generation (code Unknown)." in result.stderr
 
 
 @pytest.mark.parametrize(

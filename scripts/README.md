@@ -63,6 +63,12 @@ the operation is eligible, writes its command to that marker file.
 failures of safe Azure CLI reads and idempotent writes up to three times, for at
 most four attempts, with pauses of 30, 60 and 120 seconds. Retries remain within
 the command and wait deadlines; non-idempotent Azure changes are not replayed.
+Missing-resource responses use the sanitised code `ResourceNotFound`, including
+not-found codes, message-only errors and HTTP 404 responses. Reads retry these
+responses only with `CP_AZ_RETRY_NOT_FOUND=true` immediately after a create.
+An absent deployment stack therefore remains distinguishable from an unreadable
+stack on a first deployment. Unreadable stack state and generation errors report
+only a sanitised error code, not the Azure CLI message.
 
 The Azure operations workflow automatically dispatches eligible continuation
 markers. The dispatcher permits at most four continuations, refuses a

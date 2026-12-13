@@ -42,7 +42,7 @@ tier_b_delete_resource() {
     grep -Eo '\([A-Za-z0-9]+\)' || true)"
   [ -n "$code" ] || code="$(grep -Eo '\([A-Za-z0-9]+\)' <<<"$response" | head -n 1 || true)"
   code="${code:1:${#code}-2}"
-  if [ "$not_found" = true ] && [ "$code" = ResourceNotFound ]; then
+  if [ "$not_found" = true ] && cp_is_not_found "$response"; then
     return 0
   fi
   if [ -n "$code" ]; then
@@ -116,7 +116,7 @@ tier_b_host_stack_state() {
       :
     else
       status=$?
-      if grep -Eiq 'DeploymentStackNotFound|ResourceNotFound|could not be found' <<<"$error"; then
+      if cp_is_not_found "$error"; then
         echo not-found
       else
         echo "Unable to read Tier B stack state." >&2
@@ -300,7 +300,7 @@ tier_b_disable_admin_secret() {
     --body '{"properties":{"attributes":{"enabled":false}}}' \
     --output none --only-show-errors 2>&1)"; then
     :
-  elif grep -Eiq '(^|[^0-9])404([^0-9]|$)|NotFound|ResourceNotFound|SecretNotFound' <<<"$response"; then
+  elif cp_is_not_found "$response"; then
     :
   else
     code="$(grep -Eo '\([A-Za-z]+\)' <<<"$response" | head -n 1 | tr -d '()' || true)"

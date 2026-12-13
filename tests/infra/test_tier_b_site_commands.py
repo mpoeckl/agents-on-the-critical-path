@@ -18,6 +18,9 @@ from critical_path.core.configuration import load_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = "r1a2b3c"
+NOT_FOUND_ERRORS = json.loads(
+    (Path(__file__).parent / "fixtures/azure_not_found.json").read_text(encoding="utf-8")
+)["cases"]
 # Supported keywords: https://learn.microsoft.com/dotnet/api/system.data.sqlclient.sqlconnectionstringbuilder
 SQL_CONNECTION_KEYWORDS = {
     "Data Source",
@@ -144,7 +147,9 @@ elif args[:3] == ["stack", "group", "show"]:
         status = "Succeeded"
     elif name == "cp-tierb-site-r1a2b3c":
         if state["site_state"] == "absent":
-            print("ERROR: (DeploymentStackNotFound) not found", file=sys.stderr)
+            print(os.environ.get(
+                "SITE_STACK_ERROR", "ERROR: (DeploymentStackNotFound) not found"
+            ), file=sys.stderr)
             raise SystemExit(3)
         status = state["site_state"]
         if query == "provisioningState" and status == "Initializing":
@@ -299,6 +304,8 @@ elif args[:2] == ["rest", "--method"]:
         else:
             raise SystemExit(92)
     elif "/secrets/" in url:
+        if os.environ.get("SITE_FAIL") == "password":
+            raise SystemExit(7)
         body_file = Path(option("--body").removeprefix("@"))
         body = json.loads(body_file.read_text())
         state["key_vault_values"].append(body["properties"]["value"])
@@ -1147,6 +1154,55 @@ def test_tier_b_site_up_read_only_preconditions_refuse_before_changes(
         or call[:2] == ["disk", "create"]
         or call[:3] == ["acr", "token", "create"]
         or call[:2] in (["vm", "start"], ["vm", "deallocate"])
+        for call in calls
+    )
+    assert not list(Path(env["TMPDIR"]).iterdir())
+
+
+@pytest.mark.parametrize("error", NOT_FOUND_ERRORS.values(), ids=NOT_FOUND_ERRORS)
+def test_first_site_deployment_passes_missing_stack_read(tmp_path: Path, error: str) -> None:
+    env = _full_site_environment(tmp_path, fail="password") | {"SITE_STACK_ERROR": error}
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "Failed step: write the SQL VM administrator password" in result.stdout
+    assert "Unable to read deployment stack state" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert any(
+        call[:3] == ["rest", "--method", "put"] and "/secrets/" in call[call.index("--url") + 1]
+        for call in calls
+    )
+    assert not list(Path(env["TMPDIR"]).iterdir())
+
+
+@pytest.mark.parametrize("code", ["AuthorizationFailed", "UnrecognisedCode"])
+def test_site_stack_read_failure_reports_its_own_step(tmp_path: Path, code: str) -> None:
+    env = _full_site_environment(tmp_path) | {
+        "SITE_STACK_ERROR": f"ERROR: ({code}) private response"
+    }
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "Failed step: read the site stack state" in result.stdout
+    assert "Failed step: pinned versions" not in result.stdout
+    expected_code = "AuthorizationFailed" if code == "AuthorizationFailed" else "Unknown"
+    assert f"Unable to read deployment stack state (code {expected_code})." in result.stdout
+    assert "private response" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert not any(
+        call[:3] == ["rest", "--method", "put"] or call[:3] == ["stack", "group", "create"]
         for call in calls
     )
     assert not list(Path(env["TMPDIR"]).iterdir())
