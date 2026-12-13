@@ -3206,6 +3206,45 @@ def test_site_down_waits_for_deleting_stack(tmp_path: Path) -> None:
     assert not any(call[:3] == ["stack", "group", "delete"] for call in calls)
 
 
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "exit_code", "expected", "status"),
+    [
+        ("Deleting", "notice", 0, "deleting", 0),
+        ("", "ERROR: (DeploymentStackNotFound) private", 3, "not-found", 0),
+        ("", "ERROR: (AuthorizationFailed) private", 3, "", 1),
+        ("ResourceNotFound", "ERROR: (AuthorizationFailed) private", 3, "", 1),
+    ],
+)
+def test_site_stack_wait_state_separates_output_and_errors(
+    tmp_path: Path, stdout: str, stderr: str, exit_code: int, expected: str, status: int
+) -> None:
+    env = _environment(
+        tmp_path,
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "print(os.environ['FAKE_STDOUT'])\n"
+        "print(os.environ['FAKE_STDERR'], file=sys.stderr)\n"
+        "sys.exit(int(os.environ['FAKE_EXIT']))\n",
+    )
+    env.update(FAKE_STDOUT=stdout, FAKE_STDERR=stderr, FAKE_EXIT=str(exit_code))
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b_site.sh; "
+            "TIER_B_SITE_STACK=site; RG_SITE=rg-test; tier_b_site_stack_wait_state",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == status
+    assert result.stdout.strip() == expected
+    assert not result.stderr
+
+
 def test_site_failure_reports_failed_deployment_operations(tmp_path: Path) -> None:
     env = _environment(
         tmp_path,

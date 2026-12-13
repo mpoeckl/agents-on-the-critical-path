@@ -903,9 +903,20 @@ tier_b_site_stack_finished() {
 }
 
 tier_b_site_stack_wait_state() {
-  local state
-  state="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
-    --query provisioningState -o tsv --only-show-errors 2>/dev/null)" || return 1
+  local state error_file error
+  error_file="$(mktemp)" || return 1
+  if state="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+    --query provisioningState -o tsv --only-show-errors 2>"$error_file")"; then
+    rm -f -- "$error_file"
+  else
+    error="$(<"$error_file")"
+    rm -f -- "$error_file"
+    if [[ "$error" =~ (DeploymentStackNotFound|ResourceNotFound|could\ not\ be\ found) ]]; then
+      echo not-found
+      return 0
+    fi
+    return 1
+  fi
   [[ "$state" =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]] || return 1
   printf '%s\n' "${state,,}"
 }
