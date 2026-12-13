@@ -3340,10 +3340,8 @@ else:
         ["bash", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (
-        "| Microsoft.Example/widgets | widget | BadRequest | InvalidWidget | "
-        "Invalid configuration |" in result.stdout
-    )
+    assert "| Microsoft.Example/widgets | widget | BadRequest | InvalidWidget |" in result.stdout
+    assert "Invalid configuration" not in result.stdout + result.stderr
     assert "| SQL Server extension | Creating |" in result.stdout
 
 
