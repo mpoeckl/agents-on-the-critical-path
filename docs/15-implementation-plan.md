@@ -259,6 +259,7 @@ M4 starts only when M3 is done, so that the agents are accepted against a frozen
 | Licence of the repository | MIT License (decided) |
 | Languages | Python only (decided); a .NET variant is out of scope |
 | Kubernetes packaging | Kustomize with overlays for the services of the reference (decided); third-party components through Flux Helm releases; a Helm chart of the framework only if adopters require it |
+| Ingress client address | The shared gateway Service uses `externalTrafficPolicy: Local` so the source ranges and the NetworkPolicy `ipBlock` rule receive the client address without source NAT; MetalLB L2 announces only from a node with a ready gateway endpoint (decided) |
 | Rule sets | Code behind a fixed interface, with parameters in configuration, composed from generic building blocks (decided); decision tables only for simple parameterised rules |
 | Retention of audit records | One decision log database; persons appear in audit records only through pseudonymous actor references whose mapping can be erased (decided, [ADR-0009](adr/ADR-0009-decision-log.md)) |
 | Sample system of record | A table-backed sample connector instead of a separate service |

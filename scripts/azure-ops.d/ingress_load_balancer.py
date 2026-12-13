@@ -258,8 +258,8 @@ def read_json(*args: str) -> dict:
         return {}
 
 
-def endpoint_count(namespace: str, name: str) -> int:
-    """Count ready, not terminating service endpoints for the Tier B check, section 15.7."""
+def ready_endpoints(namespace: str, name: str) -> list[dict]:
+    """Select ready, not terminating service endpoints for the Tier B check, section 15.7."""
     listing = read_json(
         "-n",
         namespace,
@@ -270,13 +270,18 @@ def endpoint_count(namespace: str, name: str) -> int:
         "-o",
         "json",
     )
-    return sum(
-        len(endpoint.get("addresses", []))
+    return [
+        endpoint
         for item in listing.get("items", [])
         for endpoint in item.get("endpoints", [])
         if endpoint.get("conditions", {}).get("ready") is True
         and not endpoint.get("conditions", {}).get("terminating", False)
-    )
+    ]
+
+
+def endpoint_count(namespace: str, name: str) -> int:
+    """Count ready service endpoint addresses for the Tier B check, section 15.7."""
+    return sum(len(endpoint.get("addresses", [])) for endpoint in ready_endpoints(namespace, name))
 
 
 def wait_ready(run: str, namespace: str, name: str, deadline: float) -> bool:
@@ -507,10 +512,41 @@ def diagnose(
                     flush=True,
                 )
         print_events(namespace, name)
+        endpoints = ready_endpoints(namespace, name)
+        service = read_json("-n", namespace, "get", "service", name, "-o", "json").get("spec", {})
         print(
-            f"Service {safe_name(name)}: ready-endpoints={endpoint_count(namespace, name)}",
+            f"Service {safe_name(name)}: "
+            f"ready-endpoints={sum(len(e.get('addresses', [])) for e in endpoints)} "
+            "externalTrafficPolicy="
+            f"{safe_name(service.get('externalTrafficPolicy', 'unavailable'))} "
+            "internalTrafficPolicy="
+            f"{safe_name(service.get('internalTrafficPolicy', 'unavailable'))}",
             flush=True,
         )
+        for endpoint in endpoints:
+            print(
+                f"ready-endpoint-node={safe_name(endpoint.get('nodeName') or 'unavailable')}",
+                flush=True,
+            )
+        announcing_nodes = {
+            status["node"]
+            for item in read_json(
+                "-n", "kube-system", "get", "servicel2statuses.metallb.io", "-o", "json"
+            ).get("items", [])
+            if (status := item.get("status", {})).get("serviceName") == name
+            and status.get("serviceNamespace") == namespace
+            and status.get("node")
+        }
+        print(
+            "announcing-node="
+            + (",".join(safe_name(node) for node in sorted(announcing_nodes)) or "unavailable"),
+            flush=True,
+        )
+        endpoint_nodes = {endpoint.get("nodeName") for endpoint in endpoints}
+        hosts_endpoint = "unknown"
+        if announcing_nodes and endpoint_nodes and all(endpoint_nodes):
+            hosts_endpoint = "yes" if announcing_nodes <= endpoint_nodes else "no"
+        print(f"announcing-node-hosts-endpoint={hosts_endpoint}", flush=True)
         try:
             lb = azure_resource(
                 run, "Microsoft.KubernetesRuntime/loadBalancers/site?api-version=2024-03-01"

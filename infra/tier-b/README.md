@@ -210,6 +210,15 @@ Server VM to verify TLS reachability from the operator network. It also checks
 that the pod network is refused by the ingress source ranges. The temporary
 run command and probe job are removed afterwards.
 
+When the operator probe does not return `yes tls-ok`, the masked ingress
+diagnosis also reports the Service's `externalTrafficPolicy` and
+`internalTrafficPolicy`, one `ready-endpoint-node` line per ready,
+non-terminating EndpointSlice endpoint, and `announcing-node` from the matching
+`servicel2statuses.metallb.io` status in `kube-system`, or `unavailable` if it
+cannot be read. Node names pass through `safe_name`.
+`announcing-node-hosts-endpoint=yes|no|unknown` states whether the announcing
+node hosts a ready endpoint; missing node evidence gives `unknown`.
+
 The Tier B gateway uses workload identity because the test pipeline cannot
 register an application; the adapter enables the OIDC issuer and workload
 identity when the cluster is created. This AKS enabled by Azure Arc feature is
