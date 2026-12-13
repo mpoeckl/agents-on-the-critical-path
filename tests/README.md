@@ -59,6 +59,22 @@ recomputes the gate against the frozen baseline and removes the containers.
 | `evaluation/` | Evaluation gate cases and the checks of evaluation sets; the runs of `hello-v1` through both flows are integration tests in `integration/` |
 | `end-to-end/` | Hello-world flow, link loss and infrastructure checks on the test site; the record of the incident drill |
 
+## Tier B test register
+
+The ingress load balancer check in `/azure tier-b-e2e <run>` waits for the
+networking extension, MetalLB speaker and controller, and ready ingress
+endpoints before probing from the SQL Server VM. The operator TLS probe retries
+for up to 300 seconds, at least 20 seconds apart, within the remaining command
+budget. Timeouts and TLS errors fail only after that window; the pod-network
+probe still expects refusal or timeout. Failure prints masked load balancer,
+event, endpoint and SQL VM network evidence before the step table.
+The mocked checks in `infra/test_tier_b_ingress.py` and
+`infra/test_tier_b_e2e.py` cover recovery on the third attempt, window
+exhaustion, readiness progress and stalling, diagnosis masking and cleanup.
+Each stack apply, including adding and removing the test release, re-applies
+the cluster extensions and can interrupt MetalLB announcements. A passing
+check does not establish continuous availability during that operation.
+
 ---
 
 Reviewed and curated with the help of AI.

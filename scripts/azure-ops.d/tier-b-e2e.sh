@@ -523,6 +523,7 @@ main() {
   (( ingress_remaining > 180 )) || return 1
   INGRESS_RUN_COMMAND_URL="https://management.azure.com/subscriptions/${ingress_subscription}/resourceGroups/${RG_SITE}/providers/Microsoft.HybridCompute/machines/sql-tb${CP_RUN_ID#r}/runCommands/ingress-probe-${CP_RUN_ID}?api-version=${ingress_api}"
   KUBECONFIG="$TEMP_DIR/kubeconfig" RG_SITE="$RG_SITE" \
+    TIER_B_SITE_CLUSTER="$TIER_B_SITE_CLUSTER" \
     TIER_B_SITE_SUBSCRIPTION_ID="$ingress_subscription" \
     TIER_B_SITE_SQL_VM_NAME="sql-tb${CP_RUN_ID#r}" CP_INGRESS_REGION="$ingress_region" \
     CP_INGRESS_WORK="$TEMP_DIR/work" CP_INGRESS_REMAINING="$ingress_remaining" \
