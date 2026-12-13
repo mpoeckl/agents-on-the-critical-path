@@ -128,6 +128,7 @@ def test_assigned_address_passes_and_job_is_deleted(
     output = capsys.readouterr().out
     assert "istio-ingress/gateway\t192.0.2.12\tyes\tyes\tyes\ttls-ok" in output
     assert "istio-ingress/gateway (pod network)\t192.0.2.12\tyes\tyes\tno\trefused" in output
+    assert "Ingress load balancer diagnosis:" not in output
     assert output.index("istio-ingress/gateway\t") < output.index("istio-ingress/gateway (pod")
     job = json.loads((cluster / "manifest").read_text())
     pod = job["spec"]["template"]["spec"]
@@ -333,6 +334,108 @@ def test_diagnosis_masks_untrusted_fields(
     assert "OldEvent" not in output
     for canary in canaries:
         assert canary not in output
+
+
+@pytest.mark.parametrize(
+    ("announcing_node", "endpoint_node", "expected"),
+    [
+        ("node-a", "node-a", "yes"),
+        ("node-b", "node-a", "no"),
+        (None, "node-a", "unknown"),
+        ("node-token-private", "node-token-private", "yes"),
+        ("node-token-private", "other-token-private", "no"),
+        ("node-a", None, "unknown"),
+    ],
+)
+def test_diagnosis_reports_announcing_and_ready_endpoint_nodes(
+    cluster: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    announcing_node: str | None,
+    endpoint_node: str | None,
+    expected: str,
+) -> None:
+    original = ingress.kubectl
+
+    def kubectl(*args):
+        if args[2:4] == ("get", "service"):
+            return json.dumps(
+                {"spec": {"externalTrafficPolicy": "Local", "internalTrafficPolicy": "Cluster"}}
+            )
+        if args[2:4] == ("get", "endpointslices.discovery.k8s.io"):
+            return json.dumps(
+                {
+                    "items": [
+                        {
+                            "endpoints": [
+                                {
+                                    "nodeName": endpoint_node,
+                                    "conditions": {"ready": True},
+                                    "addresses": ["198.51.100.1"],
+                                },
+                                {"nodeName": "not-ready", "conditions": {"ready": False}},
+                                {
+                                    "nodeName": "terminating",
+                                    "conditions": {"ready": True, "terminating": True},
+                                },
+                            ]
+                        },
+                        {
+                            "endpoints": [
+                                {
+                                    "nodeName": "node-c",
+                                    "conditions": {"ready": True},
+                                    "addresses": ["198.51.100.2"],
+                                }
+                            ]
+                        },
+                    ]
+                }
+            )
+        if args[2:4] == ("get", "servicel2statuses.metallb.io"):
+            assert args[:2] == ("-n", "kube-system")
+            if announcing_node is None:
+                raise subprocess.CalledProcessError(1, args, stderr="resource unavailable")
+            return json.dumps(
+                {
+                    "items": [
+                        {
+                            "status": {
+                                "serviceName": service,
+                                "serviceNamespace": namespace,
+                                "node": node,
+                            }
+                        }
+                        for service, namespace, node in (
+                            ("gateway", "other-namespace", "unrelated-node"),
+                            ("other-service", "istio-ingress", "unrelated-node"),
+                            ("gateway", "istio-ingress", announcing_node),
+                        )
+                    ]
+                }
+            )
+        return original(*args)
+
+    monkeypatch.setattr(ingress, "kubectl", kubectl)
+    ingress.diagnose(ROOT, "r123456", "istio-ingress", "gateway", "192.0.2.12", 8443, 90)
+    output = capsys.readouterr().out
+    assert "externalTrafficPolicy=Local internalTrafficPolicy=Cluster" in output
+    assert "ready-endpoints=2" in output
+    assert f"ready-endpoint-node={ingress.safe_name(endpoint_node or 'unavailable')}" in output
+    assert "ready-endpoint-node=node-c" in output
+    announcing = ingress.safe_name(announcing_node) if announcing_node else "unavailable"
+    assert f"announcing-node={announcing}\n" in output
+    assert f"announcing-node-hosts-endpoint={expected}\n" in output
+    for excluded in (
+        "not-ready",
+        "terminating",
+        "unrelated-node",
+        "node-token-private",
+        "other-token-private",
+        "198.51.100.1",
+        "198.51.100.2",
+    ):
+        assert excluded not in output
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell is unavailable")

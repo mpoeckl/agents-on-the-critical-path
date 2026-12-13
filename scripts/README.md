@@ -166,6 +166,19 @@ host state before continuing.
 identity does not have them, the subscription owner can run it. The resource
 prefixes and required rights are described in the [infrastructure guide](../infra/README.md).
 
+When the operator probe of `/azure tier-b-e2e <run>` does not return `yes tls-ok`,
+the masked ingress diagnosis also prints:
+
+- The Service's `externalTrafficPolicy` and `internalTrafficPolicy`.
+- `ready-endpoint-node` for each ready, non-terminating EndpointSlice endpoint.
+- `announcing-node` from the matching `servicel2statuses.metallb.io` status in
+  `kube-system`, or `unavailable` when it cannot be read.
+- `announcing-node-hosts-endpoint=yes|no|unknown`, with `unknown` when node
+  evidence is missing.
+
+Node names pass through `safe_name`; these lines add no addresses or event
+message content.
+
 ## Local scripts
 
 | Script | Purpose |

@@ -80,13 +80,13 @@ EXPECTED_IMAGES = {
     ),
 }
 EXPECTED_CLOUD_RENDER_DIGESTS = {
-    "infrastructure": (57, "1e63bafb810c062d2f5c803208ffd030549e6d2136be181c1d27793755457433"),
+    "infrastructure": (57, "95512ded0e1bdf64f3785c50eff2ca3832cc98da88843b87406da32d6d3770c7"),
     "policies": (79, "feaac9764f268dac924b9bb321734be15750b1cded59550dc401efed81172650"),
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (3, "63d4863e38a45a1eb8cab88f4b10f41bcdeb5cac15ac9530953de7c9771f02fd"),
 }
 EXPECTED_AZURE_LOCAL_RENDER_DIGESTS = {
-    "infrastructure": (44, "3e032824d1d121e2cdfaa148da2a1827d08d38fc182461c01c67637390974f1b"),
+    "infrastructure": (44, "0007ba29769a3ab2995fb6da848fb45d81ae15d384129ec245884eeb1daabbe8"),
     "policies": (60, "29c56529df50b214982cb50418ee4ce944b3675b6eac2b375af7bd37af57b115"),
     "egress/direct": (0, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"),
     "egress/proxy": (2, "81d99e68664e465a2899ca43c40be0970f8203e26e60135a3f78253cd1448bc2"),
@@ -932,6 +932,21 @@ def test_every_helm_release_has_documented_pull_secret_coverage(
     if site == "azure_local":
         gateway_values = releases["istio-ingressgateway"]["spec"]["values"]
         assert gateway_values["service"]["loadBalancerClass"] == "${SITE_LOAD_BALANCER_CLASS}"
+
+
+@pytest.mark.parametrize("site", ["cloud", "azure_local"])
+def test_ingress_gateway_preserves_client_address(
+    site: str, request: pytest.FixtureRequest
+) -> None:
+    resources = request.getfixturevalue(site)
+    gateway = next(
+        release
+        for release in by_kind(resources, "HelmRelease")
+        if release["metadata"]["name"] == "istio-ingressgateway"
+    )
+    service = gateway["spec"]["values"]["service"]
+    assert service["externalTrafficPolicy"] == "Local"
+    assert service["loadBalancerSourceRanges"] == ["${SITE_OPERATOR_NETWORK_PREFIX}"]
 
 
 def test_cert_manager_images_and_bom_are_pinned(cloud: list[dict[str, Any]]) -> None:

@@ -270,6 +270,12 @@ alpha feature flag.
 
 The shared manifests use `${SITE_OPERATOR_NETWORK_PREFIX}` from the site
 contract for the load balancer source range and the ingress NetworkPolicy.
+The gateway Service uses `externalTrafficPolicy: Local` to preserve the client
+address required by `loadBalancerSourceRanges` and the NetworkPolicy's `ipBlock`
+rule. With `Cluster`, a node without the gateway pod can forward the connection
+with source NAT, so the pod sees another source address and the policy drops it.
+With `Local`, MetalLB in L2 mode announces the address only from a node with a
+ready gateway endpoint.
 The Azure Local infrastructure overlay sets `${SITE_LOAD_BALANCER_CLASS}`;
 the cloud site uses its default load balancer.
 The ingress NetworkPolicy permits DNS, Decision API traffic on 8443 and Istio

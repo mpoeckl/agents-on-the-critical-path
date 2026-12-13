@@ -31,6 +31,7 @@ spec:
       - name: registry-pull
     service:
       type: LoadBalancer
+      externalTrafficPolicy: Local
       loadBalancerSourceRanges:
         - ${SITE_OPERATOR_NETWORK_PREFIX}
       ports:
