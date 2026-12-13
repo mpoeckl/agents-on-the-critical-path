@@ -5,7 +5,10 @@
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -49,6 +52,17 @@ elif "service" in args:
     ip = os.environ.get("ADDRESS", "192.0.2.12")
     print(json.dumps({"spec":{"ports":[{"name":"https","port":8443}]},
                       "status":{"loadBalancer":{"ingress":[{"ip":ip}] if ip else []}}}))
+elif "endpointslices.discovery.k8s.io" in args:
+    print(json.dumps({"items":[{"endpoints":[{"addresses":["192.0.2.1"],
+                                            "conditions":{"ready":True}}]}]}))
+elif "daemonsets" in args or "deployments" in args:
+    speaker = "daemonsets" in args
+    print(json.dumps({"items":[{
+        "metadata":{"name":"arcnetworking-metallb-" + ("speaker" if speaker else "controller"),
+                    "generation":1},
+        "spec":{"replicas":1},
+        "status":{"desiredNumberScheduled":1,"numberReady":1,
+                  "readyReplicas":1,"observedGeneration":1}}]}))
 elif "create" in args:
     Path(os.environ["MANIFEST"]).write_text(sys.stdin.read())
 elif "get" in args and "job" in args:
@@ -58,13 +72,52 @@ elif "logs" in args:
 """,
         encoding="utf-8",
     )
-    for path in (bicep, kubectl):
+    az = bin_dir / "az"
+    az.write_text(
+        """#!/usr/bin/env python3
+import json
+print(json.dumps({"name":"site","properties":{"provisioningState":"Succeeded",
+    "advertiseMode":"ARP","addresses":["192.0.2.10-192.0.2.20"]}}))
+""",
+        encoding="utf-8",
+    )
+    for path in (bicep, kubectl, az):
         path.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     monkeypatch.setenv("CALLS", str(tmp_path / "calls"))
     monkeypatch.setenv("MANIFEST", str(tmp_path / "manifest"))
     monkeypatch.setenv("CP_INGRESS_REMAINING", "600")
+    monkeypatch.setenv("TIER_B_SITE_SUBSCRIPTION_ID", "subscription")
+    monkeypatch.setenv("RG_SITE", "rg-site")
+    monkeypatch.setattr(ingress, "COMMAND_DEADLINE", float("inf"))
+    clock = [0.0]
+    monkeypatch.setattr(
+        ingress,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0], sleep=lambda delay: clock.__setitem__(0, clock[0] + delay)
+        ),
+    )
     monkeypatch.setattr(ingress, "operator_probe", lambda *_: ("yes", "tls-ok"))
+    monkeypatch.setattr(
+        ingress,
+        "operator_command",
+        lambda *_, **__: subprocess.CompletedProcess(
+            [],
+            0,
+            json.dumps(
+                {
+                    "ipv4": "192.0.2.5",
+                    "prefix": "24",
+                    "routeSource": "192.0.2.5",
+                    "routePrefix": "192.0.2.0/24",
+                    "nextHop": "0.0.0.0",  # noqa: S104 - on-link route, not a bind address
+                    "neighbour": "Incomplete",
+                }
+            ),
+            "",
+        ),
+    )
     return tmp_path
 
 
@@ -88,9 +141,6 @@ def test_no_address_fails_after_wait(
     cluster: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     monkeypatch.setenv("ADDRESS", "")
-    clock = iter([0, 0, 301])
-    monkeypatch.setattr(ingress.time, "monotonic", lambda: next(clock, 301))
-    monkeypatch.setattr(ingress.time, "sleep", lambda _: None)
     assert ingress.main(ROOT, "t123456") == 1
     assert "istio-ingress/gateway\t-\tno\tno\tno\tnot-assigned" in capsys.readouterr().out
     assert not (cluster / "manifest").exists()
@@ -123,15 +173,203 @@ def test_failures_are_content_free(
         assert '"delete", "job", "ingress-probe-t123456"' in (cluster / "calls").read_text()
 
 
-@pytest.mark.parametrize("result", [("timeout", "timeout"), ("no", "run-command-failed")])
+@pytest.mark.parametrize(
+    "result", [("timeout", "timeout"), ("no", "tls-error"), ("no", "run-command-failed")]
+)
 def test_operator_failure_stops_check(
     cluster: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, result: tuple
 ) -> None:
     monkeypatch.setattr(ingress, "operator_probe", lambda *_: result)
     assert ingress.main(ROOT, "t123456") == 1
-    assert "\t".join(result) in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "\t".join(result) in output
+    assert output.count("Ingress operator probe:") == 15
+    assert "attempt=15 elapsed=280s" in output
+    assert ingress.time.monotonic() == 300
+    assert "Ingress load balancer diagnosis:" in output
+    assert output.index("Ingress load balancer diagnosis:") < output.index(
+        "istio-ingress/gateway\t"
+    )
+    assert "advertise-mode=ARP addresses=192.0.2.10-192.0.2.20" in output
+    assert "ready-endpoints=1" in output
+    assert "SQL VM neighbour=Incomplete" in output
 
 
 def test_pod_timeout_is_refused(cluster: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROBE_RESULT", "timeout timeout")
     assert ingress.main(ROOT, "t123456") == 0
+
+
+@pytest.mark.parametrize("transient", [("timeout", "timeout"), ("no", "tls-error")])
+def test_operator_retries_until_tls_answers(
+    cluster: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, transient: tuple
+) -> None:
+    outcomes = iter([transient, transient, ("yes", "tls-ok")])
+    monkeypatch.setattr(ingress, "operator_probe", lambda *_: next(outcomes))
+    assert ingress.main(ROOT, "t123456") == 0
+    output = capsys.readouterr().out
+    assert output.count("Ingress operator probe:") == 3
+    assert "attempt=3 elapsed=40s code=tls-ok" in output
+    assert "Ingress load balancer diagnosis:" not in output
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_speaker_wait_tracks_progress_and_stalls(
+    cluster: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, recover: bool
+) -> None:
+    monkeypatch.setenv("CP_STALL_SECONDS", "45")
+    original = ingress.read_json
+
+    def workloads(*args):
+        data = original(*args)
+        if "daemonsets" in args:
+            now = ingress.time.monotonic()
+            status = data["items"][0]["status"]
+            status["desiredNumberScheduled"] = 3
+            status["numberReady"] = min(3 if recover else 2, 1 + int(now / 40))
+        return data
+
+    monkeypatch.setattr(ingress, "read_json", workloads)
+    assert ingress.wait_ready("r123456", "istio-ingress", "gateway", 600) is recover
+    assert ingress.time.monotonic() == (80 if recover else 85)
+    assert ("code=ready" if recover else "code=stalled") in capsys.readouterr().out
+
+
+def test_retry_keeps_deadline_reserve(
+    cluster: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setattr(ingress, "operator_probe", lambda *_: ("timeout", "timeout"))
+    assert ingress.retry_operator(ROOT, "192.0.2.12", 8443, 35) == ("timeout", "timeout")
+    assert ingress.time.monotonic() == 35
+    assert capsys.readouterr().out.count("Ingress operator probe:") == 2
+
+
+def test_diagnosis_masks_untrusted_fields(
+    cluster: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    original = ingress.read_json
+    canaries = [
+        "eyJ" + "a" * 50,
+        "token=short-token",
+        "AccountKey=short-key",
+        "Server=private;******",
+        "private.azurecr.io/image:tag",
+    ]
+    stamp = ingress.datetime.now(ingress.UTC).isoformat()
+
+    def evidence(*args):
+        if "events" in args:
+            return {
+                "items": [
+                    {
+                        "involvedObject": {"name": "arcnetworking-metallb-speaker"},
+                        "type": "Warning",
+                        "lastTimestamp": stamp,
+                        "reason": "FailedMount",
+                        "count": 3,
+                        "message": 'secret "arcnetworking-metallb-memberlist" not found '
+                        + " ".join(canaries),
+                    },
+                    {
+                        "involvedObject": {"name": "gateway"},
+                        "type": "Normal",
+                        "lastTimestamp": stamp,
+                        "reason": "nodeAssigned",
+                        "message": " ".join(canaries),
+                    },
+                    {
+                        "involvedObject": {"name": "arcnetworking-metallb-old"},
+                        "type": "Warning",
+                        "lastTimestamp": "2000-01-01T00:00:00Z",
+                        "reason": "OldEvent",
+                    },
+                ]
+            }
+        if "pods" in args:
+            return {
+                "items": [
+                    {
+                        "metadata": {"name": "arcnetworking-metallb-speaker"},
+                        "status": {
+                            "phase": "Running",
+                            "containerStatuses": [{"ready": False, "restartCount": 2}],
+                        },
+                    }
+                ]
+            }
+        if "ipaddresspools.metallb.io" in args:
+            return {
+                "items": [
+                    {
+                        "metadata": {"name": "site-pool"},
+                        "spec": {"addresses": ["192.0.2.0/24", *canaries]},
+                    }
+                ]
+            }
+        return original(*args)
+
+    monkeypatch.setattr(ingress, "read_json", evidence)
+    monkeypatch.setattr(
+        ingress,
+        "operator_command",
+        lambda *_, **__: subprocess.CompletedProcess(
+            [],
+            0,
+            json.dumps(
+                dict.fromkeys(
+                    ["ipv4", "prefix", "routeSource", "routePrefix", "nextHop", "neighbour"],
+                    " ".join(canaries),
+                )
+            ),
+            "",
+        ),
+    )
+    ingress.diagnose(ROOT, "r123456", "istio-ingress", "gateway", "192.0.2.12", 8443, 90)
+    output = capsys.readouterr().out
+    assert "ready=0/1 status=Running restarts=2" in output
+    assert "reason=FailedMount count=3 message=secret <redacted> not found" in output
+    assert "reason=nodeAssigned" in output
+    assert "addresses=192.0.2.0/24 service-in-pool=yes" in output
+    assert "OldEvent" not in output
+    for canary in canaries:
+        assert canary not in output
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell is unavailable")
+def test_powershell_diagnosis_and_unchanged_probe_output() -> None:
+    result = subprocess.run(
+        [
+            "pwsh",
+            "-NoProfile",
+            "-Command",
+            """
+function Find-NetRoute {
+    param($RemoteIPAddress)
+    [pscustomobject]@{IPAddress='192.0.2.5';PrefixLength=24}
+    [pscustomobject]@{DestinationPrefix='192.0.2.0/24';NextHop='0.0.0.0';InterfaceIndex=2}
+}
+function Get-NetNeighbor {
+    param($AddressFamily, $IPAddress, $InterfaceIndex)
+    [pscustomobject]@{State='Reachable'}
+}
+& $env:INGRESS_SCRIPT -Address 192.0.2.12 -Port 8443 -Diagnose true
+& $env:INGRESS_SCRIPT -Address 127.0.0.1 -Port 0
+""",
+        ],
+        env=os.environ | {"INGRESS_SCRIPT": str(SCRIPT.with_name("ingress_probe.ps1"))},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    diagnosis, probe = result.stdout.strip().splitlines()
+    assert json.loads(diagnosis) == {
+        "ipv4": "192.0.2.5",
+        "prefix": "24",
+        "routeSource": "192.0.2.5",
+        "routePrefix": "192.0.2.0/24",
+        "nextHop": "0.0.0.0",  # noqa: S104 - on-link route, not a bind address
+        "neighbour": "Reachable",
+    }
+    assert probe == "no tls-error"
+    assert result.stderr == ""

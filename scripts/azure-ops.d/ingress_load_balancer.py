@@ -10,7 +10,10 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+COMMAND_DEADLINE = float("inf")
 
 PROBE = r"""
 import socket, ssl, sys
@@ -54,7 +57,12 @@ except (OSError, ssl.SSLError):
 
 
 def command(*args):
-    return subprocess.run(args, capture_output=True, text=True, timeout=30, check=True).stdout
+    remaining = COMMAND_DEADLINE - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(args[0], 0)
+    return subprocess.run(
+        args, capture_output=True, text=True, timeout=min(30, remaining), check=True
+    ).stdout
 
 
 def kubectl(*args):
@@ -178,7 +186,7 @@ def probe(name, image, ip, port, namespace):
         )
 
 
-def operator_probe(root, address, port, remaining):
+def operator_command(root, address, port, remaining, *, diagnose=False):
     result = subprocess.run(
         [
             "bash",
@@ -186,12 +194,14 @@ def operator_probe(root, address, port, remaining):
             'source "$1/scripts/azure-ops.d/_tier_b_site.sh"; '
             "CP_DEADLINE=$((SECONDS + $4)); "
             'tier_b_site_run_sql_command "$CP_INGRESS_REGION" "$2" '
-            '"$1/scripts/azure-ops.d/ingress_probe.ps1" "$CP_INGRESS_WORK" "" "" ingress "$3"',
+            '"$1/scripts/azure-ops.d/ingress_probe.ps1" "$CP_INGRESS_WORK" "" "" ingress "$3" '
+            '"$5"',
             "ingress",
             str(root),
             address,
             str(port),
             str(remaining),
+            "true" if diagnose else "false",
         ],
         capture_output=True,
         text=True,
@@ -204,6 +214,11 @@ def operator_probe(root, address, port, remaining):
                 r"Ingress run command: state=[A-Za-z0-9._-]+ code=(?:-?[0-9]+|unknown)", line
             ):
                 print(line, file=sys.stderr)
+    return result
+
+
+def operator_probe(root, address, port, remaining):
+    result = operator_command(root, address, port, remaining)
     if result.returncode == 0 and result.stdout.strip() in (
         "yes tls-ok",
         "no tls-error",
@@ -213,8 +228,349 @@ def operator_probe(root, address, port, remaining):
     return ("no", "run-command-failed")
 
 
+def azure_resource(run: str, suffix: str) -> dict:
+    """Read only the site's Arc resources for the Tier B infrastructure check, section 15.7."""
+    cluster = os.environ.get("TIER_B_SITE_CLUSTER", "aks-tb" + run.removeprefix("r"))
+    url = (
+        "https://management.azure.com/subscriptions/"
+        + os.environ["TIER_B_SITE_SUBSCRIPTION_ID"]
+        + "/resourceGroups/"
+        + os.environ["RG_SITE"]
+        + "/providers/Microsoft.Kubernetes/connectedClusters/"
+        + cluster
+        + "/providers/"
+        + suffix
+    )
+    value = json.loads(command("az", "rest", "--method", "get", "--url", url, "--only-show-errors"))
+    return value if isinstance(value, dict) else {}
+
+
+def read_json(*args: str) -> dict:
+    """Keep unavailable Kubernetes evidence content-free, section 15.7."""
+    try:
+        value = json.loads(kubectl(*args))
+        return value if isinstance(value, dict) else {}
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return {}
+
+
+def endpoint_count(namespace: str, name: str) -> int:
+    """Count ready, not terminating service endpoints for the Tier B check, section 15.7."""
+    listing = read_json(
+        "-n",
+        namespace,
+        "get",
+        "endpointslices.discovery.k8s.io",
+        "-l",
+        "kubernetes.io/service-name=" + name,
+        "-o",
+        "json",
+    )
+    return sum(
+        len(endpoint.get("addresses", []))
+        for item in listing.get("items", [])
+        for endpoint in item.get("endpoints", [])
+        if endpoint.get("conditions", {}).get("ready") is True
+        and not endpoint.get("conditions", {}).get("terminating", False)
+    )
+
+
+def wait_ready(run: str, namespace: str, name: str, deadline: float) -> bool:
+    """Wait for networking progress without exceeding the Tier B deadline, section 15.7."""
+    started = last_progress = time.monotonic()
+    stall = max(1, int(os.environ.get("CP_STALL_SECONDS", "1200")))
+    best = {}
+    while time.monotonic() < deadline:
+        try:
+            extension = (
+                azure_resource(
+                    run,
+                    "Microsoft.KubernetesConfiguration/extensions/arcnetworking?api-version=2025-03-01",
+                )
+                .get("properties", {})
+                .get("provisioningState")
+                == "Succeeded"
+            )
+        except (ValueError, OSError, subprocess.SubprocessError):
+            extension = False
+        scores = {"extension": int(extension)}
+        ready = extension
+        workload_status = []
+        for kind, role, desired_key in (
+            ("daemonsets", "speaker", "desiredNumberScheduled"),
+            ("deployments", "controller", "replicas"),
+        ):
+            workloads = [
+                item
+                for item in read_json("-n", "kube-system", "get", kind, "-o", "json").get(
+                    "items", []
+                )
+                if item.get("metadata", {}).get("name", "").startswith("arcnetworking-metallb")
+                and role in item["metadata"]["name"]
+            ]
+            ready &= bool(workloads)
+            for item in workloads:
+                status = item.get("status", {})
+                desired = (
+                    status.get(desired_key, 0)
+                    if kind == "daemonsets"
+                    else item.get("spec", {}).get("replicas", 1)
+                )
+                count = status.get("numberReady" if kind == "daemonsets" else "readyReplicas", 0)
+                current = status.get("observedGeneration", 0) >= item["metadata"].get(
+                    "generation", 1
+                )
+                scores[item["metadata"]["name"]] = count
+                ready &= desired > 0 and count == desired and current
+                workload_status.append(f"{role}={count}/{desired}")
+        endpoints = endpoint_count(namespace, name)
+        scores["endpoints"] = endpoints
+        ready &= endpoints > 0
+        now = time.monotonic()
+        if any(value > best.get(key, -1) for key, value in scores.items()):
+            last_progress = now
+            best.update({key: max(value, best.get(key, -1)) for key, value in scores.items()})
+        print(
+            f"Ingress readiness: elapsed={int(now - started)}s "
+            f"code={'ready' if ready else 'waiting'} "
+            f"extension={'ready' if extension else 'waiting'} "
+            f"{' '.join(workload_status)} endpoints={endpoints} "
+            f"last-progress={int(now - last_progress)}s",
+            flush=True,
+        )
+        if ready:
+            return True
+        if now - last_progress >= stall:
+            print("Ingress readiness: code=stalled", flush=True)
+            return False
+        time.sleep(max(0, min(20, deadline - now, stall - (now - last_progress))))
+    print("Ingress readiness: code=deadline", flush=True)
+    return False
+
+
+def retry_operator(root: Path, address: str, port: int, deadline: float) -> tuple[str, str]:
+    """Allow announcements and TLS to recover for 300 seconds, section 15.7."""
+    started = time.monotonic()
+    stop = min(started + 300, deadline)
+    attempt = 0
+    outcome = ("no", "probe-window-expired")
+    while time.monotonic() < stop:
+        attempt += 1
+        try:
+            outcome = tuple(
+                operator_probe(root, address, port, max(1, int(stop - time.monotonic())))
+            )
+        except subprocess.TimeoutExpired:
+            outcome = ("timeout", "timeout")
+        if outcome not in (
+            ("yes", "tls-ok"),
+            ("no", "tls-error"),
+            ("timeout", "timeout"),
+            ("no", "run-command-failed"),
+        ):
+            outcome = ("no", "invalid-result")
+        print(
+            f"Ingress operator probe: attempt={attempt} "
+            f"elapsed={int(time.monotonic() - started)}s code={outcome[1]}",
+            flush=True,
+        )
+        if outcome == ("yes", "tls-ok"):
+            break
+        if stop - time.monotonic() <= 20:
+            time.sleep(max(0, stop - time.monotonic()))
+            break
+        time.sleep(20)
+    return outcome
+
+
+def safe_name(value: object) -> str:
+    """Allow only short resource identifiers in Tier B evidence, section 15.7."""
+    text = str(value)
+    if re.fullmatch(r"[a-zA-Z0-9._/-]{1,120}", text) and not re.search(
+        r"(?i)token|password|connectionstring|azurecr\.io|eyJ|[a-zA-Z0-9_-]{40}", text
+    ):
+        return text
+    return "<redacted>"
+
+
+def event_message(value: object) -> str:
+    """Retain known failure causes, never arbitrary event content, section 15.7."""
+    text = str(value).lower()
+    for pattern, summary in (
+        (r"secret.*not found", "secret <redacted> not found"),
+        (r"failed.*mount|mount.*fail", "volume mount failed <redacted>"),
+        (r"no available|exhaust", "address pool unavailable <redacted>"),
+        (r"announc|assign", "address announcement <redacted>"),
+    ):
+        if re.search(pattern, text):
+            return summary
+    return "<redacted>"
+
+
+def print_events(namespace: str, name: str, *, prefix: bool = False) -> None:
+    """Report recent selected events without untrusted message content, section 15.7."""
+    cutoff = datetime.now(UTC) - timedelta(minutes=30)
+    for item in read_json("-n", namespace, "get", "events", "-o", "json").get("items", []):
+        obj = item.get("involvedObject", {}).get("name", "")
+        if not (obj.startswith(name) if prefix else obj == name):
+            continue
+        if prefix and item.get("type") != "Warning":
+            continue
+        stamp = (
+            item.get("series", {}).get("lastObservedTime")
+            or item.get("lastTimestamp")
+            or item.get("eventTime")
+            or item.get("metadata", {}).get("creationTimestamp", "")
+        )
+        try:
+            if datetime.fromisoformat(stamp.replace("Z", "+00:00")) < cutoff:
+                continue
+        except (ValueError, TypeError):
+            continue
+        count = int(item.get("series", {}).get("count", item.get("count", 1)))
+        print(
+            f"Event {safe_name(obj)}: reason={safe_name(item.get('reason', 'unknown'))} "
+            f"count={count} message={event_message(item.get('message', ''))}",
+            flush=True,
+        )
+
+
+def address_evidence(values: list, address: str) -> tuple[str, bool]:
+    """Report validated pool ranges and service membership, section 15.7."""
+    ranges = []
+    inside = False
+    for value in values:
+        try:
+            if "-" in value:
+                first, last = map(ipaddress.ip_address, value.split("-"))
+                if first.version != last.version or first > last:
+                    continue
+                inside |= first.version == ipaddress.ip_address(address).version and (
+                    first <= ipaddress.ip_address(address) <= last
+                )
+                ranges.append(f"{first}-{last}")
+            else:
+                network = ipaddress.ip_network(value)
+                inside |= ipaddress.ip_address(address) in network
+                ranges.append(str(network))
+        except (ValueError, TypeError):
+            continue
+    return ",".join(ranges) or "unavailable", inside
+
+
+def diagnose(
+    root: Path, run: str, namespace: str, name: str, address: str, port: int, deadline: float
+) -> None:
+    """Print allowlisted network evidence before the step table, section 15.7."""
+    global COMMAND_DEADLINE
+    previous_deadline = COMMAND_DEADLINE
+    COMMAND_DEADLINE = deadline
+    print("Ingress load balancer diagnosis:", flush=True)
+    try:
+        pods = read_json("-n", "kube-system", "get", "pods", "-o", "json")
+        for item in pods.get("items", []):
+            pod_name = item.get("metadata", {}).get("name", "")
+            if not pod_name.startswith("arcnetworking-metallb"):
+                continue
+            status = item.get("status", {})
+            containers = status.get("containerStatuses", [])
+            reasons = [
+                safe_name(state["reason"])
+                for container in containers
+                for state in container.get("state", {}).values()
+                if state.get("reason")
+            ]
+            print(
+                f"Pod {safe_name(pod_name)}: "
+                f"ready={sum(c.get('ready') is True for c in containers)}/{len(containers)} "
+                f"status={safe_name(status.get('phase', 'unknown'))} "
+                f"restarts={sum(int(c.get('restartCount', 0)) for c in containers)} "
+                f"reasons={','.join(reasons) or 'none'}",
+                flush=True,
+            )
+        print_events("kube-system", "arcnetworking-metallb", prefix=True)
+        for kind in ("ipaddresspools", "l2advertisements", "bgpadvertisements"):
+            listing = read_json("-n", "kube-system", "get", kind + ".metallb.io", "-o", "json")
+            if not listing.get("items"):
+                print(f"{kind}: unavailable", flush=True)
+            for item in listing.get("items", []):
+                spec = item.get("spec", {})
+                addresses, inside = address_evidence(spec.get("addresses", []), address)
+                print(
+                    f"{kind} {safe_name(item.get('metadata', {}).get('name', 'unknown'))}: "
+                    f"addresses={addresses} service-in-pool={'yes' if inside else 'no'} "
+                    f"pools={','.join(safe_name(p) for p in spec.get('ipAddressPools', []))}",
+                    flush=True,
+                )
+        print_events(namespace, name)
+        print(
+            f"Service {safe_name(name)}: ready-endpoints={endpoint_count(namespace, name)}",
+            flush=True,
+        )
+        try:
+            lb = azure_resource(
+                run, "Microsoft.KubernetesRuntime/loadBalancers/site?api-version=2024-03-01"
+            )
+            properties = lb.get("properties", {})
+            addresses, _ = address_evidence(properties.get("addresses", []), address)
+            print(
+                f"Azure load balancer {safe_name(lb.get('name', 'site'))}: "
+                f"state={safe_name(properties.get('provisioningState', 'unknown'))} "
+                f"advertise-mode={safe_name(properties.get('advertiseMode', 'unknown'))} "
+                f"addresses={addresses}",
+                flush=True,
+            )
+        except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+            print("Azure load balancer: unavailable", flush=True)
+        remaining = int(deadline - time.monotonic())
+        if remaining > 0:
+            result = operator_command(root, address, port, remaining, diagnose=True)
+            # The shell helper validates this schema too; never print raw Run Command output.
+            if result.returncode == 0:
+                data = json.loads(result.stdout)
+                if not isinstance(data, dict):
+                    raise ValueError("invalid diagnosis")
+                for field in (
+                    "ipv4",
+                    "prefix",
+                    "routeSource",
+                    "routePrefix",
+                    "nextHop",
+                    "neighbour",
+                ):
+                    value = str(data.get(field, "unavailable"))
+                    valid = value == "unavailable"
+                    if field == "neighbour":
+                        valid |= value in (
+                            "Unreachable",
+                            "Incomplete",
+                            "Probe",
+                            "Delay",
+                            "Stale",
+                            "Reachable",
+                            "Permanent",
+                        )
+                    else:
+                        try:
+                            if field == "prefix":
+                                valid |= 0 <= int(value) <= 32
+                            else:
+                                valid |= ipaddress.ip_interface(value).version == 4
+                        except ValueError:
+                            pass
+                    print(f"SQL VM {field}={value if valid else '<redacted>'}", flush=True)
+            else:
+                print("SQL VM network diagnosis: unavailable", flush=True)
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+        print("Ingress diagnosis: unavailable", flush=True)
+    finally:
+        COMMAND_DEADLINE = previous_deadline
+
+
 def main(root, run):
+    global COMMAND_DEADLINE
     deadline_budget = time.monotonic() + int(os.environ["CP_INGRESS_REMAINING"])
+    COMMAND_DEADLINE = deadline_budget - 30
     address_ranges = ranges(root)
     cron = json.loads(kubectl("-n", "tier-a-tests", "get", "cronjob", "tier-a-e2e", "-o", "json"))
     image = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["image"]
@@ -268,12 +624,27 @@ def main(root, run):
                     ]
                     if len(ports) == 1 and isinstance(ports[0].get("port"), int):
                         if namespace == "istio-ingress":
-                            remaining = int(deadline_budget - time.monotonic()) - 150
-                            if remaining <= 0:
-                                raise ValueError("deadline")
-                            answers, code = operator_probe(
-                                root, address, ports[0]["port"], remaining
-                            )
+                            # Leave time for the pod probe, diagnosis and outer cleanup.
+                            operator_deadline = deadline_budget - 240
+                            COMMAND_DEADLINE = operator_deadline
+                            networking_ready = wait_ready(run, namespace, name, operator_deadline)
+                            COMMAND_DEADLINE = deadline_budget - 30
+                            if networking_ready:
+                                answers, code = retry_operator(
+                                    root, address, ports[0]["port"], operator_deadline
+                                )
+                            else:
+                                answers, code = "no", "networking-not-ready"
+                            if (answers, code) != ("yes", "tls-ok"):
+                                diagnose(
+                                    root,
+                                    run,
+                                    namespace,
+                                    name,
+                                    address,
+                                    ports[0]["port"],
+                                    min(time.monotonic() + 90, deadline_budget - 150),
+                                )
                             pod_answers, pod_code = probe(
                                 "ingress-probe-" + run, image, address, ports[0]["port"], namespace
                             )

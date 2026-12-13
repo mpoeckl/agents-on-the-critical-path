@@ -1288,7 +1288,7 @@ pathlib.Path(sys.argv[2]).write_bytes(base64.b64decode(encoded, validate=True))
 tier_b_site_run_sql_command() {
   local region="$1" host="$2" script_path="$3" work="$4"
   local network_prefix="$5" pod_prefix="$6"
-  local mode="${7:-sql}" port="${8:-}"
+  local mode="${7:-sql}" port="${8:-}" diagnose="${9:-false}"
   local api_version command_name machine_id url body output state=unknown code=unknown deadline
   local result=1 delete_result=0 line terminal=false remaining read_since
   local read_window="${TIER_B_SITE_RUN_COMMAND_READ_SECONDS:-300}"
@@ -1303,11 +1303,13 @@ tier_b_site_run_sql_command() {
   chmod 600 "$body" "$output"
   if [ "$mode" = ingress ]; then
     jq -n --arg location "$region" --arg address "$host" --arg port "$port" \
+      --arg diagnose "$diagnose" \
       --rawfile script "$script_path" '{
         location: $location,
         properties: {
           source: {script: $script},
-          parameters: [{name: "Address", value: $address}, {name: "Port", value: $port}],
+          parameters: [{name: "Address", value: $address}, {name: "Port", value: $port},
+                       {name: "Diagnose", value: $diagnose}],
           asyncExecution: false, timeoutInSeconds: 60
         }
       }' >"$body" || return 1
@@ -1402,7 +1404,13 @@ tier_b_site_run_sql_command() {
       if [[ "${state,,}" = succeeded ]] && [ "$code" = 0 ]; then
         line="$(jq -r '.properties.instanceView.output // ""' "$output" 2>/dev/null |
           tr -d '\r' || true)"
-        [[ "$line" =~ ^(yes\ tls-ok|no\ tls-error|timeout\ timeout)$ ]] && printf '%s\n' "$line"
+        if [ "$diagnose" = true ]; then
+          jq -ce 'select(type == "object") |
+            {ipv4, prefix, routeSource, routePrefix, nextHop, neighbour} |
+            with_entries(select(.value | type == "string"))' <<<"$line" 2>/dev/null || true
+        else
+          [[ "$line" =~ ^(yes\ tls-ok|no\ tls-error|timeout\ timeout)$ ]] && printf '%s\n' "$line"
+        fi
       else
         printf 'Ingress run command: state=%s code=%s\n' "$state" "$code" >&2
       fi

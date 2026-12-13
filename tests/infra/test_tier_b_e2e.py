@@ -164,6 +164,28 @@ def _full_environment(
     )
     (fakebin / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (fakebin / "sleep").chmod(0o755)
+    (fakebin / "python").write_text(
+        """#!/usr/bin/env python3
+import importlib.util
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+if len(sys.argv) > 1 and sys.argv[1].endswith("/ingress_load_balancer.py"):
+    spec = importlib.util.spec_from_file_location("ingress", sys.argv[1])
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    clock = [0.0]
+    module.time = SimpleNamespace(monotonic=lambda: clock[0],
+        sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    sys.exit(module.main(Path(sys.argv[2]), sys.argv[3]))
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+""",
+        encoding="utf-8",
+    )
+    (fakebin / "python").chmod(0o755)
     bash_env = tmp_path / "bash-env"
     bash_env.write_text(
         "sleep() {\n"
@@ -218,6 +240,17 @@ elif "get service istio-ingressgateway" in " ".join(args):
     emit({"spec":{"ports":[{"name":"https","port":8443}]},
           "status":{"loadBalancer":{"ingress":[
               {"ip":os.environ.get("INGRESS_ADDRESS", "10.10.0.20")}]}}})
+elif "get endpointslices.discovery.k8s.io" in " ".join(args):
+    emit({"items":[{"endpoints":[{"addresses":["10.10.0.101"],
+                                 "conditions":{"ready":True}}]}]})
+elif "get daemonsets" in " ".join(args) or "get deployments" in " ".join(args):
+    speaker = "daemonsets" in args
+    emit({"items":[{"metadata":{
+        "name":"arcnetworking-metallb-" + ("speaker" if speaker else "controller"),
+        "generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,
+        "desiredNumberScheduled":1,"numberReady":1,"readyReplicas":1}}]})
+elif "get pods" in " ".join(args) and "kube-system" in args:
+    emit({"items":[]})
 elif "get cronjob tier-a-e2e" in " ".join(args):
     emit({"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[
         {"name":"e2e","image":"test-image","env":[
@@ -493,13 +526,34 @@ elif args[:2] == ["resource", "list"]:
     emit([])
 elif args[:1] == ["rest"]:
     method = option("--method")
-    if method == "get":
+    url = option("--url")
+    if "extensions/arcnetworking" in url:
+        emit({"properties":{"provisioningState":"Succeeded"}})
+    elif "loadBalancers/site" in url:
+        emit({"name":"site","properties":{"provisioningState":"Succeeded",
+             "advertiseMode":"ARP","addresses":["10.10.0.20-10.10.0.29"]}})
+    elif method == "put" and "ingress-probe-" in url:
+        body = json.loads(Path(option("--body").removeprefix("@")).read_text())
+        state["ingress_diagnose"] = any(
+            p["name"] == "Diagnose" and p["value"] == "true"
+            for p in body["properties"]["parameters"]
+        )
+        if not state["ingress_diagnose"]:
+            state["ingress_attempts"] = state.get("ingress_attempts", 0) + 1
+        save()
+    elif method == "get":
         fail = os.environ.get("INGRESS_RUN_FAILURE") == "1"
+        output = os.environ.get("INGRESS_VM_RESULT", "yes tls-ok")
+        if state.get("ingress_attempts", 0) <= int(os.environ.get("INGRESS_VM_TIMEOUTS", "0")):
+            output = "timeout timeout"
+        if state.get("ingress_diagnose"):
+            output = json.dumps({"ipv4":"10.10.0.15","prefix":"24",
+                "routeSource":"10.10.0.15","routePrefix":"10.10.0.0/24",
+                "nextHop":"0.0.0.0","neighbour":"Incomplete","unexpected":"secret-canary"})
         emit({"properties":{"instanceView":{
             "executionState":"Failed" if fail else "Succeeded",
             "exitCode":1 if fail else 0,
-            "output":os.environ.get("INGRESS_VM_RESULT", "yes tls-ok") + "\\nsecret-canary"
-                if fail else os.environ.get("INGRESS_VM_RESULT", "yes tls-ok")}}})
+            "output":output + "\\nsecret-canary" if fail else output}}})
 else:
     emit({})
 """,
@@ -684,6 +738,31 @@ def test_ingress_probe_failure_cleans_run_command(
     assert any(
         "delete" in command and "ingress-probe-" in " ".join(command) for command in commands
     )
+    if variable == "INGRESS_VM_RESULT":
+        assert result.stdout.count("Ingress operator probe:") == 15
+        assert "SQL VM neighbour=Incomplete" in result.stdout
+        assert result.stdout.index("Ingress load balancer diagnosis:") < result.stdout.index(
+            "| ingress-load-balancer-address | failed |"
+        )
+
+
+def test_ingress_retries_before_flow(environment: dict[str, str], tmp_path: Path) -> None:
+    configured, state_file = _full_environment(environment, tmp_path)
+    configured["INGRESS_VM_TIMEOUTS"] = "2"
+    result = subprocess.run(
+        ["bash", str(SCRIPT), RUN],
+        capture_output=True,
+        check=False,
+        text=True,
+        env=configured,
+        cwd=ROOT,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("Ingress operator probe:") == 3
+    assert "attempt=3 elapsed=40s code=tls-ok" in result.stdout
+    assert "| ingress-load-balancer-address | passed |" in result.stdout
+    assert json.loads(state_file.read_text())["ingress_attempts"] == 3
 
 
 def test_flow_retries_empty_status_until_proposal(
