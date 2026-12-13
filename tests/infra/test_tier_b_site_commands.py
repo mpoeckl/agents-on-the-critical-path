@@ -5002,6 +5002,147 @@ tier_b_site_wait_image image
     assert "notice on stderr" not in result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    ("mode", "stop", "elapsed", "marker"),
+    [
+        ("success", "", 1800, False),
+        ("final", "stalled", 600, False),
+        ("limit", "operation limit", 900, False),
+        ("timestamp", "operation limit", 0, False),
+        ("deadline", "deadline", 900, True),
+        ("terminal", "terminal", 0, False),
+    ],
+)
+@pytest.mark.parametrize("wait", ["resume", "apply"])
+def test_site_stack_active_operations(
+    tmp_path: Path, mode: str, stop: str, elapsed: int, marker: bool, wait: str
+) -> None:
+    """Stack operations are activity, bounded by their own age, without message output."""
+    marker_file = tmp_path / "continuation"
+    resource_id = (
+        "/subscriptions/private-subscription/resourceGroups/private-group/"
+        "providers/Microsoft.Resources/deployments/nested"
+    )
+    operations = [
+        {
+            "operationId": "private-operation-id",
+            "properties": {
+                "provisioningState": "Failed" if mode == "terminal" else "Succeeded",
+                "targetResource": {
+                    "id": resource_id,
+                    "resourceType": "Microsoft.Resources/deployments",
+                    "resourceName": "nested",
+                },
+                "duration": "PT30S",
+                "statusCode": "BadRequest",
+                "statusMessage": {"error": {"message": "PRIVATE MESSAGE MUST NOT APPEAR"}},
+            },
+        }
+    ]
+    active_operations = [
+        {
+            "operationId": f"private-operation-{index}",
+            "properties": {
+                "provisioningState": (
+                    "Failed" if mode == "terminal" else "Succeeded" if mode == "final" else state
+                ),
+                "timestamp": "1970-01-01T02:33:19.0000000+00:00" if mode == "timestamp" else "",
+                "duration": "PT30S",
+                "statusCode": "BadRequest" if mode == "terminal" else "Accepted",
+                "statusMessage": {"error": {"message": "PRIVATE MESSAGE MUST NOT APPEAR"}},
+                "targetResource": {
+                    "id": f"/subscriptions/private-subscription/resources/private-{index}",
+                    "resourceType": "Microsoft.KubernetesConfiguration/extensions",
+                    "resourceName": "parent/"
+                    + {
+                        1: "eyJ" + "x" * 20,
+                        2: "10.20.30.40",
+                        3: "x" * 60,
+                    }.get(index, f"extension-{index}-12345678-1234-1234-1234-123456789abc"),
+                },
+            },
+        }
+        for index, state in enumerate(
+            ["Running", "Accepted", "Creating", "Updating", "Installing", "NotStarted"]
+        )
+    ]
+    command = """
+source scripts/azure-ops.d/_tier_b_site.sh
+unset SECONDS; SECONDS=0
+CP_RUN_ID=r1a2b3c; CP_WAIT_INTERVAL=300; CP_STALL_SECONDS=600
+CP_DEADLINE=6000; TIER_B_SITE_STACK=site; RG_SITE=rg-test
+CP_CONTINUATION_MARKER="$1"; mode="$2"; wait="$3"
+CP_STACK_OPERATION_MAX_SECONDS=900
+if [ "$mode" = timestamp ]; then unset CP_STACK_OPERATION_MAX_SECONDS; fi
+if [ "$mode" = deadline ]; then CP_DEADLINE=900; CP_STACK_OPERATION_MAX_SECONDS=10800; fi
+date() { echo 20000; }
+sleep() { SECONDS=$((SECONDS + $1)); }
+cp_stack_up() { return 0; }
+tier_b_site_wait_sql_extension() { return 0; }
+tier_b_site_sql_extension_conflict() { return 1; }
+az() {
+  case "$*" in
+    *provisioningState*)
+      if [ "$mode" = success ] && (( SECONDS >= 1800 )); then echo Succeeded
+      elif [ "$mode" = terminal ]; then echo Failed
+      else echo Deploying; fi ;;
+    *deploymentId*) echo DEPLOYMENT_ID ;;
+    *"--name nested"*) printf '%s\\n' 'ACTIVE_OPERATIONS' ;;
+    *"deployment operation group list"*) printf '%s\\n' 'OPERATIONS' ;;
+    *) return 99 ;;
+  esac
+}
+if [ "$mode" = success ]; then CP_STACK_OPERATION_MAX_SECONDS=10800; fi
+status=0
+if [ "$wait" = resume ]; then tier_b_site_wait_stack abcdef0-1 || status=$?
+else tier_b_site_apply_stack abcdef0-1 . params || status=$?; fi
+printf 'stop=%s elapsed=%s status=%s\\n' "$TIER_B_SITE_WAIT_STOP" "$SECONDS" "$status"
+"""
+    command = (
+        command.replace("DEPLOYMENT_ID", resource_id.replace("nested", "site"))
+        .replace("ACTIVE_OPERATIONS", json.dumps(active_operations))
+        .replace("OPERATIONS", json.dumps(operations))
+    )
+    result = subprocess.run(
+        ["bash", "-c", command, "bash", str(marker_file), mode, wait],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    status = 0 if mode in {"success", "deadline"} else 1
+    assert f"stop={stop} elapsed={elapsed} status={status}" in result.stdout
+    assert marker_file.exists() is marker
+    if marker:
+        assert marker_file.read_text() == f"tier-b-site-up {RUN} abcdef0-1\n"
+    if mode not in {"success", "final"}:
+        assert "| Resource type | Name | Provisioning state | Duration | Status code |" in (
+            result.stdout
+        )
+        assert "extension-0-<id>" in result.stdout
+        assert ("BadRequest" if mode == "terminal" else "Accepted") in result.stdout
+        assert all(mask in result.stdout for mask in ("<token>", "<ip>", "<data>"))
+    if mode in {"success", "limit", "deadline"}:
+        progress = [line for line in result.stdout.splitlines() if line.startswith("Waiting for")]
+        assert progress
+        assert "extension-0-<id> Running 300s" in progress[0]
+        assert "extension-4-<id> Installing 300s" in progress[0]
+        assert "extension-5" not in progress[0]
+    for private in (
+        "PRIVATE MESSAGE",
+        "private-subscription",
+        "private-group",
+        "private-operation",
+        "12345678-1234-1234-1234-123456789abc",
+        "parent/",
+        "eyJ" + "x" * 20,
+        "10.20.30.40",
+        "x" * 60,
+    ):
+        assert private not in result.stdout + result.stderr
+
+
 def test_site_progress_snapshots_ignore_order_messages_and_stderr(tmp_path: Path) -> None:
     env = _environment(
         tmp_path,

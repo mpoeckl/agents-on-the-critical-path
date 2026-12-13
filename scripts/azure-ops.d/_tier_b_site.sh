@@ -22,6 +22,7 @@ TIER_B_SITE_WAIT_SUMMARY=""
 TIER_B_SITE_WAIT_LAST_AT=""
 TIER_B_SITE_WAIT_ELAPSED=""
 TIER_B_SITE_STACK_APPLIED=false
+TIER_B_SITE_STACK_DETAILS=""
 
 tier_b_site_nightly_warning() {
   local utc seconds_today
@@ -925,15 +926,24 @@ tier_b_site_stack_succeeded() {
   [ "$(tier_b_site_stack_wait_state)" = succeeded ]
 }
 
-# Captures operation identities and states, not messages or timestamps, including nested deployments.
+# Captures operation metadata without messages, including nested deployments.
 tier_b_site_stack_operations() {
   local group="$1" deployment="$2" depth="${3:-0}" json nested_group nested_name
   (( depth < 4 )) || return 0
   json="$(az deployment operation group list --resource-group "$group" --name "$deployment" \
     -o json --only-show-errors 2>/dev/null)" || return 1
-  jq -ce 'if type == "array" then . else error("invalid operations") end |
-    [.[] | [(.operationId // .id // ""), (.properties.targetResource.id // ""),
-      (.properties.provisioningState // "")]] | sort' <<<"$json" || return 1
+  jq -ce --arg group "$group" --arg deployment "$deployment" '
+    if type == "array" then . else error("invalid operations") end |
+    [.[] | .properties as $p | {
+      key: ([$group, $deployment, (.operationId // .id // ""),
+        ($p.targetResource.id // "")] | tojson),
+      state: ($p.provisioningState // ""),
+      type: ($p.targetResource.resourceType // "-"),
+      name: (($p.targetResource.resourceName // "-") | split("/") | last),
+      timestamp: ($p.startTime // $p.timestamp // ""),
+      duration: ($p.duration // ""),
+      code: ($p.statusCode // "-")
+    }] | sort_by(.key)' <<<"$json" || return 1
   while IFS=$'\t' read -r nested_group nested_name; do
     [ -n "$nested_name" ] || continue
     tier_b_site_stack_operations "$nested_group" "$nested_name" "$((depth + 1))" || return 1
@@ -956,6 +966,66 @@ tier_b_site_stack_progress() {
     operations=""
   fi
   printf '%s\n%s\n' "${state,,}" "$operations"
+}
+
+# Tracks operation age separately from the stable progress snapshot.
+tier_b_site_stack_observe() {
+  python3 - "$1" "${TIER_B_SITE_STACK_DETAILS:-}" "$SECONDS" "$2" "$3" <<'PY'
+import datetime
+import json
+import re
+import sys
+
+snapshot, previous, clock, now, limit = sys.argv[1:]
+previous = json.loads(previous) if previous else {}
+seen = previous.get("seen", {})
+clock, now, limit = int(clock), int(now), int(limit)
+operations = [op for line in snapshot.splitlines()[1:] if line
+              for op in json.loads(line)]
+final = {"succeeded", "failed", "canceled", "cancelled", "deleted", "completed", "skipped"}
+running, rows, stable = [], [], []
+limited = False
+
+
+def clean(value):
+    text = re.sub(r"[\s|`]+", " ", str(value)).strip()
+    for pattern, replacement in [
+        (r"eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]+){0,2}", "<token>"),
+        (r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", "<id>"),
+        (r"([0-9]{1,3}\.){3}[0-9]{1,3}", "<ip>"),
+        (r"[A-Za-z0-9+/=_-]{48,}", "<data>"),
+    ]:
+        text = re.sub(pattern, replacement, text)
+    return text[:160] or "-"
+
+
+for op in operations:
+    key, state = op["key"], op["state"]
+    stable.append([key, state])
+    active = bool(state) and state.lower() not in final
+    age = max(0, clock - seen.setdefault(key, clock))
+    try:
+        timestamp = datetime.datetime.fromisoformat(op["timestamp"].replace("Z", "+00:00"))
+        age = max(age, max(0, int(now - timestamp.timestamp())))
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        pass
+    duration = f"{age}s" if active else clean(op["duration"] or "-")
+    fields = [clean(op["type"]), clean(op["name"]), clean(state), duration, clean(op["code"])]
+    if active:
+        running.append(" ".join(fields[:4]))
+        limited = limited or age >= limit
+    if active or state.lower() in {"failed", "canceled", "cancelled"}:
+        rows.append("\t".join(fields))
+
+print(json.dumps({"seen": seen, "snapshot": stable, "active": bool(running),
+                  "limited": limited, "running": "; ".join(running[:5]),
+                  "rows": "\n".join(rows)}))
+PY
+}
+
+tier_b_site_report_stack_operations() {
+  jq -r '.rows' <<<"$TIER_B_SITE_STACK_DETAILS" |
+    cp_table "Resource type" "Name" "Provisioning state" "Duration" "Status code"
 }
 
 tier_b_site_cluster_progress() {
@@ -1045,9 +1115,16 @@ tier_b_site_wait_progress() {
   local description="$1" ready="$2" snapshot="$3" scope="${4:-}"
   local started="$SECONDS" last_at="$SECONDS" last="" current remaining delay summary="unavailable"
   local stall="${CP_STALL_SECONDS:-1200}"
+  local operation_limit="${CP_STACK_OPERATION_MAX_SECONDS:-10800}" epoch=0 running=""
+  local finished=false active=false limited=false observed
   local CP_AZ_WAIT_DEADLINE
   local interval="${CP_WAIT_INTERVAL:-15}" next_notice=$((SECONDS + 60))
   [[ "$stall" =~ ^[0-9]+$ ]] && (( stall > 0 )) || stall=1200
+  [[ "$operation_limit" =~ ^[0-9]+$ ]] && (( operation_limit > 0 )) || operation_limit=10800
+  if [ "$snapshot" = tier_b_site_stack_progress ]; then
+    TIER_B_SITE_STACK_DETAILS=""
+    epoch="$(date +%s)"
+  fi
   TIER_B_SITE_WAIT_STOP=""
   TIER_B_SITE_WAIT_DESCRIPTION="$description"
   TIER_B_SITE_WAIT_SUMMARY=""
@@ -1058,11 +1135,25 @@ tier_b_site_wait_progress() {
   while true; do
     CP_AZ_WAIT_DEADLINE=$((last_at + stall + 1))
     if "$ready" >/dev/null 2>&1; then
-      [ -z "$last" ] || TIER_B_SITE_PROGRESS_OBSERVED=true
-      return 0
+      if [ "$snapshot" != tier_b_site_stack_progress ] || tier_b_site_stack_succeeded; then
+        [ -z "$last" ] || TIER_B_SITE_PROGRESS_OBSERVED=true
+        return 0
+      fi
+      finished=true
     fi
     if current="$("$snapshot" "$scope" 2>/dev/null)" && [ -n "$current" ]; then
       summary="$(tier_b_site_progress_summary "$snapshot" "$current")"
+      active=false
+      limited=false
+      if [ "$snapshot" = tier_b_site_stack_progress ]; then
+        observed="$(tier_b_site_stack_observe "$current" \
+          "$((epoch + SECONDS - started))" "$operation_limit")" || return 1
+        TIER_B_SITE_STACK_DETAILS="$observed"
+        active="$(jq -r '.active' <<<"$observed")"
+        limited="$(jq -r '.limited' <<<"$observed")"
+        running="$(jq -r '.running' <<<"$observed")"
+        current="${current%%$'\n'*}"$'\n'"$(jq -c '.snapshot' <<<"$observed")"
+      fi
       if tier_b_site_progress_terminal "$snapshot" "$current"; then
         TIER_B_SITE_WAIT_STOP=terminal
         TIER_B_SITE_WAIT_SUMMARY="$summary"
@@ -1078,6 +1169,22 @@ tier_b_site_wait_progress() {
         last_at="$SECONDS"
         TIER_B_SITE_PROGRESS_OBSERVED=true
       fi
+      if [ "$active" = true ]; then
+        last_at="$SECONDS"
+        TIER_B_SITE_PROGRESS_OBSERVED=true
+      fi
+    fi
+    if [ "$finished" = true ] || [ "$limited" = true ]; then
+      if [ "$finished" = true ]; then TIER_B_SITE_WAIT_STOP=terminal
+      else TIER_B_SITE_WAIT_STOP="operation limit"; fi
+      TIER_B_SITE_WAIT_SUMMARY="$summary"
+      TIER_B_SITE_WAIT_LAST_AT="$last_at"
+      TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
+      printf '%s stopped: %s; %s.\n' "$description" "$TIER_B_SITE_WAIT_STOP" "$summary"
+      tier_b_site_report_stack_operations
+      # A completed failed stack still goes through the existing conflict retry classifier.
+      if [ "$finished" = true ]; then return 0; fi
+      return 1
     fi
     remaining="$(cp_remaining)"
     if (( SECONDS - last_at >= stall )); then
@@ -1087,6 +1194,9 @@ tier_b_site_wait_progress() {
       TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
       printf '%s stalled: %s; last progress %ss ago (%ss elapsed).\n' \
         "$description" "$summary" "$((SECONDS - last_at))" "$((SECONDS - started))"
+      if [ "$snapshot" = tier_b_site_stack_progress ]; then
+        tier_b_site_report_stack_operations
+      fi
       return 1
     fi
     if (( remaining <= 1 )); then
@@ -1095,11 +1205,15 @@ tier_b_site_wait_progress() {
       TIER_B_SITE_WAIT_LAST_AT="$last_at"
       TIER_B_SITE_WAIT_ELAPSED="$((SECONDS - started))"
       TIER_B_SITE_MARKER_ELIGIBLE="$TIER_B_SITE_PROGRESS_OBSERVED"
+      if [ "$snapshot" = tier_b_site_stack_progress ]; then
+        tier_b_site_report_stack_operations
+      fi
       return 1
     fi
     if (( SECONDS >= next_notice )); then
-      printf 'Waiting for %s (%ss elapsed, last progress %ss ago).\n' \
-        "$description" "$((SECONDS - started))" "$((SECONDS - last_at))"
+      printf 'Waiting for %s (%ss elapsed, last progress %ss ago)%s.\n' \
+        "$description" "$((SECONDS - started))" "$((SECONDS - last_at))" \
+        "${running:+; running: $running}"
       next_notice=$((SECONDS + 60))
     fi
     delay=$((stall - (SECONDS - last_at)))
@@ -1514,7 +1628,7 @@ tier_b_site_wait_stack() {
   fi
   if ! tier_b_site_wait_progress "Tier B site stack deployment" \
     tier_b_site_stack_finished tier_b_site_stack_progress; then
-    [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
+    [ "$TIER_B_SITE_WAIT_STOP" = deadline ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
@@ -1589,7 +1703,6 @@ tier_b_site_apply_stack() {
       if tier_b_site_stack_succeeded; then
         return 0
       fi
-      [ "$TIER_B_SITE_WAIT_STOP" != stalled ] && [ "$TIER_B_SITE_WAIT_STOP" != terminal ] || return 1
       if [ "$attempt" -lt 4 ] && tier_b_site_sql_extension_conflict; then
         printf 'ERROR: (HCRP409) attempt %s\n' "$attempt" >&2
         status=0
@@ -1605,6 +1718,7 @@ tier_b_site_apply_stack() {
       echo "Tier B site stack deployment did not succeed."
       return 1
     fi
+    [ "$TIER_B_SITE_WAIT_STOP" = deadline ] || return 1
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
       tier_b_site_continue "$CP_RUN_ID" "$version"
@@ -1671,7 +1785,7 @@ tier_b_site_report_failure() {
     <<<"$flux" 2>/dev/null || true)"
   printf 'Stack state: %s\nReleases suspended: %s\nCluster connectivity: %s\n' \
     "$stack_state" "$releases_suspended" "$connection"
-  if [ "$stack_state" = failed ]; then
+  if [ "$stack_state" = failed ] && [ -z "${TIER_B_SITE_STACK_DETAILS:-}" ]; then
     tier_b_site_report_stack_error \
       "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" || true
     cp_report_stack_failure "${TIER_B_SITE_STACK:-$(tier_b_site_stack_name "$CP_RUN_ID")}" \
