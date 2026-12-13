@@ -1577,6 +1577,7 @@ tier_b_site_apply_stack() {
       fi
       continue
     fi
+    # shellcheck disable=SC2034
     TIER_B_SITE_STACK_APPLIED=true
     remaining="$(cp_remaining)"
     if (( remaining <= 1 )); then
@@ -1855,6 +1856,7 @@ tier_b_site_wait_image() {
   TIER_B_SITE_MARKER_ELIGIBLE=false
   next_progress=$((SECONDS + progress_interval))
   while true; do
+    # shellcheck disable=SC2034
     CP_AZ_WAIT_DEADLINE=$((last_at + stall + 1))
     state="$(tier_b_site_image_state "$image_id")"
     case "${state,,}" in
