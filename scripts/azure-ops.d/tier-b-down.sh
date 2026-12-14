@@ -81,7 +81,10 @@ tier_b_cleanup_gate() {
   while true; do
     remaining="$(cp_remaining)"
     (( remaining > 0 )) || return 2
-    resources="$(tier_b_timed_az "$remaining" resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+    resources="$(tier_b_timed_az "$remaining" resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || {
+      [ "$(cp_remaining)" -gt 0 ] && return 1
+      return 2
+    }
     targets="$(tier_b_cleanup_targets "$run")" || return 1
     blockers="$(jq -r --arg rg "$RG_SITE" --arg targets "$targets" '
       ($targets | split("\n") | map(split("\t") | .[2] // "" | ascii_downcase)) as $ids
@@ -165,7 +168,7 @@ main() {
   cp_init
   cp_deadline 60
   local run="$1" target type name id failed=0 targets_json site_stack stacks
-  local stack_state stack_resource_ids='[]' resources_json='[]' skipped_ids='[]' orphan=false
+  local stack_state stack_resource_ids='[]' resources_json='[]' skipped_ids='[]' orphan=false stack_remaining=false
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   CP_RUN_ID="$run"
   export CP_RUN_ID
@@ -229,6 +232,11 @@ main() {
   fi
 
   targets_json="$(tier_b_cleanup_targets "$run")" || return 1
+  orphan=false
+  if ! grep -qi '^Microsoft.ExtendedLocation/customLocations[[:space:]]' <<<"$targets_json" ||
+    ! grep -qi '^Microsoft.ResourceConnector/appliances[[:space:]]' <<<"$targets_json"; then
+    orphan=true
+  fi
   mapfile -t targets <<<"$targets_json"
   for target in "${targets[@]}"; do
     IFS=$'\t' read -r type name id <<<"$target"
@@ -270,9 +278,10 @@ main() {
   if [ "$(cp_stack_state "$TIER_B_STACK" "$RG_SITE" 2>/dev/null || echo unknown)" != not-found ]; then
     printf 'Remaining resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
     failed=1
+    stack_remaining=true
   fi
   if [ "$failed" -ne 0 ]; then
-    if [ -n "$leftovers" ] && [ "$(cp_remaining)" -eq 0 ]; then
+    if { [ -n "$leftovers" ] || [ "$stack_remaining" = true ]; } && [ "$(cp_remaining)" -eq 0 ]; then
       printf 'Tier B cleanup reached its deadline. Continue with /azure tier-b-down %s.\n' "$run"
       if [ -n "${CP_CONTINUATION_MARKER:-}" ]; then
         printf 'tier-b-down %s\n' "$run" >"$CP_CONTINUATION_MARKER"

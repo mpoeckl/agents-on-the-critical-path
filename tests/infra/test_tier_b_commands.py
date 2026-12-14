@@ -1939,6 +1939,33 @@ def test_tier_b_down_reports_a_remaining_host_stack(tmp_path: Path) -> None:
     assert "Tier B cleanup is incomplete." in result.stdout
 
 
+def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_state="Succeeded")
+    marker = tmp_path / "continuation"
+    env["CP_CONTINUATION_MARKER"] = str(marker)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b.sh; "
+            'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
+            'cp_stack_down() { SECONDS=$CP_DEADLINE; return 1; }; main "$2"',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/tier-b-down.sh"),
+            RUN,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "Remaining resource: Microsoft.Resources/deploymentStacks" in result.stdout
+    assert marker.read_text() == f"tier-b-down {RUN}\n"
+    assert "Tier B cleanup is incomplete." not in result.stdout
+
+
 def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None:
     remaining = _resource(
         "Microsoft.KeyVault/vaults",
