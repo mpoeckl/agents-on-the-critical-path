@@ -37,7 +37,7 @@ def test_dispatch_refuses_invalid_input(
     assert result.stdout.strip() == "InvalidDispatch"
 
 
-@pytest.mark.parametrize("command", ["tier-b-up", "tier-b-site-up"])
+@pytest.mark.parametrize("command", ["tier-b-up", "tier-b-site-up", "tier-b-down"])
 def test_dispatch_accepts_allowlisted_command(command: str) -> None:
     env = os.environ | {
         "CP_DISPATCH": "1",

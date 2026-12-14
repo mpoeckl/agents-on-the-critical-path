@@ -81,6 +81,9 @@ try:
     elif parts[0] == "tier-b-site-up":
         if len(parts) != 3 or not re.fullmatch(r"[0-9a-f]{7,40}-[0-9]+", parts[2]):
             raise ValueError("Invalid continuation command")
+    elif parts[0] == "tier-b-down":
+        if len(parts) != 2:
+            raise ValueError("Invalid continuation command")
     else:
         raise ValueError("Invalid continuation command")
     if (not branch or branch.startswith("-") or

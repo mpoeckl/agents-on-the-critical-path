@@ -355,6 +355,12 @@ def test_site_continuation_is_accepted(tools):
     assert "command=tier-b-site-up r123abc abcdef0-1" in calls[-1]
 
 
+def test_cleanup_continuation_is_accepted(tools):
+    result, calls = invoke(marker="tier-b-down r123abc")
+    assert result.returncode == 0
+    assert "command=tier-b-down r123abc" in calls[-1]
+
+
 def test_slow_progressing_import_marker_dispatches(tools):
     source = """
 source scripts/azure-ops.d/_tier_b_site.sh

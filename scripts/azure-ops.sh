@@ -19,7 +19,7 @@ if [ "${CP_DISPATCH:-0}" = 1 ]; then
   maximum="${CP_MAX_CONTINUATIONS:-4}"
   origin="${CP_ORIGIN:-}"
   if [ "$input" != "$line" ] || [ "${words[0]:-}" != /azure ] ||
-    [[ ! "$op" =~ ^(tier-b-up|tier-b-site-up)$ ]] ||
+    [[ ! "$op" =~ ^(tier-b-up|tier-b-site-up|tier-b-down)$ ]] ||
     [[ ! "$continuation" =~ ^[1-9][0-9]{0,5}$ ]] ||
     [[ ! "$maximum" =~ ^[1-9][0-9]{0,5}$ ]] ||
     (( 10#$continuation > 10#$maximum )) ||

@@ -220,6 +220,15 @@ elif args[:2] == ["resource", "delete"]:
         print(os.environ["AZ_DELETE_FAIL_ERROR"], file=sys.stderr)
         raise SystemExit(1)
     save_resources([r for r in resources() if r.get("id", "").lower() != resource_id])
+elif args[:2] == ["lock", "list"]:
+    print(os.environ.get("AZ_LOCKS", "[]"))
+elif args[:1] == ["stack-hci-vm"]:
+    if os.environ.get("AZ_HCI_DELETE_SUCCESS") == "true":
+        resource_id = option("--ids").lower()
+        save_resources([r for r in resources() if r.get("id", "").lower() != resource_id])
+    else:
+        print("ERROR: (BadRequest) resource-specific deletion refused", file=sys.stderr)
+        raise SystemExit(1)
 elif args[:2] == ["vm", "get-instance-view"]:
     print(os.environ["AZ_POWER_CODE"])
 elif args[:2] == ["vm", "show"]:
@@ -1570,7 +1579,9 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
             "other-layer",
             "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/virtualMachines/other-layer",
             tags={"layer": "site", "run": RUN},
-            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+            properties={
+                "extendedLocation": {"name": CUSTOM_LOCATION_ID.replace("/rg/", "/other/")}
+            },
         ),
     ]
     # The host stack manages the host machine and its network interface; the disk is managed by
@@ -1618,10 +1629,7 @@ def test_tier_b_down_deletes_localbox_first_and_preserves_other_layers(
     assert not any(call[:3] == ["keyvault", "secret", "delete"] for call in calls)
 
 
-@pytest.mark.parametrize("network_remains", [False, True])
-def test_tier_b_down_retries_dependency_failure_after_host_stack_removal(
-    tmp_path: Path, network_remains: bool
-) -> None:
+def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) -> None:
     resources = [
         _resource(
             kind,
@@ -1629,50 +1637,134 @@ def test_tier_b_down_retries_dependency_failure_after_host_stack_removal(
             f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
         )
         for kind, name in [
-            ("Microsoft.AzureStackHCI/logicalNetworks", "localboxcluster-InfraLNET"),
+            ("Microsoft.AzureStackHCI/storageContainers", "UserStorage1-test"),
             ("Microsoft.ExtendedLocation/customLocations", "jumpstart"),
+            ("Microsoft.ResourceConnector/appliances", "localboxcluster-arcbridge"),
             ("Microsoft.AzureStackHCI/clusters", "localboxcluster"),
-            ("Microsoft.AzureArcData/SqlServerInstances", f"sql-t{RUN[1:]}"),
-            ("Microsoft.HybridCompute/machines", "AzLHOST1"),
         ]
     ]
-    network, custom, cluster, sql, machine = resources
-    network["extendedLocation"] = {"name": custom["id"]}
-    network["deleteBlockedByCluster"] = True
+    storage, custom, bridge, cluster = resources
+    storage["extendedLocation"] = {"name": custom["id"]}
     env = _environment(tmp_path, resources=resources, stack_state="Succeeded")
-    if network_remains:
-        env["AZ_DELETE_FAIL_ID"] = network["id"]
-    result = _run(f"tier-b-down {RUN}", env)
-    calls = _calls(env)
-    network_deletes = [
-        i
-        for i, call in enumerate(calls)
-        if call[:2] == ["resource", "delete"] and network["id"] in call
-    ]
-    stack_delete = next(
-        i for i, call in enumerate(calls) if call[:3] == ["stack", "group", "delete"]
+    env["AZ_DELETE_FAIL_ID"] = storage["id"]
+    marker = tmp_path / "continuation"
+    env["CP_CONTINUATION_MARKER"] = str(marker)
+    script = ROOT / "scripts/azure-ops.d/tier-b-down.sh"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b.sh; "
+            'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
+            'cp_sleep() { SECONDS=$CP_DEADLINE; }; main "$2"',
+            "bash",
+            str(script),
+            RUN,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
-    assert len(network_deletes) == 2, result.stdout + result.stderr
-    assert network_deletes[0] < stack_delete < network_deletes[1]
+    calls = _calls(env)
     removed_ids = [
         call[call.index("--ids") + 1] for call in calls if call[:2] == ["resource", "delete"]
     ]
-    assert removed_ids.index(cluster["id"]) < removed_ids.index(sql["id"])
-    assert removed_ids.index(sql["id"]) < removed_ids.index(machine["id"])
-    remaining = json.loads(Path(env["AZ_RESOURCES_FILE"]).read_text())
-    if network_remains:
-        assert remaining == [network]
-        assert result.returncode != 0
-        assert result.stdout.count("Remaining resource:") == 1
-        assert f"Remaining resource: {network['type']} {network['name']}" in result.stdout
-        assert "Tier B cleanup is incomplete." in result.stdout
-        assert "Tier B resources removed." not in result.stdout
-    else:
-        assert remaining == []
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert "Tier B resources removed." in result.stdout
-        assert "Remaining resource:" not in result.stdout
-        assert "Tier B cleanup is incomplete." not in result.stdout
+    assert removed_ids.count(storage["id"]) >= 2
+    assert not {custom["id"], bridge["id"], cluster["id"]} & set(removed_ids)
+    assert not any(call[:3] == ["stack", "group", "delete"] for call in calls)
+    assert f"Blocking resource: {storage['type']} {storage['name']}" in result.stdout
+    assert marker.read_text() == f"tier-b-down {RUN}\n"
+    assert result.returncode != 0
+
+
+def test_tier_b_down_removes_orphans_with_resource_specific_cli(tmp_path: Path) -> None:
+    resources = [
+        _resource(
+            kind,
+            name,
+            f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
+            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+        )
+        for kind, name in [
+            ("Microsoft.AzureStackHCI/logicalNetworks", "localboxcluster-InfraLNET"),
+            ("Microsoft.AzureStackHCI/storageContainers", "UserStorage1-test"),
+        ]
+    ]
+    env = _environment(tmp_path, resources=resources)
+    env["AZ_HCI_DELETE_SUCCESS"] = "true"
+    env["AZ_LOCKS"] = '[{"name":"existing-lock","level":"CanNotDelete"}]'
+    result = _run(f"tier-b-down {RUN}", env)
+    calls = _calls(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Tier B resources removed." in result.stdout
+    assert "Management lock: existing-lock [CanNotDelete]" in result.stdout
+    for resource, command in zip(resources, ["network", "storagepath"], strict=True):
+        delete = next(i for i, call in enumerate(calls) if call[:2] == ["stack-hci-vm", command])
+        assert calls[delete - 1][:2] == ["lock", "list"]
+        assert resource["id"] in calls[delete]
+        assert "--yes" in calls[delete]
+    assert not any(call[:2] == ["resource", "delete"] for call in calls)
+    assert not any(call[:2] == ["lock", "delete"] for call in calls)
+
+
+def test_tier_b_down_reports_orphan_manual_action_after_both_deletes_fail(tmp_path: Path) -> None:
+    kind, name = "Microsoft.AzureStackHCI/logicalNetworks", "localboxcluster-InfraLNET"
+    resource = _resource(
+        kind,
+        name,
+        f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
+        properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+    )
+    env = _environment(tmp_path, resources=[resource])
+    env["AZ_DELETE_FAIL_ID"] = resource["id"]
+    result = _run(f"tier-b-down {RUN}", env)
+    calls = _calls(env)
+    for i, call in enumerate(calls):
+        if call[:1] == ["stack-hci-vm"] or call[:2] == ["resource", "delete"]:
+            assert calls[i - 1][:2] == ["lock", "list"]
+    assert "resource-specific deletion refused" in result.stdout
+    assert f"Remaining resource: {kind} {name}" in result.stdout
+    assert "remove the resource in the Azure portal; open a support request" in result.stdout
+    assert "Tier B cleanup is incomplete." in result.stdout
+    assert result.returncode != 0
+
+
+def test_tier_b_cleanup_orders_local_children_before_parents(tmp_path: Path) -> None:
+    kinds = [
+        "Microsoft.AzureStackHCI/logicalNetworks",
+        "Microsoft.AzureStackHCI/storageContainers",
+        "Microsoft.AzureStackHCI/galleryImages",
+        "Microsoft.AzureStackHCI/virtualMachineInstances",
+        "Microsoft.AzureStackHCI/networkInterfaces",
+    ]
+    resources = [
+        _resource(
+            kind,
+            f"item{index}",
+            f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/item{index}",
+            properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+        )
+        for index, kind in enumerate(kinds)
+    ]
+    resources.extend(
+        _resource(kind, name, f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}")
+        for kind, name in [
+            ("Microsoft.ExtendedLocation/customLocations", "jumpstart"),
+            ("Microsoft.ResourceConnector/appliances", "localboxcluster-arcbridge"),
+            ("Microsoft.AzureStackHCI/clusters", "localboxcluster"),
+        ]
+    )
+    env = _environment(tmp_path, resources=resources)
+    result = _run(f"tier-b-down {RUN}", env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    removed = [
+        call[call.index("--ids") + 1] for call in _calls(env) if call[:2] == ["resource", "delete"]
+    ]
+    positions = [removed.index(resource["id"]) for resource in resources]
+    assert max(positions[3:5]) < positions[2] < positions[1] < positions[0]
+    assert positions[0] < positions[5] < positions[6] < positions[7]
 
 
 def test_tier_b_down_removes_host_resource_left_by_stack_after_stack_deletion(
@@ -1702,7 +1794,7 @@ def test_tier_b_down_removes_host_resource_left_by_stack_after_stack_deletion(
     assert "Tier B resources removed." in result.stdout
 
 
-def test_tier_b_down_reports_only_the_code_of_a_refused_deletion(tmp_path: Path) -> None:
+def test_tier_b_down_reports_the_message_of_a_refused_deletion(tmp_path: Path) -> None:
     resource = _resource(
         "Microsoft.KeyVault/vaults",
         "localbox-kv-a1b2c",
@@ -1716,7 +1808,7 @@ def test_tier_b_down_reports_only_the_code_of_a_refused_deletion(tmp_path: Path)
     assert f"Could not remove resource: {resource['type']} {resource['name']} [Forbidden]" in (
         result.stdout
     )
-    assert "diagnostic-canary" not in result.stdout
+    assert "confidential diagnostic-canary" in result.stdout
     assert "ERROR:" not in result.stdout
 
 

@@ -76,6 +76,80 @@ tier_b_secret_remove() {
   tier_b_disable_admin_secret "$1"
 }
 
+tier_b_cleanup_gate() {
+  local run="$1" resources targets blockers type name id eligible remaining orphan retry
+  while true; do
+    remaining="$(cp_remaining)"
+    (( remaining > 0 )) || return 2
+    resources="$(tier_b_timed_az "$remaining" resource list --resource-group "$RG_SITE" -o json --only-show-errors)" || return 1
+    targets="$(tier_b_cleanup_targets "$run")" || return 1
+    blockers="$(jq -r --arg rg "$RG_SITE" --arg targets "$targets" '
+      ($targets | split("\n") | map(split("\t") | .[2] // "" | ascii_downcase)) as $ids
+      | if type != "array" then error("Invalid resource list") else .[] end
+      | (.type // "" | ascii_downcase) as $type
+      | (.id // "" | ascii_downcase) as $id
+      | ((.extendedLocation.name // "" | ascii_downcase)
+          | endswith("/resourcegroups/" + ($rg | ascii_downcase) + "/providers/microsoft.extendedlocation/customlocations/jumpstart")) as $on_custom
+      | (($ids | index($id)) != null) as $eligible
+      | select(
+          ($on_custom and $type != "microsoft.extendedlocation/customlocations")
+          or ($eligible and ([
+            "microsoft.azurestackhci/logicalnetworks",
+            "microsoft.azurestackhci/storagecontainers",
+            "microsoft.azurestackhci/galleryimages",
+            "microsoft.azurestackhci/networkinterfaces",
+            "microsoft.azurestackhci/virtualmachines",
+            "microsoft.azurestackhci/virtualmachineinstances",
+            "microsoft.hybridcontainerservice/provisionedclusters",
+            "microsoft.hybridcontainerservice/provisionedclusters/agentpools"
+          ] | index($type)) != null)
+        )
+      | [.type, .name, .id, ($eligible | tostring)] | @tsv
+    ' <<<"$resources")" || return 1
+    [ -n "$blockers" ] || return 0
+    orphan=false
+    if ! jq -e 'any(.[]; (.type | ascii_downcase) == "microsoft.extendedlocation/customlocations" and (.name | ascii_downcase) == "jumpstart")
+      and any(.[]; (.type | ascii_downcase) == "microsoft.resourceconnector/appliances" and (.name | ascii_downcase | test("^(localbox|jumpstart)")))' \
+      <<<"$resources" >/dev/null; then orphan=true; fi
+    retry=false
+    while IFS=$'\t' read -r type name id eligible; do
+      printf 'Blocking resource: %s %s\n' "$type" "$name"
+      if [ "$eligible" = true ]; then
+        if ! TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id"; then
+          retry=true
+          if [ "$orphan" = true ]; then
+            printf 'Remaining resource: %s %s\n' "$type" "$name"
+            printf 'Manual action for %s %s: remove the resource in the Azure portal; open a support request if the provider refuses.\n' "$type" "$name"
+            return 1
+          fi
+        fi
+      else
+        retry=true
+      fi
+    done <<<"$blockers"
+    remaining="$(cp_remaining)"
+    (( remaining > 0 )) || return 2
+    if [ "$retry" = true ]; then
+      if (( remaining < 15 )); then cp_sleep "$remaining"; else cp_sleep 15; fi
+    fi
+  done
+}
+
+tier_b_gate_or_finish() {
+  local run="$1" status=0
+  tier_b_cleanup_gate "$run" || status=$?
+  [ "$status" -ne 0 ] || return 0
+  if [ "$status" -eq 2 ]; then
+    printf 'Tier B cleanup reached its deadline. Continue with /azure tier-b-down %s.\n' "$run"
+    if [ -n "${CP_CONTINUATION_MARKER:-}" ]; then
+      printf 'tier-b-down %s\n' "$run" >"$CP_CONTINUATION_MARKER"
+    fi
+  else
+    echo "Tier B cleanup is incomplete."
+  fi
+  return 1
+}
+
 main() {
   [ "$#" -eq 1 ] || {
     echo "Usage: /azure tier-b-down <run>"
@@ -88,7 +162,7 @@ main() {
   cp_init
   cp_deadline 60
   local run="$1" target type name id failed=0 targets_json site_stack stacks
-  local stack_state stack_resource_ids='[]' resources_json='[]' skipped_ids='[]'
+  local stack_state stack_resource_ids='[]' resources_json='[]' skipped_ids='[]' orphan=false
   TIER_B_STACK="$(tier_b_stack_name "$run")"
   CP_RUN_ID="$run"
   export CP_RUN_ID
@@ -123,17 +197,26 @@ main() {
   fi
   local -a targets=()
   targets_json="$(tier_b_cleanup_targets "$run")" || return 1
+  if ! grep -qi '^Microsoft.ExtendedLocation/customLocations[[:space:]]' <<<"$targets_json" ||
+    ! grep -qi '^Microsoft.ResourceConnector/appliances[[:space:]]' <<<"$targets_json"; then
+    orphan=true
+  fi
   mapfile -t targets <<<"$targets_json"
   for target in "${targets[@]}"; do
     IFS=$'\t' read -r type name id <<<"$target"
     [ -n "$id" ] || continue
+    case "${type,,}" in
+      microsoft.extendedlocation/customlocations|microsoft.resourceconnector/appliances|microsoft.azurestackhci/clusters)
+        tier_b_gate_or_finish "$run" || return 1 ;;
+    esac
     if jq -e --arg id "${id,,}" 'any(.[]; ascii_downcase == $id)' \
       <<<"$skipped_ids" >/dev/null; then
       continue
     fi
-    tier_b_remove_resource "$type" "$name" "$id" || true
+    TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || true
   done
 
+  tier_b_gate_or_finish "$run" || return 1
   if [ "$stack_state" != not-found ]; then
     if cp_stack_down "$TIER_B_STACK" "$RG_SITE"; then
       printf 'Removed resource: Microsoft.Resources/deploymentStacks %s\n' "$TIER_B_STACK"
@@ -147,7 +230,11 @@ main() {
   for target in "${targets[@]}"; do
     IFS=$'\t' read -r type name id <<<"$target"
     [ -n "$id" ] || continue
-    tier_b_remove_resource "$type" "$name" "$id" || true
+    case "${type,,}" in
+      microsoft.extendedlocation/customlocations|microsoft.resourceconnector/appliances|microsoft.azurestackhci/clusters)
+        tier_b_gate_or_finish "$run" || return 1 ;;
+    esac
+    TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id" || true
   done
 
   tier_b_remove_localbox_roles || failed=1
@@ -182,6 +269,13 @@ main() {
     failed=1
   fi
   if [ "$failed" -ne 0 ]; then
+    if [ -n "$leftovers" ] && [ "$(cp_remaining)" -eq 0 ]; then
+      printf 'Tier B cleanup reached its deadline. Continue with /azure tier-b-down %s.\n' "$run"
+      if [ -n "${CP_CONTINUATION_MARKER:-}" ]; then
+        printf 'tier-b-down %s\n' "$run" >"$CP_CONTINUATION_MARKER"
+      fi
+      return 1
+    fi
     echo "Tier B cleanup is incomplete."
     return 1
   fi

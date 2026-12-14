@@ -6,6 +6,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 tier_b_timed_az() {
   local wait_for="$1"
   shift
+  if (( ${CP_AZ_WAIT_DEADLINE:-0} > 0 && CP_AZ_WAIT_DEADLINE - SECONDS < wait_for )); then
+    wait_for=$((CP_AZ_WAIT_DEADLINE - SECONDS))
+  fi
+  (( wait_for > 0 )) || return 124
   if [ "${CP_AZ_RETRY:-false}" = true ] && declare -F az >/dev/null; then
     timeout "$wait_for" bash -c 'az "$@"' -- "$@"
   else
@@ -28,8 +32,13 @@ tier_b_resource_absent_id() {
 }
 
 tier_b_delete_resource() {
-  local type="$1" name="$2" id="$3" wait_for="$4" not_found="${5:-false}" response status code
-  if response="$(tier_b_timed_az "$wait_for" resource delete --ids "$id" --only-show-errors 3>&1 1>/dev/null 2>&3)"; then
+  local type="$1" name="$2" id="$3" wait_for="$4" not_found="${5:-false}" response status code message
+  if [ "$#" -ge 5 ]; then shift 5; else set --; fi
+  if [ "$#" -eq 0 ]; then
+    set -- resource delete --ids "$id"
+  fi
+  # Deletes are never replayed by the read retry wrapper; retain the service error for masking.
+  if response="$(timeout "$wait_for" "$(type -P az)" "$@" --only-show-errors 3>&1 1>/dev/null 2>&3)"; then
     return 0
   else
     status=$?
@@ -45,25 +54,83 @@ tier_b_delete_resource() {
   if [ "$not_found" = true ] && cp_is_not_found "$response"; then
     return 0
   fi
+  message="$(printf '%s\n' "$response" | cp_sanitise | python3 -c '
+import re, sys
+text = " ".join(sys.stdin.read().split())
+text = re.sub(r"^ERROR:\s*\([^)]*\)\s*", "", text, flags=re.I)
+text = re.sub(r"(?i)\b(bearer\s+|(?:password|secret|token|key|sig|authorization)\s*[=:]\s*)\S+", r"\1<redacted>", text)
+text = re.sub(r"https?://\S+|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|[A-Za-z0-9_+/=-]{40,}", "<redacted>", text)
+print(text[:300])
+')"
   if [ -n "$code" ]; then
-    printf 'Could not remove resource: %s %s [%s]\n' "$type" "$name" "$code"
+    printf 'Could not remove resource: %s %s [%s]%s%s\n' "$type" "$name" "$code" "${message:+ }" "$message"
   else
-    printf 'Could not remove resource: %s %s\n' "$type" "$name"
+    printf 'Could not remove resource: %s %s%s%s\n' "$type" "$name" "${message:+ }" "$message"
   fi
   return 1
 }
 
+tier_b_orphan_locks() {
+  local id="$1" remaining locks
+  remaining="$(cp_remaining)"
+  (( remaining > 0 )) || return 1
+  locks="$(tier_b_timed_az "$remaining" lock list --resource "$id" -o json --only-show-errors)" || {
+    echo "Could not list management locks for the orphaned resource."
+    return 1
+  }
+  jq -e 'type == "array"' <<<"$locks" >/dev/null || return 1
+  jq -r '.[] | "Management lock: \(.name // "unknown") [\(.level // "unknown")]"' \
+    <<<"$locks" | cp_sanitise
+}
+
+tier_b_remove_orphan() {
+  local type="$1" name="$2" id="$3" wait_for="$4" remaining
+  local -a command=()
+  case "${type,,}" in
+    microsoft.azurestackhci/logicalnetworks) command=(stack-hci-vm network lnet delete) ;;
+    microsoft.azurestackhci/storagecontainers) command=(stack-hci-vm storagepath delete) ;;
+    microsoft.azurestackhci/galleryimages) command=(stack-hci-vm image delete) ;;
+    microsoft.azurestackhci/networkinterfaces) command=(stack-hci-vm network nic delete) ;;
+    microsoft.azurestackhci/virtualmachineinstances) command=(stack-hci-vm delete) ;;
+    *) tier_b_delete_resource "$type" "$name" "$id" "$wait_for" false; return $? ;;
+  esac
+  # Azure Local decommission guidance uses ordinary deletes; no other supported orphan path
+  # is documented. Try the resource-specific CLI and then the ARM delete, without force.
+  tier_b_orphan_locks "$id" || return 1
+  remaining="$(cp_remaining)"
+  (( remaining < wait_for )) && wait_for="$remaining"
+  (( wait_for > 0 )) || return 1
+  if tier_b_delete_resource "$type" "$name" "$id" "$wait_for" false "${command[@]}" --ids "$id" --yes; then
+    return 0
+  fi
+  tier_b_orphan_locks "$id" || return 1
+  remaining="$(cp_remaining)"
+  (( remaining < wait_for )) && wait_for="$remaining"
+  (( wait_for > 0 )) || return 1
+  tier_b_delete_resource "$type" "$name" "$id" "$wait_for" false
+}
+
 tier_b_remove_resource() {
-  local type="$1" name="$2" id="$3" remaining wait_for
+  local type="$1" name="$2" id="$3" remaining wait_for stop
   remaining="$(cp_remaining)"
   (( remaining > 0 )) || {
     printf 'Could not remove resource before its deadline: %s %s\n' "$type" "$name"
     return 1
   }
-  wait_for="${TIER_B_DELETE_WAIT_SECONDS:-300}"
+  case "${type,,}" in
+    microsoft.azurestackhci/logicalnetworks|microsoft.azurestackhci/storagecontainers)
+      wait_for="${TIER_B_DELETE_WAIT_SECONDS:-900}" ;;
+    *) wait_for="${TIER_B_DELETE_WAIT_SECONDS:-300}" ;;
+  esac
   (( wait_for <= remaining )) || wait_for="$remaining"
-  tier_b_delete_resource "$type" "$name" "$id" "$wait_for" || return 1
-  if cp_wait "resource deletion" "$wait_for" tier_b_resource_absent_id "$id"; then
+  stop=$((SECONDS + wait_for))
+  if [ "${TIER_B_ORPHAN:-false}" = true ]; then
+    tier_b_remove_orphan "$type" "$name" "$id" "$wait_for" || return 1
+  else
+    tier_b_delete_resource "$type" "$name" "$id" "$wait_for" false || return 1
+  fi
+  remaining=$((stop - SECONDS))
+  if (( remaining > 0 )) && cp_wait "resource deletion" "$remaining" tier_b_resource_absent_id "$id" "$remaining"; then
     printf 'Removed resource: %s %s\n' "$type" "$name"
     return 0
   fi
@@ -399,10 +466,13 @@ tier_b_cleanup_targets() {
       | if $type == "microsoft.hybridcontainerservice/provisionedclusters"
           or $type == "microsoft.hybridcontainerservice/provisionedclusters/agentpools" then 10
         elif $type == "microsoft.kubernetes/connectedclusters" then 20
-        elif $type == "microsoft.azurestackhci/virtualmachines" then 30
+        elif $type == "microsoft.azurestackhci/virtualmachines"
+          or $type == "microsoft.azurestackhci/virtualmachineinstances"
+          or $type == "microsoft.azurestackhci/networkinterfaces" then 30
         elif $type == "microsoft.azurestackhci/galleryimages" then 40
-        elif $type == "microsoft.azurestackhci/logicalnetworks" then 50
-        elif on_custom then 55
+        elif $type == "microsoft.azurestackhci/storagecontainers" then 45
+        elif $type == "microsoft.azurestackhci/logicalnetworks" then 55
+        elif on_custom then 50
         elif $type == "microsoft.extendedlocation/customlocations" then 60
         elif $type == "microsoft.resourceconnector/appliances" then 70
         elif $type == "microsoft.azurestackhci/clusters"
@@ -439,7 +509,9 @@ tier_b_cleanup_targets() {
           and (
             ((["microsoft.azurestackhci/logicalnetworks",
                "microsoft.azurestackhci/storagecontainers",
-               "microsoft.azurestackhci/galleryimages"] | index($r.type | ascii_downcase)) != null
+               "microsoft.azurestackhci/galleryimages",
+               "microsoft.azurestackhci/networkinterfaces",
+               "microsoft.azurestackhci/virtualmachineinstances"] | index($r.type | ascii_downcase)) != null
               and ($r.extendedLocation.name // "" | ascii_downcase | split("/") | last) == "jumpstart")
             or (($r.type | ascii_downcase) == "microsoft.attestation/attestationproviders"
               and ($r.name | test("^localb[0-9a-f]+$")))

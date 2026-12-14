@@ -102,17 +102,27 @@ def test_timed_absence_preserves_validation(
     assert count == 1
 
 
-def test_delete_is_not_replayed_and_only_reports_error_code(
+def test_delete_is_not_replayed_and_masks_service_message(
     azure: tuple[dict[str, str], Path],
 ) -> None:
     result, count = run(
         azure,
         'tier_b_delete_resource type name "/id" 5',
-        [{"status": 1, "out": "private output", "err": "ERROR: (TooManyRequests) private detail"}],
+        [
+            {
+                "status": 1,
+                "out": "private output",
+                "err": "ERROR: (TooManyRequests) blocked 11111111-2222-4333-8444-555555555555 "
+                "token=example-value\nretry later",
+            }
+        ],
     )
     assert result.returncode == 1
     assert count == 1
-    assert result.stdout == "Could not remove resource: type name [TooManyRequests]\n"
+    assert result.stdout == (
+        "Could not remove resource: type name [TooManyRequests] "
+        "blocked <id> token=<redacted> retry later\n"
+    )
     assert result.stderr == ""
 
 
