@@ -48,6 +48,15 @@ A second run changes nothing when the setup is correct. The script has these mod
 | `--skip-github` | Prints the five repository variables instead of setting them. Set them in the fork before any workflow runs |
 | `--remove`, then `--remove --yes` | Previews, then performs the removal described in [section 16.6](#166-remove-the-deployment). `--force` also permits other resources in the group to be deleted. It never changes GitHub |
 
+The default location is `swedencentral`, the default resource group is
+`rg-critical-path-test`, and the default repository is
+`mpoeckl/agents-on-the-critical-path`. `--location`, `--resource-group` and
+`--repo` override those defaults. The webhook URL and secret are optional and
+must be supplied together. `--yes` and `--force` are removal options and are
+not accepted outside `--remove`; `--help` prints the usage. Setup and check
+do not require `--skip-github`, although the option is valid in setup or check
+mode.
+
 Run `bash scripts/bootstrap-test-subscription.sh --subscription <subscription ID> --repo <owner>/<repository> --check` until it exits with status 0. Request the quota that the table names in the Azure portal first. [Section 12.9](12-test-environment.md#129-preparing-a-test-subscription) gives the reasons for each requirement.
 
 ## 16.3 Deploy
@@ -88,15 +97,21 @@ Non-idempotent Azure changes are not replayed.
 
 **Warning:** A new `/azure tier-b-up` run that may cross the 00:00 UTC nightly
 stop is refused unless `--force` is supplied. This option only bypasses the
-preflight refusal; it does not prevent the nightly stop from affecting the
-host. Starting `/azure tier-b-site-up` near the nightly stop also risks
-interruption if the host stops before the site is ready.
+preflight refusal for a new host stack. It does not prevent the nightly stop
+from affecting the host and does not change the guard for an existing run.
+Starting `/azure tier-b-site-up` near the nightly stop also risks interruption
+if the host stops before the site is ready. The warning and continuation guard
+apply to the Tier B host and site operations; they do not stop or deactivate
+the GitHub operations runner.
 
 The site command can reach its 110-minute deadline before finishing. At a
 resumable deadline, it prints a continuation command and, when
 `CP_CONTINUATION_MARKER` is set and the operation is eligible, writes it to a
 marker file. The Azure operations workflow automatically dispatches eligible
-continuation markers. The dispatcher permits at most four continuations and
+continuation markers. Continuation resumes the recorded Tier B operation;
+it does not restart a completed step. The dispatcher permits at most four
+continuations, where `CP_MAX_CONTINUATIONS` replaces the default value of four,
+and
 refuses one if another operations run on the default branch is active, the owner
 has posted the same command after the originating comment, or the next
 120-minute run could reach midnight UTC. If the continuation limit or nightly
