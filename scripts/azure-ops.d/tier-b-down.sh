@@ -77,7 +77,7 @@ tier_b_secret_remove() {
 }
 
 tier_b_cleanup_gate() {
-  local run="$1" resources targets blockers type name id eligible remaining orphan retry
+  local run="$1" resources targets blockers type name id eligible remaining orphan retry orphan_failed
   while true; do
     remaining="$(cp_remaining)"
     (( remaining > 0 )) || return 2
@@ -85,7 +85,7 @@ tier_b_cleanup_gate() {
     targets="$(tier_b_cleanup_targets "$run")" || return 1
     blockers="$(jq -r --arg rg "$RG_SITE" --arg targets "$targets" '
       ($targets | split("\n") | map(split("\t") | .[2] // "" | ascii_downcase)) as $ids
-      | if type != "array" then error("Invalid resource list") else .[] end
+      | [if type != "array" then error("Invalid resource list") else .[] end
       | (.type // "" | ascii_downcase) as $type
       | (.id // "" | ascii_downcase) as $id
       | ((.extendedLocation.name // "" | ascii_downcase)
@@ -104,7 +104,8 @@ tier_b_cleanup_gate() {
             "microsoft.hybridcontainerservice/provisionedclusters/agentpools"
           ] | index($type)) != null)
         )
-      | [.type, .name, .id, ($eligible | tostring)] | @tsv
+      | [.type, .name, .id, ($eligible | tostring), ($ids | index($id) // 999999)]]
+      | sort_by(.[4]) | .[] | .[0:4] | @tsv
     ' <<<"$resources")" || return 1
     [ -n "$blockers" ] || return 0
     orphan=false
@@ -112,21 +113,23 @@ tier_b_cleanup_gate() {
       and any(.[]; (.type | ascii_downcase) == "microsoft.resourceconnector/appliances" and (.name | ascii_downcase | test("^(localbox|jumpstart)")))' \
       <<<"$resources" >/dev/null; then orphan=true; fi
     retry=false
+    orphan_failed=false
     while IFS=$'\t' read -r type name id eligible; do
       printf 'Blocking resource: %s %s\n' "$type" "$name"
       if [ "$eligible" = true ]; then
         if ! TIER_B_ORPHAN="$orphan" tier_b_remove_resource "$type" "$name" "$id"; then
           retry=true
-          if [ "$orphan" = true ]; then
+          if [ "$orphan" = true ] && [ "$(cp_remaining)" -gt 0 ]; then
             printf 'Remaining resource: %s %s\n' "$type" "$name"
             printf 'Manual action for %s %s: remove the resource in the Azure portal; open a support request if the provider refuses.\n' "$type" "$name"
-            return 1
+            orphan_failed=true
           fi
         fi
       else
         retry=true
       fi
     done <<<"$blockers"
+    [ "$orphan_failed" = false ] || return 1
     remaining="$(cp_remaining)"
     (( remaining > 0 )) || return 2
     if [ "$retry" = true ]; then

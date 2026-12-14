@@ -1645,6 +1645,14 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
     ]
     storage, custom, bridge, cluster = resources
     storage["extendedLocation"] = {"name": custom["id"]}
+    protected = _resource(
+        "Microsoft.AzureStackHCI/galleryImages",
+        "other-run",
+        "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.AzureStackHCI/galleryImages/other-run",
+        tags={"layer": "tier-b", "run": "rffffff"},
+        properties={"extendedLocation": {"name": custom["id"]}},
+    )
+    resources.append(protected)
     env = _environment(tmp_path, resources=resources, stack_state="Succeeded")
     env["AZ_DELETE_FAIL_ID"] = storage["id"]
     marker = tmp_path / "continuation"
@@ -1673,8 +1681,10 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
     ]
     assert removed_ids.count(storage["id"]) >= 2
     assert not {custom["id"], bridge["id"], cluster["id"]} & set(removed_ids)
+    assert protected["id"] not in removed_ids
     assert not any(call[:3] == ["stack", "group", "delete"] for call in calls)
     assert f"Blocking resource: {storage['type']} {storage['name']}" in result.stdout
+    assert f"Blocking resource: {protected['type']} {protected['name']}" in result.stdout
     assert marker.read_text() == f"tier-b-down {RUN}\n"
     assert result.returncode != 0
 
@@ -1729,6 +1739,26 @@ def test_tier_b_down_reports_orphan_manual_action_after_both_deletes_fail(tmp_pa
     assert "remove the resource in the Azure portal; open a support request" in result.stdout
     assert "Tier B cleanup is incomplete." in result.stdout
     assert result.returncode != 0
+
+
+def test_tier_b_down_falls_back_to_arm_for_orphan(tmp_path: Path) -> None:
+    kind, name = "Microsoft.AzureStackHCI/storageContainers", "UserStorage1-test"
+    resource = _resource(
+        kind,
+        name,
+        f"/subscriptions/sub/resourceGroups/rg/providers/{kind}/{name}",
+        properties={"extendedLocation": {"name": CUSTOM_LOCATION_ID}},
+    )
+    env = _environment(tmp_path, resources=[resource])
+    result = _run(f"tier-b-down {RUN}", env)
+    calls = _calls(env)
+    cli = next(i for i, call in enumerate(calls) if call[:2] == ["stack-hci-vm", "storagepath"])
+    arm = next(i for i, call in enumerate(calls) if call[:2] == ["resource", "delete"])
+    assert calls[cli - 1][:2] == calls[arm - 1][:2] == ["lock", "list"]
+    assert cli < arm
+    assert resource["id"] in calls[cli] and resource["id"] in calls[arm]
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Tier B resources removed." in result.stdout
 
 
 def test_tier_b_cleanup_orders_local_children_before_parents(tmp_path: Path) -> None:

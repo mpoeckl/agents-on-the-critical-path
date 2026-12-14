@@ -456,10 +456,11 @@ tier_b_cleanup_targets() {
   ' <<<"$resources" | head -n 1)"
   jq -r --arg run "$run" --arg custom "$custom_id" --arg sql "sql-t${run#r}" --arg site_sql "sql-tb${run#r}" '
     def layer_ok:
-      (((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"))
+      ((((.tags // {}).layer // "") == "" or ((.tags // {}).layer == "tier-b"))
       or (((.tags // {}).layer == "tier-b-site")
         and ((.type | ascii_downcase) == "microsoft.azurestackhci/galleryimages")
-        and ((.tags // {}).run == $run));
+        and ((.tags // {}).run == $run)))
+      and (((.tags // {}).run // $run) == $run);
     def on_custom: ($custom != "" and ((.extendedLocation.name // "") | ascii_downcase) == ($custom | ascii_downcase));
     def rank:
       (.type | ascii_downcase) as $type
