@@ -947,10 +947,11 @@ azureLocal:
     validatedIn:
       - tier-b
   - name: AKS Arc monitoring extension (Microsoft.AKSArc.AzureMonitor)
-    # On 14 December 2026, write operations reached the case-sensitive table
-    # ArcK8sAuditAdmin. ArcK8sAudit and ArcK8sControlPlane were empty. The site
-    # template defines kube-audit-admin with a Dedicated destination, but the
-    # earlier none category response was not reliable evidence of that setting.
+    # On 14 December 2026, the corrected read confirmed kube-audit-admin on the
+    # connected cluster setting for the platform workspace. ArcK8sAuditAdmin
+    # received 545 records in 24 hours; ArcK8sAudit and ArcK8sControlPlane were
+    # empty and AzureDiagnostics was absent, consistent with the Dedicated
+    # destination configured by the site template.
     # The extension alone does not prove audit delivery.
     version: stable release train
     source: https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/kubernetes-monitor-audit-events
