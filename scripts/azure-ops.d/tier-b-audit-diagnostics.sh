@@ -50,12 +50,49 @@ tier_b_audit_read_settings() {
   rows="$(jq -r --arg workspace "$platform_workspace" '
     def safe: tostring | if . == "-" or test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
     (if type == "array" then .[] else .value[]? end) as $setting
-    | ($setting.properties // {}) as $properties
-    | ([$properties.logs[]? | select(.enabled == true) | .category] | unique) as $categories
-    | (if ($categories | length) == 0 then ["none"] else $categories end)[]
-    | [($setting.name // "unknown" | safe), (safe),
-       (if ($properties.logAnalyticsDestinationType // "") == "Dedicated"
-          then "Dedicated" else "AzureDiagnostics" end),
+    | (($setting.properties // {}) + $setting) as $properties
+    | (if ($properties | has("logs") | not) or ($properties.logs | type) != "array"
+       then ["unknown"]
+       elif ($properties.logs | length) == 0
+       then ["none"]
+       else
+         ([
+           $properties.logs[]?
+           | select(.enabled == true)
+           | ((.category // .categoryGroup) // "unknown")
+         ] | unique) as $enabled_categories
+         | ([
+             $properties.logs[]?
+             | select(.enabled != true and .enabled != false)
+           ] | length) as $unclear_entries
+         | ([
+             $properties.logs[]?
+             | select(.enabled == true)
+             | select((.category // .categoryGroup) == null)
+           ] | length) as $missing_category_entries
+         | ([
+             $properties.logs[]?
+             | select(.enabled == false)
+           ] | length) as $disabled_entries
+         | ([$properties.logs[]?] | length) as $all_entries
+         | (if ($enabled_categories | length) == 0
+                 and $unclear_entries == 0
+                 and $missing_category_entries == 0
+                 and $disabled_entries == $all_entries
+             then ["none"]
+             else
+               (($enabled_categories | map(select(. != "unknown"))) + (
+                 if $unclear_entries > 0 or $missing_category_entries > 0
+                 then ["unknown"] else [] end
+               )) | unique
+             end)
+       end) as $categories
+    | $categories[]
+    | [($setting.name // "unknown" | safe), (. | safe),
+       (if ($properties.logAnalyticsDestinationType // "") == "Dedicated" then "Dedicated"
+        elif ($properties.logAnalyticsDestinationType // "") == "AzureDiagnostics" then "AzureDiagnostics"
+        elif ($properties.logAnalyticsDestinationType // "") == "" then "unknown"
+        else "withheld" end),
        (if ($properties.workspaceId // "") == $workspace then "yes" else "no" end)]
     | @tsv
   ' <<<"$response" 2>/dev/null)" || rows=""
@@ -81,8 +118,9 @@ tier_b_audit_read_categories() {
     --only-show-errors 2>/dev/null)"; then
     rows="$(jq -r '
       def safe: tostring | if . == "-" or test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") then . else "withheld" end;
-      .value[]? | [(.category // .name // "unknown" | safe),
-        (.categoryType // "unknown" | safe)] | @tsv
+      (if type == "array" then .[] else .value[]? end) as $category
+      | [(($category.category // $category.categoryGroup // $category.name // "unknown") | safe),
+        (($category.categoryType // "unknown") | safe)] | @tsv
     ' <<<"$response" 2>/dev/null)" || rows=""
     [ -n "$rows" ] || rows=$'none\t-'
   else

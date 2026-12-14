@@ -707,11 +707,27 @@ def test_tier_b_up_force_is_accepted_no_op(tmp_path: Path) -> None:
     result = _run(f"tier-b-up {RUN} --force", env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "nightly stop" not in result.stdout
-    assert Path(env["CP_CONTINUATION_MARKER"]).read_text(encoding="utf-8") == f"tier-b-up {RUN} --force\n"
+    assert (
+        "Tier B deadline reached. Continuation marker written; "
+        "dispatch is subject to workflow checks."
+    ) in result.stdout
+    assert (
+        Path(env["CP_CONTINUATION_MARKER"]).read_text(encoding="utf-8")
+        == f"tier-b-up {RUN} --force\n"
+    )
     assert not _has_mutation(_calls(env))
     assert not any(call[:3] == ["vm", "extension", "delete"] for call in _calls(env))
 
 
+def test_tier_b_up_does_not_report_unwritten_marker(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_state="Succeeded")
+    env["TEST_HOST_DEADLINE"] = "true"
+    env["CP_CONTINUATION_MARKER"] = str(tmp_path)
+    Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
+    _mock_host_wait(tmp_path)
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode != 0
+    assert "Continuation marker written" not in result.stdout
 
 
 def test_tier_b_up_does_not_continue_without_progress(tmp_path: Path) -> None:

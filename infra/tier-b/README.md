@@ -316,11 +316,12 @@ alongside Container insights records. It also reports the workspace's daily inge
 cap, ingestion status and next reset, and the billable volume of the last 24
 hours for the ten largest data types: when the cap is reached, every table
 stops at the same time until the reset.
-The 14 December 2026 audit path used `Microsoft.AKSArc.AzureMonitor` to deliver
-cluster write operations to the case-sensitive Log Analytics table
-`ArcK8sAuditAdmin`. `ArcK8sAudit` and `ArcK8sControlPlane` were empty. The
-diagnostic setting category was `none`, and no `AzureDiagnostics` table was
-present, so those outputs are not evidence of audit delivery.
+On 14 December 2026, cluster write operations reached the case-sensitive Log
+Analytics table `ArcK8sAuditAdmin`. `ArcK8sAudit` and `ArcK8sControlPlane` were
+empty. The site template defines `kube-audit-admin` with a `Dedicated`
+destination, but the earlier run's `none` category response was not independently
+reliable evidence of the setting. The extension and category response alone do
+not prove audit delivery; the resource-specific table evidence is required.
 For the Container insights agent it reports the Azure Monitor extension's state,
 version, setting names and status codes, each associated data collection rule
 with its streams, whether it names an endpoint and its transformed flows, and,

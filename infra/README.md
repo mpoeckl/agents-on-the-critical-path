@@ -103,28 +103,19 @@ site, configures its SQL Server and succeeds when every Flux configuration is
 `/azure tier-b-site-down <run>` to remove only the nested site, or finish the
 run with `/azure tier-b-down <run>` to remove the site and host.
 
-For the recorded acceptance, Tier B run `r13b0a1` updated to release
-`7bcbe12-845` on 13 December 2026 using automatic site-up continuation.
-End-to-end run `te1b10a` passed all 27 Tier A checks on 14 December.
-M7-52 preserves the ingress client address with `externalTrafficPolicy: Local`;
-the pod-network probe is informational and the operator-node probe determines
-the ingress verdict. M7-53 makes the Gatekeeper denial observable: policy
-extension `1.21.0` admitted the probe without the temporary constraint and
-`K8sAzureV2ContainerAllowedImages` denied it with the constraint; the
-assignment was removed. The site stack omits the extension by default.
-On 14 December `Microsoft.AKSArc.AzureMonitor` delivered cluster writes to
-`ArcK8sAuditAdmin`; `ArcK8sAudit` and `ArcK8sControlPlane` were empty, the
-diagnostic setting category was `none`, and `AzureDiagnostics` was absent.
+For the recorded acceptance, Tier B run `r13b0a1` updated to release `7bcbe12-845` on 13 December 2026 using automatic site-up continuation.
 
-For Tier B, the continuation dispatcher writes and dispatches eligible host
-and site markers at most four times. It resumes the run, skips completed stages
-and checks operation state and progress. It does not dispatch if another Azure
-operations run is active or the owner has already posted the same command.
-If dispatch is uncertain or blocked, it reports the reason and does not retry
-blindly.
-The nightly stop applies to regular VMs, not the Tier B host or nested Azure
-Local site. Every run still ends with
-`/azure tier-b-down`.
+End-to-end run `te1b10a` passed all 27 Tier A checks on 14 December.
+
+M7-52 preserves the ingress client address with `externalTrafficPolicy: Local`; the pod-network probe is informational and the operator-node probe determines the ingress verdict.
+
+M7-53 makes the Gatekeeper denial observable: policy extension `1.21.0` admitted the probe without the temporary constraint and `K8sAzureV2ContainerAllowedImages` denied it with the constraint; the assignment was removed. The site stack omits the extension by default.
+
+Delivery of Kubernetes audit writes passed on 11 December: 39 records reached the case-sensitive table `ArcK8sAuditAdmin`. The 14 December workspace read observed records in `ArcK8sAuditAdmin` and found `ArcK8sAudit` and `ArcK8sControlPlane` empty. The absence of `AzureDiagnostics` from the workspace table check is valid. The parser report of category `none` or an `AzureDiagnostics` destination remains inconclusive until the setting is read again with the corrected parser. These workspace table results are separate from the setting parser and remain valid evidence.
+
+For Tier B, continuation resumes the run and skips completed stages. If continuation starts automatically, wait for the workflow result. If the command prints a manual continuation command instead, post it only after checking `/azure tier-b-status <run>` and only when the reported state and printed reason allow it. Do not retry blindly.
+
+The nightly stop applies to regular VMs, not the Tier B host or nested Azure Local site. If the external stop schedule stops a Tier A node, remove that stopped site and deploy it again under a new run ID. Every Tier B run still ends with `/azure tier-b-down`.
 
 See the [test environment](../docs/12-test-environment.md) and
 [deployment and operations](../docs/13-deployment-and-operations.md) guidance

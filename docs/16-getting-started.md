@@ -95,18 +95,12 @@ CLI reads and idempotent writes up to three times, for at most four attempts,
 with pauses of 30, 60 and 120 seconds, within the command and wait deadlines.
 Non-idempotent Azure changes are not replayed.
 
-The site command can reach its 110-minute deadline before finishing. At a
-resumable deadline, it prints the continuation command outside the marker
-automatic-dispatch path. When `CP_CONTINUATION_MARKER` is set and the operation
-is eligible, it writes that command to a marker file instead of relying on the
-manual command. The Azure operations workflow dispatches eligible markers.
-Continuation resumes the recorded Tier B operation and does not restart a
-completed step. The dispatcher permits at most four continuations, where
-`CP_MAX_CONTINUATIONS` replaces the default value of four, and refuses dispatch
-if another operations run on the default branch is active or the owner has
-posted the same command after the originating comment. If dispatch is refused,
-check `/azure tier-b-status <run>` and follow the dispatcher result. If dispatch
-returns an uncertain or missing-run-URL outcome, do not retry blindly.
+The site command can reach its 110-minute deadline before finishing. If
+continuation starts automatically, wait for the workflow result. If the command
+prints a manual continuation command instead, post that command only after
+checking `/azure tier-b-status <run>`, and repeat only when the reported state
+and the printed reason allow it. Continuation resumes the recorded Tier B
+operation and skips completed steps.
 
 ## 16.4 Verify
 
@@ -114,9 +108,9 @@ returns an uncertain or missing-run-URL outcome, do not retry blindly.
 | --- | --- |
 | `/azure tier-a-test <run>` | The signed Tier A test job on the site, with content-free results |
 | `/azure tier-a-e2e <run>` | The hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. About 30 to 35 minutes |
-| `/azure tier-b-e2e <run>` | The hello-world partner message through approval, commit, read-back and ledger verification on the Tier B site. 30 minutes |
-| `/azure tier-b-policy-check <run>` | The Azure Policy and Gatekeeper admission check on the Tier B site. 15 minutes |
-| `/azure tier-b-audit-diagnostics <run>` | Azure Local Kubernetes audit and collector diagnostics on the Tier B site. 2 minutes |
+| `/azure tier-b-e2e <run>` | The hello-world partner message through approval, commit, read-back and ledger verification on the Tier B site. About 30 minutes |
+| `/azure tier-b-policy-check <run>` | The Azure Policy and Gatekeeper admission check on the Tier B site. It passed installation and enforcement; the test installed 1.21.0 without a version pin on the stable release train. About 15 minutes |
+| `/azure tier-b-audit-diagnostics <run>` | The Tier B Kubernetes audit and collector diagnostic read. It separately checks workspace tables and the diagnostic setting. About 2 minutes |
 
 The infrastructure guide lists further checks of the Tier A site (isolation, public exchange access, release signature and admission, telemetry, link loss and the incident drill); the order is in the [test session](../infra/README.md#test-session). Read-only commands locate the cause of a failure without changes: `/azure status`, `/azure site-diagnostics <run>`, `/azure site-flow-state <run>`, `/azure flow-diagnostics <minutes>`, `/azure tier-b-status <run>` and `/azure tier-b-site-diagnostics <run>`.
 

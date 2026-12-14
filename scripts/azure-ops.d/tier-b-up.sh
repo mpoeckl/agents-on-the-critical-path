@@ -37,6 +37,7 @@ tier_b_up_continuation() {
   done
   if [ -n "${CP_CONTINUATION_MARKER:-}" ]; then
     printf '%s\n' "$command" >"$CP_CONTINUATION_MARKER" || return 1
+    echo "Tier B deadline reached. Continuation marker written; dispatch is subject to workflow checks."
   else
     printf 'Tier B deadline reached. Automatic continuation is unavailable outside the Azure operations workflow. Continue with /azure %s\n' "$command"
   fi

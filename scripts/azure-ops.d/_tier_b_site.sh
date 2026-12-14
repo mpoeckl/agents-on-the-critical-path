@@ -178,12 +178,14 @@ tier_b_site_json_read() {
   TIER_B_SITE_JSON=""
   TIER_B_SITE_TEXT=""
   TIER_B_SITE_ERROR=""
+  TIER_B_SITE_LISTING_UNAVAILABLE=false
   error_file="$(mktemp)"
   response="$("$@" 2>"$error_file")" || status=$?
   if (( status != 0 )); then
     if [ "$quiet_unavailable" = true ] && [ -s "$error_file" ]; then
       TIER_B_SITE_ERROR="$(head -n 1 "$error_file" | cut -c1-300)"
-      if tier_b_site_listing_unavailable; then
+      if tier_b_site_listing_unavailable "$(<"$error_file")"; then
+        TIER_B_SITE_LISTING_UNAVAILABLE=true
         rm -f -- "$error_file"
         return 1
       fi
@@ -303,7 +305,42 @@ tier_b_site_require_version() {
 # True when the last failed read was refused because the listing itself is not offered for
 # the region or API version, rather than because of the caller or the request.
 tier_b_site_listing_unavailable() {
-  [[ "${TIER_B_SITE_ERROR:-}" =~ (InvalidResourceType|NoRegisteredProviderFound|InvalidApiVersionParameter) ]]
+  if [ "$#" -eq 0 ]; then
+    [ "${TIER_B_SITE_LISTING_UNAVAILABLE:-false}" = true ]
+    return
+  fi
+  local error="${1:-${TIER_B_SITE_ERROR:-}}" line rest matched candidate code=""
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*ERROR:[[:space:]]*\(([A-Za-z][A-Za-z0-9_.-]{0,63})\) ]]; then
+      candidate="${BASH_REMATCH[1]}"
+      case "$candidate" in
+        InvalidResourceType|NoRegisteredProviderFound|InvalidApiVersionParameter) ;;
+        *) return 1 ;;
+      esac
+      if [ -n "$code" ] && [ "$code" != "$candidate" ]; then
+        return 1
+      fi
+      code="$candidate"
+    fi
+    rest="$line"
+    while [[ "$rest" =~ \"code\"[[:space:]]*:[[:space:]]*\"([A-Za-z][A-Za-z0-9_.-]{0,63})\" ]]; do
+      candidate="${BASH_REMATCH[1]}"
+      case "$candidate" in
+        InvalidResourceType|NoRegisteredProviderFound|InvalidApiVersionParameter) ;;
+        *) return 1 ;;
+      esac
+      if [ -n "$code" ] && [ "$code" != "$candidate" ]; then
+        return 1
+      fi
+      code="$candidate"
+      matched="${BASH_REMATCH[0]}"
+      rest="${rest#*"$matched"}"
+    done
+  done <<<"$error"
+  case "$code" in
+    InvalidResourceType|NoRegisteredProviderFound|InvalidApiVersionParameter) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Checks a pinned extension version against the published versions. When the listing is not
@@ -942,7 +979,8 @@ tier_b_site_stack_finished() {
 tier_b_site_stack_wait_state() {
   local state error_file error
   error_file="$(mktemp)" || return 1
-  if state="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+  if state="$(CP_AZ_EXPECT_NOT_FOUND=true az stack group show \
+    --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query provisioningState -o tsv --only-show-errors 2>"$error_file")"; then
     rm -f -- "$error_file"
   else
@@ -1387,9 +1425,11 @@ tier_b_site_run_sql_command() {
     while (( SECONDS < deadline )); do
       # The Hybrid Compute API returns the instance view without an expand parameter; the
       # request without it is the fallback if the service rejects the parameter.
-      if ! CP_AZ_RETRY_NOT_FOUND=true az rest --method get --url "${url}&\$expand=instanceView" \
+      if ! CP_AZ_EXPECT_NOT_FOUND=true CP_AZ_RETRY_NOT_FOUND=true \
+        az rest --method get --url "${url}&\$expand=instanceView" \
         --only-show-errors --output json >"$output" 2>/dev/null &&
-        ! CP_AZ_RETRY_NOT_FOUND=true az rest --method get --url "$url" \
+        ! CP_AZ_EXPECT_NOT_FOUND=true CP_AZ_RETRY_NOT_FOUND=true az rest \
+          --method get --url "$url" \
           --only-show-errors --output json >"$output" 2>"$work/run-command-error.log"; then
         # A run command can be unreadable for a short time after the create request, so a
         # read fails the step only after the read window without a successful read.
@@ -1398,10 +1438,14 @@ tier_b_site_run_sql_command() {
           state=unavailable
           code=unknown
           # Only the error code is printed; the message can repeat request values.
-          line="$(grep -oE '"code": ?"[A-Za-z0-9.]{1,64}"' "$work/run-command-error.log" \
-            2>/dev/null | head -n 1 | sed -E 's/.*"([A-Za-z0-9.]+)"$/\1/' || true)"
-          [ "$mode" = ingress ] || [ -z "$line" ] ||
+          line="$(grep -oE 'ResourceNotFound|(ERROR|INFO): \([A-Za-z0-9_.-]{1,64}\)|"code": ?"[A-Za-z0-9_.-]{1,64}"' \
+            "$work/run-command-error.log" 2>/dev/null | head -n 1 |
+            sed -E 's/(ERROR|INFO): \(([A-Za-z0-9_.-]+)\)/\2/; s/.*"([A-Za-z0-9_.-]+)"$/\1/' || true)"
+          if [ "$mode" != ingress ] && [ "$line" = ResourceNotFound ]; then
+            echo "Run command status is not available yet."
+          elif [ "$mode" != ingress ] && [ -n "$line" ]; then
             printf 'Run command read error code: %s\n' "$line"
+          fi
           break
         fi
         sleep "${CP_WAIT_INTERVAL:-5}"
@@ -1656,7 +1700,9 @@ tier_b_site_continue() {
 tier_b_site_sql_extension_state() {
   local state error_file error
   error_file="$(mktemp)" || return 1
-  if state="$(az connectedmachine extension show --machine-name "$TIER_B_SITE_SQL_VM_NAME" \
+  if state="$(CP_AZ_EXPECT_NOT_FOUND=true \
+    az connectedmachine extension show \
+    --machine-name "$TIER_B_SITE_SQL_VM_NAME" \
     --name WindowsAgent.SqlServer --resource-group "$RG_SITE" \
     --query provisioningState -o tsv --only-show-errors 2>"$error_file")"; then
     rm -f -- "$error_file"

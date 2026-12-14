@@ -202,9 +202,28 @@ def test_operator_failure_stops_check(
     assert "SQL VM neighbour=Incomplete" in output
 
 
-def test_pod_timeout_is_informational(cluster: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PROBE_RESULT", "timeout timeout")
-    assert ingress.main(ROOT, "t123456") == 0
+@pytest.mark.parametrize("pod_result", ["timeout timeout", "no refused"])
+@pytest.mark.parametrize(
+    ("operator_result", "status"), [(("yes", "tls-ok"), 0), (("no", "tls-error"), 1)]
+)
+def test_pod_result_is_reported_without_changing_verdict(
+    cluster: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    pod_result: str,
+    operator_result: tuple[str, str],
+    status: int,
+) -> None:
+    monkeypatch.setenv("PROBE_RESULT", pod_result)
+    monkeypatch.setattr(ingress, "retry_operator", lambda *_: operator_result)
+    monkeypatch.setattr(ingress, "diagnose", lambda *_: None)
+    assert ingress.main(ROOT, "t123456") == status
+    output = capsys.readouterr().out
+    pod_answers, pod_code = pod_result.split()
+    assert (
+        "istio-ingress/gateway (pod network, informational; externalTrafficPolicy=Local)"
+        f"\t192.0.2.12\tyes\tyes\t{pod_answers}\t{pod_code}"
+    ) in output
 
 
 def test_pod_network_result_does_not_override_operator_probe(

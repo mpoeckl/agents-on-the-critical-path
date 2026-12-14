@@ -2153,6 +2153,26 @@ def test_other_extension_listing_errors_stop_before_sql(tmp_path: Path, error: s
     ]
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        "request mentions InvalidResourceType but is not an unsupported listing",
+        "ERROR: (InvalidResourceType) unsupported listing\n"
+        "ERROR: (AuthorizationFailed) private response",
+        'ERROR: (InvalidResourceType) unsupported listing {"code":"AuthorizationFailed"}',
+    ],
+)
+def test_competing_or_unanchored_extension_errors_are_not_quieted(
+    tmp_path: Path, error: str
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_ERRORS"] = json.dumps({"networking": error})
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert "site deployment validates" not in result.stdout
+    assert "Available microsoft.arcnetworking versions: none reported" in result.stdout
+
+
 def test_extension_listing_resource_not_found_remains_a_failure(tmp_path: Path) -> None:
     env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
     env["VERSION_ERRORS"] = json.dumps(
@@ -2527,11 +2547,14 @@ if method == "get":
     return env
 
 
-def _run_sql_command(env: dict[str, str], work: Path) -> subprocess.CompletedProcess[str]:
+def _run_sql_command(
+    env: dict[str, str], work: Path, *, retry: bool = False
+) -> subprocess.CompletedProcess[str]:
     # Unsetting SECONDS makes it an ordinary variable, advanced only by the fake sleep.
     command = (
         "source scripts/azure-ops.d/_tier_b_site.sh; "
-        'if [ "${TEST_COMMAND_CLOCK:-0}" = 1 ]; then '
+        + ("export CP_AZ_RETRY=true; cp_enable_az_retries; " if retry else "")
+        + 'if [ "${TEST_COMMAND_CLOCK:-0}" = 1 ]; then '
         "unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + $1)); }; fi; "
         "CP_RUN_ID=r1a2b3c; RG_SITE=rg-test; TIER_B_SITE_SUBSCRIPTION_ID=sub; "
         "TIER_B_SITE_SQL_VM_NAME=sqlvm; CP_DEADLINE=$((SECONDS + ${TEST_COMMAND_SECONDS:-120})); "
@@ -2589,7 +2612,34 @@ def test_sql_run_command_retries_not_found_only_on_reads(tmp_path: Path) -> None
     env["RETRY_TRACE"] = str(trace)
     result = _run_sql_command(env, work)
     assert result.returncode == 0, result.stderr + result.stdout
-    assert trace.read_text().splitlines() == ["put:false", "get:true", "get:true", "delete:false"]
+    assert trace.read_text().splitlines() == [
+        "put:false",
+        "get:true",
+        "get:true",
+        "delete:false",
+    ]
+
+
+def test_wrapped_sql_run_command_retries_expected_not_found(tmp_path: Path) -> None:
+    work = _sql_run_command_workdir(tmp_path)
+    env = _sql_run_command_environment(tmp_path)
+    env["RETRY_TRACE"] = str(tmp_path / "retry-trace")
+    env["RUN_COMMAND_READ_STATES"] = json.dumps(["error", "Succeeded"])
+    (tmp_path / "sitecustomize.py").write_text(
+        "import sys, time\nif sys.argv[0] == '-c': time.sleep = lambda seconds: None\n",
+        encoding="utf-8",
+    )
+    env["PYTHONPATH"] = str(tmp_path)
+    result = _run_sql_command(env, work, retry=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "ERROR:" not in result.stdout + result.stderr
+    assert Path(env["RETRY_TRACE"]).read_text().splitlines() == [
+        "put:false",
+        "get:true",
+        "get:true",
+        "get:true",
+        "delete:false",
+    ]
 
 
 def test_sql_run_command_start_failure_reports_only_error_code(tmp_path: Path) -> None:
@@ -3287,6 +3337,26 @@ def test_site_up_resumes_initializing_stack_without_resubmitting(tmp_path: Path)
     ]
     assert len(states) >= 3
     assert not any(call[:3] == ["stack", "group", "create"] for call in calls)
+
+
+def test_resumed_site_run_handles_missing_sql_extension(tmp_path: Path) -> None:
+    env = _full_site_environment(
+        tmp_path, site_state="Initializing", configured=True, suspended=True
+    )
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/azure-ops.d/tier-b-site-up.sh"), RUN, "abcdef0-1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SQL Server extension provisioning state: not-found" in result.stdout
+    assert "SQL configuration run command: state=Succeeded code=0" in result.stdout
+    assert "ERROR:" not in result.stdout + result.stderr
+    calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
+    assert any(call[:3] == ["connectedmachine", "extension", "show"] for call in calls)
 
 
 def test_site_down_waits_for_deleting_stack(tmp_path: Path) -> None:
