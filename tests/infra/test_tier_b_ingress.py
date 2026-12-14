@@ -46,11 +46,13 @@ if "cronjob" in args:
     print(json.dumps({"spec":{"jobTemplate":{"spec":{"template":{"spec":{
         "containers":[{"image":"release-image"}]}}}}}}))
 elif "services" in args:
-    items = [{"metadata":{"name":"gateway"},"spec":{"type":"LoadBalancer"}}]
+    items = [{"metadata":{"name":"gateway"},"spec":{
+        "type":"LoadBalancer","externalTrafficPolicy":"Local"}}]
     print(json.dumps({"items":items if namespace == "istio-ingress" else []}))
 elif "service" in args:
     ip = os.environ.get("ADDRESS", "192.0.2.12")
-    print(json.dumps({"spec":{"ports":[{"name":"https","port":8443}]},
+    print(json.dumps({"spec":{"ports":[{"name":"https","port":8443}],
+                              "externalTrafficPolicy":"Local"},
                       "status":{"loadBalancer":{"ingress":[{"ip":ip}] if ip else []}}}))
 elif "endpointslices.discovery.k8s.io" in args:
     print(json.dumps({"items":[{"endpoints":[{"addresses":["192.0.2.1"],
@@ -127,7 +129,10 @@ def test_assigned_address_passes_and_job_is_deleted(
     assert ingress.main(ROOT, "t123456") == 0
     output = capsys.readouterr().out
     assert "istio-ingress/gateway\t192.0.2.12\tyes\tyes\tyes\ttls-ok" in output
-    assert "istio-ingress/gateway (pod network)\t192.0.2.12\tyes\tyes\tno\trefused" in output
+    assert (
+        "istio-ingress/gateway (pod network, informational; externalTrafficPolicy=Local)"
+        "\t192.0.2.12\tyes\tyes\tno\trefused"
+    ) in output
     assert "Ingress load balancer diagnosis:" not in output
     assert output.index("istio-ingress/gateway\t") < output.index("istio-ingress/gateway (pod")
     job = json.loads((cluster / "manifest").read_text())
@@ -148,11 +153,11 @@ def test_no_address_fails_after_wait(
 
 
 @pytest.mark.parametrize(
-    ("address", "result", "row"),
+    ("address", "result", "row", "status"),
     [
-        ("192.0.2.21", "yes tls-ok", "yes\tno\tno\tout-of-range"),
-        ("192.0.2.12", "yes tls-ok", "yes\tyes\tyes\ttls-ok"),
-        ("192.0.2.12", "certificate secret-canary", "yes\tyes\tno\tinvalid-result"),
+        ("192.0.2.21", "yes tls-ok", "yes\tno\tno\tout-of-range", 1),
+        ("192.0.2.12", "yes tls-ok", "yes\tyes\tyes\ttls-ok", 0),
+        ("192.0.2.12", "certificate secret-canary", "yes\tyes\tno\tinvalid-result", 0),
     ],
 )
 def test_failures_are_content_free(
@@ -162,10 +167,11 @@ def test_failures_are_content_free(
     address: str,
     result: str,
     row: str,
+    status: int,
 ) -> None:
     monkeypatch.setenv("ADDRESS", address)
     monkeypatch.setenv("PROBE_RESULT", result)
-    assert ingress.main(ROOT, "t123456") == 1
+    assert ingress.main(ROOT, "t123456") == status
     output = capsys.readouterr().out
     assert row in output
     assert "certificate" not in output
@@ -196,9 +202,22 @@ def test_operator_failure_stops_check(
     assert "SQL VM neighbour=Incomplete" in output
 
 
-def test_pod_timeout_is_refused(cluster: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pod_timeout_is_informational(cluster: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROBE_RESULT", "timeout timeout")
     assert ingress.main(ROOT, "t123456") == 0
+
+
+def test_pod_network_result_does_not_override_operator_probe(
+    cluster: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setenv("PROBE_RESULT", "yes tls-ok")
+    assert ingress.main(ROOT, "t123456") == 0
+    output = capsys.readouterr().out
+    assert "istio-ingress/gateway\t192.0.2.12\tyes\tyes\tyes\ttls-ok" in output
+    assert (
+        "istio-ingress/gateway (pod network, informational; externalTrafficPolicy=Local)"
+        "\t192.0.2.12\tyes\tyes\tyes\ttls-ok"
+    ) in output
 
 
 @pytest.mark.parametrize("transient", [("timeout", "timeout"), ("no", "tls-error")])

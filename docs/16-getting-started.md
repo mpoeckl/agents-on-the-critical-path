@@ -11,7 +11,7 @@ The deployment is a test environment. Its cloud zone runs in an Azure region, an
 | Subscription | A dedicated subscription. The person who runs the setup holds Owner, or Contributor together with User Access Administrator or Role Based Access Control Administrator, without conditions |
 | Directory | The same person can read the service principals of the directory. External guest accounts often cannot |
 | Quota | In the region of the test environment (`swedencentral` by default): 20 vCPUs of the Dsv6 family, 32 vCPUs of the Esv6 family for Tier B only, 52 regional vCPUs in total, and 10 capacity units of `gpt-5.4-mini` with the `DataZoneStandard` deployment type. The setup reports the free quota and what to request; it never requests quota. The sizes come from the test parameter files ([section 12.9](12-test-environment.md#requirements)) |
-| Subscription policy | No automation that disables shared key access or public network access of storage accounts, or that stops virtual machines on a schedule. Tier B needs both conditions ([section 12.8](12-test-environment.md#128-risks-and-limits)) |
+| Subscription policy | No automation that disables shared key access or public network access of storage accounts. Any external VM stop schedule must exclude Tier B Azure Local resources and may stop Tier A nodes and ordinary test virtual machines ([section 12.8](12-test-environment.md#128-risks-and-limits)) |
 | Tools | Azure CLI, `jq`, `curl` and Bash 4 or later, in Azure Cloud Shell (Bash), Linux or WSL. The GitHub CLI signed in with administration rights on the repository, unless the setup runs with `--skip-github` |
 | Repository | A fork of the repository that the owner of the subscription controls, cloned locally. The workflows run for comments of the repository owner only, and the identity of the setup trusts workflows on the `main` branch of the repository that the `--repo` option names |
 
@@ -78,7 +78,7 @@ The release version is optional for `/azure cloud-zone-up` and `/azure site-up`.
 
 ### Optional Tier B
 
-Tier B deploys a nested Azure Local instance and an Azure Local site. It needs the Esv6 quota and a subscription without the automation described in the prerequisites. Deploy it early in the day: the nested build takes several hours and the host may be affected by the 00:00 UTC nightly stop.
+Tier B deploys a nested Azure Local instance and an Azure Local site. It needs the Esv6 quota and a subscription without the automation described in the prerequisites.
 
 | Step | Command | Result |
 | --- | --- | --- |
@@ -95,28 +95,18 @@ CLI reads and idempotent writes up to three times, for at most four attempts,
 with pauses of 30, 60 and 120 seconds, within the command and wait deadlines.
 Non-idempotent Azure changes are not replayed.
 
-**Warning:** A new `/azure tier-b-up` run that may cross the 00:00 UTC nightly
-stop is refused unless `--force` is supplied. This option only bypasses the
-preflight refusal for a new host stack. It does not prevent the nightly stop
-from affecting the host and does not change the guard for an existing run.
-Starting `/azure tier-b-site-up` near the nightly stop also risks interruption
-if the host stops before the site is ready. The warning and continuation guard
-apply to the Tier B host and site operations; they do not stop or deactivate
-the GitHub operations runner.
-
 The site command can reach its 110-minute deadline before finishing. At a
-resumable deadline, it prints a continuation command and, when
-`CP_CONTINUATION_MARKER` is set and the operation is eligible, writes it to a
-marker file. The Azure operations workflow automatically dispatches eligible
-continuation markers. Continuation resumes the recorded Tier B operation;
-it does not restart a completed step. The dispatcher permits at most four
-continuations, where `CP_MAX_CONTINUATIONS` replaces the default value of four,
-and
-refuses one if another operations run on the default branch is active, the owner
-has posted the same command after the originating comment, or the next
-120-minute run could reach midnight UTC. If the continuation limit or nightly
-stop prevents dispatch, check `/azure tier-b-status <run>` and run the printed
-command manually only when enough time remains before the stop.
+resumable deadline, it prints the continuation command outside the marker
+automatic-dispatch path. When `CP_CONTINUATION_MARKER` is set and the operation
+is eligible, it writes that command to a marker file instead of relying on the
+manual command. The Azure operations workflow dispatches eligible markers.
+Continuation resumes the recorded Tier B operation and does not restart a
+completed step. The dispatcher permits at most four continuations, where
+`CP_MAX_CONTINUATIONS` replaces the default value of four, and refuses dispatch
+if another operations run on the default branch is active or the owner has
+posted the same command after the originating comment. If dispatch is refused,
+check `/azure tier-b-status <run>` and follow the dispatcher result. If dispatch
+returns an uncertain or missing-run-URL outcome, do not retry blindly.
 
 ## 16.4 Verify
 
@@ -124,9 +114,11 @@ command manually only when enough time remains before the stop.
 | --- | --- |
 | `/azure tier-a-test <run>` | The signed Tier A test job on the site, with content-free results |
 | `/azure tier-a-e2e <run>` | The hello-world partner message through approval, commit, read-back and ledger verification on the Tier A site. About 30 to 35 minutes |
-| `/azure tier-b-e2e <run>` | The same flow on the Tier B site |
+| `/azure tier-b-e2e <run>` | The hello-world partner message through approval, commit, read-back and ledger verification on the Tier B site. 30 minutes |
+| `/azure tier-b-policy-check <run>` | The Azure Policy and Gatekeeper admission check on the Tier B site. 15 minutes |
+| `/azure tier-b-audit-diagnostics <run>` | Azure Local Kubernetes audit and collector diagnostics on the Tier B site. 2 minutes |
 
-The infrastructure guide lists further checks of the Tier A site (isolation, public exchange access, release signature and admission, telemetry, link loss and the incident drill); the order is in the [test session](../infra/README.md#test-session). Read-only commands locate the cause of a failure without changes: `/azure status`, `/azure site-diagnostics <run>`, `/azure site-flow-state <run>` and `/azure flow-diagnostics <minutes>`.
+The infrastructure guide lists further checks of the Tier A site (isolation, public exchange access, release signature and admission, telemetry, link loss and the incident drill); the order is in the [test session](../infra/README.md#test-session). Read-only commands locate the cause of a failure without changes: `/azure status`, `/azure site-diagnostics <run>`, `/azure site-flow-state <run>`, `/azure flow-diagnostics <minutes>`, `/azure tier-b-status <run>` and `/azure tier-b-site-diagnostics <run>`.
 
 ## 16.5 What the result shows
 

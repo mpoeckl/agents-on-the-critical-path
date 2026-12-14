@@ -544,7 +544,8 @@ cluster:
       - tier-a
       - tier-b
   - name: Azure Policy extension (microsoft.policyinsights)
-    # 1.21.0 (November 2026) states Kubernetes 1.30 or later. The extension service refused 1.17.1
+    # 1.21.0 (November 2026) states Kubernetes 1.30 or later. Validated on 14 December 2026.
+    # The extension service refused 1.17.1
     # and 1.21.0 as pins for the Tier B cluster (AKS on Azure Local, Kubernetes 1.33.5). Without a
     # pin, on the stable release train, /azure tier-b-policy-check installed 1.21.0 there on
     # 11 December 2026 (Succeeded, pods ready), and a temporary approved-registry assignment
@@ -895,6 +896,11 @@ models:
     validatedIn:
       - tier-a
 azureLocal:
+  # Azure operations continuations for tier-b-up and tier-b-site-up write a marker
+  # at an eligible deadline; the workflow dispatches at most four resumptions.
+  # The command prints the continuation only when marker-based dispatch is unavailable.
+  # Dispatch is stopped for conflicting Azure operations or a duplicate owner command;
+  # uncertain or blocked dispatch is not retried blindly.
   - name: Jumpstart LocalBox
     version: 7d50a3e0f50800527909a725b3dcda5d1217178f
     source: https://github.com/microsoft/azure_arc/tree/7d50a3e0f50800527909a725b3dcda5d1217178f/azure_jumpstart_localbox
@@ -931,7 +937,8 @@ azureLocal:
     validatedIn:
       - tier-b
   - name: AKS on Azure Local Kubernetes
-    # On 11 December 2026 no upgrade was offered for the Tier B cluster on 1.33.5
+    # Validated in Tier B on 14 December 2026. Kubernetes 1.33.5 ran the
+    # system and application node pools. On 11 December no upgrade was offered
     # (az aksarc get-upgrades returned an empty list), so the in-place upgrade is not tested.
     version: 1.33.5
     source: https://learn.microsoft.com/azure/aks-hybrid-edge/supported-kubernetes-versions
@@ -940,10 +947,10 @@ azureLocal:
     validatedIn:
       - tier-b
   - name: AKS Arc monitoring extension (Microsoft.AKSArc.AzureMonitor)
-    # Validated in Tier B on 11 December 2026: write operations of the cluster reached the
-    # case-sensitive table ArcK8sAuditAdmin through the diagnostic setting kube-audit-admin on the
-    # connected cluster. The result of 10 December (no records) came from a query that spelt the
-    # table ArcK8SAuditAdmin.
+    # Validated in Tier B on 14 December 2026 through Microsoft.AKSArc.AzureMonitor:
+    # write operations reached the case-sensitive table ArcK8sAuditAdmin.
+    # ArcK8sAudit and ArcK8sControlPlane were empty; the diagnostic setting category
+    # was none, and the AzureDiagnostics table was absent.
     version: stable release train
     source: https://learn.microsoft.com/en-us/azure/aks-hybrid-edge/local/hyperconverged/kubernetes-monitor-audit-events
     supportEnd: unknown
@@ -953,7 +960,7 @@ azureLocal:
   - name: Azure Arc networking extension
     # The MetalLB extension for Azure Arc (microsoft.arcnetworking). Listed for the Tier B
     # cluster by the cluster-scoped extension types API: 0.2.3, 0.2.5, 0.2.6 and 0.2.15 on the
-    # stable release train. On 11 December 2026 the Tier B ingress gateway received its address
+    # stable release train. On 14 December 2026 the Tier B ingress gateway received its address
     # from the site's range and answered a TLS handshake from the operator network.
     version: 0.2.15
     source: https://learn.microsoft.com/azure/aks-hybrid-edge/local/hyperconverged/deploy-load-balancer-cli

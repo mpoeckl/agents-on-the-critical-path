@@ -1172,6 +1172,8 @@ def test_first_site_deployment_passes_missing_stack_read(tmp_path: Path, error: 
     )
     assert result.returncode != 0
     assert "Failed step: write the SQL VM administrator password" in result.stdout
+    assert "Tier B site stack was not found; preparing a new deployment." in result.stdout
+    assert "ERROR:" not in result.stdout + result.stderr
     assert "Unable to read deployment stack state" not in result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert any(
@@ -1199,6 +1201,7 @@ def test_site_stack_read_failure_reports_its_own_step(tmp_path: Path, code: str)
     assert "Failed step: pinned versions" not in result.stdout
     expected_code = "AuthorizationFailed" if code == "AuthorizationFailed" else "Unknown"
     assert f"Unable to read deployment stack state (code {expected_code})." in result.stdout
+    assert "Tier B site stack was not found" not in result.stdout
     assert "private response" not in result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert not any(
@@ -1763,6 +1766,12 @@ if args[:2] == ["aksarc", "get-versions"]:
     responses = json.loads(os.environ["KUBERNETES_RESPONSES"])
     count = sum(call[:2] == ["aksarc", "get-versions"] for call in calls)
     response = responses[min(count, len(responses) - 1)]
+    Path(os.environ["AZ_SETTINGS"]).write_text(json.dumps({
+        "telemetry": os.environ.get("AZURE_CORE_COLLECT_TELEMETRY"),
+        "survey": os.environ.get("AZURE_CORE_SURVEY_MESSAGE"),
+    }))
+    if os.environ.get("KUBERNETES_PRIVACY_NOTICE"):
+        print("Azure CLI extension privacy notice", file=sys.stderr)
     kind = "kubernetes"
 elif args[:4] == ["k8s-extension", "extension-types", "list-versions-by-location", "--location"]:
     response = [{"version": "0.2.15"}]
@@ -1791,6 +1800,7 @@ else:
 """,
     )
     env["KUBERNETES_RESPONSES"] = json.dumps(responses)
+    env["AZ_SETTINGS"] = str(tmp_path / "az-settings.json")
     return env
 
 
@@ -2062,9 +2072,36 @@ def test_version_read_warnings_do_not_affect_results(tmp_path: Path) -> None:
         ["k8s-extension", "extension-types"],
         ["connectedmachine", "extension"],
     ]
+    assert json.loads(Path(env["AZ_SETTINGS"]).read_text()) == {
+        "telemetry": "no",
+        "survey": "no",
+    }
 
 
-@pytest.mark.parametrize("networking_error", ["InvalidResourceType", "InvalidApiVersionParameter"])
+def test_kubernetes_version_response_suppresses_privacy_notice_and_parses_json(
+    tmp_path: Path,
+) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["KUBERNETES_RAW"] = (
+        "Azure CLI extension privacy notice\n"
+        + json.dumps(_kubernetes_versions({"1.33.5": True}))
+    )
+    env["KUBERNETES_PRIVACY_NOTICE"] = "1"
+    result = _run_version_check(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Azure CLI extension privacy notice" not in result.stdout + result.stderr
+    assert "not plain JSON" not in result.stdout
+    assert "1.33.5" not in result.stdout
+    assert json.loads(Path(env["AZ_SETTINGS"]).read_text()) == {
+        "telemetry": "no",
+        "survey": "no",
+    }
+
+
+@pytest.mark.parametrize(
+    "networking_error",
+    ["InvalidResourceType", "InvalidApiVersionParameter"],
+)
 def test_unavailable_extension_listings_defer_validation(
     tmp_path: Path, networking_error: str
 ) -> None:
@@ -2085,6 +2122,7 @@ def test_unavailable_extension_listings_defer_validation(
         "The WindowsAgent.SqlServer versions cannot be listed here; "
         "the site deployment validates version 1.1.3518.465."
     ) in result.stdout.splitlines()
+    assert "ERROR:" not in result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert [call[:2] for call in calls] == [
         ["aksarc", "get-versions"],
@@ -2113,6 +2151,17 @@ def test_other_extension_listing_errors_stop_before_sql(tmp_path: Path, error: s
         ["aksarc", "get-versions"],
         ["k8s-extension", "extension-types"],
     ]
+
+
+def test_extension_listing_resource_not_found_remains_a_failure(tmp_path: Path) -> None:
+    env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
+    env["VERSION_ERRORS"] = json.dumps(
+        {"networking": "ERROR: (ResourceNotFound) listing is unavailable"}
+    )
+    result = _run_version_check(env)
+    assert result.returncode != 0
+    assert "Azure CLI: ERROR: (ResourceNotFound) listing is unavailable" in result.stdout
+    assert "site deployment validates" not in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -3134,6 +3183,7 @@ else:
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
+    assert "Automatic continuation is unavailable" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -4441,11 +4491,30 @@ else:
     assert sum(call[:3] == ["connectedmachine", "extension", "show"] for call in calls) == max(
         len(states), 1
     )
-    assert ("SQL Server extension provisioning state: Creating" in result.stdout) == (
-        states == ["Creating", "Succeeded"]
+    expected_states = (
+        [
+            "SQL Server extension provisioning state: Creating (elapsed ",
+            "SQL Server extension provisioning state: Succeeded (elapsed ",
+        ]
+        if states == ["Creating", "Succeeded"]
+        else [
+            f"SQL Server extension provisioning state: {states[0] if states else 'not-found'} "
+            "(elapsed "
+        ]
     )
+    state_lines = [
+        line
+        for line in result.stdout.splitlines()
+        if "SQL Server extension provisioning state:" in line
+    ]
+    assert len(state_lines) == len(expected_states)
+    for line, prefix in zip(state_lines, expected_states, strict=True):
+        assert line.startswith(prefix)
+        assert re.fullmatch(r".+\(elapsed [0-9]+s\)", line)
+    if states == ["Creating", "Succeeded"]:
+        elapsed = [int(re.search(r"elapsed ([0-9]+)s", line).group(1)) for line in state_lines]
+        assert elapsed[1] - elapsed[0] == 60
     if notice:
-        assert "SQL Server extension provisioning state:" not in result.stdout
         assert "privacy statement" not in result.stdout + result.stderr
     assert "settings" not in result.stdout + result.stderr
 
@@ -4475,7 +4544,9 @@ print("Creating")
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Elapsed: 1200" in result.stdout
-    assert result.stdout.count("SQL Server extension provisioning state: Creating") == 21
+    assert result.stdout.splitlines().count(
+        "SQL Server extension provisioning state: Creating (elapsed 0s)"
+    ) == 1
     assert len(Path(env["RENEWALS"]).read_text().splitlines()) == 20
 
 
@@ -4703,6 +4774,7 @@ printf 'submissions=%s applied=%s\\n' "$submissions" "$TIER_B_SITE_STACK_APPLIED
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
+    assert "Automatic continuation is not eligible" in result.stdout
     assert f"submissions={stop_attempt} applied={str(kind == 'async').lower()}" in result.stdout
     assert not marker.exists()
 
@@ -4883,7 +4955,9 @@ if [ "$TIER_B_SITE_WAIT_STOP" = deadline ]; then tier_b_site_continue "$CP_RUN_I
     if marker:
         assert marker_file.read_text() == f"tier-b-site-up {RUN} abcdef0-1\n"
     if expected_stop == "deadline":
-        assert f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout
+        assert (f"Continue with /azure tier-b-site-up {RUN} abcdef0-1" in result.stdout) != marker
+        if not marker:
+            assert "Automatic continuation is not eligible" in result.stdout
     else:
         assert "last progress 1200s ago" in result.stdout
 
@@ -4916,23 +4990,7 @@ tier_b_site_continue "$CP_RUN_ID" abcdef0-1
     assert result.returncode == 0, result.stderr + result.stdout
     assert not marker.exists()
     assert "Continue with /azure tier-b-site-up" in result.stdout
-
-
-@pytest.mark.parametrize(
-    ("utc", "warning"),
-    [("220959", False), ("221000", True), ("235959", True), ("000000", False)],
-)
-def test_site_nightly_warning_uses_110_minutes(utc: str, warning: bool) -> None:
-    command = """
-source scripts/azure-ops.d/_tier_b_site.sh
-date() { echo "$1_CLOCK"; }
-tier_b_site_nightly_warning
-""".replace("$1_CLOCK", utc)
-    result = subprocess.run(
-        ["bash", "-c", command], cwd=ROOT, capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 0, result.stderr
-    assert ("00:00 UTC nightly stop" in result.stdout) is warning
+    assert "Automatic continuation is not eligible" in result.stdout
 
 
 def test_site_flux_terminal_state_fails_without_continuation() -> None:

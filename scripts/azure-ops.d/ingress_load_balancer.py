@@ -692,12 +692,15 @@ def main(root, run):
                                 ("no", "refused"),
                                 ("timeout", "timeout"),
                             )
+                            traffic_policy = safe_name(
+                                service["spec"].get("externalTrafficPolicy", "unavailable")
+                            )
                             pod_row = (
-                                f"{namespace}/{name} (pod network)\t{address}\t{assigned}\t"
+                                f"{namespace}/{name} (pod network, informational; "
+                                f"externalTrafficPolicy={traffic_policy})\t{address}\t{assigned}\t"
                                 f"{inside}\t{'no' if refused else pod_answers}\t"
                                 f"{'refused' if refused else pod_code}"
                             )
-                            success &= refused
                         else:
                             answers, code = probe(
                                 "ingress-probe-" + run, image, address, ports[0]["port"], namespace

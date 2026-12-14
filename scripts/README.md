@@ -86,17 +86,20 @@ only a sanitised error code, not the Azure CLI message.
 The Azure operations workflow automatically dispatches eligible continuation
 markers. The dispatcher permits at most four continuations, refuses a
 continuation if another Azure operations run on the default branch is active or
-the owner has posted the same command after the originating comment, and will
-not dispatch a run that could reach midnight UTC. If the continuation limit or
-nightly stop prevents dispatch, check the operation state and run the printed
-continuation command manually only when enough time remains before the stop.
+the owner has posted the same command after the originating comment. It dispatches
+Tier B continuation runs subject to those guards.
+`CP_MAX_CONTINUATIONS` replaces the default limit of four. Continuation resumes
+the recorded Tier B operation and does not restart a completed step. If the
+continuation limit or either guard prevents dispatch, check the operation state
+and follow the dispatcher result. Dispatch that is uncertain or does not return
+an exact run URL must not be retried blindly.
 Workflow concurrency serialises runs, and resumption does not restart a
 completed step, so the remaining race in the duplicate-command check is
 acceptable.
 
-Starting `tier-b-site-up` near the 00:00 UTC nightly stop risks interruption:
-the host may stop before the site is ready. Allow enough time and check the
-host state before continuing.
+The 00:00 UTC nightly stop deallocates Tier A nodes and other regular virtual
+machines in the test environment. It does not stop Tier B Azure Local hosts or
+their site resources.
 
 ## Azure operations command table
 
@@ -159,7 +162,7 @@ host state before continuing.
 | `/azure tier-b-site-diagnostics <run>` | Reports the cluster's distribution, extensions and offered extension versions, the Flux objects of the Azure Local site that are not compliant, and the platform workspace's Container insights counts by table for all clusters and counts and newest times for this cluster over the last two hours, this cluster's records per hour over the last day, the workspace's daily cap state and billable volume by data type over the last 24 hours, and the Azure state of the monitoring extension and its data collection rules. Through the cluster-connect proxy, reports pods and Flux objects that are not ready, latest warning events, the state of the monitoring agent and masked log lines of a model server that restarts or is not ready, without other container logs or secret values. | No | 20 |
 | `/azure tier-b-status <run>` | Reports LocalBox progress, site release suspension and every Flux configuration state without exposing logs or credentials. | No | 15 |
 | `/azure tier-b-site-up <run> <release version>` | Checks prerequisites and pinned versions, waits up to 20 minutes for an existing SQL Server extension operation before each site stack apply and repeats the apply once after an extension `HCRP409` conflict. Uses progress-based waits for the site stack, cluster, SQL VM and Flux configurations, and a separate image import progress wait. Stages the site and operator secrets, configures SQL Server through Azure Arc Run Command and resumes workload releases. | Yes | 110 |
-| `/azure tier-b-up <run> [<instance region>] [--force]` | Creates the nested Azure Local host and waits for its bootstrap extension. The progress-based wait stalls after 20 minutes without a change. A new run that may cross the 00:00 UTC nightly stop is refused unless `--force` is supplied. | Yes | 110 |
+| `/azure tier-b-up <run> [<instance region>] [--force]` | Creates the nested Azure Local host and waits for its bootstrap extension. The progress-based wait stalls after 20 minutes without a change. `--force` is accepted and has no additional effect. | Yes | 110 |
 | `/azure vm-image-versions <publisher> <offer> <sku>` | Lists recent marketplace VM image versions in the test region. | No | |
 
 `soft-deleted purge` requires subscription-scope purge rights. If the pipeline
@@ -183,7 +186,7 @@ message content.
 
 | Script | Purpose |
 | --- | --- |
-| `bootstrap-test-subscription.sh` | Sets up a test subscription (see the [getting started guide](../docs/16-getting-started.md)), its resource providers, resource group, managed identity, repository variables and Tier B prerequisite tags. Only workflows on the main branch can use the identity through workload identity federation, without secrets. Its constrained right to assign roles lets deployment commands grant it Azure Deployment Stack Owner and Resource Policy Contributor on the group; cleanup commands select resources by stack and tag, never by resource group. Use `--skip-github` to print the variables, `--check` to inspect the setup and capabilities without changes, or `--remove --yes` to retire it after deployments are removed. Removal refuses a non-empty group unless `--force` is given. The identity has resource-group-scoped rights and subscription Reader access for quota checks |
+| `bootstrap-test-subscription.sh` | Sets up a test subscription (see the [getting started guide](../docs/16-getting-started.md)), its resource providers, resource group, managed identity, repository variables and Tier B prerequisite tags. Only workflows on the main branch can use the identity through workload identity federation, without secrets. Its constrained right to assign roles lets deployment commands grant it Azure Deployment Stack Owner and Resource Policy Contributor on the group; cleanup commands select resources by stack and tag, never by resource group. The setup defaults are `swedencentral` for `--location`, `rg-critical-path-test` for `--resource-group` and `mpoeckl/agents-on-the-critical-path` for `--repo`. `--subscription` is required. `--check` inspects the setup and capabilities without changes; `--skip-github` prints the five repository variables; `--remove` previews removal and `--remove --yes` retires it after deployments are removed. `--yes` and `--force` require `--remove`; `--force` also permits deletion of a non-empty group. `--webhook-url` and `--webhook-secret` are optional and must be supplied together. `--help` prints usage. Removal never changes GitHub. The identity has resource-group-scoped rights and subscription Reader access for quota checks |
 | `ci.sh` | Checks of continuous integration without Azure access, run by the CI workflow for pull requests |
 | `dev-setup.sh` | Prepares a development environment; used by the setup steps of the coding agent |
 | `inner-loop.sh` | Starts and waits for Tier 0 containers (`up`), starts the pinned small model and verifies its registered digest (`model`), removes containers and volumes (`down`), or prints shell exports for the test settings (`env`) |

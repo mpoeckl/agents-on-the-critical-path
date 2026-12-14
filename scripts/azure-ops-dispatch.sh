@@ -40,37 +40,6 @@ def pages(endpoint):
     return data
 
 
-def check_midnight(count, maximum, command):
-    now_result = subprocess.run(
-        ["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"], text=True, capture_output=True, check=True
-    )
-    now = timestamp(now_result.stdout.strip())
-    midnight = (now + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    # The current workflow has a 120-minute timeout; use its full duration as the budget.
-    if now + dt.timedelta(minutes=120) >= midnight:
-        steps = {
-            "resume site stack deployment", "wait for all Flux configurations",
-            "write the SQL VM administrator password", "prepare registry pull token",
-            "import SQL gallery image", "create Azure Local infrastructure",
-            "wait for the connected cluster", "wait for the SQL VM and Arc machine",
-            "read the workload identity issuer", "stage operator secrets",
-            "apply the platform configuration", "apply the platform configuration of the requested release",
-            "wait for platform Flux compliance", "configure SQL Server",
-            "resume workload releases", "apply the Tier B site stack",
-        }
-        step = "unavailable"
-        try:
-            with Path("result.md").open(encoding="utf-8") as result:
-                for line in result:
-                    match = re.fullmatch(r"\| ([A-Za-z0-9 ]+) \| In progress \| ongoing \|\n?", line)
-                    if match and match.group(1) in steps:
-                        step = match.group(1)
-        except (OSError, UnicodeError):
-            pass
-        fail(f"Continuation {count + 1}/{maximum} stopped before midnight UTC. "
-             f"Step: {step}. After 00:00 UTC, post `/azure {command}`.")
-
-
 try:
     marker_path = os.environ.get("CP_CONTINUATION_MARKER")
     if not marker_path:
@@ -131,8 +100,6 @@ try:
             f"Post `/azure {command}` to continue."
         )
 
-    check_midnight(count, maximum, command)
-
     base = f"{server}/{repo}"
     comment_match = re.fullmatch(re.escape(base) + r"/issues/1#issuecomment-([1-9][0-9]*)", origin)
     if not comment_match:
@@ -163,7 +130,10 @@ try:
             created > origin_time or
             (created == origin_time and comment["id"] > origin_id)
         ):
-            fail("An owner comment with the same command prevents continuation.")
+            fail(
+                "An owner comment with the same command prevents continuation. "
+                f"Check the existing command or wait for its run before reposting `/azure {command}` manually."
+            )
 
     active = {"queued", "in_progress", "waiting"}
     current = os.environ.get("GITHUB_RUN_ID", "")
@@ -185,7 +155,10 @@ try:
                 run_branch != branch or str(run["id"]) == current):
                 continue
             if event == "workflow_dispatch":
-                fail("An Azure operations run is already queued or running.")
+                fail(
+                    "An Azure operations run is already queued or running. "
+                    f"Wait for that run to finish before manually posting `/azure {command}`."
+                )
             for attempt in range(4):
                 jobs = []
                 for jobs_page in pages(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"):
@@ -200,13 +173,15 @@ try:
                     if any(not isinstance(job.get("status"), str) for job in run_jobs):
                         raise ValueError("Invalid workflow job status")
                     if any(job["status"] in active for job in run_jobs):
-                        fail("An Azure operations run is already queued or running.")
+                        fail(
+                            "An Azure operations run is already queued or running. "
+                            f"Wait for that run to finish before manually posting `/azure {command}`."
+                        )
                     break
                 if attempt == 3:
                     fail("An Azure operations run has unknown job status.")
                 time.sleep(10)
 
-    check_midnight(count, maximum, command)
     dispatch = subprocess.run(
         ["gh", "workflow", "run", "azure-ops.yml", "--ref", branch,
          "-f", f"command={command}", "-f", f"continuation={count + 1}",
@@ -221,7 +196,10 @@ try:
     ]
     if len(urls) != 1:
         fail("Dispatch submitted, but its exact run URL was not returned; do not retry blindly.")
-    print(f"Continuation {count + 1}/{maximum} dispatched: {urls[0]}")
+    print(
+        f"Continuation {count + 1}/{maximum} automatically started: {urls[0]} "
+        "Do not post this command."
+    )
 except (AttributeError, KeyError, ValueError, TypeError, subprocess.SubprocessError, OSError):
     fail("Continuation evidence is missing or invalid; no further action taken.")
 PY

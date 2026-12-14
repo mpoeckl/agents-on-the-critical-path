@@ -287,7 +287,8 @@ else:
     date = tmp_path / "date"
     date.write_text(
         '#!/bin/sh\ncase "$*" in *+%H) echo "${TEST_UTC_HOUR:-10}";; '
-        '*+%M|*+%S) echo 00;; *) exec /bin/date "$@";; esac\n',
+        '*+%M) echo "${TEST_UTC_MINUTE:-00}";; '
+        '*+%S) echo 00;; *) exec /bin/date "$@";; esac\n',
         encoding="utf-8",
     )
     date.chmod(0o755)
@@ -675,41 +676,42 @@ os.execv("/bin/bash", ["bash", *args])
     bash.chmod(0o755)
 
 
-@pytest.mark.parametrize(("hour", "refused"), [("17", False), ("18", True), ("23", True)])
-def test_tier_b_up_midnight_guard_only_blocks_new_runs(
-    tmp_path: Path, hour: str, refused: bool
-) -> None:
+@pytest.mark.parametrize("hour", ["17", "18", "23"])
+def test_tier_b_up_has_no_midnight_guard(tmp_path: Path, hour: str) -> None:
     env = _environment(tmp_path, tags={})
     env["TEST_UTC_HOUR"] = hour
     result = _run(f"tier-b-up {RUN}", env)
     assert result.returncode != 0
-    assert ("use --force" in result.stdout) is refused
+    assert "nightly stop" not in result.stdout
     assert not _has_mutation(_calls(env))
 
 
-def test_tier_b_up_force_overrides_guard_and_resume_does_not_restart(tmp_path: Path) -> None:
+def test_tier_b_up_at_2330_reaches_platform_prerequisite(tmp_path: Path) -> None:
+    env = _environment(tmp_path, platform_state="Failed", tags={})
+    env["TEST_UTC_HOUR"] = "23"
+    env["TEST_UTC_MINUTE"] = "30"
+    result = _run(f"tier-b-up {RUN}", env)
+    assert result.returncode != 0
+    assert "nightly stop" not in result.stdout
+    assert "The platform stack must have succeeded" in result.stdout
+    assert not _has_mutation(_calls(env))
+
+
+def test_tier_b_up_force_is_accepted_no_op(tmp_path: Path) -> None:
     env = _environment(tmp_path, stack_state="Succeeded")
     env["TEST_UTC_HOUR"] = "23"
     env["TEST_HOST_DEADLINE"] = "true"
     env["CP_CONTINUATION_MARKER"] = str(tmp_path / "continuation")
     Path(env["AZ_EXTENSION_REMOVED"]).write_text("yes", encoding="utf-8")
     _mock_host_wait(tmp_path)
-    result = _run(f"tier-b-up {RUN}", env)
+    result = _run(f"tier-b-up {RUN} --force", env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Warning" in result.stdout
-    assert Path(env["CP_CONTINUATION_MARKER"]).read_text(encoding="utf-8") == f"tier-b-up {RUN}\n"
+    assert "nightly stop" not in result.stdout
+    assert Path(env["CP_CONTINUATION_MARKER"]).read_text(encoding="utf-8") == f"tier-b-up {RUN} --force\n"
     assert not _has_mutation(_calls(env))
     assert not any(call[:3] == ["vm", "extension", "delete"] for call in _calls(env))
 
 
-def test_tier_b_up_force_allows_new_run_past_guard(tmp_path: Path) -> None:
-    env = _environment(tmp_path, tags={})
-    env["TEST_UTC_HOUR"] = "23"
-    result = _run(f"tier-b-up {RUN} --force", env)
-    assert result.returncode != 0
-    assert "Warning" in result.stdout
-    assert "bootstrap-test-subscription.sh" in result.stdout
-    assert not _has_mutation(_calls(env))
 
 
 def test_tier_b_up_does_not_continue_without_progress(tmp_path: Path) -> None:

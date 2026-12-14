@@ -235,9 +235,12 @@ if "get pods --all-namespaces" in " ".join(args) and os.environ.get(
 
 if "get services" in " ".join(args):
     emit({"items": ([{"metadata":{"name":"istio-ingressgateway"},
-                      "spec":{"type":"LoadBalancer"}}] if "istio-ingress" in args else [])})
+                      "spec":{"type":"LoadBalancer",
+                              "externalTrafficPolicy":"Local"}}]
+                    if "istio-ingress" in args else [])})
 elif "get service istio-ingressgateway" in " ".join(args):
-    emit({"spec":{"ports":[{"name":"https","port":8443}]},
+    emit({"spec":{"ports":[{"name":"https","port":8443}],
+                  "externalTrafficPolicy":"Local"},
           "status":{"loadBalancer":{"ingress":[
               {"ip":os.environ.get("INGRESS_ADDRESS", "10.10.0.20")}]}}})
 elif "get endpointslices.discovery.k8s.io" in " ".join(args):
@@ -672,7 +675,8 @@ def test_success_prints_content_free_step_table(
     commands = [json.loads(line) for line in Path(configured["AZ_LOG"]).read_text().splitlines()]
     assert "istio-ingress/istio-ingressgateway\t10.10.0.20\tyes\tyes\tyes\ttls-ok" in result.stdout
     assert (
-        "istio-ingress/istio-ingressgateway (pod network)\t10.10.0.20\tyes\tyes\tno\trefused"
+        "istio-ingress/istio-ingressgateway (pod network, informational; "
+        "externalTrafficPolicy=Local)\t10.10.0.20\tyes\tyes\tno\trefused"
         in result.stdout
     )
     assert any(
@@ -712,7 +716,6 @@ def test_ingress_failure_is_reported_before_flow(
     ("variable", "value", "expected"),
     [
         ("INGRESS_VM_RESULT", "timeout timeout", "\ttimeout\ttimeout"),
-        ("INGRESS_POD_RESULT", "yes tls-ok", "(pod network)\t10.10.0.20\tyes\tyes\tyes\ttls-ok"),
         ("INGRESS_RUN_FAILURE", "1", "Ingress run command: state=Failed code=1"),
     ],
 )

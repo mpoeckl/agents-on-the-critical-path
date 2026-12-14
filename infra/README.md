@@ -103,6 +103,29 @@ site, configures its SQL Server and succeeds when every Flux configuration is
 `/azure tier-b-site-down <run>` to remove only the nested site, or finish the
 run with `/azure tier-b-down <run>` to remove the site and host.
 
+For the recorded acceptance, Tier B run `r13b0a1` updated to release
+`7bcbe12-845` on 13 December 2026 using automatic site-up continuation.
+End-to-end run `te1b10a` passed all 27 Tier A checks on 14 December.
+M7-52 preserves the ingress client address with `externalTrafficPolicy: Local`;
+the pod-network probe is informational and the operator-node probe determines
+the ingress verdict. M7-53 makes the Gatekeeper denial observable: policy
+extension `1.21.0` admitted the probe without the temporary constraint and
+`K8sAzureV2ContainerAllowedImages` denied it with the constraint; the
+assignment was removed. The site stack omits the extension by default.
+On 14 December `Microsoft.AKSArc.AzureMonitor` delivered cluster writes to
+`ArcK8sAuditAdmin`; `ArcK8sAudit` and `ArcK8sControlPlane` were empty, the
+diagnostic setting category was `none`, and `AzureDiagnostics` was absent.
+
+For Tier B, the continuation dispatcher writes and dispatches eligible host
+and site markers at most four times. It resumes the run, skips completed stages
+and checks operation state and progress. It does not dispatch if another Azure
+operations run is active or the owner has already posted the same command.
+If dispatch is uncertain or blocked, it reports the reason and does not retry
+blindly.
+The nightly stop applies to regular VMs, not the Tier B host or nested Azure
+Local site. Every run still ends with
+`/azure tier-b-down`.
+
 See the [test environment](../docs/12-test-environment.md) and
 [deployment and operations](../docs/13-deployment-and-operations.md) guidance
 for the design and operating procedures. The [command table](../scripts/README.md)

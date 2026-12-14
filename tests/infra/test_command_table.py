@@ -11,6 +11,7 @@ README = ROOT / "scripts/README.md"
 DISPATCHER = ROOT / "scripts/azure-ops.sh"
 COMMAND_DIRECTORY = ROOT / "scripts/azure-ops.d"
 WORKFLOW = ROOT / ".github/workflows/azure-ops.yml"
+GETTING_STARTED = ROOT / "docs/16-getting-started.md"
 # Time the job needs besides the command: checkout, sign-in and posting the result.
 JOB_MARGIN_MINUTES = 10
 
@@ -71,6 +72,13 @@ def test_command_table_lists_builtin_help_commands() -> None:
     documented = {usage for usage, _ in command_rows()}
     for usage in re.findall(r"`(/azure [^`]+)`", builtin_help):
         assert usage in documented
+
+
+def test_getting_started_names_only_documented_operations() -> None:
+    documented = {command for _, command in command_rows()}
+    getting_started = GETTING_STARTED.read_text(encoding="utf-8")
+    names = set(re.findall(r"/azure ([a-z][a-z0-9-]*)", getting_started))
+    assert names <= documented
 
 
 def test_link_loss_command_table_records_azure_changes_and_deadline() -> None:
