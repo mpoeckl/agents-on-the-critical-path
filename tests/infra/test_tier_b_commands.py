@@ -1686,6 +1686,8 @@ def test_tier_b_down_keeps_parents_when_a_dependency_is_blocked(tmp_path: Path) 
     assert f"Blocking resource: {storage['type']} {storage['name']}" in result.stdout
     assert f"Blocking resource: {protected['type']} {protected['name']}" in result.stdout
     assert marker.read_text() == f"tier-b-down {RUN}\n"
+    assert "Continuation marker written; dispatch is subject to workflow checks." in result.stdout
+    assert "Continue with" not in result.stdout
     assert result.returncode != 0
 
 
@@ -1963,7 +1965,37 @@ def test_tier_b_down_continues_when_only_host_stack_remains_at_deadline(tmp_path
     assert result.returncode != 0
     assert "Remaining resource: Microsoft.Resources/deploymentStacks" in result.stdout
     assert marker.read_text() == f"tier-b-down {RUN}\n"
+    assert "Continuation marker written; dispatch is subject to workflow checks." in result.stdout
+    assert "Continue with" not in result.stdout
     assert "Tier B cleanup is incomplete." not in result.stdout
+
+
+def test_tier_b_down_prints_manual_continuation_without_marker(tmp_path: Path) -> None:
+    env = _environment(tmp_path, stack_state="Succeeded")
+    env.pop("CP_CONTINUATION_MARKER", None)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "source scripts/azure-ops.d/_tier_b.sh; "
+            'source <(sed -n \'/^TIER_B_ROLE_CLEANUP=false/,/^main "\\$@"/p\' "$1" | sed "$d"); '
+            'cp_stack_down() { SECONDS=$CP_DEADLINE; return 1; }; main "$2"',
+            "bash",
+            str(ROOT / "scripts/azure-ops.d/tier-b-down.sh"),
+            RUN,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert (
+        "Tier B cleanup reached its deadline. Automatic continuation is unavailable outside "
+        f"the Azure operations workflow. Continue with /azure tier-b-down {RUN}"
+    ) in result.stdout
+    assert "Continuation marker written" not in result.stdout
 
 
 def test_tier_b_down_reports_leftovers_and_is_idempotent(tmp_path: Path) -> None:
