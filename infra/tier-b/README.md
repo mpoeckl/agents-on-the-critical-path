@@ -64,10 +64,15 @@ uses fixed Azure Local resource names.
    the kind of caller, and the policy assignments that refer to storage or
    key-based access.
 3. `/azure tier-b-down <run>` removes the LocalBox resources, including the
-   logical networks, storage containers and gallery images on the `jumpstart`
-   custom location, the `localb<hex>` attestation provider and the run's
-   top-level Arc SQL Server instances. The `jumpstart` name in a resource's
-   extended location identifies it even after the custom location is deleted.
+   resources on the `jumpstart` custom location, the `localb<hex>` attestation
+   provider and the run's top-level Arc SQL Server instances. Provisioned
+   clusters, network interfaces and virtual machines are removed before gallery
+   images, storage containers and logical networks. The custom location,
+   resource bridge, Azure Local cluster and host stack remain while projected
+   resources block their removal. Storage containers and logical networks have
+   a 900-second default deletion wait, bounded by the command deadline.
+   The `jumpstart` name in a resource's extended location identifies it even
+   after the custom location is deleted.
    Arc SQL instances named `sql-t<run without r>` or `sql-tb<run without r>`,
    including names with an underscore suffix, are removed after the cluster
    and before the machines; their databases go with them. It then removes the
@@ -77,8 +82,15 @@ uses fixed Azure Local resource names.
    the LocalBox principals and disables the temporary password secret.
    Success follows the final state: no target and no host stack may remain,
    even if the first pass had failures. Otherwise every remaining target and
-   host stack is listed and cleanup fails. Role assignment removal or secret
-   disable failures still fail the command.
+   host stack is listed and cleanup fails. At a deadline with resources still
+   blocking removal, the workflow requests an automatic continuation subject to
+   its dispatch guards. If a resource remains, rerun `/azure tier-b-down <run>`.
+   For an orphan with no custom location or bridge, the command lists management
+   locks, tries the resource-specific Azure CLI delete and then an ordinary Azure
+   Resource Manager delete. It does not remove locks. If both deletes are refused,
+   remove the resource in the Azure portal and open a support request if the
+   provider refuses. Role assignment removal or secret disable failures still
+   fail the command.
    If the update of the secret is refused, it
    replaces the secret with a disabled random value. It lists role
    assignments without principal names, so it needs no directory access.
