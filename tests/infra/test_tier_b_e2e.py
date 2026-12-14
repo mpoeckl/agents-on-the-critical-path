@@ -676,8 +676,7 @@ def test_success_prints_content_free_step_table(
     assert "istio-ingress/istio-ingressgateway\t10.10.0.20\tyes\tyes\tyes\ttls-ok" in result.stdout
     assert (
         "istio-ingress/istio-ingressgateway (pod network, informational; "
-        "externalTrafficPolicy=Local)\t10.10.0.20\tyes\tyes\tno\trefused"
-        in result.stdout
+        "externalTrafficPolicy=Local)\t10.10.0.20\tyes\tyes\tno\trefused" in result.stdout
     )
     assert any(
         "delete" in command and "ingress-probe-" in " ".join(command) for command in commands

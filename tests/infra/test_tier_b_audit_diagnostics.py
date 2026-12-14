@@ -102,7 +102,12 @@ elif args[:4] == ["monitor", "diagnostic-settings", "list", "--resource"]:
     properties = {
             "workspaceId": os.environ["WORKSPACE_ID"],
             "logAnalyticsDestinationType": "Dedicated",
-            "logs": [{"categoryGroup": "kube-audit-admin", "enabled": True}] if os.environ.get("CATEGORY_GROUP") == "true" else [{"category": os.environ.get("SETTING_CATEGORY", "kube-audit-admin"), "enabled": True}],
+            "logs": (
+                [{"categoryGroup": "kube-audit-admin", "enabled": True}]
+                if os.environ.get("CATEGORY_GROUP") == "true"
+                else [{"category": os.environ.get("SETTING_CATEGORY", "kube-audit-admin"),
+                       "enabled": True}]
+            ),
         }
     if os.environ.get("MISSING_DESTINATION") == "true":
         properties.pop("logAnalyticsDestinationType")
@@ -133,7 +138,9 @@ elif args[:5] == ["monitor", "diagnostic-settings", "categories", "list", "--res
         {"category": os.environ.get("OFFERED_CATEGORY", "-"), "categoryType": "-"},
     ]
     if os.environ.get("OFFERED_CATEGORY_GROUP"):
-        categories.append({"categoryGroup": os.environ["OFFERED_CATEGORY_GROUP"], "categoryType": "Logs"})
+        categories.append({
+            "categoryGroup": os.environ["OFFERED_CATEGORY_GROUP"], "categoryType": "Logs",
+        })
     print(json.dumps({"value": categories}))
 elif args[:1] == ["rest"]:
     method = args[args.index("--method") + 1]
@@ -147,7 +154,11 @@ elif args[:1] == ["rest"]:
             "properties": {
                 "workspaceId": os.environ["WORKSPACE_ID"],
                 "logAnalyticsDestinationType": "AzureDiagnostics",
-                "logs": [{"categoryGroup": "kube-audit", "enabled": True}] if os.environ.get("CATEGORY_GROUP") == "true" else [{"category": "kube-audit", "enabled": True}],
+                "logs": (
+                    [{"categoryGroup": "kube-audit", "enabled": True}]
+                    if os.environ.get("CATEGORY_GROUP") == "true"
+                    else [{"category": "kube-audit", "enabled": True}]
+                ),
             },
         }]
         if os.environ.get("MISSING_DESTINATION") == "true":
