@@ -107,9 +107,9 @@ For the recorded acceptance, Tier B run `r13b0a1` updated to release `7bcbe12-84
 
 End-to-end run `te1b10a` passed all 27 Tier A checks on 14 December.
 
-M7-52 preserves the ingress client address with `externalTrafficPolicy: Local`; the pod-network probe is informational and the operator-node probe determines the ingress verdict.
+The ingress fix preserves the client address with `externalTrafficPolicy: Local`; the pod-network probe is informational and the operator-node probe determines the ingress verdict.
 
-M7-53 makes the Gatekeeper denial observable: policy extension `1.21.0` admitted the probe without the temporary constraint and `K8sAzureV2ContainerAllowedImages` denied it with the constraint; the assignment was removed. The site stack omits the extension by default.
+The policy probe fix makes the Gatekeeper denial observable: policy extension `1.21.0` admitted the probe without the temporary constraint and `K8sAzureV2ContainerAllowedImages` denied it with the constraint; the assignment was removed. The site stack omits the extension by default.
 
 Delivery of Kubernetes audit writes passed on 11 December: 39 records reached the case-sensitive table `ArcK8sAuditAdmin`. The 14 December workspace read observed records in `ArcK8sAuditAdmin` and found `ArcK8sAudit` and `ArcK8sControlPlane` empty. The absence of `AzureDiagnostics` from the workspace table check is valid. The parser report of category `none` or an `AzureDiagnostics` destination remains inconclusive until the setting is read again with the corrected parser. These workspace table results are separate from the setting parser and remain valid evidence.
 

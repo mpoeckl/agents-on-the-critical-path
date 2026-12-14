@@ -2226,10 +2226,12 @@ def test_invalid_version_json_reports_first_stdout_line_without_writes(
     env["INVALID_VERSION_RESPONSE"] = kind
     result = _run_version_check(env)
     assert result.returncode != 0
-    assert (
-        f"The response for {description} is not JSON; its first line starts with: not JSON"
-        in result.stdout.splitlines()
+    expected_error = (
+        f"The response for {description} is not plain JSON."
+        if kind == "kubernetes"
+        else f"The response for {description} is not JSON; its first line starts with: not JSON"
     )
+    assert expected_error in result.stdout.splitlines()
     assert "WARNING" not in result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert len(calls) == count
@@ -2715,7 +2717,7 @@ def test_sql_run_command_stops_failed_reads_and_prints_only_error_code(
     result = _run_sql_command(env, work)
     assert result.returncode != 0
     assert result.stdout.splitlines() == [
-        "Run command read error code: ResourceNotFound",
+        "Run command status is not available yet.",
         "SQL configuration run command: state=unavailable code=unknown",
         "SQL VM configuration did not succeed.",
     ]
@@ -2995,15 +2997,12 @@ def test_notice_before_json_is_normalised(tmp_path: Path) -> None:
     )
     result = _run_version_check(env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (
-        "The response for the Kubernetes versions offered by the custom location "
-        "was not plain JSON; its first line starts with: NOTICE: versions follow"
-    ) in result.stdout.splitlines()
+    assert "NOTICE: versions follow" not in result.stdout + result.stderr
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
     assert len(calls) == 3
 
 
-def test_python_literal_with_snake_case_keys_and_list_is_normalised(tmp_path: Path) -> None:
+def test_python_literal_is_not_accepted_as_kubernetes_json(tmp_path: Path) -> None:
     env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
     response = _kubernetes_versions({"1.33.5": True})
     literal = (
@@ -3016,8 +3015,7 @@ def test_python_literal_with_snake_case_keys_and_list_is_normalised(tmp_path: Pa
             "bash",
             "-c",
             "source scripts/azure-ops.d/_tier_b_site.sh; RG_SITE=rg-test; "
-            'tier_b_site_read_kubernetes_versions location; printf "VERSIONS:%s\\n" '
-            '"$TIER_B_SITE_KUBERNETES_VERSIONS"',
+            "tier_b_site_read_kubernetes_versions location",
         ],
         cwd=ROOT,
         env=env,
@@ -3025,38 +3023,20 @@ def test_python_literal_with_snake_case_keys_and_list_is_normalised(tmp_path: Pa
         text=True,
         check=False,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "was not plain JSON; its first line starts with:" in result.stdout
-    assert "VERSIONS:1.33.5\tready" in result.stdout.splitlines()
+    assert result.returncode != 0
+    assert "VERSIONS:" not in result.stdout
+    assert "is not plain JSON" in result.stdout
 
 
-def test_plain_version_lines_are_accepted_with_unknown_readiness(tmp_path: Path) -> None:
+def test_plain_version_lines_are_not_accepted_as_kubernetes_json(tmp_path: Path) -> None:
     env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
     env["KUBERNETES_RAW"] = "1.33.4\n1.33.5"
     result = _run_version_check(env)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert (
-        "The response for the Kubernetes versions offered by the custom location "
-        "is not JSON; its first line starts with: 1.33.4"
-    ) in result.stdout.splitlines()
+    assert result.returncode != 0
+    assert "not plain JSON" in result.stdout
+    assert "1.33.4" not in result.stdout
     calls = [json.loads(line) for line in Path(env["AZ_LOG"]).read_text().splitlines()]
-    assert len(calls) == 3
-    result = subprocess.run(
-        [
-            "bash",
-            "-c",
-            "source scripts/azure-ops.d/_tier_b_site.sh; RG_SITE=rg-test; "
-            'tier_b_site_read_kubernetes_versions location; printf "VERSIONS:%s\\n" '
-            '"$TIER_B_SITE_KUBERNETES_VERSIONS"',
-        ],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0
-    assert "VERSIONS:1.33.4\tunknown\n1.33.5\tunknown" in result.stdout
+    assert len(calls) == 1
 
 
 def test_first_line_sanitises_and_truncates() -> None:
