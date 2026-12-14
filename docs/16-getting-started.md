@@ -131,6 +131,19 @@ Every Tier A run ends with its removal. Remove in the reverse order of the deplo
 | 5 | `/azure status`, then `/azure sweep` | Lists leftovers, then removes stale or abandoned site runs |
 | 6 | `/azure soft-deleted` | Lists the soft-deleted Key Vaults, Azure AI services accounts and API Management services. `/azure soft-deleted purge` purges them only when the pipeline identity has the subscription-level rights; otherwise the owner purges them with the commands that the setup script lists |
 
+### Troubleshooting Tier B removal
+
+The removal deletes provisioned clusters, network interfaces and virtual machines
+before gallery images, storage containers and logical networks. It retains the
+custom location, resource bridge and Azure Local cluster while projected resources
+remain. Storage containers and logical networks have a 900-second default wait,
+bounded by the command deadline. A deadline requests an automatic continuation
+subject to the workflow guards. If a resource remains, rerun `/azure tier-b-down
+<run>`. Orphan removal lists management locks without removing them, then tries
+the resource-specific delete and an ordinary Azure Resource Manager delete. If
+both are refused, remove the resource in the Azure portal and open a support
+request if the provider refuses.
+
 To retire the setup, the owner runs `bash scripts/bootstrap-test-subscription.sh --subscription <subscription ID> --remove` to preview and the same command with `--yes` to remove the role assignments of the identity and the resource group. Without other resources in the group, `--force` is not needed. The script lists soft-deleted resources and their purge commands without purging them, and leaves the GitHub variables as they are. [Section 12.9](12-test-environment.md#moving-the-test-environment-to-another-subscription) describes the move to another subscription.
 
 ---
