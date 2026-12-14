@@ -132,7 +132,8 @@ elif args[:3] == ["vm", "run-command", "invoke"]:
     if mode == "build-read-fails":
         raise SystemExit(1)
     images = {"decision-service":"registry.azurecr.io/decision-service@sha256:" + "a"*64,
-        "tier-a-tests":"registry.azurecr.io/tier-a-tests@sha256:" + "b"*64}
+        "tier-a-tests":"registry.azurecr.io/tier-a-tests@sha256:" + "b"*64,
+        "connector-host":"registry.azurecr.io/connector-host@sha256:" + "c"*64}
     summary = json.dumps({"version":"abcdef0-1","images":images}, separators=(",",":"))
     message = "[stdout]\\\\n" + summary + "\\\\n\\\\n[stderr]\\\\n"
     print(json.dumps({"value":[{"code":"ProvisioningState/succeeded",
@@ -168,13 +169,23 @@ elif args[:2] == ["get", "k8sazurev2containerallowedimages.constraints.gatekeepe
     print(json.dumps({"items":[{"metadata":{"name":"azurepolicy-test",
         "annotations":{"azure-policy-assignment-id":identifier}}}]}))
 elif args[:1] == ["create"]:
-    Path(os.environ["POD"]).write_text(sys.stdin.read())
-    if os.environ["MODE"] == "admitted":
+    pod = json.loads(sys.stdin.read())
+    assigned = Path(os.environ["ASSIGNMENT"]).exists()
+    with Path(os.environ["POD"]).open("a") as log:
+        log.write(json.dumps({"pod":pod,"assigned":assigned,"args":args}) + "\\n")
+    mode = os.environ["MODE"]
+    if not assigned and mode not in ("baseline-kyverno", "baseline-no-webhook"):
         raise SystemExit(0)
-    webhook = ("validate.kyverno.svc" if os.environ["MODE"] == "kyverno"
-        else "validation.gatekeeper.sh")
+    if not assigned and mode == "baseline-no-webhook":
+        print(os.environ["CANARY"], file=sys.stderr)
+        raise SystemExit(1)
+    if assigned and mode == "admitted":
+        raise SystemExit(0)
+    webhook = ("vpol.validate.kyverno.svc-fail" if mode in ("kyverno", "baseline-kyverno")
+        else "other.example.com" if mode == "other-webhook" else "validation.gatekeeper.sh")
+    constraint = "other-constraint" if mode == "wrong-constraint" else "azurepolicy-test"
     print('Error from server: admission webhook "' + webhook +
-        '" denied the request: [azurepolicy-test] ' + os.environ["CANARY"], file=sys.stderr)
+        '" denied the request: [' + constraint + '] ' + os.environ["CANARY"], file=sys.stderr)
     raise SystemExit(1)
 else:
     raise SystemExit(90)
@@ -205,6 +216,19 @@ else:
         ("success", 0, "validation.gatekeeper.sh"),
         ("extension-fails", 1, "policy-extension removed"),
         ("kyverno", 1, "Kyverno denied the probe"),
+        ("other-webhook", 1, "Webhook: other.example.com"),
+        ("wrong-constraint", 1, "Gatekeeper denial by the assigned constraint was not observed."),
+        (
+            "baseline-kyverno",
+            1,
+            "The probe is refused before the policy assignment; "
+            "webhook: vpol.validate.kyverno.svc-fail.",
+        ),
+        (
+            "baseline-no-webhook",
+            1,
+            "The probe is refused before the policy assignment; webhook: Unknown.",
+        ),
         ("assignment-refused", 1, "AuthorizationFailed"),
         ("assignment-refused-json", 1, "PolicyDefinitionNotFound"),
         ("definition-not-found", 1, "The built-in policy definition could not be found."),
@@ -247,7 +271,13 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
     assert not any(call[:2] == ["policy", "assignment"] for call in calls)
     puts = [call for call in calls if call[:3] == ["rest", "--method", "put"]]
     deletes = [call for call in calls if call[:3] == ["rest", "--method", "delete"]]
-    if mode not in ("extension-fails", "build-read-fails", "definition-not-found"):
+    if mode not in (
+        "extension-fails",
+        "build-read-fails",
+        "definition-not-found",
+        "baseline-kyverno",
+        "baseline-no-webhook",
+    ):
         assert len(puts) == len(deletes) == 1
         assert puts[0][puts[0].index("--url") + 1] == deletes[0][deletes[0].index("--url") + 1]
         body = json.loads(Path(env["ASSIGNMENT_BODY"]).read_text())
@@ -260,9 +290,10 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
         assert parameters["effect"]["value"] == "deny"
         assert parameters["namespaces"]["value"] == ["tier-a-tests"]
         allowed = parameters["allowedContainerImagesRegex"]["value"]
-        assert re.fullmatch(allowed, "registry.azurecr.io/tier-a-tests@sha256:" + "b" * 64)
-        assert not re.fullmatch(allowed, "registry.azurecr.io/decision-service@sha256:" + "a" * 64)
-        assert not re.fullmatch(allowed, "registryXazurecrXio/tier-a-tests@sha256:" + "b" * 64)
+        assert not re.fullmatch(allowed, "registry.azurecr.io/tier-a-tests@sha256:" + "b" * 64)
+        assert re.fullmatch(allowed, "registry.azurecr.io/decision-service@sha256:" + "a" * 64)
+        assert re.fullmatch(allowed, "registry.azurecr.io/connector-host@sha256:" + "c" * 64)
+        assert not re.fullmatch(allowed, "registryXazurecrXio/decision-service@sha256:" + "a" * 64)
         if mode in ("assignment-refused", "assignment-refused-json"):
             assert "| assignment removed | Yes |" in result.stdout
         if mode == "delete-fails":
@@ -274,6 +305,23 @@ def test_policy_check_cleans_up_and_reports_only_safe_fields(
     elif mode == "definition-not-found":
         assert not puts and not deletes
         assert "| No | Unknown | Unknown |" in result.stdout
+    elif mode in ("baseline-kyverno", "baseline-no-webhook"):
+        assert not puts and not deletes
+        assert "| probe admitted without constraint | No |" in result.stdout
+        assert "| probe denied by Gatekeeper | Not run |" in result.stdout
+        assert "| assignment removed | Not run |" in result.stdout
+    if Path(env["POD"]).exists():
+        probes = [json.loads(line) for line in Path(env["POD"]).read_text().splitlines()]
+        assert probes[0]["assigned"] is False
+        assert probes[0]["args"] == ["create", "--dry-run=server", "-f", "-"]
+        assert probes[0]["pod"]["spec"]["containers"][0]["image"] == (
+            "registry.azurecr.io/tier-a-tests@sha256:" + "b" * 64
+        )
+        if len(probes) == 2:
+            assert probes[1] == probes[0] | {"assigned": True}
+            assert "| probe admitted without constraint | Yes |" in result.stdout
+    else:
+        assert "| probe admitted without constraint | Not run |" in result.stdout
     if mode in ("build-stopped", "build-read-fails"):
         start = next(i for i, call in enumerate(calls) if call[:2] == ["vm", "start"])
         read = next(

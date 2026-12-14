@@ -17,6 +17,7 @@ POLICY_VERSION="Unknown"
 POLICY_STATE="Unknown"
 POLICY_PODS="Not run"
 POLICY_CONSTRAINT="Not run"
+POLICY_PROBE_BASELINE="Not run"
 POLICY_PROBE="Not run"
 POLICY_KIND="K8sAzureV2ContainerAllowedImages"
 POLICY_CONSTRAINT_NAME=""
@@ -30,6 +31,10 @@ policy_error_code() {
     error="$(grep -oE '\([A-Za-z][A-Za-z0-9_.-]{0,79}\)' "$1" | head -n 1 | tr -d '()' || true)"
   fi
   printf '%s' "${error:-Unknown}"
+}
+
+policy_probe_webhook() {
+  sed -nE 's/.*admission webhook "([a-z0-9.-]+)" denied the request.*/\1/p' "$1" | head -n 1
 }
 
 policy_extension_show() {
@@ -131,7 +136,8 @@ policy_on_exit() {
   [ -z "$TIER_B_SITE_TEMP_DIR" ] || rm -rf -- "$TIER_B_SITE_TEMP_DIR"
   printf '%s\t%s\n' "offered versions" "$POLICY_OFFERED" "installed version" "$POLICY_VERSION" \
     "extension state" "$POLICY_STATE" "pods ready" "$POLICY_PODS" \
-    "constraint present" "$POLICY_CONSTRAINT" "probe denied by Gatekeeper" "$POLICY_PROBE" \
+    "constraint present" "$POLICY_CONSTRAINT" "probe admitted without constraint" "$POLICY_PROBE_BASELINE" \
+    "probe denied by Gatekeeper" "$POLICY_PROBE" \
     "assignment removed" "$POLICY_ASSIGNMENT_REMOVED" | cp_table "Check" "Result"
   exit "$status"
 }
@@ -232,7 +238,7 @@ main() {
     echo "The release image summary is invalid."
     return 1
   }
-  image="$(jq -er '.images["decision-service"] | strings | select(test("^[a-z0-9-]+\\.azurecr\\.io/decision-service@sha256:[0-9a-f]{64}$"))' <<<"$images")" || return 1
+  image="$(jq -er '.images["tier-a-tests"] | strings | select(test("^[a-z0-9-]+\\.azurecr\\.io/tier-a-tests@sha256:[0-9a-f]{64}$"))' <<<"$images")" || return 1
   regex="$(jq -er --arg probe "$image" '[.images | to_entries[] | .value | select(. != $probe)
     | select(test("^[a-z0-9-]+\\.azurecr\\.io/[a-z0-9-]+@sha256:[0-9a-f]{64}$"))
     | split(".") | join("\\.") ] | unique | select(length > 0) | "^(" + join("|") + ")$"' <<<"$images")" || return 1
@@ -250,6 +256,20 @@ main() {
     echo "The built-in policy definition could not be found."
     return 1
   fi
+  probe="$(jq -cn --arg image "$image" '{apiVersion:"v1",kind:"Pod",metadata:{name:"policy-admission-probe",namespace:"tier-a-tests"},
+    spec:{automountServiceAccountToken:false,restartPolicy:"Never",
+      securityContext:{runAsNonRoot:true,runAsUser:10001,seccompProfile:{type:"RuntimeDefault"}},
+      containers:[{name:"probe",image:$image,resources:{requests:{cpu:"10m",memory:"16Mi"},limits:{cpu:"100m",memory:"64Mi"}},
+        securityContext:{allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]},
+          readOnlyRootFilesystem:true,runAsNonRoot:true,runAsUser:10001}}]}}')"
+  if ! printf '%s' "$probe" | KUBECONFIG="$TIER_B_SITE_TEMP_DIR/kubeconfig" kubectl create \
+    --dry-run=server -f - >"$TIER_B_SITE_TEMP_DIR/probe.out" 2>&1; then
+    POLICY_PROBE_BASELINE=No
+    webhook="$(policy_probe_webhook "$TIER_B_SITE_TEMP_DIR/probe.out")"
+    printf 'The probe is refused before the policy assignment; webhook: %s.\n' "${webhook:-Unknown}"
+    return 1
+  fi
+  POLICY_PROBE_BASELINE=Yes
   POLICY_ASSIGNMENT="cp-policy-${CP_RUN_ID}-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   POLICY_ASSIGNMENT_URL="https://management.azure.com${POLICY_SCOPE}/providers/Microsoft.Authorization/policyAssignments/${POLICY_ASSIGNMENT}?api-version=2023-04-01"
   (umask 077; jq -cn --arg definition "$POLICY_DEFINITION" --argjson parameters "$parameters" \
@@ -265,19 +285,13 @@ main() {
   fi
   cp_wait "policy constraint" 1800 policy_constraint_ready || return 1
   POLICY_CONSTRAINT=Yes
-  probe="$(jq -cn --arg image "$image" '{apiVersion:"v1",kind:"Pod",metadata:{name:"policy-admission-probe",namespace:"tier-a-tests"},
-    spec:{automountServiceAccountToken:false,restartPolicy:"Never",
-      securityContext:{runAsNonRoot:true,runAsUser:10001,seccompProfile:{type:"RuntimeDefault"}},
-      containers:[{name:"probe",image:$image,resources:{requests:{cpu:"10m",memory:"16Mi"},limits:{cpu:"100m",memory:"64Mi"}},
-        securityContext:{allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]},
-          readOnlyRootFilesystem:true,runAsNonRoot:true,runAsUser:10001}}]}}')"
   if printf '%s' "$probe" | KUBECONFIG="$TIER_B_SITE_TEMP_DIR/kubeconfig" kubectl create \
     --dry-run=server -f - >"$TIER_B_SITE_TEMP_DIR/probe.out" 2>&1; then
     echo "Webhook: none; constraint kind: none; admitted"
     POLICY_PROBE=No
     return 1
   fi
-  webhook="$(sed -nE 's/.*admission webhook "([a-z0-9.-]+)" denied the request.*/\1/p' "$TIER_B_SITE_TEMP_DIR/probe.out" | head -n 1)"
+  webhook="$(policy_probe_webhook "$TIER_B_SITE_TEMP_DIR/probe.out")"
   if [ "$webhook" = validation.gatekeeper.sh ] &&
     grep -Fq "[$POLICY_CONSTRAINT_NAME]" "$TIER_B_SITE_TEMP_DIR/probe.out"; then
     printf 'Webhook: %s; constraint kind: %s; denied\n' "$webhook" "$POLICY_KIND"
@@ -288,6 +302,7 @@ main() {
     printf 'Webhook: %s; constraint kind: none; denied\n' "$webhook"
     echo "Kyverno denied the probe; Gatekeeper denial not observed."
   else
+    printf 'Webhook: %s; constraint kind: none; denied\n' "${webhook:-Unknown}"
     echo "Gatekeeper denial by the assigned constraint was not observed."
   fi
   POLICY_PROBE=No
