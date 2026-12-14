@@ -107,7 +107,7 @@ def test_delete_is_not_replayed_and_masks_service_message(
 ) -> None:
     result, count = run(
         azure,
-        'tier_b_delete_resource type name "/id" 5',
+        'TIER_B_DELETE_ERROR_DETAIL=true tier_b_delete_resource type name "/id" 5',
         [
             {
                 "status": 1,

@@ -32,7 +32,7 @@ tier_b_resource_absent_id() {
 }
 
 tier_b_delete_resource() {
-  local type="$1" name="$2" id="$3" wait_for="$4" not_found="${5:-false}" response status code message
+  local type="$1" name="$2" id="$3" wait_for="$4" not_found="${5:-false}" response status code message=""
   if [ "$#" -ge 5 ]; then shift 5; else set --; fi
   if [ "$#" -eq 0 ]; then
     set -- resource delete --ids "$id"
@@ -54,7 +54,8 @@ tier_b_delete_resource() {
   if [ "$not_found" = true ] && cp_is_not_found "$response"; then
     return 0
   fi
-  message="$(printf '%s\n' "$response" | cp_sanitise | python3 -c '
+  if [ "${TIER_B_DELETE_ERROR_DETAIL:-false}" = true ]; then
+    message="$(printf '%s\n' "$response" | cp_sanitise | python3 -c '
 import re, sys
 text = " ".join(sys.stdin.read().split())
 text = re.sub(r"^ERROR:\s*\([^)]*\)\s*", "", text, flags=re.I)
@@ -62,6 +63,7 @@ text = re.sub(r"(?i)\b(bearer\s+|(?:password|secret|token|key|sig|authorization)
 text = re.sub(r"https?://\S+|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|[A-Za-z0-9_+/=-]{40,}", "<redacted>", text)
 print(text[:300])
 ')"
+  fi
   if [ -n "$code" ]; then
     printf 'Could not remove resource: %s %s [%s]%s%s\n' "$type" "$name" "$code" "${message:+ }" "$message"
   else

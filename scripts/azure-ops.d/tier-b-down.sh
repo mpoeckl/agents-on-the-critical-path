@@ -183,6 +183,8 @@ main() {
   if jq -e --arg name "$site_stack" 'any(.[]; .name == $name)' <<<"$stacks" >/dev/null; then
     bash "$(dirname "${BASH_SOURCE[0]}")/tier-b-site-down.sh" "$run" || return 1
   fi
+  TIER_B_DELETE_ERROR_DETAIL=true
+  export TIER_B_DELETE_ERROR_DETAIL
   tier_b_read_localbox_principals || return 1
   stack_state="$(cp_stack_state "$TIER_B_STACK" "$RG_SITE")" || return 1
   if [ "$stack_state" != not-found ]; then
