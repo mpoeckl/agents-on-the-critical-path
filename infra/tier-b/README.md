@@ -264,6 +264,15 @@ policies of the platform source still verify image signatures and the registry
 of every unit image. `/azure tier-b-site-diagnostics <run>` lists the extension
 versions that Azure offers for the cluster.
 
+`/azure tier-b-policy-check <run>` uses the digest-pinned `tier-a-tests`
+release image for its probe in `tier-a-tests`. Before creating the temporary
+assignment, it checks that the same pod is admitted by a server-side dry run.
+The result table reports `probe admitted without constraint` as Yes, No or
+Not run. The assignment allows the other release images and excludes the probe
+image; the check then requires a denial by its Gatekeeper constraint and removes
+the assignment on exit. Do not run this check while a Tier A test job runs in
+`tier-a-tests`, because the temporary assignment denies that job's image.
+
 `/azure tier-b-k8s-upgrade <run> [<version>]` upgrades the control plane and
 node pools to an offered Kubernetes version, then reports their versions, Arc
 connection and Flux compliance. A node pool without its own reported version
