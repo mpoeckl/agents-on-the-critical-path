@@ -24,16 +24,6 @@ TIER_B_SITE_WAIT_ELAPSED=""
 TIER_B_SITE_STACK_APPLIED=false
 TIER_B_SITE_STACK_DETAILS=""
 
-tier_b_site_nightly_warning() {
-  local utc seconds_today
-  utc="$(date -u +%H%M%S)" || return 1
-  [[ "$utc" =~ ^[0-9]{6}$ ]] || return 1
-  seconds_today=$((10#${utc:0:2} * 3600 + 10#${utc:2:2} * 60 + 10#${utc:4:2}))
-  if (( seconds_today + 110 * 60 >= 86400 )); then
-    echo "Warning: the site deployment may cross the 00:00 UTC nightly stop."
-  fi
-}
-
 tier_b_site_stack_name() {
   printf 'cp-tierb-site-%s\n' "$1"
 }
@@ -149,28 +139,74 @@ sys.exit(1)
 '
 }
 
+tier_b_site_json_only() {
+  python3 -c '
+import json
+import sys
+
+lines = sys.stdin.read().splitlines()
+for start, line in enumerate(lines):
+    if not line.lstrip().startswith(("{", "[")):
+        continue
+    try:
+        value = json.loads("\n".join(lines[start:]))
+    except (ValueError, TypeError, RecursionError):
+        continue
+    if isinstance(value, (dict, list)):
+        json.dump(value, sys.stdout)
+        sys.exit(0)
+sys.exit(1)
+'
+}
+
 # Runs a read-only Azure CLI command with standard error kept apart. Returns 0 with the JSON
 # document in TIER_B_SITE_JSON, 2 with the raw output in TIER_B_SITE_TEXT when the output holds
 # no JSON document, and 1 when the command fails, printing the first line of standard error,
 # which TIER_B_SITE_ERROR keeps.
 tier_b_site_json_read() {
-  local description="$1" error_file response normalised status=0
+  local strict_json=false quiet_unavailable=false
+  local description error_file response normalised status=0
+  while [[ "${1:-}" == --strict-json || "${1:-}" == --quiet-unavailable ]]; do
+    case "$1" in
+      --strict-json) strict_json=true ;;
+      --quiet-unavailable) quiet_unavailable=true ;;
+    esac
+    shift
+  done
+  description="$1"
   shift
   TIER_B_SITE_JSON=""
   TIER_B_SITE_TEXT=""
   TIER_B_SITE_ERROR=""
+  TIER_B_SITE_LISTING_UNAVAILABLE=false
   error_file="$(mktemp)"
   response="$("$@" 2>"$error_file")" || status=$?
   if (( status != 0 )); then
+    if [ "$quiet_unavailable" = true ] && [ -s "$error_file" ]; then
+      TIER_B_SITE_ERROR="$(head -n 1 "$error_file" | cut -c1-300)"
+      if tier_b_site_listing_unavailable "$(<"$error_file")"; then
+        TIER_B_SITE_LISTING_UNAVAILABLE=true
+        rm -f -- "$error_file"
+        return 1
+      fi
+    fi
     printf 'Could not read %s.\n' "$description"
     if [ -s "$error_file" ]; then
-      TIER_B_SITE_ERROR="$(head -n 1 "$error_file" | cut -c1-300)"
+      TIER_B_SITE_ERROR="${TIER_B_SITE_ERROR:-$(head -n 1 "$error_file" | cut -c1-300)}"
       printf 'Azure CLI: %s\n' "$TIER_B_SITE_ERROR"
     fi
     rm -f -- "$error_file"
     return 1
   fi
   rm -f -- "$error_file"
+  if [ "$strict_json" = true ]; then
+    if normalised="$(tier_b_site_json_only <<<"$response")"; then
+      TIER_B_SITE_JSON="$normalised"
+      return 0
+    fi
+    printf 'The response for %s is not plain JSON.\n' "$description"
+    return 1
+  fi
   if normalised="$(tier_b_site_normalise_json <<<"$response")"; then
     if ! jq -e . >/dev/null 2>&1 <<<"$response"; then
       printf 'The response for %s was not plain JSON; its first line starts with: %s\n' \
@@ -227,7 +263,9 @@ tier_b_site_kubernetes_version_state() {
 tier_b_site_read_kubernetes_versions() {
   local custom_location="$1" status=0
   TIER_B_SITE_KUBERNETES_VERSIONS=""
-  tier_b_site_json_read "the Kubernetes versions offered by the custom location" \
+  AZURE_CORE_COLLECT_TELEMETRY=no AZURE_CORE_SURVEY_MESSAGE=no \
+    tier_b_site_json_read --strict-json \
+    "the Kubernetes versions offered by the custom location" \
     az aksarc get-versions --custom-location "$custom_location" \
     --resource-group "$RG_SITE" -o json --only-show-errors || status=$?
   case "$status" in
@@ -267,7 +305,42 @@ tier_b_site_require_version() {
 # True when the last failed read was refused because the listing itself is not offered for
 # the region or API version, rather than because of the caller or the request.
 tier_b_site_listing_unavailable() {
-  [[ "${TIER_B_SITE_ERROR:-}" =~ (InvalidResourceType|NoRegisteredProviderFound|InvalidApiVersionParameter) ]]
+  if [ "$#" -eq 0 ]; then
+    [ "${TIER_B_SITE_LISTING_UNAVAILABLE:-false}" = true ]
+    return
+  fi
+  local error="${1:-${TIER_B_SITE_ERROR:-}}" line rest matched candidate code=""
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*ERROR:[[:space:]]*\(([A-Za-z][A-Za-z0-9_.-]{0,63})\) ]]; then
+      candidate="${BASH_REMATCH[1]}"
+      case "$candidate" in
+        InvalidResourceType|NoRegisteredProviderFound|InvalidApiVersionParameter) ;;
+        *) return 1 ;;
+      esac
+      if [ -n "$code" ] && [ "$code" != "$candidate" ]; then
+        return 1
+      fi
+      code="$candidate"
+    fi
+    rest="$line"
+    while [[ "$rest" =~ \"code\"[[:space:]]*:[[:space:]]*\"([A-Za-z][A-Za-z0-9_.-]{0,63})\" ]]; do
+      candidate="${BASH_REMATCH[1]}"
+      case "$candidate" in
+        InvalidResourceType|NoRegisteredProviderFound|InvalidApiVersionParameter) ;;
+        *) return 1 ;;
+      esac
+      if [ -n "$code" ] && [ "$code" != "$candidate" ]; then
+        return 1
+      fi
+      code="$candidate"
+      matched="${BASH_REMATCH[0]}"
+      rest="${rest#*"$matched"}"
+    done
+  done <<<"$error"
+  case "$code" in
+    InvalidResourceType|NoRegisteredProviderFound|InvalidApiVersionParameter) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # Checks a pinned extension version against the published versions. When the listing is not
@@ -275,7 +348,7 @@ tier_b_site_listing_unavailable() {
 tier_b_site_require_listed_version() {
   local component="$1" expected="$2" description="$3" status=0
   shift 3
-  tier_b_site_json_read "$description" "$@" || status=$?
+  tier_b_site_json_read --quiet-unavailable "$description" "$@" || status=$?
   if (( status == 0 )); then
     tier_b_site_require_version "$component" "$expected" "$TIER_B_SITE_JSON"
     return
@@ -906,7 +979,8 @@ tier_b_site_stack_finished() {
 tier_b_site_stack_wait_state() {
   local state error_file error
   error_file="$(mktemp)" || return 1
-  if state="$(az stack group show --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
+  if state="$(CP_AZ_EXPECT_NOT_FOUND=true az stack group show \
+    --name "$TIER_B_SITE_STACK" --resource-group "$RG_SITE" \
     --query provisioningState -o tsv --only-show-errors 2>"$error_file")"; then
     rm -f -- "$error_file"
   else
@@ -1351,9 +1425,11 @@ tier_b_site_run_sql_command() {
     while (( SECONDS < deadline )); do
       # The Hybrid Compute API returns the instance view without an expand parameter; the
       # request without it is the fallback if the service rejects the parameter.
-      if ! CP_AZ_RETRY_NOT_FOUND=true az rest --method get --url "${url}&\$expand=instanceView" \
+      if ! CP_AZ_EXPECT_NOT_FOUND=true CP_AZ_RETRY_NOT_FOUND=true \
+        az rest --method get --url "${url}&\$expand=instanceView" \
         --only-show-errors --output json >"$output" 2>/dev/null &&
-        ! CP_AZ_RETRY_NOT_FOUND=true az rest --method get --url "$url" \
+        ! CP_AZ_EXPECT_NOT_FOUND=true CP_AZ_RETRY_NOT_FOUND=true az rest \
+          --method get --url "$url" \
           --only-show-errors --output json >"$output" 2>"$work/run-command-error.log"; then
         # A run command can be unreadable for a short time after the create request, so a
         # read fails the step only after the read window without a successful read.
@@ -1362,10 +1438,14 @@ tier_b_site_run_sql_command() {
           state=unavailable
           code=unknown
           # Only the error code is printed; the message can repeat request values.
-          line="$(grep -oE '"code": ?"[A-Za-z0-9.]{1,64}"' "$work/run-command-error.log" \
-            2>/dev/null | head -n 1 | sed -E 's/.*"([A-Za-z0-9.]+)"$/\1/' || true)"
-          [ "$mode" = ingress ] || [ -z "$line" ] ||
+          line="$(grep -oE 'ResourceNotFound|(ERROR|INFO): \([A-Za-z0-9_.-]{1,64}\)|"code": ?"[A-Za-z0-9_.-]{1,64}"' \
+            "$work/run-command-error.log" 2>/dev/null | head -n 1 |
+            sed -E 's/(ERROR|INFO): \(([A-Za-z0-9_.-]+)\)/\2/; s/.*"([A-Za-z0-9_.-]+)"$/\1/' || true)"
+          if [ "$mode" != ingress ] && [ "$line" = ResourceNotFound ]; then
+            echo "Run command status is not available yet."
+          elif [ "$mode" != ingress ] && [ -n "$line" ]; then
             printf 'Run command read error code: %s\n' "$line"
+          fi
           break
         fi
         sleep "${CP_WAIT_INTERVAL:-5}"
@@ -1602,9 +1682,15 @@ tier_b_site_continue() {
   if [ -n "$TIER_B_SITE_ROWS" ]; then
     printf '%s\n' "$TIER_B_SITE_ROWS" | cp_table "Step" "State" "Duration"
   fi
-  printf 'Continue with /azure tier-b-site-up %s %s\n' "$1" "$2"
   if [ -n "${CP_CONTINUATION_MARKER:-}" ] && [ "$TIER_B_SITE_MARKER_ELIGIBLE" = true ]; then
-    printf 'tier-b-site-up %s %s\n' "$1" "$2" >"$CP_CONTINUATION_MARKER"
+    printf 'tier-b-site-up %s %s\n' "$1" "$2" >"$CP_CONTINUATION_MARKER" || return 1
+  else
+    if [ -z "${CP_CONTINUATION_MARKER:-}" ]; then
+      echo "Automatic continuation is unavailable outside the Azure operations workflow."
+    else
+      echo "Automatic continuation is not eligible for this deadline."
+    fi
+    printf 'Continue with /azure tier-b-site-up %s %s\n' "$1" "$2"
   fi
   TIER_B_SITE_MARKER_ELIGIBLE=false
   # shellcheck disable=SC2034
@@ -1614,7 +1700,9 @@ tier_b_site_continue() {
 tier_b_site_sql_extension_state() {
   local state error_file error
   error_file="$(mktemp)" || return 1
-  if state="$(az connectedmachine extension show --machine-name "$TIER_B_SITE_SQL_VM_NAME" \
+  if state="$(CP_AZ_EXPECT_NOT_FOUND=true \
+    az connectedmachine extension show \
+    --machine-name "$TIER_B_SITE_SQL_VM_NAME" \
     --name WindowsAgent.SqlServer --resource-group "$RG_SITE" \
     --query provisioningState -o tsv --only-show-errors 2>"$error_file")"; then
     rm -f -- "$error_file"
@@ -1634,13 +1722,17 @@ tier_b_site_sql_extension_state() {
 }
 
 tier_b_site_wait_sql_extension() {
-  local state stop=$((SECONDS + 1200)) remaining delay
+  local state previous="" started="$SECONDS" elapsed stop=$((SECONDS + 1200)) remaining delay
   while true; do
     state="$(tier_b_site_sql_extension_state)" || return 1
+    if [ "$state" != "$previous" ]; then
+      elapsed=$((SECONDS - started))
+      printf 'SQL Server extension provisioning state: %s (elapsed %ss)\n' "$state" "$elapsed"
+      previous="$state"
+    fi
     case "$state" in
       not-found|Succeeded|Failed|Canceled) return 0 ;;
     esac
-    printf 'SQL Server extension provisioning state: %s\n' "$state"
     remaining="$(cp_remaining)"
     (( remaining > 1 && SECONDS < stop )) || return 0
     delay=$((stop - SECONDS))

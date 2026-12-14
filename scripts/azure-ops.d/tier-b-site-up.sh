@@ -194,7 +194,6 @@ main() {
   }
   cp_init || return 1
   cp_deadline 110 || return 1
-  tier_b_site_nightly_warning || return 1
   tier_b_site_install_extensions || return 1
   CP_RUN_ID="$1"
   CP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -280,6 +279,9 @@ main() {
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   TIER_B_SITE_FAILED_STEP="read the site stack state"
   site_state="$(cp_stack_state "$TIER_B_SITE_STACK" "$RG_SITE")" || return 1
+  if [ "$site_state" = not-found ]; then
+    echo "Tier B site stack was not found; preparing a new deployment."
+  fi
   if ! tier_b_site_stack_state_final "$site_state"; then
     TIER_B_SITE_FAILED_STEP="resume site stack deployment"
     tier_b_site_wait_stack "$2" || return 1

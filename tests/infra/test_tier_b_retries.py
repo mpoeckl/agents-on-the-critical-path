@@ -163,6 +163,68 @@ def test_not_found_is_only_retried_for_explicit_post_create_reads(
     assert result.stderr == "ERROR: (ResourceNotFound) attempt 1\n"
 
 
+def test_expected_not_found_exhaustion_keeps_code_without_final_error(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    result, count = run(
+        azure,
+        [{"status": 3, "err": "ERROR: (ResourceNotFound) private response"}],
+        "CP_AZ_EXPECT_NOT_FOUND=true CP_AZ_RETRY_NOT_FOUND=true az resource show",
+    )
+    assert result.returncode == 3
+    assert count == 4
+    assert result.stderr == (
+        "INFO: (ResourceNotFound) attempt 1\n"
+        "INFO: (ResourceNotFound) attempt 2\n"
+        "INFO: (ResourceNotFound) attempt 3\n"
+        "ResourceNotFound\n"
+    )
+
+
+def test_expected_not_found_retry_notice_is_informational(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    result, count = run(
+        azure,
+        [
+            {"status": 3, "err": "ERROR: (ResourceNotFound) private response"},
+            {"out": "{}\n"},
+        ],
+        "CP_AZ_EXPECT_NOT_FOUND=true CP_AZ_RETRY_NOT_FOUND=true az resource show",
+    )
+    assert result.returncode == 0
+    assert count == 2
+    assert result.stderr == "INFO: (ResourceNotFound) attempt 1\n"
+
+
+def test_retry_not_found_alone_keeps_existing_final_error(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    result, count = run(
+        azure,
+        [{"status": 3, "err": "ERROR: (ResourceNotFound) private response"}],
+        "CP_AZ_RETRY_NOT_FOUND=true az resource show",
+    )
+    assert result.returncode == 3
+    assert count == 4
+    assert result.stderr == "".join(
+        f"ERROR: (ResourceNotFound) attempt {attempt}\n" for attempt in range(1, 5)
+    )
+
+
+def test_expected_not_found_mode_preserves_unexpected_failures(
+    azure: tuple[dict[str, str], Path],
+) -> None:
+    result, count = run(
+        azure,
+        [{"status": 3, "err": "ERROR: (AuthorizationFailed) private response"}],
+        "CP_AZ_EXPECT_NOT_FOUND=true az resource show",
+    )
+    assert result.returncode == 3
+    assert count == 1
+    assert result.stderr == "ERROR: (AuthorizationFailed) attempt 1\n"
+
+
 @pytest.mark.parametrize("error", NOT_FOUND_ERRORS.values(), ids=NOT_FOUND_ERRORS)
 @pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize(

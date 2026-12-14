@@ -32,6 +32,14 @@ def _environment(
     *,
     refuse_instance_settings: bool = False,
     invalid_customer_id: bool = False,
+    flat_cli: bool = False,
+    mixed_cli: bool = False,
+    category_group: bool = False,
+    missing_destination: bool = False,
+    no_logs: bool = False,
+    missing_logs: bool = False,
+    enabled_missing_category: bool = False,
+    disabled_logs: bool = False,
     audit_table: str = "ArcK8sAuditAdmin",
     control_table: str = "ArcK8sControlPlane",
     diagnostics_table: str = "AzureDiagnostics",
@@ -91,22 +99,49 @@ elif args[:2] == ["k8s-extension", "show"]:
             "statuses": [{"code": "Installed"}],
         })))
 elif args[:4] == ["monitor", "diagnostic-settings", "list", "--resource"]:
-    settings = [{
-        "name": os.environ.get("SETTING_NAME", "kubernetes-audit"),
-        "properties": {
+    properties = {
             "workspaceId": os.environ["WORKSPACE_ID"],
             "logAnalyticsDestinationType": "Dedicated",
-            "logs": [{"category": os.environ.get("SETTING_CATEGORY", "kube-audit-admin"),
-                      "enabled": True}],
-        },
-    }]
+            "logs": (
+                [{"categoryGroup": "kube-audit-admin", "enabled": True}]
+                if os.environ.get("CATEGORY_GROUP") == "true"
+                else [{"category": os.environ.get("SETTING_CATEGORY", "kube-audit-admin"),
+                       "enabled": True}]
+            ),
+        }
+    if os.environ.get("MISSING_DESTINATION") == "true":
+        properties.pop("logAnalyticsDestinationType")
+    if os.environ.get("NO_LOGS") == "true":
+        properties["logs"] = []
+    if os.environ.get("MISSING_LOGS") == "true":
+        properties.pop("logs")
+    if os.environ.get("ENABLED_MISSING_CATEGORY") == "true":
+        properties["logs"] = [{"enabled": True}]
+    if os.environ.get("DISABLED_LOGS") == "true":
+        properties["logs"] = [{"category": "kube-audit-admin", "enabled": False}]
+    setting = {
+        "name": os.environ.get("SETTING_NAME", "kubernetes-audit"),
+    }
+    if os.environ.get("FLAT_CLI") == "true":
+        setting.update(properties)
+    elif os.environ.get("MIXED_CLI") == "true":
+        setting["properties"] = {"unrelated": "nested"}
+        setting.update(properties)
+    else:
+        setting["properties"] = properties
+    settings = [setting]
     print(json.dumps({"value": settings} if os.environ.get("CLI_OBJECT") else settings))
 elif args[:5] == ["monitor", "diagnostic-settings", "categories", "list", "--resource"]:
-    print(json.dumps({"value": [
+    categories = [
         {"category": "kube-audit-admin", "categoryType": "Logs"},
         {"category": "kube-audit", "categoryType": "Logs"},
         {"category": os.environ.get("OFFERED_CATEGORY", "-"), "categoryType": "-"},
-    ]}))
+    ]
+    if os.environ.get("OFFERED_CATEGORY_GROUP"):
+        categories.append({
+            "categoryGroup": os.environ["OFFERED_CATEGORY_GROUP"], "categoryType": "Logs",
+        })
+    print(json.dumps({"value": categories}))
 elif args[:1] == ["rest"]:
     method = args[args.index("--method") + 1]
     url = args[args.index("--url") + 1]
@@ -119,9 +154,15 @@ elif args[:1] == ["rest"]:
             "properties": {
                 "workspaceId": os.environ["WORKSPACE_ID"],
                 "logAnalyticsDestinationType": "AzureDiagnostics",
-                "logs": [{"category": "kube-audit", "enabled": True}],
+                "logs": (
+                    [{"categoryGroup": "kube-audit", "enabled": True}]
+                    if os.environ.get("CATEGORY_GROUP") == "true"
+                    else [{"category": "kube-audit", "enabled": True}]
+                ),
             },
         }]
+        if os.environ.get("MISSING_DESTINATION") == "true":
+            settings[0]["properties"].pop("logAnalyticsDestinationType")
         print(json.dumps(settings if os.environ.get("REST_ARRAY") else {"value": settings}))
     elif method == "get" and url.endswith("/tables?api-version=2022-10-01"):
         print(json.dumps({"value": [
@@ -248,6 +289,14 @@ else:
         "CONTROL_TABLE": control_table,
         "DIAGNOSTICS_TABLE": diagnostics_table,
         "REFUSE_INSTANCE_SETTINGS": str(refuse_instance_settings).lower(),
+        "FLAT_CLI": str(flat_cli).lower(),
+        "MIXED_CLI": str(mixed_cli).lower(),
+        "CATEGORY_GROUP": str(category_group).lower(),
+        "MISSING_DESTINATION": str(missing_destination).lower(),
+        "NO_LOGS": str(no_logs).lower(),
+        "MISSING_LOGS": str(missing_logs).lower(),
+        "ENABLED_MISSING_CATEGORY": str(enabled_missing_category).lower(),
+        "DISABLED_LOGS": str(disabled_logs).lower(),
     }
 
 
@@ -338,6 +387,115 @@ def test_settings_support_array_and_object_responses(
     assert (
         "| Provisioned cluster instance | instance-audit | kube-audit | AzureDiagnostics | "
         "yes | read |" in result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("flat_cli", "category_group", "missing_destination", "category", "destination"),
+    [
+        (True, False, False, "kube-audit-admin", "Dedicated"),
+        (True, True, False, "kube-audit-admin", "Dedicated"),
+        (True, False, True, "kube-audit-admin", "unknown"),
+    ],
+)
+def test_flat_cli_category_and_destination_variants(
+    tmp_path: Path,
+    flat_cli: bool,
+    category_group: bool,
+    missing_destination: bool,
+    category: str,
+    destination: str,
+) -> None:
+    env = _environment(
+        tmp_path,
+        flat_cli=flat_cli,
+        category_group=category_group,
+        missing_destination=missing_destination,
+    )
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (
+        f"| Connected cluster | kubernetes-audit | {category} | {destination} | yes | read |"
+        in result.stdout
+    )
+    if missing_destination:
+        assert (
+            "| Provisioned cluster instance | instance-audit | kube-audit | unknown | yes | read |"
+            in result.stdout
+        )
+
+
+def test_category_group_is_reported_for_available_categories(tmp_path: Path) -> None:
+    env = _environment(tmp_path)
+    env["OFFERED_CATEGORY_GROUP"] = "auditAll"
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "| auditAll | Logs |" in result.stdout
+
+
+def test_mixed_cli_shape_merges_flat_fields_with_properties(tmp_path: Path) -> None:
+    env = _environment(tmp_path, mixed_cli=True)
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (
+        "| Connected cluster | kubernetes-audit | kube-audit-admin | Dedicated | yes | read |"
+        in result.stdout
+    )
+
+
+def test_no_enabled_log_categories_reports_none(tmp_path: Path) -> None:
+    env = _environment(tmp_path, no_logs=True)
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (
+        "| Connected cluster | kubernetes-audit | none | Dedicated | yes | read |" in result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("missing_logs", "enabled_missing_category", "expected"),
+    [
+        (True, False, "unknown"),
+        (False, True, "unknown"),
+    ],
+)
+def test_missing_logs_or_category_reports_unknown(
+    tmp_path: Path,
+    missing_logs: bool,
+    enabled_missing_category: bool,
+    expected: str,
+) -> None:
+    env = _environment(
+        tmp_path,
+        missing_logs=missing_logs,
+        enabled_missing_category=enabled_missing_category,
+    )
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (
+        f"| Connected cluster | kubernetes-audit | {expected} | Dedicated | yes | read |"
+        in result.stdout
+    )
+
+
+def test_disabled_logs_report_none(tmp_path: Path) -> None:
+    env = _environment(tmp_path, disabled_logs=True)
+
+    result = _run("", env)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert (
+        "| Connected cluster | kubernetes-audit | none | Dedicated | yes | read |" in result.stdout
     )
 
 

@@ -49,16 +49,13 @@ uses fixed Azure Local resource names.
    is a Key Vault reference, so the command refuses before any change unless
    the platform vault allows template deployment.
    The nested build then takes about five to six hours.
-   A new run is refused when it may cross the 00:00 UTC nightly stop. The
-   command prints a warning and `--force` bypasses this preflight refusal, but
-   does not prevent the nightly stop from affecting the host.
 2. `/azure tier-b-status <run>` reports the allowlisted progress and state
    fields without exposing logs or credentials. Its deadline is 15 minutes.
    It also lists the power operations of the host VM from the activity log
    of the last two days, with the kind of caller but never its name, the
    auto-shutdown schedules in the resource group and the policy assignments
-   whose names refer to shutting down machines, because the nested build
-   stops when the host is deallocated.
+   whose names refer to shutting down machines. The Tier B host is not covered
+   by the nightly stop; that stop applies to regular VMs, including Tier A nodes.
    For failed validation and deployment steps it prints a fixed category of
    the step's detail, never the detail itself. It also lists the shared key
    access, public network access, default network rule and minimum TLS
@@ -99,12 +96,27 @@ networking extension version against the versions that Azure offers for that
 cluster before it applies the site stack again, and stops with the offered
 versions when the pin is not among them.
 
+For regional extension listings, `InvalidResourceType`,
+`InvalidApiVersionParameter` and `NoRegisteredProviderFound` mean that the
+listing is unavailable. The command reports the listing as unavailable and lets
+the site deployment validate the pinned version. `ResourceNotFound` is not
+listing-unavailable evidence; it remains a failed listing read.
+On the first site deployment, by contrast, `ResourceNotFound` from the initial
+site stack read is expected: it is handled as `not-found`, and the command
+reports that it is preparing a new deployment rather than failing the run.
+
 Before each site stack apply, the command waits up to 20 minutes for an existing
 SQL Server extension operation to reach a terminal provisioning state. It
 reports the state without settings and does not delete the extension. If a
 stack apply fails with `HCRP409` on that extension, the command waits again and
-repeats the apply once. If the command deadline is reached, it prints the
-continuation command instead.
+repeats the apply once. If the command deadline is reached, it writes an
+eligible continuation marker for automatic dispatch or prints the continuation
+command when marker dispatch is unavailable.
+
+The SQL Server extension wait reports state changes with elapsed seconds, for
+example `Creating (elapsed 60s)` and `Succeeded (elapsed 120s)`. Azure CLI
+privacy notices and ordinary output are filtered out, settings are not printed,
+and the same first-deployment JSON privacy filtering is used for aksarc reads.
 
 The site stack, connected cluster, SQL VM and Flux readiness waits are
 progress-based and consider an operation stalled after 1200 seconds without
@@ -129,21 +141,15 @@ while an operation is active remains eligible for automatic continuation within
 reports list active and failed operations with resource type, short name, state,
 duration and status code, masked and without status messages.
 
-**Site warning:** Starting `tier-b-site-up` near the 00:00 UTC nightly stop
-risks interruption if the host stops before the site is ready. Allow enough time
-and check the host state before continuing.
-
 **Continuation warning:** At a resumable deadline, `tier-b-up` and
-`tier-b-site-up` print a continuation command and, when
-`CP_CONTINUATION_MARKER` is set and the operation is eligible, write it to a
-marker file for the workflow dispatcher. The Azure operations workflow
-automatically dispatches eligible continuation markers. The dispatcher allows
-at most four continuations and will not dispatch if another Azure
-operations run on the default branch is active, the owner has posted the same
-command after the originating comment, or the next 120-minute run could reach
-midnight UTC. If the continuation limit or nightly stop prevents dispatch,
-check the operation state and run the printed command manually only when enough
-time remains before the stop.
+`tier-b-site-up` print a continuation command when automatic continuation is
+not available. When `CP_CONTINUATION_MARKER` is set and the operation is
+eligible, the command writes the same continuation marker instead of printing
+it; the workflow dispatcher then dispatches the continuation. The dispatcher
+allows at most four continuations and stops without dispatch if another Azure
+operations run is active or the owner has already posted the same command.
+Operation evidence remains the source of truth and no blind repost or retry is
+made after a blocked or uncertain dispatch.
 
 Tier B selects `./azure-local-test` in the signed platform artefact. This
 layout combines the Azure Local configuration with the test namespace and
@@ -207,8 +213,11 @@ cluster.
 
 The Tier B end-to-end ingress check uses Azure Arc Run Command on the SQL
 Server VM to verify TLS reachability from the operator network. It also checks
-that the pod network is refused by the ingress source ranges. The temporary
-run command and probe job are removed afterwards.
+whether the pod network is refused by the ingress source ranges. The pod-network
+row is informational: `externalTrafficPolicy: Local` preserves the client
+address, so a pod-network refusal does not establish whether the operator
+network can reach the gateway. The final verdict is based on the operator node
+probe. The temporary run command and probe job are removed afterwards.
 
 When the operator probe does not return `yes tls-ok`, the masked ingress
 diagnosis also reports the Service's `externalTrafficPolicy` and
@@ -224,8 +233,9 @@ register an application; the adapter enables the OIDC issuer and workload
 identity when the cluster is created. This AKS enabled by Azure Arc feature is
 in preview, so this test does not exercise the default certificate credential.
 The command stops before its 120-minute workflow limit, with a 110-minute
-internal deadline, and prints a continuation command when there is not enough
-time to finish.
+internal deadline. At an eligible stop it writes a continuation marker for
+automatic dispatch or prints the continuation command when marker dispatch is
+unavailable.
 
 Run `/azure tier-b-e2e <run>` after the site releases are resumed and every
 Flux configuration is compliant. The command temporarily adds the test
@@ -306,6 +316,12 @@ alongside Container insights records. It also reports the workspace's daily inge
 cap, ingestion status and next reset, and the billable volume of the last 24
 hours for the ten largest data types: when the cap is reached, every table
 stops at the same time until the reset.
+On 14 December 2026, cluster write operations reached the case-sensitive Log
+Analytics table `ArcK8sAuditAdmin`. `ArcK8sAudit` and `ArcK8sControlPlane` were
+empty. The site template defines `kube-audit-admin` with a `Dedicated`
+destination, but the earlier run's `none` category response was not independently
+reliable evidence of the setting. The extension and category response alone do
+not prove audit delivery; the resource-specific table evidence is required.
 For the Container insights agent it reports the Azure Monitor extension's state,
 version, setting names and status codes, each associated data collection rule
 with its streams, whether it names an endpoint and its transformed flows, and,

@@ -118,6 +118,8 @@ def test_dispatches_exact_inputs_and_run_url(tools):
     assert result.returncode == 0
     assert URL in result.stdout
     assert "3/4" in result.stdout
+    assert "automatically started" in result.stdout
+    assert "Do not post this command" in result.stdout
     assert calls[-1] == [
         "workflow",
         "run",
@@ -133,6 +135,15 @@ def test_dispatches_exact_inputs_and_run_url(tools):
     ]
 
 
+def test_near_midnight_tier_b_dispatch_still_succeeds(tools):
+    result, calls = invoke(TEST_NOW="2026-12-12T23:30:00Z")
+    assert result.returncode == 0
+    assert "automatically started" in result.stdout
+    assert "before midnight" not in result.stderr
+    assert "nightly stop" not in result.stderr
+    assert sum(call[:2] == ["workflow", "run"] for call in calls) == 1
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -145,8 +156,6 @@ def test_dispatches_exact_inputs_and_run_url(tools):
         {"marker": "tier-b-site-up r123abc not-a-release"},
         {"marker": "help r123abc"},
         {"CP_ORIGIN": "https://github.com/elsewhere/project/issues/1#issuecomment-10"},
-        {"TEST_NOW": "2026-12-12T22:00:00Z"},
-        {"TEST_NOW": "not a time"},
         {"TEST_FAIL": "TEST_COMMENTS"},
         {"TEST_FAIL": "TEST_RUNS"},
         {"TEST_COMMENTS": "[]"},
@@ -173,6 +182,8 @@ def test_other_active_run_on_any_page_blocks(tools, status):
     assert result.returncode != 0
     assert not result.stdout
     assert "already queued or running" in result.stderr
+    assert "Wait for that run" in result.stderr
+    assert "`/azure tier-b-up r123abc eastus --force`" in result.stderr
     assert not any("/jobs?" in call[-1] for call in calls)
     assert not any(call[:2] == ["workflow", "run"] for call in calls)
 
@@ -198,6 +209,7 @@ def test_issue_comment_depends_on_run_job(tools, status):
         assert result.returncode != 0
         assert not result.stdout
         assert "already queued or running" in result.stderr
+        assert "Wait for that run" in result.stderr
     else:
         assert result.returncode == 0
         assert not result.stderr
@@ -268,6 +280,8 @@ def test_owner_comment_on_later_page_blocks_even_at_same_second(tools):
     comments = [[comment(10, "example")], [comment(11, "EXAMPLE")]]
     result, calls = invoke(TEST_COMMENTS=json.dumps(comments))
     assert result.returncode != 0
+    assert "Check the existing command" in result.stderr
+    assert "`/azure tier-b-up r123abc eastus --force`" in result.stderr
     assert not any(call[:2] == ["workflow", "run"] for call in calls)
 
 
@@ -324,13 +338,6 @@ def test_unrelated_owner_comment_and_other_branch_run_do_not_block(tools):
     assert result.returncode == 0
 
 
-def test_midnight_stop_reports_step_and_command(tools):
-    result, _ = invoke(TEST_NOW="2026-12-12T22:00:00Z", CP_CONTINUATION="1")
-    assert "2/4" in result.stderr
-    assert "`/azure tier-b-up r123abc eastus --force`" in result.stderr
-    assert "After 00:00 UTC" in result.stderr
-
-
 @pytest.mark.parametrize("count,maximum", [("4", "4"), ("5", "4")])
 def test_continuation_limit_names_limit_and_posts_command(tools, count, maximum):
     result, calls = invoke(CP_CONTINUATION=count, CP_MAX_CONTINUATIONS=maximum)
@@ -369,16 +376,12 @@ tier_b_site_continue "$CP_RUN_ID" abcdef0-1
         capture_output=True,
     )
     assert generated.returncode == 0
+    assert "Continue with /azure" not in generated.stdout
     result, calls = invoke(marker=None)
     assert result.returncode == 0
+    assert "automatically started" in result.stdout
+    assert "Do not post this command" in result.stdout
     assert "command=tier-b-site-up r123abc abcdef0-1" in calls[-1]
-
-
-def test_midnight_reports_known_step_from_result(tools):
-    result_file = Path(os.environ["TEST_DISPATCH_DIR"]) / "result.md"
-    result_file.write_text("| configure SQL Server | In progress | ongoing |\n", encoding="utf-8")
-    result, _ = invoke(TEST_NOW="2026-12-12T22:00:00Z")
-    assert "Step: configure SQL Server." in result.stderr
 
 
 @pytest.mark.parametrize(

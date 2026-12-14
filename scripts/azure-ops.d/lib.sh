@@ -166,6 +166,7 @@ safe = read or write
 no_replay = os.environ.get("CP_AZ_RETRY_NO_REPLAY") == "true"
 transient_exit = os.environ.get("CP_AZ_RETRY_TRANSIENT_EXIT") == "true"
 not_found_retry = read and os.environ.get("CP_AZ_RETRY_NOT_FOUND") == "true"
+expected_not_found = read and os.environ.get("CP_AZ_EXPECT_NOT_FOUND") == "true"
 
 def code_for(error):
     codes = re.findall(r"(?im)^\s*ERROR:\s*\(([A-Za-z][A-Za-z0-9_.-]{0,63})\)", error)
@@ -202,9 +203,10 @@ def code_for(error):
         return code or "5xx", True
     return code or "Unknown", False
 
-def notice(code, attempt):
+def notice(code, attempt, informational=False):
     code = safe_code(code)
-    message = f"ERROR: ({code}) attempt {attempt}\n".encode()
+    level = "INFO" if informational else "ERROR"
+    message = f"{level}: ({code}) attempt {attempt}\n".encode()
     try:
         os.write(int(os.environ["CP_AZ_RETRY_NOTICE_FD"]), message)
     except (KeyError, ValueError, OSError):
@@ -243,7 +245,10 @@ for attempt in range(1, 5):
         sys.exit(0)
     code, transient = code_for(result.stderr.decode("utf-8", errors="replace"))
     if not safe or not transient or no_replay or attempt == 4:
-        print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
+        if expected_not_found and code == "ResourceNotFound":
+            print("ResourceNotFound", file=sys.stderr)
+        else:
+            print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
         if transient_exit and safe and transient:
             sys.exit(75)
         if transient_exit and result.returncode == 75:
@@ -251,9 +256,12 @@ for attempt in range(1, 5):
         sys.exit(result.returncode if result.returncode > 0 else 1)
     delay = 30 * 2 ** (attempt - 1)
     if deadline is not None and time.monotonic() + delay >= deadline:
-        print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
+        if expected_not_found and code == "ResourceNotFound":
+            print("ResourceNotFound", file=sys.stderr)
+        else:
+            print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
         sys.exit(result.returncode if result.returncode > 0 else 1)
-    notice(code, attempt)
+    notice(code, attempt, informational=expected_not_found and code == "ResourceNotFound")
     time.sleep(delay)
 ' "$executable" "$@"
 }

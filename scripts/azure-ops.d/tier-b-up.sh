@@ -37,8 +37,10 @@ tier_b_up_continuation() {
   done
   if [ -n "${CP_CONTINUATION_MARKER:-}" ]; then
     printf '%s\n' "$command" >"$CP_CONTINUATION_MARKER" || return 1
+    echo "Tier B deadline reached. Continuation marker written; dispatch is subject to workflow checks."
+  else
+    printf 'Tier B deadline reached. Automatic continuation is unavailable outside the Azure operations workflow. Continue with /azure %s\n' "$command"
   fi
-  printf 'Tier B deadline reached. Continue with /azure %s\n' "$command"
 }
 
 tier_b_wait_bootstrap() {
@@ -143,17 +145,9 @@ main() {
   export CP_CREATED_AT
   TIER_B_STACK="$(tier_b_stack_name "$run")"
 
-  local stack_state seconds_today
+  local stack_state
   stack_state="$(tier_b_host_stack_state)" || return 1
   stack_state="${stack_state,,}"
-  seconds_today="$((10#$(date -u +%H) * 3600 + 10#$(date -u +%M) * 60 + 10#$(date -u +%S)))"
-  if (( seconds_today + 21600 >= 86400 )); then
-    echo "Warning: the nested build may cross the 00:00 UTC nightly stop."
-    if [ "$stack_state" = not-found ] && [ "$force" = false ]; then
-      echo "Start earlier or use --force to start despite the nightly stop."
-      return 1
-    fi
-  fi
 
   if [ "$stack_state" = not-found ]; then
   TIER_B_NEW_STACK=true

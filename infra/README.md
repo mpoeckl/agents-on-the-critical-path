@@ -103,6 +103,20 @@ site, configures its SQL Server and succeeds when every Flux configuration is
 `/azure tier-b-site-down <run>` to remove only the nested site, or finish the
 run with `/azure tier-b-down <run>` to remove the site and host.
 
+For the recorded acceptance, Tier B run `r13b0a1` updated to release `7bcbe12-845` on 13 December 2026 using automatic site-up continuation.
+
+End-to-end run `te1b10a` passed all 27 Tier A checks on 14 December.
+
+The ingress fix preserves the client address with `externalTrafficPolicy: Local`; the pod-network probe is informational and the operator-node probe determines the ingress verdict.
+
+The policy probe fix makes the Gatekeeper denial observable: policy extension `1.21.0` admitted the probe without the temporary constraint and `K8sAzureV2ContainerAllowedImages` denied it with the constraint; the assignment was removed. The site stack omits the extension by default.
+
+Delivery of Kubernetes audit writes passed on 11 December: 39 records reached the case-sensitive table `ArcK8sAuditAdmin`. The 14 December workspace read observed records in `ArcK8sAuditAdmin` and found `ArcK8sAudit` and `ArcK8sControlPlane` empty. The absence of `AzureDiagnostics` from the workspace table check is valid. The parser report of category `none` or an `AzureDiagnostics` destination remains inconclusive until the setting is read again with the corrected parser. These workspace table results are separate from the setting parser and remain valid evidence.
+
+For Tier B, continuation resumes the run and skips completed stages. If continuation starts automatically, wait for the workflow result. If the command prints a manual continuation command instead, post it only after checking `/azure tier-b-status <run>` and only when the reported state and printed reason allow it. Do not retry blindly.
+
+The nightly stop applies to regular VMs, not the Tier B host or nested Azure Local site. If the external stop schedule stops a Tier A node, remove that stopped site and deploy it again under a new run ID. Every Tier B run still ends with `/azure tier-b-down`.
+
 See the [test environment](../docs/12-test-environment.md) and
 [deployment and operations](../docs/13-deployment-and-operations.md) guidance
 for the design and operating procedures. The [command table](../scripts/README.md)
