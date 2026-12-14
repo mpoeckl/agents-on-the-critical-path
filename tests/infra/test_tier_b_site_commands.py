@@ -2082,9 +2082,8 @@ def test_kubernetes_version_response_suppresses_privacy_notice_and_parses_json(
     tmp_path: Path,
 ) -> None:
     env = _version_check_environment(tmp_path, [_kubernetes_versions({"1.33.5": True})])
-    env["KUBERNETES_RAW"] = (
-        "Azure CLI extension privacy notice\n"
-        + json.dumps(_kubernetes_versions({"1.33.5": True}))
+    env["KUBERNETES_RAW"] = "Azure CLI extension privacy notice\n" + json.dumps(
+        _kubernetes_versions({"1.33.5": True})
     )
     env["KUBERNETES_PRIVACY_NOTICE"] = "1"
     result = _run_version_check(env)
@@ -4614,9 +4613,12 @@ print("Creating")
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Elapsed: 1200" in result.stdout
-    assert result.stdout.splitlines().count(
-        "SQL Server extension provisioning state: Creating (elapsed 0s)"
-    ) == 1
+    assert (
+        result.stdout.splitlines().count(
+            "SQL Server extension provisioning state: Creating (elapsed 0s)"
+        )
+        == 1
+    )
     assert len(Path(env["RENEWALS"]).read_text().splitlines()) == 20
 
 
