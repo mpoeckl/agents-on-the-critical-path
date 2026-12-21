@@ -88,6 +88,8 @@ def run(
     ("error", "code"),
     [
         ("ERROR: (TooManyRequests) secret", "TooManyRequests"),
+        ("HTTP 429 secret", "429"),
+        ("status code: 429 secret", "429"),
         ("HTTP status code: 503 secret", "5xx"),
         ("(HCRP409) another operation is in progress secret", "HCRP409"),
         ("Connection reset by peer secret", "ConnectionReset"),
@@ -116,6 +118,16 @@ def test_exhaustion_and_non_transient_errors(azure: tuple[dict[str, str], Path])
     assert result.stdout == ""
     assert result.stderr == "".join(f"ERROR: (429) attempt {n}\n" for n in range(1, 5))
     assert (azure[1].parent / "delays").read_text().splitlines() == ["30", "60", "120"]
+
+
+@pytest.mark.parametrize("error", ["resource-429", "ERROR: resource-429 failed"])
+def test_resource_name_is_not_a_throttling_error(
+    azure: tuple[dict[str, str], Path], error: str
+) -> None:
+    result, count = run(azure, [{"status": 1, "err": error}])
+    assert result.returncode == 1
+    assert count == 1
+    assert result.stderr == "ERROR: (Unknown) attempt 1\n"
 
 
 @pytest.mark.parametrize(

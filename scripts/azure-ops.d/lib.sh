@@ -194,7 +194,12 @@ def code_for(error):
     if re.search(r"connection (?:reset|aborted)|connectionreseterror|remote end closed connection",
                  error, re.I):
         return code or "ConnectionReset", True
-    if re.search(r"TooManyRequests|Throttl(?:ed|ing)|(?<![0-9])429(?![0-9])", error, re.I):
+    if re.search(
+        r"TooManyRequests|Throttl(?:ed|ing)"
+        r"|(?:http(?:/\d+(?:\.\d+)?)?(?:\s+(?:status(?:\s+code)?|error))?"
+        r"|status(?:\s+code)?|error|response)\s*[:=]?\s*429(?![0-9])",
+        error, re.I
+    ):
         return code or "429", True
     if re.search(r"InternalServerError|ServiceUnavailable|BadGateway|GatewayTimeout", error, re.I):
         return code or "5xx", True
