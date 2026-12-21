@@ -256,7 +256,7 @@ for attempt in range(1, 5):
         print(f"DeadlineExceeded attempt {attempt}", file=sys.stderr)
         sys.exit(124)
     try:
-        call_timeout = min(remaining, 86400) if remaining is not None else 86400
+        call_timeout = min(remaining, 86400) if remaining is not None else None
         result = subprocess.run([executable, *args], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=call_timeout, check=False)
     except subprocess.TimeoutExpired:
