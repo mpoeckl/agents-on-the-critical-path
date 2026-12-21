@@ -227,7 +227,7 @@ def test_not_found_is_only_retried_for_explicit_post_create_reads(
         ]
 
 
-def test_expected_not_found_exhaustion_keeps_code_and_masked_message(
+def test_expected_not_found_exhaustion_keeps_code_without_final_error(
     azure: tuple[dict[str, str], Path],
 ) -> None:
     result, count = run(
@@ -242,8 +242,36 @@ def test_expected_not_found_exhaustion_keeps_code_and_masked_message(
         "INFO: (ResourceNotFound) attempt 2\n"
         "INFO: (ResourceNotFound) attempt 3\n"
         "ResourceNotFound\n"
-        "ERROR: (ResourceNotFound) private response\n"
     )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "WARNING: notice\nERROR: (SkuNotAvailable) 11111111-2222-4333-8444-555555555555 "
+        "example@example.test 192.0.2.1",
+        "ERROR: (SkuNotAvailable) eyJabcdefghijk.payload.signature " + "x" * 50,
+        "WARNING: notice\nfirst message\nlast message",
+        "ERROR: (SkuNotAvailable) " + "word " * 100,
+    ],
+)
+def test_retry_and_wait_mask_service_messages_identically(
+    azure: tuple[dict[str, str], Path], error: str
+) -> None:
+    env, _ = azure
+    retry, count = run(azure, [{"status": 1, "err": error}])
+    wait = subprocess.run(
+        ["bash", "-c", 'source "$CP_LIBRARY"; cp_wait_error_message "$ERROR_TEXT"'],
+        env=env | {"ERROR_TEXT": error},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert retry.returncode == 1
+    assert count == 1
+    assert wait.returncode == 0
+    assert retry.stderr.splitlines()[1:] == wait.stdout.splitlines()
 
 
 def test_expected_not_found_retry_notice_is_informational(

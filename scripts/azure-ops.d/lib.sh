@@ -334,9 +334,9 @@ def report_failure(code, attempt, error, expected_not_found=False):
         print("ResourceNotFound", file=sys.stderr)
     else:
         print(f"ERROR: ({safe_code(code)}) attempt {attempt}", file=sys.stderr)
-    message = safe_message(error)
-    if message:
-        print(message, file=sys.stderr)
+        message = safe_message(error)
+        if message:
+            print(message, file=sys.stderr)
 
 for attempt in range(1, 5):
     remaining = None if deadline is None else deadline - time.monotonic()
